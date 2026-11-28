@@ -226,6 +226,102 @@ finally
 
 Console.WriteLine("Connection timeout UI checks passed.");
 
+{
+    var powerModel = CreateModel(Path.Combine(
+        Path.GetTempPath(), "FTX1Control-power-check-" + Guid.NewGuid().ToString("N"), "settings.txt"));
+    try
+    {
+        var closeRequests = 0;
+        powerModel.CloseRequested += () => closeRequests++;
+        Assert(!powerModel.CanPowerOffRadio && !powerModel.PowerOffRadioCommand.CanExecute(null),
+            "Power-off should be disabled while disconnected.");
+        powerModel.IsConnected = true;
+        Assert(powerModel.CanPowerOffRadio && powerModel.PowerOffRadioCommand.CanExecute(null),
+            "Power-off should be enabled while connected.");
+        powerModel.IsConnecting = true;
+        Assert(!powerModel.CanPowerOffRadio && !powerModel.PowerOffRadioCommand.CanExecute(null),
+            "Power-off should be disabled while a connection transition is in progress.");
+        powerModel.IsConnecting = false;
+        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+            .SetValue(powerModel, new CancellationTokenSource());
+        await powerModel.PowerOffRadioCommand.ExecuteAsync(null);
+        Assert(!powerModel.IsConnected && !powerModel.CanPowerOffRadio
+            && powerModel.ConnectionStatus == "NIEPOŁĄCZONY"
+            && powerModel.StatusMessage.Contains("Nie udało się wyłączyć FTX-1:", StringComparison.Ordinal)
+            && closeRequests == 0
+            && ((ISolidColorBrush)powerModel.StatusMessageBrush).Color == Color.FromRgb(231, 76, 60),
+            "A power-off write failure should disconnect and report an error.");
+    }
+    finally
+    {
+        powerModel.Dispose();
+    }
+}
+
+Console.WriteLine("Power-off UI checks passed.");
+
+var closeSettingRoot = Path.Combine(Path.GetTempPath(), "FTX1Control-close-setting-" + Guid.NewGuid().ToString("N"));
+var closeSettingPath = Path.Combine(closeSettingRoot, "close.txt");
+var closeModels = new List<MainViewModel>();
+MainViewModel CreateCloseModel(string settingPath)
+{
+    var assembly = typeof(MainViewModel).Assembly;
+    var cat = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.CatLogSettingsStore")!,
+        Path.Combine(closeSettingRoot, "cat.txt"))!;
+    var warning = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.HfPowerWarningSettingsStore")!,
+        Path.Combine(closeSettingRoot, "warning.txt"))!;
+    var log4Om = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.Log4OmSettingsStore")!,
+        Path.Combine(closeSettingRoot, "log4om.json"))!;
+    var close = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.CloseAfterPowerOffSettingsStore")!,
+        settingPath)!;
+    var model = (MainViewModel)Activator.CreateInstance(
+        typeof(MainViewModel), PrivateInstance, null, new[] { cat, warning, log4Om, close }, null)!;
+    closeModels.Add(model);
+    return model;
+}
+
+try
+{
+    var closeModel = CreateCloseModel(closeSettingPath);
+    Assert(closeModel.CloseAfterPowerOff && !closeModel.HasCloseAfterPowerOffSettingsError,
+        "Closing after power-off should be enabled by default.");
+    closeModel.CloseAfterPowerOff = false;
+    Assert(!CreateCloseModel(closeSettingPath).CloseAfterPowerOff,
+        "The disabled close-after-power-off setting was not restored.");
+    var closeRequests = 0;
+    closeModel.CloseRequested += () => closeRequests++;
+    closeModel.IsConnected = true;
+    var disconnectField = typeof(MainViewModel).GetField("_disconnectTask", PrivateInstance)!;
+    disconnectField.SetValue(closeModel, Task.FromResult(true));
+    await closeModel.PowerOffRadioCommand.ExecuteAsync(null);
+    Assert(closeRequests == 0, "A successful power-off closed the application with the setting disabled.");
+
+    closeModel.CloseAfterPowerOff = true;
+    Assert(CreateCloseModel(closeSettingPath).CloseAfterPowerOff,
+        "The enabled close-after-power-off setting was not restored.");
+    disconnectField.SetValue(closeModel, Task.FromResult(false));
+    await closeModel.PowerOffRadioCommand.ExecuteAsync(null);
+    Assert(closeRequests == 0, "An unsuccessful power-off requested closing the application.");
+    disconnectField.SetValue(closeModel, Task.FromResult(true));
+    await closeModel.PowerOffRadioCommand.ExecuteAsync(null);
+    Assert(closeRequests == 1, "A successful power-off did not request closing the application.");
+
+    File.WriteAllText(closeSettingPath, "invalid");
+    Assert(CreateCloseModel(closeSettingPath).HasCloseAfterPowerOffSettingsError,
+        "An invalid close-after-power-off setting was not reported.");
+    var inaccessible = CreateCloseModel(closeSettingRoot);
+    inaccessible.CloseAfterPowerOff = false;
+    Assert(inaccessible.HasCloseAfterPowerOffSettingsError,
+        "Failure to save the close-after-power-off setting was not reported.");
+}
+finally
+{
+    foreach (var model in closeModels) model.Dispose();
+    if (Directory.Exists(closeSettingRoot)) Directory.Delete(closeSettingRoot, recursive: true);
+}
+
+Console.WriteLine("Close-after-power-off checks passed.");
+
 var warningTestRoot = Path.Combine(Path.GetTempPath(), "FTX1Control-warning-check-" + Guid.NewGuid().ToString("N"));
 var warningPath = Path.Combine(warningTestRoot, "warning.txt");
 var warningModels = new List<MainViewModel>();

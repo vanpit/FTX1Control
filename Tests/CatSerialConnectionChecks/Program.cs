@@ -35,6 +35,38 @@ static (CatSerialConnection Connection, SerialPort Port, List<string> Received) 
 
 {
     var (connection, port, _) = Create();
+    var frames = new List<string>();
+    connection.CatFrameLogged += frames.Add;
+    port.AfterWrite = frame =>
+    {
+        if (frame == "PS0;") port.LoseConnection();
+    };
+    connection.PowerOff();
+    connection.Disconnect();
+    Assert(port.Writes.SequenceEqual(new[] { "AI1;", "PS0;" }) && frames.Contains("[TX] PS0;"),
+        "Power-off did not send PS0 as the last CAT command before port loss.");
+}
+
+{
+    var (connection, port, _) = Create();
+    port.AfterWrite = frame =>
+    {
+        if (frame == "PS0;") throw new System.IO.IOException("Power-off write failed");
+    };
+    try
+    {
+        connection.PowerOff();
+        throw new InvalidOperationException("A failed power-off write was accepted.");
+    }
+    catch (System.IO.IOException)
+    {
+    }
+    connection.Disconnect();
+    Assert(port.Writes.Last() == "AI0;", "Failed power-off disabled normal disconnect cleanup.");
+}
+
+{
+    var (connection, port, _) = Create();
     using (connection)
     {
         await Task.Run(() => connection.SetFrequencyAndMode(0, 14_074_000, 'C'));

@@ -84,10 +84,12 @@ public partial class MainViewModel : ViewModelBase
     private readonly CatLogSettingsStore _catLogSettingsStore;
     private readonly HfPowerWarningSettingsStore _hfPowerWarningSettingsStore;
     private readonly Log4OmSettingsStore _log4OmSettingsStore;
+    private readonly CloseAfterPowerOffSettingsStore _closeAfterPowerOffSettingsStore;
     private Log4OmSettings? _savedLog4OmSettings;
     private int _hfPowerWarningLimit = 25;
     private string _hfPowerWarningSettingsError = string.Empty;
     private string _log4OmSettingsError = string.Empty;
+    private string _closeAfterPowerOffSettingsError = string.Empty;
     private ConnectionSettings? _savedConnectionSettings;
     private readonly Queue<string> _catLogLines = new();
     private readonly object _catLogFileSync = new();
@@ -105,10 +107,11 @@ public partial class MainViewModel : ViewModelBase
     private bool _frequencyRefreshDelayPending;
     private bool _frequencyNoiseRefreshPending;
     private bool _frequencyRfPowerRefreshPending;
-    private Task? _disconnectTask;
+    private Task<bool>? _disconnectTask;
     private string? _catTimeoutMessage;
     private bool _isDisposed;
     private bool _isDisconnecting;
+    private bool _powerOffRequested;
     private TaskCompletionSource<bool>? _meterDetectorReadCompletion;
     private bool _requestedPeakMeterDetector;
     private int? _mainMeterCode;
@@ -156,6 +159,9 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _isAlwaysOnTop = true;
+
+    [ObservableProperty]
+    private bool _closeAfterPowerOff = true;
 
     [ObservableProperty]
     private int _selectedLanguageIndex;
@@ -377,6 +383,7 @@ public partial class MainViewModel : ViewModelBase
             : LanguageService.TranslateStatus("Połącz");
     public bool CanSelectComPort => !IsConnected && !IsConnecting;
     public bool CanSelectBaudRate => !IsConnected && !IsConnecting;
+    public bool CanPowerOffRadio => IsConnected && !IsConnecting;
     public string CatLogAutoScrollButtonText => LanguageService.TranslateStatus(
         IsCatLogAutoScroll ? "AUTO-PRZEWIJANIE: WŁ." : "AUTO-PRZEWIJANIE: WYŁ.");
     public bool HasCatLogFileError => !string.IsNullOrEmpty(_catLogFileError);
@@ -470,6 +477,18 @@ public partial class MainViewModel : ViewModelBase
         }
     }
     public bool HasHfPowerWarningSettingsError => _hfPowerWarningSettingsError.Length > 0;
+    public string CloseAfterPowerOffSettingsError
+    {
+        get => LanguageService.TranslateStatus(_closeAfterPowerOffSettingsError);
+        private set
+        {
+            if (SetProperty(ref _closeAfterPowerOffSettingsError, value))
+            {
+                OnPropertyChanged(nameof(HasCloseAfterPowerOffSettingsError));
+            }
+        }
+    }
+    public bool HasCloseAfterPowerOffSettingsError => _closeAfterPowerOffSettingsError.Length > 0;
     public string Log4OmSettingsError
     {
         get => LanguageService.TranslateStatus(_log4OmSettingsError);
@@ -563,12 +582,28 @@ public partial class MainViewModel : ViewModelBase
 
     internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore,
         Log4OmSettingsStore log4OmSettingsStore)
+        : this(catLogSettingsStore, hfPowerWarningSettingsStore, log4OmSettingsStore, CloseAfterPowerOffSettingsStore.CreateDefault())
+    {
+    }
+
+    internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore,
+        Log4OmSettingsStore log4OmSettingsStore, CloseAfterPowerOffSettingsStore closeAfterPowerOffSettingsStore)
     {
         _catLogSettingsStore = catLogSettingsStore;
         _hfPowerWarningSettingsStore = hfPowerWarningSettingsStore;
         _log4OmSettingsStore = log4OmSettingsStore;
+        _closeAfterPowerOffSettingsStore = closeAfterPowerOffSettingsStore;
         _selectedLanguageIndex = LanguageService.LoadPreferredLanguageIndex();
         LanguageService.SetLanguage(_selectedLanguageIndex, savePreference: false);
+        try
+        {
+            _closeAfterPowerOff = _closeAfterPowerOffSettingsStore.Load();
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to read the close-after-power-off setting: {exception}");
+            CloseAfterPowerOffSettingsError = $"Nie można odczytać ustawienia zamykania po wyłączeniu FTX-1: {exception.Message}";
+        }
         try
         {
             _hfPowerWarningLimit = _hfPowerWarningSettingsStore.Load();
@@ -639,6 +674,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(CatLogFileError));
         OnPropertyChanged(nameof(HfPowerWarningSettingsError));
         OnPropertyChanged(nameof(Log4OmSettingsError));
+        OnPropertyChanged(nameof(CloseAfterPowerOffSettingsError));
         OnPropertyChanged(nameof(ConnectButtonText));
         OnPropertyChanged(nameof(CatLogAutoScrollButtonText));
         OnPropertyChanged(nameof(TransmitStatusText));
@@ -650,6 +686,20 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnIsCatLogAutoScrollChanged(bool value) =>
         OnPropertyChanged(nameof(CatLogAutoScrollButtonText));
+
+    partial void OnCloseAfterPowerOffChanged(bool value)
+    {
+        try
+        {
+            _closeAfterPowerOffSettingsStore.Save(value);
+            CloseAfterPowerOffSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save the close-after-power-off setting: {exception}");
+            CloseAfterPowerOffSettingsError = $"Nie można zapisać ustawienia zamykania po wyłączeniu FTX-1: {exception.Message}";
+        }
+    }
 
     [RelayCommand]
     private void SaveLog4OmSettings()
@@ -843,7 +893,24 @@ public partial class MainViewModel : ViewModelBase
         await ConnectAsync();
     }
 
-    private Task BeginDisconnectAsync()
+    [RelayCommand(CanExecute = nameof(CanPowerOffRadio))]
+    private async Task PowerOffRadioAsync()
+    {
+        if (!CanPowerOffRadio)
+        {
+            return;
+        }
+
+        _powerOffRequested = true;
+        if (await BeginDisconnectAsync() && CloseAfterPowerOff)
+        {
+            CloseRequested?.Invoke();
+        }
+    }
+
+    public event Action? CloseRequested;
+
+    private Task<bool> BeginDisconnectAsync()
     {
         if (_disconnectTask is not null)
         {
@@ -856,9 +923,10 @@ public partial class MainViewModel : ViewModelBase
         return _disconnectTask;
     }
 
-    private async Task DisconnectAsync()
+    private async Task<bool> DisconnectAsync()
     {
         var disconnectErrors = new List<string>();
+        var powerOffSent = false;
         try
         {
             try
@@ -879,9 +947,28 @@ public partial class MainViewModel : ViewModelBase
             _catOperationsCancellation = null;
             _cat.AutoInformationReceived -= OnAutoInformationReceived;
             _cat.AutoInformationError -= OnAutoInformationError;
+            if (_powerOffRequested && disconnectErrors.Count == 0)
+            {
+                try
+                {
+                    await Task.Run(_cat.PowerOff);
+                    powerOffSent = true;
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+                    or InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception)
+                {
+                    Trace.TraceError($"Unable to send the FTX-1 power-off command: {exception}");
+                    disconnectErrors.Add(exception.Message);
+                }
+            }
             try
             {
                 _cat.Disconnect();
+            }
+            catch (Exception exception) when (powerOffSent && exception is (IOException or UnauthorizedAccessException
+                or InvalidOperationException or System.ComponentModel.Win32Exception))
+            {
+                Trace.TraceInformation($"CAT port disappeared after FTX-1 power-off: {exception.Message}");
             }
             catch (Exception exception)
             {
@@ -904,13 +991,17 @@ public partial class MainViewModel : ViewModelBase
             {
                 ConnectionStatus = "NIEPOŁĄCZONY";
                 SetStatusMessage(disconnectErrors.Count == 0
-                    ? string.Empty
-                    : $"Nie udało się prawidłowo rozłączyć: {string.Join(" ", disconnectErrors)}",
+                    ? powerOffSent ? "Wysłano polecenie wyłączenia FTX-1." : string.Empty
+                    : _powerOffRequested
+                        ? $"Nie udało się wyłączyć FTX-1: {string.Join(" ", disconnectErrors)}"
+                        : $"Nie udało się prawidłowo rozłączyć: {string.Join(" ", disconnectErrors)}",
                     isError: disconnectErrors.Count > 0);
             }
+            return powerOffSent && disconnectErrors.Count == 0 && _catTimeoutMessage is null;
         }
         finally
         {
+            _powerOffRequested = false;
             _isDisconnecting = false;
             IsConnecting = false;
         }
@@ -1255,7 +1346,7 @@ public partial class MainViewModel : ViewModelBase
         }
         catch (TimeoutException exception)
         {
-            if (!_isDisposed && ReferenceEquals(_catOperationsCancellation, cancellation) && IsConnected)
+            if (!_isDisposed && !_powerOffRequested && ReferenceEquals(_catOperationsCancellation, cancellation) && IsConnected)
             {
                 _ = DisconnectAfterTimeoutAsync(exception);
             }
@@ -1630,14 +1721,20 @@ public partial class MainViewModel : ViewModelBase
 
     private void OnAutoInformationReceived(string message)
     {
-        Dispatcher.UIThread.Post(() => ApplyAutoInformation(message));
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (IsConnected && !_powerOffRequested)
+            {
+                ApplyAutoInformation(message);
+            }
+        });
     }
 
     private void OnAutoInformationError(Exception exception)
     {
         Dispatcher.UIThread.Post(() =>
         {
-            if (IsConnected)
+            if (IsConnected && !_powerOffRequested)
             {
                 SetStatusError($"Błąd odbioru Auto Information CAT: {exception.Message}");
             }
@@ -3275,6 +3372,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(ConnectionIndicatorBrush));
         OnPropertyChanged(nameof(CanSelectComPort));
         OnPropertyChanged(nameof(CanSelectBaudRate));
+        OnPropertyChanged(nameof(CanPowerOffRadio));
         OnPropertyChanged(nameof(CanSelectMeterDetector));
         RefreshDLevelControls();
         RefreshNoiseControlLevels();
@@ -3285,6 +3383,7 @@ public partial class MainViewModel : ViewModelBase
         UpdatePinnedFrequencySelection(MainPinnedFrequencies, value ? _mainFrequencyHz : null, _mainModeCode);
         UpdatePinnedFrequencySelection(SubPinnedFrequencies, value ? _subFrequencyHz : null, _subModeCode);
         ToggleConnectionCommand.NotifyCanExecuteChanged();
+        PowerOffRadioCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnIsPeakMeterDetectorChanged(bool? value)
@@ -3330,7 +3429,9 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(ConnectButtonText));
         OnPropertyChanged(nameof(CanSelectComPort));
         OnPropertyChanged(nameof(CanSelectBaudRate));
+        OnPropertyChanged(nameof(CanPowerOffRadio));
         ToggleConnectionCommand.NotifyCanExecuteChanged();
+        PowerOffRadioCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnSelectedComPortChanged(ComPortOption? value) =>

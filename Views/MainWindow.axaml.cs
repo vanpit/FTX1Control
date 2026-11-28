@@ -70,6 +70,7 @@ public partial class MainWindow : Window
                 viewModel.PropertyChanged += OnMainViewModelPropertyChanged;
                 viewModel.CatLogOldestLineRemoved += OnCatLogOldestLineRemoved;
                 viewModel.CatLogLineAdded += OnCatLogLineAdded;
+                viewModel.CloseRequested += OnCloseRequested;
                 CatLogText.Inlines!.Clear();
                 if (!string.IsNullOrEmpty(viewModel.CatLog))
                 {
@@ -96,12 +97,15 @@ public partial class MainWindow : Window
                 viewModel.PropertyChanged -= OnMainViewModelPropertyChanged;
                 viewModel.CatLogOldestLineRemoved -= OnCatLogOldestLineRemoved;
                 viewModel.CatLogLineAdded -= OnCatLogLineAdded;
+                viewModel.CloseRequested -= OnCloseRequested;
                 viewModel.Dispose();
             }
         };
     }
 
     private void UpdateClock() => ClockText.Text = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
+
+    private void OnCloseRequested() => Close();
 
     private void OnMainViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {

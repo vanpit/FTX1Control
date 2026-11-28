@@ -428,6 +428,17 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
+    public void PowerOff()
+    {
+        lock (_sync)
+        {
+            var serialPort = GetOpenPort();
+            LogFrame("TX", "PS0;");
+            serialPort.Write("PS0;");
+            _autoInformationEnabled = false;
+        }
+    }
+
     public static bool TryParseMeterDetector(string response, out bool isPeak)
     {
         isPeak = false;

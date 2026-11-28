@@ -25,6 +25,7 @@ public sealed class SerialPort : IDisposable
     public int ReadTimeout { get; set; }
     public int WriteTimeout { get; set; }
     public bool IsOpen { get; private set; }
+    public Action<string>? AfterWrite { get; set; }
     public event SerialDataReceivedEventHandler? DataReceived;
 
     public void Open() => IsOpen = true;
@@ -36,7 +37,10 @@ public sealed class SerialPort : IDisposable
         {
             _writes.Add(value);
         }
+        AfterWrite?.Invoke(value);
     }
+
+    public void LoseConnection() => IsOpen = false;
 
     public string[] Writes
     {

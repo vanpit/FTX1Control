@@ -296,6 +296,32 @@
             <Setter Property="VerticalContentAlignment" Value="Center" />
             <Setter Property="CornerRadius" Value="4" />
         </Style>
+        <Style Selector="Button.power-off">
+            <Setter Property="Width" Value="44" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Background" Value="#D56400" />
+            <Setter Property="BorderBrush" Value="#F4A261" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+        </Style>
+        <Style Selector="Button.power-off:not(:pointerover):not(:pressed):not(:disabled) /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#D56400" />
+            <Setter Property="BorderBrush" Value="#F4A261" />
+        </Style>
+        <Style Selector="Button.power-off:pointerover:not(:pressed):not(:disabled) /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#E77918" />
+            <Setter Property="BorderBrush" Value="#F4A261" />
+        </Style>
+        <Style Selector="Button.power-off:pressed:not(:disabled) /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#AB4D00" />
+            <Setter Property="BorderBrush" Value="#F4A261" />
+        </Style>
+        <Style Selector="Button.power-off:disabled /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#5B381D" />
+            <Setter Property="BorderBrush" Value="#805335" />
+        </Style>
+        <Style Selector="Button.power-off:disabled Path">
+            <Setter Property="Opacity" Value="0.4" />
+        </Style>
         <Style Selector="ToggleButton.meter:checked:pointerover:not(:pressed):not(:disabled) /template/ ContentPresenter#PART_ContentPresenter, ToggleButton.auto-scroll:checked:pointerover:not(:pressed):not(:disabled) /template/ ContentPresenter#PART_ContentPresenter, Button.pinned-frequency.selected:pointerover:not(:pressed):not(:disabled) /template/ ContentPresenter#PART_ContentPresenter, Button.detector.rf-power-selected:pointerover:not(:pressed):not(:disabled) /template/ ContentPresenter#PART_ContentPresenter">
             <Setter Property="Background" Value="#168FE3" />
             <Setter Property="Foreground" Value="#FFFFFF" />
@@ -461,6 +487,16 @@
                 </StackPanel>
             </Viewbox>
             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Button Classes="settings power-off" Command="{Binding PowerOffRadioCommand}"
+                        VerticalAlignment="Center" ToolTip.Tip="{DynamicResource PowerOffRadio}"
+                        AutomationProperties.Name="{DynamicResource PowerOffRadio}">
+                    <Viewbox Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Grid Width="24" Height="24">
+                            <Path Data="M12,4 L12,12 M7.1,5.7 A8,8 0 1 0 16.9,5.7"
+                                  Stroke="White" StrokeThickness="2" StrokeLineCap="Round" />
+                        </Grid>
+                    </Viewbox>
+                </Button>
                 <Border Height="44" Background="#202D36" BorderBrush="#52616E" BorderThickness="1" CornerRadius="4" Padding="12,8">
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <Viewbox Width="18" Height="18" VerticalAlignment="Center">
@@ -511,6 +547,8 @@
                         <Flyout Placement="BottomEdgeAlignedRight" FlyoutPresenterClasses="settings-popup">
                             <StackPanel Spacing="10" MaxWidth="320">
                                 <CheckBox Content="{DynamicResource AlwaysOnTop}" IsChecked="{Binding IsAlwaysOnTop, Mode=TwoWay}" />
+                                <CheckBox Content="{DynamicResource CloseAfterPowerOff}" IsChecked="{Binding CloseAfterPowerOff, Mode=TwoWay}" />
+                                <TextBlock Text="{Binding CloseAfterPowerOffSettingsError}" IsVisible="{Binding HasCloseAfterPowerOffSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <Border Height="1" Background="#40515D" />
                                 <TextBlock Text="{DynamicResource HfPowerWarningLimit}" FontWeight="SemiBold" TextWrapping="Wrap" />
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" MinWidth="250">
