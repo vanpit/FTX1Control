@@ -520,6 +520,20 @@
                                 </Grid>
                                 <TextBlock Text="{Binding HfPowerWarningSettingsError}" IsVisible="{Binding HasHfPowerWarningSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <Border Height="1" Background="#40515D" />
+                                <TextBlock Text="{DynamicResource Log4OmSettings}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="{DynamicResource Log4OmHost}" />
+                                        <TextBox Text="{Binding Log4OmHost, Mode=TwoWay}" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Spacing="4">
+                                        <TextBlock Text="{DynamicResource Log4OmPort}" />
+                                        <TextBox Text="{Binding Log4OmPort, Mode=TwoWay}" />
+                                    </StackPanel>
+                                </Grid>
+                                <Button Classes="detector" Content="{DynamicResource SaveLog4OmSettings}" Command="{Binding SaveLog4OmSettingsCommand}" />
+                                <TextBlock Text="{Binding Log4OmSettingsError}" IsVisible="{Binding HasLog4OmSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
+                                <Border Height="1" Background="#40515D" />
                                 <TextBlock Text="{DynamicResource CatLogFolder}" FontWeight="SemiBold" />
                                 <TextBlock Text="{DynamicResource CatLogFolderUnset}" IsVisible="{Binding IsCatLogFolderUnset}" TextWrapping="Wrap" />
                                 <TextBlock Text="{Binding CatLogFolder}" IsVisible="{Binding HasCatLogFolder}" TextWrapping="Wrap" />
@@ -1009,7 +1023,7 @@
             </TextBlock>
         </Grid>
     </Border>
-    <Border x:Name="CallSignCopyToast"
+    <Border x:Name="CallSignToast"
             HorizontalAlignment="Center"
             VerticalAlignment="Bottom"
             Margin="0,0,0,54"
@@ -1020,7 +1034,7 @@
             BorderThickness="1"
             IsVisible="False"
             IsHitTestVisible="False">
-        <TextBlock x:Name="CallSignCopyToastText"
+        <TextBlock x:Name="CallSignToastText"
                    FontSize="13"
                    FontWeight="SemiBold"
                    Foreground="#F0F4F2" />

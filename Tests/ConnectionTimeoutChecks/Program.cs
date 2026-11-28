@@ -4,9 +4,13 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using Avalonia.Media;
 using FTX1Control.Models;
 using FTX1Control.Services;
@@ -677,3 +681,156 @@ finally
 }
 
 Console.WriteLine("CAT log folder checks passed.");
+
+var log4OmTestRoot = Path.Combine(Path.GetTempPath(), "FTX1Control-log4om-check-" + Guid.NewGuid().ToString("N"));
+var log4OmPath = Path.Combine(log4OmTestRoot, "log4om.json");
+var log4OmModels = new List<MainViewModel>();
+MainViewModel CreateLog4OmModel(string path)
+{
+    var assembly = typeof(MainViewModel).Assembly;
+    var logStore = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.CatLogSettingsStore")!,
+        Path.Combine(log4OmTestRoot, "cat.txt"))!;
+    var warningStore = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.HfPowerWarningSettingsStore")!,
+        Path.Combine(log4OmTestRoot, "warning.txt"))!;
+    var log4OmStore = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.Log4OmSettingsStore")!, path)!;
+    var model = (MainViewModel)Activator.CreateInstance(
+        typeof(MainViewModel), PrivateInstance, null, new[] { logStore, warningStore, log4OmStore }, null)!;
+    log4OmModels.Add(model);
+    return model;
+}
+
+try
+{
+    var model = CreateLog4OmModel(log4OmPath);
+    Assert(model.Log4OmHost == "127.0.0.1" && model.Log4OmPort == "2241" && !model.HasLog4OmSettingsError,
+        "The default Log4OM host and port are incorrect.");
+    model.Log4OmHost = " localhost ";
+    model.Log4OmPort = " 65535 ";
+    model.SaveLog4OmSettingsCommand.Execute(null);
+    Assert(!model.HasLog4OmSettingsError && model.Log4OmHost == "localhost" && model.Log4OmPort == "65535",
+        "Valid Log4OM settings were not saved.");
+
+    foreach (var port in new[] { "", "0", "65536", "abc" })
+    {
+        model.Log4OmPort = port;
+        model.SaveLog4OmSettingsCommand.Execute(null);
+        Assert(model.HasLog4OmSettingsError, "An invalid Log4OM port was accepted.");
+    }
+    model.Log4OmHost = "invalid host";
+    model.Log4OmPort = "1";
+    model.SaveLog4OmSettingsCommand.Execute(null);
+    Assert(model.HasLog4OmSettingsError, "An invalid Log4OM host was accepted.");
+    var restarted = CreateLog4OmModel(log4OmPath);
+    Assert(restarted.Log4OmHost == "localhost" && restarted.Log4OmPort == "65535",
+        "The saved Log4OM settings were not restored or invalid edits changed them.");
+
+    model.Log4OmHost = "";
+    model.Log4OmPort = "";
+    model.SaveLog4OmSettingsCommand.Execute(null);
+    var cleared = CreateLog4OmModel(log4OmPath);
+    Assert(!model.HasLog4OmSettingsError && cleared.Log4OmHost == "" && cleared.Log4OmPort == "",
+        "Clearing Log4OM settings was not persisted.");
+
+    try
+    {
+        await cleared.SendCallsignToLog4OmAsync("K1ABC");
+        throw new InvalidOperationException("An unconfigured Log4OM endpoint was accepted.");
+    }
+    catch (InvalidOperationException exception) when (exception.Message == "Log4OM host and port are not configured.")
+    {
+    }
+
+    using (var listener = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+    {
+        var port = ((IPEndPoint)listener.Client.LocalEndPoint!).Port;
+        model.Log4OmHost = "127.0.0.1";
+        model.Log4OmPort = port.ToString();
+        model.SaveLog4OmSettingsCommand.Execute(null);
+        Assert(!model.HasLog4OmSettingsError, "The local Log4OM test endpoint was not saved.");
+        model.Log4OmHost = "unsaved host";
+
+        async Task ReplyAsync(bool done)
+        {
+            var received = await listener.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            var xml = XElement.Parse(Encoding.UTF8.GetString(received.Buffer));
+            Assert(xml.Name == "RemoteControlRequest"
+                && (string?)xml.Element("RemoteControlMessage") == "SetCallsign"
+                && (string?)xml.Element("Callsign") == "K1A&B"
+                && Guid.TryParse((string?)xml.Element("MessageId"), out _),
+                "The Log4OM request XML is incorrect.");
+            var id = (string)xml.Element("MessageId")!;
+            var unrelated = new XElement("RemoteControlResponse",
+                new XElement("MessageId", Guid.NewGuid()),
+                new XElement("RemoteControlMessage", "SetCallsign"),
+                new XElement("Done", true));
+            var bytes = Encoding.UTF8.GetBytes(unrelated.ToString(SaveOptions.DisableFormatting));
+            await listener.SendAsync(bytes, received.RemoteEndPoint);
+            var reply = new XElement("RemoteControlResponse",
+                new XElement("MessageId", id),
+                new XElement("RemoteControlMessage", "SetCallsign"),
+                new XElement("Done", done),
+                new XElement("ErrorMessage", done ? "" : "Rejected"));
+            bytes = Encoding.UTF8.GetBytes(reply.ToString(SaveOptions.DisableFormatting));
+            await listener.SendAsync(bytes, received.RemoteEndPoint);
+        }
+
+        var successReply = ReplyAsync(true);
+        await model.SendCallsignToLog4OmAsync("K1A&B");
+        await successReply;
+
+        var failureReply = ReplyAsync(false);
+        try
+        {
+            await model.SendCallsignToLog4OmAsync("K1A&B");
+            throw new InvalidOperationException("A rejected Log4OM request was reported as successful.");
+        }
+        catch (InvalidOperationException exception) when (exception.Message == "Rejected")
+        {
+        }
+        await failureReply;
+
+        var invalidResponse = model.SendCallsignToLog4OmAsync("K1A&B");
+        var invalidRequest = await listener.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var invalidXml = Encoding.UTF8.GetBytes("<not-xml");
+        await listener.SendAsync(invalidXml, invalidRequest.RemoteEndPoint);
+        try
+        {
+            await invalidResponse;
+            throw new InvalidOperationException("An invalid Log4OM response was accepted.");
+        }
+        catch (InvalidDataException)
+        {
+        }
+
+        var timeoutRequest = model.SendCallsignToLog4OmAsync("K1A&B");
+        await listener.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            await timeoutRequest;
+            throw new InvalidOperationException("A missing Log4OM response was reported as successful.");
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    File.WriteAllText(log4OmPath, "{\"Host\":\"localhost\",\"Port\":0}");
+    Assert(CreateLog4OmModel(log4OmPath).HasLog4OmSettingsError,
+        "Invalid saved Log4OM settings were not reported.");
+    File.WriteAllText(log4OmPath, "{");
+    Assert(CreateLog4OmModel(log4OmPath).HasLog4OmSettingsError,
+        "Malformed Log4OM settings were not reported.");
+
+    var inaccessible = CreateLog4OmModel(log4OmTestRoot);
+    inaccessible.Log4OmHost = "127.0.0.1";
+    inaccessible.Log4OmPort = "1";
+    inaccessible.SaveLog4OmSettingsCommand.Execute(null);
+    Assert(inaccessible.HasLog4OmSettingsError, "Failure to save Log4OM settings was not reported.");
+}
+finally
+{
+    foreach (var model in log4OmModels) model.Dispose();
+    if (Directory.Exists(log4OmTestRoot)) Directory.Delete(log4OmTestRoot, recursive: true);
+}
+
+Console.WriteLine("Log4OM settings checks passed.");

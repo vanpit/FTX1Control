@@ -4,11 +4,11 @@ using System.IO;
 using System.Diagnostics;
 using System.ComponentModel;
 using System.Linq;
+using System.Net.Sockets;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Input;
-using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
@@ -35,7 +35,9 @@ public partial class MainWindow : Window
     private bool _catLogContentUpdatePending;
     private PinnedFrequencyViewModel? _pendingPinnedCallSignFocus;
     private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
-    private readonly DispatcherTimer _copyToastTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly DispatcherTimer _callSignToastTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private bool _isSendingCallSign;
+    private bool _isWindowClosed;
     private const double VolumeWheelStep = 5;
 
     public MainWindow()
@@ -55,10 +57,10 @@ public partial class MainWindow : Window
             _lastKnownWindowPosition = Position;
         };
         _clockTimer.Tick += (_, _) => UpdateClock();
-        _copyToastTimer.Tick += (_, _) =>
+        _callSignToastTimer.Tick += (_, _) =>
         {
-            CallSignCopyToast.IsVisible = false;
-            _copyToastTimer.Stop();
+            CallSignToast.IsVisible = false;
+            _callSignToastTimer.Stop();
         };
         PositionChanged += (_, _) => _lastKnownWindowPosition = Position;
         Loaded += async (_, _) =>
@@ -84,8 +86,9 @@ public partial class MainWindow : Window
         Closing += (_, _) => SaveWindowPosition();
         Closed += (_, _) =>
         {
+            _isWindowClosed = true;
             _clockTimer.Stop();
-            _copyToastTimer.Stop();
+            _callSignToastTimer.Stop();
             LayoutUpdated -= OnPinnedCallSignFocusLayoutUpdated;
             _pendingPinnedCallSignFocus = null;
             if (DataContext is MainViewModel viewModel)
@@ -302,35 +305,46 @@ public partial class MainWindow : Window
     {
         if (sender is not Border { DataContext: PinnedFrequencyViewModel frequency }
             || e.GetCurrentPoint((Border)sender).Properties.PointerUpdateKind != PointerUpdateKind.LeftButtonPressed
-            || string.IsNullOrWhiteSpace(frequency.CallSign))
+            || string.IsNullOrWhiteSpace(frequency.CallSign) || _isSendingCallSign)
         {
             return;
         }
 
         e.Handled = true;
-        var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
-        if (clipboard is null)
+        if (DataContext is not MainViewModel viewModel)
         {
             return;
         }
 
+        var callSign = frequency.CallSign;
+        _isSendingCallSign = true;
         try
         {
-            await clipboard.SetValueAsync(DataFormat.Text, frequency.CallSign);
-            CallSignCopyToastText.Text = LanguageService.IsEnglish
-                ? $"Copied: {frequency.CallSign}"
-                : $"Skopiowano: {frequency.CallSign}";
+            await viewModel.SendCallsignToLog4OmAsync(callSign);
+            CallSignToastText.Text = LanguageService.IsEnglish
+                ? $"Sent to Log4OM 2: {callSign}"
+                : $"Wysłano do Log4OM 2: {callSign}";
         }
-        catch
+        catch (Exception exception) when (exception is SocketException or IOException or InvalidOperationException or OperationCanceledException or ArgumentException)
         {
-            CallSignCopyToastText.Text = LanguageService.IsEnglish
-                ? "Could not copy callsign"
-                : "Nie udało się skopiować znaku";
+            Trace.TraceError($"Unable to confirm callsign delivery to Log4OM 2: {exception}");
+            CallSignToastText.Text = LanguageService.IsEnglish
+                ? "Could not confirm sending to Log4OM 2. Check its settings."
+                : "Nie potwierdzono wysłania do Log4OM 2. Sprawdź ustawienia.";
+        }
+        finally
+        {
+            _isSendingCallSign = false;
         }
 
-        CallSignCopyToast.IsVisible = true;
-        _copyToastTimer.Stop();
-        _copyToastTimer.Start();
+        if (_isWindowClosed)
+        {
+            return;
+        }
+
+        CallSignToast.IsVisible = true;
+        _callSignToastTimer.Stop();
+        _callSignToastTimer.Start();
     }
 
     private void OnPinMainFrequencyClicked(object? sender, RoutedEventArgs e)

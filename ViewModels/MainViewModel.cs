@@ -83,8 +83,11 @@ public partial class MainViewModel : ViewModelBase
     private readonly ConnectionSettingsStore _connectionSettingsStore = ConnectionSettingsStore.CreateDefault();
     private readonly CatLogSettingsStore _catLogSettingsStore;
     private readonly HfPowerWarningSettingsStore _hfPowerWarningSettingsStore;
+    private readonly Log4OmSettingsStore _log4OmSettingsStore;
+    private Log4OmSettings? _savedLog4OmSettings;
     private int _hfPowerWarningLimit = 25;
     private string _hfPowerWarningSettingsError = string.Empty;
+    private string _log4OmSettingsError = string.Empty;
     private ConnectionSettings? _savedConnectionSettings;
     private readonly Queue<string> _catLogLines = new();
     private readonly object _catLogFileSync = new();
@@ -170,6 +173,12 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _isCatLogAutoScroll = true;
+
+    [ObservableProperty]
+    private string _log4OmHost = Log4OmSettingsStore.DefaultHost;
+
+    [ObservableProperty]
+    private string _log4OmPort = Log4OmSettingsStore.DefaultPort.ToString(CultureInfo.InvariantCulture);
 
     [ObservableProperty]
     private string? _selectedFuncKnobOption;
@@ -461,6 +470,18 @@ public partial class MainViewModel : ViewModelBase
         }
     }
     public bool HasHfPowerWarningSettingsError => _hfPowerWarningSettingsError.Length > 0;
+    public string Log4OmSettingsError
+    {
+        get => LanguageService.TranslateStatus(_log4OmSettingsError);
+        private set
+        {
+            if (SetProperty(ref _log4OmSettingsError, value))
+            {
+                OnPropertyChanged(nameof(HasLog4OmSettingsError));
+            }
+        }
+    }
+    public bool HasLog4OmSettingsError => _log4OmSettingsError.Length > 0;
     public bool IsRfPowerWarning => IsConnected
         && (TransmitVfo == 0 ? _mainModeCode : TransmitVfo == 1 ? _subModeCode : null) == 'C'
         && (TransmitVfo == 0 ? _mainFrequencyHz : TransmitVfo == 1 ? _subFrequencyHz : null) is > 0 and <= 30_000_000
@@ -536,9 +557,16 @@ public partial class MainViewModel : ViewModelBase
     }
 
     internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore)
+        : this(catLogSettingsStore, hfPowerWarningSettingsStore, Log4OmSettingsStore.CreateDefault())
+    {
+    }
+
+    internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore,
+        Log4OmSettingsStore log4OmSettingsStore)
     {
         _catLogSettingsStore = catLogSettingsStore;
         _hfPowerWarningSettingsStore = hfPowerWarningSettingsStore;
+        _log4OmSettingsStore = log4OmSettingsStore;
         _selectedLanguageIndex = LanguageService.LoadPreferredLanguageIndex();
         LanguageService.SetLanguage(_selectedLanguageIndex, savePreference: false);
         try
@@ -549,6 +577,26 @@ public partial class MainViewModel : ViewModelBase
         {
             Trace.TraceError($"Unable to read the HF power warning limit: {exception}");
             HfPowerWarningSettingsError = $"Nie można odczytać limitu ostrzegawczego mocy KF: {exception.Message}";
+        }
+        try
+        {
+            var settings = _log4OmSettingsStore.Load();
+            _savedLog4OmSettings = settings;
+            if (settings is not null)
+            {
+                _log4OmHost = settings.Host;
+                _log4OmPort = settings.Port.ToString(CultureInfo.InvariantCulture);
+            }
+            else
+            {
+                _log4OmHost = string.Empty;
+                _log4OmPort = string.Empty;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException or JsonException)
+        {
+            Trace.TraceError($"Unable to read Log4OM settings: {exception}");
+            Log4OmSettingsError = $"Nie można odczytać ustawień Log4OM 2: {exception.Message}";
         }
         try
         {
@@ -590,6 +638,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(StatusMessage));
         OnPropertyChanged(nameof(CatLogFileError));
         OnPropertyChanged(nameof(HfPowerWarningSettingsError));
+        OnPropertyChanged(nameof(Log4OmSettingsError));
         OnPropertyChanged(nameof(ConnectButtonText));
         OnPropertyChanged(nameof(CatLogAutoScrollButtonText));
         OnPropertyChanged(nameof(TransmitStatusText));
@@ -601,6 +650,49 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnIsCatLogAutoScrollChanged(bool value) =>
         OnPropertyChanged(nameof(CatLogAutoScrollButtonText));
+
+    [RelayCommand]
+    private void SaveLog4OmSettings()
+    {
+        var host = (Log4OmHost ?? string.Empty).Trim();
+        var portText = (Log4OmPort ?? string.Empty).Trim();
+        Log4OmSettings? settings = null;
+        if (host.Length != 0 || portText.Length != 0)
+        {
+            if (!int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out var port)
+                || !Log4OmSettingsStore.IsValid(new Log4OmSettings(host, port)))
+            {
+                Log4OmSettingsError = "Podaj poprawny host i port od 1 do 65535 albo pozostaw oba pola puste.";
+                return;
+            }
+
+            settings = new Log4OmSettings(host, port);
+        }
+
+        try
+        {
+            _log4OmSettingsStore.Save(settings);
+            _savedLog4OmSettings = settings;
+            Log4OmHost = host;
+            Log4OmPort = settings?.Port.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+            Log4OmSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save Log4OM settings: {exception}");
+            Log4OmSettingsError = $"Nie można zapisać ustawień Log4OM 2: {exception.Message}";
+        }
+    }
+
+    public Task SendCallsignToLog4OmAsync(string callsign)
+    {
+        if (_savedLog4OmSettings is not { } settings)
+        {
+            throw new InvalidOperationException("Log4OM host and port are not configured.");
+        }
+
+        return Log4OmRemoteControl.SetCallsignAsync(settings, callsign);
+    }
 
     public void SetCatLogFolder(string? folder)
     {
