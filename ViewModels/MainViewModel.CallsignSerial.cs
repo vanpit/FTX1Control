@@ -1,0 +1,178 @@
+using Avalonia.Threading;
+using CommunityToolkit.Mvvm.Input;
+using FTX1Control.Services;
+using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.IO.Ports;
+using System.Linq;
+using System.Security;
+using System.Text.Json;
+
+namespace FTX1Control.ViewModels;
+
+public partial class MainViewModel
+{
+    private readonly CallsignSerialSettingsStore _callsignSerialSettingsStore;
+    private readonly CallsignSerialConnection _callsignSerial = new();
+    private readonly HashSet<PinnedFrequencyViewModel> _observedMainFrequencies = new();
+    private string? _selectedCallsignPort;
+    private string _selectedCallsignBaudRate = "115200";
+    private string _callsignSerialSettingsError = string.Empty;
+    private string _callsignSerialConnectionError = string.Empty;
+    private bool _refreshingCallsignPorts;
+    private bool _callsignSerialInitialized;
+
+    public ObservableCollection<string> CallsignSerialPorts { get; } = new();
+    public string? SelectedCallsignPort
+    {
+        get => _selectedCallsignPort;
+        set
+        {
+            if (!_refreshingCallsignPorts && SetProperty(ref _selectedCallsignPort, value))
+                SaveAndUpdateCallsignSerial();
+        }
+    }
+
+    public string SelectedCallsignBaudRate
+    {
+        get => _selectedCallsignBaudRate;
+        set
+        {
+            if (value is not null && SetProperty(ref _selectedCallsignBaudRate, value))
+                SaveAndUpdateCallsignSerial();
+        }
+    }
+
+    public string CallsignSerialSettingsError
+    {
+        get => LanguageService.TranslateStatus(_callsignSerialSettingsError);
+        private set
+        {
+            if (SetProperty(ref _callsignSerialSettingsError, value))
+                OnPropertyChanged(nameof(HasCallsignSerialSettingsError));
+        }
+    }
+    public bool HasCallsignSerialSettingsError => _callsignSerialSettingsError.Length > 0;
+    public string CallsignSerialConnectionError
+    {
+        get => LanguageService.TranslateStatus(_callsignSerialConnectionError);
+        private set
+        {
+            if (SetProperty(ref _callsignSerialConnectionError, value))
+                OnPropertyChanged(nameof(HasCallsignSerialConnectionError));
+        }
+    }
+    public bool HasCallsignSerialConnectionError => _callsignSerialConnectionError.Length > 0;
+
+    private void InitializeCallsignSerial()
+    {
+        _callsignSerial.ErrorChanged += OnCallsignSerialErrorChanged;
+        MainPinnedFrequencies.CollectionChanged += OnMainPinnedFrequenciesChanged;
+        try
+        {
+            var settings = _callsignSerialSettingsStore.Load();
+            var baud = settings.BaudRate.ToString(CultureInfo.InvariantCulture);
+            if (!BaudRates.Contains(baud)) throw new InvalidDataException("Unsupported saved baud rate.");
+            _selectedCallsignPort = settings.PortName;
+            _selectedCallsignBaudRate = baud;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+            or SecurityException or JsonException)
+        {
+            Trace.TraceError($"Unable to read callsign serial settings: {exception}");
+            CallsignSerialSettingsError = $"Nie można odczytać ustawień portu wyświetlacza: {exception.Message}";
+        }
+        _callsignSerialInitialized = true;
+        RefreshCallsignSerialPorts();
+        UpdateCallsignSerial();
+    }
+
+    public void RefreshCallsignSerialPorts()
+    {
+        try
+        {
+            var ports = SerialPort.GetPortNames().OrderBy(port => port, StringComparer.OrdinalIgnoreCase).ToList();
+            if (_selectedCallsignPort is not null && !ports.Contains(_selectedCallsignPort, StringComparer.OrdinalIgnoreCase))
+                ports.Add(_selectedCallsignPort);
+            _refreshingCallsignPorts = true;
+            try
+            {
+                CallsignSerialPorts.Clear();
+                foreach (var port in ports) CallsignSerialPorts.Add(port);
+            }
+            finally { _refreshingCallsignPorts = false; }
+            OnPropertyChanged(nameof(SelectedCallsignPort));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to enumerate callsign serial ports: {exception}");
+            CallsignSerialSettingsError = $"Nie można odczytać listy portów wyświetlacza: {exception.Message}";
+        }
+    }
+
+    [RelayCommand]
+    private void DisableCallsignSerial() => SelectedCallsignPort = null;
+
+    private void SaveAndUpdateCallsignSerial()
+    {
+        if (!_callsignSerialInitialized) return;
+        try
+        {
+            _callsignSerialSettingsStore.Save(new CallsignSerialSettings(
+                SelectedCallsignPort, int.Parse(SelectedCallsignBaudRate, CultureInfo.InvariantCulture)));
+            CallsignSerialSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save callsign serial settings: {exception}");
+            CallsignSerialSettingsError = $"Nie można zapisać ustawień portu wyświetlacza: {exception.Message}";
+        }
+        UpdateCallsignSerial();
+    }
+
+    private void UpdateCallsignSerial()
+    {
+        var selected = MainPinnedFrequencies.FirstOrDefault(item => item.IsSelected);
+        _callsignSerial.Update(SelectedCallsignPort,
+            int.Parse(SelectedCallsignBaudRate, CultureInfo.InvariantCulture),
+            selected?.IsCallSignDisplayVisible == true ? selected.CallSign : null, selected?.FrequencyHz);
+    }
+
+    private void OnMainPinnedFrequenciesChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        foreach (var item in _observedMainFrequencies.Except(MainPinnedFrequencies).ToArray())
+        {
+            item.PropertyChanged -= OnMainPinnedFrequencyChanged;
+            _observedMainFrequencies.Remove(item);
+        }
+        foreach (var item in MainPinnedFrequencies)
+        {
+            if (_observedMainFrequencies.Add(item)) item.PropertyChanged += OnMainPinnedFrequencyChanged;
+        }
+        UpdateCallsignSerial();
+    }
+
+    private void OnMainPinnedFrequencyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(PinnedFrequencyViewModel.CallSign)) UpdateCallsignSerial();
+    }
+
+    private void OnCallsignSerialErrorChanged(string error) => Dispatcher.UIThread.Post(() =>
+    {
+        if (!_isDisposed) CallsignSerialConnectionError = error;
+    });
+
+    private void DisposeCallsignSerial()
+    {
+        MainPinnedFrequencies.CollectionChanged -= OnMainPinnedFrequenciesChanged;
+        foreach (var item in _observedMainFrequencies) item.PropertyChanged -= OnMainPinnedFrequencyChanged;
+        _callsignSerial.ErrorChanged -= OnCallsignSerialErrorChanged;
+        _callsignSerial.Dispose();
+    }
+}

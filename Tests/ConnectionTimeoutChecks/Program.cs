@@ -22,12 +22,26 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+static MainViewModel CreateIsolatedModel(params object[] stores)
+{
+    var assembly = typeof(MainViewModel).Assembly;
+    var names = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore", "CloseAfterPowerOffSettingsStore" };
+    var args = new object[5];
+    for (var i = 0; i < names.Length; i++)
+    {
+        var type = assembly.GetType("FTX1Control.Services." + names[i])!;
+        args[i] = i < stores.Length ? stores[i] : type.GetMethod("CreateDefault")!.Invoke(null, null)!;
+    }
+    args[4] = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.CallsignSerialSettingsStore")!,
+        Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "display.json"))!;
+    return (MainViewModel)Activator.CreateInstance(
+        typeof(MainViewModel), PrivateInstance, null, args, null)!;
+}
+
 static MainViewModel CreateModel(string settingsPath)
 {
     var storeType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.CatLogSettingsStore")!;
-    var store = Activator.CreateInstance(storeType, settingsPath)!;
-    return (MainViewModel)Activator.CreateInstance(
-        typeof(MainViewModel), PrivateInstance, null, new[] { store }, null)!;
+    return CreateIsolatedModel(Activator.CreateInstance(storeType, settingsPath)!);
 }
 
 var isolatedSettingsPath = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "settings.txt");
@@ -46,6 +60,35 @@ try
     Assert(pinnedFrequency.IsCallSignDisplayVisible, "Editing the selected pinned callsign did not show it.");
     pinnedFrequency.IsSelected = false;
     Assert(!pinnedFrequency.IsCallSignDisplayVisible, "Deselecting a pinned frequency did not hide its callsign.");
+
+    var mainCallsign = new PinnedFrequencyViewModel(7_100_000, '2', "USB", () => { }, _ => { }, "K1ABC");
+    var subCallsign = new PinnedFrequencyViewModel(7_200_000, '2', "USB", () => { }, _ => { }, "SP1XYZ");
+    viewModel.MainPinnedFrequencies.Add(mainCallsign);
+    viewModel.SubPinnedFrequencies.Add(subCallsign);
+    var serial = typeof(MainViewModel).GetField("_callsignSerial", PrivateInstance)!.GetValue(viewModel)!;
+    var serialCallsign = serial.GetType().GetField("_callsign", PrivateInstance)!;
+    var serialFrequency = serial.GetType().GetField("_frequencyHz", PrivateInstance)!;
+    var selectPinned = typeof(MainViewModel).GetMethod("UpdatePinnedFrequencySelection", PrivateInstance)!;
+    selectPinned.Invoke(viewModel, new object?[] { viewModel.MainPinnedFrequencies, 7_100_000, '2' });
+    Assert((string?)serialCallsign.GetValue(serial) == "K1ABC", "Selected MAIN callsign was not forwarded.");
+    Assert((int?)serialFrequency.GetValue(serial) == 7_100_000, "Selected MAIN frequency was not forwarded.");
+    subCallsign.CallSign = "SP2XYZ";
+    Assert((string?)serialCallsign.GetValue(serial) == "K1ABC", "SUB callsign affected the MAIN display.");
+    mainCallsign.CallSign = "K2ABC";
+    Assert((string?)serialCallsign.GetValue(serial) == "K2ABC", "Edited MAIN callsign was not forwarded.");
+    mainCallsign.CallSign = "";
+    Assert(serialCallsign.GetValue(serial) is null && (int?)serialFrequency.GetValue(serial) == 7_100_000,
+        "A selected MAIN frequency was lost when its callsign was blank.");
+    selectPinned.Invoke(viewModel, new object?[] { viewModel.MainPinnedFrequencies, 7_200_000, '2' });
+    Assert(serialCallsign.GetValue(serial) is null, "Deselected MAIN callsign was not cleared from pending state.");
+    Assert(serialFrequency.GetValue(serial) is null, "Deselected MAIN frequency was not cleared from pending state.");
+    mainCallsign.CallSign = "K1ABC";
+    selectPinned.Invoke(viewModel, new object?[] { viewModel.MainPinnedFrequencies, 7_100_000, '2' });
+    viewModel.MainPinnedFrequencies.Remove(mainCallsign);
+    Assert(serialCallsign.GetValue(serial) is null && serialFrequency.GetValue(serial) is null,
+        "Removing the selected MAIN frequency did not clear the display state.");
+    viewModel.MainPinnedFrequencies.Clear();
+    viewModel.SubPinnedFrequencies.Clear();
 
     var volumeViewModel = CreateModel(Path.Combine(
         Path.GetTempPath(), "FTX1Control-volume-icon-tests", Guid.NewGuid().ToString("N"), "settings.txt"));
@@ -274,8 +317,7 @@ MainViewModel CreateCloseModel(string settingPath)
         Path.Combine(closeSettingRoot, "log4om.json"))!;
     var close = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.CloseAfterPowerOffSettingsStore")!,
         settingPath)!;
-    var model = (MainViewModel)Activator.CreateInstance(
-        typeof(MainViewModel), PrivateInstance, null, new[] { cat, warning, log4Om, close }, null)!;
+    var model = CreateIsolatedModel(cat, warning, log4Om, close);
     closeModels.Add(model);
     return model;
 }
@@ -332,8 +374,7 @@ MainViewModel CreateWarningModel(string? settingsPath = null)
         Path.Combine(warningTestRoot, "log.txt"))!;
     var warningStore = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.HfPowerWarningSettingsStore")!,
         settingsPath ?? warningPath)!;
-    var model = (MainViewModel)Activator.CreateInstance(
-        typeof(MainViewModel), PrivateInstance, null, new[] { logStore, warningStore }, null)!;
+    var model = CreateIsolatedModel(logStore, warningStore);
     warningModels.Add(model);
     return model;
 }
@@ -789,8 +830,7 @@ MainViewModel CreateLog4OmModel(string path)
     var warningStore = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.HfPowerWarningSettingsStore")!,
         Path.Combine(log4OmTestRoot, "warning.txt"))!;
     var log4OmStore = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.Log4OmSettingsStore")!, path)!;
-    var model = (MainViewModel)Activator.CreateInstance(
-        typeof(MainViewModel), PrivateInstance, null, new[] { logStore, warningStore, log4OmStore }, null)!;
+    var model = CreateIsolatedModel(logStore, warningStore, log4OmStore);
     log4OmModels.Add(model);
     return model;
 }

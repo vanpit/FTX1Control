@@ -545,6 +545,7 @@
                     </StackPanel>
                     <Button.Flyout>
                         <Flyout Placement="BottomEdgeAlignedRight" FlyoutPresenterClasses="settings-popup">
+                            <ScrollViewer MaxHeight="600" VerticalScrollBarVisibility="Auto">
                             <StackPanel Spacing="10" MaxWidth="320">
                                 <CheckBox Content="{DynamicResource AlwaysOnTop}" IsChecked="{Binding IsAlwaysOnTop, Mode=TwoWay}" />
                                 <CheckBox Content="{DynamicResource CloseAfterPowerOff}" IsChecked="{Binding CloseAfterPowerOff, Mode=TwoWay}" />
@@ -557,6 +558,23 @@
                                     <TextBlock Grid.Column="1" Text="{Binding HfPowerWarningLimitReading}" MinWidth="45" TextAlignment="Right" VerticalAlignment="Center" />
                                 </Grid>
                                 <TextBlock Text="{Binding HfPowerWarningSettingsError}" IsVisible="{Binding HasHfPowerWarningSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
+                                <Border Height="1" Background="#40515D" />
+                                <TextBlock Text="{DynamicResource CallsignDisplaySettings}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
+                                    <StackPanel Spacing="4">
+                                        <TextBlock Text="{DynamicResource SerialPortLabel}" FontSize="10" FontWeight="Bold" />
+                                        <ComboBox ItemsSource="{Binding CallsignSerialPorts}" SelectedItem="{Binding SelectedCallsignPort, Mode=TwoWay}"
+                                                  DropDownOpened="OnCallsignComPortDropDownOpened" HorizontalAlignment="Stretch" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Spacing="4">
+                                        <TextBlock Text="{DynamicResource BaudRateLabel}" FontSize="10" FontWeight="Bold" />
+                                        <ComboBox ItemsSource="{Binding BaudRates}" SelectedItem="{Binding SelectedCallsignBaudRate, Mode=TwoWay}" HorizontalAlignment="Stretch" />
+                                    </StackPanel>
+                                </Grid>
+                                <Button Classes="detector" Content="{DynamicResource DisableCallsignDisplay}" Command="{Binding DisableCallsignSerialCommand}" />
+                                <TextBlock Text="{DynamicResource CallsignDisplayHelp}" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding CallsignSerialSettingsError}" IsVisible="{Binding HasCallsignSerialSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding CallsignSerialConnectionError}" IsVisible="{Binding HasCallsignSerialConnectionError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <Border Height="1" Background="#40515D" />
                                 <TextBlock Text="{DynamicResource Log4OmSettings}" FontWeight="SemiBold" TextWrapping="Wrap" />
                                 <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
@@ -581,6 +599,7 @@
                                 </StackPanel>
                                 <TextBlock Text="{Binding CatLogFileError}" IsVisible="{Binding HasCatLogFileError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                             </StackPanel>
+                            </ScrollViewer>
                         </Flyout>
                     </Button.Flyout>
                 </Button>

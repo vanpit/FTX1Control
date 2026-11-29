@@ -1,0 +1,46 @@
+using System;
+using System.IO;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace FTX1Control.Services;
+
+internal sealed record CallsignSerialSettings(string? PortName, int BaudRate);
+
+internal sealed class CallsignSerialSettingsStore
+{
+    private readonly string _path;
+    public CallsignSerialSettingsStore(string path) => _path = path;
+    public static CallsignSerialSettingsStore CreateDefault() => new(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FTX1Control", "callsign-serial.json"));
+
+    public CallsignSerialSettings Load()
+    {
+        string json;
+        try { json = File.ReadAllText(_path); }
+        catch (FileNotFoundException) { return new(null, 115200); }
+        catch (DirectoryNotFoundException) { return new(null, 115200); }
+
+        var settings = JsonSerializer.Deserialize<CallsignSerialSettings>(json);
+        if (settings is null || (settings.PortName is not null
+            && !Regex.IsMatch(settings.PortName, @"\ACOM[0-9]+\z", RegexOptions.IgnoreCase))
+            || settings.BaudRate <= 0)
+            throw new InvalidDataException("Invalid callsign serial settings.");
+        return settings;
+    }
+
+    public void Save(CallsignSerialSettings settings)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        var temporaryPath = $"{_path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(settings));
+            File.Move(temporaryPath, _path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
+        }
+    }
+}

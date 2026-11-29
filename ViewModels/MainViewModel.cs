@@ -588,11 +588,20 @@ public partial class MainViewModel : ViewModelBase
 
     internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore,
         Log4OmSettingsStore log4OmSettingsStore, CloseAfterPowerOffSettingsStore closeAfterPowerOffSettingsStore)
+        : this(catLogSettingsStore, hfPowerWarningSettingsStore, log4OmSettingsStore, closeAfterPowerOffSettingsStore,
+            CallsignSerialSettingsStore.CreateDefault())
+    {
+    }
+
+    internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore,
+        Log4OmSettingsStore log4OmSettingsStore, CloseAfterPowerOffSettingsStore closeAfterPowerOffSettingsStore,
+        CallsignSerialSettingsStore callsignSerialSettingsStore)
     {
         _catLogSettingsStore = catLogSettingsStore;
         _hfPowerWarningSettingsStore = hfPowerWarningSettingsStore;
         _log4OmSettingsStore = log4OmSettingsStore;
         _closeAfterPowerOffSettingsStore = closeAfterPowerOffSettingsStore;
+        _callsignSerialSettingsStore = callsignSerialSettingsStore;
         _selectedLanguageIndex = LanguageService.LoadPreferredLanguageIndex();
         LanguageService.SetLanguage(_selectedLanguageIndex, savePreference: false);
         try
@@ -664,6 +673,7 @@ public partial class MainViewModel : ViewModelBase
             _savedConnectionSettings = null;
         }
         RefreshInitialComPorts();
+        InitializeCallsignSerial();
     }
 
     partial void OnSelectedLanguageIndexChanged(int value)
@@ -675,6 +685,8 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(HfPowerWarningSettingsError));
         OnPropertyChanged(nameof(Log4OmSettingsError));
         OnPropertyChanged(nameof(CloseAfterPowerOffSettingsError));
+        OnPropertyChanged(nameof(CallsignSerialSettingsError));
+        OnPropertyChanged(nameof(CallsignSerialConnectionError));
         OnPropertyChanged(nameof(ConnectButtonText));
         OnPropertyChanged(nameof(CatLogAutoScrollButtonText));
         OnPropertyChanged(nameof(TransmitStatusText));
@@ -2798,12 +2810,14 @@ public partial class MainViewModel : ViewModelBase
         UpdatePinnedFrequencySelection(SubPinnedFrequencies, IsConnected ? _subFrequencyHz : null, _subModeCode);
     }
 
-    private static void UpdatePinnedFrequencySelection(ObservableCollection<PinnedFrequencyViewModel> frequencies, int? frequencyHz, char? modeCode)
+    private void UpdatePinnedFrequencySelection(ObservableCollection<PinnedFrequencyViewModel> frequencies, int? frequencyHz, char? modeCode)
     {
         foreach (var item in frequencies)
         {
             item.IsSelected = item.FrequencyHz == frequencyHz && item.ModeCode == modeCode;
         }
+        if (ReferenceEquals(frequencies, MainPinnedFrequencies))
+            UpdateCallsignSerial();
     }
 
     private async void SelectPinnedFrequency(int vfo, int frequencyHz, char modeCode)
@@ -3528,6 +3542,7 @@ public partial class MainViewModel : ViewModelBase
     public void Dispose()
     {
         _isDisposed = true;
+        DisposeCallsignSerial();
         CancelFrequencyRefresh();
         CancelRfPowerChange();
         _meterDetectorReadCompletion?.TrySetCanceled();

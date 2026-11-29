@@ -247,6 +247,12 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnCallsignComPortDropDownOpened(object? sender, EventArgs e)
+    {
+        if (DataContext is MainViewModel viewModel)
+            viewModel.RefreshCallsignSerialPorts();
+    }
+
     private async void OnChooseCatLogFolder(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
     {
         if (DataContext is not MainViewModel viewModel)

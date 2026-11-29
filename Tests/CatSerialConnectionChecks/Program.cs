@@ -1,11 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Ports;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Models;
+using FTX1Control.Services;
 
 static void Assert(bool condition, string message)
 {
@@ -31,6 +33,157 @@ static (CatSerialConnection Connection, SerialPort Port, List<string> Received) 
     connection.Connect("COM1", 4800);
     connection.EnableAutoInformation();
     return (connection, SerialPort.Last, received);
+}
+
+{
+    var expected = new byte[] { 0xA5, 0x01, 0x01, 0x06, 0x53, 0x51, 0x38, 0x4D, 0x53, 0x58, 0x1F };
+    var expectedFrequency = new byte[] { 0xA5, 0x01, 0x02, 0x0B, 0x31, 0x34, 0x34, 0x2E, 0x33, 0x30, 0x30, 0x20, 0x4D, 0x48, 0x7A, 0x87 };
+    var expectedClear = new byte[] { 0xA5, 0x01, 0x03, 0x00, 0x54 };
+    Assert(CallsignSerialConnection.CreateFrame("sq8msx").SequenceEqual(expected),
+        "Callsign frame does not match the protocol example.");
+    var frequencyExample = CallsignSerialConnection.CreateFrequencyFrame(144_300_000);
+    Assert(frequencyExample.SequenceEqual(expectedFrequency),
+        $"Frequency frame does not match the protocol example: {Convert.ToHexString(frequencyExample)}.");
+    var previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+    try
+    {
+        System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("pl-PL");
+        var frame = CallsignSerialConnection.CreateFrequencyFrame(7_100_001);
+        Assert(System.Text.Encoding.ASCII.GetString(frame, 4, frame[3]) == "7.100001 MHz",
+            "Frequency formatting lost Hz precision or used a localized decimal separator.");
+    }
+    finally { System.Globalization.CultureInfo.CurrentCulture = previousCulture; }
+    foreach (var invalid in new[] { "", "AB C", "é", "12345678901234567" })
+    {
+        try
+        {
+            CallsignSerialConnection.CreateFrame(invalid);
+            throw new InvalidOperationException("Invalid callsign was accepted.");
+        }
+        catch (ArgumentException) { }
+    }
+
+    SerialPort.AvailablePorts = Array.Empty<string>();
+    using var display = new CallsignSerialConnection();
+    var errors = new ConcurrentQueue<string>();
+    display.ErrorChanged += errors.Enqueue;
+    display.Update("COM12", 115200, "sq8msx", 144_300_000);
+    await WaitFor(() => errors.Any(error => error.Contains("COM12", StringComparison.Ordinal)));
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    display.Update("COM12", 115200, "sq8msx", 144_300_000);
+    await WaitFor(() => SerialPort.Last is { PortName: "COM12" } && SerialPort.Last.ByteWrites.Length == 2);
+    var firstPort = SerialPort.Last;
+    Assert(firstPort.ByteWrites[0].SequenceEqual(expected), "Incorrect callsign bytes were sent.");
+    Assert(firstPort.ByteWrites[1].SequenceEqual(expectedFrequency), "Incorrect frequency bytes were sent.");
+    display.Update("COM12", 115200, "K1ABC", 7_100_001);
+    await WaitFor(() => firstPort.ByteWrites.Length == 4);
+    Assert(firstPort.ByteWrites[2].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
+        && firstPort.ByteWrites[3].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_100_001)),
+        "Changing the selection did not send both current values.");
+    display.Update("COM12", 115200, "BAD CALL", 7_200_000);
+    await WaitFor(() => errors.Any(error => error.Contains("A-Z", StringComparison.Ordinal)));
+    Assert(firstPort.ByteWrites.Length == 5
+        && firstPort.ByteWrites[4].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_200_000)),
+        "An invalid callsign prevented sending the frequency or was sent itself.");
+    display.Update("COM12", 115200, null, 7_300_000);
+    await WaitFor(() => firstPort.ByteWrites.Length == 6);
+    Assert(firstPort.ByteWrites[5].SequenceEqual(expectedClear),
+        "Hiding the callsign did not clear both entries with the protocol frame.");
+    display.Update("COM12", 115200, null, 7_400_000);
+    await Task.Delay(2200);
+    Assert(firstPort.ByteWrites.Length == 6, "An empty callsign resent clear or displayed a frequency.");
+    display.Update("COM12", 115200, "K1ABC", 7_100_001);
+    await WaitFor(() => firstPort.ByteWrites.Length == 8);
+    SerialPort.AvailablePorts = Array.Empty<string>();
+    display.Update("COM12", 115200, "K1ABC", 7_100_001);
+    await WaitFor(() => !firstPort.IsOpen);
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    display.Update("COM12", 115200, "K1ABC", 7_100_001);
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, firstPort) && SerialPort.Last.ByteWrites.Length == 2);
+    var secondPort = SerialPort.Last;
+    Assert(secondPort.ByteWrites[0].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
+        && secondPort.ByteWrites[1].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_100_001)),
+        "Current callsign and frequency were not resent after reconnecting.");
+    display.Update("COM12", 115200, null, null);
+    await WaitFor(() => secondPort.ByteWrites.Length == 3);
+    Assert(secondPort.ByteWrites[2].SequenceEqual(expectedClear), "Deselecting did not clear the display.");
+    SerialPort.AvailablePorts = Array.Empty<string>();
+    display.Update("COM12", 115200, null, null);
+    await WaitFor(() => !secondPort.IsOpen);
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    display.Update("COM12", 115200, null, null);
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, secondPort) && SerialPort.Last.ByteWrites.Length == 1);
+    var thirdPort = SerialPort.Last;
+    Assert(thirdPort.ByteWrites[0].SequenceEqual(expectedClear), "Reconnect did not restore the cleared state.");
+    display.Update("COM12", 115200, "K1ABC", 7_100_001);
+    await WaitFor(() => thirdPort.ByteWrites.Length == 3);
+    Assert(thirdPort.ByteWrites[1].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
+        && thirdPort.ByteWrites[2].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_100_001)),
+        "Restoring the same selection after clearing did not resend both entries.");
+    thirdPort.BeforeByteWrite = _ => throw new System.IO.IOException("Clear write failed");
+    display.Update("COM12", 115200, null, null);
+    await WaitFor(() => !thirdPort.IsOpen);
+    display.Update("COM12", 115200, null, null);
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, thirdPort) && SerialPort.Last.ByteWrites.Length == 1);
+    var fourthPort = SerialPort.Last;
+    Assert(fourthPort.ByteWrites[0].SequenceEqual(expectedClear), "Failed clear was not retried on reconnect.");
+    display.Update(null, 115200, null, null);
+    await WaitFor(() => !fourthPort.IsOpen);
+    SerialPort.AvailablePorts = Array.Empty<string>();
+}
+
+{
+    var clear = new byte[] { 0xA5, 0x01, 0x03, 0x00, 0x54 };
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    var display = new CallsignSerialConnection();
+    display.Update("COM12", 115200, "K1ABC", 7_100_000);
+    await WaitFor(() => SerialPort.Last is { PortName: "COM12", IsOpen: true } && SerialPort.Last.ByteWrites.Length == 2);
+    var port = SerialPort.Last;
+    display.Dispose();
+    Assert(!port.IsOpen && port.ByteWrites.Length == 3 && port.ByteWrites[2].SequenceEqual(clear),
+        "Closing did not send the clear frame before closing the port.");
+    display.Dispose();
+    Assert(port.ByteWrites.Length == 3, "Disposing twice sent another clear frame.");
+
+    var emptyDisplay = new CallsignSerialConnection();
+    emptyDisplay.Update("COM12", 115200, null, null);
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, port) && SerialPort.Last.ByteWrites.Length == 1);
+    var emptyPort = SerialPort.Last;
+    emptyDisplay.Dispose();
+    Assert(!emptyPort.IsOpen && emptyPort.ByteWrites.Length == 2 && emptyPort.ByteWrites[1].SequenceEqual(clear),
+        "Closing an already empty display did not send a clear frame.");
+
+    var pendingDisplay = new CallsignSerialConnection();
+    pendingDisplay.Update("COM12", 115200, "K1ABC", 7_100_000);
+    pendingDisplay.Dispose();
+    var pendingPort = SerialPort.Last;
+    Assert(!ReferenceEquals(pendingPort, emptyPort) && !pendingPort.IsOpen
+        && pendingPort.ByteWrites.Last().SequenceEqual(clear),
+        "Closing while connection was pending did not clear the display.");
+
+    var failedDisplay = new CallsignSerialConnection();
+    var errors = new ConcurrentQueue<string>();
+    failedDisplay.ErrorChanged += errors.Enqueue;
+    failedDisplay.Update("COM12", 115200, "K1ABC", 7_100_000);
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, pendingPort) && SerialPort.Last.ByteWrites.Length == 2);
+    var failedPort = SerialPort.Last;
+    failedPort.BeforeByteWrite = _ => throw new System.IO.IOException("Shutdown clear failed");
+    failedDisplay.Dispose();
+    Assert(!failedPort.IsOpen && errors.Any(error => error.Contains("Shutdown clear failed", StringComparison.Ordinal)),
+        "Failure to clear on shutdown was not reported.");
+    SerialPort.AvailablePorts = Array.Empty<string>();
+}
+
+{
+    var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "display.json");
+    var settings = new CallsignSerialSettingsStore(path);
+    Assert(settings.Load() == new CallsignSerialSettings(null, 115200), "Default display settings are incorrect.");
+    settings.Save(new CallsignSerialSettings("COM12", 9600));
+    Assert(settings.Load() == new CallsignSerialSettings("COM12", 9600), "Display settings did not round-trip.");
+    settings.Save(new CallsignSerialSettings(null, 9600));
+    Assert(settings.Load() == new CallsignSerialSettings(null, 9600), "Disabled display settings did not round-trip.");
+    System.IO.File.Delete(path);
+    System.IO.Directory.Delete(System.IO.Path.GetDirectoryName(path)!);
 }
 
 {

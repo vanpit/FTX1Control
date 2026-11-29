@@ -12,6 +12,9 @@
             <x:String x:Key="AlwaysOnTop">Zawsze na wierzchu</x:String>
             <x:String x:Key="HfPowerWarningLimit">Limit ostrzegawczy mocy KF (DATA-U)</x:String>
             <x:String x:Key="HfPowerOverLimit">PONAD LIMIT</x:String>
+            <x:String x:Key="CallsignDisplaySettings">Wyświetlacz znaku i częstotliwości</x:String>
+            <x:String x:Key="DisableCallsignDisplay">Wyłącz port wyświetlacza</x:String>
+            <x:String x:Key="CallsignDisplayHelp">Wybrana przypięta częstotliwość MAIN VFO i jej znak (1–16 znaków A–Z, 0–9, / lub -). Wyświetlacz jest czyszczony, gdy znak znika oraz przy zamykaniu programu.</x:String>
             <x:String x:Key="CatLogFolder">Folder logów CAT</x:String>
             <x:String x:Key="CatLogFolderUnset">Brak folderu — zapis wyłączony</x:String>
             <x:String x:Key="ChooseCatLogFolder">Wybierz folder</x:String>
