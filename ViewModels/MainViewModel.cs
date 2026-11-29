@@ -193,6 +193,13 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private int _selectedTuningSpeed = -1;
 
+    public IReadOnlyList<TuningSpeedOption> TuningSpeedOptions { get; } = new TuningSpeedOption[]
+    {
+        new("Wolne", "Slow"),
+        new("Normalne", "Normal"),
+        new("Szybkie", "Fast")
+    };
+
     [ObservableProperty]
     private string _powerOutputReading = "-- W";
 
@@ -684,6 +691,7 @@ public partial class MainViewModel : ViewModelBase
     {
         LanguageService.SetLanguage(value, savePreference: true);
         foreach (var color in CallsignColors) color.NotifyLanguageChanged();
+        foreach (var option in TuningSpeedOptions) option.NotifyLanguageChanged();
         OnPropertyChanged(nameof(ConnectionStatus));
         OnPropertyChanged(nameof(StatusMessage));
         OnPropertyChanged(nameof(CatLogFileError));

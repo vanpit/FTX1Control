@@ -743,6 +743,7 @@
                     <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <TextBlock Text="{DynamicResource TuningSpeedLabel}" FontSize="10" FontWeight="Bold" Foreground="#98A8A2" VerticalAlignment="Center" />
                         <ComboBox Width="140"
+                                  ItemsSource="{Binding TuningSpeedOptions}"
                                   SelectedIndex="{Binding SelectedTuningSpeed, Mode=TwoWay}"
                                   IsEnabled="{Binding IsConnected}"
                                   Height="32"
@@ -751,9 +752,11 @@
                                   Padding="8,2"
                                   VerticalAlignment="Center"
                                   ToolTip.Tip="{DynamicResource TuningSpeedTip}">
-                            <ComboBoxItem Content="{DynamicResource TuningSpeedSlow}" />
-                            <ComboBoxItem Content="{DynamicResource TuningSpeedNormal}" />
-                            <ComboBoxItem Content="{DynamicResource TuningSpeedFast}" />
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate x:DataType="vm:TuningSpeedOption">
+                                    <TextBlock Text="{Binding Name}" />
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
                         </ComboBox>
                     </StackPanel>
                 </Grid>

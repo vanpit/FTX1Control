@@ -11,6 +11,8 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
+using Avalonia.Controls;
+using Avalonia.Data;
 using Avalonia.Media;
 using FTX1Control.Models;
 using FTX1Control.Services;
@@ -52,6 +54,34 @@ var wasEnglish = LanguageService.IsEnglish;
 try
 {
     LanguageService.SetLanguage(0, savePreference: false);
+    var tuningSelector = new ComboBox { ItemsSource = viewModel.TuningSpeedOptions };
+    tuningSelector.Bind(ComboBox.SelectedIndexProperty, new Binding(nameof(MainViewModel.SelectedTuningSpeed))
+    {
+        Source = viewModel,
+        Mode = BindingMode.TwoWay
+    });
+    var tuningNames = new[] { ("Wolne", "Slow"), ("Normalne", "Normal"), ("Szybkie", "Fast") };
+    for (var index = 0; index < tuningNames.Length; index++)
+    {
+        viewModel.SelectedTuningSpeed = index;
+        var selectedLabel = new TextBlock();
+        selectedLabel.Bind(TextBlock.TextProperty, new Binding(nameof(TuningSpeedOption.Name))
+        {
+            Source = tuningSelector.SelectionBoxItem
+        });
+        Assert(selectedLabel.Text == tuningNames[index].Item1, "Selected tuning speed was not shown in Polish.");
+        LanguageService.SetLanguage(1, savePreference: false);
+        foreach (var option in viewModel.TuningSpeedOptions) option.NotifyLanguageChanged();
+        Assert(selectedLabel.Text == tuningNames[index].Item2 && tuningSelector.SelectedIndex == index
+            && viewModel.SelectedTuningSpeed == index, "Language change did not update the selected tuning speed.");
+        LanguageService.SetLanguage(0, savePreference: false);
+        foreach (var option in viewModel.TuningSpeedOptions) option.NotifyLanguageChanged();
+        Assert(selectedLabel.Text == tuningNames[index].Item1 && tuningSelector.SelectedIndex == index,
+            "Selected tuning speed did not return to Polish.");
+    }
+    viewModel.SelectedTuningSpeed = -1;
+    Console.WriteLine("Tuning speed localization checks passed.");
+    if (args.Contains("--tuning-speed-localization-only")) return;
     Assert(viewModel.PrefixColor.Value == 0xFF && viewModel.DigitsColor.Value == 0xFF
         && viewModel.SuffixColor.Value == 0xFF, "New callsign colors should default to white.");
     viewModel.PrefixColor = viewModel.CallsignColors.Single(color => color.Value == 0xE0);
