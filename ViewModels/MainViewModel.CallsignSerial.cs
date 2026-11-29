@@ -27,6 +27,20 @@ public partial class MainViewModel
     private string _callsignSerialConnectionError = string.Empty;
     private bool _refreshingCallsignPorts;
     private bool _callsignSerialInitialized;
+    private bool _isCallsignSerialConnected;
+
+    public bool IsCallsignSerialConnected
+    {
+        get => _isCallsignSerialConnected;
+        private set
+        {
+            if (SetProperty(ref _isCallsignSerialConnected, value))
+                OnPropertyChanged(nameof(ConnectionIndicatorDeviceText));
+        }
+    }
+
+    public string ConnectionIndicatorDeviceText =>
+        IsCallsignSerialConnected ? "FTX-1 + TERM" : "FTX-1";
 
     public ObservableCollection<string> CallsignSerialPorts { get; } = new();
     public string? SelectedCallsignPort
@@ -73,6 +87,7 @@ public partial class MainViewModel
     private void InitializeCallsignSerial()
     {
         _callsignSerial.ErrorChanged += OnCallsignSerialErrorChanged;
+        _callsignSerial.ConnectionStateChanged += OnCallsignSerialConnectionStateChanged;
         MainPinnedFrequencies.CollectionChanged += OnMainPinnedFrequenciesChanged;
         try
         {
@@ -168,11 +183,17 @@ public partial class MainViewModel
         if (!_isDisposed) CallsignSerialConnectionError = error;
     });
 
+    private void OnCallsignSerialConnectionStateChanged(bool isConnected) => Dispatcher.UIThread.Post(() =>
+    {
+        if (!_isDisposed) IsCallsignSerialConnected = isConnected;
+    });
+
     private void DisposeCallsignSerial()
     {
         MainPinnedFrequencies.CollectionChanged -= OnMainPinnedFrequenciesChanged;
         foreach (var item in _observedMainFrequencies) item.PropertyChanged -= OnMainPinnedFrequencyChanged;
         _callsignSerial.ErrorChanged -= OnCallsignSerialErrorChanged;
+        _callsignSerial.ConnectionStateChanged -= OnCallsignSerialConnectionStateChanged;
         _callsignSerial.Dispose();
     }
 }

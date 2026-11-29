@@ -507,7 +507,11 @@
                                 <Path Data="M3,3 L21,21" Stroke="{Binding ConnectionIndicatorBrush}" StrokeThickness="2" StrokeLineCap="Round" IsVisible="{Binding !IsConnected}" />
                             </Grid>
                         </Viewbox>
-                        <TextBlock Text="{Binding ConnectionStatus}" FontSize="11" FontWeight="Bold" VerticalAlignment="Center" />
+                        <StackPanel Spacing="1" VerticalAlignment="Center">
+                            <TextBlock Text="{Binding ConnectionStatus}" FontSize="11" FontWeight="Bold" />
+                            <TextBlock Text="{Binding ConnectionIndicatorDeviceText}" FontSize="9" Foreground="#98A8A2"
+                                       IsVisible="{Binding IsConnected}" />
+                        </StackPanel>
                     </StackPanel>
                 </Border>
                 <ComboBox Width="140" Height="44" SelectedIndex="{Binding SelectedLanguageIndex, Mode=TwoWay}" VerticalAlignment="Center">

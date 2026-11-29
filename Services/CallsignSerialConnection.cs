@@ -23,6 +23,7 @@ internal sealed class CallsignSerialConnection : IDisposable
     private bool _disposed;
 
     public event Action<string>? ErrorChanged;
+    public event Action<bool>? ConnectionStateChanged;
 
     public CallsignSerialConnection() => _worker = Task.Run(Run);
 
@@ -81,6 +82,7 @@ internal sealed class CallsignSerialConnection : IDisposable
     private void Run()
     {
         SerialPort? port = null;
+        bool isConnected = false;
         string? lastSent = null;
         int? lastSentFrequencyHz = null;
         bool clearSent = false;
@@ -112,6 +114,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                     {
                         port.Dispose();
                         port = null;
+                        SetConnectionState(ref isConnected, false);
                         lastSent = null;
                         lastSentFrequencyHz = null;
                         clearSent = false;
@@ -127,6 +130,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                         {
                             port = new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One) { WriteTimeout = 1000 };
                             port.Open();
+                            SetConnectionState(ref isConnected, true);
                             lastSent = null;
                             lastSentFrequencyHz = null;
                             clearSent = false;
@@ -187,6 +191,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                     error = $"Błąd portu wyświetlacza: {exception.Message}";
                     port?.Dispose();
                     port = null;
+                    SetConnectionState(ref isConnected, false);
                     lastSent = null;
                     lastSentFrequencyHz = null;
                     clearSent = false;
@@ -205,7 +210,15 @@ internal sealed class CallsignSerialConnection : IDisposable
         finally
         {
             port?.Dispose();
+            SetConnectionState(ref isConnected, false);
         }
+    }
+
+    private void SetConnectionState(ref bool isConnected, bool value)
+    {
+        if (isConnected == value) return;
+        isConnected = value;
+        ConnectionStateChanged?.Invoke(value);
     }
 
     public void Dispose()
