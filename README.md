@@ -1,0 +1,56 @@
+# FTX-1 CAT Control
+
+FTX-1 CAT Control is a desktop control panel for the Yaesu FTX-1 transceiver.
+It uses a serial CAT connection to display radio status and provide convenient
+access to frequently used controls.
+
+> **Work in progress:** This project is under active development. Features and
+> behavior may change.
+
+## Screenshot
+
+![FTX-1 CAT Control panel](screenshots/ftx1-control.png)
+
+## Features
+
+- Connect to the radio over a detected Silicon Labs serial port, with selectable
+  baud rate and a live CAT status log. File logging is optional.
+- Monitor the MAIN and SUB VFO frequencies, modes, receive signal strength,
+  and transmit/receive status.
+- Adjust transmit power, D-LEVEL, noise blanker (NB), digital noise reduction
+  (DNR), and the function assigned to the FUNC knob.
+- View transmit meters for estimated output power and SWR, and ALC; select
+  AVG or PEAK metering and request antenna tuning on supported frequencies.
+- Select the radio's MAIN and SUB meters, adjust or mute each VFO's audio,
+  and pin frequencies with their modes for quick recall.
+- Associate callsigns with pinned frequencies and send a callsign to Log4OM 2
+  using its remote control interface.
+- Configure an HF transmit power warning for DATA-U mode, switch between
+  English and Polish, keep the window on top, and power off the radio from the
+  application.
+
+## HDMI LCD terminal
+
+The application works with an HDMI LCD terminal project built around the
+**Tang Nano 20K** FPGA board. Configure the terminal's serial port in
+**Settings → Callsign and frequency display** to show the selected pinned
+MAIN VFO frequency and callsign on the terminal.
+
+## Getting started
+
+The application is built with Avalonia and .NET 10. CAT port discovery currently
+requires Windows.
+
+1. Install the .NET 10 SDK and the appropriate Silicon Labs USB serial driver.
+2. Connect the FTX-1 to the computer and turn it on.
+3. From the repository directory, run:
+
+   ```sh
+   dotnet run --project FTX1Control.csproj
+   ```
+
+4. Select the radio's detected serial port and matching baud rate, then select
+   **Connect**. The language can be changed to English from the top bar.
+
+The displayed output power and SWR readings are estimates; consult the radio
+and suitable external instruments when accurate measurements are required.
