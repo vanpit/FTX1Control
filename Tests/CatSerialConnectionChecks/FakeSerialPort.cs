@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -16,6 +17,7 @@ public sealed class SerialPort : IDisposable
     private readonly object _gate = new();
     private readonly List<string> _writes = new();
     private string _input = string.Empty;
+    private readonly Queue<byte> _byteInput = new();
 
     public SerialPort(string name, int rate, Parity parity, int bits, StopBits stopBits)
     {
@@ -25,6 +27,8 @@ public sealed class SerialPort : IDisposable
     }
     public static SerialPort Last { get; private set; } = null!;
     public static string[] AvailablePorts { get; set; } = Array.Empty<string>();
+    public static byte[]? DeviceIdResponse { get; set; } =
+        new byte[] { 0xA5, 0x01, 0x84, 0x14, 0x54, 0x41, 0x4E, 0x47, 0x2D, 0x48, 0x44, 0x4D, 0x49, 0x2D, 0x52, 0x41, 0x44, 0x49, 0x4F, 0x2D, 0x54, 0x45, 0x52, 0x4D, 0xD0 };
     public static string[] GetPortNames() => AvailablePorts;
     public string PortName { get; }
     public int BaudRate { get; }
@@ -61,9 +65,44 @@ public sealed class SerialPort : IDisposable
         {
             _byteWrites.Add(bytes);
         }
+
+        if (bytes.SequenceEqual(new byte[] { 0xA5, 0x01, 0x04, 0x00, 0x3F })
+            && DeviceIdResponse is byte[] response)
+        {
+            Inject(response);
+        }
     }
 
     public void LoseConnection() => IsOpen = false;
+
+    public void DiscardInBuffer()
+    {
+        lock (_gate) _byteInput.Clear();
+    }
+
+    public int Read(byte[] buffer, int offset, int count)
+    {
+        lock (_gate)
+        {
+            while (_byteInput.Count == 0)
+            {
+                if (!Monitor.Wait(_gate, ReadTimeout)) throw new TimeoutException();
+            }
+
+            var bytesRead = Math.Min(count, _byteInput.Count);
+            for (var i = 0; i < bytesRead; i++) buffer[offset + i] = _byteInput.Dequeue();
+            return bytesRead;
+        }
+    }
+
+    private void Inject(byte[] bytes)
+    {
+        lock (_gate)
+        {
+            foreach (var value in bytes) _byteInput.Enqueue(value);
+            Monitor.PulseAll(_gate);
+        }
+    }
 
     public string[] Writes
     {
