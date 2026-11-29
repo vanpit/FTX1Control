@@ -33,7 +33,7 @@
             <x:String x:Key="TransmitPowerTitle">MOC NADAWANIA</x:String>
             <x:String x:Key="AmateurBand">PASMO</x:String>
             <x:String x:Key="SettingsTitle">USTAWIENIA</x:String>
-            <x:String x:Key="TuningSpeedLabel">Strojenie</x:String>
+            <x:String x:Key="TuningSpeedLabel">STROJENIE</x:String>
             <x:String x:Key="TuningSpeedTip">FN: Normalne 0, Wolne 1, Szybkie 2</x:String>
             <x:String x:Key="TuningSpeedSlow">Wolne</x:String>
             <x:String x:Key="TuningSpeedNormal">Normalne</x:String>

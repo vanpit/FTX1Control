@@ -48,7 +48,7 @@ public static class LanguageService
         ("TransmitPowerTitle", "MOC NADAWANIA", "TRANSMIT POWER"),
         ("AmateurBand", "PASMO", "BAND"),
         ("SettingsTitle", "USTAWIENIA", "SETTINGS"),
-        ("TuningSpeedLabel", "Strojenie", "DIAL SPEED"),
+        ("TuningSpeedLabel", "STROJENIE", "DIAL SPEED"),
         ("TuningSpeedTip", "FN: Normalne 0, Wolne 1, Szybkie 2", "FN: Normal 0, Slow 1, Fast 2"),
         ("TuningSpeedSlow", "Wolne", "Slow"),
         ("TuningSpeedNormal", "Normalne", "Normal"),
