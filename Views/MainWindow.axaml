@@ -545,8 +545,8 @@
                     </StackPanel>
                     <Button.Flyout>
                         <Flyout Placement="BottomEdgeAlignedRight" FlyoutPresenterClasses="settings-popup">
-                            <ScrollViewer MaxHeight="600" VerticalScrollBarVisibility="Auto">
-                            <StackPanel Spacing="10" MaxWidth="320">
+                            <ScrollViewer Width="360" MaxHeight="600" VerticalScrollBarVisibility="Auto">
+                            <StackPanel Spacing="10" Margin="0,0,12,0">
                                 <CheckBox Content="{DynamicResource AlwaysOnTop}" IsChecked="{Binding IsAlwaysOnTop, Mode=TwoWay}" />
                                 <CheckBox Content="{DynamicResource CloseAfterPowerOff}" IsChecked="{Binding CloseAfterPowerOff, Mode=TwoWay}" />
                                 <TextBlock Text="{Binding CloseAfterPowerOffSettingsError}" IsVisible="{Binding HasCloseAfterPowerOffSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
