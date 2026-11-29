@@ -149,6 +149,11 @@ static (CatSerialConnection Connection, SerialPort Port, List<string> Received) 
     Assert(thirdPort.ByteWrites[2].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
         && thirdPort.ByteWrites[3].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_100_001)),
         "Restoring the same selection after clearing did not resend both entries.");
+    display.RequestResend();
+    await WaitFor(() => thirdPort.ByteWrites.Length == 6);
+    Assert(thirdPort.ByteWrites[4].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
+        && thirdPort.ByteWrites[5].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_100_001)),
+        "An explicit resend did not resend both unchanged entries.");
     thirdPort.BeforeByteWrite = _ => throw new System.IO.IOException("Clear write failed");
     display.Update("COM12", 115200, null, null);
     await WaitFor(() => !thirdPort.IsOpen);
@@ -386,6 +391,43 @@ foreach (var isPeak in new[] { false, true })
         _ = port.Inject("RM4001000;");
         await Task.WhenAll(meter, next);
         Assert(port.Writes.Contains("AG0042;"), "A command did not continue after the meter response.");
+    }
+}
+
+{
+    var (connection, port, received) = Create();
+    using (connection)
+    {
+        Assert(CatSerialConnection.TryParseTuningSpeed("FN0", out var normalSpeed) && normalSpeed == 0,
+            "The normal tuning speed was not parsed.");
+        Assert(CatSerialConnection.TryParseTuningSpeed("FN1", out var slowSpeed) && slowSpeed == 1,
+            "The slow tuning speed was not parsed.");
+        Assert(CatSerialConnection.TryParseTuningSpeed("FN2", out var fastSpeed) && fastSpeed == 2,
+            "The fast tuning speed was not parsed.");
+        Assert(!CatSerialConnection.TryParseTuningSpeed("FN3", out _)
+            && !CatSerialConnection.TryParseTuningSpeed("FN", out _)
+            && !CatSerialConnection.TryParseTuningSpeed("EX0306010", out _),
+            "An unsupported or malformed tuning speed was accepted.");
+
+        var read = Task.Run(connection.ReadTuningSpeed);
+        await WaitFor(() => port.Writes.Contains("FN;"));
+        _ = port.Inject("FN2;");
+        Assert(await read == 2, "The CAT tuning speed query returned the wrong value.");
+
+        connection.SetTuningSpeed(1);
+        Assert(port.Writes.Last() == "FN1;", "The slow tuning speed command was incorrect.");
+        _ = port.Inject("FN0;");
+        await WaitFor(() =>
+        {
+            lock (received) return received.Contains("FN0");
+        });
+
+        try
+        {
+            connection.SetTuningSpeed(3);
+            throw new InvalidOperationException("An unsupported tuning speed was accepted.");
+        }
+        catch (ArgumentOutOfRangeException) { }
     }
 }
 

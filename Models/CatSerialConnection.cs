@@ -298,6 +298,50 @@ public sealed class CatSerialConnection : IDisposable
         return false;
     }
 
+    public int ReadTuningSpeed()
+    {
+        lock (_sync)
+        {
+            var response = Query("FN;");
+            if (!TryParseTuningSpeed(response, out var speedCode))
+            {
+                throw new InvalidDataException($"Nieoczekiwana odpowiedź CAT szybkości strojenia: {response};");
+            }
+
+            return speedCode;
+        }
+    }
+
+    public void SetTuningSpeed(int speedCode)
+    {
+        if (speedCode is < 0 or > 2)
+        {
+            throw new ArgumentOutOfRangeException(nameof(speedCode));
+        }
+
+        lock (_sync)
+        {
+            var serialPort = GetOpenPort();
+            var frame = $"FN{speedCode};";
+            LogFrame("TX", frame);
+            serialPort.Write(frame);
+        }
+    }
+
+    public static bool TryParseTuningSpeed(string response, out int speedCode)
+    {
+        speedCode = 0;
+        if (response.Length != 3
+            || !response.StartsWith("FN", StringComparison.OrdinalIgnoreCase)
+            || response[2] is not (>= '0' and <= '2'))
+        {
+            return false;
+        }
+
+        speedCode = response[2] - '0';
+        return true;
+    }
+
     public void RequestDigitalNoiseReductionLevel()
     {
         lock (_sync)

@@ -688,7 +688,7 @@
                         <TextBlock Text="{DynamicResource HfPowerOverLimit}" Foreground="#FFDC00" FontSize="12" FontWeight="Bold" />
                     </StackPanel>
                 </Grid>
-                <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,Auto,Auto" ColumnSpacing="32">
+                <Grid Grid.Row="3" ColumnDefinitions="Auto,Auto,Auto,Auto,Auto" ColumnSpacing="32">
                     <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <TextBlock Text="D-LEVEL" FontSize="10" FontWeight="Bold" Foreground="#98A8A2" VerticalAlignment="Center" />
                         <StackPanel Orientation="Horizontal" Spacing="4">
@@ -724,6 +724,22 @@
                                   FontSize="10"
                                   Padding="8,2"
                                   VerticalAlignment="Center" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                        <TextBlock Text="{DynamicResource TuningSpeedLabel}" FontSize="10" FontWeight="Bold" Foreground="#98A8A2" VerticalAlignment="Center" />
+                        <ComboBox Width="140"
+                                  SelectedIndex="{Binding SelectedTuningSpeed, Mode=TwoWay}"
+                                  IsEnabled="{Binding IsConnected}"
+                                  Height="32"
+                                  MinHeight="32"
+                                  FontSize="10"
+                                  Padding="8,2"
+                                  VerticalAlignment="Center"
+                                  ToolTip.Tip="{DynamicResource TuningSpeedTip}">
+                            <ComboBoxItem Content="{DynamicResource TuningSpeedSlow}" />
+                            <ComboBoxItem Content="{DynamicResource TuningSpeedNormal}" />
+                            <ComboBoxItem Content="{DynamicResource TuningSpeedFast}" />
+                        </ComboBox>
                     </StackPanel>
                 </Grid>
             </Grid>

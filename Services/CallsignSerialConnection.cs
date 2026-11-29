@@ -26,6 +26,7 @@ internal sealed class CallsignSerialConnection : IDisposable
     private int _baudRate = 115200;
     private string? _callsign;
     private int? _frequencyHz;
+    private bool _resendRequested;
     private bool _disposed;
 
     public event Action<string>? ErrorChanged;
@@ -42,6 +43,16 @@ internal sealed class CallsignSerialConnection : IDisposable
             _baudRate = baudRate;
             _callsign = callsign;
             _frequencyHz = frequencyHz;
+            _changed.Set();
+        }
+    }
+
+    public void RequestResend()
+    {
+        lock (_sync)
+        {
+            if (_disposed) return;
+            _resendRequested = true;
             _changed.Set();
         }
     }
@@ -175,6 +186,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                 int? frequencyHz;
                 int baudRate;
                 bool shuttingDown;
+                bool resendRequested;
                 lock (_sync)
                 {
                     shuttingDown = _disposed;
@@ -182,8 +194,15 @@ internal sealed class CallsignSerialConnection : IDisposable
                     baudRate = _baudRate;
                     callsign = shuttingDown ? null : _callsign;
                     frequencyHz = shuttingDown ? null : _frequencyHz;
+                    resendRequested = _resendRequested;
+                    _resendRequested = false;
                 }
                 if (shuttingDown) clearSent = false;
+                if (resendRequested)
+                {
+                    lastSent = null;
+                    lastSentFrequencyHz = null;
+                }
 
                 string error = string.Empty;
                 try

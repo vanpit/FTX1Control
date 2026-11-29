@@ -20,7 +20,7 @@ public partial class MainViewModel
 {
     private readonly CallsignSerialSettingsStore _callsignSerialSettingsStore;
     private readonly CallsignSerialConnection _callsignSerial = new();
-    private readonly HashSet<PinnedFrequencyViewModel> _observedMainFrequencies = new();
+    private readonly HashSet<PinnedFrequencyViewModel> _observedPinnedFrequencies = new();
     private string? _selectedCallsignPort;
     private string _selectedCallsignBaudRate = "115200";
     private string _callsignSerialSettingsError = string.Empty;
@@ -89,6 +89,7 @@ public partial class MainViewModel
         _callsignSerial.ErrorChanged += OnCallsignSerialErrorChanged;
         _callsignSerial.ConnectionStateChanged += OnCallsignSerialConnectionStateChanged;
         MainPinnedFrequencies.CollectionChanged += OnMainPinnedFrequenciesChanged;
+        SubPinnedFrequencies.CollectionChanged += OnSubPinnedFrequenciesChanged;
         try
         {
             var settings = _callsignSerialSettingsStore.Load();
@@ -153,27 +154,39 @@ public partial class MainViewModel
 
     private void UpdateCallsignSerial()
     {
-        var selected = MainPinnedFrequencies.FirstOrDefault(item => item.IsSelected);
+        var selected = TransmitVfo switch
+        {
+            0 => MainPinnedFrequencies.FirstOrDefault(item => item.IsSelected),
+            1 => SubPinnedFrequencies.FirstOrDefault(item => item.IsSelected),
+            _ => null
+        };
         _callsignSerial.Update(SelectedCallsignPort,
             int.Parse(SelectedCallsignBaudRate, CultureInfo.InvariantCulture),
             selected?.IsCallSignDisplayVisible == true ? selected.CallSign : null, selected?.FrequencyHz);
     }
 
     private void OnMainPinnedFrequenciesChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        => OnPinnedFrequenciesChanged();
+
+    private void OnSubPinnedFrequenciesChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        => OnPinnedFrequenciesChanged();
+
+    private void OnPinnedFrequenciesChanged()
     {
-        foreach (var item in _observedMainFrequencies.Except(MainPinnedFrequencies).ToArray())
+        var pinnedFrequencies = MainPinnedFrequencies.Concat(SubPinnedFrequencies).ToHashSet();
+        foreach (var item in _observedPinnedFrequencies.Except(pinnedFrequencies).ToArray())
         {
-            item.PropertyChanged -= OnMainPinnedFrequencyChanged;
-            _observedMainFrequencies.Remove(item);
+            item.PropertyChanged -= OnPinnedFrequencyChanged;
+            _observedPinnedFrequencies.Remove(item);
         }
-        foreach (var item in MainPinnedFrequencies)
+        foreach (var item in pinnedFrequencies)
         {
-            if (_observedMainFrequencies.Add(item)) item.PropertyChanged += OnMainPinnedFrequencyChanged;
+            if (_observedPinnedFrequencies.Add(item)) item.PropertyChanged += OnPinnedFrequencyChanged;
         }
         UpdateCallsignSerial();
     }
 
-    private void OnMainPinnedFrequencyChanged(object? sender, PropertyChangedEventArgs e)
+    private void OnPinnedFrequencyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(PinnedFrequencyViewModel.CallSign)) UpdateCallsignSerial();
     }
@@ -191,7 +204,8 @@ public partial class MainViewModel
     private void DisposeCallsignSerial()
     {
         MainPinnedFrequencies.CollectionChanged -= OnMainPinnedFrequenciesChanged;
-        foreach (var item in _observedMainFrequencies) item.PropertyChanged -= OnMainPinnedFrequencyChanged;
+        SubPinnedFrequencies.CollectionChanged -= OnSubPinnedFrequenciesChanged;
+        foreach (var item in _observedPinnedFrequencies) item.PropertyChanged -= OnPinnedFrequencyChanged;
         _callsignSerial.ErrorChanged -= OnCallsignSerialErrorChanged;
         _callsignSerial.ConnectionStateChanged -= OnCallsignSerialConnectionStateChanged;
         _callsignSerial.Dispose();

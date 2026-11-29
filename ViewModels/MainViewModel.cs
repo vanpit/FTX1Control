@@ -130,6 +130,7 @@ public partial class MainViewModel : ViewModelBase
     private (int Vfo, int Band, bool IsAm)? _rfPowerContext;
     private bool _isApplyingFuncKnobFromRadio;
     private int? _funcKnobCode;
+    private bool _isApplyingTuningSpeedFromRadio;
     private PendingVfoSwap? _pendingVfoSwap;
     private PendingAudioGainUpdate? _pendingAudioGainUpdate;
 
@@ -188,6 +189,9 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private string? _selectedFuncKnobOption;
+
+    [ObservableProperty]
+    private int _selectedTuningSpeed = -1;
 
     [ObservableProperty]
     private string _powerOutputReading = "-- W";
@@ -1178,6 +1182,8 @@ public partial class MainViewModel : ViewModelBase
                         string? rfPowerError = null;
                         int? funcKnobCode = null;
                         string? funcKnobError = null;
+                        int? tuningSpeedCode = null;
+                        string? tuningSpeedError = null;
                         try
                         {
                             isPeakMeterDetector = _cat.ReadPeakMeterDetector();
@@ -1205,7 +1211,16 @@ public partial class MainViewModel : ViewModelBase
                             funcKnobError = exception.Message;
                         }
 
-                        return (meters, readings, transmitVfo, vfoModes, audioGains, isPeakMeterDetector, meterDetectorError, rfPowerSettings, rfPowerError, funcKnobCode, funcKnobError);
+                        try
+                        {
+                            tuningSpeedCode = _cat.ReadTuningSpeed();
+                        }
+                        catch (Exception exception) when (exception is InvalidDataException)
+                        {
+                            tuningSpeedError = exception.Message;
+                        }
+
+                        return (meters, readings, transmitVfo, vfoModes, audioGains, isPeakMeterDetector, meterDetectorError, rfPowerSettings, rfPowerError, funcKnobCode, funcKnobError, tuningSpeedCode, tuningSpeedError);
                     });
                     _mainMeterCode = connectionReadings.meters.Main;
                     _subMeterCode = connectionReadings.meters.Sub;
@@ -1238,6 +1253,14 @@ public partial class MainViewModel : ViewModelBase
                     {
                         SelectedFuncKnobOption = null;
                     }
+                    if (connectionReadings.tuningSpeedCode is int tuningSpeedCode)
+                    {
+                        ApplyTuningSpeedFromRadio(tuningSpeedCode);
+                    }
+                    else
+                    {
+                        SelectedTuningSpeed = -1;
+                    }
                     _cat.AutoInformationReceived += OnAutoInformationReceived;
                     _cat.AutoInformationError += OnAutoInformationError;
                     _cat.EnableAutoInformation();
@@ -1256,6 +1279,10 @@ public partial class MainViewModel : ViewModelBase
                     if (connectionReadings.funcKnobError is not null)
                     {
                         connectionErrors.Add($"Nie udało się odczytać funkcji pokrętła FUNC: {connectionReadings.funcKnobError}");
+                    }
+                    if (connectionReadings.tuningSpeedError is not null)
+                    {
+                        connectionErrors.Add($"Nie udało się odczytać szybkości strojenia: {connectionReadings.tuningSpeedError}");
                     }
                     if (connectionReadings.rfPowerSettings?.Warning is string powerWarning)
                     {
@@ -1667,6 +1694,54 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
+    private void ApplyTuningSpeedFromRadio(int speedCode)
+    {
+        _isApplyingTuningSpeedFromRadio = true;
+        try
+        {
+            SelectedTuningSpeed = speedCode switch
+            {
+                0 => 1,
+                1 => 0,
+                2 => 2,
+                _ => throw new ArgumentOutOfRangeException(nameof(speedCode))
+            };
+        }
+        finally
+        {
+            _isApplyingTuningSpeedFromRadio = false;
+        }
+    }
+
+    private async void SetTuningSpeed(int selectedSpeed)
+    {
+        if (_isApplyingTuningSpeedFromRadio || !IsConnected || selectedSpeed is < 0 or > 2)
+        {
+            return;
+        }
+
+        var speedCode = selectedSpeed switch
+        {
+            0 => 1,
+            1 => 0,
+            2 => 2,
+            _ => throw new ArgumentOutOfRangeException(nameof(selectedSpeed))
+        };
+
+        try
+        {
+            await RunCatAsync(() => _cat.SetTuningSpeed(speedCode));
+            StatusMessage = string.Empty;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException or UnauthorizedAccessException or InvalidDataException)
+        {
+            SetStatusError($"Nie udało się ustawić szybkości strojenia: {exception.Message}");
+        }
+    }
+
     private async void SetFuncKnobOption(string? optionName)
     {
         if (_isApplyingFuncKnobFromRadio || !IsConnected || optionName is null)
@@ -1879,6 +1954,17 @@ public partial class MainViewModel : ViewModelBase
             return $"{frame} — {Localize("funkcja pokrętła FUNC", "FUNC knob function")}: {function}";
         }
 
+        if (CatSerialConnection.TryParseTuningSpeed(message, out var tuningSpeedCode))
+        {
+            var tuningSpeed = tuningSpeedCode switch
+            {
+                0 => Localize("normalne", "normal"),
+                1 => Localize("wolne", "slow"),
+                _ => Localize("szybkie", "fast")
+            };
+            return $"{frame} — {Localize("szybkość strojenia", "dial tuning speed")}: {tuningSpeed}";
+        }
+
         if (CatSerialConnection.TryParseDLevel(message, out var dLevel))
         {
             return $"{frame} — D-LEVEL: {dLevel:+0.0;-0.0;+0.0} dB";
@@ -2089,6 +2175,17 @@ public partial class MainViewModel : ViewModelBase
                 && CatSerialConnection.TryParseFuncKnobFunction(message, out var funcKnobCode))
             {
                 ApplyFuncKnobFromRadio(funcKnobCode);
+                return;
+            }
+
+            if (message.StartsWith("FN", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!CatSerialConnection.TryParseTuningSpeed(message, out var speedCode))
+                {
+                    throw new InvalidDataException($"Nieoczekiwana ramka CAT szybkości strojenia: {message};");
+                }
+
+                ApplyTuningSpeedFromRadio(speedCode);
                 return;
             }
 
@@ -2415,6 +2512,7 @@ public partial class MainViewModel : ViewModelBase
         DLevel = null;
         NoiseBlankerLevel = null;
         DigitalNoiseReductionLevel = null;
+        SelectedTuningSpeed = -1;
         IsPeakMeterDetector = null;
         MainFrequencyDisplay = "--";
         SubFrequencyDisplay = "--";
@@ -2816,8 +2914,7 @@ public partial class MainViewModel : ViewModelBase
         {
             item.IsSelected = item.FrequencyHz == frequencyHz && item.ModeCode == modeCode;
         }
-        if (ReferenceEquals(frequencies, MainPinnedFrequencies))
-            UpdateCallsignSerial();
+        UpdateCallsignSerial();
     }
 
     private async void SelectPinnedFrequency(int vfo, int frequencyHz, char modeCode)
@@ -2825,6 +2922,17 @@ public partial class MainViewModel : ViewModelBase
         if (!IsConnected)
         {
             return;
+        }
+
+        var isAlreadySelectedTransmitFrequency = vfo switch
+        {
+            0 => TransmitVfo == 0 && _mainFrequencyHz == frequencyHz && _mainModeCode == modeCode,
+            1 => TransmitVfo == 1 && _subFrequencyHz == frequencyHz && _subModeCode == modeCode,
+            _ => false
+        };
+        if (isAlreadySelectedTransmitFrequency)
+        {
+            _callsignSerial.RequestResend();
         }
 
         try
@@ -3453,6 +3561,8 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnSelectedFuncKnobOptionChanged(string? value) => SetFuncKnobOption(value);
 
+    partial void OnSelectedTuningSpeedChanged(int value) => SetTuningSpeed(value);
+
     partial void OnIsTransmittingChanged(bool value)
     {
         if (!value)
@@ -3514,6 +3624,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(MainFrequencyFontSize));
         OnPropertyChanged(nameof(SubFrequencyFontSize));
         OnPropertyChanged(nameof(TransmitAmateurBand));
+        UpdateCallsignSerial();
         RefreshAntennaTuning();
         UpdateRfPowerContext();
     }

@@ -18,7 +18,7 @@ access to frequently used controls.
 - Monitor the MAIN and SUB VFO frequencies, modes, receive signal strength,
   and transmit/receive status.
 - Adjust transmit power, D-LEVEL, noise blanker (NB), digital noise reduction
-  (DNR), and the function assigned to the FUNC knob.
+  (DNR), the function assigned to the FUNC knob, and the radio's dial tuning speed.
 - View transmit meters for estimated output power and SWR, and ALC; select
   AVG or PEAK metering and request antenna tuning on supported frequencies.
 - Select the radio's MAIN and SUB meters, adjust or mute each VFO's audio,
