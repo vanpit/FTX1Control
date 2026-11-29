@@ -5,7 +5,13 @@ using System.Text.RegularExpressions;
 
 namespace FTX1Control.Services;
 
-internal sealed record CallsignSerialSettings(string? PortName, int BaudRate);
+internal readonly record struct CallsignColors(byte Prefix, byte Digits, byte Suffix)
+{
+    public static CallsignColors White => new(0xFF, 0xFF, 0xFF);
+}
+
+internal sealed record CallsignSerialSettings(string? PortName, int BaudRate,
+    byte PrefixColor = 0xFF, byte DigitsColor = 0xFF, byte SuffixColor = 0xFF);
 
 internal sealed class CallsignSerialSettingsStore
 {

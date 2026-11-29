@@ -29,6 +29,37 @@ public partial class MainViewModel
     private bool _callsignSerialInitialized;
     private bool _isCallsignSerialConnected;
 
+    public IReadOnlyList<CallsignColorOption> CallsignColors { get; } = new CallsignColorOption[]
+    {
+        new(0xFF, "#FFFFFF", "Biały", "White"),
+        new(0xE0, "#FF0000", "Czerwony", "Red"),
+        new(0xFC, "#FFFF00", "Żółty", "Yellow"),
+        new(0x1C, "#00FF00", "Zielony", "Green"),
+        new(0x1F, "#00FFFF", "Turkusowy", "Cyan"),
+        new(0x03, "#0000FF", "Niebieski", "Blue"),
+        new(0xE3, "#FF00FF", "Fioletowy", "Magenta"),
+        new(0xF0, "#FF9200", "Pomarańczowy", "Orange")
+    };
+    private CallsignColorOption? _prefixColor;
+    private CallsignColorOption? _digitsColor;
+    private CallsignColorOption? _suffixColor;
+
+    public CallsignColorOption PrefixColor
+    {
+        get => _prefixColor ?? CallsignColors[0];
+        set { if (value is not null && SetProperty(ref _prefixColor, value)) SaveAndUpdateCallsignSerial(); }
+    }
+    public CallsignColorOption DigitsColor
+    {
+        get => _digitsColor ?? CallsignColors[0];
+        set { if (value is not null && SetProperty(ref _digitsColor, value)) SaveAndUpdateCallsignSerial(); }
+    }
+    public CallsignColorOption SuffixColor
+    {
+        get => _suffixColor ?? CallsignColors[0];
+        set { if (value is not null && SetProperty(ref _suffixColor, value)) SaveAndUpdateCallsignSerial(); }
+    }
+
     public bool IsCallsignSerialConnected
     {
         get => _isCallsignSerialConnected;
@@ -95,8 +126,16 @@ public partial class MainViewModel
             var settings = _callsignSerialSettingsStore.Load();
             var baud = settings.BaudRate.ToString(CultureInfo.InvariantCulture);
             if (!BaudRates.Contains(baud)) throw new InvalidDataException("Unsupported saved baud rate.");
+            var prefixColor = CallsignColors.FirstOrDefault(color => color.Value == settings.PrefixColor);
+            var digitsColor = CallsignColors.FirstOrDefault(color => color.Value == settings.DigitsColor);
+            var suffixColor = CallsignColors.FirstOrDefault(color => color.Value == settings.SuffixColor);
+            if (prefixColor is null || digitsColor is null || suffixColor is null)
+                throw new InvalidDataException("Unsupported saved callsign color.");
             _selectedCallsignPort = settings.PortName;
             _selectedCallsignBaudRate = baud;
+            _prefixColor = prefixColor;
+            _digitsColor = digitsColor;
+            _suffixColor = suffixColor;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
             or SecurityException or JsonException)
@@ -141,7 +180,8 @@ public partial class MainViewModel
         try
         {
             _callsignSerialSettingsStore.Save(new CallsignSerialSettings(
-                SelectedCallsignPort, int.Parse(SelectedCallsignBaudRate, CultureInfo.InvariantCulture)));
+                SelectedCallsignPort, int.Parse(SelectedCallsignBaudRate, CultureInfo.InvariantCulture),
+                PrefixColor.Value, DigitsColor.Value, SuffixColor.Value));
             CallsignSerialSettingsError = string.Empty;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
@@ -162,7 +202,8 @@ public partial class MainViewModel
         };
         _callsignSerial.Update(SelectedCallsignPort,
             int.Parse(SelectedCallsignBaudRate, CultureInfo.InvariantCulture),
-            selected?.IsCallSignDisplayVisible == true ? selected.CallSign : null, selected?.FrequencyHz);
+            selected?.IsCallSignDisplayVisible == true ? selected.CallSign : null, selected?.FrequencyHz,
+            new CallsignColors(PrefixColor.Value, DigitsColor.Value, SuffixColor.Value));
     }
 
     private void OnMainPinnedFrequenciesChanged(object? sender, NotifyCollectionChangedEventArgs e)

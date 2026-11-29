@@ -34,6 +34,12 @@
     </Window.Background>
 
     <Window.Resources>
+        <DataTemplate x:Key="CallsignColorTemplate" x:DataType="vm:CallsignColorOption">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Border Width="16" Height="16" Background="{Binding Brush}" BorderBrush="#809099" BorderThickness="1" />
+                <TextBlock Text="{Binding Name}" />
+            </StackPanel>
+        </DataTemplate>
         <StreamGeometry x:Key="VfoSignalWaves">M 5.5,5.3 C 1.8,9 1.8,15 5.5,18.7 M 8.5,8.5 C 6.7,10.4 6.7,13.6 8.5,15.5 M 15.5,8.5 C 17.3,10.4 17.3,13.6 15.5,15.5 M 18.5,5.3 C 22.2,9 22.2,15 18.5,18.7</StreamGeometry>
         <StreamGeometry x:Key="VolumeMaxIconGeometry">M5,12 H10 L17,6 V26 L10,20 H5 Z M21,11 Q26,16 21,21 M25,6 Q34,16 25,26</StreamGeometry>
         <StreamGeometry x:Key="VolumeMutedSpeakerGeometry">M5,12 H9 M12,10 L17,6 V13 M17,22 V26 L10,20 H5 V12</StreamGeometry>
@@ -576,9 +582,18 @@
                                     </StackPanel>
                                 </Grid>
                                 <Button Classes="detector" Content="{DynamicResource DisableCallsignDisplay}" Command="{Binding DisableCallsignSerialCommand}" />
-                                <TextBlock Text="{DynamicResource CallsignDisplayHelp}" TextWrapping="Wrap" />
                                 <TextBlock Text="{Binding CallsignSerialSettingsError}" IsVisible="{Binding HasCallsignSerialSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <TextBlock Text="{Binding CallsignSerialConnectionError}" IsVisible="{Binding HasCallsignSerialConnectionError}" Foreground="#E74C3C" TextWrapping="Wrap" />
+                                <Border Height="1" Background="#40515D" />
+                                <TextBlock Text="{DynamicResource CallsignColors}" FontWeight="SemiBold" />
+                                <Grid ColumnDefinitions="*,*" ColumnSpacing="10" RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
+                                    <TextBlock Text="{DynamicResource CallsignPrefixColor}" VerticalAlignment="Center" />
+                                    <ComboBox Grid.Column="1" ItemsSource="{Binding CallsignColors}" SelectedItem="{Binding PrefixColor, Mode=TwoWay}" ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
+                                    <TextBlock Grid.Row="1" Text="{DynamicResource CallsignDigitsColor}" VerticalAlignment="Center" />
+                                    <ComboBox Grid.Row="1" Grid.Column="1" ItemsSource="{Binding CallsignColors}" SelectedItem="{Binding DigitsColor, Mode=TwoWay}" ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
+                                    <TextBlock Grid.Row="2" Text="{DynamicResource CallsignSuffixColor}" VerticalAlignment="Center" />
+                                    <ComboBox Grid.Row="2" Grid.Column="1" ItemsSource="{Binding CallsignColors}" SelectedItem="{Binding SuffixColor, Mode=TwoWay}" ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
+                                </Grid>
                                 <Border Height="1" Background="#40515D" />
                                 <TextBlock Text="{DynamicResource Log4OmSettings}" FontWeight="SemiBold" TextWrapping="Wrap" />
                                 <Grid ColumnDefinitions="*,100" ColumnSpacing="10">

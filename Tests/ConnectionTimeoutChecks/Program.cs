@@ -22,7 +22,9 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
-static MainViewModel CreateIsolatedModel(params object[] stores)
+static MainViewModel CreateIsolatedModel(params object[] stores) => CreateModelWithCallsignStore(null, stores);
+
+static MainViewModel CreateModelWithCallsignStore(object? callsignStore, params object[] stores)
 {
     var assembly = typeof(MainViewModel).Assembly;
     var names = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore", "CloseAfterPowerOffSettingsStore" };
@@ -32,7 +34,7 @@ static MainViewModel CreateIsolatedModel(params object[] stores)
         var type = assembly.GetType("FTX1Control.Services." + names[i])!;
         args[i] = i < stores.Length ? stores[i] : type.GetMethod("CreateDefault")!.Invoke(null, null)!;
     }
-    args[4] = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.CallsignSerialSettingsStore")!,
+    args[4] = callsignStore ?? Activator.CreateInstance(assembly.GetType("FTX1Control.Services.CallsignSerialSettingsStore")!,
         Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "display.json"))!;
     return (MainViewModel)Activator.CreateInstance(
         typeof(MainViewModel), PrivateInstance, null, args, null)!;
@@ -50,6 +52,36 @@ var wasEnglish = LanguageService.IsEnglish;
 try
 {
     LanguageService.SetLanguage(0, savePreference: false);
+    Assert(viewModel.PrefixColor.Value == 0xFF && viewModel.DigitsColor.Value == 0xFF
+        && viewModel.SuffixColor.Value == 0xFF, "New callsign colors should default to white.");
+    viewModel.PrefixColor = viewModel.CallsignColors.Single(color => color.Value == 0xE0);
+    viewModel.DigitsColor = viewModel.CallsignColors.Single(color => color.Value == 0x1C);
+    viewModel.SuffixColor = viewModel.CallsignColors.Single(color => color.Value == 0x03);
+    var colorSerial = typeof(MainViewModel).GetField("_callsignSerial", PrivateInstance)!.GetValue(viewModel)!;
+    var serialColors = colorSerial.GetType().GetField("_colors", PrivateInstance)!.GetValue(colorSerial)!;
+    Assert((byte)serialColors.GetType().GetProperty("Prefix")!.GetValue(serialColors)! == 0xE0
+        && (byte)serialColors.GetType().GetProperty("Digits")!.GetValue(serialColors)! == 0x1C
+        && (byte)serialColors.GetType().GetProperty("Suffix")!.GetValue(serialColors)! == 0x03,
+        "Chosen callsign colors were not forwarded to the terminal connection.");
+    var colorStore = typeof(MainViewModel).GetField("_callsignSerialSettingsStore", PrivateInstance)!.GetValue(viewModel)!;
+    var savedColors = colorStore.GetType().GetMethod("Load")!.Invoke(colorStore, null)!;
+    Assert((byte)savedColors.GetType().GetProperty("PrefixColor")!.GetValue(savedColors)! == 0xE0
+        && (byte)savedColors.GetType().GetProperty("DigitsColor")!.GetValue(savedColors)! == 0x1C
+        && (byte)savedColors.GetType().GetProperty("SuffixColor")!.GetValue(savedColors)! == 0x03,
+        "Chosen callsign colors were not saved.");
+    var restoredColorModel = CreateModelWithCallsignStore(colorStore);
+    try
+    {
+        Assert(restoredColorModel.PrefixColor.Value == 0xE0 && restoredColorModel.DigitsColor.Value == 0x1C
+            && restoredColorModel.SuffixColor.Value == 0x03, "Saved callsign colors were not restored.");
+    }
+    finally { restoredColorModel.Dispose(); }
+    viewModel.PrefixColor = viewModel.CallsignColors[0];
+    viewModel.DigitsColor = viewModel.CallsignColors[0];
+    viewModel.SuffixColor = viewModel.CallsignColors[0];
+    var colorSettingsPath = (string)colorStore.GetType().GetField("_path", PrivateInstance)!.GetValue(colorStore)!;
+    File.Delete(colorSettingsPath);
+    Directory.Delete(Path.GetDirectoryName(colorSettingsPath)!);
     var pinnedFrequency = new PinnedFrequencyViewModel(7_100_000, '2', "USB", () => { }, _ => { }, "K1ABC");
     Assert(!pinnedFrequency.IsCallSignDisplayVisible, "An unselected pinned callsign should be hidden.");
     pinnedFrequency.IsSelected = true;

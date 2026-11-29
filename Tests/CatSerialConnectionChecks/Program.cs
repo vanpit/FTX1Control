@@ -228,9 +228,72 @@ static (CatSerialConnection Connection, SerialPort Port, List<string> Received) 
 }
 
 {
+    var colors = new CallsignColors(0xE0, 0x1C, 0x03);
+    var expected = new byte[] { 0xA5, 0x01, 0x05, 0x06, 0xE0, 0xE0, 0x1C, 0x03, 0x03, 0x03, 0x74 };
+    Assert(CallsignSerialConnection.CreateColorFrame(" sq8msx ", colors).SequenceEqual(expected),
+        "Grouped color frame has incorrect payload or CRC.");
+    var extended = CallsignSerialConnection.CreateColorFrame("SQ12MSX/P", colors);
+    Assert(extended.Skip(4).Take(9).SequenceEqual(new byte[] { 0xE0, 0xE0, 0x1C, 0x1C, 0x03, 0x03, 0x03, 0x03, 0x03 }),
+        "Multi-digit callsign or suffix punctuation was assigned the wrong colors.");
+    Assert(CallsignSerialConnection.CreateColorFrame("ABC", colors).Skip(4).Take(3).All(color => color == 0xE0),
+        "A callsign without digits should use the first color.");
+    Assert(CallsignSerialConnection.CreateColorFrame("A1B", new CallsignColors(0xA5, 0x00, 0xFF))
+        .Skip(4).Take(3).SequenceEqual(new byte[] { 0xA5, 0x00, 0xFF }),
+        "Binary color bytes were not preserved.");
+
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    using var display = new CallsignSerialConnection();
+    display.Update("COM12", 115200, "SQ8MSX", 144_300_000, colors);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length == 4);
+    var port = SerialPort.Last;
+    Assert(port.ByteWrites[1].SequenceEqual(CallsignSerialConnection.CreateFrame("SQ8MSX"))
+        && port.ByteWrites[2].SequenceEqual(expected), "Colors were not sent after the callsign.");
+
+    var updatedColors = colors with { Digits = 0xFF };
+    display.Update("COM12", 115200, "SQ8MSX", 144_300_000, updatedColors);
+    await WaitFor(() => port.ByteWrites.Length == 5);
+    Assert(port.ByteWrites[4].SequenceEqual(CallsignSerialConnection.CreateColorFrame("SQ8MSX", updatedColors)),
+        "Changing a color did not update the terminal.");
+    display.Update("COM12", 115200, "SQ8MSX", 144_300_000, CallsignColors.White);
+    await WaitFor(() => port.ByteWrites.Length == 6);
+    Assert(port.ByteWrites[5].SequenceEqual(CallsignSerialConnection.CreateColorFrame("SQ8MSX", CallsignColors.White)),
+        "Changing back to white did not update the terminal.");
+
+    display.Update("COM12", 115200, "K12ABC", 7_100_000, colors);
+    await WaitFor(() => port.ByteWrites.Length == 9);
+    Assert(port.ByteWrites[6].SequenceEqual(CallsignSerialConnection.CreateFrame("K12ABC"))
+        && port.ByteWrites[7].SequenceEqual(CallsignSerialConnection.CreateColorFrame("K12ABC", colors)),
+        "Changed callsign was not followed by its color frame.");
+    display.RequestResend();
+    await WaitFor(() => port.ByteWrites.Length == 12);
+    Assert(port.ByteWrites[9].SequenceEqual(CallsignSerialConnection.CreateFrame("K12ABC"))
+        && port.ByteWrites[10].SequenceEqual(CallsignSerialConnection.CreateColorFrame("K12ABC", colors)),
+        "Resending a callsign did not restore its colors.");
+    SerialPort.AvailablePorts = Array.Empty<string>();
+    display.Update("COM12", 115200, "K12ABC", 7_100_000, colors);
+    await WaitFor(() => !port.IsOpen);
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    display.Update("COM12", 115200, "K12ABC", 7_100_000, colors);
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, port) && SerialPort.Last.ByteWrites.Length == 4);
+    Assert(SerialPort.Last.ByteWrites[1].SequenceEqual(CallsignSerialConnection.CreateFrame("K12ABC"))
+        && SerialPort.Last.ByteWrites[2].SequenceEqual(CallsignSerialConnection.CreateColorFrame("K12ABC", colors)),
+        "Reconnecting did not restore callsign colors.");
+    display.Update(null, 115200, null, null, colors);
+    await WaitFor(() => !SerialPort.Last.IsOpen);
+    SerialPort.AvailablePorts = Array.Empty<string>();
+}
+
+{
     var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "display.json");
     var settings = new CallsignSerialSettingsStore(path);
     Assert(settings.Load() == new CallsignSerialSettings(null, 115200), "Default display settings are incorrect.");
+    System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+    System.IO.File.WriteAllText(path, "{\"PortName\":\"COM12\",\"BaudRate\":9600}");
+    Assert(settings.Load() == new CallsignSerialSettings("COM12", 9600),
+        "Older settings did not default to white.");
+    settings.Save(new CallsignSerialSettings("COM12", 9600, 0xE0, 0x1C, 0x03));
+    Assert(settings.Load() == new CallsignSerialSettings("COM12", 9600, 0xE0, 0x1C, 0x03),
+        "Callsign colors did not round-trip.");
     settings.Save(new CallsignSerialSettings("COM12", 9600));
     Assert(settings.Load() == new CallsignSerialSettings("COM12", 9600), "Display settings did not round-trip.");
     settings.Save(new CallsignSerialSettings(null, 9600));

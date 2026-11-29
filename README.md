@@ -35,6 +35,8 @@ The application works with an HDMI LCD terminal project built around the
 **Tang Nano 20K** FPGA board. Configure the terminal's serial port in
 **Settings → Callsign and frequency display** to show the selected pinned
 MAIN VFO frequency and callsign on the terminal.
+In the same settings, select separate colors for the initial letters, digits,
+and final letters of the callsign. Colors are saved and restored on reconnect.
 
 ## Getting started
 

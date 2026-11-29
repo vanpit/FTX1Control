@@ -683,6 +683,7 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSelectedLanguageIndexChanged(int value)
     {
         LanguageService.SetLanguage(value, savePreference: true);
+        foreach (var color in CallsignColors) color.NotifyLanguageChanged();
         OnPropertyChanged(nameof(ConnectionStatus));
         OnPropertyChanged(nameof(StatusMessage));
         OnPropertyChanged(nameof(CatLogFileError));
