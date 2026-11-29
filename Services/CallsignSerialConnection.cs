@@ -27,6 +27,7 @@ internal sealed class CallsignSerialConnection : IDisposable
     private string? _callsign;
     private int? _frequencyHz;
     private CallsignColors _colors = CallsignColors.White;
+    private FrequencyColor _frequencyColor = FrequencyColor.Default;
     private bool _resendRequested;
     private bool _disposed;
 
@@ -35,7 +36,8 @@ internal sealed class CallsignSerialConnection : IDisposable
 
     public CallsignSerialConnection() => _worker = Task.Run(Run);
 
-    public void Update(string? portName, int baudRate, string? callsign, int? frequencyHz, CallsignColors? colors = null)
+    public void Update(string? portName, int baudRate, string? callsign, int? frequencyHz,
+        CallsignColors? colors = null, FrequencyColor? frequencyColor = null)
     {
         lock (_sync)
         {
@@ -45,6 +47,7 @@ internal sealed class CallsignSerialConnection : IDisposable
             _callsign = callsign;
             _frequencyHz = frequencyHz;
             _colors = colors ?? CallsignColors.White;
+            _frequencyColor = frequencyColor ?? FrequencyColor.Default;
             _changed.Set();
         }
     }
@@ -81,6 +84,8 @@ internal sealed class CallsignSerialConnection : IDisposable
     }
 
     internal static byte[] CreateDeviceIdRequestFrame() => CreateFrame(0x04, string.Empty);
+    internal static byte[] CreateFrequencyColorFrame(FrequencyColor color) =>
+        CreateFrame(0x06, new byte[] { color.Red, color.Green, color.Blue });
 
     internal static byte[] CreateColorFrame(string callsign, CallsignColors colors)
     {
@@ -196,6 +201,7 @@ internal sealed class CallsignSerialConnection : IDisposable
         string? lastSent = null;
         int? lastSentFrequencyHz = null;
         CallsignColors? lastSentColors = null;
+        FrequencyColor? lastSentFrequencyColor = null;
         bool clearSent = false;
         string lastError = string.Empty;
         try
@@ -207,6 +213,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                 int? frequencyHz;
                 int baudRate;
                 CallsignColors colors;
+                FrequencyColor frequencyColor;
                 bool shuttingDown;
                 bool resendRequested;
                 lock (_sync)
@@ -217,6 +224,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                     callsign = shuttingDown ? null : _callsign;
                     frequencyHz = shuttingDown ? null : _frequencyHz;
                     colors = _colors;
+                    frequencyColor = _frequencyColor;
                     resendRequested = _resendRequested;
                     _resendRequested = false;
                 }
@@ -226,6 +234,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                     lastSent = null;
                     lastSentFrequencyHz = null;
                     lastSentColors = null;
+                    lastSentFrequencyColor = null;
                 }
 
                 string error = string.Empty;
@@ -240,6 +249,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                         lastSent = null;
                         lastSentFrequencyHz = null;
                         lastSentColors = null;
+                        lastSentFrequencyColor = null;
                         clearSent = false;
                     }
 
@@ -273,6 +283,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                             var frame = CreateFrame(0x03, string.Empty);
                             port.Write(frame, 0, frame.Length);
                             clearSent = true;
+                            lastSentFrequencyColor = FrequencyColor.Default;
                         }
                         lastSent = null;
                         lastSentFrequencyHz = null;
@@ -321,6 +332,14 @@ internal sealed class CallsignSerialConnection : IDisposable
                     {
                         lastSentFrequencyHz = null;
                     }
+
+                    if (port is not null && !string.IsNullOrWhiteSpace(callsign) && frequencyHz is not null
+                        && lastSentFrequencyColor != frequencyColor)
+                    {
+                        var frame = CreateFrequencyColorFrame(frequencyColor);
+                        port.Write(frame, 0, frame.Length);
+                        lastSentFrequencyColor = frequencyColor;
+                    }
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
                     or InvalidOperationException or InvalidDataException or SecurityException or TimeoutException
@@ -333,6 +352,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                     lastSent = null;
                     lastSentFrequencyHz = null;
                     lastSentColors = null;
+                    lastSentFrequencyColor = null;
                     clearSent = false;
                 }
 

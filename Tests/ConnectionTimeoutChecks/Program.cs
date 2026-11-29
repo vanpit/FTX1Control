@@ -87,8 +87,16 @@ try
     viewModel.PrefixColor = viewModel.CallsignColors.Single(color => color.Value == 0xE0);
     viewModel.DigitsColor = viewModel.CallsignColors.Single(color => color.Value == 0x1C);
     viewModel.SuffixColor = viewModel.CallsignColors.Single(color => color.Value == 0x03);
+    Assert(viewModel.FrequencyColor.Value == 0 && viewModel.FrequencyColor.Brush == "#4080FF",
+        "Frequency color did not default to the terminal's original blue.");
+    viewModel.FrequencyColor = viewModel.FrequencyColorOptions.Single(color => color.Value == 0xE0);
     var colorSerial = typeof(MainViewModel).GetField("_callsignSerial", PrivateInstance)!.GetValue(viewModel)!;
     var serialColors = colorSerial.GetType().GetField("_colors", PrivateInstance)!.GetValue(colorSerial)!;
+    var serialFrequencyColor = colorSerial.GetType().GetField("_frequencyColor", PrivateInstance)!.GetValue(colorSerial)!;
+    Assert((byte)serialFrequencyColor.GetType().GetProperty("Red")!.GetValue(serialFrequencyColor)! == 0xFF
+        && (byte)serialFrequencyColor.GetType().GetProperty("Green")!.GetValue(serialFrequencyColor)! == 0
+        && (byte)serialFrequencyColor.GetType().GetProperty("Blue")!.GetValue(serialFrequencyColor)! == 0,
+        "Selected frequency color was not forwarded as RGB888.");
     Assert((byte)serialColors.GetType().GetProperty("Prefix")!.GetValue(serialColors)! == 0xE0
         && (byte)serialColors.GetType().GetProperty("Digits")!.GetValue(serialColors)! == 0x1C
         && (byte)serialColors.GetType().GetProperty("Suffix")!.GetValue(serialColors)! == 0x03,
@@ -97,21 +105,26 @@ try
     var savedColors = colorStore.GetType().GetMethod("Load")!.Invoke(colorStore, null)!;
     Assert((byte)savedColors.GetType().GetProperty("PrefixColor")!.GetValue(savedColors)! == 0xE0
         && (byte)savedColors.GetType().GetProperty("DigitsColor")!.GetValue(savedColors)! == 0x1C
-        && (byte)savedColors.GetType().GetProperty("SuffixColor")!.GetValue(savedColors)! == 0x03,
+        && (byte)savedColors.GetType().GetProperty("SuffixColor")!.GetValue(savedColors)! == 0x03
+        && (byte)savedColors.GetType().GetProperty("FrequencyColor")!.GetValue(savedColors)! == 0xE0,
         "Chosen callsign colors were not saved.");
     var restoredColorModel = CreateModelWithCallsignStore(colorStore);
     try
     {
         Assert(restoredColorModel.PrefixColor.Value == 0xE0 && restoredColorModel.DigitsColor.Value == 0x1C
-            && restoredColorModel.SuffixColor.Value == 0x03, "Saved callsign colors were not restored.");
+            && restoredColorModel.SuffixColor.Value == 0x03 && restoredColorModel.FrequencyColor.Value == 0xE0,
+            "Saved display colors were not restored.");
     }
     finally { restoredColorModel.Dispose(); }
     viewModel.PrefixColor = viewModel.CallsignColors[0];
     viewModel.DigitsColor = viewModel.CallsignColors[0];
     viewModel.SuffixColor = viewModel.CallsignColors[0];
+    viewModel.FrequencyColor = viewModel.FrequencyColorOptions[0];
     var colorSettingsPath = (string)colorStore.GetType().GetField("_path", PrivateInstance)!.GetValue(colorStore)!;
     File.Delete(colorSettingsPath);
     Directory.Delete(Path.GetDirectoryName(colorSettingsPath)!);
+    Console.WriteLine("Display color settings checks passed.");
+    if (args.Contains("--display-colors-only")) return;
     var pinnedFrequency = new PinnedFrequencyViewModel(7_100_000, '2', "USB", () => { }, _ => { }, "K1ABC");
     Assert(!pinnedFrequency.IsCallSignDisplayVisible, "An unselected pinned callsign should be hidden.");
     pinnedFrequency.IsSelected = true;

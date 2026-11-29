@@ -18,6 +18,7 @@
             <x:String x:Key="CallsignPrefixColor">Prefix</x:String>
             <x:String x:Key="CallsignDigitsColor">Okręg</x:String>
             <x:String x:Key="CallsignSuffixColor">Sufiks</x:String>
+            <x:String x:Key="FrequencyColor">Kolor częstotliwości</x:String>
             <x:String x:Key="CatLogFolder">Folder logów CAT</x:String>
             <x:String x:Key="CatLogFolderUnset">Brak folderu — zapis wyłączony</x:String>
             <x:String x:Key="ChooseCatLogFolder">Wybierz folder</x:String>

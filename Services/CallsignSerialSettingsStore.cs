@@ -10,8 +10,13 @@ internal readonly record struct CallsignColors(byte Prefix, byte Digits, byte Su
     public static CallsignColors White => new(0xFF, 0xFF, 0xFF);
 }
 
+internal readonly record struct FrequencyColor(byte Red, byte Green, byte Blue)
+{
+    public static FrequencyColor Default => new(0x40, 0x80, 0xFF);
+}
+
 internal sealed record CallsignSerialSettings(string? PortName, int BaudRate,
-    byte PrefixColor = 0xFF, byte DigitsColor = 0xFF, byte SuffixColor = 0xFF);
+    byte PrefixColor = 0xFF, byte DigitsColor = 0xFF, byte SuffixColor = 0xFF, byte FrequencyColor = 0);
 
 internal sealed class CallsignSerialSettingsStore
 {

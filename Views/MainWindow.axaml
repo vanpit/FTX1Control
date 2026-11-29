@@ -595,6 +595,11 @@
                                     <ComboBox Grid.Row="2" Grid.Column="1" ItemsSource="{Binding CallsignColors}" SelectedItem="{Binding SuffixColor, Mode=TwoWay}" ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
                                 </Grid>
                                 <Border Height="1" Background="#40515D" />
+                                <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
+                                    <TextBlock Text="{DynamicResource FrequencyColor}" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <ComboBox Grid.Column="1" ItemsSource="{Binding FrequencyColorOptions}" SelectedItem="{Binding FrequencyColor, Mode=TwoWay}" ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
+                                </Grid>
+                                <Border Height="1" Background="#40515D" />
                                 <TextBlock Text="{DynamicResource Log4OmSettings}" FontWeight="SemiBold" TextWrapping="Wrap" />
                                 <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
                                     <StackPanel Spacing="4">

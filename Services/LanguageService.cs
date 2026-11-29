@@ -29,6 +29,7 @@ public static class LanguageService
         ("CallsignPrefixColor", "Prefix", "Prefix"),
         ("CallsignDigitsColor", "Okręg", "District"),
         ("CallsignSuffixColor", "Sufiks", "Suffix"),
+        ("FrequencyColor", "Kolor częstotliwości", "Frequency color"),
         ("Log4OmSettings", "Zdalne sterowanie Log4OM 2", "Log4OM 2 remote control"),
         ("Log4OmHost", "Host", "Host"),
         ("Log4OmPort", "Port", "Port"),

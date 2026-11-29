@@ -691,6 +691,7 @@ public partial class MainViewModel : ViewModelBase
     {
         LanguageService.SetLanguage(value, savePreference: true);
         foreach (var color in CallsignColors) color.NotifyLanguageChanged();
+        _defaultFrequencyColor.NotifyLanguageChanged();
         foreach (var option in TuningSpeedOptions) option.NotifyLanguageChanged();
         OnPropertyChanged(nameof(ConnectionStatus));
         OnPropertyChanged(nameof(StatusMessage));

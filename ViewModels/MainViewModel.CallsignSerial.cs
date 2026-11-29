@@ -1,4 +1,5 @@
 using Avalonia.Threading;
+using Avalonia.Media;
 using CommunityToolkit.Mvvm.Input;
 using FTX1Control.Services;
 using System;
@@ -43,6 +44,18 @@ public partial class MainViewModel
     private CallsignColorOption? _prefixColor;
     private CallsignColorOption? _digitsColor;
     private CallsignColorOption? _suffixColor;
+    private readonly CallsignColorOption _defaultFrequencyColor = new(0, "#4080FF", "Niebieski (domyślny)", "Blue (default)");
+    private IReadOnlyList<CallsignColorOption>? _frequencyColorOptions;
+    private CallsignColorOption? _frequencyColor;
+
+    public IReadOnlyList<CallsignColorOption> FrequencyColorOptions =>
+        _frequencyColorOptions ??= new[] { _defaultFrequencyColor }.Concat(CallsignColors).ToArray();
+
+    public CallsignColorOption FrequencyColor
+    {
+        get => _frequencyColor ?? _defaultFrequencyColor;
+        set { if (value is not null && SetProperty(ref _frequencyColor, value)) SaveAndUpdateCallsignSerial(); }
+    }
 
     public CallsignColorOption PrefixColor
     {
@@ -129,13 +142,15 @@ public partial class MainViewModel
             var prefixColor = CallsignColors.FirstOrDefault(color => color.Value == settings.PrefixColor);
             var digitsColor = CallsignColors.FirstOrDefault(color => color.Value == settings.DigitsColor);
             var suffixColor = CallsignColors.FirstOrDefault(color => color.Value == settings.SuffixColor);
-            if (prefixColor is null || digitsColor is null || suffixColor is null)
-                throw new InvalidDataException("Unsupported saved callsign color.");
+            var frequencyColor = FrequencyColorOptions.FirstOrDefault(color => color.Value == settings.FrequencyColor);
+            if (prefixColor is null || digitsColor is null || suffixColor is null || frequencyColor is null)
+                throw new InvalidDataException("Unsupported saved display color.");
             _selectedCallsignPort = settings.PortName;
             _selectedCallsignBaudRate = baud;
             _prefixColor = prefixColor;
             _digitsColor = digitsColor;
             _suffixColor = suffixColor;
+            _frequencyColor = frequencyColor;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
             or SecurityException or JsonException)
@@ -181,7 +196,7 @@ public partial class MainViewModel
         {
             _callsignSerialSettingsStore.Save(new CallsignSerialSettings(
                 SelectedCallsignPort, int.Parse(SelectedCallsignBaudRate, CultureInfo.InvariantCulture),
-                PrefixColor.Value, DigitsColor.Value, SuffixColor.Value));
+                PrefixColor.Value, DigitsColor.Value, SuffixColor.Value, FrequencyColor.Value));
             CallsignSerialSettingsError = string.Empty;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
@@ -200,10 +215,12 @@ public partial class MainViewModel
             1 => SubPinnedFrequencies.FirstOrDefault(item => item.IsSelected),
             _ => null
         };
+        var frequencyColor = Color.Parse(FrequencyColor.Brush);
         _callsignSerial.Update(SelectedCallsignPort,
             int.Parse(SelectedCallsignBaudRate, CultureInfo.InvariantCulture),
             selected?.IsCallSignDisplayVisible == true ? selected.CallSign : null, selected?.FrequencyHz,
-            new CallsignColors(PrefixColor.Value, DigitsColor.Value, SuffixColor.Value));
+            new CallsignColors(PrefixColor.Value, DigitsColor.Value, SuffixColor.Value),
+            new FrequencyColor(frequencyColor.R, frequencyColor.G, frequencyColor.B));
     }
 
     private void OnMainPinnedFrequenciesChanged(object? sender, NotifyCollectionChangedEventArgs e)
