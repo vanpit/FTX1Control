@@ -1037,6 +1037,8 @@
                         <Border Classes="pinned-frequency-callsign-display"
                                 IsVisible="{Binding IsCallSignDisplayVisible}"
                                 Cursor="Hand"
+                                ToolTip.Tip="{DynamicResource SendCallSignToLog4OmTip}"
+                                ToolTip.Placement="Top"
                                 PointerPressed="OnPinnedCallSignDisplayPointerPressed">
                             <TextBlock Classes="pinned-frequency-callsign-display" Text="{Binding CallSign}">
                                 <TextBlock.RenderTransform>
@@ -1055,6 +1057,8 @@
                         <Border Classes="pinned-frequency-callsign-display"
                                 IsVisible="{Binding IsCallSignDisplayVisible}"
                                 Cursor="Hand"
+                                ToolTip.Tip="{DynamicResource SendCallSignToLog4OmTip}"
+                                ToolTip.Placement="Top"
                                 PointerPressed="OnPinnedCallSignDisplayPointerPressed">
                             <TextBlock Classes="pinned-frequency-callsign-display" Text="{Binding CallSign}">
                                 <TextBlock.RenderTransform>

@@ -41,6 +41,7 @@
             <x:String x:Key="PinnedFrequencies">PRZYPIĘTE CZĘSTOTLIWOŚCI</x:String>
             <x:String x:Key="PinFrequency">Przypnij&#x0a;częst.</x:String>
             <x:String x:Key="CallSignPlaceholder">Znak</x:String>
+            <x:String x:Key="SendCallSignToLog4OmTip">Kliknij, aby wysłać znak do Log4OM 2</x:String>
             <x:String x:Key="MuteMainVolumeTip">Wycisz lub przywróć głośność MAIN VFO</x:String>
             <x:String x:Key="MuteSubVolumeTip">Wycisz lub przywróć głośność SUB VFO</x:String>
             <x:String x:Key="CatStatus">STATUS CAT</x:String>

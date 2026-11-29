@@ -56,6 +56,7 @@ public static class LanguageService
         ("PinnedFrequencies", "PRZYPIĘTE CZĘSTOTLIWOŚCI", "PINNED FREQUENCIES"),
         ("PinFrequency", "Przypnij\nczęst.", "Pin\nfreq."),
         ("CallSignPlaceholder", "Znak", "Callsign"),
+        ("SendCallSignToLog4OmTip", "Kliknij, aby wysłać znak do Log4OM 2", "Click to send the callsign to Log4OM 2"),
         ("MuteMainVolumeTip", "Wycisz lub przywróć głośność MAIN VFO", "Mute or restore MAIN VFO volume"),
         ("MuteSubVolumeTip", "Wycisz lub przywróć głośność SUB VFO", "Mute or restore SUB VFO volume"),
         ("CatStatus", "STATUS CAT", "CAT STATUS")
