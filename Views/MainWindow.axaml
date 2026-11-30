@@ -561,7 +561,7 @@
                                 <CheckBox Content="{DynamicResource CloseAfterPowerOff}" IsChecked="{Binding CloseAfterPowerOff, Mode=TwoWay}" />
                                 <TextBlock Text="{Binding CloseAfterPowerOffSettingsError}" IsVisible="{Binding HasCloseAfterPowerOffSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <Border Height="1" Background="#40515D" />
-                                <TextBlock Text="{DynamicResource HfPowerWarningLimit}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <TextBlock Text="{DynamicResource HfPowerWarningLimit}" FontSize="13" FontWeight="Bold" Foreground="#8ECFF5" TextWrapping="Wrap" />
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" MinWidth="250">
                                     <Slider Minimum="5" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1"
                                             Value="{Binding HfPowerWarningLimit, Mode=TwoWay}" VerticalAlignment="Center" />
@@ -569,7 +569,7 @@
                                 </Grid>
                                 <TextBlock Text="{Binding HfPowerWarningSettingsError}" IsVisible="{Binding HasHfPowerWarningSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <Border Height="1" Background="#40515D" />
-                                <TextBlock Text="{DynamicResource CallsignDisplaySettings}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <TextBlock Text="{DynamicResource CallsignDisplaySettings}" FontSize="13" FontWeight="Bold" Foreground="#8ECFF5" TextWrapping="Wrap" />
                                 <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
                                     <StackPanel Spacing="4">
                                         <TextBlock Text="{DynamicResource SerialPortLabel}" FontSize="10" FontWeight="Bold" />
@@ -585,7 +585,7 @@
                                 <TextBlock Text="{Binding CallsignSerialSettingsError}" IsVisible="{Binding HasCallsignSerialSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <TextBlock Text="{Binding CallsignSerialConnectionError}" IsVisible="{Binding HasCallsignSerialConnectionError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <Border Height="1" Background="#40515D" />
-                                <TextBlock Text="{DynamicResource CallsignColors}" FontWeight="SemiBold" />
+                                <TextBlock Text="{DynamicResource CallsignColors}" FontSize="13" FontWeight="Bold" Foreground="#8ECFF5" />
                                 <Grid ColumnDefinitions="*,*" ColumnSpacing="10" RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
                                     <TextBlock Text="{DynamicResource CallsignPrefixColor}" VerticalAlignment="Center" />
                                     <ComboBox Grid.Column="1" ItemsSource="{Binding CallsignColors}" SelectedItem="{Binding PrefixColor, Mode=TwoWay}" ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
@@ -600,7 +600,7 @@
                                     <ComboBox Grid.Column="1" ItemsSource="{Binding FrequencyColorOptions}" SelectedItem="{Binding FrequencyColor, Mode=TwoWay}" ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
                                 </Grid>
                                 <Border Height="1" Background="#40515D" />
-                                <TextBlock Text="{DynamicResource Log4OmSettings}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <TextBlock Text="{DynamicResource Log4OmSettings}" FontSize="13" FontWeight="Bold" Foreground="#8ECFF5" TextWrapping="Wrap" />
                                 <TextBlock Text="{DynamicResource Log4OmSending}" FontWeight="SemiBold" />
                                 <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
                                     <StackPanel Spacing="4">
@@ -626,7 +626,7 @@
                                 <TextBlock Text="{Binding Log4OmSettingsError}" IsVisible="{Binding HasLog4OmSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <TextBlock Text="{Binding Log4OmReceiverError}" IsVisible="{Binding HasLog4OmReceiverError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <Border Height="1" Background="#40515D" />
-                                <TextBlock Text="{DynamicResource CatLogFolder}" FontWeight="SemiBold" />
+                                <TextBlock Text="{DynamicResource CatLogFolder}" FontSize="13" FontWeight="Bold" Foreground="#8ECFF5" />
                                 <TextBlock Text="{DynamicResource CatLogFolderUnset}" IsVisible="{Binding IsCatLogFolderUnset}" TextWrapping="Wrap" />
                                 <TextBlock Text="{Binding CatLogFolder}" IsVisible="{Binding HasCatLogFolder}" TextWrapping="Wrap" />
                                 <StackPanel Orientation="Horizontal" Spacing="8">
