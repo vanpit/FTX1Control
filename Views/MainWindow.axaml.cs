@@ -71,6 +71,7 @@ public partial class MainWindow : Window
                 viewModel.CatLogOldestLineRemoved += OnCatLogOldestLineRemoved;
                 viewModel.CatLogLineAdded += OnCatLogLineAdded;
                 viewModel.CloseRequested += OnCloseRequested;
+                viewModel.Log4OmMessageReceived += OnLog4OmMessageReceived;
                 CatLogText.Inlines!.Clear();
                 if (!string.IsNullOrEmpty(viewModel.CatLog))
                 {
@@ -98,6 +99,7 @@ public partial class MainWindow : Window
                 viewModel.CatLogOldestLineRemoved -= OnCatLogOldestLineRemoved;
                 viewModel.CatLogLineAdded -= OnCatLogLineAdded;
                 viewModel.CloseRequested -= OnCloseRequested;
+                viewModel.Log4OmMessageReceived -= OnLog4OmMessageReceived;
                 viewModel.Dispose();
             }
         };
@@ -106,6 +108,19 @@ public partial class MainWindow : Window
     private void UpdateClock() => ClockText.Text = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
 
     private void OnCloseRequested() => Close();
+
+    private void OnLog4OmMessageReceived(string callSign) => ShowCallSignToast(LanguageService.IsEnglish
+        ? $"Received from Log4OM 2: {callSign}"
+        : $"Odebrano z Log4OM 2: {callSign}");
+
+    private void ShowCallSignToast(string message)
+    {
+        if (_isWindowClosed) return;
+        CallSignToastText.Text = message;
+        CallSignToast.IsVisible = true;
+        _callSignToastTimer.Stop();
+        _callSignToastTimer.Start();
+    }
 
     private void OnMainViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
@@ -328,17 +343,18 @@ public partial class MainWindow : Window
 
         var callSign = frequency.CallSign;
         _isSendingCallSign = true;
+        string message;
         try
         {
             await viewModel.SendCallsignToLog4OmAsync(callSign);
-            CallSignToastText.Text = LanguageService.IsEnglish
+            message = LanguageService.IsEnglish
                 ? $"Sent to Log4OM 2: {callSign}"
                 : $"Wysłano do Log4OM 2: {callSign}";
         }
         catch (Exception exception) when (exception is SocketException or IOException or InvalidOperationException or OperationCanceledException or ArgumentException)
         {
             Trace.TraceError($"Unable to confirm callsign delivery to Log4OM 2: {exception}");
-            CallSignToastText.Text = LanguageService.IsEnglish
+            message = LanguageService.IsEnglish
                 ? "Could not confirm sending to Log4OM 2. Check its settings."
                 : "Nie potwierdzono wysłania do Log4OM 2. Sprawdź ustawienia.";
         }
@@ -347,14 +363,7 @@ public partial class MainWindow : Window
             _isSendingCallSign = false;
         }
 
-        if (_isWindowClosed)
-        {
-            return;
-        }
-
-        CallSignToast.IsVisible = true;
-        _callSignToastTimer.Stop();
-        _callSignToastTimer.Start();
+        ShowCallSignToast(message);
     }
 
     private void OnPinMainFrequencyClicked(object? sender, RoutedEventArgs e)

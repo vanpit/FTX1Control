@@ -601,6 +601,7 @@
                                 </Grid>
                                 <Border Height="1" Background="#40515D" />
                                 <TextBlock Text="{DynamicResource Log4OmSettings}" FontWeight="SemiBold" TextWrapping="Wrap" />
+                                <TextBlock Text="{DynamicResource Log4OmSending}" FontWeight="SemiBold" />
                                 <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
                                     <StackPanel Spacing="4">
                                         <TextBlock Text="{DynamicResource Log4OmHost}" />
@@ -611,8 +612,19 @@
                                         <TextBox Text="{Binding Log4OmPort, Mode=TwoWay}" />
                                     </StackPanel>
                                 </Grid>
+                                <TextBlock Text="{DynamicResource Log4OmReceiving}" FontWeight="SemiBold" />
+                                <CheckBox Content="{DynamicResource Log4OmReceiveEnabled}" IsChecked="{Binding Log4OmReceiveEnabled, Mode=TwoWay}" />
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="{DynamicResource Log4OmReceivePort}" />
+                                    <TextBox Text="{Binding Log4OmReceivePort, Mode=TwoWay}" />
+                                </StackPanel>
+                                <StackPanel Spacing="4">
+                                    <TextBlock Text="{DynamicResource Log4OmDisplayTimeout}" />
+                                    <TextBox Text="{Binding Log4OmDisplayTimeout, Mode=TwoWay}" />
+                                </StackPanel>
                                 <Button Classes="detector" Content="{DynamicResource SaveLog4OmSettings}" Command="{Binding SaveLog4OmSettingsCommand}" />
                                 <TextBlock Text="{Binding Log4OmSettingsError}" IsVisible="{Binding HasLog4OmSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
+                                <TextBlock Text="{Binding Log4OmReceiverError}" IsVisible="{Binding HasLog4OmReceiverError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <Border Height="1" Background="#40515D" />
                                 <TextBlock Text="{DynamicResource CatLogFolder}" FontWeight="SemiBold" />
                                 <TextBlock Text="{DynamicResource CatLogFolderUnset}" IsVisible="{Binding IsCatLogFolderUnset}" TextWrapping="Wrap" />

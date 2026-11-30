@@ -26,6 +26,7 @@ internal sealed class CallsignSerialConnection : IDisposable
     private int _baudRate = 115200;
     private string? _callsign;
     private int? _frequencyHz;
+    private string? _frequencyText;
     private CallsignColors _colors = CallsignColors.White;
     private FrequencyColor _frequencyColor = FrequencyColor.Default;
     private bool _resendRequested;
@@ -37,7 +38,7 @@ internal sealed class CallsignSerialConnection : IDisposable
     public CallsignSerialConnection() => _worker = Task.Run(Run);
 
     public void Update(string? portName, int baudRate, string? callsign, int? frequencyHz,
-        CallsignColors? colors = null, FrequencyColor? frequencyColor = null)
+        CallsignColors? colors = null, FrequencyColor? frequencyColor = null, string? frequencyText = null)
     {
         lock (_sync)
         {
@@ -46,6 +47,7 @@ internal sealed class CallsignSerialConnection : IDisposable
             _baudRate = baudRate;
             _callsign = callsign;
             _frequencyHz = frequencyHz;
+            _frequencyText = frequencyText;
             _colors = colors ?? CallsignColors.White;
             _frequencyColor = frequencyColor ?? FrequencyColor.Default;
             _changed.Set();
@@ -80,6 +82,13 @@ internal sealed class CallsignSerialConnection : IDisposable
     {
         if (frequencyHz < 0) throw new ArgumentOutOfRangeException(nameof(frequencyHz));
         var text = (frequencyHz / 1_000_000m).ToString("0.000###", CultureInfo.InvariantCulture) + " MHz";
+        return CreateFrequencyTextFrame(text);
+    }
+
+    internal static byte[] CreateFrequencyTextFrame(string text)
+    {
+        if (text.Length is < 1 or > 255 || text.Any(c => c is < ' ' or > '~'))
+            throw new ArgumentException("Frequency text must contain 1–255 printable ASCII characters.", nameof(text));
         return CreateFrame(0x02, text);
     }
 
@@ -199,7 +208,7 @@ internal sealed class CallsignSerialConnection : IDisposable
         SerialPort? port = null;
         bool isConnected = false;
         string? lastSent = null;
-        int? lastSentFrequencyHz = null;
+        string? lastSentFrequencyText = null;
         CallsignColors? lastSentColors = null;
         FrequencyColor? lastSentFrequencyColor = null;
         bool clearSent = false;
@@ -211,6 +220,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                 string? portName;
                 string? callsign;
                 int? frequencyHz;
+                string? frequencyText;
                 int baudRate;
                 CallsignColors colors;
                 FrequencyColor frequencyColor;
@@ -223,6 +233,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                     baudRate = _baudRate;
                     callsign = shuttingDown ? null : _callsign;
                     frequencyHz = shuttingDown ? null : _frequencyHz;
+                    frequencyText = shuttingDown ? null : _frequencyText;
                     colors = _colors;
                     frequencyColor = _frequencyColor;
                     resendRequested = _resendRequested;
@@ -232,7 +243,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                 if (resendRequested)
                 {
                     lastSent = null;
-                    lastSentFrequencyHz = null;
+                    lastSentFrequencyText = null;
                     lastSentColors = null;
                     lastSentFrequencyColor = null;
                 }
@@ -247,7 +258,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                         port = null;
                         SetConnectionState(ref isConnected, false);
                         lastSent = null;
-                        lastSentFrequencyHz = null;
+                        lastSentFrequencyText = null;
                         lastSentColors = null;
                         lastSentFrequencyColor = null;
                         clearSent = false;
@@ -270,7 +281,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                             VerifyDeviceIdentity(port);
                             SetConnectionState(ref isConnected, true);
                             lastSent = null;
-                            lastSentFrequencyHz = null;
+                            lastSentFrequencyText = null;
                             lastSentColors = null;
                             clearSent = false;
                         }
@@ -286,7 +297,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                             lastSentFrequencyColor = FrequencyColor.Default;
                         }
                         lastSent = null;
-                        lastSentFrequencyHz = null;
+                        lastSentFrequencyText = null;
                         lastSentColors = null;
                     }
                     else if (port is not null && callsign is not null)
@@ -321,19 +332,22 @@ internal sealed class CallsignSerialConnection : IDisposable
                         lastSent = null;
                     }
 
+                    var displayFrequency = frequencyText ?? (frequencyHz is int frequency
+                        ? (frequency / 1_000_000m).ToString("0.000###", CultureInfo.InvariantCulture) + " MHz"
+                        : null);
                     if (port is not null && !string.IsNullOrWhiteSpace(callsign)
-                        && frequencyHz is int frequency && frequency != lastSentFrequencyHz)
+                        && displayFrequency is not null && displayFrequency != lastSentFrequencyText)
                     {
-                        var frame = CreateFrequencyFrame(frequency);
+                        var frame = CreateFrequencyTextFrame(displayFrequency);
                         port.Write(frame, 0, frame.Length);
-                        lastSentFrequencyHz = frequency;
+                        lastSentFrequencyText = displayFrequency;
                     }
-                    else if (port is null || frequencyHz is null)
+                    else if (port is null || displayFrequency is null)
                     {
-                        lastSentFrequencyHz = null;
+                        lastSentFrequencyText = null;
                     }
 
-                    if (port is not null && !string.IsNullOrWhiteSpace(callsign) && frequencyHz is not null
+                    if (port is not null && !string.IsNullOrWhiteSpace(callsign) && displayFrequency is not null
                         && lastSentFrequencyColor != frequencyColor)
                     {
                         var frame = CreateFrequencyColorFrame(frequencyColor);
@@ -350,7 +364,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                     port = null;
                     SetConnectionState(ref isConnected, false);
                     lastSent = null;
-                    lastSentFrequencyHz = null;
+                    lastSentFrequencyText = null;
                     lastSentColors = null;
                     lastSentFrequencyColor = null;
                     clearSent = false;

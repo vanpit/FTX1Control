@@ -207,20 +207,30 @@ public partial class MainViewModel
         UpdateCallsignSerial();
     }
 
-    private void UpdateCallsignSerial()
-    {
-        var selected = TransmitVfo switch
+    private PinnedFrequencyViewModel? GetSelectedTransmitPinnedFrequency() =>
+        TransmitVfo switch
         {
             0 => MainPinnedFrequencies.FirstOrDefault(item => item.IsSelected),
             1 => SubPinnedFrequencies.FirstOrDefault(item => item.IsSelected),
             _ => null
         };
+
+    private void UpdateCallsignSerial()
+    {
+        var selected = GetSelectedTransmitPinnedFrequency();
+        var pinnedVisible = selected?.IsCallSignDisplayVisible == true;
+        var wasPinnedVisible = _pinnedCallsignVisible;
+        _pinnedCallsignVisible = pinnedVisible;
+        if (pinnedVisible && !wasPinnedVisible)
+            System.Threading.Interlocked.Increment(ref _pinnedDisplayGeneration);
+        if (pinnedVisible) ClearLog4OmContact();
         var frequencyColor = Color.Parse(FrequencyColor.Brush);
         _callsignSerial.Update(SelectedCallsignPort,
             int.Parse(SelectedCallsignBaudRate, CultureInfo.InvariantCulture),
-            selected?.IsCallSignDisplayVisible == true ? selected.CallSign : null, selected?.FrequencyHz,
+            pinnedVisible ? selected!.CallSign : _log4OmContact?.Callsign,
+            _log4OmContact is null ? selected?.FrequencyHz : null,
             new CallsignColors(PrefixColor.Value, DigitsColor.Value, SuffixColor.Value),
-            new FrequencyColor(frequencyColor.R, frequencyColor.G, frequencyColor.B));
+            new FrequencyColor(frequencyColor.R, frequencyColor.G, frequencyColor.B), _log4OmContact?.FrequencyText);
     }
 
     private void OnMainPinnedFrequenciesChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -246,7 +256,8 @@ public partial class MainViewModel
 
     private void OnPinnedFrequencyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(PinnedFrequencyViewModel.CallSign)) UpdateCallsignSerial();
+        if (e.PropertyName is nameof(PinnedFrequencyViewModel.CallSign) or nameof(PinnedFrequencyViewModel.IsSelected))
+            UpdateCallsignSerial();
     }
 
     private void OnCallsignSerialErrorChanged(string error) => Dispatcher.UIThread.Post(() =>

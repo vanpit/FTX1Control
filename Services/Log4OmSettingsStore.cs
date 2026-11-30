@@ -6,12 +6,17 @@ using System.Text.Json;
 
 namespace FTX1Control.Services;
 
-internal sealed record Log4OmSettings(string Host, int Port);
+internal sealed record Log4OmSettings(string Host, int Port,
+    int ReceivePort = Log4OmSettingsStore.DefaultReceivePort, bool ReceiveEnabled = false,
+    int DisplayTimeoutSeconds = Log4OmSettingsStore.DefaultDisplayTimeoutSeconds);
 
 internal sealed class Log4OmSettingsStore
 {
     public const string DefaultHost = "127.0.0.1";
     public const int DefaultPort = 2241;
+    public const int DefaultReceivePort = 2242;
+    public const int DefaultDisplayTimeoutSeconds = 10;
+    public const int MaximumDisplayTimeoutSeconds = 86400;
     private readonly string _path;
 
     public Log4OmSettingsStore(string path) => _path = path;
@@ -47,10 +52,13 @@ internal sealed class Log4OmSettingsStore
     }
 
     public static bool IsValid(Log4OmSettings settings) =>
-        !string.IsNullOrWhiteSpace(settings.Host)
-        && settings.Host == settings.Host.Trim()
-        && Uri.CheckHostName(settings.Host) != UriHostNameType.Unknown
-        && settings.Port is >= 1 and <= 65535;
+        ((settings.Host == "" && settings.Port == 0)
+        || (!string.IsNullOrWhiteSpace(settings.Host)
+            && settings.Host == settings.Host.Trim()
+            && Uri.CheckHostName(settings.Host) != UriHostNameType.Unknown
+            && settings.Port is >= 1 and <= 65535))
+        && settings.ReceivePort is >= 1 and <= 65535
+        && settings.DisplayTimeoutSeconds is >= 1 and <= MaximumDisplayTimeoutSeconds;
 
     public void Save(Log4OmSettings? settings)
     {

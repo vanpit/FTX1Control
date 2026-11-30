@@ -14,6 +14,7 @@ using System.Xml.Linq;
 using Avalonia.Controls;
 using Avalonia.Data;
 using Avalonia.Media;
+using Avalonia.Threading;
 using FTX1Control.Models;
 using FTX1Control.Services;
 using FTX1Control.ViewModels;
@@ -144,6 +145,7 @@ try
     var serialCallsign = serial.GetType().GetField("_callsign", PrivateInstance)!;
     var serialFrequency = serial.GetType().GetField("_frequencyHz", PrivateInstance)!;
     var selectPinned = typeof(MainViewModel).GetMethod("UpdatePinnedFrequencySelection", PrivateInstance)!;
+    viewModel.TransmitVfo = 0;
     selectPinned.Invoke(viewModel, new object?[] { viewModel.MainPinnedFrequencies, 7_100_000, '2' });
     Assert((string?)serialCallsign.GetValue(serial) == "K1ABC", "Selected MAIN callsign was not forwarded.");
     Assert((int?)serialFrequency.GetValue(serial) == 7_100_000, "Selected MAIN frequency was not forwarded.");
@@ -164,6 +166,149 @@ try
         "Removing the selected MAIN frequency did not clear the display state.");
     viewModel.MainPinnedFrequencies.Clear();
     viewModel.SubPinnedFrequencies.Clear();
+
+    var integrationRoot = Path.Combine(Path.GetTempPath(), "FTX1Control-adif-check-" + Guid.NewGuid().ToString("N"));
+    var integrationPath = Path.Combine(integrationRoot, "log4om.json");
+    var integrationStore = Activator.CreateInstance(
+        typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.Log4OmSettingsStore")!, integrationPath)!;
+    var integrationModel = CreateIsolatedModel(
+        Activator.CreateInstance(typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.CatLogSettingsStore")!,
+            Path.Combine(integrationRoot, "cat.txt"))!,
+        Activator.CreateInstance(typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.HfPowerWarningSettingsStore")!,
+            Path.Combine(integrationRoot, "warning.txt"))!, integrationStore);
+    try
+    {
+        using var reservation = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var udpPort = ((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
+        reservation.Dispose();
+        integrationModel.Log4OmReceivePort = udpPort.ToString();
+        integrationModel.Log4OmReceiveEnabled = true;
+        integrationModel.SaveLog4OmSettingsCommand.Execute(null);
+        Assert(!integrationModel.HasLog4OmReceiverError, "ADIF integration listener did not start.");
+        integrationModel.TransmitVfo = 0;
+        var integrationSerial = typeof(MainViewModel).GetField("_callsignSerial", PrivateInstance)!.GetValue(integrationModel)!;
+        var integrationCallsign = integrationSerial.GetType().GetField("_callsign", PrivateInstance)!;
+        var integrationText = integrationSerial.GetType().GetField("_frequencyText", PrivateInstance)!;
+        var receivedNotifications = new List<string>();
+        integrationModel.Log4OmMessageReceived += receivedNotifications.Add;
+        using var sender = new UdpClient();
+        void SendAdif(string call)
+        {
+            var bytes = Encoding.ASCII.GetBytes($"<CALL:5>{call}<BAND:3>20m<MODE:3>FT8<EOR>");
+            sender.Send(bytes, bytes.Length, new IPEndPoint(IPAddress.Loopback, udpPort));
+        }
+        void PumpUntil(Func<bool> condition)
+        {
+            var stopwatch = Stopwatch.StartNew();
+            while (!condition() && stopwatch.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(10);
+            }
+            Assert(condition(), "The ADIF message did not reach the display through the UI dispatcher.");
+        }
+        void PumpFor(int milliseconds)
+        {
+            var stopwatch = Stopwatch.StartNew();
+            while (stopwatch.ElapsedMilliseconds < milliseconds)
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(10);
+            }
+        }
+        Assert(integrationModel.Log4OmDisplayTimeout == "10", "The default timeout is not 10 seconds.");
+        var invalidAdif = Encoding.ASCII.GetBytes("<CALL:2>K1<EOR>");
+        sender.Send(invalidAdif, invalidAdif.Length, new IPEndPoint(IPAddress.Loopback, udpPort));
+        PumpFor(200);
+        Assert(receivedNotifications.Count == 0, "Invalid ADIF generated a reception notification.");
+        SendAdif("K1ABC");
+        PumpUntil(() => (string?)integrationCallsign.GetValue(integrationSerial) == "K1ABC");
+        Assert(receivedNotifications.SequenceEqual(new[] { "K1ABC" }),
+            "The received callsign was not reported for the toast.");
+        Assert((string?)integrationText.GetValue(integrationSerial) == "20m FT8",
+            "The ADIF BAND/MODE did not reach the display.");
+        var defaultTimeout = Stopwatch.StartNew();
+        PumpFor(8500);
+        Assert((string?)integrationCallsign.GetValue(integrationSerial) == "K1ABC",
+            "The default timeout cleared ADIF too early.");
+        PumpUntil(() => integrationCallsign.GetValue(integrationSerial) is null);
+        Assert(defaultTimeout.Elapsed >= TimeSpan.FromSeconds(9.8)
+            && defaultTimeout.Elapsed < TimeSpan.FromSeconds(12)
+            && integrationText.GetValue(integrationSerial) is null,
+            "The default timeout did not clear the complete ADIF message after 10 seconds.");
+
+        integrationModel.Log4OmDisplayTimeout = "1";
+        integrationModel.SaveLog4OmSettingsCommand.Execute(null);
+        SendAdif("K1ABC");
+        PumpUntil(() => (string?)integrationCallsign.GetValue(integrationSerial) == "K1ABC");
+        PumpFor(600);
+        SendAdif("K2ABC");
+        PumpUntil(() => (string?)integrationCallsign.GetValue(integrationSerial) == "K2ABC");
+        PumpFor(600);
+        Assert((string?)integrationCallsign.GetValue(integrationSerial) == "K2ABC",
+            "A new ADIF message did not restart the timeout.");
+        PumpUntil(() => integrationCallsign.GetValue(integrationSerial) is null);
+
+        SendAdif("K1ABC");
+        PumpUntil(() => (string?)integrationCallsign.GetValue(integrationSerial) == "K1ABC");
+        PumpFor(600);
+        var previousNotificationCount = receivedNotifications.Count;
+        SendAdif("K1ABC");
+        PumpUntil(() => receivedNotifications.Count == previousNotificationCount + 1);
+        Assert(receivedNotifications[^1] == "K1ABC", "A repeated message did not produce another notification.");
+        PumpFor(600);
+        Assert((string?)integrationCallsign.GetValue(integrationSerial) == "K1ABC",
+            "A repeated ADIF message did not restart the timeout.");
+        PumpUntil(() => integrationCallsign.GetValue(integrationSerial) is null);
+
+        integrationModel.Log4OmDisplayTimeout = "3";
+        integrationModel.SaveLog4OmSettingsCommand.Execute(null);
+        SendAdif("K1ABC");
+        PumpUntil(() => (string?)integrationCallsign.GetValue(integrationSerial) == "K1ABC");
+        var changedTimeout = Stopwatch.StartNew();
+        PumpFor(600);
+        integrationModel.Log4OmDisplayTimeout = "1";
+        integrationModel.SaveLog4OmSettingsCommand.Execute(null);
+        PumpUntil(() => integrationCallsign.GetValue(integrationSerial) is null);
+        Assert(changedTimeout.Elapsed >= TimeSpan.FromSeconds(0.9)
+            && changedTimeout.Elapsed < TimeSpan.FromSeconds(1.8),
+            "Changing the timeout did not use the message's original arrival time.");
+
+        integrationModel.Log4OmDisplayTimeout = "3";
+        integrationModel.SaveLog4OmSettingsCommand.Execute(null);
+        SendAdif("K1ABC");
+        PumpUntil(() => (string?)integrationCallsign.GetValue(integrationSerial) == "K1ABC");
+        PumpFor(1100);
+        integrationModel.Log4OmDisplayTimeout = "1";
+        integrationModel.SaveLog4OmSettingsCommand.Execute(null);
+        Assert(integrationCallsign.GetValue(integrationSerial) is null,
+            "Shortening the timeout below the elapsed time did not clear ADIF immediately.");
+
+        SendAdif("K1ABC");
+        PumpUntil(() => (string?)integrationCallsign.GetValue(integrationSerial) == "K1ABC");
+        var pinned = new PinnedFrequencyViewModel(7_100_000, '2', "USB", () => { }, _ => { }, "SP1XYZ")
+            { IsSelected = true };
+        integrationModel.MainPinnedFrequencies.Add(pinned);
+        previousNotificationCount = receivedNotifications.Count;
+        SendAdif("K2ABC");
+        PumpUntil(() => receivedNotifications.Count == previousNotificationCount + 1);
+        Assert(receivedNotifications[^1] == "K2ABC", "Reception while pinned did not produce a notification.");
+        PumpFor(1300);
+        Assert((string?)integrationCallsign.GetValue(integrationSerial) == "SP1XYZ",
+            "A UDP message or timeout displaced the pinned TRX station.");
+        pinned.IsSelected = false;
+        Assert(integrationCallsign.GetValue(integrationSerial) is null,
+            "An ignored UDP message reappeared after the pinned station was deselected.");
+        SendAdif("K3ABC");
+        PumpUntil(() => (string?)integrationCallsign.GetValue(integrationSerial) == "K3ABC");
+        PumpUntil(() => integrationCallsign.GetValue(integrationSerial) is null);
+    }
+    finally
+    {
+        integrationModel.Dispose();
+        File.Delete(integrationPath);
+        if (Directory.Exists(integrationRoot)) Directory.Delete(integrationRoot);
+    }
 
     var volumeViewModel = CreateModel(Path.Combine(
         Path.GetTempPath(), "FTX1Control-volume-icon-tests", Guid.NewGuid().ToString("N"), "settings.txt"));
@@ -1023,6 +1168,89 @@ try
         catch (OperationCanceledException)
         {
         }
+    }
+
+    var legacyPath = Path.Combine(log4OmTestRoot, "legacy.json");
+    File.WriteAllText(legacyPath, "{\"Host\":\"localhost\",\"Port\":2241}");
+    var legacy = CreateLog4OmModel(legacyPath);
+    Assert(legacy.Log4OmReceivePort == "2242" && legacy.Log4OmDisplayTimeout == "10"
+        && !legacy.Log4OmReceiveEnabled && !legacy.HasLog4OmSettingsError,
+        "Legacy Log4OM settings did not acquire safe receiving defaults.");
+    File.WriteAllText(legacyPath, "{\"Host\":\"localhost\",\"Port\":2241,\"ReceivePort\":2242,\"ReceiveEnabled\":false}");
+    var previousSettings = CreateLog4OmModel(legacyPath);
+    Assert(previousSettings.Log4OmDisplayTimeout == "10" && !previousSettings.HasLog4OmSettingsError,
+        "Previous receiving settings did not acquire the default display timeout.");
+
+    foreach (var invalidTimeout in new[] { "", "0", "-1", "86401", "abc" })
+    {
+        model.Log4OmDisplayTimeout = invalidTimeout;
+        model.SaveLog4OmSettingsCommand.Execute(null);
+        Assert(model.HasLog4OmSettingsError, "An invalid ADIF display timeout was accepted.");
+    }
+    model.Log4OmDisplayTimeout = "30";
+    foreach (var invalidPort in new[] { "", "0", "65536", "abc" })
+    {
+        model.Log4OmReceivePort = invalidPort;
+        model.SaveLog4OmSettingsCommand.Execute(null);
+        Assert(model.HasLog4OmSettingsError, "An invalid ADIF receive port was accepted.");
+    }
+
+    using (var reservation = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+    {
+        var receivePort = ((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
+        model.Log4OmHost = "";
+        model.Log4OmPort = "";
+        model.Log4OmReceivePort = receivePort.ToString();
+        model.Log4OmReceiveEnabled = true;
+        model.SaveLog4OmSettingsCommand.Execute(null);
+        Assert(!model.HasLog4OmSettingsError && model.HasLog4OmReceiverError,
+            "A busy UDP port was not reported.");
+        reservation.Dispose();
+        model.SaveLog4OmSettingsCommand.Execute(null);
+        Assert(!model.HasLog4OmReceiverError, "The UDP receiver did not start after the port was freed.");
+        var restoredEnabled = CreateLog4OmModel(log4OmPath);
+        Assert(restoredEnabled.Log4OmReceiveEnabled && restoredEnabled.Log4OmReceivePort == receivePort.ToString()
+            && restoredEnabled.Log4OmDisplayTimeout == "30"
+            && restoredEnabled.HasLog4OmReceiverError,
+            "Enabled receiving settings were not restored or a busy port was not reported.");
+
+        var contactType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.Log4OmAdifContact")!;
+        var receiveContact = typeof(MainViewModel).GetMethod("ReceiveLog4OmContact", PrivateInstance)!;
+        var serial = typeof(MainViewModel).GetField("_callsignSerial", PrivateInstance)!.GetValue(model)!;
+        var serialCallsign = serial.GetType().GetField("_callsign", PrivateInstance)!;
+        var serialText = serial.GetType().GetField("_frequencyText", PrivateInstance)!;
+        void Receive(string callsign, string text) => receiveContact.Invoke(model,
+            new[] { Activator.CreateInstance(contactType, callsign, text)! });
+
+        model.TransmitVfo = 0;
+        Receive("K1ABC", "20m FT8");
+        Assert((string?)serialCallsign.GetValue(serial) == "K1ABC"
+            && (string?)serialText.GetValue(serial) == "20m FT8", "ADIF was not forwarded to the terminal.");
+        var pinned = new PinnedFrequencyViewModel(7_100_000, '2', "USB", () => { }, _ => { }, "SP1XYZ")
+            { IsSelected = true };
+        model.MainPinnedFrequencies.Add(pinned);
+        Assert((string?)serialCallsign.GetValue(serial) == "SP1XYZ" && serialText.GetValue(serial) is null,
+            "The pinned TRX callsign did not replace ADIF.");
+        Receive("K2ABC", "40m SSB");
+        Assert((string?)serialCallsign.GetValue(serial) == "SP1XYZ",
+            "ADIF replaced a pinned TRX callsign.");
+        pinned.IsSelected = false;
+        Assert(serialCallsign.GetValue(serial) is null, "Ignored ADIF or stale ADIF reappeared after unpinning.");
+        Receive("K3ABC", "15m CW");
+        Assert((string?)serialCallsign.GetValue(serial) == "K3ABC", "ADIF did not resume after unpinning.");
+        model.TransmitVfo = 1;
+        pinned.IsSelected = true;
+        Receive("K4ABC", "10m FM");
+        Assert((string?)serialCallsign.GetValue(serial) == "K4ABC",
+            "A pinned station on the non-TRX VFO incorrectly blocked ADIF.");
+
+        model.Log4OmReceiveEnabled = false;
+        model.SaveLog4OmSettingsCommand.Execute(null);
+        Assert(serialCallsign.GetValue(serial) is null, "Disabling reception did not clear ADIF display state.");
+        using var rebound = new UdpClient(new IPEndPoint(IPAddress.Loopback, receivePort));
+        var restored = CreateLog4OmModel(log4OmPath);
+        Assert(!restored.Log4OmReceiveEnabled && restored.Log4OmReceivePort == receivePort.ToString()
+            && restored.Log4OmHost == "", "Receiving settings or disabled sending were not persisted.");
     }
 
     File.WriteAllText(log4OmPath, "{\"Host\":\"localhost\",\"Port\":0}");

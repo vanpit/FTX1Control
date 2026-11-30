@@ -4,6 +4,8 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Ports;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -283,6 +285,95 @@ static (CatSerialConnection Connection, SerialPort Port, List<string> Received) 
     display.Update(null, 115200, null, null, colors);
     await WaitFor(() => !SerialPort.Last.IsOpen);
     SerialPort.AvailablePorts = Array.Empty<string>();
+}
+
+{
+    Assert(Log4OmAdifReceiver.TryParse(
+        "Header <ADIF_VER:5>3.1.4<EOH><COMMENT:9><CALL:99><call:6>sq8msx<band:3>20m<mode:3>FT8<eor>",
+        out var contact) && contact == new Log4OmAdifContact("SQ8MSX", "20m FT8"),
+        "ADIF fields, lengths, header, or case were not parsed correctly.");
+    foreach (var invalid in new[]
+    {
+        "<CALL:5>K1ABC<BAND:3>20m<MODE:3>FT8",
+        "<CALL:5>K1ABC<BAND:3>20m<EOR>",
+        "<CALL:9>K1ABC<EOR>",
+        "<CALL:5>K1 AB<BAND:3>20m<MODE:3>FT8<EOR>",
+        "<CALL:5>K1ABC<BAND:3>20m<MODE:3>F\t8<EOR>"
+    })
+        Assert(!Log4OmAdifReceiver.TryParse(invalid, out _), "Invalid ADIF was accepted.");
+
+    using var reservation = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    var portNumber = ((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
+    reservation.Dispose();
+    var received = new TaskCompletionSource<Log4OmAdifContact>(TaskCreationOptions.RunContinuationsAsynchronously);
+    using (var receiver = new Log4OmAdifReceiver(portNumber, item => received.TrySetResult(item),
+        error => received.TrySetException(error)))
+    using (var sender = new UdpClient())
+    {
+        var invalid = Encoding.ASCII.GetBytes("<CALL:2>K1<EOR>");
+        await sender.SendAsync(invalid, new IPEndPoint(IPAddress.Loopback, portNumber));
+        var valid = Encoding.ASCII.GetBytes("<CALL:5>K1ABC<BAND:3>40m<MODE:3>SSB<EOR>");
+        await sender.SendAsync(valid, new IPEndPoint(IPAddress.Loopback, portNumber));
+        Assert(await received.Task.WaitAsync(TimeSpan.FromSeconds(5)) == new Log4OmAdifContact("K1ABC", "40m SSB"),
+            "The localhost UDP listener did not deliver the valid ADIF record.");
+    }
+    using var rebound = new UdpClient(new IPEndPoint(IPAddress.Loopback, portNumber));
+
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    using var display = new CallsignSerialConnection();
+    var colors = new CallsignColors(0xE0, 0x1C, 0x03);
+    var frequencyColor = new FrequencyColor(0xFF, 0, 0);
+    display.Update("COM12", 115200, "K1ABC", null, colors, frequencyColor, "40m SSB");
+    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length == 5);
+    var terminal = SerialPort.Last;
+    Assert(terminal.ByteWrites[1].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
+        && terminal.ByteWrites[2].SequenceEqual(CallsignSerialConnection.CreateColorFrame("K1ABC", colors))
+        && terminal.ByteWrites[3].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("40m SSB"))
+        && terminal.ByteWrites[4].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(frequencyColor)),
+        "ADIF terminal data or its configured colors were not sent.");
+    display.Update("COM12", 115200, "K1ABC", null, colors, frequencyColor, "20m FT8");
+    await WaitFor(() => terminal.ByteWrites.Length == 6);
+    Assert(terminal.ByteWrites[5].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("20m FT8")),
+        "Changing BAND/MODE did not update the terminal.");
+    display.Update(null, 115200, null, null);
+    await WaitFor(() => !terminal.IsOpen);
+    SerialPort.AvailablePorts = Array.Empty<string>();
+}
+
+foreach (var sendDatagram in new[] { false, true })
+{
+    var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var thread = new Thread(() =>
+    {
+        SynchronizationContext.SetSynchronizationContext(new UnpumpedSynchronizationContext());
+        try
+        {
+            using var reservation = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            var port = ((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
+            reservation.Dispose();
+            using var received = new ManualResetEventSlim();
+            using (var receiver = new Log4OmAdifReceiver(port, _ => received.Set(),
+                error => completed.TrySetException(error)))
+            {
+                if (sendDatagram)
+                {
+                    using var sender = new UdpClient();
+                    var message = Encoding.ASCII.GetBytes("<CALL:5>K1ABC<BAND:3>20m<MODE:3>FT8<EOR>");
+                    sender.Send(message, message.Length, new IPEndPoint(IPAddress.Loopback, port));
+                    if (!received.Wait(TimeSpan.FromSeconds(3)))
+                        throw new TimeoutException("The UDP receiver stalled on the UI synchronization context.");
+                }
+            }
+            using var rebound = new UdpClient(new IPEndPoint(IPAddress.Loopback, port));
+            completed.TrySetResult();
+        }
+        catch (Exception exception)
+        {
+            completed.TrySetException(exception);
+        }
+    }) { IsBackground = true };
+    thread.Start();
+    await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
 }
 
 {
@@ -661,3 +752,8 @@ foreach (var isPeak in new[] { false, true })
 }
 
 Console.WriteLine("CAT command sequencing checks passed.");
+
+sealed class UnpumpedSynchronizationContext : SynchronizationContext
+{
+    public override void Post(SendOrPostCallback d, object? state) { }
+}

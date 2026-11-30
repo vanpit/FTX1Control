@@ -188,6 +188,15 @@ public partial class MainViewModel : ViewModelBase
     private string _log4OmPort = Log4OmSettingsStore.DefaultPort.ToString(CultureInfo.InvariantCulture);
 
     [ObservableProperty]
+    private string _log4OmReceivePort = Log4OmSettingsStore.DefaultReceivePort.ToString(CultureInfo.InvariantCulture);
+
+    [ObservableProperty]
+    private bool _log4OmReceiveEnabled;
+
+    [ObservableProperty]
+    private string _log4OmDisplayTimeout = Log4OmSettingsStore.DefaultDisplayTimeoutSeconds.ToString(CultureInfo.InvariantCulture);
+
+    [ObservableProperty]
     private string? _selectedFuncKnobOption;
 
     [ObservableProperty]
@@ -640,7 +649,10 @@ public partial class MainViewModel : ViewModelBase
             if (settings is not null)
             {
                 _log4OmHost = settings.Host;
-                _log4OmPort = settings.Port.ToString(CultureInfo.InvariantCulture);
+                _log4OmPort = settings.Port == 0 ? string.Empty : settings.Port.ToString(CultureInfo.InvariantCulture);
+                _log4OmReceivePort = settings.ReceivePort.ToString(CultureInfo.InvariantCulture);
+                _log4OmReceiveEnabled = settings.ReceiveEnabled;
+                _log4OmDisplayTimeout = settings.DisplayTimeoutSeconds.ToString(CultureInfo.InvariantCulture);
             }
             else
             {
@@ -685,6 +697,7 @@ public partial class MainViewModel : ViewModelBase
         }
         RefreshInitialComPorts();
         InitializeCallsignSerial();
+        ApplyLog4OmReceiver();
     }
 
     partial void OnSelectedLanguageIndexChanged(int value)
@@ -698,6 +711,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(CatLogFileError));
         OnPropertyChanged(nameof(HfPowerWarningSettingsError));
         OnPropertyChanged(nameof(Log4OmSettingsError));
+        OnPropertyChanged(nameof(Log4OmReceiverError));
         OnPropertyChanged(nameof(CloseAfterPowerOffSettingsError));
         OnPropertyChanged(nameof(CallsignSerialSettingsError));
         OnPropertyChanged(nameof(CallsignSerialConnectionError));
@@ -732,26 +746,44 @@ public partial class MainViewModel : ViewModelBase
     {
         var host = (Log4OmHost ?? string.Empty).Trim();
         var portText = (Log4OmPort ?? string.Empty).Trim();
-        Log4OmSettings? settings = null;
+        var receivePortText = (Log4OmReceivePort ?? string.Empty).Trim();
+        if (!int.TryParse(receivePortText, NumberStyles.None, CultureInfo.InvariantCulture, out var receivePort)
+            || receivePort is < 1 or > 65535)
+        {
+            Log4OmSettingsError = "Podaj poprawny port odbierania UDP od 1 do 65535.";
+            return;
+        }
+        if (!int.TryParse((Log4OmDisplayTimeout ?? string.Empty).Trim(), NumberStyles.None,
+                CultureInfo.InvariantCulture, out var displayTimeout)
+            || displayTimeout is < 1 or > Log4OmSettingsStore.MaximumDisplayTimeoutSeconds)
+        {
+            Log4OmSettingsError = "Podaj czas wyświetlania Log4OM 2 od 1 do 86400 sekund.";
+            return;
+        }
+        var port = 0;
         if (host.Length != 0 || portText.Length != 0)
         {
-            if (!int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out var port)
+            if (host.Length == 0
+                || !int.TryParse(portText, NumberStyles.None, CultureInfo.InvariantCulture, out port)
+                || port is < 1 or > 65535
                 || !Log4OmSettingsStore.IsValid(new Log4OmSettings(host, port)))
             {
                 Log4OmSettingsError = "Podaj poprawny host i port od 1 do 65535 albo pozostaw oba pola puste.";
                 return;
             }
-
-            settings = new Log4OmSettings(host, port);
         }
 
+        var settings = new Log4OmSettings(host, port, receivePort, Log4OmReceiveEnabled, displayTimeout);
         try
         {
             _log4OmSettingsStore.Save(settings);
             _savedLog4OmSettings = settings;
             Log4OmHost = host;
-            Log4OmPort = settings?.Port.ToString(CultureInfo.InvariantCulture) ?? string.Empty;
+            Log4OmPort = port == 0 ? string.Empty : port.ToString(CultureInfo.InvariantCulture);
+            Log4OmReceivePort = receivePort.ToString(CultureInfo.InvariantCulture);
+            Log4OmDisplayTimeout = displayTimeout.ToString(CultureInfo.InvariantCulture);
             Log4OmSettingsError = string.Empty;
+            ApplyLog4OmReceiver();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
         {
@@ -762,7 +794,7 @@ public partial class MainViewModel : ViewModelBase
 
     public Task SendCallsignToLog4OmAsync(string callsign)
     {
-        if (_savedLog4OmSettings is not { } settings)
+        if (_savedLog4OmSettings is not { Port: > 0 } settings)
         {
             throw new InvalidOperationException("Log4OM host and port are not configured.");
         }
@@ -3663,6 +3695,7 @@ public partial class MainViewModel : ViewModelBase
     public void Dispose()
     {
         _isDisposed = true;
+        DisposeLog4OmReceiver();
         DisposeCallsignSerial();
         CancelFrequencyRefresh();
         CancelRfPowerChange();

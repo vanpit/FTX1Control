@@ -19,6 +19,15 @@
             <x:String x:Key="CallsignDigitsColor">Okręg</x:String>
             <x:String x:Key="CallsignSuffixColor">Sufiks</x:String>
             <x:String x:Key="FrequencyColor">Kolor częstotliwości</x:String>
+            <x:String x:Key="Log4OmSettings">Integracja Log4OM 2</x:String>
+            <x:String x:Key="Log4OmSending">Wysyłanie</x:String>
+            <x:String x:Key="Log4OmReceiving">Odbieranie</x:String>
+            <x:String x:Key="Log4OmReceiveEnabled">Włącz odbieranie ADIF</x:String>
+            <x:String x:Key="Log4OmReceivePort">Port UDP (localhost)</x:String>
+            <x:String x:Key="Log4OmDisplayTimeout">Czas wyświetlania (sekundy, 1–86400)</x:String>
+            <x:String x:Key="Log4OmHost">Host</x:String>
+            <x:String x:Key="Log4OmPort">Port</x:String>
+            <x:String x:Key="SaveLog4OmSettings">Zapisz</x:String>
             <x:String x:Key="CatLogFolder">Folder logów CAT</x:String>
             <x:String x:Key="CatLogFolderUnset">Brak folderu — zapis wyłączony</x:String>
             <x:String x:Key="ChooseCatLogFolder">Wybierz folder</x:String>

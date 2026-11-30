@@ -34,10 +34,25 @@ access to frequently used controls.
 The application works with an HDMI LCD terminal project built around the
 **Tang Nano 20K** FPGA board. Configure the terminal's serial port in
 **Settings → Callsign and frequency display** to show the selected pinned
-MAIN VFO frequency and callsign on the terminal.
+transmit VFO frequency and callsign on the terminal.
 In the same settings, select separate colors for the initial letters, digits,
 and final letters of the callsign, as well as a color for the frequency text.
 Colors are saved and restored on reconnect.
+
+## Log4OM 2 integration
+
+In **Settings → Log4OM 2 integration**, the Sending section configures
+Log4OM's remote-control host and port. The Receiving section can enable an
+ADIF UDP listener on localhost (default port **2242**); configure Log4OM 2
+to send ADIF UDP messages to `127.0.0.1` on the same port. Click **Save** to
+apply changes. The terminal displays ADIF `CALL` and `BAND MODE` using the
+configured colors. Each ADIF message is cleared after the configured display
+timeout (10 seconds by default); a new message restarts the timeout. A
+selected pinned callsign on the transmit VFO takes precedence and has no
+timeout; ADIF messages received while it is displayed are ignored. Saving a
+new timeout applies it to the currently displayed message, measured from its
+arrival. A toast reports each valid received message, even when a pinned
+callsign prevents it from appearing on the terminal.
 
 ## Getting started
 
