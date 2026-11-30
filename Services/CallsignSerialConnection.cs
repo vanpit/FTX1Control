@@ -100,7 +100,10 @@ internal sealed class CallsignSerialConnection : IDisposable
     {
         var text = NormalizeCallsign(callsign);
         var payload = new byte[text.Length];
-        var firstDigit = text.IndexOfAny("0123456789".ToCharArray());
+        var firstLetter = text.IndexOfAny("ABCDEFGHIJKLMNOPQRSTUVWXYZ".ToCharArray());
+        var firstDigit = firstLetter < 0
+            ? -1
+            : text.IndexOfAny("0123456789".ToCharArray(), firstLetter + 1);
         var endOfDigits = firstDigit;
         if (firstDigit >= 0)
         {

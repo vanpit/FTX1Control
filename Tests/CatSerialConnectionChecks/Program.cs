@@ -241,6 +241,11 @@ static (CatSerialConnection Connection, SerialPort Port, List<string> Received) 
         "Multi-digit callsign or suffix punctuation was assigned the wrong colors.");
     Assert(CallsignSerialConnection.CreateColorFrame("ABC", colors).Skip(4).Take(3).All(color => color == 0xE0),
         "A callsign without digits should use the first color.");
+    Assert(CallsignSerialConnection.CreateColorFrame("12ABC3XYZ", colors).Skip(4).Take(9)
+        .SequenceEqual(new byte[] { 0xE0, 0xE0, 0xE0, 0xE0, 0xE0, 0x1C, 0x03, 0x03, 0x03 }),
+        "Leading digits and letters before the region were not colored as the prefix.");
+    Assert(CallsignSerialConnection.CreateColorFrame("123", colors).Skip(4).Take(3).All(color => color == 0xE0),
+        "Digits without any letters should use the prefix color.");
     Assert(CallsignSerialConnection.CreateColorFrame("A1B", new CallsignColors(0xA5, 0x00, 0xFF))
         .Skip(4).Take(3).SequenceEqual(new byte[] { 0xA5, 0x00, 0xFF }),
         "Binary color bytes were not preserved.");
