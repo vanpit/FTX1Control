@@ -14,11 +14,17 @@ access to frequently used controls.
 ## Features
 
 - Connect to the radio over a detected Silicon Labs serial port, with selectable
-  baud rate and a live CAT status log. File logging is optional.
+  baud rate and a live CAT status log. File logging is optional; click a red
+  status error to dismiss it.
 - Monitor the MAIN and SUB VFO frequencies, modes, receive signal strength,
   and transmit/receive status.
+- While connected, click either VFO frequency to enter nine digits in MHz; Enter
+  fills remaining positions with zeros, while Escape or X cancels the change.
+  The application reads the frequency back and reports a mismatch or CAT error.
 - Adjust transmit power, D-LEVEL, noise blanker (NB), digital noise reduction
   (DNR), the function assigned to the FUNC knob, and the radio's dial tuning speed.
+  If the radio rejects the FUNC read (`SF0;`), the current function is shown as
+  unknown and the rejection is reported in CAT status; no FUNC setting is sent.
 - View transmit meters for estimated output power and SWR, and ALC; select
   AVG or PEAK metering and request antenna tuning on supported frequencies.
 - Select the radio's MAIN and SUB meters, adjust or mute each VFO's audio,

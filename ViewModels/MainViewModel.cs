@@ -103,6 +103,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly SemaphoreSlim _catOperation = new(1, 1);
     private readonly SemaphoreSlim _meterSelectionOperation = new(1, 1);
     private CancellationTokenSource? _catOperationsCancellation;
+    private bool _isCatTimeoutMessageDismissed;
     private CancellationTokenSource? _frequencyRefreshCancellation;
     private bool _frequencyRefreshDelayPending;
     private bool _frequencyNoiseRefreshPending;
@@ -118,8 +119,14 @@ public partial class MainViewModel : ViewModelBase
     private int? _subMeterCode;
     private int? _mainFrequencyHz;
     private int? _subFrequencyHz;
+    private int? _pendingMainFrequencyAdjustmentHz;
+    private int? _pendingSubFrequencyAdjustmentHz;
+    private long _mainFrequencyAdjustmentGeneration;
+    private long _subFrequencyAdjustmentGeneration;
     private char? _mainModeCode;
     private char? _subModeCode;
+    private bool _mainIsMemoryMode;
+    private bool _subIsMemoryMode;
     private bool _isApplyingRadioAudioGain;
     private double _mainVolumeBeforeMute;
     private double _subVolumeBeforeMute;
@@ -355,9 +362,14 @@ public partial class MainViewModel : ViewModelBase
 
     public string StatusMessage
     {
-        get => LanguageService.TranslateStatus(_catTimeoutMessage ?? _statusMessage);
+        get => LanguageService.TranslateStatus(VisibleCatTimeoutMessage ?? _statusMessage);
         set => SetStatusMessage(value, isError: false);
     }
+
+    private string? VisibleCatTimeoutMessage => _isCatTimeoutMessageDismissed ? null : _catTimeoutMessage;
+
+    public bool CanDismissStatusError => !string.IsNullOrEmpty(VisibleCatTimeoutMessage)
+        || (_isStatusMessageError && !string.IsNullOrEmpty(_statusMessage));
 
     private void SetStatusMessage(string message, bool isError)
     {
@@ -365,20 +377,43 @@ public partial class MainViewModel : ViewModelBase
         {
             _statusMessage = message;
             OnPropertyChanged(nameof(StatusMessage));
+            OnPropertyChanged(nameof(CanDismissStatusError));
         }
 
         if (_isStatusMessageError != isError)
         {
             _isStatusMessageError = isError;
             OnPropertyChanged(nameof(StatusMessageBrush));
+            OnPropertyChanged(nameof(CanDismissStatusError));
         }
     }
 
     private void SetStatusError(string message) => SetStatusMessage(message, isError: true);
 
-    public IBrush StatusMessageBrush => _catTimeoutMessage is null && !_isStatusMessageError
+    public IBrush StatusMessageBrush => VisibleCatTimeoutMessage is null && !_isStatusMessageError
         ? new ImmutableSolidColorBrush(Color.FromRgb(195, 206, 202))
         : new ImmutableSolidColorBrush(Color.FromRgb(231, 76, 60));
+
+    public void DismissStatusError()
+    {
+        if (!CanDismissStatusError)
+        {
+            return;
+        }
+
+        if (_isStatusMessageError)
+        {
+            SetStatusMessage(string.Empty, isError: false);
+        }
+
+        if (VisibleCatTimeoutMessage is not null)
+        {
+            _isCatTimeoutMessageDismissed = true;
+            OnPropertyChanged(nameof(StatusMessage));
+            OnPropertyChanged(nameof(StatusMessageBrush));
+            OnPropertyChanged(nameof(CanDismissStatusError));
+        }
+    }
 
     public string CatLogFileError
     {
@@ -553,6 +588,10 @@ public partial class MainViewModel : ViewModelBase
         && (!_rfPowerContext.Value.IsAm || _rfPowerLimits.ContainsKey(_rfPowerContext.Value.Band is 8 or 9 ? 11 : 10));
     public bool CanPinMainFrequency => IsConnected && _mainFrequencyHz.HasValue && _mainModeCode.HasValue;
     public bool CanPinSubFrequency => IsConnected && _subFrequencyHz.HasValue && _subModeCode.HasValue;
+    public string MainVfoModeLabel => _mainIsMemoryMode ? "MEM" : "VFO";
+    public string SubVfoModeLabel => _subIsMemoryMode ? "MEM" : "VFO";
+    public bool IsMainFrequencyEditable => !_mainIsMemoryMode;
+    public bool IsSubFrequencyEditable => !_subIsMemoryMode;
     public string MainVfoStateText => TransmitVfo switch { 0 => "TRX", 1 => "RX", _ => string.Empty };
     public string SubVfoStateText => TransmitVfo switch { 0 => "RX", 1 => "TRX", _ => string.Empty };
     public bool IsMainVolumeMaxIconVisible => MainVolumeLevel > 0;
@@ -1067,9 +1106,14 @@ public partial class MainViewModel : ViewModelBase
 
     private void SetCatTimeoutMessage(string? message)
     {
+        if (_catTimeoutMessage != message || message is null)
+        {
+            _isCatTimeoutMessageDismissed = false;
+        }
         _catTimeoutMessage = message;
         OnPropertyChanged(nameof(StatusMessage));
         OnPropertyChanged(nameof(StatusMessageBrush));
+        OnPropertyChanged(nameof(CanDismissStatusError));
     }
 
     private async Task DisconnectAfterTimeoutAsync(TimeoutException exception)
@@ -1217,6 +1261,7 @@ public partial class MainViewModel : ViewModelBase
                         var readings = _cat.ReadRadioState();
                         var transmitVfo = _cat.ReadTransmitVfo();
                         var vfoModes = _cat.ReadVfoModes();
+                        var vfoMemoryModes = _cat.ReadVfoMemoryModes();
                         var audioGains = _cat.ReadAudioGains();
                         bool? isPeakMeterDetector = null;
                         string? meterDetectorError = null;
@@ -1262,7 +1307,7 @@ public partial class MainViewModel : ViewModelBase
                             tuningSpeedError = exception.Message;
                         }
 
-                        return (meters, readings, transmitVfo, vfoModes, audioGains, isPeakMeterDetector, meterDetectorError, rfPowerSettings, rfPowerError, funcKnobCode, funcKnobError, tuningSpeedCode, tuningSpeedError);
+                        return (meters, readings, transmitVfo, vfoModes, vfoMemoryModes, audioGains, isPeakMeterDetector, meterDetectorError, rfPowerSettings, rfPowerError, funcKnobCode, funcKnobError, tuningSpeedCode, tuningSpeedError);
                     });
                     _mainMeterCode = connectionReadings.meters.Main;
                     _subMeterCode = connectionReadings.meters.Sub;
@@ -1274,6 +1319,7 @@ public partial class MainViewModel : ViewModelBase
                         connectionReadings.readings,
                         connectionReadings.transmitVfo,
                         connectionReadings.vfoModes,
+                        connectionReadings.vfoMemoryModes,
                         connectionReadings.audioGains);
                     IsPeakMeterDetector = connectionReadings.isPeakMeterDetector;
                     _rfPowerLimits.Clear();
@@ -1330,7 +1376,12 @@ public partial class MainViewModel : ViewModelBase
                     {
                         connectionErrors.Add($"Nie udało się odczytać niektórych limitów mocy: {powerWarning}");
                     }
-                    SetStatusMessage(string.Join(" ", connectionErrors), isError: connectionErrors.Count > 0);
+                    var hasConnectionErrors = connectionErrors.Count > 0;
+                    if (connectionReadings.funcKnobCode is null && connectionReadings.funcKnobError is null)
+                    {
+                        connectionErrors.Add("Radio odrzuciło odczyt CAT SF0; bieżąca funkcja FUNC jest nieznana.");
+                    }
+                    SetStatusMessage(string.Join(" ", connectionErrors), isError: hasConnectionErrors);
                     StartTransmitMeterPolling();
                     _ = RequestDLevelForCurrentFrequencyAsync();
                     _ = RequestNoiseControlLevelsForCurrentFrequencyAsync();
@@ -1829,6 +1880,7 @@ public partial class MainViewModel : ViewModelBase
         (int MainFrequencyHz, int SubFrequencyHz, bool IsTransmitting) readings,
         int transmitVfo,
         (char Main, char Sub) vfoModes,
+        (bool Main, bool Sub) vfoMemoryModes,
         (int Main, int Sub) audioGains)
     {
         var mainMode = GetModeDisplay(vfoModes.Main)
@@ -1840,6 +1892,8 @@ public partial class MainViewModel : ViewModelBase
         UpdateFrequency(1, readings.SubFrequencyHz);
         UpdateMode(0, vfoModes.Main, mainMode);
         UpdateMode(1, vfoModes.Sub, subMode);
+        UpdateVfoMemoryMode(0, vfoMemoryModes.Main);
+        UpdateVfoMemoryMode(1, vfoMemoryModes.Sub);
         SetAudioGainFromRadio(0, audioGains.Main);
         SetAudioGainFromRadio(1, audioGains.Sub);
         IsTransmitting = readings.IsTransmitting;
@@ -1969,9 +2023,9 @@ public partial class MainViewModel : ViewModelBase
             return $"{frame} — {Localize("głośność", "volume")} {(audioGainVfo == 0 ? "MAIN" : "SUB")}: {FormatAudioGainDisplay(audioGain)} (CAT: {audioGain}/255)";
         }
 
-        if (TryParseVfoInformation(message, out var informationVfo, out var informationFrequency, out var informationMode))
+        if (TryParseVfoInformation(message, out var informationVfo, out var informationFrequency, out var informationMode, out var isMemory))
         {
-            return $"{frame} — {Localize("stan VFO", "VFO state")} {(informationVfo == 0 ? "MAIN" : "SUB")}: {FormatFrequency(informationFrequency)}, {GetModeDisplay(informationMode)}";
+            return $"{frame} — {Localize("stan VFO", "VFO state")} {(informationVfo == 0 ? "MAIN" : "SUB")}: {FormatFrequency(informationFrequency)}, {GetModeDisplay(informationMode)}, {(isMemory ? "MEM" : "VFO")}";
         }
 
         if (CatSerialConnection.TryParseMeterDetector(message, out var isPeak))
@@ -2359,10 +2413,21 @@ public partial class MainViewModel : ViewModelBase
                 return;
             }
 
+            if (message.StartsWith("VM", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!CatSerialConnection.TryParseVfoMemoryMode(message, out var vfo, out var isMemory))
+                {
+                    throw new InvalidDataException($"Nieoczekiwana ramka CAT trybu VFO/Memory: {message};");
+                }
+
+                UpdateVfoMemoryMode(vfo, isMemory);
+                return;
+            }
+
             if (message.StartsWith("IF", StringComparison.OrdinalIgnoreCase)
                 || message.StartsWith("OI", StringComparison.OrdinalIgnoreCase))
             {
-                if (!TryParseVfoInformation(message, out var vfo, out var frequency, out var modeCode)
+                if (!TryParseVfoInformation(message, out var vfo, out var frequency, out var modeCode, out var isMemory)
                     || GetModeDisplay(modeCode) is not string modeDisplay)
                 {
                     throw new InvalidDataException($"Nieoczekiwana ramka CAT informacji VFO: {message};");
@@ -2376,6 +2441,7 @@ public partial class MainViewModel : ViewModelBase
 
                 UpdateFrequency(vfo, frequency);
                 UpdateMode(vfo, modeCode, modeDisplay);
+                UpdateVfoMemoryMode(vfo, isMemory);
                 if (vfoSwapDetected)
                 {
                     RefreshPinnedFrequencySelections();
@@ -2560,8 +2626,14 @@ public partial class MainViewModel : ViewModelBase
         SubFrequencyDisplay = "--";
         _mainFrequencyHz = null;
         _subFrequencyHz = null;
+        _pendingMainFrequencyAdjustmentHz = null;
+        _pendingSubFrequencyAdjustmentHz = null;
+        _mainFrequencyAdjustmentGeneration++;
+        _subFrequencyAdjustmentGeneration++;
         _mainModeCode = null;
         _subModeCode = null;
+        UpdateVfoMemoryMode(0, false);
+        UpdateVfoMemoryMode(1, false);
         _pendingVfoSwap = null;
         _pendingAudioGainUpdate = null;
         OnPropertyChanged(nameof(CanPinMainFrequency));
@@ -2721,6 +2793,32 @@ public partial class MainViewModel : ViewModelBase
         UpdateRfPowerContext();
     }
 
+    private void UpdateVfoMemoryMode(int vfo, bool isMemory)
+    {
+        if (vfo == 0)
+        {
+            if (_mainIsMemoryMode == isMemory)
+            {
+                return;
+            }
+
+            _mainIsMemoryMode = isMemory;
+            OnPropertyChanged(nameof(MainVfoModeLabel));
+            OnPropertyChanged(nameof(IsMainFrequencyEditable));
+        }
+        else
+        {
+            if (_subIsMemoryMode == isMemory)
+            {
+                return;
+            }
+
+            _subIsMemoryMode = isMemory;
+            OnPropertyChanged(nameof(SubVfoModeLabel));
+            OnPropertyChanged(nameof(IsSubFrequencyEditable));
+        }
+    }
+
     [RelayCommand]
     private void PinMainFrequency() => PinFrequency(0, _mainFrequencyHz, _mainModeCode, MainPinnedFrequencies);
 
@@ -2788,6 +2886,9 @@ public partial class MainViewModel : ViewModelBase
 
     private void ApplyVfoSwap()
     {
+        var mainIsMemoryMode = _mainIsMemoryMode;
+        UpdateVfoMemoryMode(0, _subIsMemoryMode);
+        UpdateVfoMemoryMode(1, mainIsMemoryMode);
         SwapPinnedFrequencyCollections();
         if (!ApplyRadioReportedAudioGainSwap())
         {
@@ -2959,6 +3060,121 @@ public partial class MainViewModel : ViewModelBase
         UpdateCallsignSerial();
     }
 
+    public async Task SetFrequencyFromUserAsync(int vfo, int frequencyHz)
+    {
+        if (!IsConnected)
+        {
+            SetStatusError("Nie udało się ustawić częstotliwości: radio nie jest połączone.");
+            return;
+        }
+
+        try
+        {
+            var actualFrequency = await RunCatAsync(() => _cat.SetAndReadFrequency(vfo, frequencyHz));
+            if (IsConnected)
+            {
+                UpdateFrequency(vfo, actualFrequency);
+                if (actualFrequency != frequencyHz)
+                {
+                    SetStatusError($"Radio ustawiło częstotliwość {(vfo == 0 ? "MAIN" : "SUB")} {FormatFrequency(actualFrequency)} zamiast żądanej {FormatFrequency(frequencyHz)}.");
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or TimeoutException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            SetStatusError($"Nie udało się ustawić częstotliwości {(vfo == 0 ? "MAIN" : "SUB")}: {exception.Message}");
+        }
+    }
+
+    public async Task AdjustFrequencyDigitAsync(int vfo, int digitOrdinal, int direction)
+    {
+        if (vfo is not (0 or 1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(vfo), "VFO must be 0 (MAIN) or 1 (SUB).");
+        }
+
+        if (direction is not (-1 or 1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(direction), "Direction must be -1 or 1.");
+        }
+
+        if (!IsConnected
+            || !(vfo == 0 ? IsMainFrequencyEditable : IsSubFrequencyEditable)
+            || (vfo == 0 ? _mainFrequencyHz : _subFrequencyHz) is not int currentFrequency)
+        {
+            return;
+        }
+
+        var pendingFrequency = vfo == 0
+            ? _pendingMainFrequencyAdjustmentHz
+            : _pendingSubFrequencyAdjustmentHz;
+        var baseFrequency = pendingFrequency ?? currentFrequency;
+        var requestedFrequency = AdjustFrequencyAtDigit(baseFrequency, digitOrdinal, direction);
+        if (requestedFrequency == baseFrequency)
+        {
+            return;
+        }
+
+        var generation = vfo == 0
+            ? ++_mainFrequencyAdjustmentGeneration
+            : ++_subFrequencyAdjustmentGeneration;
+        if (vfo == 0)
+        {
+            _pendingMainFrequencyAdjustmentHz = requestedFrequency;
+        }
+        else
+        {
+            _pendingSubFrequencyAdjustmentHz = requestedFrequency;
+        }
+
+        try
+        {
+            await SetFrequencyFromUserAsync(vfo, requestedFrequency);
+        }
+        finally
+        {
+            if (vfo == 0 && _mainFrequencyAdjustmentGeneration == generation)
+            {
+                _pendingMainFrequencyAdjustmentHz = null;
+            }
+            else if (vfo == 1 && _subFrequencyAdjustmentGeneration == generation)
+            {
+                _pendingSubFrequencyAdjustmentHz = null;
+            }
+        }
+    }
+
+    private static int AdjustFrequencyAtDigit(int frequencyHz, int digitOrdinal, int direction)
+    {
+        if (frequencyHz is < 0 or > 999_999_999)
+        {
+            throw new ArgumentOutOfRangeException(nameof(frequencyHz), "Frequency must fit in nine digits.");
+        }
+
+        var digitCount = FormatFrequency(frequencyHz).Count(static character => character is >= '0' and <= '9');
+        if (digitOrdinal < 0 || digitOrdinal >= digitCount)
+        {
+            throw new ArgumentOutOfRangeException(nameof(digitOrdinal));
+        }
+
+        if (direction is not (-1 or 1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(direction));
+        }
+
+        var placeValue = 1;
+        for (var exponent = digitCount - digitOrdinal - 1; exponent > 0; exponent--)
+        {
+            placeValue *= 10;
+        }
+
+        var adjustedFrequency = (long)frequencyHz + (long)direction * placeValue;
+        return (int)Math.Clamp(adjustedFrequency, 0, 999_999_999);
+    }
+
     private async void SelectPinnedFrequency(int vfo, int frequencyHz, char modeCode)
     {
         if (!IsConnected)
@@ -3111,23 +3327,31 @@ public partial class MainViewModel : ViewModelBase
         return true;
     }
 
-    private static bool TryParseVfoInformation(string message, out int vfo, out int frequencyHz, out char modeCode)
+    private static bool TryParseVfoInformation(
+        string message,
+        out int vfo,
+        out int frequencyHz,
+        out char modeCode,
+        out bool isMemory)
     {
         vfo = -1;
         frequencyHz = 0;
         modeCode = '\0';
+        isMemory = false;
         if (message.Length != 29
             || (!message.StartsWith("IF", StringComparison.OrdinalIgnoreCase)
                 && !message.StartsWith("OI", StringComparison.OrdinalIgnoreCase))
             || message[16] is not ('+' or '-')
             || !int.TryParse(message.AsSpan(7, 9), NumberStyles.None, CultureInfo.InvariantCulture, out frequencyHz)
-            || GetModeDisplay(message[23]) is null)
+            || GetModeDisplay(message[23]) is null
+            || message[24] is not ('0' or '1'))
         {
             return false;
         }
 
         vfo = message.StartsWith("IF", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
         modeCode = char.ToUpperInvariant(message[23]);
+        isMemory = message[24] == '1';
         return true;
     }
 

@@ -133,6 +133,42 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
+    public (bool Main, bool Sub) ReadVfoMemoryModes()
+    {
+        lock (_sync)
+        {
+            return (ReadVfoMemoryMode("VM0"), ReadVfoMemoryMode("VM1"));
+        }
+    }
+
+    public static bool TryParseVfoMemoryMode(string response, out int vfo, out bool isMemory)
+    {
+        vfo = -1;
+        isMemory = false;
+        if (response.Length != 5
+            || !response.StartsWith("VM", StringComparison.OrdinalIgnoreCase)
+            || response[2] is not ('0' or '1'))
+        {
+            return false;
+        }
+
+        if (response.AsSpan(3, 2).SequenceEqual("00"))
+        {
+            isMemory = false;
+        }
+        else if (response.AsSpan(3, 2).SequenceEqual("11"))
+        {
+            isMemory = true;
+        }
+        else
+        {
+            return false;
+        }
+
+        vfo = response[2] - '0';
+        return true;
+    }
+
     public (int Main, int Sub) ReadAudioGains()
     {
         lock (_sync)
@@ -239,11 +275,15 @@ public sealed class CatSerialConnection : IDisposable
 
     public void SetNoiseBlankerLevel(int level) => SetNoiseControlLevel("NL", level);
 
-    public int ReadFuncKnobFunction()
+    public int? ReadFuncKnobFunction()
     {
         lock (_sync)
         {
-            var response = Query("SF0;");
+            var response = Query("SF0;", allowRejected: true);
+            if (response == "?")
+            {
+                return null;
+            }
             if (!TryParseFuncKnobFunction(response, out var functionCode))
             {
                 throw new InvalidDataException($"Nieoczekiwana odpowiedź CAT funkcji pokrętła FUNC: {response};");
@@ -566,6 +606,25 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
+    public int SetAndReadFrequency(int vfo, int frequencyHz)
+    {
+        if (vfo is not (0 or 1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(vfo), "VFO must be 0 (MAIN) or 1 (SUB).");
+        }
+
+        if (frequencyHz is < 0 or > 999_999_999)
+        {
+            throw new ArgumentOutOfRangeException(nameof(frequencyHz), "Frequency must fit in nine digits.");
+        }
+
+        lock (_sync)
+        {
+            WriteFrequency(GetOpenPort(), vfo, frequencyHz);
+            return ReadFrequency(vfo == 0 ? "FA" : "FB");
+        }
+    }
+
     public void SetFrequencyAndMode(int vfo, int frequencyHz, char modeCode)
     {
         if (vfo is not (0 or 1))
@@ -587,13 +646,18 @@ public sealed class CatSerialConnection : IDisposable
         lock (_sync)
         {
             var serialPort = GetOpenPort();
-            var frequencyCommand = $"{(vfo == 0 ? "FA" : "FB")}{frequencyHz:D9};";
             var modeCommand = $"MD{vfo}{modeCode};";
-            LogFrame("TX", frequencyCommand);
-            serialPort.Write(frequencyCommand);
+            WriteFrequency(serialPort, vfo, frequencyHz);
             LogFrame("TX", modeCommand);
             serialPort.Write(modeCommand);
         }
+    }
+
+    private void WriteFrequency(SerialPort serialPort, int vfo, int frequencyHz)
+    {
+        var command = $"{(vfo == 0 ? "FA" : "FB")}{frequencyHz:D9};";
+        LogFrame("TX", command);
+        serialPort.Write(command);
     }
 
     private int ReadFrequency(string command)
@@ -617,6 +681,17 @@ public sealed class CatSerialConnection : IDisposable
         }
 
         return response[3];
+    }
+
+    private bool ReadVfoMemoryMode(string command)
+    {
+        var response = Query($"{command};");
+        if (!TryParseVfoMemoryMode(response, out _, out var isMemory))
+        {
+            throw new InvalidDataException($"Unexpected CAT {command} VFO/Memory mode response: {response};");
+        }
+
+        return isMemory;
     }
 
     private int ReadAudioGain(string command)
@@ -689,7 +764,7 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
-    private string Query(string command)
+    private string Query(string command, bool allowRejected = false)
     {
         var serialPort = GetOpenPort();
         var originalTimeout = serialPort.ReadTimeout;
@@ -713,7 +788,7 @@ public sealed class CatSerialConnection : IDisposable
                     _receiveBuffer.Clear();
                     return completeResponse;
                 }
-            }, originalTimeout);
+            }, originalTimeout, allowRejected);
         }
         catch (Exception exception) when (exception is TimeoutException or IOException or UnauthorizedAccessException or InvalidOperationException)
         {
@@ -727,7 +802,7 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
-    private string ReadMatchingResponse(string command, Func<int, string> readFrame, int timeoutMilliseconds)
+    private string ReadMatchingResponse(string command, Func<int, string> readFrame, int timeoutMilliseconds, bool allowRejected = false)
     {
         var expectedPrefix = command.TrimEnd(';');
         var stopwatch = Stopwatch.StartNew();
@@ -752,6 +827,10 @@ public sealed class CatSerialConnection : IDisposable
             LogFrame("RX", $"{response};");
             if (response == "?")
             {
+                if (allowRejected)
+                {
+                    return response;
+                }
                 throw new InvalidDataException($"Radio odrzuciło polecenie CAT {command}");
             }
 

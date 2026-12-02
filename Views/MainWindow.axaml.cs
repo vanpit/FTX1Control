@@ -16,6 +16,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using FTX1Control.Services;
 using FTX1Control.ViewModels;
+using AvaloniaPath = Avalonia.Controls.Shapes.Path;
 
 namespace FTX1Control.Views;
 
@@ -34,8 +35,12 @@ public partial class MainWindow : Window
     private Size _lastCatLogViewport;
     private bool _catLogContentUpdatePending;
     private PinnedFrequencyViewModel? _pendingPinnedCallSignFocus;
+    private Point? _mainFrequencyPointerPosition;
+    private Point? _subFrequencyPointerPosition;
     private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer _callSignToastTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly Cursor _frequencyEditCursor;
+    private readonly Cursor _frequencyReadOnlyCursor;
     private bool _isSendingCallSign;
     private bool _isWindowClosed;
     private const double VolumeWheelStep = 5;
@@ -43,6 +48,12 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        _frequencyEditCursor = new Cursor(StandardCursorType.Hand);
+        _frequencyReadOnlyCursor = new Cursor(StandardCursorType.Arrow);
+        MainFrequencyEntry.Cancelled += () => CloseFrequencyEditor(MainFrequencyEntry, MainVfoFrame, MainCallSignDisplays);
+        SubFrequencyEntry.Cancelled += () => CloseFrequencyEditor(SubFrequencyEntry, SubVfoFrame, SubCallSignDisplays);
+        MainFrequencyEntry.Submitted += frequency => SubmitFrequency(MainFrequencyEntry, MainVfoFrame, MainCallSignDisplays, 0, frequency);
+        SubFrequencyEntry.Submitted += frequency => SubmitFrequency(SubFrequencyEntry, SubVfoFrame, SubCallSignDisplays, 1, frequency);
         _savedWindowPosition = LoadWindowPosition();
         CatLogScrollViewer.ScrollChanged += OnCatLogScrollChanged;
         Opened += (_, _) =>
@@ -68,6 +79,7 @@ public partial class MainWindow : Window
             if (DataContext is MainViewModel viewModel)
             {
                 viewModel.PropertyChanged += OnMainViewModelPropertyChanged;
+                UpdateFrequencyCursors(viewModel);
                 viewModel.CatLogOldestLineRemoved += OnCatLogOldestLineRemoved;
                 viewModel.CatLogLineAdded += OnCatLogLineAdded;
                 viewModel.CloseRequested += OnCloseRequested;
@@ -107,7 +119,54 @@ public partial class MainWindow : Window
 
     private void UpdateClock() => ClockText.Text = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
 
+    private void UpdateFrequencyCursors(MainViewModel viewModel)
+    {
+        MainFrequencyText.Cursor = viewModel.IsMainFrequencyEditable ? _frequencyEditCursor : _frequencyReadOnlyCursor;
+        SubFrequencyText.Cursor = viewModel.IsSubFrequencyEditable ? _frequencyEditCursor : _frequencyReadOnlyCursor;
+        if (viewModel.IsConnected && viewModel.IsMainFrequencyEditable
+            && _mainFrequencyPointerPosition is Point mainPosition)
+        {
+            UpdateFrequencyDigitUnderline(mainPosition, MainFrequencyText, MainFrequencyUnderlineCanvas, MainFrequencyUpperCaret, MainFrequencyLowerCaret, 0);
+        }
+        else
+        {
+            MainFrequencyUpperCaret.IsVisible = false;
+            MainFrequencyLowerCaret.IsVisible = false;
+        }
+
+        if (viewModel.IsConnected && viewModel.IsSubFrequencyEditable
+            && _subFrequencyPointerPosition is Point subPosition)
+        {
+            UpdateFrequencyDigitUnderline(subPosition, SubFrequencyText, SubFrequencyUnderlineCanvas, SubFrequencyUpperCaret, SubFrequencyLowerCaret, 1);
+        }
+        else
+        {
+            SubFrequencyUpperCaret.IsVisible = false;
+            SubFrequencyLowerCaret.IsVisible = false;
+        }
+    }
+
     private void OnCloseRequested() => Close();
+
+    private void OnCatStatusPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (DataContext is MainViewModel { CanDismissStatusError: true } viewModel
+            && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            viewModel.DismissStatusError();
+            e.Handled = true;
+        }
+    }
+
+    private void OnCatLogFileErrorPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (DataContext is MainViewModel { HasCatLogFileError: true } viewModel
+            && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            viewModel.CatLogFileError = string.Empty;
+            e.Handled = true;
+        }
+    }
 
     private void OnLog4OmMessageReceived(string callSign) => ShowCallSignToast(LanguageService.IsEnglish
         ? $"Received from Log4OM 2: {callSign}"
@@ -124,7 +183,17 @@ public partial class MainWindow : Window
 
     private void OnMainViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(MainViewModel.CatLog))
+        if (e.PropertyName == nameof(MainViewModel.IsConnected) && sender is MainViewModel connectionViewModel)
+        {
+            if (!connectionViewModel.IsConnected)
+            {
+                CloseFrequencyEditor(MainFrequencyEntry, MainVfoFrame, MainCallSignDisplays);
+                CloseFrequencyEditor(SubFrequencyEntry, SubVfoFrame, SubCallSignDisplays);
+            }
+
+            UpdateFrequencyCursors(connectionViewModel);
+        }
+        else if (e.PropertyName == nameof(MainViewModel.CatLog))
         {
             if (DataContext is MainViewModel { IsCatLogAutoScroll: true })
             {
@@ -147,6 +216,23 @@ public partial class MainWindow : Window
                 _catLogManualScrollOffset = CatLogScrollViewer.Offset.Y;
             }
         }
+        else if (sender is MainViewModel frequencyViewModel
+            && e.PropertyName is nameof(MainViewModel.IsMainFrequencyEditable) or nameof(MainViewModel.IsSubFrequencyEditable))
+        {
+            UpdateFrequencyCursors(frequencyViewModel);
+        }
+        else if (sender is MainViewModel
+            && e.PropertyName == nameof(MainViewModel.MainFrequencyDisplay)
+            && _mainFrequencyPointerPosition is Point mainPosition)
+        {
+            UpdateFrequencyDigitUnderline(mainPosition, MainFrequencyText, MainFrequencyUnderlineCanvas, MainFrequencyUpperCaret, MainFrequencyLowerCaret, 0);
+        }
+        else if (sender is MainViewModel
+            && e.PropertyName == nameof(MainViewModel.SubFrequencyDisplay)
+            && _subFrequencyPointerPosition is Point subPosition)
+        {
+            UpdateFrequencyDigitUnderline(subPosition, SubFrequencyText, SubFrequencyUnderlineCanvas, SubFrequencyUpperCaret, SubFrequencyLowerCaret, 1);
+        }
         else if (sender is MainViewModel viewModel
             && e.PropertyName == nameof(MainViewModel.MainVolumeLevel))
         {
@@ -156,6 +242,200 @@ public partial class MainWindow : Window
             && e.PropertyName == nameof(MainViewModel.SubVolumeLevel))
         {
             UpdateVolumeFill(SubVolumeTrack, SubVolumeFill, subViewModel.SubVolumeLevel);
+        }
+    }
+
+    private void OnMainFrequencyPressed(object? sender, PointerPressedEventArgs e) =>
+        OpenFrequencyEditor(e, MainFrequencyEntry, MainVfoFrame, MainCallSignDisplays, isMainVfo: true);
+
+    private void OnSubFrequencyPressed(object? sender, PointerPressedEventArgs e) =>
+        OpenFrequencyEditor(e, SubFrequencyEntry, SubVfoFrame, SubCallSignDisplays, isMainVfo: false);
+
+    private void OnMainFrequencyPointerMoved(object? sender, PointerEventArgs e)
+    {
+        _mainFrequencyPointerPosition = e.GetPosition(MainFrequencyText);
+        UpdateFrequencyDigitUnderline(_mainFrequencyPointerPosition.Value, MainFrequencyText, MainFrequencyUnderlineCanvas, MainFrequencyUpperCaret, MainFrequencyLowerCaret, 0);
+    }
+
+    private void OnSubFrequencyPointerMoved(object? sender, PointerEventArgs e)
+    {
+        _subFrequencyPointerPosition = e.GetPosition(SubFrequencyText);
+        UpdateFrequencyDigitUnderline(_subFrequencyPointerPosition.Value, SubFrequencyText, SubFrequencyUnderlineCanvas, SubFrequencyUpperCaret, SubFrequencyLowerCaret, 1);
+    }
+
+    private void OnMainFrequencyPointerExited(object? sender, PointerEventArgs e)
+    {
+        _mainFrequencyPointerPosition = null;
+        MainFrequencyUpperCaret.IsVisible = false;
+        MainFrequencyLowerCaret.IsVisible = false;
+    }
+
+    private void OnSubFrequencyPointerExited(object? sender, PointerEventArgs e)
+    {
+        _subFrequencyPointerPosition = null;
+        SubFrequencyUpperCaret.IsVisible = false;
+        SubFrequencyLowerCaret.IsVisible = false;
+    }
+
+    private void OnMainFrequencyWheelChanged(object? sender, PointerWheelEventArgs e) =>
+        AdjustFrequencyDigitFromWheel(e, MainFrequencyText, MainFrequencyUnderlineCanvas, MainFrequencyUpperCaret, MainFrequencyLowerCaret, vfo: 0);
+
+    private void OnSubFrequencyWheelChanged(object? sender, PointerWheelEventArgs e) =>
+        AdjustFrequencyDigitFromWheel(e, SubFrequencyText, SubFrequencyUnderlineCanvas, SubFrequencyUpperCaret, SubFrequencyLowerCaret, vfo: 1);
+
+    private async void AdjustFrequencyDigitFromWheel(
+        PointerWheelEventArgs e,
+        TextBlock frequencyText,
+        Canvas underlineCanvas,
+        AvaloniaPath upperCaret,
+        AvaloniaPath lowerCaret,
+        int vfo)
+    {
+        var position = e.GetPosition(frequencyText);
+        if (e.Delta.Y == 0
+            || DataContext is not MainViewModel viewModel
+            || !viewModel.IsConnected
+            || !(vfo == 0 ? viewModel.IsMainFrequencyEditable : viewModel.IsSubFrequencyEditable)
+            || !TryGetFrequencyDigitOrdinal(frequencyText, position, out var digitOrdinal, out _))
+        {
+            upperCaret.IsVisible = false;
+            lowerCaret.IsVisible = false;
+            return;
+        }
+
+        if (vfo == 0)
+        {
+            _mainFrequencyPointerPosition = position;
+        }
+        else
+        {
+            _subFrequencyPointerPosition = position;
+        }
+
+        UpdateFrequencyDigitUnderline(position, frequencyText, underlineCanvas, upperCaret, lowerCaret, vfo);
+        e.Handled = true;
+        await viewModel.AdjustFrequencyDigitAsync(vfo, digitOrdinal, Math.Sign(e.Delta.Y));
+    }
+
+    private void UpdateFrequencyDigitUnderline(
+        Point position,
+        TextBlock frequencyText,
+        Canvas underlineCanvas,
+        AvaloniaPath upperCaret,
+        AvaloniaPath lowerCaret,
+        int vfo)
+    {
+        if (DataContext is not MainViewModel viewModel
+            || !viewModel.IsConnected
+            || !(vfo == 0 ? viewModel.IsMainFrequencyEditable : viewModel.IsSubFrequencyEditable)
+            || !TryGetFrequencyDigitOrdinal(frequencyText, position, out _, out var characterIndex))
+        {
+            upperCaret.IsVisible = false;
+            lowerCaret.IsVisible = false;
+            return;
+        }
+
+        var text = frequencyText.Text!;
+        var characterWidth = frequencyText.Bounds.Width / text.Length;
+        const double caretHeight = 5;
+        const double upperCaretGap = 3;
+        const double lowerCaretGap = 0;
+        var textTop = (frequencyText.Bounds.Height - frequencyText.FontSize) / 2;
+        var underlinePosition = frequencyText.TranslatePoint(
+            new Point(characterIndex * characterWidth, textTop),
+            underlineCanvas);
+        if (underlinePosition is not Point point)
+        {
+            upperCaret.IsVisible = false;
+            lowerCaret.IsVisible = false;
+            return;
+        }
+
+        upperCaret.Width = characterWidth;
+        upperCaret.Height = caretHeight;
+        Canvas.SetLeft(upperCaret, point.X);
+        Canvas.SetTop(upperCaret, point.Y - caretHeight - upperCaretGap);
+        upperCaret.IsVisible = true;
+
+        lowerCaret.Width = characterWidth;
+        lowerCaret.Height = caretHeight;
+        Canvas.SetLeft(lowerCaret, point.X);
+        Canvas.SetTop(lowerCaret, point.Y + frequencyText.FontSize + lowerCaretGap);
+        lowerCaret.IsVisible = true;
+    }
+
+    private static bool TryGetFrequencyDigitOrdinal(
+        TextBlock frequencyText,
+        Point position,
+        out int digitOrdinal,
+        out int characterIndex)
+    {
+        digitOrdinal = -1;
+        characterIndex = -1;
+        var text = frequencyText.Text;
+        var width = frequencyText.Bounds.Width;
+        if (string.IsNullOrEmpty(text) || width <= 0 || position.X < 0 || position.X >= width)
+        {
+            return false;
+        }
+
+        characterIndex = (int)(position.X * text.Length / width);
+        if (characterIndex >= text.Length || text[characterIndex] is < '0' or > '9')
+        {
+            characterIndex = -1;
+            return false;
+        }
+
+        digitOrdinal = 0;
+        for (var index = 0; index < characterIndex; index++)
+        {
+            if (text[index] is >= '0' and <= '9')
+            {
+                digitOrdinal++;
+            }
+        }
+
+        return true;
+    }
+
+    private void OpenFrequencyEditor(
+        PointerPressedEventArgs e,
+        FrequencyEntry editor,
+        Border frame,
+        ItemsControl callSigns,
+        bool isMainVfo)
+    {
+        if (DataContext is not MainViewModel viewModel
+            || !viewModel.IsConnected
+            || !(isMainVfo ? viewModel.IsMainFrequencyEditable : viewModel.IsSubFrequencyEditable)
+            || !e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+
+        frame.Effect = new BlurEffect { Radius = 5 };
+        callSigns.Effect = new BlurEffect { Radius = 5 };
+        frame.IsEnabled = false;
+        callSigns.IsEnabled = false;
+        editor.Open();
+        e.Handled = true;
+    }
+
+    private static void CloseFrequencyEditor(FrequencyEntry editor, Border frame, ItemsControl callSigns)
+    {
+        editor.IsVisible = false;
+        frame.Effect = null;
+        callSigns.Effect = null;
+        frame.IsEnabled = true;
+        callSigns.IsEnabled = true;
+    }
+
+    private async void SubmitFrequency(FrequencyEntry editor, Border frame, ItemsControl callSigns, int vfo, int frequency)
+    {
+        CloseFrequencyEditor(editor, frame, callSigns);
+        if (DataContext is MainViewModel viewModel)
+        {
+            await viewModel.SetFrequencyFromUserAsync(vfo, frequency);
         }
     }
 

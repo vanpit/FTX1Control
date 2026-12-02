@@ -125,6 +125,9 @@
             <Setter Property="FontFamily" Value="Inter" />
             <Setter Property="Foreground" Value="#E9EFED" />
         </Style>
+        <Style Selector="TextBlock.dismissible-status">
+            <Setter Property="Cursor" Value="Hand" />
+        </Style>
         <Style Selector="TextBox">
             <Setter Property="Background" Value="#202D36" />
             <Setter Property="Foreground" Value="#F0F4F2" />
@@ -673,10 +676,11 @@
                 <Grid RowDefinitions="Auto,Auto,*">
                     <Grid ColumnDefinitions="Auto,*,Auto" ColumnSpacing="10" Margin="0,0,0,3">
                         <TextBlock Text="{DynamicResource CatStatus}" FontSize="10" FontWeight="Bold" Foreground="#D7E1EC" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="1" Text="{Binding StatusMessage}" FontSize="12" Foreground="{Binding StatusMessageBrush}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <TextBlock x:Name="CatStatusMessage" Grid.Column="1" Text="{Binding StatusMessage}" FontSize="12" Foreground="{Binding StatusMessageBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" TextWrapping="Wrap"
+                                   Classes.dismissible-status="{Binding CanDismissStatusError}" PointerPressed="OnCatStatusPressed" />
                         <ToggleButton Grid.Column="2" Classes="auto-scroll" IsChecked="{Binding IsCatLogAutoScroll}" Content="{Binding CatLogAutoScrollButtonText}" VerticalAlignment="Center" />
                     </Grid>
-                    <TextBlock Grid.Row="1" Text="{Binding CatLogFileError}" IsVisible="{Binding HasCatLogFileError}" FontSize="12" Foreground="#E74C3C" TextWrapping="Wrap" Margin="0,5,0,3" />
+                    <TextBlock x:Name="CatLogFileErrorText" Grid.Row="1" Text="{Binding CatLogFileError}" IsVisible="{Binding HasCatLogFileError}" Classes="dismissible-status" FontSize="12" Foreground="#E74C3C" HorizontalAlignment="Left" TextWrapping="Wrap" Margin="0,5,0,3" PointerPressed="OnCatLogFileErrorPressed" />
                     <Border Grid.Row="2" Height="69" VerticalAlignment="Bottom" BorderBrush="#465A67" BorderThickness="1" CornerRadius="6" Padding="0,6,0,5">
                         <ScrollViewer x:Name="CatLogScrollViewer" Background="Transparent" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                             <SelectableTextBlock x:Name="CatLogText" Margin="12,0" TextWrapping="NoWrap" Foreground="#FFFFFF" FontFamily="Consolas" FontSize="11" LineHeight="14" />
@@ -747,9 +751,11 @@
                     </StackPanel>
                     <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
                         <TextBlock Text="FUNC" FontSize="10" FontWeight="Bold" Foreground="#98A8A2" VerticalAlignment="Center" />
-                        <ComboBox Width="150"
+                        <ComboBox x:Name="FuncKnobSelector" Width="150"
                                   ItemsSource="{Binding FuncKnobOptions}"
                                   SelectedItem="{Binding SelectedFuncKnobOption, Mode=TwoWay}"
+                                  PlaceholderText="{DynamicResource FuncKnobUnknown}"
+                                  ToolTip.Tip="{DynamicResource FuncKnobTip}"
                                   IsEnabled="{Binding IsConnected}"
                                   Height="32"
                                   MinHeight="32"
@@ -827,7 +833,7 @@
         </Border>
 
         <Grid Grid.Row="4" ColumnDefinitions="*,*" ColumnSpacing="13.5" MinHeight="288">
-            <Border Grid.Column="1" Classes="vfo-frame main-vfo" Background="{StaticResource PanelBackground}" BorderBrush="{StaticResource MainVfoBorder}" BorderThickness="1.5" CornerRadius="9" Padding="22.5,19.5,19.5,19.5">
+            <Border x:Name="MainVfoFrame" Grid.Column="1" Classes="vfo-frame main-vfo" Background="{StaticResource PanelBackground}" BorderBrush="{StaticResource MainVfoBorder}" BorderThickness="1.5" CornerRadius="9" Padding="22.5,19.5,19.5,19.5">
                 <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,*" RowSpacing="8">
                     <Grid Grid.Column="0" ColumnDefinitions="*,Auto,Auto">
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Left">
@@ -835,15 +841,24 @@
                                 <Path Data="{StaticResource VfoSignalWaves}" Stroke="#A8ED35" StrokeThickness="1.8" StrokeLineCap="Round" />
                                 <Ellipse Width="4.5" Height="4.5" Fill="#A8ED35" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Grid>
-                            <TextBlock Text="MAIN VFO" FontSize="22" FontWeight="Bold" Foreground="#E9EFF6" VerticalAlignment="Center">
-                                <TextBlock.RenderTransform><TranslateTransform Y="-1" /></TextBlock.RenderTransform>
-                            </TextBlock>
+                            <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                                <TextBlock Text="MAIN" FontSize="22" FontWeight="Bold" Foreground="#E9EFF6" VerticalAlignment="Center">
+                                    <TextBlock.RenderTransform><TranslateTransform Y="-1" /></TextBlock.RenderTransform>
+                                </TextBlock>
+                                <TextBlock Text="{Binding MainVfoModeLabel}" FontSize="13" FontStyle="Italic" Foreground="#C5D2D8" VerticalAlignment="Bottom" Margin="0,0,0,2" />
+                            </StackPanel>
                             <Grid IsVisible="{Binding MainVfoStateText, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" VerticalAlignment="Center">
                                 <Border Background="{Binding MainVfoStateBrush}" BorderBrush="{Binding MainVfoStateBrush}" BorderThickness="1" CornerRadius="4" Opacity="0.3" />
                                 <TextBlock Text="{Binding MainVfoStateText}" Foreground="{Binding MainVfoStateBrush}" FontSize="12" FontWeight="Bold" Padding="7,3" />
                             </Grid>
                         </StackPanel>
-                        <TextBlock Grid.Column="1" Text="{Binding MainFrequencyDisplay}" FontFamily="Consolas" FontSize="{Binding MainFrequencyFontSize}" FontWeight="Bold" Foreground="{Binding MainFrequencyBrush}" VerticalAlignment="Center" Margin="8,4,8,0" />
+                        <Grid Grid.Column="1" Margin="8,4,8,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="MainFrequencyText" Text="{Binding MainFrequencyDisplay}" FontFamily="Consolas" FontSize="{Binding MainFrequencyFontSize}" FontWeight="Bold" Foreground="{Binding MainFrequencyBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Cursor="Arrow" IsHitTestVisible="{Binding IsMainFrequencyEditable}" PointerPressed="OnMainFrequencyPressed" PointerMoved="OnMainFrequencyPointerMoved" PointerExited="OnMainFrequencyPointerExited" PointerWheelChanged="OnMainFrequencyWheelChanged" />
+                            <Canvas x:Name="MainFrequencyUnderlineCanvas" IsHitTestVisible="False">
+                                <Path x:Name="MainFrequencyUpperCaret" Data="M0,5 L4,0 L8,5" Stroke="#A8ED35" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round" Stretch="Fill" IsVisible="False" />
+                                <Path x:Name="MainFrequencyLowerCaret" Data="M0,0 L4,5 L8,0" Stroke="#A8ED35" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round" Stretch="Fill" IsVisible="False" />
+                            </Canvas>
+                        </Grid>
                         <Border Grid.Column="2" Background="#000000" BorderBrush="#FFFFFF" BorderThickness="1" CornerRadius="5" Padding="8,4" VerticalAlignment="Center" Margin="4,0,0,0">
                             <TextBlock Text="{Binding MainModulationDisplay}" FontSize="11" FontWeight="Bold" Foreground="#FFFFFF" />
                         </Border>
@@ -932,7 +947,7 @@
                 </Grid>
             </Border>
 
-            <Border Classes="vfo-frame" Background="{StaticResource PanelBackground}" BorderBrush="{StaticResource SubVfoBorder}" BorderThickness="1.5" CornerRadius="9" Padding="22.5,19.5,19.5,19.5">
+            <Border x:Name="SubVfoFrame" Classes="vfo-frame" Background="{StaticResource PanelBackground}" BorderBrush="{StaticResource SubVfoBorder}" BorderThickness="1.5" CornerRadius="9" Padding="22.5,19.5,19.5,19.5">
                 <Grid ColumnDefinitions="*,Auto" RowDefinitions="Auto,Auto,Auto,*" RowSpacing="8">
                     <Grid Grid.Column="0" ColumnDefinitions="*,Auto,Auto">
                         <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" HorizontalAlignment="Left">
@@ -940,15 +955,24 @@
                                 <Path Data="{StaticResource VfoSignalWaves}" Stroke="#00DDF5" StrokeThickness="1.8" StrokeLineCap="Round" />
                                 <Ellipse Width="4.5" Height="4.5" Fill="#00DDF5" HorizontalAlignment="Center" VerticalAlignment="Center" />
                             </Grid>
-                            <TextBlock Text="SUB VFO" FontSize="22" FontWeight="Bold" Foreground="#E9EFF6" VerticalAlignment="Center">
-                                <TextBlock.RenderTransform><TranslateTransform Y="-1" /></TextBlock.RenderTransform>
-                            </TextBlock>
+                            <StackPanel Orientation="Horizontal" Spacing="3" VerticalAlignment="Center">
+                                <TextBlock Text="SUB" FontSize="22" FontWeight="Bold" Foreground="#E9EFF6" VerticalAlignment="Center">
+                                    <TextBlock.RenderTransform><TranslateTransform Y="-1" /></TextBlock.RenderTransform>
+                                </TextBlock>
+                                <TextBlock Text="{Binding SubVfoModeLabel}" FontSize="13" FontStyle="Italic" Foreground="#C5D2D8" VerticalAlignment="Bottom" Margin="0,0,0,2" />
+                            </StackPanel>
                             <Grid IsVisible="{Binding SubVfoStateText, Converter={x:Static converters:StringConverters.IsNotNullOrEmpty}}" VerticalAlignment="Center">
                                 <Border Background="{Binding SubVfoStateBrush}" BorderBrush="{Binding SubVfoStateBrush}" BorderThickness="1" CornerRadius="4" Opacity="0.3" />
                                 <TextBlock Text="{Binding SubVfoStateText}" Foreground="{Binding SubVfoStateBrush}" FontSize="12" FontWeight="Bold" Padding="7,3" />
                             </Grid>
                         </StackPanel>
-                        <TextBlock Grid.Column="1" Text="{Binding SubFrequencyDisplay}" FontFamily="Consolas" FontSize="{Binding SubFrequencyFontSize}" FontWeight="Bold" Foreground="{Binding SubFrequencyBrush}" VerticalAlignment="Center" Margin="8,4,8,0" />
+                        <Grid Grid.Column="1" Margin="8,4,8,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="SubFrequencyText" Text="{Binding SubFrequencyDisplay}" FontFamily="Consolas" FontSize="{Binding SubFrequencyFontSize}" FontWeight="Bold" Foreground="{Binding SubFrequencyBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Cursor="Arrow" IsHitTestVisible="{Binding IsSubFrequencyEditable}" PointerPressed="OnSubFrequencyPressed" PointerMoved="OnSubFrequencyPointerMoved" PointerExited="OnSubFrequencyPointerExited" PointerWheelChanged="OnSubFrequencyWheelChanged" />
+                            <Canvas x:Name="SubFrequencyUnderlineCanvas" IsHitTestVisible="False">
+                                <Path x:Name="SubFrequencyUpperCaret" Data="M0,5 L4,0 L8,5" Stroke="#00DDF5" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round" Stretch="Fill" IsVisible="False" />
+                                <Path x:Name="SubFrequencyLowerCaret" Data="M0,0 L4,5 L8,0" Stroke="#00DDF5" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round" Stretch="Fill" IsVisible="False" />
+                            </Canvas>
+                        </Grid>
                         <Border Grid.Column="2" Background="#000000" BorderBrush="#FFFFFF" BorderThickness="1" CornerRadius="5" Padding="8,4" VerticalAlignment="Center" Margin="4,0,0,0">
                             <TextBlock Text="{Binding SubModulationDisplay}" FontSize="11" FontWeight="Bold" Foreground="#FFFFFF" />
                         </Border>
@@ -1080,7 +1104,7 @@
                     <Border Classes="vfo-top-right" CornerRadius="8" />
                 </Grid>
             </Border>
-            <ItemsControl Grid.Column="0" ItemsSource="{Binding SubPinnedFrequencies}"
+            <ItemsControl x:Name="SubCallSignDisplays" Grid.Column="0" ItemsSource="{Binding SubPinnedFrequencies}"
                           HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,19"
                           IsHitTestVisible="True">
                 <ItemsControl.ItemTemplate>
@@ -1100,7 +1124,7 @@
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
-            <ItemsControl Grid.Column="1" ItemsSource="{Binding MainPinnedFrequencies}"
+            <ItemsControl x:Name="MainCallSignDisplays" Grid.Column="1" ItemsSource="{Binding MainPinnedFrequencies}"
                           HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,19"
                           IsHitTestVisible="True">
                 <ItemsControl.ItemTemplate>
@@ -1120,6 +1144,8 @@
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
+            <views:FrequencyEntry x:Name="SubFrequencyEntry" IsVisible="False" />
+            <views:FrequencyEntry x:Name="MainFrequencyEntry" Grid.Column="1" IsVisible="False" />
         </Grid>
 
     </Grid>

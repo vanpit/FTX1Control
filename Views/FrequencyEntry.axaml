@@ -1,0 +1,45 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="FTX1Control.Views.FrequencyEntry">
+    <UserControl.Styles>
+        <Style Selector="TextBox.frequency-digit">
+            <Setter Property="Width" Value="26" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Height" Value="36" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FontFamily" Value="Consolas" />
+            <Setter Property="FontSize" Value="19" />
+            <Setter Property="TextAlignment" Value="Center" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="MaxLength" Value="1" />
+        </Style>
+    </UserControl.Styles>
+    <Grid Background="#99000000">
+        <Border x:Name="EditorCard" Background="#102331" BorderBrush="#5D92A1" BorderThickness="1" CornerRadius="8"
+                Padding="18" HorizontalAlignment="Center" VerticalAlignment="Center"
+                BoxShadow="0 8 24 0 #A0000000">
+            <Grid RowDefinitions="Auto,Auto" RowSpacing="14">
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource EnterFrequency}" FontSize="13" FontWeight="Bold" VerticalAlignment="Center" />
+                    <Button x:Name="CloseButton" Grid.Column="1" Content="X" Padding="7,2"
+                            ToolTip.Tip="{DynamicResource CloseFrequencyEditor}" Click="OnCloseClicked" />
+                </Grid>
+                <StackPanel x:Name="FrequencyDigits" Grid.Row="1" Orientation="Horizontal" Spacing="2">
+                    <TextBox Classes="frequency-digit" />
+                    <TextBox Classes="frequency-digit" />
+                    <TextBox Classes="frequency-digit" />
+                    <TextBlock Text="." FontSize="20" VerticalAlignment="Center" />
+                    <TextBox Classes="frequency-digit" />
+                    <TextBox Classes="frequency-digit" />
+                    <TextBox Classes="frequency-digit" />
+                    <TextBlock Width="6" />
+                    <TextBox Classes="frequency-digit" />
+                    <TextBox Classes="frequency-digit" />
+                    <TextBox Classes="frequency-digit" />
+                    <TextBlock Text="MHz" Margin="6,0,0,0" FontSize="14" VerticalAlignment="Center" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

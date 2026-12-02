@@ -495,6 +495,65 @@ foreach (var sendDatagram in new[] { false, true })
     var (connection, port, _) = Create();
     using (connection)
     {
+        port.AfterWrite = frame =>
+        {
+            if (frame == "VM0;") _ = port.Inject("VM011;");
+            if (frame == "VM1;") _ = port.Inject("VM100;");
+        };
+        var memoryModes = connection.ReadVfoMemoryModes();
+        Assert(memoryModes.Main && !memoryModes.Sub,
+            "VFO/Memory readback did not preserve the independent MAIN and SUB modes.");
+        Assert(port.Writes.TakeLast(2).SequenceEqual(new[] { "VM0;", "VM1;" }),
+            "VFO/Memory mode readback did not query both CAT sides.");
+        Assert(CatSerialConnection.TryParseVfoMemoryMode("VM111", out var memoryVfo, out var isMemory)
+            && memoryVfo == 1 && isMemory,
+            "A SUB Memory-mode Auto Information frame was not parsed.");
+        Assert(!CatSerialConnection.TryParseVfoMemoryMode("VM012", out _, out _),
+            "An unsupported VFO/Memory mode was accepted.");
+    }
+}
+
+{
+    var (connection, port, _) = Create();
+    using (connection)
+    {
+        port.AfterWrite = frame =>
+        {
+            if (frame == "FA;") _ = port.Inject("FA014074000;");
+            if (frame == "FB;") _ = port.Inject("FB145500001;");
+        };
+        Assert(connection.SetAndReadFrequency(0, 14_074_000) == 14_074_000,
+            "MAIN frequency readback was incorrect.");
+        Assert(connection.SetAndReadFrequency(1, 145_500_000) == 145_500_001,
+            "Frequency readback did not report the actual value returned by the radio.");
+        Assert(port.Writes.TakeLast(4).SequenceEqual(new[] { "FA014074000;", "FA;", "FB145500000;", "FB;" }),
+            "Direct frequency entry did not set and read the correct VFOs without changing mode.");
+        var count = port.Writes.Length;
+        foreach (var (vfo, frequency) in new[] { (-1, 1), (2, 1), (0, -1), (1, 1_000_000_000) })
+        {
+            try
+            {
+                connection.SetAndReadFrequency(vfo, frequency);
+                throw new InvalidOperationException("Invalid direct frequency entry was accepted.");
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+            }
+        }
+        Assert(port.Writes.Length == count, "Invalid direct frequency entry sent a CAT command.");
+        port.AfterWrite = frame =>
+        {
+            if (frame == "FA;") _ = port.Inject("?;");
+        };
+        try
+        {
+            connection.SetAndReadFrequency(0, 7_100_000);
+            throw new InvalidOperationException("Rejected frequency command was accepted.");
+        }
+        catch (System.IO.InvalidDataException)
+        {
+        }
+        port.AfterWrite = null;
         await Task.Run(() => connection.SetFrequencyAndMode(0, 14_074_000, 'C'));
         Assert(port.Writes.Contains("FA014074000;") && port.Writes.Contains("MD0C;"),
             "Selecting a pinned frequency did not restore its frequency and emission.");
@@ -648,6 +707,45 @@ foreach (var isPeak in new[] { false, true })
             throw new InvalidOperationException("An unsupported tuning speed was accepted.");
         }
         catch (ArgumentOutOfRangeException) { }
+    }
+}
+
+{
+    var (connection, port, received) = Create();
+    using (connection)
+    {
+        var frames = new List<string>();
+        connection.CatFrameLogged += frame => { lock (frames) frames.Add(frame); };
+        var initialWriteCount = port.Writes.Length;
+        var rejected = Task.Run(connection.ReadFuncKnobFunction);
+        await WaitFor(() => port.Writes.Contains("SF0;"));
+        _ = port.Inject("?;");
+        Assert(await rejected is null, "A rejected FUNC query did not leave the function unknown.");
+        lock (frames) Assert(frames.Contains("[RX] ?;"), "The rejected FUNC query was not logged.");
+        Assert(port.Writes.Length == initialWriteCount + 1, "The rejected FUNC query changed the radio setting.");
+
+        var malformed = Task.Run(connection.ReadFuncKnobFunction);
+        await WaitFor(() => port.Writes.Length == initialWriteCount + 2);
+        _ = port.Inject("SF0Z;");
+        try
+        {
+            await malformed;
+            throw new InvalidOperationException("An invalid FUNC response was accepted.");
+        }
+        catch (System.IO.InvalidDataException) { }
+
+        var otherQuery = Task.Run(connection.ReadTuningSpeed);
+        await WaitFor(() => port.Writes.Contains("FN;"));
+        _ = port.Inject("?;");
+        try
+        {
+            await otherQuery;
+            throw new InvalidOperationException("A rejected non-FUNC query was accepted.");
+        }
+        catch (System.IO.InvalidDataException) { }
+
+        await port.Inject("SF0D;");
+        await WaitFor(() => { lock (received) return received.Contains("SF0D"); });
     }
 }
 

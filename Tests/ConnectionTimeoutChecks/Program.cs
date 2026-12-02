@@ -11,18 +11,291 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Data;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
+using AvaloniaPath = Avalonia.Controls.Shapes.Path;
 using FTX1Control.Models;
 using FTX1Control.Services;
 using FTX1Control.ViewModels;
+using FTX1Control.Views;
 
 const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 static void Assert(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
+}
+
+if (args.Contains("--cat-status-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var window = new MainWindow();
+    window.Show();
+    var stores = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore", "CloseAfterPowerOffSettingsStore" }
+        .Select(name => Activator.CreateInstance(typeof(MainViewModel).Assembly.GetType("FTX1Control.Services." + name)!,
+            Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "settings"))!).ToArray();
+    var model = CreateIsolatedModel(stores);
+    window.DataContext = model;
+    var status = window.FindControl<TextBlock>("CatStatusMessage")!;
+    var fileError = window.FindControl<TextBlock>("CatLogFileErrorText")!;
+    var mainFrequencyText = window.FindControl<TextBlock>("MainFrequencyText")!;
+    var subFrequencyText = window.FindControl<TextBlock>("SubFrequencyText")!;
+    var funcSelector = window.FindControl<ComboBox>("FuncKnobSelector")!;
+    Assert(!string.IsNullOrEmpty(funcSelector.PlaceholderText) && funcSelector.SelectedItem is null,
+        "An unavailable FUNC reading is not shown as unknown.");
+    model.IsConnected = true;
+    model.StatusMessage = "Informacja";
+    var applyFuncUpdate = typeof(MainViewModel).GetMethod("ApplyAutoInformation", PrivateInstance)!;
+    applyFuncUpdate.Invoke(model, new object[] { "VM011" });
+    applyFuncUpdate.Invoke(model, new object[] { "VM100" });
+    Assert(model.MainVfoModeLabel == "MEM" && model.SubVfoModeLabel == "VFO",
+        "MAIN and SUB VFO/Memory Auto Information did not update their labels independently.");
+    Assert(!model.IsMainFrequencyEditable && model.IsSubFrequencyEditable,
+        "Frequency editability did not follow the independent MAIN and SUB modes.");
+    var adjustFrequencyAtDigit = typeof(MainViewModel).GetMethod(
+        "AdjustFrequencyAtDigit",
+        BindingFlags.Static | BindingFlags.NonPublic)!;
+    int AdjustFrequency(int frequency, int digit, int direction) =>
+        (int)adjustFrequencyAtDigit.Invoke(null, new object[] { frequency, digit, direction })!;
+    Assert(AdjustFrequency(14_099_000, 4, 1) == 14_100_000
+        && AdjustFrequency(14_100_000, 4, -1) == 14_099_000
+        && AdjustFrequency(10_000_000, 4, -1) == 9_999_000,
+        "Frequency digit adjustment did not carry or borrow across zero digits.");
+    Assert(AdjustFrequency(0, 6, -1) == 0
+        && AdjustFrequency(999_999_999, 0, 1) == 999_999_999,
+        "Frequency digit adjustment did not stay within the CAT nine-digit range.");
+    typeof(MainWindow).GetMethod("UpdateFrequencyCursors", PrivateInstance)!
+        .Invoke(window, new object[] { model });
+    Assert(!mainFrequencyText.IsHitTestVisible && subFrequencyText.IsHitTestVisible
+        && !ReferenceEquals(mainFrequencyText.Cursor, subFrequencyText.Cursor),
+        "MAIN MEM did not disable frequency clicks and use a non-hand cursor independently of SUB VFO.");
+    model.IsConnected = false;
+    applyFuncUpdate.Invoke(model, new object[] { "IF00002439525000+000000H10002" });
+    Assert(model.MainVfoModeLabel == "MEM",
+        "The IF Auto Information memory-mode field did not update MAIN.");
+    applyFuncUpdate.Invoke(model, new object[] { "IF00000003725000+000000402002" });
+    Assert(model.MainVfoModeLabel == "VFO",
+        "The IF Auto Information VFO-mode field did not update MAIN.");
+    Assert(model.IsMainFrequencyEditable,
+        "MAIN frequency editability did not return after switching to VFO mode.");
+    typeof(MainWindow).GetMethod("UpdateFrequencyCursors", PrivateInstance)!
+        .Invoke(window, new object[] { model });
+    Assert(mainFrequencyText.IsHitTestVisible && subFrequencyText.IsHitTestVisible
+        && ReferenceEquals(mainFrequencyText.Cursor, subFrequencyText.Cursor),
+        "Frequency clicks and the hand cursor were not restored in VFO mode.");
+    applyFuncUpdate.Invoke(model, new object[] { "VM011" });
+    applyFuncUpdate.Invoke(model, new object[] { "FA007100000" });
+    applyFuncUpdate.Invoke(model, new object[] { "FB014074000" });
+    applyFuncUpdate.Invoke(model, new object[] { "FA014074000" });
+    applyFuncUpdate.Invoke(model, new object[] { "FB007100000" });
+    Assert(model.MainVfoModeLabel == "VFO" && model.SubVfoModeLabel == "MEM",
+        "The VFO/Memory labels did not move with the MAIN/SUB frequency swap.");
+    Assert(model.IsMainFrequencyEditable && !model.IsSubFrequencyEditable,
+        "Frequency editability did not follow the MAIN/SUB mode swap.");
+    applyFuncUpdate.Invoke(model, new object[] { "VM100" });
+    Assert(model.MainVfoModeLabel == "VFO" && model.SubVfoModeLabel == "VFO",
+        "SUB did not return to its VFO label after the swap.");
+    Assert(model.IsMainFrequencyEditable && model.IsSubFrequencyEditable,
+        "Frequency editability did not return for both VFO sides.");
+    applyFuncUpdate.Invoke(model, new object[] { "SF03" });
+    Assert(model.SelectedFuncKnobOption == "INNA (3)" && model.StatusMessage == "Informacja",
+        "An unmapped FUNC update was not shown or unexpectedly sent a command.");
+    applyFuncUpdate.Invoke(model, new object[] { "SF0D" });
+    Assert(model.SelectedFuncKnobOption == "RF POWER" && model.StatusMessage == "Informacja",
+        "A later FUNC update was not applied or unexpectedly sent a command.");
+    model.IsConnected = false;
+    using var pointer = new Avalonia.Input.Pointer(Avalonia.Input.Pointer.GetNextFreeId(), PointerType.Mouse, true);
+    void Press(TextBlock target, PointerUpdateKind kind)
+    {
+        target.RaiseEvent(new PointerPressedEventArgs(target, pointer, window, default, 0,
+            new PointerPointProperties(RawInputModifiers.None, kind), KeyModifiers.None));
+    }
+
+    model.StatusMessage = "Informacja";
+    Assert(!model.CanDismissStatusError && !status.Classes.Contains("dismissible-status"),
+        "Informational status was made dismissible.");
+    Press(status, PointerUpdateKind.LeftButtonPressed);
+    Assert(model.StatusMessage == "Informacja", "Clicking an informational status cleared it.");
+    typeof(MainViewModel).GetMethod("SetStatusError", PrivateInstance)!.Invoke(model, new object[] { "Błąd" });
+    Assert(model.CanDismissStatusError && status.Classes.Contains("dismissible-status") && status.Cursor?.ToString() == "Hand",
+        "Error status does not show the hand cursor.");
+    Press(status, PointerUpdateKind.RightButtonPressed);
+    Assert(model.StatusMessage == "Błąd", "Right-click dismissed an error.");
+    Press(status, PointerUpdateKind.LeftButtonPressed);
+    Assert(model.StatusMessage == string.Empty && !model.CanDismissStatusError && !status.Classes.Contains("dismissible-status"),
+        "Clicking the error did not clear it and restore the cursor.");
+
+    model.StatusMessage = "Informacja";
+    typeof(MainViewModel).GetMethod("SetCatTimeoutMessage", PrivateInstance)!
+        .Invoke(model, new object?[] { "Timeout" });
+    Assert(status.Classes.Contains("dismissible-status") && status.Cursor?.ToString() == "Hand",
+        "Timeout status does not show the hand cursor.");
+    Press(status, PointerUpdateKind.LeftButtonPressed);
+    Assert(model.StatusMessage == "Informacja" && !model.CanDismissStatusError,
+        "Clicking a timeout did not dismiss it or preserve informational status.");
+
+    model.CatLogFileError = "Błąd zapisu logu";
+    Assert(fileError.IsVisible && fileError.Cursor?.ToString() == "Hand", "CAT log file error is not clickable.");
+    Press(fileError, PointerUpdateKind.RightButtonPressed);
+    Assert(model.HasCatLogFileError, "Right-click dismissed a CAT log file error.");
+    Press(fileError, PointerUpdateKind.LeftButtonPressed);
+    Assert(!model.HasCatLogFileError && !fileError.IsVisible, "Clicking the CAT log file error did not clear it.");
+    model.Dispose();
+    Console.WriteLine("CAT status click checks passed.");
+    return;
+}
+
+if (args.Contains("--frequency-entry-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions { ShouldRenderOnUIThread = true }).SetupWithoutStarting();
+    var mainWindow = new MainWindow { Width = 1000 };
+    mainWindow.Show();
+    var mainEditor = mainWindow.FindControl<FrequencyEntry>("MainFrequencyEntry")!;
+    var isolatedStores = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore", "CloseAfterPowerOffSettingsStore" }
+        .Select(name => Activator.CreateInstance(typeof(MainViewModel).Assembly.GetType("FTX1Control.Services." + name)!,
+            Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "settings"))!).ToArray();
+    var mainModel = CreateIsolatedModel(isolatedStores);
+    mainModel.MainFrequencyDisplay = "14.074 000 MHz";
+    mainModel.SubFrequencyDisplay = "145.500 000 MHz";
+    mainModel.IsConnected = true;
+    mainWindow.DataContext = mainModel;
+    Dispatcher.UIThread.RunJobs();
+    mainWindow.UpdateLayout();
+    var mainFrequencyText = mainWindow.FindControl<TextBlock>("MainFrequencyText")!;
+    var tryGetFrequencyDigitOrdinal = typeof(MainWindow).GetMethod(
+        "TryGetFrequencyDigitOrdinal",
+        BindingFlags.Static | BindingFlags.NonPublic)!;
+    var characterWidth = mainFrequencyText.Bounds.Width / mainFrequencyText.Text!.Length;
+    object?[] digitHitTest = {
+        mainFrequencyText,
+        new Point(characterWidth * 4.5, mainFrequencyText.Bounds.Height / 2),
+        -1,
+        -1
+    };
+    Assert((bool)tryGetFrequencyDigitOrdinal.Invoke(null, digitHitTest)!
+        && (int)digitHitTest[2]! == 3
+        && (int)digitHitTest[3]! == 4,
+        "Pointer hit testing did not resolve the hovered frequency digit.");
+    object?[] separatorHitTest = {
+        mainFrequencyText,
+        new Point(characterWidth * 2.5, mainFrequencyText.Bounds.Height / 2),
+        -1,
+        -1
+    };
+    Assert(!(bool)tryGetFrequencyDigitOrdinal.Invoke(null, separatorHitTest)!,
+        "Pointer hit testing treated a frequency separator as a digit.");
+    var underlineCanvas = mainWindow.FindControl<Canvas>("MainFrequencyUnderlineCanvas")!;
+    var upperCaret = mainWindow.FindControl<AvaloniaPath>("MainFrequencyUpperCaret")!;
+    var lowerCaret = mainWindow.FindControl<AvaloniaPath>("MainFrequencyLowerCaret")!;
+    var updateDigitUnderline = typeof(MainWindow).GetMethod("UpdateFrequencyDigitUnderline", PrivateInstance)!;
+    var digitPosition = new Point(characterWidth * 4.5, mainFrequencyText.Bounds.Height / 2);
+    updateDigitUnderline.Invoke(mainWindow, new object[] {
+        digitPosition, mainFrequencyText, underlineCanvas, upperCaret, lowerCaret, 0
+    });
+    Assert(upperCaret.IsVisible && lowerCaret.IsVisible && upperCaret.Width > 0 && lowerCaret.Width > 0,
+        "A VFO digit that can be changed by the mouse wheel did not show both caret markers.");
+    Assert(Math.Abs(Canvas.GetLeft(upperCaret) - characterWidth * 4) < 0.1
+        && Math.Abs(Canvas.GetLeft(lowerCaret) - characterWidth * 4) < 0.1
+        && Canvas.GetTop(upperCaret) < Canvas.GetTop(lowerCaret),
+        "The caret markers were not aligned around the hovered frequency digit.");
+    var digitTop = mainFrequencyText.TranslatePoint(
+        new Point(characterWidth * 4, (mainFrequencyText.Bounds.Height - mainFrequencyText.FontSize) / 2),
+        underlineCanvas)!.Value.Y;
+    Assert(Math.Abs(Canvas.GetTop(upperCaret) - (digitTop - upperCaret.Height - 3)) < 0.1
+        && Math.Abs(Canvas.GetTop(lowerCaret) - (digitTop + mainFrequencyText.FontSize)) < 0.1,
+        "The caret markers were not positioned at the expected distances from the digit.");
+    updateDigitUnderline.Invoke(mainWindow, new object[] {
+        new Point(characterWidth * 2.5, mainFrequencyText.Bounds.Height / 2),
+        mainFrequencyText, underlineCanvas, upperCaret, lowerCaret, 0
+    });
+    Assert(!upperCaret.IsVisible && !lowerCaret.IsVisible,
+        "A frequency separator showed caret markers even though the mouse wheel cannot change it.");
+    updateDigitUnderline.Invoke(mainWindow, new object[] {
+        digitPosition, mainFrequencyText, underlineCanvas, upperCaret, lowerCaret, 0
+    });
+    typeof(MainViewModel).GetMethod("ApplyAutoInformation", PrivateInstance)!
+        .Invoke(mainModel, new object[] { "VM011" });
+    updateDigitUnderline.Invoke(mainWindow, new object[] {
+        digitPosition, mainFrequencyText, underlineCanvas, upperCaret, lowerCaret, 0
+    });
+    Assert(!upperCaret.IsVisible && !lowerCaret.IsVisible,
+        "A MEM frequency digit showed caret markers even though the mouse wheel cannot change it.");
+    typeof(MainViewModel).GetMethod("ApplyAutoInformation", PrivateInstance)!
+        .Invoke(mainModel, new object[] { "VM000" });
+    mainEditor.Open();
+    Dispatcher.UIThread.RunJobs();
+    mainWindow.UpdateLayout();
+    var card = mainEditor.FindControl<Border>("EditorCard")!;
+    var mainDigits = mainEditor.FindControl<StackPanel>("FrequencyDigits")!.Children.OfType<TextBox>().ToArray();
+    Assert(mainDigits.All(digit => digit.Bounds.Width <= 26),
+        $"Frequency digit fields are too wide: {mainDigits[0].Bounds.Width}.");
+    Assert(card.Bounds.Width < mainEditor.Bounds.Width && card.DesiredSize.Width <= mainEditor.Bounds.Width,
+        $"Frequency card exceeds its panel: card={card.Bounds.Width}, panel={mainEditor.Bounds.Width}, digit={mainDigits[0].Bounds.Width}.");
+    var digitEnd = mainDigits[^1].TranslatePoint(new Point(mainDigits[^1].Bounds.Width, 0), card)!.Value.X;
+    Assert(digitEnd <= card.Bounds.Width, "Frequency digits extend beyond the card.");
+    Assert(mainEditor.IsVisible && mainDigits[0].IsFocused, "Opening MAIN did not focus the editor.");
+    mainWindow.KeyTextInput("0");
+    mainWindow.KeyTextInput("1");
+    mainWindow.KeyTextInput("4");
+    mainWindow.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+    Assert(!mainEditor.IsVisible && mainModel.StatusMessage.Contains("MAIN")
+        && mainModel.StatusMessage.Contains("Connect to the radio", StringComparison.Ordinal),
+        "Submitting MAIN did not reach the CAT operation and report the connection failure.");
+    var subEditor = mainWindow.FindControl<FrequencyEntry>("SubFrequencyEntry")!;
+    subEditor.Open();
+    Dispatcher.UIThread.RunJobs();
+    Assert(subEditor.IsVisible && subEditor.FindControl<StackPanel>("FrequencyDigits")!.Children.OfType<TextBox>().First().IsFocused,
+        "Opening SUB did not focus the editor.");
+    mainWindow.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+    Assert(!subEditor.IsVisible && mainModel.StatusMessage.Contains("SUB"),
+        "Submitting SUB did not reach the CAT operation.");
+    mainModel.Dispose();
+    var editor = new FrequencyEntry();
+    var window = new Window { Content = editor, Width = 500, Height = 200 };
+    window.Show();
+    var digits = editor.FindControl<StackPanel>("FrequencyDigits")!.Children.OfType<TextBox>().ToArray();
+    var submitted = new System.Collections.Generic.List<int>();
+    var cancelled = 0;
+    editor.Submitted += submitted.Add;
+    editor.Cancelled += () => cancelled++;
+    editor.Open();
+    editor.FindControl<Button>("CloseButton")!.Focus();
+    Dispatcher.UIThread.RunJobs();
+    Assert(digits[0].IsFocused, "Editor did not focus the first digit.");
+    Assert(!digits[0].IsReadOnly, "Frequency digits must accept platform text input.");
+    window.KeyTextInput("x");
+    Assert(string.IsNullOrEmpty(digits[0].Text), "Non-digit input was accepted.");
+    var paste = new RoutedEventArgs(TextBox.PastingFromClipboardEvent);
+    digits[0].RaiseEvent(paste);
+    Assert(paste.Handled, "Pasting bypasses digit validation.");
+    for (var i = 0; i < 6; i++)
+    {
+        window.KeyTextInput("014074"[i].ToString());
+        Assert(digits[i + 1].IsFocused, "Digit input did not advance focus.");
+    }
+    window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+    Assert(submitted.SequenceEqual(new[] { 14_074_000 }), "Enter did not pad the remaining digits with zeros.");
+    editor.Open();
+    window.KeyTextInput("1");
+    window.KeyPress(Key.Back, RawInputModifiers.None, PhysicalKey.Backspace, null);
+    Assert(digits[0].IsFocused && string.IsNullOrEmpty(digits[0].Text),
+        "Backspace did not return to and clear the previous digit.");
+    editor.Open();
+    for (var i = 0; i < digits.Length; i++) window.KeyTextInput("123456789"[i].ToString());
+    Assert(submitted.SequenceEqual(new[] { 14_074_000, 123_456_789 }), "Completing all digits did not submit.");
+    editor.Open();
+    window.KeyTextInput("1");
+    window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+    editor.FindControl<Button>("CloseButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    Assert(cancelled == 2 && submitted.Count == 2, "Escape or X did not cancel without submitting.");
+    window.Close();
+    Console.WriteLine("Frequency entry checks passed.");
+    return;
 }
 
 static MainViewModel CreateIsolatedModel(params object[] stores) => CreateModelWithCallsignStore(null, stores);
@@ -367,6 +640,46 @@ try
     Assert(LanguageService.TranslateStatus(identificationError) ==
         "Incorrect radio identification: ID1234; Expected ID0840.",
         "The identification error was not translated.");
+    var pendingTimeoutModel = CreateIsolatedModel();
+    try
+    {
+        LanguageService.SetLanguage(0, savePreference: false);
+        pendingTimeoutModel.StatusMessage = "Informacja";
+        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+            .SetValue(pendingTimeoutModel, new CancellationTokenSource());
+        pendingTimeoutModel.IsConnected = true;
+        var semaphore = (SemaphoreSlim)typeof(MainViewModel).GetField("_catOperation", PrivateInstance)!.GetValue(pendingTimeoutModel)!;
+        await semaphore.WaitAsync();
+        var pendingDisconnect = (Task)typeof(MainViewModel).GetMethod("DisconnectAfterTimeoutAsync", PrivateInstance)!
+            .Invoke(pendingTimeoutModel, new object[] { new TimeoutException("Test timeout") })!;
+        try
+        {
+            Assert(pendingTimeoutModel.CanDismissStatusError && !pendingDisconnect.IsCompleted,
+                "Timeout error did not appear during disconnect.");
+            pendingTimeoutModel.DismissStatusError();
+            Assert(pendingTimeoutModel.StatusMessage == "Informacja" && !pendingTimeoutModel.CanDismissStatusError,
+                "Dismissing the timeout did not preserve the underlying informational status.");
+            Assert(typeof(MainViewModel).GetField("_catTimeoutMessage", PrivateInstance)!.GetValue(pendingTimeoutModel) is string,
+                "Dismissing the timeout cleared the disconnect's failure state.");
+        }
+        finally
+        {
+            semaphore.Release();
+        }
+        await pendingDisconnect.WaitAsync(TimeSpan.FromSeconds(3));
+        Assert(!pendingTimeoutModel.IsConnected && pendingTimeoutModel.ConnectionStatus == "BŁĄD POŁĄCZENIA"
+            && pendingTimeoutModel.StatusMessage == "Informacja",
+            "Dismissing a timeout changed the disconnect result or made the error reappear.");
+        typeof(MainViewModel).GetMethod("SetCatTimeoutMessage", PrivateInstance)!
+            .Invoke(pendingTimeoutModel, new object?[] { "Nowy błąd zamykania portu" });
+        Assert(pendingTimeoutModel.CanDismissStatusError && pendingTimeoutModel.StatusMessage == "Nowy błąd zamykania portu",
+            "A new timeout error did not reappear after dismissal.");
+    }
+    finally
+    {
+        pendingTimeoutModel.Dispose();
+    }
+    LanguageService.SetLanguage(1, savePreference: false);
     viewModel.StatusMessage = "Wybierz wykryty port COM Silicon Labs.";
     Assert(((ISolidColorBrush)viewModel.StatusMessageBrush).Color == Color.FromRgb(195, 206, 202),
         "An informational message did not restore the normal color.");
