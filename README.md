@@ -9,7 +9,7 @@ access to frequently used controls.
 
 ## Screenshot
 
-![FTX-1 CAT Control panel](screenshots/ftx1-control.png)
+![FTX-1 CAT Control panel](screenshots/ftx1-control-20261203.png)
 
 ## Features
 
