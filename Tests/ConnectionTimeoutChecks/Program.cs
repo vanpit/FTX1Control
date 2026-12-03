@@ -239,6 +239,27 @@ if (args.Contains("--frequency-entry-only"))
     var digitEnd = mainDigits[^1].TranslatePoint(new Point(mainDigits[^1].Bounds.Width, 0), card)!.Value.X;
     Assert(digitEnd <= card.Bounds.Width, "Frequency digits extend beyond the card.");
     Assert(mainEditor.IsVisible && mainDigits[0].IsFocused, "Opening MAIN did not focus the editor.");
+    mainModel.TransmitVfo = 0;
+    mainModel.IsTransmitting = true;
+    Dispatcher.UIThread.RunJobs();
+    Assert(!mainEditor.IsVisible && !mainFrequencyText.IsHitTestVisible
+        && !mainModel.IsMainFrequencyEditable && mainModel.IsSubFrequencyEditable,
+        "Starting transmission did not close the frequency editor and disable tuning.");
+    var statusBeforeTransmitTune = mainModel.StatusMessage;
+    await mainModel.SetFrequencyFromUserAsync(0, 14_074_000);
+    Assert(mainModel.StatusMessage == statusBeforeTransmitTune,
+        "The frequency setter attempted a CAT operation during transmission.");
+    mainModel.TransmitVfo = 1;
+    Assert(mainModel.IsMainFrequencyEditable && !mainModel.IsSubFrequencyEditable,
+        "Frequency editability did not follow the transmitting VFO.");
+    mainModel.TransmitVfo = 0;
+    mainModel.IsTransmitting = false;
+    Dispatcher.UIThread.RunJobs();
+    Assert(mainFrequencyText.IsHitTestVisible && mainModel.IsMainFrequencyEditable
+        && mainModel.IsSubFrequencyEditable,
+        "Frequency tuning did not return after transmission ended.");
+    mainEditor.Open();
+    Dispatcher.UIThread.RunJobs();
     mainWindow.KeyTextInput("0");
     mainWindow.KeyTextInput("1");
     mainWindow.KeyTextInput("4");

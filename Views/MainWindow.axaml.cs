@@ -183,7 +183,18 @@ public partial class MainWindow : Window
 
     private void OnMainViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName == nameof(MainViewModel.IsConnected) && sender is MainViewModel connectionViewModel)
+        if (e.PropertyName == nameof(MainViewModel.IsTransmitting)
+            && sender is MainViewModel transmitViewModel)
+        {
+            if (transmitViewModel.IsTransmitting)
+            {
+                CloseFrequencyEditor(MainFrequencyEntry, MainVfoFrame, MainCallSignDisplays);
+                CloseFrequencyEditor(SubFrequencyEntry, SubVfoFrame, SubCallSignDisplays);
+            }
+
+            UpdateFrequencyCursors(transmitViewModel);
+        }
+        else if (e.PropertyName == nameof(MainViewModel.IsConnected) && sender is MainViewModel connectionViewModel)
         {
             if (!connectionViewModel.IsConnected)
             {

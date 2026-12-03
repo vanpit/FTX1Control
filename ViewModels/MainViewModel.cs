@@ -590,8 +590,8 @@ public partial class MainViewModel : ViewModelBase
     public bool CanPinSubFrequency => IsConnected && _subFrequencyHz.HasValue && _subModeCode.HasValue;
     public string MainVfoModeLabel => _mainIsMemoryMode ? "MEM" : "VFO";
     public string SubVfoModeLabel => _subIsMemoryMode ? "MEM" : "VFO";
-    public bool IsMainFrequencyEditable => !_mainIsMemoryMode;
-    public bool IsSubFrequencyEditable => !_subIsMemoryMode;
+    public bool IsMainFrequencyEditable => !_mainIsMemoryMode && !(IsTransmitting && TransmitVfo != 1);
+    public bool IsSubFrequencyEditable => !_subIsMemoryMode && !(IsTransmitting && TransmitVfo != 0);
     public string MainVfoStateText => TransmitVfo switch { 0 => "TRX", 1 => "RX", _ => string.Empty };
     public string SubVfoStateText => TransmitVfo switch { 0 => "RX", 1 => "TRX", _ => string.Empty };
     public bool IsMainVolumeMaxIconVisible => MainVolumeLevel > 0;
@@ -3062,6 +3062,11 @@ public partial class MainViewModel : ViewModelBase
 
     public async Task SetFrequencyFromUserAsync(int vfo, int frequencyHz)
     {
+        if (IsTransmitting && (TransmitVfo is null || TransmitVfo == vfo))
+        {
+            return;
+        }
+
         if (!IsConnected)
         {
             SetStatusError("Nie udało się ustawić częstotliwości: radio nie jest połączone.");
@@ -3840,6 +3845,8 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(TransmitStatusBrush));
         OnPropertyChanged(nameof(IsMainVfoTransmitting));
         OnPropertyChanged(nameof(IsSubVfoTransmitting));
+        OnPropertyChanged(nameof(IsMainFrequencyEditable));
+        OnPropertyChanged(nameof(IsSubFrequencyEditable));
         OnPropertyChanged(nameof(MainFrequencyBrush));
         OnPropertyChanged(nameof(SubFrequencyBrush));
         RefreshAntennaTuning();
@@ -3885,6 +3892,8 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(SubVfoStateBrush));
         OnPropertyChanged(nameof(IsMainVfoTransmitting));
         OnPropertyChanged(nameof(IsSubVfoTransmitting));
+        OnPropertyChanged(nameof(IsMainFrequencyEditable));
+        OnPropertyChanged(nameof(IsSubFrequencyEditable));
         OnPropertyChanged(nameof(MainFrequencyBrush));
         OnPropertyChanged(nameof(SubFrequencyBrush));
         OnPropertyChanged(nameof(MainFrequencyFontSize));
