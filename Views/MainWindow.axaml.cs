@@ -80,6 +80,8 @@ public partial class MainWindow : Window
             {
                 viewModel.PropertyChanged += OnMainViewModelPropertyChanged;
                 UpdateFrequencyCursors(viewModel);
+                UpdateVfoBlur(MainFrequencyEntry, MainVfoFrame, MainCallSignDisplays);
+                UpdateVfoBlur(SubFrequencyEntry, SubVfoFrame, SubCallSignDisplays);
                 viewModel.CatLogOldestLineRemoved += OnCatLogOldestLineRemoved;
                 viewModel.CatLogLineAdded += OnCatLogLineAdded;
                 viewModel.CloseRequested += OnCloseRequested;
@@ -203,6 +205,11 @@ public partial class MainWindow : Window
             }
 
             UpdateFrequencyCursors(connectionViewModel);
+        }
+        else if (e.PropertyName is nameof(MainViewModel.IsMainNoiseWarning) or nameof(MainViewModel.IsSubNoiseWarning))
+        {
+            UpdateVfoBlur(MainFrequencyEntry, MainVfoFrame, MainCallSignDisplays);
+            UpdateVfoBlur(SubFrequencyEntry, SubVfoFrame, SubCallSignDisplays);
         }
         else if (e.PropertyName == nameof(MainViewModel.CatLog))
         {
@@ -424,21 +431,29 @@ public partial class MainWindow : Window
             return;
         }
 
-        frame.Effect = new BlurEffect { Radius = 5 };
-        callSigns.Effect = new BlurEffect { Radius = 5 };
-        frame.IsEnabled = false;
-        callSigns.IsEnabled = false;
         editor.Open();
+        UpdateVfoBlur(editor, frame, callSigns);
         e.Handled = true;
     }
 
-    private static void CloseFrequencyEditor(FrequencyEntry editor, Border frame, ItemsControl callSigns)
+    private void CloseFrequencyEditor(FrequencyEntry editor, Border frame, ItemsControl callSigns)
     {
         editor.IsVisible = false;
-        frame.Effect = null;
-        callSigns.Effect = null;
-        frame.IsEnabled = true;
-        callSigns.IsEnabled = true;
+        UpdateVfoBlur(editor, frame, callSigns);
+    }
+
+    private void UpdateVfoBlur(FrequencyEntry editor, Border frame, ItemsControl callSigns)
+    {
+        var warning = DataContext is MainViewModel viewModel
+            && (frame == MainVfoFrame ? viewModel.IsMainNoiseWarning : viewModel.IsSubNoiseWarning);
+        var isBlocked = editor.IsVisible || warning;
+        var effect = isBlocked ? new BlurEffect { Radius = 5 } : null;
+        frame.Effect = effect;
+        callSigns.Effect = effect;
+        frame.IsEnabled = !isBlocked;
+        callSigns.IsEnabled = !isBlocked;
+        frame.IsHitTestVisible = !isBlocked;
+        callSigns.IsHitTestVisible = !isBlocked;
     }
 
     private async void SubmitFrequency(FrequencyEntry editor, Border frame, ItemsControl callSigns, int vfo, int frequency)

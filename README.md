@@ -23,6 +23,7 @@ access to frequently used controls.
   The application reads the frequency back and reports a mismatch or CAT error.
 - Adjust transmit power, D-LEVEL, noise blanker (NB), digital noise reduction
   (DNR), the function assigned to the FUNC knob, and the radio's dial tuning speed.
+  The TRX VFO is blocked and shows a warning when DATA-U is selected and NB or DNR is enabled.
   If the radio rejects the FUNC read (`SF0;`), the current function is shown as
   unknown and the rejection is reported in CAT status; no FUNC setting is sent.
 - View transmit meters for estimated output power and SWR, and ALC; select

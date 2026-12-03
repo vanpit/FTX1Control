@@ -31,6 +31,111 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+if (args.Contains("--noise-warning-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var stores = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore", "CloseAfterPowerOffSettingsStore" }
+        .Select(name => Activator.CreateInstance(typeof(MainViewModel).Assembly.GetType("FTX1Control.Services." + name)!,
+            Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "settings"))!).ToArray();
+    var model = CreateIsolatedModel(stores);
+    var window = new MainWindow { DataContext = model };
+    window.Show();
+    Dispatcher.UIThread.RunJobs();
+    var mainFrame = window.FindControl<Border>("MainVfoFrame")!;
+    var subFrame = window.FindControl<Border>("SubVfoFrame")!;
+    var mainCallSigns = window.FindControl<ItemsControl>("MainCallSignDisplays")!;
+    var subCallSigns = window.FindControl<ItemsControl>("SubCallSignDisplays")!;
+    var mainFrequency = window.FindControl<TextBlock>("MainFrequencyText")!;
+    var mainWarning = window.FindControl<Grid>("MainNoiseWarning")!;
+    var subWarning = window.FindControl<Grid>("SubNoiseWarning")!;
+    var mainIcon = window.FindControl<Viewbox>("MainNoiseWarningIcon")!;
+    var subIcon = window.FindControl<Viewbox>("SubNoiseWarningIcon")!;
+    var mainLabel = window.FindControl<TextBlock>("MainNoiseWarningLabel")!;
+    var subLabel = window.FindControl<TextBlock>("SubNoiseWarningLabel")!;
+    var originalLanguage = LanguageService.IsEnglish ? 1 : 0;
+    LanguageService.SetLanguage(0, savePreference: false);
+    Assert(mainLabel.Text == "DIGIMODE z NB / DNR" && subLabel.Text == "DIGIMODE z NB / DNR",
+        "The Polish noise warning label was not applied to both VFOs.");
+    LanguageService.SetLanguage(1, savePreference: false);
+    Assert(mainLabel.Text == "DIGIMODE with NB / DNR" && subLabel.Text == "DIGIMODE with NB / DNR",
+        "The English noise warning label was not applied to both VFOs.");
+    LanguageService.SetLanguage(originalLanguage, savePreference: false);
+    var mainEditor = window.FindControl<FrequencyEntry>("MainFrequencyEntry")!;
+    var updateMode = typeof(MainViewModel).GetMethod("UpdateMode", PrivateInstance)!;
+    var closeEditor = typeof(MainWindow).GetMethod("CloseFrequencyEditor", PrivateInstance)!;
+    void AssertWarningIcon(Grid warning, Viewbox icon)
+    {
+        window.UpdateLayout();
+        var canvas = (Canvas)icon.Child!;
+        var topLeft = canvas.TranslatePoint(new Point(0, 0), warning)!.Value;
+        var bottomRight = canvas.TranslatePoint(new Point(120, 104), warning)!.Value;
+        var height = bottomRight.Y - topLeft.Y;
+        Assert(Math.Abs(height - warning.Bounds.Height / 3) < 1
+            && Math.Abs((topLeft.Y + bottomRight.Y) / 2 - warning.Bounds.Height / 2) < 1
+            && Math.Abs((topLeft.X + bottomRight.X) / 2 - warning.Bounds.Width / 2) < 1,
+            $"Warning icon has incorrect size or position: height={height}, box={warning.Bounds.Size}, icon={icon.Bounds}, topLeft={topLeft}, bottomRight={bottomRight}.");
+        var triangle = (AvaloniaPath)canvas.Children[0];
+        Assert(triangle.Fill is null && triangle.Stroke is not null && triangle.StrokeJoin == PenLineJoin.Round,
+            "The warning triangle is not a transparent, rounded outline.");
+    }
+    model.IsConnected = true;
+    model.TransmitVfo = 0;
+    updateMode.Invoke(model, new object[] { 0, 'C', "DATA-U" });
+    updateMode.Invoke(model, new object[] { 1, 'C', "DATA-U" });
+    model.NoiseBlankerLevel = 0;
+    model.DigitalNoiseReductionLevel = 0;
+    Assert(!mainWarning.IsVisible && !subWarning.IsVisible, "Disabled noise controls triggered a warning.");
+    window.UpdateLayout();
+    var originalHeight = mainFrame.Bounds.Height;
+    model.NoiseBlankerLevel = 1;
+    Assert(mainWarning.IsVisible && !subWarning.IsVisible && mainFrame.Effect is BlurEffect
+        && mainCallSigns.Effect is BlurEffect && subFrame.Effect is null
+        && !mainFrame.IsEnabled && !mainFrequency.IsEffectivelyEnabled && !mainCallSigns.IsEnabled
+        && !mainFrame.IsHitTestVisible && !mainCallSigns.IsHitTestVisible
+        && subFrame.IsEnabled && subCallSigns.IsEnabled && subFrame.IsHitTestVisible && subCallSigns.IsHitTestVisible
+        && model.CanDecreaseNoiseBlankerLevel,
+        $"NB warning state incorrect: model={model.IsMainNoiseWarning}, main={mainWarning.IsVisible}, sub={subWarning.IsVisible}, main blur={mainFrame.Effect}, callsign blur={mainCallSigns.Effect}, sub blur={subFrame.Effect}, enabled={mainFrame.IsEnabled}.");
+    AssertWarningIcon(mainWarning, mainIcon);
+    Assert(Math.Abs(mainFrame.Bounds.Height - originalHeight) < 1,
+        "Showing the warning changed the VFO box height.");
+    mainFrame.MinHeight = originalHeight + 100;
+    window.UpdateLayout();
+    Assert(mainFrame.Bounds.Height >= originalHeight + 99,
+        "The VFO box did not grow for the warning resize check.");
+    AssertWarningIcon(mainWarning, mainIcon);
+    mainFrame.MinHeight = 0;
+    window.UpdateLayout();
+    mainEditor.Open();
+    model.NoiseBlankerLevel = 0;
+    Assert(!mainWarning.IsVisible && mainFrame.Effect is BlurEffect && !mainFrame.IsEnabled && !mainCallSigns.IsEnabled,
+        "Clearing the warning removed the frequency editor blur.");
+    model.DigitalNoiseReductionLevel = 1;
+    closeEditor.Invoke(window, new object[] { mainEditor, mainFrame, mainCallSigns });
+    Assert(mainWarning.IsVisible && mainFrame.Effect is BlurEffect && !mainFrame.IsEnabled && !mainCallSigns.IsEnabled,
+        "Closing the frequency editor removed the active warning blur.");
+    model.TransmitVfo = 1;
+    Assert(!mainWarning.IsVisible && subWarning.IsVisible && mainFrame.Effect is null && subFrame.Effect is BlurEffect
+        && mainFrame.IsEnabled && mainCallSigns.IsEnabled && mainFrame.IsHitTestVisible && mainCallSigns.IsHitTestVisible
+        && !subFrame.IsEnabled && !subCallSigns.IsEnabled && !subFrame.IsHitTestVisible && !subCallSigns.IsHitTestVisible,
+        "Switching TRX did not move the warning and blur to SUB.");
+    AssertWarningIcon(subWarning, subIcon);
+    updateMode.Invoke(model, new object[] { 1, '2', "USB" });
+    Assert(!subWarning.IsVisible && subFrame.Effect is null && subFrame.IsEnabled && subCallSigns.IsEnabled
+        && subFrame.IsHitTestVisible && subCallSigns.IsHitTestVisible,
+        "Leaving DATA-U did not clear the warning and restore interaction.");
+    updateMode.Invoke(model, new object[] { 1, 'C', "DATA-U" });
+    model.DigitalNoiseReductionLevel = null;
+    Assert(!subWarning.IsVisible, "An unknown noise level triggered a warning.");
+    model.NoiseBlankerLevel = 2;
+    Assert(subWarning.IsVisible, "A known enabled NB did not trigger a warning when DNR was unknown.");
+    model.IsConnected = false;
+    Assert(!mainWarning.IsVisible && !subWarning.IsVisible && subFrame.Effect is null,
+        "Disconnecting did not clear the warning and blur.");
+    window.Close();
+    Console.WriteLine("Noise warning checks passed.");
+    return;
+}
+
 if (args.Contains("--cat-status-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();

@@ -1147,6 +1147,26 @@
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
+            <Grid x:Name="SubNoiseWarning" Height="{Binding #SubVfoFrame.Bounds.Height}" RowDefinitions="*,*,*" IsVisible="{Binding IsSubNoiseWarning}" IsHitTestVisible="False">
+                <Viewbox x:Name="SubNoiseWarningIcon" Grid.Row="1" Stretch="Uniform">
+                    <Canvas Width="120" Height="104">
+                        <Path Data="M60,2 L118,102 L2,102 Z" Stroke="#FFDC00" StrokeThickness="4" StrokeJoin="Round" />
+                        <Path Data="M60,35 L60,69" Stroke="#FFDC00" StrokeThickness="7" StrokeLineCap="Round" />
+                        <Ellipse Canvas.Left="56.5" Canvas.Top="79" Width="7" Height="7" Fill="#FFDC00" />
+                    </Canvas>
+                </Viewbox>
+                <TextBlock x:Name="SubNoiseWarningLabel" Grid.Row="2" Text="{DynamicResource NoiseWarningLabel}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,4,0,0" />
+            </Grid>
+            <Grid x:Name="MainNoiseWarning" Grid.Column="1" Height="{Binding #MainVfoFrame.Bounds.Height}" RowDefinitions="*,*,*" IsVisible="{Binding IsMainNoiseWarning}" IsHitTestVisible="False">
+                <Viewbox x:Name="MainNoiseWarningIcon" Grid.Row="1" Stretch="Uniform">
+                    <Canvas Width="120" Height="104">
+                        <Path Data="M60,2 L118,102 L2,102 Z" Stroke="#FFDC00" StrokeThickness="4" StrokeJoin="Round" />
+                        <Path Data="M60,35 L60,69" Stroke="#FFDC00" StrokeThickness="7" StrokeLineCap="Round" />
+                        <Ellipse Canvas.Left="56.5" Canvas.Top="79" Width="7" Height="7" Fill="#FFDC00" />
+                    </Canvas>
+                </Viewbox>
+                <TextBlock x:Name="MainNoiseWarningLabel" Grid.Row="2" Text="{DynamicResource NoiseWarningLabel}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,4,0,0" />
+            </Grid>
             <views:FrequencyEntry x:Name="SubFrequencyEntry" IsVisible="False" />
             <views:FrequencyEntry x:Name="MainFrequencyEntry" Grid.Column="1" IsVisible="False" />
         </Grid>

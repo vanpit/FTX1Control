@@ -560,6 +560,10 @@ public partial class MainViewModel : ViewModelBase
         && (TransmitVfo == 0 ? _mainModeCode : TransmitVfo == 1 ? _subModeCode : null) == 'C'
         && (TransmitVfo == 0 ? _mainFrequencyHz : TransmitVfo == 1 ? _subFrequencyHz : null) is > 0 and <= 30_000_000
         && _rfPowerWatts > _hfPowerWarningLimit;
+    public bool IsMainNoiseWarning => IsConnected && TransmitVfo == 0 && _mainModeCode == 'C'
+        && (NoiseBlankerLevel is > 0 || DigitalNoiseReductionLevel is > 0);
+    public bool IsSubNoiseWarning => IsConnected && TransmitVfo == 1 && _subModeCode == 'C'
+        && (NoiseBlankerLevel is > 0 || DigitalNoiseReductionLevel is > 0);
     public bool IsRfPower5Selected => _rfPowerWatts == 5;
     public bool IsRfPower10Selected => _rfPowerWatts == 10;
     public bool IsRfPower15Selected => _rfPowerWatts == 15;
@@ -2790,6 +2794,7 @@ public partial class MainViewModel : ViewModelBase
             OnPropertyChanged(nameof(CanPinSubFrequency));
         }
 
+        RefreshNoiseWarnings();
         UpdateRfPowerContext();
     }
 
@@ -3808,6 +3813,13 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(DigitalNoiseReductionLevelReading));
         OnPropertyChanged(nameof(CanIncreaseDigitalNoiseReductionLevel));
         OnPropertyChanged(nameof(CanDecreaseDigitalNoiseReductionLevel));
+        RefreshNoiseWarnings();
+    }
+
+    private void RefreshNoiseWarnings()
+    {
+        OnPropertyChanged(nameof(IsMainNoiseWarning));
+        OnPropertyChanged(nameof(IsSubNoiseWarning));
     }
 
     private void RefreshDLevelControls()
@@ -3886,6 +3898,7 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnTransmitVfoChanged(int? value)
     {
+        RefreshNoiseWarnings();
         OnPropertyChanged(nameof(MainVfoStateText));
         OnPropertyChanged(nameof(SubVfoStateText));
         OnPropertyChanged(nameof(MainVfoStateBrush));
