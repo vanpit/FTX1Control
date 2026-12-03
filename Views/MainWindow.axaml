@@ -1147,7 +1147,7 @@
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
-            <Grid x:Name="SubNoiseWarning" Height="{Binding #SubVfoFrame.Bounds.Height}" RowDefinitions="*,*,*" IsVisible="{Binding IsSubNoiseWarning}" IsHitTestVisible="False">
+            <Grid x:Name="SubNoiseWarning" Height="{Binding #SubVfoFrame.Bounds.Height}" RowDefinitions="*,*,*" IsVisible="{Binding IsSubNoiseWarning}">
                 <Viewbox x:Name="SubNoiseWarningIcon" Grid.Row="1" Stretch="Uniform">
                     <Canvas Width="120" Height="104">
                         <Path Data="M60,2 L118,102 L2,102 Z" Stroke="#FFDC00" StrokeThickness="4" StrokeJoin="Round" />
@@ -1155,9 +1155,12 @@
                         <Ellipse Canvas.Left="56.5" Canvas.Top="79" Width="7" Height="7" Fill="#FFDC00" />
                     </Canvas>
                 </Viewbox>
-                <TextBlock x:Name="SubNoiseWarningLabel" Grid.Row="2" Text="{DynamicResource NoiseWarningLabel}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,4,0,0" />
+                <StackPanel Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Top" Spacing="4" Margin="0,4,0,0">
+                    <TextBlock x:Name="SubNoiseWarningLabel" Text="{DynamicResource NoiseWarningLabel}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
+                    <Button x:Name="SubNoiseWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissNoiseWarningCommand}" HorizontalAlignment="Center" />
+                </StackPanel>
             </Grid>
-            <Grid x:Name="MainNoiseWarning" Grid.Column="1" Height="{Binding #MainVfoFrame.Bounds.Height}" RowDefinitions="*,*,*" IsVisible="{Binding IsMainNoiseWarning}" IsHitTestVisible="False">
+            <Grid x:Name="MainNoiseWarning" Grid.Column="1" Height="{Binding #MainVfoFrame.Bounds.Height}" RowDefinitions="*,*,*" IsVisible="{Binding IsMainNoiseWarning}">
                 <Viewbox x:Name="MainNoiseWarningIcon" Grid.Row="1" Stretch="Uniform">
                     <Canvas Width="120" Height="104">
                         <Path Data="M60,2 L118,102 L2,102 Z" Stroke="#FFDC00" StrokeThickness="4" StrokeJoin="Round" />
@@ -1165,7 +1168,10 @@
                         <Ellipse Canvas.Left="56.5" Canvas.Top="79" Width="7" Height="7" Fill="#FFDC00" />
                     </Canvas>
                 </Viewbox>
-                <TextBlock x:Name="MainNoiseWarningLabel" Grid.Row="2" Text="{DynamicResource NoiseWarningLabel}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,4,0,0" />
+                <StackPanel Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Top" Spacing="4" Margin="0,4,0,0">
+                    <TextBlock x:Name="MainNoiseWarningLabel" Text="{DynamicResource NoiseWarningLabel}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
+                    <Button x:Name="MainNoiseWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissNoiseWarningCommand}" HorizontalAlignment="Center" />
+                </StackPanel>
             </Grid>
             <views:FrequencyEntry x:Name="SubFrequencyEntry" IsVisible="False" />
             <views:FrequencyEntry x:Name="MainFrequencyEntry" Grid.Column="1" IsVisible="False" />

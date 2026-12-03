@@ -52,13 +52,19 @@ if (args.Contains("--noise-warning-only"))
     var subIcon = window.FindControl<Viewbox>("SubNoiseWarningIcon")!;
     var mainLabel = window.FindControl<TextBlock>("MainNoiseWarningLabel")!;
     var subLabel = window.FindControl<TextBlock>("SubNoiseWarningLabel")!;
+    var mainClose = window.FindControl<Button>("MainNoiseWarningClose")!;
+    var subClose = window.FindControl<Button>("SubNoiseWarningClose")!;
     var originalLanguage = LanguageService.IsEnglish ? 1 : 0;
     LanguageService.SetLanguage(0, savePreference: false);
     Assert(mainLabel.Text == "DIGIMODE z NB / DNR" && subLabel.Text == "DIGIMODE z NB / DNR",
         "The Polish noise warning label was not applied to both VFOs.");
+    Assert(Equals(mainClose.Content, "Zamknij") && Equals(subClose.Content, "Zamknij"),
+        "The Polish close label was not applied to both VFOs.");
     LanguageService.SetLanguage(1, savePreference: false);
     Assert(mainLabel.Text == "DIGIMODE with NB / DNR" && subLabel.Text == "DIGIMODE with NB / DNR",
         "The English noise warning label was not applied to both VFOs.");
+    Assert(Equals(mainClose.Content, "Close") && Equals(subClose.Content, "Close"),
+        "The English close label was not applied to both VFOs.");
     LanguageService.SetLanguage(originalLanguage, savePreference: false);
     var mainEditor = window.FindControl<FrequencyEntry>("MainFrequencyEntry")!;
     var updateMode = typeof(MainViewModel).GetMethod("UpdateMode", PrivateInstance)!;
@@ -105,8 +111,33 @@ if (args.Contains("--noise-warning-only"))
     AssertWarningIcon(mainWarning, mainIcon);
     mainFrame.MinHeight = 0;
     window.UpdateLayout();
+    void ClickClose(Button button)
+    {
+        window.UpdateLayout();
+        var position = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), window)!.Value;
+        window.MouseDown(position, MouseButton.Left, RawInputModifiers.None);
+        window.MouseUp(position, MouseButton.Left, RawInputModifiers.None);
+    }
+    ClickClose(mainClose);
+    Assert(!mainWarning.IsVisible && mainFrame.Effect is null && mainFrame.IsEnabled && mainCallSigns.IsEnabled,
+        "Closing the MAIN warning did not restore interaction.");
+    updateMode.Invoke(model, new object[] { 0, 'C', "DATA-U" });
+    updateMode.Invoke(model, new object[] { 1, '2', "USB" });
+    model.NoiseBlankerLevel = 1;
+    Assert(!mainWarning.IsVisible, "An unchanged or unrelated radio state restored the dismissed warning.");
+    model.NoiseBlankerLevel = 2;
+    Assert(mainWarning.IsVisible && !mainFrame.IsEnabled, "An NB change did not restore the dismissed warning.");
+    ClickClose(mainClose);
+    model.DigitalNoiseReductionLevel = 1;
+    Assert(mainWarning.IsVisible, "A DNR change did not restore the dismissed warning.");
+    ClickClose(mainClose);
+    updateMode.Invoke(model, new object[] { 0, '2', "USB" });
+    updateMode.Invoke(model, new object[] { 0, 'C', "DATA-U" });
+    Assert(mainWarning.IsVisible, "A mode change did not restore the dismissed warning.");
+    updateMode.Invoke(model, new object[] { 1, 'C', "DATA-U" });
     mainEditor.Open();
     model.NoiseBlankerLevel = 0;
+    model.DigitalNoiseReductionLevel = 0;
     Assert(!mainWarning.IsVisible && mainFrame.Effect is BlurEffect && !mainFrame.IsEnabled && !mainCallSigns.IsEnabled,
         "Clearing the warning removed the frequency editor blur.");
     model.DigitalNoiseReductionLevel = 1;
@@ -119,6 +150,13 @@ if (args.Contains("--noise-warning-only"))
         && !subFrame.IsEnabled && !subCallSigns.IsEnabled && !subFrame.IsHitTestVisible && !subCallSigns.IsHitTestVisible,
         "Switching TRX did not move the warning and blur to SUB.");
     AssertWarningIcon(subWarning, subIcon);
+    ClickClose(subClose);
+    Assert(!subWarning.IsVisible && subFrame.Effect is null && subFrame.IsEnabled && subCallSigns.IsEnabled,
+        "Closing the SUB warning did not restore interaction.");
+    model.TransmitVfo = 0;
+    Assert(mainWarning.IsVisible, "Switching TRX did not restore the dismissed warning on MAIN.");
+    model.TransmitVfo = 1;
+    Assert(subWarning.IsVisible, "Switching TRX back did not restore the warning on SUB.");
     updateMode.Invoke(model, new object[] { 1, '2', "USB" });
     Assert(!subWarning.IsVisible && subFrame.Effect is null && subFrame.IsEnabled && subCallSigns.IsEnabled
         && subFrame.IsHitTestVisible && subCallSigns.IsHitTestVisible,

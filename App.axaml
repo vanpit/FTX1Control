@@ -44,6 +44,7 @@
             <x:String x:Key="IncreaseDnrTip">Zwiększ poziom DNR</x:String>
             <x:String x:Key="DecreaseDnrTip">Zmniejsz poziom DNR</x:String>
             <x:String x:Key="NoiseWarningLabel">DIGIMODE z NB / DNR</x:String>
+            <x:String x:Key="CloseNoiseWarning">Zamknij</x:String>
             <x:String x:Key="TransmitPowerTitle">MOC NADAWANIA</x:String>
             <x:String x:Key="AmateurBand">PASMO</x:String>
             <x:String x:Key="SettingsTitle">USTAWIENIA</x:String>

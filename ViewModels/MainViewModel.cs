@@ -125,6 +125,7 @@ public partial class MainViewModel : ViewModelBase
     private long _subFrequencyAdjustmentGeneration;
     private char? _mainModeCode;
     private char? _subModeCode;
+    private (bool Connected, int? Vfo, char? Mode, int? Nb, int? Dnr)? _dismissedNoiseWarning;
     private bool _mainIsMemoryMode;
     private bool _subIsMemoryMode;
     private bool _isApplyingRadioAudioGain;
@@ -561,9 +562,9 @@ public partial class MainViewModel : ViewModelBase
         && (TransmitVfo == 0 ? _mainFrequencyHz : TransmitVfo == 1 ? _subFrequencyHz : null) is > 0 and <= 30_000_000
         && _rfPowerWatts > _hfPowerWarningLimit;
     public bool IsMainNoiseWarning => IsConnected && TransmitVfo == 0 && _mainModeCode == 'C'
-        && (NoiseBlankerLevel is > 0 || DigitalNoiseReductionLevel is > 0);
+        && (NoiseBlankerLevel is > 0 || DigitalNoiseReductionLevel is > 0) && _dismissedNoiseWarning is null;
     public bool IsSubNoiseWarning => IsConnected && TransmitVfo == 1 && _subModeCode == 'C'
-        && (NoiseBlankerLevel is > 0 || DigitalNoiseReductionLevel is > 0);
+        && (NoiseBlankerLevel is > 0 || DigitalNoiseReductionLevel is > 0) && _dismissedNoiseWarning is null;
     public bool IsRfPower5Selected => _rfPowerWatts == 5;
     public bool IsRfPower10Selected => _rfPowerWatts == 10;
     public bool IsRfPower15Selected => _rfPowerWatts == 15;
@@ -3818,8 +3819,26 @@ public partial class MainViewModel : ViewModelBase
 
     private void RefreshNoiseWarnings()
     {
+        if (_dismissedNoiseWarning is { } dismissed && dismissed != GetNoiseWarningState())
+        {
+            _dismissedNoiseWarning = null;
+        }
         OnPropertyChanged(nameof(IsMainNoiseWarning));
         OnPropertyChanged(nameof(IsSubNoiseWarning));
+    }
+
+    private (bool Connected, int? Vfo, char? Mode, int? Nb, int? Dnr) GetNoiseWarningState() =>
+        (IsConnected, TransmitVfo, TransmitVfo == 0 ? _mainModeCode : TransmitVfo == 1 ? _subModeCode : null,
+            NoiseBlankerLevel, DigitalNoiseReductionLevel);
+
+    [RelayCommand]
+    private void DismissNoiseWarning()
+    {
+        if (IsMainNoiseWarning || IsSubNoiseWarning)
+        {
+            _dismissedNoiseWarning = GetNoiseWarningState();
+            RefreshNoiseWarnings();
+        }
     }
 
     private void RefreshDLevelControls()

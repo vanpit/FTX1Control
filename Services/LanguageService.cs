@@ -55,6 +55,7 @@ public static class LanguageService
         ("IncreaseDnrTip", "Zwiększ poziom DNR", "Increase DNR level"),
         ("DecreaseDnrTip", "Zmniejsz poziom DNR", "Decrease DNR level"),
         ("NoiseWarningLabel", "DIGIMODE z NB / DNR", "DIGIMODE with NB / DNR"),
+        ("CloseNoiseWarning", "Zamknij", "Close"),
         ("TransmitPowerTitle", "MOC NADAWANIA", "TRANSMIT POWER"),
         ("AmateurBand", "PASMO", "BAND"),
         ("SettingsTitle", "USTAWIENIA", "SETTINGS"),
