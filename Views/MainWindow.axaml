@@ -720,6 +720,9 @@
                     <TextBlock Text="{DynamicResource SettingsTitle}" FontSize="13" FontWeight="Bold" Foreground="#D7E1EC" />
                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
                                 Classes="rf-power-warning" Classes.active="{Binding IsRfPowerWarning}" IsVisible="{Binding IsRfPowerWarning}">
+                        <StackPanel.RenderTransform>
+                            <TranslateTransform Y="-14" />
+                        </StackPanel.RenderTransform>
                         <TextBlock Text="{Binding RfPowerOverLimitReading}" Foreground="#FFDC00" FontSize="12" FontWeight="Bold" />
                         <TextBlock Text="{DynamicResource HfPowerOverLimit}" Foreground="#FFDC00" FontSize="12" FontWeight="Bold" />
                     </StackPanel>
