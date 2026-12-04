@@ -16,7 +16,18 @@ internal sealed record RadioApiState(
     RadioEncoderApiState? Encoder = null,
     bool Split = false,
     RadioVfoApiState? MainVfo = null,
-    RadioVfoApiState? SubVfo = null);
+    RadioVfoApiState? SubVfo = null,
+    double? MainVolumeLevel = null,
+    double? SubVolumeLevel = null,
+    int? MainRfGainLevel = null,
+    int? SubRfGainLevel = null,
+    int? MainSquelchLevel = null,
+    int? SubSquelchLevel = null,
+    int? NoiseBlankerLevel = null,
+    bool? NoiseBlankerEnabled = null,
+    int? DigitalNoiseReductionLevel = null,
+    bool? DigitalNoiseReductionEnabled = null,
+    decimal? DLevel = null);
 
 internal sealed record RadioVfoApiState(
     int? FrequencyHz,
@@ -28,22 +39,35 @@ internal sealed record RadioEncoderFunction(
     string Name,
     string Category,
     bool Available,
-    string? Parameter);
+    string? Parameter,
+    string ShortName,
+    string? Unit = null,
+    string? EnabledParameter = null,
+    RadioValuePresentation? Presentation = null);
+
+internal sealed record RadioValuePresentation(
+    int RawMinimum,
+    int RawMaximum,
+    string Format,
+    string Unit,
+    string Direction);
 
 internal static class RadioEncoderFunctions
 {
+    private static readonly RadioValuePresentation ReceiverLevelPresentation = new(0, 255, "percent", "%", "ascending");
+
     internal static readonly IReadOnlyList<RadioEncoderFunction> All =
     [
-        new("tx.power", "Transmit power", "Transmit", false, "txPowerWatts"),
-        new("main.volume", "MAIN volume", "Audio", false, null),
-        new("sub.volume", "SUB volume", "Audio", false, null),
-        new("main.rfGain", "RF gain MAIN", "Receiver", false, null),
-        new("sub.rfGain", "RF gain SUB", "Receiver", false, null),
-        new("main.squelch", "Squelch MAIN", "Receiver", false, null),
-        new("sub.squelch", "Squelch SUB", "Receiver", false, null),
-        new("nb.level", "Noise blanker level", "Noise reduction", false, "noiseBlankerLevel"),
-        new("dnr.level", "Digital noise reduction level", "Noise reduction", false, "digitalNoiseReductionLevel"),
-        new("dLevel", "D-LEVEL", "Receiver", false, "dLevel")
+        new("tx.power", "Transmit power", "Transmit", false, "txPowerWatts", "TX POWER", "W"),
+        new("main.volume", "MAIN volume", "Audio", false, "mainVolumeLevel", "AF MAIN"),
+        new("sub.volume", "SUB volume", "Audio", false, "subVolumeLevel", "AF SUB"),
+        new("main.rfGain", "RF gain MAIN", "Receiver", false, "mainRfGainLevel", "RF MAIN", Presentation: ReceiverLevelPresentation),
+        new("sub.rfGain", "RF gain SUB", "Receiver", false, "subRfGainLevel", "RF SUB", Presentation: ReceiverLevelPresentation),
+        new("main.squelch", "Squelch MAIN", "Receiver", false, "mainSquelchLevel", "SQL MAIN", Presentation: ReceiverLevelPresentation),
+        new("sub.squelch", "Squelch SUB", "Receiver", false, "subSquelchLevel", "SQL SUB", Presentation: ReceiverLevelPresentation),
+        new("nb.level", "Noise blanker level", "Noise reduction", false, "noiseBlankerLevel", "NB", EnabledParameter: "noiseBlankerEnabled"),
+        new("dnr.level", "Digital noise reduction level", "Noise reduction", false, "digitalNoiseReductionLevel", "DNR", EnabledParameter: "digitalNoiseReductionEnabled"),
+        new("dLevel", "D-LEVEL", "Receiver", false, "dLevel", "D-LEVEL", "dB")
     ];
 }
 

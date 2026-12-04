@@ -24,7 +24,10 @@ internal static class Program
             100,
             Split: false,
             MainVfo: new RadioVfoApiState(7_100_000, 'C', false),
-            SubVfo: new RadioVfoApiState(145_500_000, '2', false)));
+            SubVfo: new RadioVfoApiState(145_500_000, '2', false),
+            MainVolumeLevel: 0, SubVolumeLevel: 125,
+            NoiseBlankerLevel: 0, NoiseBlankerEnabled: false,
+            DigitalNoiseReductionLevel: 4, DigitalNoiseReductionEnabled: true, DLevel: -2.5m));
         var port = GetAvailablePort();
         var server = new LocalWebSocketServer(controller, port);
         server.Start();
@@ -41,6 +44,7 @@ internal static class Program
         await VerifyMultipleClients(first, second, controller);
         await VerifyVfoSwapBroadcastToMultipleClients(first, second);
         await VerifySplitBroadcastToMultipleClients(first, second);
+        await VerifyEncoderValues(first, second, controller);
         await VerifyDisconnectedRadio(first, controller);
 
         await second.CloseAsync(WebSocketCloseStatus.NormalClosure, "test complete", CancellationToken.None);
@@ -55,6 +59,15 @@ internal static class Program
                 Assert(GetString(state.RootElement, "type") == "state", "Reconnect did not receive a full state.");
                 Assert(GetInt(state.RootElement.GetProperty("data"), "txPowerWatts") == 30,
                     "Reconnect did not receive the current confirmed power.");
+                var data = state.RootElement.GetProperty("data");
+                Assert(GetInt(data, "noiseBlankerLevel") == 7
+                    && data.GetProperty("noiseBlankerEnabled").GetBoolean()
+                    && GetInt(data, "digitalNoiseReductionLevel") == 0
+                    && !data.GetProperty("digitalNoiseReductionEnabled").GetBoolean()
+                    && data.GetProperty("dLevel").GetDecimal() == 0m
+                    && GetInt(data, "mainRfGainLevel") == 0 && GetInt(data, "subRfGainLevel") == 132
+                    && GetInt(data, "mainSquelchLevel") == 255 && GetInt(data, "subSquelchLevel") == 0,
+                    "Reconnect did not receive current encoder values.");
             }
         }
 
@@ -108,6 +121,12 @@ internal static class Program
         Assert(GetInt(data, "txPowerWatts") == expectedPower, "Initial configured power was incorrect.");
         Assert(GetInt(data, "maxTxPowerWatts") == 100, "Initial maximum power was incorrect.");
         Assert(!data.GetProperty("split").GetBoolean(), "Initial SPLIT state was incorrect.");
+        foreach (var name in new[] { "mainRfGainLevel", "subRfGainLevel", "mainSquelchLevel", "subSquelchLevel" })
+            Assert(data.GetProperty(name).ValueKind == JsonValueKind.Null, $"{name} was not initially unknown.");
+        Assert(GetInt(data, "noiseBlankerLevel") == 0 && !data.GetProperty("noiseBlankerEnabled").GetBoolean()
+            && GetInt(data, "digitalNoiseReductionLevel") == 4 && data.GetProperty("digitalNoiseReductionEnabled").GetBoolean()
+            && data.GetProperty("dLevel").GetDecimal() == -2.5m,
+            "Initial noise and D-LEVEL values were incorrect.");
     }
 
     private static async Task VerifyCommandsAndStateChanges(ClientWebSocket client)
@@ -314,6 +333,39 @@ internal static class Program
                 "Encoder capability discovery failed.");
             Assert(functions.RootElement.GetProperty("data").GetProperty("functions").GetArrayLength() == 10,
                 "Encoder capability discovery did not return all functions.");
+            var mappings = new Dictionary<string, string>
+            {
+                ["tx.power"] = "txPowerWatts", ["main.volume"] = "mainVolumeLevel",
+                ["sub.volume"] = "subVolumeLevel", ["main.rfGain"] = "mainRfGainLevel",
+                ["sub.rfGain"] = "subRfGainLevel", ["main.squelch"] = "mainSquelchLevel",
+                ["sub.squelch"] = "subSquelchLevel", ["nb.level"] = "noiseBlankerLevel",
+                ["dnr.level"] = "digitalNoiseReductionLevel", ["dLevel"] = "dLevel"
+            };
+            foreach (var function in functions.RootElement.GetProperty("data").GetProperty("functions").EnumerateArray())
+            {
+                var id = GetString(function, "id");
+                Assert(GetString(function, "parameter") == mappings[id]
+                    && !string.IsNullOrEmpty(GetString(function, "shortName"))
+                    && function.GetProperty("available").GetBoolean(), $"Incorrect metadata for {id}.");
+                var unit = function.GetProperty("unit");
+                Assert(id == "tx.power" ? unit.GetString() == "W"
+                    : id == "dLevel" ? unit.GetString() == "dB" : unit.ValueKind == JsonValueKind.Null,
+                    $"Incorrect unit for {id}.");
+                if (id is "nb.level" or "dnr.level")
+                    Assert(GetString(function, "enabledParameter") == (id == "nb.level"
+                        ? "noiseBlankerEnabled" : "digitalNoiseReductionEnabled"), $"Incorrect enabled parameter for {id}.");
+                var presentation = function.GetProperty("presentation");
+                if (id is "main.rfGain" or "sub.rfGain" or "main.squelch" or "sub.squelch")
+                {
+                    Assert(GetInt(presentation, "rawMinimum") == 0 && GetInt(presentation, "rawMaximum") == 255
+                        && GetString(presentation, "format") == "percent" && GetString(presentation, "unit") == "%"
+                        && GetString(presentation, "direction") == "ascending",
+                        $"Incorrect presentation metadata for {id}.");
+                    if (id == "main.rfGain")
+                        Console.WriteLine($"Observed encoder capability: {function.GetRawText()}");
+                }
+                else Assert(presentation.ValueKind == JsonValueKind.Null, $"Unexpected presentation metadata for {id}.");
+            }
         }
 
         await SendAsync(client,
@@ -521,19 +573,64 @@ internal static class Program
             "The second client received an incorrect power notification.");
     }
 
+    private static async Task VerifyEncoderValues(ClientWebSocket first, ClientWebSocket second, FakeRadioController controller)
+    {
+        controller.SetState(controller.State with
+        {
+            NoiseBlankerLevel = 7, NoiseBlankerEnabled = true,
+            DigitalNoiseReductionLevel = 0, DigitalNoiseReductionEnabled = false,
+            DLevel = 0m, MainVolumeLevel = 5, MainRfGainLevel = 0, SubRfGainLevel = 132,
+            MainSquelchLevel = 255, SubSquelchLevel = 0
+        });
+        foreach (var client in new[] { first, second })
+        {
+            using var message = await ReceiveAsync(client);
+            Assert(GetString(message.RootElement, "type") == "state.changed", "Encoder values were not broadcast.");
+            var data = message.RootElement.GetProperty("data");
+            Assert(GetInt(data, "noiseBlankerLevel") == 7 && data.GetProperty("noiseBlankerEnabled").GetBoolean()
+                && GetInt(data, "digitalNoiseReductionLevel") == 0 && !data.GetProperty("digitalNoiseReductionEnabled").GetBoolean()
+                && data.GetProperty("dLevel").GetDecimal() == 0m && GetInt(data, "mainVolumeLevel") == 5
+                && GetInt(data, "mainRfGainLevel") == 0 && GetInt(data, "subRfGainLevel") == 132
+                && GetInt(data, "mainSquelchLevel") == 255 && GetInt(data, "subSquelchLevel") == 0,
+                "Encoder change notification lost or misreported a value.");
+            if (ReferenceEquals(client, first))
+                Console.WriteLine($"Observed WebSocket notification: {message.RootElement.GetRawText()}");
+        }
+
+        await SendAsync(first, "{\"type\":\"get.state\",\"protocolVersion\":\"1.0\",\"requestId\":\"encoder-state\"}");
+        using var state = await ReceiveAsync(first);
+        var full = state.RootElement.GetProperty("data");
+        Assert(GetInt(full, "noiseBlankerLevel") == 7 && GetInt(full, "digitalNoiseReductionLevel") == 0
+            && full.GetProperty("dLevel").GetDecimal() == 0m, "get.state did not return current encoder values.");
+    }
+
     private static async Task VerifyDisconnectedRadio(ClientWebSocket client, FakeRadioController controller)
     {
         controller.SetState(controller.State with
         {
             RadioConnected = false,
             TxPowerWatts = null,
-            MaxTxPowerWatts = null
+            MaxTxPowerWatts = null,
+            MainRfGainLevel = null, SubRfGainLevel = null, MainSquelchLevel = null, SubSquelchLevel = null,
+            NoiseBlankerLevel = null, NoiseBlankerEnabled = null,
+            DigitalNoiseReductionLevel = null, DigitalNoiseReductionEnabled = null, DLevel = null
         });
         using (var stateChange = await ReceiveAsync(client))
         {
             Assert(GetString(stateChange.RootElement, "type") == "state.changed", "Radio disconnect was not broadcast.");
             Assert(!stateChange.RootElement.GetProperty("data").GetProperty("radioConnected").GetBoolean(),
                 "Radio disconnect state was incorrect.");
+            var data = stateChange.RootElement.GetProperty("data");
+            Assert(data.GetProperty("noiseBlankerLevel").ValueKind == JsonValueKind.Null
+                && data.GetProperty("noiseBlankerEnabled").ValueKind == JsonValueKind.Null
+                && data.GetProperty("digitalNoiseReductionLevel").ValueKind == JsonValueKind.Null
+                && data.GetProperty("digitalNoiseReductionEnabled").ValueKind == JsonValueKind.Null
+                && data.GetProperty("dLevel").ValueKind == JsonValueKind.Null
+                && data.GetProperty("mainRfGainLevel").ValueKind == JsonValueKind.Null
+                && data.GetProperty("subRfGainLevel").ValueKind == JsonValueKind.Null
+                && data.GetProperty("mainSquelchLevel").ValueKind == JsonValueKind.Null
+                && data.GetProperty("subSquelchLevel").ValueKind == JsonValueKind.Null,
+                "Radio disconnect did not invalidate noise and D-LEVEL values.");
         }
 
         await SendAsync(client,
@@ -571,7 +668,10 @@ internal static class Program
         {
             RadioConnected = true,
             TxPowerWatts = 30,
-            MaxTxPowerWatts = 100
+            MaxTxPowerWatts = 100,
+            MainRfGainLevel = 0, SubRfGainLevel = 132, MainSquelchLevel = 255, SubSquelchLevel = 0,
+            NoiseBlankerLevel = 7, NoiseBlankerEnabled = true,
+            DigitalNoiseReductionLevel = 0, DigitalNoiseReductionEnabled = false, DLevel = 0m
         });
         using var reconnect = await ReceiveAsync(client);
         Assert(GetString(reconnect.RootElement, "type") == "state.changed", "Radio reconnection was not broadcast.");

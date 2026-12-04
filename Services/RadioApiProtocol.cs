@@ -127,6 +127,18 @@ internal static class RadioApiProtocol
             changed.Add("subVfo", current.SubVfo);
         }
 
+        if (previous.MainVolumeLevel != current.MainVolumeLevel) changed.Add("mainVolumeLevel", current.MainVolumeLevel);
+        if (previous.SubVolumeLevel != current.SubVolumeLevel) changed.Add("subVolumeLevel", current.SubVolumeLevel);
+        if (previous.MainRfGainLevel != current.MainRfGainLevel) changed.Add("mainRfGainLevel", current.MainRfGainLevel);
+        if (previous.SubRfGainLevel != current.SubRfGainLevel) changed.Add("subRfGainLevel", current.SubRfGainLevel);
+        if (previous.MainSquelchLevel != current.MainSquelchLevel) changed.Add("mainSquelchLevel", current.MainSquelchLevel);
+        if (previous.SubSquelchLevel != current.SubSquelchLevel) changed.Add("subSquelchLevel", current.SubSquelchLevel);
+        if (previous.NoiseBlankerLevel != current.NoiseBlankerLevel) changed.Add("noiseBlankerLevel", current.NoiseBlankerLevel);
+        if (previous.NoiseBlankerEnabled != current.NoiseBlankerEnabled) changed.Add("noiseBlankerEnabled", current.NoiseBlankerEnabled);
+        if (previous.DigitalNoiseReductionLevel != current.DigitalNoiseReductionLevel) changed.Add("digitalNoiseReductionLevel", current.DigitalNoiseReductionLevel);
+        if (previous.DigitalNoiseReductionEnabled != current.DigitalNoiseReductionEnabled) changed.Add("digitalNoiseReductionEnabled", current.DigitalNoiseReductionEnabled);
+        if (previous.DLevel != current.DLevel) changed.Add("dLevel", current.DLevel);
+
         return changed.Count == 0
             ? null
             : new { type = "state.changed", protocolVersion = Version, data = changed };

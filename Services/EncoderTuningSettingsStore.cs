@@ -25,7 +25,8 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     EncoderModifiers SubVolumeModifiers = EncoderModifiers.Shift | EncoderModifiers.Control,
     int EncoderOverrideTimeoutSeconds = 3,
     bool DisableEncoderTuningForDataU = false,
-    int ResolutionDivider = 100);
+    int ResolutionDivider = 100,
+    int CatTuningIntervalMilliseconds = 50);
 
 internal sealed class EncoderTuningSettingsStore
 {
@@ -44,6 +45,7 @@ internal sealed class EncoderTuningSettingsStore
         && settings.ControlHz is >= 1 and <= MaximumStepHz
         && settings.ShiftHz is >= 1 and <= MaximumStepHz
         && settings.EncoderOverrideTimeoutSeconds is >= 1 and <= 10
+        && settings.CatTuningIntervalMilliseconds is >= 10 and <= 1000
         && settings.ResolutionDivider is >= 10 and <= 1000
         && ValidModifiers(settings);
 

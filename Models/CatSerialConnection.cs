@@ -17,6 +17,13 @@ public sealed class UnsupportedRadioException : Exception
     }
 }
 
+public readonly record struct CatCommunicationSnapshot(
+    DateTimeOffset LastValidMessageUtc,
+    DateTimeOffset LastValidQueryResponseUtc,
+    int ConsecutiveTimeoutCount,
+    int PortErrorCount,
+    int QueueLength);
+
 public sealed class CatSerialConnection : IDisposable
 {
     private SerialPort? _serialPort;
@@ -25,11 +32,50 @@ public sealed class CatSerialConnection : IDisposable
     private readonly object _receiveSync = new();
     private readonly StringBuilder _receiveBuffer = new();
     private bool _autoInformationEnabled;
-    private bool _communicationFaulted;
+    private PendingQuery? _activeQuery;
+    private int _consecutiveTimeoutCount;
+    private int _portErrorCount;
+    private DateTimeOffset _lastValidMessageUtc;
+    private DateTimeOffset _lastValidQueryResponseUtc;
+    private DateTimeOffset _lateResponseGuardUntilUtc;
+
+    private sealed class PendingQuery
+    {
+        public required string Command { get; init; }
+        public required string ExpectedPrefix { get; init; }
+        public bool AllowRejected { get; init; }
+        public string? Response { get; set; }
+        public Exception? Error { get; set; }
+        public Stopwatch Stopwatch { get; } = Stopwatch.StartNew();
+    }
 
     public event Action<string>? AutoInformationReceived;
     public event Action<Exception>? AutoInformationError;
     public event Action<string>? CatFrameLogged;
+
+    public CatCommunicationSnapshot GetCommunicationSnapshot()
+    {
+        lock (_sync)
+        {
+            return new(
+                _lastValidMessageUtc,
+                _lastValidQueryResponseUtc,
+                Volatile.Read(ref _consecutiveTimeoutCount),
+                Volatile.Read(ref _portErrorCount),
+                _activeQuery is null ? 0 : 1);
+        }
+    }
+
+    public bool IsPortOpen
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _serialPort?.IsOpen == true;
+            }
+        }
+    }
 
     public void Connect(string portName, int baudRate)
     {
@@ -37,7 +83,14 @@ public sealed class CatSerialConnection : IDisposable
         lock (_receiveSync)
         {
             _receiveBuffer.Clear();
-            _communicationFaulted = false;
+        }
+        lock (_sync)
+        {
+            _activeQuery = null;
+            _consecutiveTimeoutCount = 0;
+            _portErrorCount = 0;
+            _lastValidMessageUtc = default;
+            _lastValidQueryResponseUtc = default;
         }
 
         var serialPort = new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One)
@@ -52,6 +105,7 @@ public sealed class CatSerialConnection : IDisposable
         try
         {
             serialPort.Open();
+            serialPort.DataReceived += OnDataReceived;
             _serialPort = serialPort;
         }
         catch
@@ -231,6 +285,38 @@ public sealed class CatSerialConnection : IDisposable
             && item is >= 5 and <= 11
             && int.TryParse(response.AsSpan(8, 3), NumberStyles.None, CultureInfo.InvariantCulture, out watts)
             && watts >= 5 && watts <= (item switch { 5 or 6 => 100, 7 or 8 or 9 => 50, 10 => 25, _ => 13 });
+    }
+
+    public int ReadReceiverLevel(string command, int vfo)
+    {
+        if (command is not ("RG" or "SQ")) throw new ArgumentOutOfRangeException(nameof(command));
+        if (vfo is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(vfo));
+        lock (_sync)
+        {
+            var response = Query($"{command}{vfo};");
+            if (!TryParseReceiverLevel(response, command, out var responseVfo, out var level) || responseVfo != vfo)
+            {
+                throw new InvalidDataException($"Nieoczekiwana odpowiedź CAT {command}{vfo}: {response};");
+            }
+            return level;
+        }
+    }
+
+    public static bool TryParseReceiverLevel(string response, string command, out int vfo, out int level)
+    {
+        vfo = 0;
+        level = 0;
+        if (command is not ("RG" or "SQ")
+            || response.Length != 6
+            || !response.StartsWith(command, StringComparison.OrdinalIgnoreCase)
+            || response[2] is not ('0' or '1')
+            || !int.TryParse(response.AsSpan(3, 3), NumberStyles.None, CultureInfo.InvariantCulture, out level)
+            || level is < 0 or > 255)
+        {
+            return false;
+        }
+        vfo = response[2] - '0';
+        return true;
     }
 
     public void SetRfGain(int vfo, int level)
@@ -618,7 +704,6 @@ public sealed class CatSerialConnection : IDisposable
         lock (_sync)
         {
             var serialPort = GetOpenPort();
-            serialPort.DataReceived += OnDataReceived;
             _autoInformationEnabled = true;
             LogFrame("TX", "AI1;");
             serialPort.Write("AI1;");
@@ -726,6 +811,24 @@ public sealed class CatSerialConnection : IDisposable
             WriteFrequency(serialPort, vfo, frequencyHz);
             LogFrame("TX", modeCommand);
             serialPort.Write(modeCommand);
+        }
+    }
+
+    public void SetFrequencyNoReadback(int vfo, int frequencyHz)
+    {
+        if (vfo is not (0 or 1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(vfo), "VFO must be 0 (MAIN) or 1 (SUB).");
+        }
+
+        if (frequencyHz is < 0 or > 999_999_999)
+        {
+            throw new ArgumentOutOfRangeException(nameof(frequencyHz), "Frequency must fit in nine digits.");
+        }
+
+        lock (_sync)
+        {
+            WriteFrequency(GetOpenPort(), vfo, frequencyHz);
         }
     }
 
@@ -839,100 +942,122 @@ public sealed class CatSerialConnection : IDisposable
                 foreach (var message in messages)
                 {
                     LogFrame("RX", $"{message};");
-                    DispatchAutoInformation(message);
+                    DispatchReceivedFrame(message);
                 }
+                Monitor.PulseAll(_sync);
             }
         }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or InvalidDataException)
         {
+            if (exception is IOException)
+            {
+                Interlocked.Increment(ref _portErrorCount);
+            }
             AutoInformationError?.Invoke(exception);
         }
     }
 
     private string Query(string command, bool allowRejected = false)
     {
-        var serialPort = GetOpenPort();
-        var originalTimeout = serialPort.ReadTimeout;
-        try
+        lock (_sync)
         {
-            LogFrame("TX", command);
-            serialPort.Write(command);
-            return ReadMatchingResponse(command, remainingMilliseconds =>
+            var serialPort = GetOpenPort();
+            while (_activeQuery is not null)
             {
-                serialPort.ReadTimeout = remainingMilliseconds;
-                var response = serialPort.ReadTo(";");
-                lock (_receiveSync)
+                Monitor.Wait(_sync, 1100);
+            }
+
+            var pending = new PendingQuery
+            {
+                Command = command,
+                ExpectedPrefix = command.TrimEnd(';'),
+                AllowRejected = allowRejected
+            };
+            _activeQuery = pending;
+            var timeoutMilliseconds = serialPort.ReadTimeout;
+
+            LogFrame("TX", command);
+            try
+            {
+                serialPort.Write(command);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+                or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                Interlocked.Increment(ref _portErrorCount);
+                _activeQuery = null;
+                throw;
+            }
+
+            while (pending.Response is null && pending.Error is null)
+            {
+                var remaining = timeoutMilliseconds - (int)pending.Stopwatch.ElapsedMilliseconds;
+                if (remaining <= 0)
                 {
-                    // A synchronous query can finish a frame started by DataReceived.
-                    if (_receiveBuffer.Length == 0)
+                    if (ReferenceEquals(_activeQuery, pending))
                     {
-                        return response;
+                        _activeQuery = null;
                     }
-
-                    var completeResponse = _receiveBuffer.ToString() + response;
-                    _receiveBuffer.Clear();
-                    return completeResponse;
+                    Interlocked.Increment(ref _consecutiveTimeoutCount);
+                    _lateResponseGuardUntilUtc = DateTimeOffset.UtcNow.AddMilliseconds(250);
+                    Monitor.PulseAll(_sync);
+                    LogFrame("RX", $"TIMEOUT expected={pending.ExpectedPrefix}; elapsed={pending.Stopwatch.ElapsedMilliseconds}ms;");
+                    throw new TimeoutException($"Przekroczono czas oczekiwania na odpowiedź CAT dla {command}");
                 }
-            }, originalTimeout, allowRejected);
-        }
-        catch (Exception exception) when (exception is TimeoutException or IOException or UnauthorizedAccessException or InvalidOperationException)
-        {
-            // An unanswered query leaves subsequent responses impossible to correlate reliably.
-            _communicationFaulted = true;
-            throw;
-        }
-        finally
-        {
-            serialPort.ReadTimeout = originalTimeout;
-        }
-    }
 
-    private string ReadMatchingResponse(string command, Func<int, string> readFrame, int timeoutMilliseconds, bool allowRejected = false)
-    {
-        var expectedPrefix = command.TrimEnd(';');
-        var stopwatch = Stopwatch.StartNew();
-        while (true)
-        {
-            var remaining = timeoutMilliseconds - stopwatch.ElapsedMilliseconds;
-            if (remaining <= 0)
+                Monitor.Wait(_sync, remaining);
+            }
+
+            if (pending.Error is not null)
+            {
+                throw pending.Error;
+            }
+            if (pending.Response is null)
             {
                 throw new TimeoutException($"Przekroczono czas oczekiwania na odpowiedź CAT dla {command}");
             }
 
-            string response;
-            try
-            {
-                response = readFrame((int)remaining).Trim();
-            }
-            catch (TimeoutException exception)
-            {
-                throw new TimeoutException($"Przekroczono czas oczekiwania na odpowiedź CAT dla {command}", exception);
-            }
-
-            LogFrame("RX", $"{response};");
-            if (response == "?")
-            {
-                if (allowRejected)
-                {
-                    return response;
-                }
-                throw new InvalidDataException($"Radio odrzuciło polecenie CAT {command}");
-            }
-
-            if (response.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
-            {
-                return response;
-            }
-
-            if (_autoInformationEnabled)
-            {
-                DispatchAutoInformation(response);
-            }
+            Interlocked.Exchange(ref _consecutiveTimeoutCount, 0);
+            _lastValidQueryResponseUtc = DateTimeOffset.UtcNow;
+            return pending.Response;
         }
     }
 
     private void LogFrame(string direction, string frame) =>
         CatFrameLogged?.Invoke($"[{direction}] {frame}");
+
+    private void DispatchReceivedFrame(string message)
+    {
+        _lastValidMessageUtc = DateTimeOffset.UtcNow;
+
+        var pending = _activeQuery;
+        if (pending is not null)
+        {
+            if (message == "?")
+            {
+                if (pending.AllowRejected)
+                {
+                    pending.Response = message;
+                }
+                else
+                {
+                    pending.Error = new InvalidDataException($"Radio odrzuciło polecenie CAT {pending.Command}");
+                }
+                _activeQuery = null;
+                return;
+            }
+
+            var guardActive = DateTimeOffset.UtcNow < _lateResponseGuardUntilUtc;
+            if (!guardActive && message.StartsWith(pending.ExpectedPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                pending.Response = message;
+                _activeQuery = null;
+                return;
+            }
+        }
+
+        DispatchAutoInformation(message);
+    }
 
     private void DispatchAutoInformation(string message)
     {
@@ -961,11 +1086,10 @@ public sealed class CatSerialConnection : IDisposable
 
     private SerialPort GetOpenPort()
     {
-        if (_communicationFaulted)
+        while (_activeQuery is not null)
         {
-            throw new InvalidOperationException("Brak odpowiedzi CAT. Rozłącz i połącz urządzenie ponownie.");
+            Monitor.Wait(_sync, 1100);
         }
-
         if (_serialPort?.IsOpen != true)
         {
             throw new InvalidOperationException("Connect to the radio before sending CAT commands.");
@@ -991,7 +1115,7 @@ public sealed class CatSerialConnection : IDisposable
 
             try
             {
-                if (disableAutoInformation && !_communicationFaulted && serialPort.IsOpen)
+                if (disableAutoInformation && serialPort.IsOpen)
                 {
                     LogFrame("TX", "AI0;");
                     serialPort.Write("AI0;");

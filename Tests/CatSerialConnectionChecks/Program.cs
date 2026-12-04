@@ -589,6 +589,53 @@ foreach (var sendDatagram in new[] { false, true })
     {
         port.AfterWrite = frame =>
         {
+            var response = frame switch
+            {
+                "RG0;" => "RG0000;",
+                "RG1;" => "RG1255;",
+                "SQ0;" => "SQ0255;",
+                "SQ1;" => "SQ1000;",
+                _ => null
+            };
+            if (response is not null) _ = port.Inject(response);
+        };
+        Assert(connection.ReadReceiverLevel("RG", 0) == 0
+            && connection.ReadReceiverLevel("RG", 1) == 255
+            && connection.ReadReceiverLevel("SQ", 0) == 255
+            && connection.ReadReceiverLevel("SQ", 1) == 0,
+            "Receiver reads lost boundary values or mixed MAIN and SUB.");
+        Assert(port.Writes.TakeLast(4).SequenceEqual(new[] { "RG0;", "RG1;", "SQ0;", "SQ1;" }),
+            "Receiver initialization did not use read-only CAT commands.");
+        connection.SetRfGain(0, 5);
+        connection.SetRfGain(1, 250);
+        connection.SetSquelch(0, 250);
+        connection.SetSquelch(1, 5);
+        Assert(port.Writes.TakeLast(4).SequenceEqual(new[] { "RG0005;", "RG1250;", "SQ0250;", "SQ1005;" }),
+            "Encoder adjustment CAT writes used an incorrect side or value.");
+        Assert(CatSerialConnection.TryParseReceiverLevel("RG1128", "RG", out var vfo, out var level)
+            && vfo == 1 && level == 128
+            && CatSerialConnection.TryParseReceiverLevel("SQ0000", "SQ", out vfo, out level)
+            && vfo == 0 && level == 0,
+            "Receiver Auto Information parsing failed.");
+        foreach (var invalid in new[] { "RG2255", "RG0256", "RG0-01", "RG001", "SQ0128" })
+            Assert(!CatSerialConnection.TryParseReceiverLevel(invalid, "RG", out _, out _),
+                $"Invalid receiver frame was accepted: {invalid}.");
+        port.AfterWrite = frame => { if (frame == "RG0;") _ = port.Inject("RG0256;"); };
+        try
+        {
+            connection.ReadReceiverLevel("RG", 0);
+            throw new InvalidOperationException("Out-of-range receiver readback was accepted.");
+        }
+        catch (System.IO.InvalidDataException) { }
+    }
+}
+
+{
+    var (connection, port, _) = Create();
+    using (connection)
+    {
+        port.AfterWrite = frame =>
+        {
             if (frame == "VM0;") _ = port.Inject("VM011;");
             if (frame == "VM1;") _ = port.Inject("VM100;");
         };
@@ -931,12 +978,11 @@ foreach (var isPeak in new[] { false, true })
         await WaitFor(() => port.Writes.Contains("PC;"));
         try { await request; throw new InvalidOperationException("Missing response did not time out."); }
         catch (TimeoutException) { }
-        try { connection.SetAudioGain(0, 10); throw new Exception("A command was sent after a timeout."); }
-        catch (InvalidOperationException) { }
+        connection.SetAudioGain(0, 10);
+        Assert(port.Writes.Contains("AG0010;"), "A setting command was blocked after a single timeout.");
         connection.Disconnect();
         Assert(!port.IsOpen, "The serial port remained open after disconnect.");
-        Assert(!port.Writes.Contains("AG0010;") && !port.Writes.Contains("AI0;"),
-            "A command was sent after an unanswered request.");
+        Assert(port.Writes.Contains("AI0;"), "Normal disconnect did not disable Auto Information.");
         connection.Connect("COM1", 4800);
         connection.SetAudioGain(0, 10);
         Assert(SerialPort.Last.Writes.Contains("AG0010;"), "Reconnection did not clear the fault.");

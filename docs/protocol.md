@@ -109,7 +109,23 @@ The full state message is:
       "frequencyHz": 145500000,
       "modeCode": "2",
       "isMemoryMode": false
-    }
+    },
+    "encoder": {
+      "overrideActive": false,
+      "overrideFunction": null,
+      "overrideTimeoutSeconds": 3
+    },
+    "mainVolumeLevel": 120,
+    "subVolumeLevel": 90,
+    "mainRfGainLevel": 128,
+    "subRfGainLevel": 128,
+    "mainSquelchLevel": 128,
+    "subSquelchLevel": 128,
+    "noiseBlankerLevel": 0,
+    "noiseBlankerEnabled": false,
+    "digitalNoiseReductionLevel": 4,
+    "digitalNoiseReductionEnabled": true,
+    "dLevel": -2.5
   }
 }
 ```
@@ -126,6 +142,45 @@ contain the latest CAT-confirmed frequency in whole hertz, CAT mode code, and
 VFO/Memory mode. Their members may be `null` when not known. `split` remains a
 boolean; while disconnected it retains the last confirmed value until another
 radio reading is available.
+
+Additional top-level state fields (all nullable when disconnected) are:
+
+| Field | JSON type and range | Meaning |
+| --- | --- | --- |
+| `mainVolumeLevel`, `subVolumeLevel` | number, 0–255 | MAIN/SUB AF gain in CAT scale; the UI model may hold fractional values. |
+| `mainRfGainLevel`, `subRfGainLevel` | integer, 0–255 | MAIN/SUB RF gain, raw CAT scale. |
+| `mainSquelchLevel`, `subSquelchLevel` | integer, 0–255 | MAIN/SUB squelch, raw CAT scale. |
+| `noiseBlankerLevel` | integer, 0–10 | MAIN NB level; 0 means OFF. |
+| `noiseBlankerEnabled` | boolean | `false` at NB level 0, `true` at levels 1–10. |
+| `digitalNoiseReductionLevel` | integer, 0–10 | MAIN DNR level; 0 means OFF. |
+| `digitalNoiseReductionEnabled` | boolean | `false` at DNR level 0, `true` at levels 1–10. |
+| `dLevel` | number, −30 to 30, steps of 0.5 | D-LEVEL in dB. |
+
+`null` means unknown, not zero or OFF. NB, DNR and D-LEVEL are `null` until
+their existing CAT readings have arrived and can become `null` when the
+application invalidates a reading or a read fails. NB and DNR use the
+application's MAIN (`NL0`/`RL0`) controls; D-LEVEL follows its existing
+`SS04` control and is not exposed as separate MAIN/SUB values.
+
+The current application model represents NB/DNR OFF as level 0, not as a
+separate switch plus a retained nonzero setting. The enabled fields are
+derived from the reported level. A retained level while OFF is not available
+from this model and must not be inferred by the client.
+
+AF values follow the existing UI model and CAT audio-gain updates. RF gain
+and squelch are initially `null` for each side, including after reconnect,
+until a valid CAT reading or Auto Information frame arrives. The application
+reads `RG0;`, `RG1;`, `SQ0;`, and `SQ1;` after connecting, and refreshes the
+affected side after frequency, mode, VFO/memory or VFO-swap changes using
+the existing debounced refresh. It also accepts `RG` and `SQ` Auto
+Information frames for physical-panel changes. As documented in the Yaesu
+CAT manual, the side digit is 0 for MAIN and 1 for SUB, and the raw level is
+000–255. No periodic polling is added.
+
+An encoder adjustment is published optimistically, before its CAT write
+completes; if that write fails, the affected value becomes `null` unless a
+newer update superseded it. Later CAT readings can correct it. Thus only
+`txPowerWatts` has the explicit confirmation semantics described above.
 
 These fields describe the configured RF transmit power in watts. They are
 distinct from the instantaneous output power (`PO`) meter, which is not part
@@ -180,9 +235,28 @@ notification:
 ```
 
 Notifications describe observed, confirmed application/radio state, not a
-client's requested value. They are broadcast for changes originating from the
-radio's panel, the FTX1Control UI, this API, or another application mechanism.
-Clients should merge `state.changed.data` into their last full snapshot.
+client's requested value, except for the model-backed controls and writes
+described above. Changes in those models are broadcast regardless of the
+active encoder override. CAT auto-information frames update NB, DNR and
+D-LEVEL when the radio reports them; the existing frequency/connection reads
+also refresh them. UI and encoder changes use the same model notifications.
+No additional periodic CAT polling is performed. Therefore a physical change
+is visible when the radio reports it or an existing refresh reads it, not
+necessarily immediately if the radio sends no applicable frame.
+Clients should replace each top-level field present in `state.changed.data`,
+including `null` and zero, and retain all fields not present. For example:
+
+```json
+{
+  "type": "state.changed",
+  "protocolVersion": "1.0",
+  "data": {
+    "noiseBlankerLevel": 0,
+    "noiseBlankerEnabled": false,
+    "dLevel": 0.0
+  }
+}
+```
 
 ## 5. Client messages and available operations
 
@@ -508,9 +582,54 @@ Dynamiczne wykrywanie funkcji:
 }
 ```
 
-Odpowiedź zawiera stabilny `id`, czytelną nazwę, kategorię, informację
-`available` oraz opcjonalny identyfikator powiązanego parametru `parameter`.
-Lista pochodzi z centralnego rejestru FTX1Control.
+Odpowiedź zawiera stabilny `id`, nazwę `name`, krótką nazwę `shortName`,
+kategorię `category`, bieżącą dostępność `available`, nazwę pola pełnego
+stanu `parameter`, jednostkę `unit` albo `null`, oraz nazwę pola stanu
+włączenia `enabledParameter` albo `null`. Opcjonalne `presentation` opisuje
+prezentację, nie zmieniając surowej wartości stanu. Ścieżki są nazwami pól bezpośrednio
+w `state.data` lub `get.state.data`; w `state.changed.data` pola występują
+tylko po zmianie. Klient może odczytywać wartość dowolnej funkcji według
+`parameter`, bez rozpoznawania jej identyfikatora. `available` dotyczy
+możliwości aktywacji funkcji w chwili odczytu listy, nie gwarantuje
+potwierdzenia wartości. Po zmianie połączenia lub dostępności odczytaj listę
+ponownie. Aktywne przypisanie ustala się porównując `id` z
+`encoder.overrideFunction` przy `encoder.overrideActive: true`; stan
+przypisania jest publikowany w `state.changed`.
+
+Dla RF GAIN i SQUELCH `presentation` zawiera `rawMinimum: 0`,
+`rawMaximum: 255`, `format: "percent"`, `unit: "%"`, `direction:
+"ascending"`. Przy `ascending` oblicz procent jako `100 * (value -
+rawMinimum) / (rawMaximum - rawMinimum)`; dla prezentacji całkowitej
+zaokrąglij do najbliższego procentu. `null` pozostaje nieznane, nie 0%.
+`unit` na poziomie funkcji nadal jest `null`: surowa wartość nie jest
+procentem, `%` dotyczy tylko przeliczonej prezentacji. Inne funkcje mają
+obecnie `presentation: null`. `available` dla tych czterech funkcji jest
+`false`, dopóki właściwy odczyt nie jest znany.
+
+Przykładowa pełna odpowiedź podczas połączenia:
+
+```json
+{
+  "type": "response",
+  "protocolVersion": "1.0",
+  "requestId": "functions-1",
+  "success": true,
+  "data": {
+    "functions": [
+      {"id":"tx.power","name":"Transmit power","category":"Transmit","available":true,"parameter":"txPowerWatts","shortName":"TX POWER","unit":"W","enabledParameter":null,"presentation":null},
+      {"id":"main.volume","name":"MAIN volume","category":"Audio","available":true,"parameter":"mainVolumeLevel","shortName":"AF MAIN","unit":null,"enabledParameter":null,"presentation":null},
+      {"id":"sub.volume","name":"SUB volume","category":"Audio","available":true,"parameter":"subVolumeLevel","shortName":"AF SUB","unit":null,"enabledParameter":null,"presentation":null},
+      {"id":"main.rfGain","name":"RF gain MAIN","category":"Receiver","available":true,"parameter":"mainRfGainLevel","shortName":"RF MAIN","unit":null,"enabledParameter":null,"presentation":{"rawMinimum":0,"rawMaximum":255,"format":"percent","unit":"%","direction":"ascending"}},
+      {"id":"sub.rfGain","name":"RF gain SUB","category":"Receiver","available":true,"parameter":"subRfGainLevel","shortName":"RF SUB","unit":null,"enabledParameter":null,"presentation":{"rawMinimum":0,"rawMaximum":255,"format":"percent","unit":"%","direction":"ascending"}},
+      {"id":"main.squelch","name":"Squelch MAIN","category":"Receiver","available":true,"parameter":"mainSquelchLevel","shortName":"SQL MAIN","unit":null,"enabledParameter":null,"presentation":{"rawMinimum":0,"rawMaximum":255,"format":"percent","unit":"%","direction":"ascending"}},
+      {"id":"sub.squelch","name":"Squelch SUB","category":"Receiver","available":true,"parameter":"subSquelchLevel","shortName":"SQL SUB","unit":null,"enabledParameter":null,"presentation":{"rawMinimum":0,"rawMaximum":255,"format":"percent","unit":"%","direction":"ascending"}},
+      {"id":"nb.level","name":"Noise blanker level","category":"Noise reduction","available":true,"parameter":"noiseBlankerLevel","shortName":"NB","unit":null,"enabledParameter":"noiseBlankerEnabled","presentation":null},
+      {"id":"dnr.level","name":"Digital noise reduction level","category":"Noise reduction","available":true,"parameter":"digitalNoiseReductionLevel","shortName":"DNR","unit":null,"enabledParameter":"digitalNoiseReductionEnabled","presentation":null},
+      {"id":"dLevel","name":"D-LEVEL","category":"Receiver","available":true,"parameter":"dLevel","shortName":"D-LEVEL","unit":"dB","enabledParameter":null,"presentation":null}
+    ]
+  }
+}
+```
 
 Pełny stan i odpowiedź `get.state` zawierają sekcję:
 
@@ -545,7 +664,7 @@ Dodatkowe kody błędów:
 All numeric power values are JSON integers, not numeric strings or floating
 point values. `null` means unknown/not available, not zero.
 
-## 8. Complete example
+## 9. Complete example
 
 The following is the logical message order on one WebSocket connection. Each
 JSON object is a separate WebSocket text message.
@@ -560,7 +679,7 @@ Server:
 
 ```json
 {"type":"hello.ack","protocolVersion":"1.0","sessionId":"54ee7faf-3933-45dd-8ac2-cf408464b8ad"}
-{"type":"state","protocolVersion":"1.0","data":{"radioConnected":true,"txPowerWatts":20,"maxTxPowerWatts":50}}
+{"type":"state","protocolVersion":"1.0","data":{"radioConnected":true,"txPowerWatts":20,"maxTxPowerWatts":50,"encoder":{"overrideActive":false,"overrideFunction":null,"overrideTimeoutSeconds":3},"split":false,"mainVfo":{"frequencyHz":7100000,"modeCode":"C","isMemoryMode":false},"subVfo":{"frequencyHz":145500000,"modeCode":"2","isMemoryMode":false},"mainVolumeLevel":120,"subVolumeLevel":90,"mainRfGainLevel":128,"subRfGainLevel":128,"mainSquelchLevel":128,"subSquelchLevel":128,"noiseBlankerLevel":0,"noiseBlankerEnabled":false,"digitalNoiseReductionLevel":4,"digitalNoiseReductionEnabled":true,"dLevel":-2.5}}
 ```
 
 Client:
@@ -588,7 +707,7 @@ Heartbeat example:
 {"type":"pong","protocolVersion":"1.0","requestId":"hb-7"}
 ```
 
-## 9. Compatibility and extension
+## 10. Compatibility and extension
 
 Within protocol major version 1, existing fields keep their meaning and type.
 Clients should ignore unknown object fields so that additive optional fields

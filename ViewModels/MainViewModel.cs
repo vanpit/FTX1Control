@@ -110,6 +110,8 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private int _encoderOverrideTimeoutSeconds = 3;
+    private int _encoderCatSendIntervalMilliseconds = 50;
+    private long _lastEncoderCatSendTimestamp;
 
     public IReadOnlyList<int> EncoderOverrideTimeoutOptions { get; } =
         Enumerable.Range(1, 10).ToArray();
@@ -214,6 +216,7 @@ public partial class MainViewModel : ViewModelBase
 
     private readonly CatSerialConnection _cat = new();
     private readonly Func<int, int, int> _setAndReadFrequency;
+    private readonly Action<int, int> _setEncoderFrequency;
     private readonly Action<int, int> _setAudioGain;
     private readonly RotaryEncoderConnection _rotaryEncoder;
     private readonly ConnectionSettingsStore _connectionSettingsStore = ConnectionSettingsStore.CreateDefault();
@@ -239,6 +242,10 @@ public partial class MainViewModel : ViewModelBase
     private bool _isSwrAlarmConditionActive;
     private SwrAlarmLevel _activeSwrAlarmLevel;
     private (string Text, FrequencyColor Color, bool Blinking)? _displayedAlarm;
+    private bool _catErrorAlertActive;
+    private bool _catDisconnectAlertActive;
+    private bool _catDisconnectWasUserInitiated;
+    private bool _hadCatConnection;
     private string _log4OmSettingsError = string.Empty;
     private string _closeAfterPowerOffSettingsError = string.Empty;
     private ConnectionSettings? _savedConnectionSettings;
@@ -255,10 +262,13 @@ public partial class MainViewModel : ViewModelBase
     private readonly SemaphoreSlim _meterSelectionOperation = new(1, 1);
     private CancellationTokenSource? _catOperationsCancellation;
     private bool _isCatTimeoutMessageDismissed;
+    private bool _catDiagnosticRunning;
     private CancellationTokenSource? _frequencyRefreshCancellation;
     private bool _frequencyRefreshDelayPending;
     private bool _frequencyNoiseRefreshPending;
     private bool _frequencyRfPowerRefreshPending;
+    private int _frequencyReceiverLevelRefreshMask;
+    private readonly int[] _receiverLevelVersions = new int[4];
     private Task<bool>? _disconnectTask;
     private string? _catTimeoutMessage;
     private bool _isDisposed;
@@ -274,6 +284,7 @@ public partial class MainViewModel : ViewModelBase
     private int _apiVfoSwapInProgressCount;
     private FrequencyChange? _activeFrequencyChange;
     private FrequencyChange? _pendingFrequencyChange;
+    private readonly Dictionary<int, FrequencyChange> _pendingFrequencyChanges = new();
     private bool _frequencyChangeRunning;
     private long _encoderAdjustmentGeneration;
     private char? _mainModeCode;
@@ -457,16 +468,16 @@ public partial class MainViewModel : ViewModelBase
     private bool _isDigitalNoiseReductionUpdating;
 
     [ObservableProperty]
-    private int _mainRfGainLevel = 128;
+    private int? _mainRfGainLevel;
 
     [ObservableProperty]
-    private int _subRfGainLevel = 128;
+    private int? _subRfGainLevel;
 
     [ObservableProperty]
-    private int _mainSquelchLevel = 128;
+    private int? _mainSquelchLevel;
 
     [ObservableProperty]
-    private int _subSquelchLevel = 128;
+    private int? _subSquelchLevel;
 
     [ObservableProperty]
     private bool _isTransmitting;
@@ -563,6 +574,20 @@ public partial class MainViewModel : ViewModelBase
             _isStatusMessageError = isError;
             OnPropertyChanged(nameof(StatusMessageBrush));
             OnPropertyChanged(nameof(CanDismissStatusError));
+        }
+
+        var catError = isError
+            && (message.Contains("CAT", StringComparison.OrdinalIgnoreCase)
+                || message.Contains("Cat Error", StringComparison.OrdinalIgnoreCase));
+        if (_catErrorAlertActive != catError)
+        {
+            _catErrorAlertActive = catError;
+            RefreshDisplayAlarm();
+        }
+        else if (!isError && _catErrorAlertActive)
+        {
+            _catErrorAlertActive = false;
+            RefreshDisplayAlarm();
         }
     }
 
@@ -974,6 +999,7 @@ public partial class MainViewModel : ViewModelBase
         SwrAlarmSettingsStore? swrAlarmSettingsStore = null)
     {
         _setAndReadFrequency = setAndReadFrequency ?? _cat.SetAndReadFrequency;
+        _setEncoderFrequency = _cat.SetFrequencyNoReadback;
         _setAudioGain = setAudioGain ?? _cat.SetAudioGain;
         _catLogSettingsStore = catLogSettingsStore;
         _hfPowerWarningSettingsStore = hfPowerWarningSettingsStore;
@@ -991,6 +1017,7 @@ public partial class MainViewModel : ViewModelBase
         {
             _encoderTuningSettings = _encoderTuningSettingsStore.Load();
             _encoderResolutionDivider = _encoderTuningSettings.ResolutionDivider;
+            _encoderCatSendIntervalMilliseconds = _encoderTuningSettings.CatTuningIntervalMilliseconds;
             _encoderShiftStepHz = _encoderTuningSettings.ShiftHz.ToString(CultureInfo.InvariantCulture);
             _encoderNormalStepHz = _encoderTuningSettings.NormalHz.ToString(CultureInfo.InvariantCulture);
             _encoderAltStepHz = _encoderTuningSettings.AltHz.ToString(CultureInfo.InvariantCulture);
@@ -1598,7 +1625,7 @@ public partial class MainViewModel : ViewModelBase
     {
         if (IsConnected)
         {
-            await BeginDisconnectAsync();
+            await BeginDisconnectAsync(userInitiated: true);
             return;
         }
 
@@ -1614,7 +1641,7 @@ public partial class MainViewModel : ViewModelBase
         }
 
         _powerOffRequested = true;
-        if (await BeginDisconnectAsync() && CloseAfterPowerOff)
+        if (await BeginDisconnectAsync(userInitiated: true) && CloseAfterPowerOff)
         {
             CloseRequested?.Invoke();
         }
@@ -1622,13 +1649,14 @@ public partial class MainViewModel : ViewModelBase
 
     public event Action? CloseRequested;
 
-    private Task<bool> BeginDisconnectAsync()
+    private Task<bool> BeginDisconnectAsync(bool userInitiated = false)
     {
         if (_disconnectTask is not null)
         {
             return _disconnectTask;
         }
 
+        _catDisconnectWasUserInitiated = userInitiated;
         _isDisconnecting = true;
         IsConnecting = true;
         _disconnectTask = DisconnectAsync();
@@ -1691,6 +1719,11 @@ public partial class MainViewModel : ViewModelBase
             _cat.CatFrameLogged -= OnCatFrameLogged;
             ClearRadioReadings();
             IsConnected = false;
+            if (_hadCatConnection && !_catDisconnectWasUserInitiated)
+            {
+                _catDisconnectAlertActive = true;
+                RefreshDisplayAlarm();
+            }
             if (_catTimeoutMessage is not null)
             {
                 ConnectionStatus = "BŁĄD POŁĄCZENIA";
@@ -1729,6 +1762,52 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(StatusMessage));
         OnPropertyChanged(nameof(StatusMessageBrush));
         OnPropertyChanged(nameof(CanDismissStatusError));
+    }
+
+    private async Task DiagnoseCatConnectionAsync(CancellationToken operationCancellation)
+    {
+        if (_catDiagnosticRunning)
+        {
+            return;
+        }
+
+        _catDiagnosticRunning = true;
+        try
+        {
+            await Task.Delay(TimeSpan.FromSeconds(1), operationCancellation);
+            if (!_isDisposed && IsConnected && !operationCancellation.IsCancellationRequested)
+            {
+                await RunCatAsync(_cat.VerifyRadioIdentification, operationCancellation);
+                SetStatusMessage("Połączenie CAT zostało potwierdzone po ponownym testowym zapytaniu.", isError: false);
+                return;
+            }
+        }
+        catch (TimeoutException)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(5), operationCancellation);
+            var snapshot = _cat.GetCommunicationSnapshot();
+            var silentSince = snapshot.LastValidMessageUtc == default
+                ? TimeSpan.MaxValue
+                : DateTimeOffset.UtcNow - snapshot.LastValidMessageUtc;
+            if (!_cat.IsPortOpen || snapshot.ConsecutiveTimeoutCount >= 3 && silentSince >= TimeSpan.FromSeconds(5))
+            {
+                SetCatTimeoutMessage("Utracono połączenie z radiem: wielokrotne timeouty CAT i brak poprawnych komunikatów.");
+                await BeginDisconnectAsync();
+            }
+        }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException)
+        {
+            if (!_cat.IsPortOpen)
+            {
+                SetCatTimeoutMessage($"Utracono połączenie z radiem: {_cat.GetCommunicationSnapshot().PortErrorCount} błędów portu szeregowego.");
+                await BeginDisconnectAsync();
+            }
+        }
+        finally
+        {
+            _catDiagnosticRunning = false;
+        }
     }
 
     private async Task DisconnectAfterTimeoutAsync(TimeoutException exception)
@@ -1971,6 +2050,10 @@ public partial class MainViewModel : ViewModelBase
                     _cat.EnableAutoInformation();
                     _catOperationsCancellation = new CancellationTokenSource();
                     IsConnected = true;
+                    _hadCatConnection = true;
+                    _catDisconnectAlertActive = false;
+                    _catErrorAlertActive = false;
+                    RefreshDisplayAlarm();
                     ConnectionStatus = "POŁĄCZONY";
                     var connectionErrors = new List<string>();
                     if (connectionReadings.meterDetectorError is not null)
@@ -2002,6 +2085,7 @@ public partial class MainViewModel : ViewModelBase
                     StartTransmitMeterPolling();
                     _ = RequestDLevelForCurrentFrequencyAsync();
                     _ = RequestNoiseControlLevelsForCurrentFrequencyAsync();
+                    _ = RefreshReceiverLevelsAsync(3);
                     try
                     {
                         var settings = new ConnectionSettings(portName, baudRate);
@@ -2099,11 +2183,13 @@ public partial class MainViewModel : ViewModelBase
         }
         catch (TimeoutException exception)
         {
-            if (!_isDisposed && !_powerOffRequested && ReferenceEquals(_catOperationsCancellation, cancellation) && IsConnected)
+            Trace.TraceWarning($"CAT query timeout: {exception.Message}");
+            var snapshot = _cat.GetCommunicationSnapshot();
+            if (!_isDisposed && !_powerOffRequested && snapshot.ConsecutiveTimeoutCount >= 3
+                && ReferenceEquals(_catOperationsCancellation, cancellation) && IsConnected)
             {
-                _ = DisconnectAfterTimeoutAsync(exception);
+                _ = DiagnoseCatConnectionAsync(cancellation.Token);
             }
-
             throw;
         }
         finally
@@ -2282,6 +2368,64 @@ public partial class MainViewModel : ViewModelBase
         {
             DigitalNoiseReductionLevel = null;
             SetStatusError($"Nie udało się odczytać poziomu DNR: {exception.Message}");
+        }
+    }
+
+    private async Task RefreshReceiverLevelsAsync(int vfoMask, CancellationToken cancellationToken = default)
+    {
+        var connection = _catOperationsCancellation;
+        if (connection is null) return;
+
+        foreach (var (command, vfo) in new[] { ("RG", 0), ("SQ", 0), ("RG", 1), ("SQ", 1) })
+        {
+            if ((vfoMask & (1 << vfo)) == 0) continue;
+            var index = vfo * 2 + (command == "SQ" ? 1 : 0);
+            var version = _receiverLevelVersions[index];
+            try
+            {
+                var level = await RunCatAsync(() => _cat.ReadReceiverLevel(command, vfo), cancellationToken);
+                if (!cancellationToken.IsCancellationRequested && IsConnected
+                    && ReferenceEquals(connection, _catOperationsCancellation)
+                    && version == _receiverLevelVersions[index])
+                {
+                    ApplyReceiverLevel(command, vfo, level);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+                or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+            {
+                if (ReferenceEquals(connection, _catOperationsCancellation) && !cancellationToken.IsCancellationRequested)
+                {
+                    if (version == _receiverLevelVersions[index]) ApplyReceiverLevel(command, vfo, null);
+                    SetStatusError($"Nie udało się odczytać {command}{vfo}: {exception.Message}");
+                }
+            }
+        }
+    }
+
+    private void ApplyReceiverLevel(string command, int vfo, int? level)
+    {
+        var index = vfo * 2 + (command == "SQ" ? 1 : 0);
+        var current = (command, vfo) switch
+        {
+            ("RG", 0) => MainRfGainLevel,
+            ("RG", 1) => SubRfGainLevel,
+            ("SQ", 0) => MainSquelchLevel,
+            ("SQ", 1) => SubSquelchLevel,
+            _ => throw new ArgumentOutOfRangeException(nameof(command))
+        };
+        // Even an unchanged CAT observation must supersede an older in-flight read.
+        if (current == level) _receiverLevelVersions[index]++;
+        switch (command, vfo)
+        {
+            case ("RG", 0): MainRfGainLevel = level; break;
+            case ("RG", 1): SubRfGainLevel = level; break;
+            case ("SQ", 0): MainSquelchLevel = level; break;
+            case ("SQ", 1): SubSquelchLevel = level; break;
         }
     }
 
@@ -3033,6 +3177,18 @@ public partial class MainViewModel : ViewModelBase
                 return;
             }
 
+            if (message.StartsWith("RG", StringComparison.OrdinalIgnoreCase)
+                || message.StartsWith("SQ", StringComparison.OrdinalIgnoreCase))
+            {
+                var command = message[..2].ToUpperInvariant();
+                if (!CatSerialConnection.TryParseReceiverLevel(message, command, out var vfo, out var level))
+                {
+                    throw new InvalidDataException($"Nieoczekiwana ramka CAT {command}: {message};");
+                }
+                ApplyReceiverLevel(command, vfo, level);
+                return;
+            }
+
             if (message.StartsWith("PC", StringComparison.OrdinalIgnoreCase))
             {
                 if (!CatSerialConnection.TryParseRfPower(message, out var watts))
@@ -3115,8 +3271,10 @@ public partial class MainViewModel : ViewModelBase
                 {
                     ApplyVfoSwap();
                 }
-
-                UpdateFrequency(vfo, frequency);
+                if (!IsActiveEncoderFrequencyChange(vfo, frequency))
+                {
+                    UpdateFrequency(vfo, frequency);
+                }
                 if (GetModeDisplay(modeCode) is string modeDisplay)
                 {
                     UpdateMode(vfo, modeCode, modeDisplay);
@@ -3172,8 +3330,10 @@ public partial class MainViewModel : ViewModelBase
                 {
                     ApplyVfoSwap();
                 }
-
-                UpdateFrequency(vfo, frequency);
+                if (!IsActiveEncoderFrequencyChange(vfo, frequency))
+                {
+                    UpdateFrequency(vfo, frequency);
+                }
                 if (vfoSwapDetected)
                 {
                     RefreshPinnedFrequencySelections();
@@ -3293,7 +3453,15 @@ public partial class MainViewModel : ViewModelBase
         var orange = new FrequencyColor(0xFF, 0xA5, 0x00);
         var red = new FrequencyColor(0xFF, 0x40, 0x40);
         (string Text, FrequencyColor Color, bool Blinking)? alarm = null;
-        if (_activeSwrAlarmLevel == SwrAlarmLevel.Red)
+        if (_catDisconnectAlertActive)
+        {
+            alarm = ("CAT Disconnect", red, true);
+        }
+        else if (_catErrorAlertActive)
+        {
+            alarm = ("CAT Error", orange, false);
+        }
+        else if (_activeSwrAlarmLevel == SwrAlarmLevel.Red)
         {
             alarm = ("HI-SWR", red, true);
         }
@@ -3482,6 +3650,9 @@ public partial class MainViewModel : ViewModelBase
     private void ScheduleFrequencyRefresh(int vfo)
     {
         _frequencyNoiseRefreshPending |= vfo == 0;
+        _frequencyReceiverLevelRefreshMask |= 1 << vfo;
+        _receiverLevelVersions[vfo * 2]++;
+        _receiverLevelVersions[vfo * 2 + 1]++;
         var previousCancellation = _frequencyRefreshCancellation;
         var cancellation = new CancellationTokenSource();
         _frequencyRefreshCancellation = cancellation;
@@ -3503,6 +3674,10 @@ public partial class MainViewModel : ViewModelBase
 
             _frequencyRefreshDelayPending = false;
             var requests = new List<Task> { RequestDLevelForCurrentFrequencyAsync(cancellation.Token) };
+            if (_frequencyReceiverLevelRefreshMask != 0)
+            {
+                requests.Add(RefreshReceiverLevelsAsync(_frequencyReceiverLevelRefreshMask, cancellation.Token));
+            }
             if (_frequencyNoiseRefreshPending)
             {
                 requests.Add(RequestNoiseControlLevelsForCurrentFrequencyAsync(cancellation.Token));
@@ -3529,6 +3704,7 @@ public partial class MainViewModel : ViewModelBase
                 _frequencyRefreshDelayPending = false;
                 _frequencyNoiseRefreshPending = false;
                 _frequencyRfPowerRefreshPending = false;
+                _frequencyReceiverLevelRefreshMask = 0;
             }
 
             cancellation.Dispose();
@@ -3542,12 +3718,14 @@ public partial class MainViewModel : ViewModelBase
         _frequencyRefreshDelayPending = false;
         _frequencyNoiseRefreshPending = false;
         _frequencyRfPowerRefreshPending = false;
+        _frequencyReceiverLevelRefreshMask = 0;
         cancellation?.Cancel();
     }
 
     private void UpdateMode(int vfo, char modeCode, string modeDisplay)
     {
         modeCode = char.ToUpperInvariant(modeCode);
+        var modeChanged = (vfo == 0 ? _mainModeCode : _subModeCode) != modeCode;
         if (vfo == 0)
         {
             _mainModeCode = modeCode;
@@ -3564,6 +3742,7 @@ public partial class MainViewModel : ViewModelBase
         }
 
         RefreshNoiseWarnings();
+        if (modeChanged && IsConnected) ScheduleFrequencyRefresh(vfo);
         UpdateRfPowerContext();
         PublishRadioApiStateChanged();
     }
@@ -3597,6 +3776,7 @@ public partial class MainViewModel : ViewModelBase
             OnPropertyChanged(nameof(IsSubFrequencyEditable));
         }
 
+        if (IsConnected) ScheduleFrequencyRefresh(vfo);
         PublishRadioApiStateChanged();
     }
 
@@ -3677,6 +3857,11 @@ public partial class MainViewModel : ViewModelBase
         }
 
         _pendingAudioGainUpdate = null;
+        if (IsConnected)
+        {
+            ScheduleFrequencyRefresh(0);
+            ScheduleFrequencyRefresh(1);
+        }
     }
 
     private void SwapAudioGainStateForVfoSwap()
@@ -3858,7 +4043,11 @@ public partial class MainViewModel : ViewModelBase
         }
 
         var change = new FrequencyChange(vfo, frequencyHz, modeCode, isEncoder, _encoderAdjustmentGeneration, _catOperationsCancellation);
-        ClearPendingFrequencyChange();
+        if (_pendingFrequencyChanges.TryGetValue(vfo, out var replaced))
+        {
+            replaced.Completion.TrySetResult(false);
+        }
+        _pendingFrequencyChanges[vfo] = change;
         _pendingFrequencyChange = change;
         if (!_frequencyChangeRunning)
         {
@@ -3869,9 +4058,13 @@ public partial class MainViewModel : ViewModelBase
 
     private void ClearPendingFrequencyChange()
     {
-        var pending = _pendingFrequencyChange;
+        var pending = _pendingFrequencyChanges.Values.ToArray();
+        _pendingFrequencyChanges.Clear();
         _pendingFrequencyChange = null;
-        pending?.Completion.TrySetResult(false);
+        foreach (var change in pending)
+        {
+            change.Completion.TrySetResult(false);
+        }
     }
 
     private async Task ProcessFrequencyChangesAsync()
@@ -3879,8 +4072,25 @@ public partial class MainViewModel : ViewModelBase
         _frequencyChangeRunning = true;
         try
         {
-            while (_pendingFrequencyChange is FrequencyChange change)
+            while (_pendingFrequencyChanges.Count > 0)
             {
+                FrequencyChange? change = null;
+                if (_pendingFrequencyChange is { } latest
+                    && _pendingFrequencyChanges.TryGetValue(latest.Vfo, out var mirrored)
+                    && ReferenceEquals(mirrored, latest))
+                {
+                    change = latest;
+                }
+                else
+                {
+                    change = _pendingFrequencyChanges.Values.FirstOrDefault();
+                }
+
+                if (change is null)
+                {
+                    break;
+                }
+                _pendingFrequencyChanges.Remove(change.Vfo);
                 _pendingFrequencyChange = null;
                 _activeFrequencyChange = change;
                 var confirmed = false;
@@ -3913,11 +4123,33 @@ public partial class MainViewModel : ViewModelBase
             && (!change.IsEncoder || (change.EncoderGeneration == _encoderAdjustmentGeneration && CanTuneEncoderVfo(change.Vfo)));
         try
         {
-            var actualFrequency = await RunCatAsync(
-                () => change.ModeCode is char mode
-                    ? _cat.SetAndReadFrequencyAndMode(change.Vfo, change.FrequencyHz, mode)
-                    : _setAndReadFrequency(change.Vfo, change.FrequencyHz),
-                canExecute: CanExecute);
+            int actualFrequency;
+            if (change.IsEncoder)
+            {
+                var elapsedMilliseconds = (Stopwatch.GetTimestamp() - _lastEncoderCatSendTimestamp)
+                    * 1000 / Stopwatch.Frequency;
+                var remainingMilliseconds = _encoderCatSendIntervalMilliseconds - (int)elapsedMilliseconds;
+                if (_lastEncoderCatSendTimestamp != 0 && remainingMilliseconds > 0)
+                {
+                    await Task.Delay(remainingMilliseconds);
+                }
+                actualFrequency = await RunCatAsync(
+                    () =>
+                    {
+                        _setEncoderFrequency(change.Vfo, change.FrequencyHz);
+                        _lastEncoderCatSendTimestamp = Stopwatch.GetTimestamp();
+                        return change.FrequencyHz;
+                    },
+                    canExecute: CanExecute);
+            }
+            else
+            {
+                actualFrequency = await RunCatAsync(
+                    () => change.ModeCode is char mode
+                        ? _cat.SetAndReadFrequencyAndMode(change.Vfo, change.FrequencyHz, mode)
+                        : _setAndReadFrequency(change.Vfo, change.FrequencyHz),
+                    canExecute: CanExecute);
+            }
             if (!IsConnected || !ReferenceEquals(_catOperationsCancellation, connection))
             {
                 return true;
@@ -3951,13 +4183,26 @@ public partial class MainViewModel : ViewModelBase
     }
 
     private int? GetRequestedFrequency(int vfo) =>
-        _pendingFrequencyChange is { } pending && pending.Vfo == vfo
+        _pendingFrequencyChanges.TryGetValue(vfo, out var pending) && pending is not null
             && (!pending.IsEncoder || pending.EncoderGeneration == _encoderAdjustmentGeneration)
             && ReferenceEquals(pending.Connection, _catOperationsCancellation) ? pending.FrequencyHz
         : _activeFrequencyChange is { } active && active.Vfo == vfo
             && (!active.IsEncoder || active.EncoderGeneration == _encoderAdjustmentGeneration)
             && ReferenceEquals(active.Connection, _catOperationsCancellation) ? active.FrequencyHz
         : vfo == 0 ? _mainFrequencyHz : _subFrequencyHz;
+
+    private bool IsActiveEncoderFrequencyChange(int vfo, int receivedFrequency)
+    {
+        if (_pendingFrequencyChange is { IsEncoder: true, Vfo: var pendingVfo, FrequencyHz: var pendingFrequency }
+            && pendingVfo == vfo)
+        {
+            return receivedFrequency != pendingFrequency;
+        }
+
+        return _activeFrequencyChange is { IsEncoder: true, Vfo: var activeVfo, FrequencyHz: var activeFrequency }
+            && activeVfo == vfo
+            && receivedFrequency != activeFrequency;
+    }
 
     private bool CanTuneEncoderVfo(int vfo) =>
         !_isDisposed && IsConnected && TransmitVfo == vfo
@@ -4173,30 +4418,53 @@ public partial class MainViewModel : ViewModelBase
 
     private void AdjustMainRfGain(int steps)
     {
-        if (!IsConnected) return;
-        MainRfGainLevel = Math.Clamp(MainRfGainLevel + Math.Sign(steps) * 5, 0, 255);
-        _ = RunCatAsync(() => _cat.SetRfGain(0, MainRfGainLevel));
+        if (MainRfGainLevel is int level) AdjustReceiverLevel("RG", 0, level, steps);
     }
 
     private void AdjustSubRfGain(int steps)
     {
-        if (!IsConnected) return;
-        SubRfGainLevel = Math.Clamp(SubRfGainLevel + Math.Sign(steps) * 5, 0, 255);
-        _ = RunCatAsync(() => _cat.SetRfGain(1, SubRfGainLevel));
+        if (SubRfGainLevel is int level) AdjustReceiverLevel("RG", 1, level, steps);
     }
 
     private void AdjustMainSquelch(int steps)
     {
-        if (!IsConnected) return;
-        MainSquelchLevel = Math.Clamp(MainSquelchLevel + Math.Sign(steps) * 5, 0, 255);
-        _ = RunCatAsync(() => _cat.SetSquelch(0, MainSquelchLevel));
+        if (MainSquelchLevel is int level) AdjustReceiverLevel("SQ", 0, level, steps);
     }
 
     private void AdjustSubSquelch(int steps)
     {
-        if (!IsConnected) return;
-        SubSquelchLevel = Math.Clamp(SubSquelchLevel + Math.Sign(steps) * 5, 0, 255);
-        _ = RunCatAsync(() => _cat.SetSquelch(1, SubSquelchLevel));
+        if (SubSquelchLevel is int level) AdjustReceiverLevel("SQ", 1, level, steps);
+    }
+
+    private async void AdjustReceiverLevel(string command, int vfo, int level, int steps)
+    {
+        if (!IsConnected || steps == 0) return;
+        var requested = Math.Clamp(level + Math.Sign(steps) * 5, 0, 255);
+        if (requested == level) return;
+        ApplyReceiverLevel(command, vfo, requested);
+        var index = vfo * 2 + (command == "SQ" ? 1 : 0);
+        var version = _receiverLevelVersions[index];
+        var connection = _catOperationsCancellation;
+        try
+        {
+            await RunCatAsync(() =>
+            {
+                if (command == "RG") _cat.SetRfGain(vfo, requested);
+                else _cat.SetSquelch(vfo, requested);
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                if (version == _receiverLevelVersions[index]) ApplyReceiverLevel(command, vfo, null);
+                SetStatusError($"Nie udało się ustawić {command}{vfo}: {exception.Message}");
+            }
+        }
     }
 
     private void OnEncoderMotion(int steps, int stepHz)
@@ -4874,7 +5142,18 @@ public partial class MainViewModel : ViewModelBase
         GetEncoderApiState(),
         _isSplit,
         new RadioVfoApiState(_mainFrequencyHz, _mainModeCode, IsConnected ? _mainIsMemoryMode : null),
-        new RadioVfoApiState(_subFrequencyHz, _subModeCode, IsConnected ? _subIsMemoryMode : null));
+        new RadioVfoApiState(_subFrequencyHz, _subModeCode, IsConnected ? _subIsMemoryMode : null),
+        MainVolumeLevel: IsConnected && !_isDisconnecting ? MainVolumeLevel : null,
+        SubVolumeLevel: IsConnected && !_isDisconnecting ? SubVolumeLevel : null,
+        MainRfGainLevel: IsConnected ? MainRfGainLevel : null,
+        SubRfGainLevel: IsConnected ? SubRfGainLevel : null,
+        MainSquelchLevel: IsConnected ? MainSquelchLevel : null,
+        SubSquelchLevel: IsConnected ? SubSquelchLevel : null,
+        NoiseBlankerLevel: IsConnected ? NoiseBlankerLevel : null,
+        NoiseBlankerEnabled: IsConnected && NoiseBlankerLevel is int nb ? nb > 0 : null,
+        DigitalNoiseReductionLevel: IsConnected ? DigitalNoiseReductionLevel : null,
+        DigitalNoiseReductionEnabled: IsConnected && DigitalNoiseReductionLevel is int dnr ? dnr > 0 : null,
+        DLevel: IsConnected ? DLevel : null);
 
     private void PublishRadioApiStateChanged() =>
         _radioApiController?.NotifyStateChanged(GetRadioApiState());
@@ -4913,7 +5192,10 @@ public partial class MainViewModel : ViewModelBase
     {
         "tx.power" => IsConnected && CanSetRfPower,
         "main.volume" or "sub.volume" => IsConnected,
-        "main.rfGain" or "sub.rfGain" or "main.squelch" or "sub.squelch" => IsConnected,
+        "main.rfGain" => IsConnected && MainRfGainLevel is not null,
+        "sub.rfGain" => IsConnected && SubRfGainLevel is not null,
+        "main.squelch" => IsConnected && MainSquelchLevel is not null,
+        "sub.squelch" => IsConnected && SubSquelchLevel is not null,
         "nb.level" => IsConnected && NoiseBlankerLevel is not null,
         "dnr.level" => IsConnected && DigitalNoiseReductionLevel is not null,
         "dLevel" => IsConnected && DLevel is not null,
@@ -5252,6 +5534,10 @@ public partial class MainViewModel : ViewModelBase
                 OnPropertyChanged(nameof(EncoderDialText));
                 PublishRadioApiStateChanged();
             }
+            MainRfGainLevel = null;
+            SubRfGainLevel = null;
+            MainSquelchLevel = null;
+            SubSquelchLevel = null;
         }
         OnPropertyChanged(nameof(TransmitAmateurBand));
         OnPropertyChanged(nameof(ConnectButtonText));
@@ -5286,6 +5572,7 @@ public partial class MainViewModel : ViewModelBase
     {
         RefreshDLevelControls();
         CancelEncoderOverrideIfUnavailable();
+        PublishRadioApiStateChanged();
     }
 
     partial void OnIsDLevelUpdatingChanged(bool value) => RefreshDLevelControls();
@@ -5294,6 +5581,7 @@ public partial class MainViewModel : ViewModelBase
     {
         RefreshNoiseControlLevels();
         CancelEncoderOverrideIfUnavailable();
+        PublishRadioApiStateChanged();
     }
 
     partial void OnIsNoiseBlankerUpdatingChanged(bool value) => RefreshNoiseControlLevels();
@@ -5302,6 +5590,7 @@ public partial class MainViewModel : ViewModelBase
     {
         RefreshNoiseControlLevels();
         CancelEncoderOverrideIfUnavailable();
+        PublishRadioApiStateChanged();
     }
 
     partial void OnIsDigitalNoiseReductionUpdatingChanged(bool value) => RefreshNoiseControlLevels();
@@ -5440,7 +5729,7 @@ public partial class MainViewModel : ViewModelBase
                 _mainVolumeBeforeMute = value;
             }
         }
-
+        PublishRadioApiStateChanged();
     }
 
     partial void OnSubVolumeLevelChanged(double value)
@@ -5456,7 +5745,19 @@ public partial class MainViewModel : ViewModelBase
                 _subVolumeBeforeMute = value;
             }
         }
+        PublishRadioApiStateChanged();
+    }
 
+    partial void OnMainRfGainLevelChanged(int? value) => ReceiverLevelChanged(0);
+    partial void OnSubRfGainLevelChanged(int? value) => ReceiverLevelChanged(2);
+    partial void OnMainSquelchLevelChanged(int? value) => ReceiverLevelChanged(1);
+    partial void OnSubSquelchLevelChanged(int? value) => ReceiverLevelChanged(3);
+
+    private void ReceiverLevelChanged(int index)
+    {
+        _receiverLevelVersions[index]++;
+        CancelEncoderOverrideIfUnavailable();
+        PublishRadioApiStateChanged();
     }
 
     partial void OnTransmitVfoChanged(int? value)

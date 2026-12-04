@@ -8,6 +8,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
@@ -30,6 +31,173 @@ const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPub
 static void Assert(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
+}
+
+if (args.Contains("--radio-api-values-only"))
+{
+    var model = CreateIsolatedModel();
+    var controller = typeof(MainViewModel).GetField("_radioApiController", PrivateInstance)!.GetValue(model)!;
+    var stateChanged = controller.GetType().GetEvent("StateChanged")!;
+    var snapshots = new List<object>();
+    Action<object> capture = snapshots.Add;
+    var listener = Delegate.CreateDelegate(stateChanged.EventHandlerType!, capture.Target, capture.Method);
+    stateChanged.AddEventHandler(controller, listener);
+    var apply = typeof(MainViewModel).GetMethod("ApplyAutoInformation", PrivateInstance)!;
+    var getState = typeof(MainViewModel).GetMethod("GetRadioApiState", PrivateInstance)!;
+    JsonDocument ReadState(object state) => JsonDocument.Parse(JsonSerializer.Serialize(state,
+        new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+    try
+    {
+        model.IsConnected = true;
+        using (var initial = ReadState(getState.Invoke(model, null)!))
+            foreach (var name in new[] { "mainRfGainLevel", "subRfGainLevel", "mainSquelchLevel", "subSquelchLevel" })
+                Assert(initial.RootElement.GetProperty(name).ValueKind == JsonValueKind.Null,
+                    $"{name} exposed an unconfirmed initialization value.");
+        var functions = typeof(MainViewModel).GetMethod("GetEncoderFunctionsFromApi", PrivateInstance)!;
+        using (var metadata = ReadState(functions.Invoke(model, null)!))
+            Assert(metadata.RootElement.EnumerateArray().Where(item => item.GetProperty("id").GetString() is
+                "main.rfGain" or "sub.rfGain" or "main.squelch" or "sub.squelch")
+                .All(item => !item.GetProperty("available").GetBoolean()),
+                "An uninitialized receiver function was available.");
+        snapshots.Clear();
+        apply.Invoke(model, new object[] { "NL0000" });
+        apply.Invoke(model, new object[] { "RL003" });
+        apply.Invoke(model, new object[] { "SS04-02.5" });
+        Assert(snapshots.Count == 3, "CAT updates did not publish each changed parameter.");
+        using (var state = ReadState(snapshots[^1]))
+        {
+            var data = state.RootElement;
+            Assert(data.GetProperty("noiseBlankerLevel").GetInt32() == 0
+                && !data.GetProperty("noiseBlankerEnabled").GetBoolean()
+                && data.GetProperty("digitalNoiseReductionLevel").GetInt32() == 3
+                && data.GetProperty("digitalNoiseReductionEnabled").GetBoolean()
+                && data.GetProperty("dLevel").GetDecimal() == -2.5m,
+                "CAT readings were not mapped correctly to API state.");
+        }
+        snapshots.Clear();
+        model.NoiseBlankerLevel = 5;
+        model.DigitalNoiseReductionLevel = 0;
+        model.DLevel = 0m;
+        model.MainVolumeLevel = 5;
+        model.SubRfGainLevel = 130;
+        Assert(snapshots.Count == 5, "Local adjustments did not publish API state.");
+        using (var state = ReadState(snapshots[^1]))
+        {
+            var data = state.RootElement;
+            Assert(data.GetProperty("noiseBlankerLevel").GetInt32() == 5
+                && data.GetProperty("noiseBlankerEnabled").GetBoolean()
+                && data.GetProperty("digitalNoiseReductionLevel").GetInt32() == 0
+                && !data.GetProperty("digitalNoiseReductionEnabled").GetBoolean()
+                && data.GetProperty("dLevel").GetDecimal() == 0m
+                && data.GetProperty("mainVolumeLevel").GetDouble() == 5
+                && data.GetProperty("subRfGainLevel").GetInt32() == 130,
+                "Local adjustment values were not mapped correctly.");
+        }
+        using (var metadata = ReadState(functions.Invoke(model, null)!))
+        {
+            var nb = metadata.RootElement.EnumerateArray().Single(item => item.GetProperty("id").GetString() == "nb.level");
+            Assert(nb.GetProperty("available").GetBoolean(), "NB at a known level was unavailable.");
+        }
+        var writes = new ConcurrentQueue<(int Vfo, int Level)>();
+        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+            .SetValue(model, new CancellationTokenSource());
+        typeof(MainViewModel).GetField("_setAudioGain", PrivateInstance)!
+            .SetValue(model, new Action<int, int>((vfo, level) => writes.Enqueue((vfo, level))));
+        typeof(MainViewModel).GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!
+            .Invoke(model, new object[] { "main.volume" });
+        snapshots.Clear();
+        Assert((bool)typeof(MainViewModel).GetMethod("TryHandleEncoderOverride", PrivateInstance)!
+            .Invoke(model, new object[] { 1 })!, "Encoder override did not handle rotation.");
+        Assert(snapshots.Count == 1, "Encoder rotation did not publish the updated value.");
+        using (var state = ReadState(snapshots[0]))
+            Assert(state.RootElement.GetProperty("mainVolumeLevel").GetDouble() == 10,
+                "Encoder rotation published the wrong AF gain.");
+        Assert(SpinWait.SpinUntil(() => !writes.IsEmpty, TimeSpan.FromSeconds(3))
+            && writes.TryPeek(out var write) && write == (0, 10), "Encoder rotation did not write AF gain.");
+        snapshots.Clear();
+        foreach (var frame in new[] { "RG0000", "RG1255", "SQ0255", "SQ1000" })
+            apply.Invoke(model, new object[] { frame });
+        Assert(snapshots.Count == 4, "Receiver CAT frames did not publish independent values.");
+        using (var receiver = ReadState(snapshots[^1]))
+        {
+            var state = receiver.RootElement;
+            Assert(state.GetProperty("mainRfGainLevel").GetInt32() == 0
+                && state.GetProperty("subRfGainLevel").GetInt32() == 255
+                && state.GetProperty("mainSquelchLevel").GetInt32() == 255
+                && state.GetProperty("subSquelchLevel").GetInt32() == 0,
+                "Receiver CAT frames were mapped to the wrong side or lost boundary values.");
+        }
+        var versions = (int[])typeof(MainViewModel).GetField("_receiverLevelVersions", PrivateInstance)!.GetValue(model)!;
+        var previousVersion = versions[0];
+        apply.Invoke(model, new object[] { "RG0000" });
+        Assert(versions[0] == previousVersion + 1 && snapshots.Count == 4,
+            "An unchanged CAT observation did not supersede stale reads or caused a duplicate publication.");
+        var semaphore = (SemaphoreSlim)typeof(MainViewModel).GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+        var connectionCancellation = (CancellationTokenSource)typeof(MainViewModel)
+            .GetField("_catOperationsCancellation", PrivateInstance)!.GetValue(model)!;
+        semaphore.Wait();
+        try
+        {
+            foreach (var (function, field, steps, expected) in new[]
+            {
+                ("main.rfGain", "mainRfGainLevel", 1, 5),
+                ("sub.rfGain", "subRfGainLevel", -1, 250),
+                ("main.squelch", "mainSquelchLevel", -1, 250),
+                ("sub.squelch", "subSquelchLevel", 1, 5)
+            })
+            {
+                var result = typeof(MainViewModel).GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!
+                    .Invoke(model, new object[] { function })!;
+                Assert((bool)result.GetType().GetProperty("Success")!.GetValue(result)!,
+                    $"{function} was unavailable after synchronization.");
+                snapshots.Clear();
+                Assert((bool)typeof(MainViewModel).GetMethod("TryHandleEncoderOverride", PrivateInstance)!
+                    .Invoke(model, new object[] { steps })!, $"{function} did not handle encoder rotation.");
+                Assert(snapshots.Count == 1, $"{function} did not publish its encoder adjustment.");
+                using var updated = ReadState(snapshots[0]);
+                Assert(updated.RootElement.GetProperty(field).GetInt32() == expected,
+                    $"{function} published an incorrect encoder adjustment.");
+            }
+        }
+        finally
+        {
+            connectionCancellation.Cancel();
+            semaphore.Release();
+        }
+        model.IsConnected = false;
+        using var offline = ReadState(getState.Invoke(model, null)!);
+        foreach (var name in new[] { "noiseBlankerLevel", "noiseBlankerEnabled", "digitalNoiseReductionLevel",
+            "digitalNoiseReductionEnabled", "dLevel", "mainVolumeLevel", "subRfGainLevel" })
+            Assert(offline.RootElement.GetProperty(name).ValueKind == JsonValueKind.Null,
+                $"{name} remained available after radio disconnection.");
+        using var offlineMetadata = ReadState(functions.Invoke(model, null)!);
+        Assert(offlineMetadata.RootElement.EnumerateArray().All(item => !item.GetProperty("available").GetBoolean()),
+            "Encoder functions remained available after radio disconnection.");
+        model.IsConnected = true;
+        using (var reconnected = ReadState(getState.Invoke(model, null)!))
+            foreach (var name in new[] { "mainRfGainLevel", "subRfGainLevel", "mainSquelchLevel", "subSquelchLevel" })
+                Assert(reconnected.RootElement.GetProperty(name).ValueKind == JsonValueKind.Null,
+                    $"{name} retained stale data after reconnection.");
+        apply.Invoke(model, new object[] { "RG0064" });
+        using var refreshed = ReadState(getState.Invoke(model, null)!);
+        Assert(refreshed.RootElement.GetProperty("mainRfGainLevel").GetInt32() == 64
+            && refreshed.RootElement.GetProperty("subRfGainLevel").ValueKind == JsonValueKind.Null,
+            "Receiver state was not independently resynchronized after reconnection.");
+        var oldVersions = (int[])versions.Clone();
+        typeof(MainViewModel).GetMethod("ScheduleFrequencyRefresh", PrivateInstance)!
+            .Invoke(model, new object[] { 1 });
+        Assert(versions[0] == oldVersions[0] && versions[1] == oldVersions[1]
+            && versions[2] == oldVersions[2] + 1 && versions[3] == oldVersions[3] + 1,
+            "A SUB configuration change did not invalidate only the SUB in-flight reads.");
+        typeof(MainViewModel).GetMethod("CancelFrequencyRefresh", PrivateInstance)!.Invoke(model, null);
+    }
+    finally
+    {
+        stateChanged.RemoveEventHandler(controller, listener);
+        model.Dispose();
+    }
+    Console.WriteLine("Radio API value checks passed.");
+    return;
 }
 
 if (args.Contains("--tune-format-only"))
@@ -300,6 +468,8 @@ if (args.Contains("--encoder-modifiers-only"))
             new Func<int, int, int>((vfo, frequency) => { frequencyWrites.Enqueue((vfo, frequency)); return frequency; }), store,
             new Action<int, int>((vfo, level) => volumeWrites.Enqueue((vfo, level)))
         }, null)!;
+        typeof(MainViewModel).GetField("_setEncoderFrequency", PrivateInstance)!
+            .SetValue(volumeModel, new Action<int, int>((vfo, frequency) => frequencyWrites.Enqueue((vfo, frequency))));
         void PollVolume(params int[] pressed) =>
             refresh.Invoke(volumeModel, new object[] { new Func<int, bool>(pressed.Contains) });
         try
@@ -1018,6 +1188,8 @@ if (args.Contains("--encoder-only"))
             typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!,
             encoderSettingsPath)! }).ToArray();
     var connectedModel = (MainViewModel)Activator.CreateInstance(typeof(MainViewModel), PrivateInstance, null, constructorArgs, null)!;
+    typeof(MainViewModel).GetField("_setEncoderFrequency", PrivateInstance)!
+        .SetValue(connectedModel, new Action<int, int>((vfo, frequency) => fakeWrite(vfo, frequency)));
     bool WaitFor(Func<bool> condition)
     {
         for (var i = 0; i < 300; i++)
@@ -1096,6 +1268,8 @@ if (args.Contains("--encoder-only"))
     var volumeArgs = constructorArgs.Concat(new object[] { new Action<int, int>((vfo, level) =>
         volumeWrites.Enqueue((vfo, level))) }).ToArray();
     var volumeModel = (MainViewModel)Activator.CreateInstance(typeof(MainViewModel), PrivateInstance, null, volumeArgs, null)!;
+    typeof(MainViewModel).GetField("_setEncoderFrequency", PrivateInstance)!
+        .SetValue(volumeModel, new Action<int, int>((vfo, frequency) => fakeWrite(vfo, frequency)));
     var encoderInput = typeof(MainViewModel).GetMethod("OnEncoderInput", PrivateInstance)!;
     void Input(int delta, bool alt, bool control, bool shift, bool other) =>
         encoderInput.Invoke(volumeModel, new object[] { delta, alt, control, shift, other, false });
@@ -2198,22 +2372,11 @@ try
     catch (TimeoutException) { }
 
     var disconnect = (Task?)typeof(MainViewModel).GetField("_disconnectTask", PrivateInstance)!.GetValue(viewModel);
-    Assert(disconnect is not null, "Timeout did not start disconnecting.");
-    await disconnect!.WaitAsync(TimeSpan.FromSeconds(3));
-    Assert(!viewModel.IsConnected && !viewModel.IsConnecting, "Timeout did not finish disconnecting.");
-    Assert(((ISolidColorBrush)viewModel.ConnectionIndicatorBrush).Color == Color.FromRgb(239, 83, 80)
-        && connectionIndicatorChanges == 2, "The disconnected indicator did not turn red.");
-    Assert(viewModel.ConnectionStatus == "BŁĄD POŁĄCZENIA", "Connection error status is missing.");
-    Assert(viewModel.StatusMessage.Contains("Test timeout", StringComparison.Ordinal), "Timeout details are missing.");
-    Assert(((ISolidColorBrush)viewModel.StatusMessageBrush).Color == Color.FromRgb(231, 76, 60), "Timeout status is not red.");
+    Assert(disconnect is null, "A single timeout started an automatic disconnect.");
+    Assert(viewModel.IsConnected && !viewModel.IsConnecting, "A single timeout changed connection state.");
 
     viewModel.StatusMessage = "A later status";
-    Assert(viewModel.StatusMessage.Contains("Test timeout", StringComparison.Ordinal), "A later status hid the timeout.");
-    LanguageService.SetLanguage(1, savePreference: false);
-    Assert(viewModel.StatusMessage.StartsWith("Lost connection to the radio:", StringComparison.Ordinal), "Timeout was not localized.");
-
-    typeof(MainViewModel).GetMethod("SetCatTimeoutMessage", PrivateInstance)!.Invoke(viewModel, new object?[] { null });
-    Assert(((ISolidColorBrush)viewModel.StatusMessageBrush).Color == Color.FromRgb(195, 206, 202), "Normal status color was not restored.");
+    Assert(viewModel.StatusMessage == "A later status", "A single timeout changed the normal status.");
 
     LanguageService.SetLanguage(0, savePreference: false);
     typeof(MainViewModel).GetField("_disconnectTask", PrivateInstance)!.SetValue(viewModel, null);
@@ -2239,10 +2402,9 @@ try
     typeof(MainViewModel).GetField("_transmitMeterPollingTask", PrivateInstance)!.SetValue(viewModel, polling);
     startPolling.SetResult(true);
     await polling.WaitAsync(TimeSpan.FromSeconds(3));
-    var pollingDisconnect = (Task)typeof(MainViewModel).GetField("_disconnectTask", PrivateInstance)!.GetValue(viewModel)!;
-    await pollingDisconnect.WaitAsync(TimeSpan.FromSeconds(3));
-    Assert(!viewModel.IsConnected && viewModel.StatusMessage.Contains("Polling timeout", StringComparison.Ordinal),
-        "A polling timeout did not disconnect cleanly.");
+    var pollingDisconnect = (Task?)typeof(MainViewModel).GetField("_disconnectTask", PrivateInstance)!.GetValue(viewModel);
+    Assert(pollingDisconnect is null && viewModel.IsConnected,
+        "A polling timeout did not preserve the connection.");
 
     typeof(MainViewModel).GetMethod("SetCatTimeoutMessage", PrivateInstance)!.Invoke(viewModel, new object?[] { null });
     typeof(MainViewModel).GetField("_disconnectTask", PrivateInstance)!.SetValue(viewModel, null);
@@ -2270,8 +2432,8 @@ try
     try { await pending; }
     catch (TimeoutException) { }
     await manualDisconnect.WaitAsync(TimeSpan.FromSeconds(3));
-    Assert(!viewModel.IsConnected && viewModel.StatusMessage.Contains("Disconnect timeout", StringComparison.Ordinal),
-        "A timeout during manual disconnect was lost.");
+    Assert(!viewModel.IsConnected,
+        "A timeout during manual disconnect prevented the manual disconnect.");
 }
 finally
 {
@@ -2521,6 +2683,27 @@ try
         meterModel.IsConnected = true;
         Assert(meterModel.PowerOutputMeterMaximum == 30 && meterModel.PowerOutputMeterMaximumReading == "30 W",
             "The PO scale did not use the available band power.");
+        var setStatusMessage = typeof(MainViewModel).GetMethod("SetStatusMessage", PrivateInstance)!;
+        setStatusMessage.Invoke(meterModel, new object[] { "CAT Error", true });
+        Assert((string?)alertTextField.GetValue(callsignSerial) == "CAT Error"
+            && !(bool)alertBlinkingField.GetValue(callsignSerial)!,
+            "The persistent orange CAT Error LCD alert was not displayed.");
+        var catErrorColor = alertColorField.GetValue(callsignSerial)!;
+        Assert((byte)catErrorColor.GetType().GetProperty("Red")!.GetValue(catErrorColor)! == 0xFF
+            && (byte)catErrorColor.GetType().GetProperty("Green")!.GetValue(catErrorColor)! == 0xA5,
+            "CAT Error did not use the orange LCD color.");
+        setStatusMessage.Invoke(meterModel, new object[] { "CAT ok", false });
+        Assert((string?)alertTextField.GetValue(callsignSerial) == null
+            || (string?)alertTextField.GetValue(callsignSerial) == "",
+            "CAT Error did not clear when the CAT status returned to normal.");
+        var catDisconnectField = typeof(MainViewModel).GetField("_catDisconnectAlertActive", PrivateInstance)!;
+        catDisconnectField.SetValue(meterModel, true);
+        typeof(MainViewModel).GetMethod("RefreshDisplayAlarm", PrivateInstance)!.Invoke(meterModel, null);
+        Assert((string?)alertTextField.GetValue(callsignSerial) == "CAT Disconnect"
+            && (bool)alertBlinkingField.GetValue(callsignSerial)!,
+            "Automatic CAT Disconnect did not display a blinking red LCD alert.");
+        catDisconnectField.SetValue(meterModel, false);
+        typeof(MainViewModel).GetMethod("RefreshDisplayAlarm", PrivateInstance)!.Invoke(meterModel, null);
         updatePower.Invoke(meterModel, new object[] { 97 });
         Assert(meterModel.PowerOutputMeterValue == 20 && meterModel.PowerOutputReading == "20 W",
             "The PO marker did not follow the calibrated power reading.");
@@ -2753,18 +2936,20 @@ try
     Assert(readErrors.IsEmpty, "A second frequency change did not reset the debounce delay.");
 
     var deadline = Stopwatch.StartNew();
-    while (readErrors.Count < 4 && deadline.Elapsed < TimeSpan.FromSeconds(3))
+    while (readErrors.Count < 8 && deadline.Elapsed < TimeSpan.FromSeconds(3))
     {
         await Task.Delay(10);
     }
 
     var errors = readErrors.ToArray();
-    Assert(errors.Length == 4 && errors.All(error => error.Time - lastChange >= 195),
+    Assert(errors.Length == 8 && errors.All(error => error.Time - lastChange >= 195),
         "Debounced frequency reads did not run once after the final change.");
     Assert(errors.Any(error => error.Message.Contains("D-LEVEL", StringComparison.Ordinal))
         && errors.Any(error => error.Message.Contains("NB", StringComparison.Ordinal))
         && errors.Any(error => error.Message.Contains("DNR", StringComparison.Ordinal))
-        && errors.Any(error => error.Message.Contains("mocy RF", StringComparison.Ordinal)),
+        && errors.Any(error => error.Message.Contains("mocy RF", StringComparison.Ordinal))
+        && new[] { "RG0", "RG1", "SQ0", "SQ1" }.All(command =>
+            errors.Any(error => error.Message.Contains(command, StringComparison.Ordinal))),
         "The MAIN and SUB changes did not retain all required reads.");
 
     while (typeof(MainViewModel).GetField("_frequencyRefreshCancellation", PrivateInstance)!.GetValue(frequencyModel) is not null
@@ -2774,7 +2959,8 @@ try
     }
     updateFrequency.Invoke(frequencyModel, new object[] { 0, 50000001 });
     var errorCount = readErrors.Count;
-    var disconnect = (Task)typeof(MainViewModel).GetMethod("BeginDisconnectAsync", PrivateInstance)!.Invoke(frequencyModel, null)!;
+    var disconnect = (Task)typeof(MainViewModel).GetMethod("BeginDisconnectAsync", PrivateInstance)!
+        .Invoke(frequencyModel, new object[] { false })!;
     await disconnect.WaitAsync(TimeSpan.FromSeconds(3));
     await Task.Delay(250);
     Assert(readErrors.Count == errorCount, "A pending frequency read ran after disconnect.");
