@@ -33,13 +33,378 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+if (args.Contains("--encoder-osd-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var settingsPath = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "encoder.json");
+    var assembly = typeof(MainViewModel).Assembly;
+    var storeType = assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!;
+    var store = Activator.CreateInstance(storeType, settingsPath)!;
+    var model = CreateModelWithStores(null, store);
+    var input = typeof(MainViewModel).GetMethod("OnEncoderInput", PrivateInstance)!;
+    var overrideField = typeof(MainViewModel).GetField("_encoderOverrideFunction", PrivateInstance)!;
+    var usedEvent = typeof(MainViewModel).GetEvent("EncoderFunctionUsed", PrivateInstance)!;
+    var names = new List<string>();
+    Action<string> listener = names.Add;
+    usedEvent.GetAddMethod(true)!.Invoke(model, new object[] { listener });
+    var language = LanguageService.IsEnglish ? 1 : 0;
+    void Turn(bool alt = false, bool control = false, bool shift = false, bool other = false) =>
+        input.Invoke(model, new object[] { 1, alt, control, shift, other, false });
+    try
+    {
+        LanguageService.SetLanguage(1, savePreference: false);
+        Assert(model.EncoderOsdEnabled, "OSD should default to enabled.");
+        Turn();
+        Turn(control: true, alt: true);
+        Turn(shift: true, alt: true);
+        Assert(names.SequenceEqual(new[] { "Tuning", "Fine tuning", "MAIN volume" }),
+            "OSD did not use the action resolved from the encoder modifiers.");
+        overrideField.SetValue(model, "proc.level");
+        Turn();
+        Turn(control: true);
+        Assert(names[^2] == "PROC level" && names[^1] == "Slow tuning",
+            "OSD did not follow override precedence or the PROC function.");
+        overrideField.SetValue(model, "main.rfGain");
+        Turn();
+        overrideField.SetValue(model, "pinnedFrequency.select");
+        Turn();
+        Assert(names[^2] == "RF gain MAIN" && names[^1] == "Pinned frequencies",
+            "OSD did not update after an override changed.");
+        overrideField.SetValue(model, null);
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        var activate = typeof(MainViewModel).GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
+        var outcome = activate.Invoke(model, new object[] { "pinnedFrequency.select" })!;
+        Assert((bool)outcome.GetType().GetProperty("Success")!.GetValue(outcome)!, "API override activation failed.");
+        Turn();
+        Assert(names[^1] == "Pinned frequencies", "The API override was not reflected in the OSD.");
+        var count = names.Count;
+        Turn(shift: true);
+        Turn(alt: true, other: true);
+        model.MainVolumeLevel = 42;
+        Assert(names.Count == count, "Disabled combinations or external changes raised an encoder OSD event.");
+        model.EncoderOsdEnabled = false;
+        Turn();
+        Assert(names.Count == count, "Disabled OSD still received an encoder event.");
+        var restored = CreateModelWithStores(null, store);
+        try { Assert(!restored.EncoderOsdEnabled, "The OSD setting was not persisted."); }
+        finally { restored.Dispose(); }
+
+        var windowType = assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!;
+        var position = windowType.GetMethod("CalculatePosition", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var area = new PixelRect(-1920, 100, 1920, 1040);
+        var result = (PixelPoint)position.Invoke(null, new object[] { area, 1.5, 320d, 88d })!;
+        Assert(result == new PixelPoint(-1200, 990), "OSD positioning did not use pixel working area and DPI scaling.");
+    }
+    finally
+    {
+        LanguageService.SetLanguage(language, savePreference: false);
+        usedEvent.GetRemoveMethod(true)!.Invoke(model, new object[] { listener });
+        model.Dispose();
+        if (File.Exists(settingsPath)) File.Delete(settingsPath);
+        var directory = Path.GetDirectoryName(settingsPath)!;
+        if (Directory.Exists(directory)) Directory.Delete(directory);
+    }
+    Console.WriteLine("Encoder OSD checks passed.");
+    return;
+}
+
+if (args.Contains("--encoder-osd-native-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The native OSD check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var serviceType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+    var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+    var show = serviceType.GetMethod("Show", PrivateInstance)!;
+    var field = serviceType.GetField("_window", PrivateInstance)!;
+    var foreground = OsdNativeChecks.GetForegroundWindow();
+    try
+    {
+        show.Invoke(service, new object[] { "Tuning" });
+        Dispatcher.UIThread.RunJobs();
+        var window = (Window?)field.GetValue(service) ?? throw new InvalidOperationException("The native OSD was not created.");
+        Assert(window.IsVisible, "The native OSD did not open.");
+        var handle = window.TryGetPlatformHandle()!.Handle;
+        var style = OsdNativeChecks.GetWindowLongPtr(handle, -20).ToInt64();
+        Assert((style & 0x080800A8) == 0x080800A8 && (style & 0x40000) == 0,
+            $"The native OSD has unexpected extended styles: 0x{style:X}.");
+        Assert(OsdNativeChecks.GetForegroundWindow() == foreground, "The OSD changed the foreground window.");
+        var screen = window.Screens.Primary!;
+        var expected = new PixelPoint(screen.WorkingArea.X + (int)Math.Round((screen.WorkingArea.Width - 320 * screen.Scaling) / 2),
+            screen.WorkingArea.Bottom - (int)Math.Round(100 * screen.Scaling));
+        Assert(window.Position == expected, "The native OSD is not positioned above the primary working area.");
+        var point = new OsdNativeChecks.Point(window.Position.X + (int)(160 * screen.Scaling),
+            window.Position.Y + (int)(44 * screen.Scaling));
+        Assert(OsdNativeChecks.WindowFromPoint(point) != handle, "The native OSD intercepts pointer hit testing.");
+        Thread.Sleep(1200);
+        Dispatcher.UIThread.RunJobs();
+        show.Invoke(service, new object[] { "PROC level" });
+        Assert(ReferenceEquals(window, field.GetValue(service)), "The OSD created a second window.");
+        Thread.Sleep(1100);
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible, "A new encoder event did not restart the idle timeout.");
+        Thread.Sleep(1100);
+        Dispatcher.UIThread.RunJobs();
+        Thread.Sleep(200);
+        Dispatcher.UIThread.RunJobs();
+        Assert(!window.IsVisible, "The OSD did not hide after the idle timeout.");
+        show.Invoke(service, new object[] { "Tuning" });
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible && ReferenceEquals(window, field.GetValue(service))
+            && (OsdNativeChecks.GetWindowLongPtr(handle, -20).ToInt64() & 0x080800A8) == 0x080800A8
+            && OsdNativeChecks.GetForegroundWindow() == foreground
+            && OsdNativeChecks.WindowFromPoint(point) != handle,
+            "The reused OSD lost its non-activating or click-through behavior.");
+    }
+    finally
+    {
+        ((IDisposable)service).Dispose();
+        model.Dispose();
+    }
+    Console.WriteLine("Native encoder OSD checks passed.");
+    return;
+}
+
+if (args.Contains("--cat-log-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    VerifyCatLogFolder();
+    return;
+}
+
+if (args.Contains("--proc-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    var connectionField = type.GetField("_catOperationsCancellation", PrivateInstance)!;
+    var cancellation = new CancellationTokenSource();
+    var writes = new ConcurrentQueue<int>();
+    var apply = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
+    var setOverride = type.GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
+    var rotate = type.GetMethod("TryHandleEncoderOverride", PrivateInstance)!;
+    var updateMode = type.GetMethod("UpdateMode", PrivateInstance)!;
+    var controller = type.GetField("_radioApiController", PrivateInstance)!.GetValue(model)!;
+    var stateEvent = controller.GetType().GetEvent("StateChanged")!;
+    var snapshots = new List<string>();
+    Action<object> capture = state => snapshots.Add(JsonSerializer.Serialize(state,
+        new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+    var listener = Delegate.CreateDelegate(stateEvent.EventHandlerType!, capture.Target, capture.Method);
+    stateEvent.AddEventHandler(controller, listener);
+    void Receive(string frame) => apply.Invoke(model, new object[] { frame });
+    bool Activate()
+    {
+        var outcome = setOverride.Invoke(model, new object[] { "proc.level" })!;
+        return (bool)outcome.GetType().GetProperty("Success")!.GetValue(outcome)!;
+    }
+    void Turn(int direction) => Assert((bool)rotate.Invoke(model, new object[] { direction })!, "PROC did not consume encoder motion.");
+    void Pump()
+    {
+        for (var i = 0; i < 400 && (bool)type.GetField("_processorChangeRunning", PrivateInstance)!.GetValue(model)!; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(5);
+        }
+        Dispatcher.UIThread.RunJobs();
+        Assert(!(bool)type.GetField("_processorChangeRunning", PrivateInstance)!.GetValue(model)!, "PROC queue did not drain.");
+    }
+    try
+    {
+        connectionField.SetValue(model, cancellation);
+        type.GetField("_setProcessorLevel", PrivateInstance)!.SetValue(model, new Action<int>(writes.Enqueue));
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        updateMode.Invoke(model, new object[] { 0, '2', "USB" });
+        type.GetMethod("CancelFrequencyRefresh", PrivateInstance)!.Invoke(model, null);
+        Assert(model.ProcessorLevel is null && model.ProcessorEnabled is null && !Activate(), "PROC default was treated as confirmed.");
+        Receive("PR00");
+        Assert(!Activate(), "PROC was available without a known level.");
+        Receive("PL000");
+        Assert(model.ProcessorEnabled == false && model.ProcessorLevel == 0 && Activate(),
+            "The observed PR00/PL000 readback did not allow PROC adjustment from zero.");
+        var describe = type.GetMethod("DescribeCatFrame", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var offDescription = (string)describe.Invoke(null, new object[] { "[RX] PR00;" })!;
+        var onDescription = (string)describe.Invoke(null, new object[] { "[RX] PR01;" })!;
+        var levelDescription = (string)describe.Invoke(null, new object[] { "[RX] PL000;" })!;
+        Assert((offDescription.Contains("wyłączony", StringComparison.Ordinal) || offDescription.Contains("off", StringComparison.Ordinal))
+            && (onDescription.Contains("włączony", StringComparison.Ordinal) || onDescription.Contains("on", StringComparison.Ordinal))
+            && levelDescription.Contains("PROC", StringComparison.Ordinal)
+            && !levelDescription.Contains("unrecognized", StringComparison.Ordinal)
+            && !levelDescription.Contains("nierozpoznana", StringComparison.Ordinal),
+            "Observed PROC readbacks were not described in the CAT log.");
+        Turn(-1); Pump();
+        Assert(writes.IsEmpty, "PROC moved below zero.");
+        Turn(1); Pump();
+        Assert(writes.SequenceEqual(new[] { 1 }) && model.ProcessorLevel == 1, "PROC did not move from zero to one.");
+        Receive("PL001");
+        Receive("PR01");
+        Turn(-1); Pump();
+        Assert(writes.SequenceEqual(new[] { 1, 0 }) && model.ProcessorLevel == 0, "PROC did not move from one to zero.");
+        Receive("PL000");
+        Receive("PR00");
+        Turn(1); Pump();
+        Assert(writes.SequenceEqual(new[] { 1, 0, 1 }) && model.ProcessorLevel == 1,
+            "PROC override did not remain active after switching off.");
+        Receive("PL001");
+        Receive("PR01");
+        writes.Clear();
+        using (var started = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        {
+            type.GetField("_setProcessorLevel", PrivateInstance)!.SetValue(model, new Action<int>(level =>
+            {
+                writes.Enqueue(level);
+                if (level == 0)
+                {
+                    started.Set();
+                    if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("PROC write was not released.");
+                }
+            }));
+            try
+            {
+                Turn(-1);
+                for (var i = 0; i < 400 && !started.IsSet; i++)
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    Thread.Sleep(5);
+                }
+                Assert(started.IsSet, "PROC zero write did not start.");
+                Turn(1);
+                Receive("PL000");
+                Receive("PR00");
+            }
+            finally { release.Set(); }
+            Pump();
+            Assert(writes.SequenceEqual(new[] { 0, 1 }) && model.ProcessorLevel == 1,
+                "The OFF readback cancelled a queued adjustment back to ON.");
+            type.GetField("_setProcessorLevel", PrivateInstance)!.SetValue(model, new Action<int>(writes.Enqueue));
+        }
+        Receive("PR01");
+        writes.Clear();
+        Receive("PL050");
+        Assert(model.ProcessorLevel == 50 && model.ProcessorEnabled == true && Activate(), "PROC initialization failed.");
+        Assert(snapshots.Any(json => json.Contains("\"processorLevel\":50"))
+            && snapshots.Any(json => json.Contains("\"processorEnabled\":true")), "PROC CAT changes were not published.");
+        type.GetField("_encoderOverrideDeadlineTimestamp", PrivateInstance)!.SetValue(model, 0L);
+        Turn(1);
+        Assert((long)type.GetField("_encoderOverrideDeadlineTimestamp", PrivateInstance)!.GetValue(model)! > Stopwatch.GetTimestamp(),
+            "PROC motion did not renew the shared override timeout.");
+        Turn(1); Turn(1); Pump();
+        Assert(writes.SequenceEqual(new[] { 53 }) && model.ProcessorLevel == 53, "Fast PROC turns were lost or not coalesced.");
+        Turn(-1); Pump();
+        Assert(writes.Last() == 52 && model.ProcessorLevel == 52, "Counterclockwise PROC adjustment failed.");
+        Receive("PL100");
+        Turn(1); Pump();
+        Assert(writes.Last() == 52, "PROC exceeded its upper bound.");
+        Receive("PL001");
+        Turn(-1); Pump();
+        Assert(writes.Last() == 0 && model.ProcessorLevel == 0, "PROC did not send OFF at its lower bound.");
+        Receive("PL000");
+        Assert(model.ProcessorLevel == 0 && Activate(), "PROC OFF level was lost or made unavailable.");
+        Turn(-1); Pump();
+        Assert(writes.Last() == 0, "PROC moved below zero.");
+        Receive("PL050");
+        Receive("PR00");
+        Assert(model.ProcessorEnabled == false && Activate(), "PROC availability depended on the PR state.");
+        Receive("PR01");
+        Turn(1);
+        updateMode.Invoke(model, new object[] { 0, '4', "FM" });
+        type.GetMethod("CancelFrequencyRefresh", PrivateInstance)!.Invoke(model, null);
+        Pump();
+        Assert(writes.Last() == 0, "A pending PROC adjustment was sent outside SSB.");
+        updateMode.Invoke(model, new object[] { 0, '2', "USB" });
+        type.GetMethod("CancelFrequencyRefresh", PrivateInstance)!.Invoke(model, null);
+        Assert(Activate(), "PROC could not be reactivated in SSB.");
+        var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+        gate.Wait();
+        try
+        {
+            Turn(1);
+            for (var i = 0; i < 200 && type.GetField("_sendingProcessorLevel", PrivateInstance)!.GetValue(model) is null; i++)
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(type.GetField("_sendingProcessorLevel", PrivateInstance)!.GetValue(model) is not null,
+                "PROC adjustment did not wait for the CAT gate.");
+            updateMode.Invoke(model, new object[] { 0, '4', "FM" });
+            type.GetMethod("CancelFrequencyRefresh", PrivateInstance)!.Invoke(model, null);
+            updateMode.Invoke(model, new object[] { 0, '2', "USB" });
+            type.GetMethod("CancelFrequencyRefresh", PrivateInstance)!.Invoke(model, null);
+            Assert(Activate(), "PROC could not be reactivated while a stale write was queued.");
+            Turn(1);
+        }
+        finally { gate.Release(); }
+        Pump();
+        Assert(writes.SequenceEqual(new[] { 53, 52, 0, 51 }) && model.ProcessorLevel == 51,
+            "A stale queued adjustment survived a mode change or the new adjustment was lost.");
+        updateMode.Invoke(model, new object[] { 0, '4', "FM" });
+        type.GetMethod("CancelFrequencyRefresh", PrivateInstance)!.Invoke(model, null);
+        Assert(!Activate(), "PROC was available outside SSB.");
+        updateMode.Invoke(model, new object[] { 0, '1', "LSB" });
+        type.GetMethod("CancelFrequencyRefresh", PrivateInstance)!.Invoke(model, null);
+        Assert(Activate(), "PROC was unavailable in LSB.");
+        var timer = (DispatcherTimer)type.GetField("_encoderOverrideTimer", PrivateInstance)!.GetValue(model)!;
+        Assert(timer.IsEnabled, "PROC did not start the shared override timer.");
+        type.GetField("_encoderOverrideDeadlineTimestamp", PrivateInstance)!.SetValue(model, 0L);
+        type.GetMethod("ExpireEncoderOverrideIfNeeded", PrivateInstance)!.Invoke(model, null);
+        Assert(!timer.IsEnabled && !(bool)rotate.Invoke(model, new object[] { 1 })!,
+            "PROC override did not expire.");
+        model.IsConnected = false;
+        Assert(model.ProcessorLevel is null && model.ProcessorEnabled is null, "Disconnect retained PROC readings.");
+        model.IsConnected = true;
+        Assert(model.ProcessorLevel is null && model.ProcessorEnabled is null, "Reconnect published stale PROC readings.");
+        Receive("PL025"); Receive("PR01");
+        Assert(model.ProcessorLevel == 25 && model.ProcessorEnabled == true, "Reconnect did not resynchronize PROC.");
+        Receive("PL001");
+        Assert(Activate(), "PROC could not be activated after reconnect.");
+        type.GetField("_setProcessorLevel", PrivateInstance)!.SetValue(model, new Action<int>(level =>
+        {
+            if (level != 0) throw new InvalidOperationException("Expected a PROC OFF request.");
+            throw new InvalidDataException("PROC OFF not confirmed.");
+        }));
+        Turn(-1); Pump();
+        Assert(model.ProcessorLevel is null && model.StatusMessage.Contains("PROC", StringComparison.Ordinal),
+            "An unconfirmed PROC OFF was reported as zero or its error was hidden.");
+        Receive("PL001");
+        Assert(Activate(), "PROC could not be activated after resynchronization.");
+        using (var readbackApplied = new ManualResetEventSlim())
+        {
+            type.GetField("_setProcessorLevel", PrivateInstance)!.SetValue(model, new Action<int>(level =>
+            {
+                if (level != 0) throw new InvalidOperationException("Expected a PROC OFF request.");
+                Dispatcher.UIThread.Post(() =>
+                {
+                    Receive("PL050");
+                    readbackApplied.Set();
+                });
+                if (!readbackApplied.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("PROC readback was not applied.");
+                throw new InvalidDataException("PROC OFF not confirmed.");
+            }));
+            Turn(-1); Pump();
+            Assert(model.ProcessorLevel == 50 && model.StatusMessage.Contains("PROC", StringComparison.Ordinal),
+                "A failed PROC OFF discarded the newer confirmed radio level or hid the error.");
+        }
+        Console.WriteLine("PROC model and encoder checks passed.");
+    }
+    finally
+    {
+        cancellation.Cancel();
+        stateEvent.RemoveEventHandler(controller, listener);
+        model.Dispose();
+    }
+    return;
+}
+
 if (args.Contains("--split-auto-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
     var window = new MainWindow();
     var model = CreateIsolatedModel();
-    window.DataContext = model;
     window.Show();
+    Dispatcher.UIThread.RunJobs();
+    window.DataContext = model;
     var indicator = window.FindControl<TextBlock>("SplitIndicator")!;
     var type = typeof(MainViewModel);
     var connectionField = type.GetField("_catOperationsCancellation", PrivateInstance)!;
@@ -773,13 +1138,13 @@ if (args.Contains("--encoder-modifiers-only"))
             && Step(true, false, false, true) == 10 && Step(false, false, false, false) == 500,
             "Custom fast, slow, fine, or normal tuning did not use the correct step.");
         Poll(0x5C, 0x11);
-        Assert(model.EncoderDialText == "DIAL: Strojenie szybkie", "DIAL did not show a Windows-based assignment.");
+        Assert(model.EncoderDialText == "ENCODER: Strojenie szybkie", "ENCODER did not show a Windows-based assignment.");
         Poll(0x5B);
-        Assert(model.EncoderDialText == "DIAL: Głośność MAIN", "DIAL did not show the reassigned MAIN volume.");
+        Assert(model.EncoderDialText == "ENCODER: Głośność MAIN", "ENCODER did not show the reassigned MAIN volume.");
         Poll(0x5B, 0x10, 0x11, 0x12);
-        Assert(model.EncoderDialText == "DIAL: Głośność SUB", "DIAL did not show the reassigned SUB volume.");
+        Assert(model.EncoderDialText == "ENCODER: Głośność SUB", "ENCODER did not show the reassigned SUB volume.");
         Poll(0x5B, 0x41);
-        Assert(model.EncoderDialText == "DIAL: Nieaktywne", "Other keys did not block a Windows combination.");
+        Assert(model.EncoderDialText == "ENCODER: Nieaktywne", "Other keys did not block a Windows combination.");
 
         var saved = File.ReadAllText(settingsPath);
         Candidate(3, 10); Assign(3);
@@ -826,16 +1191,16 @@ if (args.Contains("--encoder-modifiers-only"))
             var clearOverride = typeof(MainViewModel).GetMethod("ClearEncoderOverrideFromApi", PrivateInstance)!;
             var overrideOutcome = setOverride.Invoke(volumeModel, new object[] { "sub.volume" })!;
             Assert((bool)overrideOutcome.GetType().GetProperty("Success")!.GetValue(overrideOutcome)!
-                && volumeModel.EncoderDialText == "DIAL: Głośność SUB",
+                && volumeModel.EncoderDialText == "ENCODER: Głośność SUB",
                 "The WebSocket-selected function was not shown in the DIAL footer.");
             PollVolume(0x5C, 0x11);
-            Assert(volumeModel.EncoderDialText == "DIAL: Strojenie szybkie",
+            Assert(volumeModel.EncoderDialText == "ENCODER: Strojenie szybkie",
                 "The temporary function hid an active keyboard modifier assignment.");
             PollVolume();
-            Assert(volumeModel.EncoderDialText == "DIAL: Głośność SUB",
+            Assert(volumeModel.EncoderDialText == "ENCODER: Głośność SUB",
                 "The temporary function was not restored in the DIAL footer after modifier release.");
             clearOverride.Invoke(volumeModel, null);
-            Assert(volumeModel.EncoderDialText == "DIAL: Strojenie",
+            Assert(volumeModel.EncoderDialText == "ENCODER: Strojenie",
                 "Clearing the temporary function did not restore the default DIAL footer text.");
             volumeModel.MainVolumeLevel = 100;
             volumeModel.SubVolumeLevel = 100;
@@ -871,7 +1236,7 @@ if (args.Contains("--encoder-modifiers-only"))
             && Step(false, true, false, true) == 0 && Step(false, false, false, false) == 750,
             "Clearing fast tuning did not disable its assignment or preserve normal tuning.");
         Poll(0x5C, 0x11);
-        Assert(model.EncoderDialText == "DIAL: Nieaktywne", "DIAL retained a cleared assignment.");
+        Assert(model.EncoderDialText == "ENCODER: Nieaktywne", "ENCODER retained a cleared assignment.");
         clearButtons[1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert(fields[1].Text == "Brak" && Step(false, false, true, true) == 0,
             "A second assignment could not be cleared.");
@@ -953,7 +1318,7 @@ if (args.Contains("--encoder-settings-only"))
         {
             Assert(legacy.EncoderShiftStepHz == "3000" && legacy.EncoderNormalStepHz == "250"
                 && legacy.EncoderAltStepHz == "5" && legacy.EncoderControlStepHz == "25"
-                && !legacy.DisableEncoderTuningForDataU && legacy.EncoderResolutionDivider == 100
+                && !legacy.DisableEncoderTuningForDataU && legacy.EncoderOsdEnabled && legacy.EncoderResolutionDivider == 100
                 && Step(legacy, false, true) == 25 && Step(legacy, true, true) == 5,
                 "Existing encoder step values were not retained.");
         }
@@ -980,6 +1345,7 @@ if (args.Contains("--encoder-settings-only"))
         var control = window.FindControl<TextBox>("EncoderControlStepInput")!;
         var shift = window.FindControl<TextBox>("EncoderShiftStepInput")!;
         var disableDataUEncoderTuning = window.FindControl<CheckBox>("DisableEncoderTuningForDataUCheckBox")!;
+        var encoderOsd = window.FindControl<CheckBox>("EncoderOsdEnabledCheckBox")!;
         var save = window.FindControl<Button>("SaveEncoderTuningButton")!;
         var colorSelector = window.FindControl<ComboBox>("TuneColorSelector")!;
         var tuningGrid = (Grid)normal.Parent!;
@@ -993,6 +1359,11 @@ if (args.Contains("--encoder-settings-only"))
             "Encoder step inputs did not show their defaults.");
         Assert(disableDataUEncoderTuning.IsChecked == false,
             "The DATA-U encoder tuning checkbox should default to unchecked.");
+        Assert(encoderOsd.IsChecked == true, "The encoder OSD checkbox should default to checked.");
+        encoderOsd.IsChecked = false;
+        Dispatcher.UIThread.RunJobs();
+        Assert(!model.EncoderOsdEnabled, "The OSD checkbox did not update its setting.");
+        encoderOsd.IsChecked = true;
         var dividerInput = window.FindControl<NumericUpDown>("EncoderResolutionDividerInput")!;
         Assert(dividerInput.Value == 100 && dividerInput.Minimum == 10 && dividerInput.Maximum == 1000,
             "The encoder divider input has incorrect defaults or bounds.");
@@ -1152,9 +1523,9 @@ if (args.Contains("--dial-only"))
             "DIAL was not centered in the footer.");
         LanguageService.SetLanguage(0, savePreference: false);
         refresh.Invoke(model, new object[] { new Func<int, bool>(key => key == 0x11) });
-        Assert(dial.Text == "DIAL: Strojenie wolne", "DIAL did not update from key state without encoder motion.");
+        Assert(dial.Text == "ENCODER: Strojenie wolne", "ENCODER did not update from key state without encoder motion.");
         refresh.Invoke(model, new object[] { new Func<int, bool>(key => key is 0x11 or 0x41) });
-        Assert(dial.Text == "DIAL: Nieaktywne", "DIAL did not detect another key during polling.");
+        Assert(dial.Text == "ENCODER: Nieaktywne", "ENCODER did not detect another key during polling.");
 
         foreach (var (index, cases) in new[]
         {
@@ -1182,7 +1553,7 @@ if (args.Contains("--dial-only"))
             })
             {
                 Update(alt, control, shift, other);
-                Assert(model.EncoderDialText == "DIAL: " + expected,
+                Assert(model.EncoderDialText == "ENCODER: " + expected,
                     $"Incorrect DIAL function for Alt={alt}, Ctrl={control}, Shift={shift}, other={other}.");
                 Assert(dial.Text == model.EncoderDialText, "The DIAL footer binding was not updated.");
             }
@@ -2256,8 +2627,11 @@ static MainViewModel CreateModelWithStores(object? callsignStore, object? encode
     for (var i = 0; i < names.Length; i++)
     {
         var type = assembly.GetType("FTX1Control.Services." + names[i])!;
-        args[i] = stores.FirstOrDefault(store => type.IsInstanceOfType(store))
-            ?? type.GetMethod("CreateDefault")!.Invoke(null, null)!;
+        var supplied = stores.FirstOrDefault(store => type.IsInstanceOfType(store));
+        args[i] = supplied ?? (i == 0
+            ? Activator.CreateInstance(type, Path.Combine(Path.GetTempPath(), "FTX1Control-tests",
+                Guid.NewGuid().ToString("N"), "cat-log-folder.txt"))!
+            : type.GetMethod("CreateDefault")!.Invoke(null, null)!);
     }
     args[4] = callsignStore ?? Activator.CreateInstance(assembly.GetType("FTX1Control.Services.CallsignSerialSettingsStore")!,
         Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "display.json"))!;
@@ -3316,122 +3690,164 @@ finally
 
 Console.WriteLine("Frequency refresh debounce checks passed.");
 
-var testRoot = Path.Combine(Path.GetTempPath(), "FTX1Control-log-check-" + Guid.NewGuid().ToString("N"));
-Directory.CreateDirectory(testRoot);
-var logModels = new List<MainViewModel>();
-MainViewModel CreateLogModel(string path)
-{
-    var model = CreateModel(path);
-    logModels.Add(model);
-    return model;
-}
-try
-{
-    var settingsPath = Path.Combine(testRoot, "settings", "cat-log-folder.txt");
-    var firstFolder = Path.Combine(testRoot, "first");
-    var secondFolder = Path.Combine(testRoot, "second");
-    Directory.CreateDirectory(firstFolder);
-    Directory.CreateDirectory(secondFolder);
-    var logField = typeof(MainViewModel).GetField("_catLogFilePath", PrivateInstance)!;
-    var logFrame = typeof(MainViewModel).GetMethod("OnCatFrameLogged", PrivateInstance)!;
+VerifyCatLogFolder();
 
+void VerifyCatLogFolder()
+{
+    var testRoot = Path.Combine(Path.GetTempPath(), "FTX1Control-log-check-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(testRoot);
+    var logModels = new List<MainViewModel>();
+    MainViewModel CreateLogModel(string path)
     {
-        var model = CreateLogModel(settingsPath);
-        Assert(!model.HasCatLogFolder && model.IsCatLogFolderUnset && logField.GetValue(model) is null,
-            "File logging is not disabled by default.");
-        logFrame.Invoke(model, new object[] { "[TX] FA;" });
-        Assert(!File.Exists(settingsPath) && Directory.GetFiles(firstFolder).Length == 0,
-            "A CAT frame created a file while file logging was disabled.");
+        var model = CreateModel(path);
+        logModels.Add(model);
+        return model;
+    }
+    try
+    {
+        var settingsPath = Path.Combine(testRoot, "settings", "cat-log-folder.txt");
+        var firstFolder = Path.Combine(testRoot, "first");
+        var secondFolder = Path.Combine(testRoot, "second");
+        Directory.CreateDirectory(firstFolder);
+        Directory.CreateDirectory(secondFolder);
+        var logField = typeof(MainViewModel).GetField("_catLogFilePath", PrivateInstance)!;
+        var logFrame = typeof(MainViewModel).GetMethod("OnCatFrameLogged", PrivateInstance)!;
 
-        model.SetCatLogFolder(firstFolder);
-        var firstLog = (string?)logField.GetValue(model);
-        Assert(model.CatLogFolder == firstFolder && model.HasCatLogFolder && !model.HasCatLogFileError
-            && firstLog is not null && File.Exists(firstLog), "Selecting a folder did not start file logging.");
-        logFrame.Invoke(model, new object[] { "[TX] FA;" });
-        Assert(File.ReadAllText(firstLog!).Contains("[TX] FA;", StringComparison.Ordinal),
-            "The CAT frame was not written to the selected folder.");
-
-        model.SetCatLogFolder("relative-folder");
-        Assert(model.HasCatLogFileError && model.CatLogFolder == firstFolder
-            && Equals(logField.GetValue(model), firstLog) && File.ReadAllText(settingsPath) == firstFolder,
-            "An invalid folder changed the active or saved logging destination.");
-        logFrame.Invoke(model, new object[] { "[TX] MD;" });
-        Assert(File.ReadAllText(firstLog!).Contains("[TX] MD;", StringComparison.Ordinal),
-            "A rejected folder stopped the previously active log.");
-
-        var settingsDirectory = Path.GetDirectoryName(settingsPath)!;
-        var savedSettingsDirectory = Path.Combine(testRoot, "saved-settings");
-        Directory.Move(settingsDirectory, savedSettingsDirectory);
-        File.WriteAllText(settingsDirectory, "not a directory");
-        try
         {
-            model.SetCatLogFolder(secondFolder);
+            var model = CreateIsolatedModel();
+            logModels.Add(model);
+            Assert(!model.HasCatLogFolder, "An isolated test model used the user's CAT log folder.");
+        }
+
+        {
+            var model = CreateLogModel(settingsPath);
+            Assert(!model.HasCatLogFolder && model.IsCatLogFolderUnset && logField.GetValue(model) is null,
+                "File logging is not disabled by default.");
+            logFrame.Invoke(model, new object[] { "[TX] FA;" });
+            Assert(!File.Exists(settingsPath) && Directory.GetFiles(firstFolder).Length == 0,
+                "A CAT frame created a file while file logging was disabled.");
+
+            model.SetCatLogFolder(firstFolder);
+            Assert(model.CatLogFolder == firstFolder && model.HasCatLogFolder && !model.HasCatLogFileError
+                && logField.GetValue(model) is null && Directory.GetFiles(firstFolder).Length == 0,
+                "Selecting a folder created an empty CAT log.");
+            logFrame.Invoke(model, new object[] { "[TX] FA;" });
+            var firstLog = (string?)logField.GetValue(model);
+            Assert(firstLog is not null && File.ReadAllText(firstLog).Contains("[TX] FA;", StringComparison.Ordinal),
+                "The CAT frame was not written to the selected folder.");
+
+            model.SetCatLogFolder("relative-folder");
             Assert(model.HasCatLogFileError && model.CatLogFolder == firstFolder
-                && Equals(logField.GetValue(model), firstLog),
-                "A settings write failure changed the active logging destination.");
+                && Equals(logField.GetValue(model), firstLog) && File.ReadAllText(settingsPath) == firstFolder,
+                "An invalid folder changed the active or saved logging destination.");
+            logFrame.Invoke(model, new object[] { "[TX] MD;" });
+            Assert(File.ReadAllText(firstLog!).Contains("[TX] MD;", StringComparison.Ordinal),
+                "A rejected folder stopped the previously active log.");
+
+            var settingsDirectory = Path.GetDirectoryName(settingsPath)!;
+            var savedSettingsDirectory = Path.Combine(testRoot, "saved-settings");
+            Directory.Move(settingsDirectory, savedSettingsDirectory);
+            File.WriteAllText(settingsDirectory, "not a directory");
+            try
+            {
+                model.SetCatLogFolder(secondFolder);
+                Assert(model.HasCatLogFileError && model.CatLogFolder == firstFolder
+                    && Equals(logField.GetValue(model), firstLog),
+                    "A settings write failure changed the active logging destination.");
+            }
+            finally
+            {
+                File.Delete(settingsDirectory);
+                Directory.Move(savedSettingsDirectory, settingsDirectory);
+            }
+            Assert(File.ReadAllText(settingsPath) == firstFolder,
+                "A settings write failure changed the saved logging destination.");
+
+            model.SetCatLogFolder(secondFolder);
+            Assert(logField.GetValue(model) is null && Directory.GetFiles(secondFolder).Length == 0,
+                "Changing folders created an empty CAT log.");
+            logFrame.Invoke(model, new object[] { "[TX] FB;" });
+            var secondLog = (string?)logField.GetValue(model);
+            Assert(secondLog is not null && File.ReadAllText(secondLog).Contains("[TX] FB;", StringComparison.Ordinal)
+                && !File.ReadAllText(firstLog!).Contains("[TX] FB;", StringComparison.Ordinal) && !model.HasCatLogFileError,
+                "Changing folders did not redirect subsequent CAT frames.");
         }
-        finally
+
         {
-            File.Delete(settingsDirectory);
-            Directory.Move(savedSettingsDirectory, settingsDirectory);
+            var model = CreateLogModel(settingsPath);
+            Assert(model.CatLogFolder == secondFolder && logField.GetValue(model) is null
+                && Directory.GetFiles(secondFolder).Length == 1, "Restart created an empty CAT log.");
+            logFrame.Invoke(model, new object[] { "[TX] MD;" });
+            var restartedLog = (string?)logField.GetValue(model);
+            Assert(restartedLog is not null && File.ReadAllText(restartedLog).Contains("[TX] MD;", StringComparison.Ordinal)
+                && Directory.GetFiles(secondFolder).Length == 2, "Restart did not create a new log on the first frame.");
+            model.SetCatLogFolder(null);
+            logFrame.Invoke(model, new object[] { "[TX] PC;" });
+            Assert(!model.HasCatLogFolder && logField.GetValue(model) is null
+                && !File.ReadAllText(restartedLog!).Contains("[TX] PC;", StringComparison.Ordinal),
+                "Disabling file logging did not stop subsequent writes.");
         }
-        Assert(File.ReadAllText(settingsPath) == firstFolder,
-            "A settings write failure changed the saved logging destination.");
 
-        model.SetCatLogFolder(secondFolder);
-        var secondLog = (string?)logField.GetValue(model);
-        logFrame.Invoke(model, new object[] { "[TX] FB;" });
-        Assert(secondLog is not null && File.ReadAllText(secondLog).Contains("[TX] FB;", StringComparison.Ordinal)
-            && !File.ReadAllText(firstLog!).Contains("[TX] FB;", StringComparison.Ordinal) && !model.HasCatLogFileError,
-            "Changing folders did not redirect subsequent CAT frames.");
+        {
+            var model = CreateLogModel(settingsPath);
+            Assert(!model.HasCatLogFolder && logField.GetValue(model) is null,
+                "The disabled setting was not restored on restart.");
+            var missingFolder = Path.Combine(testRoot, "missing");
+            model.SetCatLogFolder(missingFolder);
+            Assert(model.CatLogFolder == missingFolder && model.HasCatLogFileError && logField.GetValue(model) is null,
+                "A missing selected folder did not report a log creation error.");
+        }
+
+        {
+            var model = CreateLogModel(settingsPath);
+            Assert(model.HasCatLogFileError && logField.GetValue(model) is null,
+                "An unavailable saved folder did not report an error on restart.");
+            model.SetCatLogFolder(null);
+            Assert(!model.HasCatLogFileError, "Disabling file logging did not clear the error.");
+        }
+
+        if (args.Contains("--cat-log-only"))
+        {
+            var model = CreateLogModel(settingsPath);
+            var removedFolder = Path.Combine(testRoot, "removed");
+            Directory.CreateDirectory(removedFolder);
+            model.SetCatLogFolder(removedFolder);
+            Assert(!model.HasCatLogFileError && logField.GetValue(model) is null,
+                "An unused valid log folder was not accepted.");
+            Directory.Delete(removedFolder);
+            logFrame.Invoke(model, new object[] { "[TX] FA;" });
+            Dispatcher.UIThread.RunJobs();
+            Assert(model.HasCatLogFileError && logField.GetValue(model) is null,
+                "A first-write failure was not reported.");
+            Directory.CreateDirectory(removedFolder);
+            logFrame.Invoke(model, new object[] { "[TX] FB;" });
+            Assert(Directory.GetFiles(removedFolder).Length == 0,
+                "Logging resumed silently after a write failure.");
+            model.SetCatLogFolder(removedFolder);
+            logFrame.Invoke(model, new object[] { "[TX] PC;" });
+            var recoveredLog = (string?)logField.GetValue(model);
+            Assert(!model.HasCatLogFileError && recoveredLog is not null
+                && File.ReadAllText(recoveredLog).Contains("[TX] PC;", StringComparison.Ordinal),
+                "Reselecting the folder did not resume logging.");
+        }
+
+        var invalidParent = Path.Combine(testRoot, "not-a-directory");
+        File.WriteAllText(invalidParent, "test");
+        {
+            var model = CreateLogModel(Path.Combine(invalidParent, "settings.txt"));
+            model.SetCatLogFolder(firstFolder);
+            Assert(!model.HasCatLogFolder && model.HasCatLogFileError && logField.GetValue(model) is null,
+                "Failure to save the folder setting was not reported.");
+        }
     }
-
+    finally
     {
-        var model = CreateLogModel(settingsPath);
-        var restartedLog = (string?)logField.GetValue(model);
-        Assert(model.CatLogFolder == secondFolder && restartedLog is not null && File.Exists(restartedLog),
-            "The selected folder was not restored on restart.");
-        model.SetCatLogFolder(null);
-        logFrame.Invoke(model, new object[] { "[TX] PC;" });
-        Assert(!model.HasCatLogFolder && logField.GetValue(model) is null
-            && !File.ReadAllText(restartedLog!).Contains("[TX] PC;", StringComparison.Ordinal),
-            "Disabling file logging did not stop subsequent writes.");
+        foreach (var model in logModels) model.Dispose();
+        Directory.Delete(testRoot, recursive: true);
     }
 
-    {
-        var model = CreateLogModel(settingsPath);
-        Assert(!model.HasCatLogFolder && logField.GetValue(model) is null,
-            "The disabled setting was not restored on restart.");
-        var missingFolder = Path.Combine(testRoot, "missing");
-        model.SetCatLogFolder(missingFolder);
-        Assert(model.CatLogFolder == missingFolder && model.HasCatLogFileError && logField.GetValue(model) is null,
-            "A missing selected folder did not report a log creation error.");
-    }
-
-    {
-        var model = CreateLogModel(settingsPath);
-        Assert(model.HasCatLogFileError && logField.GetValue(model) is null,
-            "An unavailable saved folder did not report an error on restart.");
-        model.SetCatLogFolder(null);
-        Assert(!model.HasCatLogFileError, "Disabling file logging did not clear the error.");
-    }
-
-    var invalidParent = Path.Combine(testRoot, "not-a-directory");
-    File.WriteAllText(invalidParent, "test");
-    {
-        var model = CreateLogModel(Path.Combine(invalidParent, "settings.txt"));
-        model.SetCatLogFolder(firstFolder);
-        Assert(!model.HasCatLogFolder && model.HasCatLogFileError && logField.GetValue(model) is null,
-            "Failure to save the folder setting was not reported.");
-    }
+    Console.WriteLine("CAT log folder checks passed.");
 }
-finally
-{
-    foreach (var model in logModels) model.Dispose();
-    Directory.Delete(testRoot, recursive: true);
-}
-
-Console.WriteLine("CAT log folder checks passed.");
 
 var log4OmTestRoot = Path.Combine(Path.GetTempPath(), "FTX1Control-log4om-check-" + Guid.NewGuid().ToString("N"));
 var log4OmPath = Path.Combine(log4OmTestRoot, "log4om.json");
@@ -3740,4 +4156,19 @@ sealed class FakeEncoderStream : Stream
         }
         return crc;
     }
+}
+
+static class OsdNativeChecks
+{
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    public readonly record struct Point(int X, int Y);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    public static extern IntPtr WindowFromPoint(Point point);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    public static extern IntPtr GetWindowLongPtr(IntPtr window, int index);
 }

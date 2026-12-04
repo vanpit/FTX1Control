@@ -26,7 +26,8 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     int EncoderOverrideTimeoutSeconds = 3,
     bool DisableEncoderTuningForDataU = false,
     int ResolutionDivider = 100,
-    int CatTuningIntervalMilliseconds = 50);
+    int CatTuningIntervalMilliseconds = 50,
+    bool EncoderOsdEnabled = true);
 
 internal sealed class EncoderTuningSettingsStore
 {

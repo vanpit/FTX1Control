@@ -138,6 +138,8 @@ internal static class RadioApiProtocol
         if (previous.DigitalNoiseReductionLevel != current.DigitalNoiseReductionLevel) changed.Add("digitalNoiseReductionLevel", current.DigitalNoiseReductionLevel);
         if (previous.DigitalNoiseReductionEnabled != current.DigitalNoiseReductionEnabled) changed.Add("digitalNoiseReductionEnabled", current.DigitalNoiseReductionEnabled);
         if (previous.DLevel != current.DLevel) changed.Add("dLevel", current.DLevel);
+        if (previous.ProcessorLevel != current.ProcessorLevel) changed.Add("processorLevel", current.ProcessorLevel);
+        if (previous.ProcessorEnabled != current.ProcessorEnabled) changed.Add("processorEnabled", current.ProcessorEnabled);
         if (previous.PinnedCallSign != current.PinnedCallSign) changed.Add("pinnedCallSign", current.PinnedCallSign);
         if (previous.PinnedFrequencyValue != current.PinnedFrequencyValue) changed.Add("pinnedFrequencyValue", current.PinnedFrequencyValue);
         if (previous.PinnedFrequencySelected != current.PinnedFrequencySelected) changed.Add("pinnedFrequencySelected", current.PinnedFrequencySelected);

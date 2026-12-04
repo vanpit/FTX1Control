@@ -65,9 +65,13 @@ public partial class MainViewModel : ViewModelBase
         private set => SetProperty(ref _isEncoderAvailable, value);
     }
 
-    public string EncoderDialText => "DIAL: " + (_encoderDialAction switch
+    internal event Action<string>? EncoderFunctionUsed;
+
+    public string EncoderDialText => "ENCODER: " + GetEncoderActionDisplayName(_encoderDialAction, _encoderOverrideFunction);
+
+    private static string GetEncoderActionDisplayName(EncoderAction action, string? overrideFunction) => action switch
     {
-        EncoderAction.Normal => _encoderOverrideFunction is { } function
+        EncoderAction.Normal => overrideFunction is { } function
             ? GetEncoderOverrideDisplayName(function)
             : Localize("Strojenie", "Tuning"),
         EncoderAction.Slow => Localize("Strojenie wolne", "Slow tuning"),
@@ -76,7 +80,7 @@ public partial class MainViewModel : ViewModelBase
         EncoderAction.MainVolume => Localize("Głośność MAIN", "MAIN volume"),
         EncoderAction.SubVolume => Localize("Głośność SUB", "SUB volume"),
         _ => Localize("Nieaktywne", "Inactive")
-    });
+    };
 
     private static string GetEncoderOverrideDisplayName(string function) => function switch
     {
@@ -90,6 +94,7 @@ public partial class MainViewModel : ViewModelBase
         "nb.level" => Localize("Poziom NB", "NB level"),
         "dnr.level" => Localize("Poziom DNR", "DNR level"),
         "dLevel" => "D-LEVEL",
+        "proc.level" => Localize("Poziom PROC", "PROC level"),
         "pinnedFrequency.select" => Localize("Przypięte częstotliwości", "Pinned frequencies"),
         _ => Localize("Strojenie", "Tuning")
     };
@@ -108,6 +113,9 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _disableEncoderTuningForDataU;
+
+    [ObservableProperty]
+    private bool _encoderOsdEnabled = true;
 
     [ObservableProperty]
     private int _encoderOverrideTimeoutSeconds = 3;
@@ -220,6 +228,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly Func<int, int, char, int> _setAndReadFrequencyAndMode;
     private readonly Action<int, int> _setEncoderFrequency;
     private readonly Action<int, int> _setAudioGain;
+    private readonly Action<int> _setProcessorLevel;
     private readonly RotaryEncoderConnection _rotaryEncoder;
     private readonly ConnectionSettingsStore _connectionSettingsStore = ConnectionSettingsStore.CreateDefault();
     private readonly CatLogSettingsStore _catLogSettingsStore;
@@ -255,6 +264,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly object _catLogFileSync = new();
     private string? _catLogFilePath;
     private string? _catLogFolder;
+    private bool _catLogFileFailed;
     private int _catLogFileGeneration;
     private CancellationTokenSource? _transmitMeterPollingCancellation;
     private CancellationTokenSource? _transmitMeterRequestCancellation;
@@ -271,6 +281,11 @@ public partial class MainViewModel : ViewModelBase
     private bool _frequencyRfPowerRefreshPending;
     private int _frequencyReceiverLevelRefreshMask;
     private readonly int[] _receiverLevelVersions = new int[4];
+    private int? _pendingProcessorLevel;
+    private int? _sendingProcessorLevel;
+    private bool _processorChangeRunning;
+    private int _processorLevelVersion;
+    private long _processorAdjustmentGeneration;
     private Task<bool>? _disconnectTask;
     private string? _catTimeoutMessage;
     private bool _isDisposed;
@@ -466,6 +481,12 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private int? _digitalNoiseReductionLevel;
+
+    [ObservableProperty]
+    private int? _processorLevel;
+
+    [ObservableProperty]
+    private bool? _processorEnabled;
 
     [ObservableProperty]
     private bool _isDigitalNoiseReductionUpdating;
@@ -1005,6 +1026,7 @@ public partial class MainViewModel : ViewModelBase
         _setAndReadFrequencyAndMode = _cat.SetAndReadFrequencyAndMode;
         _setEncoderFrequency = _cat.SetFrequencyNoReadback;
         _setAudioGain = setAudioGain ?? _cat.SetAudioGain;
+        _setProcessorLevel = _cat.SetProcessorLevel;
         _catLogSettingsStore = catLogSettingsStore;
         _hfPowerWarningSettingsStore = hfPowerWarningSettingsStore;
         _log4OmSettingsStore = log4OmSettingsStore;
@@ -1027,6 +1049,7 @@ public partial class MainViewModel : ViewModelBase
             _encoderAltStepHz = _encoderTuningSettings.AltHz.ToString(CultureInfo.InvariantCulture);
             _encoderControlStepHz = _encoderTuningSettings.ControlHz.ToString(CultureInfo.InvariantCulture);
             _disableEncoderTuningForDataU = _encoderTuningSettings.DisableEncoderTuningForDataU;
+            _encoderOsdEnabled = _encoderTuningSettings.EncoderOsdEnabled;
             _encoderOverrideTimeoutSeconds = _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException or JsonException)
@@ -1120,7 +1143,7 @@ public partial class MainViewModel : ViewModelBase
             _catLogFolder = _catLogSettingsStore.Load();
             if (_catLogFolder is not null)
             {
-                InitializeCatLogFile(_catLogFolder);
+                ValidateCatLogFolder(_catLogFolder);
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException or ArgumentException or NotSupportedException)
@@ -1237,6 +1260,22 @@ public partial class MainViewModel : ViewModelBase
         {
             Trace.TraceError($"Unable to save DATA-U encoder tuning setting: {exception}");
             EncoderTuningSettingsError = $"Nie można zapisać ustawień strojenia enkodera: {exception.Message}";
+        }
+    }
+
+    partial void OnEncoderOsdEnabledChanged(bool value)
+    {
+        var settings = _encoderTuningSettings with { EncoderOsdEnabled = value };
+        _encoderTuningSettings = settings;
+        try
+        {
+            _encoderTuningSettingsStore.Save(settings);
+            EncoderTuningSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save encoder OSD setting: {exception}");
+            EncoderTuningSettingsError = $"Nie można zapisać ustawienia OSD enkodera: {exception.Message}";
         }
     }
 
@@ -1509,10 +1548,11 @@ public partial class MainViewModel : ViewModelBase
             _catLogFileGeneration++;
             _catLogFilePath = null;
             _catLogFolder = folder;
+            _catLogFileFailed = false;
             CatLogFileError = string.Empty;
             if (folder is not null)
             {
-                InitializeCatLogFile(folder);
+                ValidateCatLogFolder(folder);
             }
         }
 
@@ -1521,19 +1561,17 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsCatLogFolderUnset));
     }
 
-    private void InitializeCatLogFile(string directory)
+    private void ValidateCatLogFolder(string directory)
     {
         try
         {
-            var path = Path.Combine(directory, $"CAT_{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fffffff}_{Guid.NewGuid():N}.txt");
-            using (new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
-            {
-            }
-            _catLogFilePath = path;
+            if (!Directory.Exists(directory))
+                throw new DirectoryNotFoundException($"Folder logów CAT nie istnieje lub jest niedostępny: {directory}");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException or ArgumentException or NotSupportedException)
         {
-            Trace.TraceError($"Unable to create CAT log file: {exception}");
+            _catLogFileFailed = true;
+            Trace.TraceError($"Unable to access CAT log folder: {exception}");
             CatLogFileError = $"Nie można utworzyć pliku logu CAT: {exception.Message}";
         }
     }
@@ -2091,6 +2129,7 @@ public partial class MainViewModel : ViewModelBase
                     _ = RequestDLevelForCurrentFrequencyAsync();
                     _ = RequestNoiseControlLevelsForCurrentFrequencyAsync();
                     _ = RefreshReceiverLevelsAsync(3);
+                    _ = RequestProcessorStateAsync();
                     try
                     {
                         var settings = new ConnectionSettings(portName, baudRate);
@@ -2212,6 +2251,109 @@ public partial class MainViewModel : ViewModelBase
 
     [RelayCommand]
     private Task IncreaseDLevelAsync() => ChangeDLevelAsync(0.5m);
+
+    private async Task RequestProcessorStateAsync()
+    {
+        var connection = _catOperationsCancellation;
+        if (connection is null) return;
+        foreach (var request in new Action[] { _cat.RequestProcessorEnabled, _cat.RequestProcessorLevel })
+        {
+            try
+            {
+                await RunCatAsync(request);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+                or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+            {
+                if (ReferenceEquals(connection, _catOperationsCancellation))
+                    SetStatusError($"Nie udało się odczytać stanu PROC: {exception.Message}");
+            }
+        }
+    }
+
+    private bool CanAdjustProcessorLevel => IsConnected && ProcessorLevel is >= 0 and <= 100
+        && (TransmitVfo == 0 ? _mainModeCode : TransmitVfo == 1 ? _subModeCode : null) is '1' or '2';
+
+    private void AdjustProcessorLevel(int steps)
+    {
+        if (!CanAdjustProcessorLevel || steps == 0) return;
+        var current = _pendingProcessorLevel ?? _sendingProcessorLevel ?? ProcessorLevel!.Value;
+        var target = Math.Clamp(current + Math.Sign(steps), 0, 100);
+        if (target == current) return;
+        _pendingProcessorLevel = target;
+        if (!_processorChangeRunning) _ = SendProcessorLevelChangesAsync();
+    }
+
+    private void CancelPendingProcessorAdjustment()
+    {
+        _pendingProcessorLevel = null;
+        _sendingProcessorLevel = null;
+        _processorAdjustmentGeneration++;
+    }
+
+    private async Task SendProcessorLevelChangesAsync()
+    {
+        _processorChangeRunning = true;
+        var connection = _catOperationsCancellation;
+        var lastWriteVersion = _processorLevelVersion;
+        try
+        {
+            while (_pendingProcessorLevel is not null && connection is not null)
+            {
+                await Task.Delay(40, connection.Token);
+                if (!ReferenceEquals(connection, _catOperationsCancellation) || !CanAdjustProcessorLevel
+                    || _pendingProcessorLevel is null)
+                    break;
+                var target = _pendingProcessorLevel.Value;
+                _pendingProcessorLevel = null;
+                _sendingProcessorLevel = target;
+                var version = _processorLevelVersion;
+                lastWriteVersion = version;
+                var generation = _processorAdjustmentGeneration;
+                try
+                {
+                    await RunCatAsync(() => { _setProcessorLevel(target); return true; }, canExecute: () =>
+                        ReferenceEquals(connection, _catOperationsCancellation)
+                        && generation == _processorAdjustmentGeneration && CanAdjustProcessorLevel);
+                }
+                catch (OperationCanceledException) when (ReferenceEquals(connection, _catOperationsCancellation)
+                    && !connection.IsCancellationRequested && generation != _processorAdjustmentGeneration)
+                {
+                    _sendingProcessorLevel = null;
+                    continue;
+                }
+                if (!ReferenceEquals(connection, _catOperationsCancellation)) return;
+                if (generation == _processorAdjustmentGeneration && version == _processorLevelVersion)
+                    ProcessorLevel = target;
+                _sendingProcessorLevel = null;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                if (lastWriteVersion == _processorLevelVersion) ProcessorLevel = null;
+                SetStatusError($"Nie udało się ustawić poziomu PROC: {exception.Message}");
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                CancelPendingProcessorAdjustment();
+                _sendingProcessorLevel = null;
+                _processorChangeRunning = false;
+            }
+        }
+    }
 
     [RelayCommand]
     private Task DecreaseDLevelAsync() => ChangeDLevelAsync(-0.5m);
@@ -2718,16 +2860,30 @@ public partial class MainViewModel : ViewModelBase
         {
             var singleLineFrame = frame.Replace("\r", "\\r").Replace("\n", "\\n");
             var line = $"{DateTime.Now:HH:mm:ss.fff} {DescribeCatFrame(singleLineFrame)}";
-            if (_catLogFilePath is not null)
+            if (_catLogFolder is not null && !_catLogFileFailed)
             {
                 try
                 {
-                    File.AppendAllText(_catLogFilePath, line + Environment.NewLine);
+                    if (_catLogFilePath is null)
+                    {
+                        var path = Path.Combine(_catLogFolder, $"CAT_{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fffffff}_{Guid.NewGuid():N}.txt");
+                        using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+                        using (var writer = new StreamWriter(stream))
+                        {
+                            writer.WriteLine(line);
+                        }
+                        _catLogFilePath = path;
+                    }
+                    else
+                    {
+                        File.AppendAllText(_catLogFilePath, line + Environment.NewLine);
+                    }
                 }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException or ArgumentException or NotSupportedException)
                 {
                     Trace.TraceError($"Unable to write CAT log file: {exception}");
                     _catLogFilePath = null;
+                    _catLogFileFailed = true;
                     var generation = _catLogFileGeneration;
                     Dispatcher.UIThread.Post(() =>
                     {
@@ -2855,6 +3011,17 @@ public partial class MainViewModel : ViewModelBase
         if (CatSerialConnection.TryParseDLevel(message, out var dLevel))
         {
             return $"{frame} — D-LEVEL: {dLevel:+0.0;-0.0;+0.0} dB";
+        }
+
+        if (CatSerialConnection.TryParseProcessorLevel(message, out var processorLevel))
+        {
+            return $"{frame} — {Localize("poziom PROC", "PROC level")}: {processorLevel}";
+        }
+
+        if (CatSerialConnection.TryParseProcessorEnabled(message, out var processorEnabled))
+        {
+            var state = processorEnabled ? Localize("włączony", "on") : Localize("wyłączony", "off");
+            return $"{frame} — {Localize("stan PROC", "PROC state")}: {state}";
         }
 
         if (CatSerialConnection.TryParseNoiseControlLevel(message, "NL", out var noiseBlankerLevel))
@@ -3092,6 +3259,23 @@ public partial class MainViewModel : ViewModelBase
                 }
 
                 DLevel = level;
+                return;
+            }
+
+            if (message.StartsWith("PL", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!CatSerialConnection.TryParseProcessorLevel(message, out var level))
+                    throw new InvalidDataException($"Nieoczekiwana ramka CAT poziomu PROC: {message};");
+                _processorLevelVersion++;
+                ProcessorLevel = level;
+                return;
+            }
+
+            if (message.StartsWith("PR0", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!CatSerialConnection.TryParseProcessorEnabled(message, out var enabled))
+                    throw new InvalidDataException($"Nieoczekiwana ramka CAT stanu PROC: {message};");
+                ProcessorEnabled = enabled;
                 return;
             }
 
@@ -3551,6 +3735,11 @@ public partial class MainViewModel : ViewModelBase
         DLevel = null;
         NoiseBlankerLevel = null;
         DigitalNoiseReductionLevel = null;
+        ProcessorLevel = null;
+        ProcessorEnabled = null;
+        _pendingProcessorLevel = null;
+        _sendingProcessorLevel = null;
+        _processorChangeRunning = false;
         SelectedTuningSpeed = -1;
         IsPeakMeterDetector = null;
         MainFrequencyDisplay = "--";
@@ -3731,6 +3920,8 @@ public partial class MainViewModel : ViewModelBase
 
         RefreshNoiseWarnings();
         if (modeChanged && IsConnected) ScheduleFrequencyRefresh(vfo);
+        if (!CanAdjustProcessorLevel) CancelPendingProcessorAdjustment();
+        CancelEncoderOverrideIfUnavailable();
         UpdateRfPowerContext();
         PublishRadioApiStateChanged();
     }
@@ -4276,16 +4467,18 @@ public partial class MainViewModel : ViewModelBase
     {
         if (steps == 0) return;
         var action = GetEncoderAction(MakeEncoderModifiers(altPressed, controlPressed, shiftPressed, windowsPressed), otherKeyPressed);
+        string? overrideFunction = null;
         if (action == EncoderAction.MainVolume)
             AdjustEncoderVolume(0, steps);
         else if (action == EncoderAction.SubVolume)
             AdjustEncoderVolume(1, steps);
         else if (action != EncoderAction.Disabled)
         {
-            if (action == EncoderAction.Normal && TryHandleEncoderOverride(steps))
-                return;
-            OnEncoderMotion(steps, GetEncoderStepHz(altPressed, controlPressed, shiftPressed, windowsPressed));
+            if (action != EncoderAction.Normal || !TryHandleEncoderOverrideWithFunction(steps, out overrideFunction))
+                OnEncoderMotion(steps, GetEncoderStepForAction(action));
         }
+        if (action != EncoderAction.Disabled && EncoderOsdEnabled)
+            EncoderFunctionUsed?.Invoke(GetEncoderActionDisplayName(action, overrideFunction));
     }
 
     private void SetEncoderAvailability(bool available)
@@ -4343,9 +4536,10 @@ public partial class MainViewModel : ViewModelBase
 
     private static readonly int[] EncoderTxPowerPositions = [5, 10, 15, 20, 25, 30, 50, 100];
 
-    private bool TryHandleEncoderOverride(int steps)
+    private bool TryHandleEncoderOverride(int steps) => TryHandleEncoderOverrideWithFunction(steps, out _);
+
+    private bool TryHandleEncoderOverrideWithFunction(int steps, out string? function)
     {
-        string? function;
         lock (_encoderOverrideGate)
         {
             function = _encoderOverrideFunction;
@@ -4385,6 +4579,9 @@ public partial class MainViewModel : ViewModelBase
                 break;
             case "dLevel":
                 _ = ChangeDLevelAsync(Math.Sign(steps) * 0.5m);
+                break;
+            case "proc.level":
+                AdjustProcessorLevel(steps);
                 break;
             case "pinnedFrequency.select":
                 SelectNextPinnedFrequency(steps);
@@ -5195,7 +5392,9 @@ public partial class MainViewModel : ViewModelBase
         PinnedFrequencySelected: GetRadioApiSelectedPinnedFrequency() is not null,
         PinnedFrequencyCount: IsConnected && TransmitVfo is 0 or 1 ? GetPinnedFrequencies(TransmitVfo.Value).Count : null,
         PinnedFrequencyRevision: IsConnected && TransmitVfo is 0 or 1 ? _pinnedFrequencyRevisions[TransmitVfo.Value] : null,
-        PinnedFrequencyValue: GetRadioApiPinnedFrequencyValue());
+        PinnedFrequencyValue: GetRadioApiPinnedFrequencyValue(),
+        ProcessorLevel: IsConnected ? ProcessorLevel : null,
+        ProcessorEnabled: IsConnected ? ProcessorEnabled : null);
 
     private void PublishRadioApiStateChanged() =>
         _radioApiController?.NotifyStateChanged(GetRadioApiState());
@@ -5241,6 +5440,7 @@ public partial class MainViewModel : ViewModelBase
         "nb.level" => IsConnected && NoiseBlankerLevel is not null,
         "dnr.level" => IsConnected && DigitalNoiseReductionLevel is not null,
         "dLevel" => IsConnected && DLevel is not null,
+        "proc.level" => CanAdjustProcessorLevel,
         "pinnedFrequency.select" => IsConnected && TransmitVfo is 0 or 1,
         _ => false
     };
@@ -5582,6 +5782,11 @@ public partial class MainViewModel : ViewModelBase
             SubRfGainLevel = null;
             MainSquelchLevel = null;
             SubSquelchLevel = null;
+            ProcessorLevel = null;
+            ProcessorEnabled = null;
+            CancelPendingProcessorAdjustment();
+            _sendingProcessorLevel = null;
+            _processorChangeRunning = false;
         }
         OnPropertyChanged(nameof(TransmitAmateurBand));
         OnPropertyChanged(nameof(ConnectButtonText));
@@ -5633,6 +5838,19 @@ public partial class MainViewModel : ViewModelBase
     partial void OnDigitalNoiseReductionLevelChanged(int? value)
     {
         RefreshNoiseControlLevels();
+        CancelEncoderOverrideIfUnavailable();
+        PublishRadioApiStateChanged();
+    }
+
+    partial void OnProcessorLevelChanged(int? value)
+    {
+        if (value is not (>= 0 and <= 100)) CancelPendingProcessorAdjustment();
+        CancelEncoderOverrideIfUnavailable();
+        PublishRadioApiStateChanged();
+    }
+
+    partial void OnProcessorEnabledChanged(bool? value)
+    {
         CancelEncoderOverrideIfUnavailable();
         PublishRadioApiStateChanged();
     }
@@ -5822,6 +6040,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(SubFrequencyFontSize));
         OnPropertyChanged(nameof(TransmitAmateurBand));
         UpdateCallsignSerial();
+        if (!CanAdjustProcessorLevel) CancelPendingProcessorAdjustment();
         CancelEncoderOverrideIfUnavailable();
         PublishRadioApiStateChanged();
         RefreshAntennaTuning();

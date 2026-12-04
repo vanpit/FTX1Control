@@ -1,6 +1,7 @@
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using FTX1Control.Services;
 using FTX1Control.ViewModels;
 using FTX1Control.Views;
 
@@ -17,10 +18,16 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            var viewModel = new MainViewModel();
             desktop.MainWindow = new MainWindow
             {
-                DataContext = new MainViewModel(),
+                DataContext = viewModel,
             };
+            if (System.OperatingSystem.IsWindows())
+            {
+                var encoderOsd = new EncoderOsdService(viewModel);
+                desktop.MainWindow.Closed += (_, _) => encoderOsd.Dispose();
+            }
         }
 
         base.OnFrameworkInitializationCompleted();

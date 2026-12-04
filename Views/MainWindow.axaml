@@ -650,6 +650,9 @@
                                 <TextBlock Text="{Binding EncoderModifiersError}" IsVisible="{Binding HasEncoderModifiersError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <Border Height="1" Background="#40515D" />
                                 <TextBlock Text="{DynamicResource EncoderTuningSettings}" FontSize="13" FontWeight="Bold" Foreground="#8ECFF5" TextWrapping="Wrap" />
+                                <CheckBox x:Name="EncoderOsdEnabledCheckBox"
+                                          Content="{DynamicResource EncoderOsdEnabled}"
+                                          IsChecked="{Binding EncoderOsdEnabled, Mode=TwoWay}" />
                                 <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
                                     <TextBlock Text="{DynamicResource EncoderResolutionDivider}" VerticalAlignment="Center" TextWrapping="Wrap" />
                                     <NumericUpDown x:Name="EncoderResolutionDividerInput" Grid.Column="1"

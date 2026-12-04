@@ -623,6 +623,108 @@ foreach (var sendDatagram in new[] { false, true })
 }
 
 {
+    var (connection, port, received) = Create();
+    using (connection)
+    {
+        port.AfterWrite = frame =>
+        {
+            if (frame == "PL;") _ = port.Inject("PL000;PL100;");
+            if (frame == "PR0;") _ = port.Inject("PR00;PR01;PR02;");
+        };
+        await Task.Run(connection.RequestProcessorLevel);
+        await Task.Run(connection.RequestProcessorEnabled);
+        await WaitFor(() => { lock (received) return received.Count >= 5; });
+        lock (received)
+            Assert(received.SequenceEqual(new[] { "PL000", "PL100", "PR00", "PR01", "PR02" }),
+                "Initial and unsolicited PROC frames were not dispatched in wire order.");
+        Assert(port.Writes.TakeLast(2).SequenceEqual(new[] { "PL;", "PR0;" }),
+            "PROC initialization sent a setting command.");
+        Assert(CatSerialConnection.TryParseProcessorLevel("PL000", out var zero) && zero == 0
+            && CatSerialConnection.TryParseProcessorLevel("PL100", out var max) && max == 100
+            && !CatSerialConnection.TryParseProcessorLevel("PL101", out _)
+            && !CatSerialConnection.TryParseProcessorLevel("PL-01", out _)
+            && CatSerialConnection.TryParseProcessorEnabled("PR00", out var off) && !off
+            && CatSerialConnection.TryParseProcessorEnabled("PR01", out var on) && on
+            && CatSerialConnection.TryParseProcessorEnabled("PR02", out var documentedOn) && documentedOn
+            && !CatSerialConnection.TryParseProcessorEnabled("PR12", out _)
+            && !CatSerialConnection.TryParseProcessorEnabled("PR03", out _),
+            "PROC CAT parsing did not validate the level boundaries and PR selector.");
+        connection.SetProcessorLevel(1);
+        connection.SetProcessorLevel(100);
+        Assert(port.Writes.TakeLast(2).SequenceEqual(new[] { "PL001;", "PL100;" }),
+            "PROC level writes used incorrect CAT frames.");
+        foreach (var invalid in new[] { -1, 101 })
+        {
+            try { connection.SetProcessorLevel(invalid); throw new InvalidOperationException("Invalid PROC level accepted."); }
+            catch (ArgumentOutOfRangeException) { }
+        }
+        port.AfterWrite = frame =>
+        {
+            if (frame == "PL;") _ = port.Inject("PL101;");
+            if (frame == "PR0;") _ = port.Inject("PR03;");
+        };
+        foreach (var request in new Action[] { connection.RequestProcessorLevel, connection.RequestProcessorEnabled })
+        {
+            try { await Task.Run(request); throw new InvalidOperationException("Invalid PROC readback accepted."); }
+            catch (System.IO.InvalidDataException) { }
+        }
+        lock (received) Assert(received.Count == 5, "Invalid PROC readbacks were published.");
+        connection.Disconnect();
+        connection.Connect("COM1", 4800);
+        connection.EnableAutoInformation();
+        var reconnect = SerialPort.Last;
+        reconnect.AfterWrite = frame =>
+        {
+            if (frame == "PL;") _ = reconnect.Inject("PL045;");
+            if (frame == "PR0;") _ = reconnect.Inject("PR02;");
+        };
+        await Task.Run(connection.RequestProcessorLevel);
+        await Task.Run(connection.RequestProcessorEnabled);
+        await WaitFor(() => { lock (received) return received.Count >= 7; });
+        lock (received) Assert(received.TakeLast(2).SequenceEqual(new[] { "PL045", "PR02" }),
+            "PROC did not resynchronize on reconnect.");
+    }
+}
+
+{
+    var (connection, port, received) = Create();
+    using (connection)
+    {
+        port.AfterWrite = frame =>
+        {
+            if (frame == "PL;") _ = port.Inject("PL000;");
+        };
+        await Task.Run(() => connection.SetProcessorLevel(0));
+        Assert(port.Writes.TakeLast(2).SequenceEqual(new[] { "PR00;", "PL;" }),
+            "PROC OFF did not use the observed switch value followed by a level readback.");
+        await WaitFor(() => { lock (received) return received.Contains("PL000"); });
+
+        port.AfterWrite = frame =>
+        {
+            if (frame == "PL;") _ = port.Inject("PL050;");
+        };
+        try
+        {
+            await Task.Run(() => connection.SetProcessorLevel(0));
+            throw new InvalidOperationException("Unapplied PROC OFF was accepted.");
+        }
+        catch (System.IO.InvalidDataException) { }
+        await WaitFor(() => { lock (received) return received.Contains("PL050"); });
+
+        port.AfterWrite = frame =>
+        {
+            if (frame == "PR00;") _ = port.Inject("?;");
+        };
+        try
+        {
+            await Task.Run(() => connection.SetProcessorLevel(0));
+            throw new InvalidOperationException("Rejected PROC OFF was accepted.");
+        }
+        catch (System.IO.InvalidDataException) { }
+    }
+}
+
+{
     var (connection, port, _) = Create();
     using (connection)
     {

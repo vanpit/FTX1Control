@@ -1,0 +1,30 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="FTX1Control.Views.EncoderOsdWindow"
+        Width="320" Height="88"
+        CanResize="False" WindowDecorations="None"
+        ShowInTaskbar="False" ShowActivated="False" Topmost="True"
+        Background="Transparent" TransparencyLevelHint="Transparent"
+        WindowStartupLocation="Manual" IsHitTestVisible="False">
+    <Border x:Name="OsdPanel" Background="#F2161D25" BorderBrush="#73879B"
+            BorderThickness="1" CornerRadius="16" Opacity="0">
+        <Border.Transitions>
+            <Transitions>
+                <DoubleTransition Property="Opacity" Duration="0:0:0.14" />
+            </Transitions>
+        </Border.Transitions>
+        <Grid ColumnDefinitions="54,*" ColumnSpacing="16" Margin="20,12">
+            <Canvas Width="48" Height="48" VerticalAlignment="Center">
+                <Ellipse Width="42" Height="42" Canvas.Left="3" Canvas.Top="3"
+                         Stroke="#8ECFF5" StrokeThickness="3" />
+                <Line StartPoint="24,24" EndPoint="32,13"
+                      Stroke="#8ECFF5" StrokeThickness="3" StrokeLineCap="Round" />
+            </Canvas>
+            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
+                <TextBlock Text="ENCODER" FontSize="11" Foreground="#A1B2C5" />
+                <TextBlock x:Name="FunctionName" FontSize="20" FontWeight="SemiBold"
+                           Foreground="#EDF3F9" TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+        </Grid>
+    </Border>
+</Window>

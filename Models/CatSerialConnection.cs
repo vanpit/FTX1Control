@@ -44,7 +44,7 @@ public sealed class CatSerialConnection : IDisposable
         public required string Command { get; init; }
         public required string ExpectedPrefix { get; init; }
         public bool AllowRejected { get; init; }
-        public bool DispatchSplitResponse { get; init; }
+        public Func<string, bool>? DispatchResponse { get; init; }
         public string? Response { get; set; }
         public Exception? Error { get; set; }
         public Stopwatch Stopwatch { get; } = Stopwatch.StartNew();
@@ -380,7 +380,7 @@ public sealed class CatSerialConnection : IDisposable
     {
         lock (_sync)
         {
-            var response = Query("ST;", dispatchSplitResponse: true);
+            var response = Query("ST;", dispatchResponse: message => TryParseSplitState(message, out _));
             if (!TryParseSplitState(response, out _))
             {
                 throw new InvalidDataException($"Unexpected CAT SPLIT response: {response};");
@@ -437,6 +437,65 @@ public sealed class CatSerialConnection : IDisposable
         lock (_sync)
         {
             DispatchAutoInformation(Query("SS04;"));
+        }
+    }
+
+    public void RequestProcessorLevel()
+    {
+        lock (_sync)
+        {
+            var response = Query("PL;", dispatchResponse: message => TryParseProcessorLevel(message, out _));
+            if (!TryParseProcessorLevel(response, out _))
+                throw new InvalidDataException($"Nieoczekiwana odpowiedź CAT poziomu PROC: {response};");
+        }
+    }
+
+    public void RequestProcessorEnabled()
+    {
+        lock (_sync)
+        {
+            var response = Query("PR0;", dispatchResponse: message => TryParseProcessorEnabled(message, out _));
+            if (!TryParseProcessorEnabled(response, out _))
+                throw new InvalidDataException($"Nieoczekiwana odpowiedź CAT stanu PROC: {response};");
+        }
+    }
+
+    public static bool TryParseProcessorLevel(string response, out int level)
+    {
+        level = 0;
+        return response.Length == 5
+            && response.StartsWith("PL", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(response.AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out level)
+            && level is >= 0 and <= 100;
+    }
+
+    public static bool TryParseProcessorEnabled(string response, out bool enabled)
+    {
+        enabled = false;
+        if (response.Length != 4 || !response.StartsWith("PR0", StringComparison.OrdinalIgnoreCase)
+            || response[3] is not ('0' or '1' or '2'))
+            return false;
+        enabled = response[3] is '1' or '2';
+        return true;
+    }
+
+    public void SetProcessorLevel(int level)
+    {
+        if (level is < 0 or > 100)
+            throw new ArgumentOutOfRangeException(nameof(level), "PROC level must be between 0 and 100.");
+
+        lock (_sync)
+        {
+            var serialPort = GetOpenPort();
+            var command = level == 0 ? "PR00;" : $"PL{level:D3};";
+            LogFrame("TX", command);
+            serialPort.Write(command);
+            if (level == 0)
+            {
+                var response = Query("PL;", dispatchResponse: message => TryParseProcessorLevel(message, out _));
+                if (!TryParseProcessorLevel(response, out var actualLevel) || actualLevel != 0)
+                    throw new InvalidDataException($"Nie udało się wyłączyć PROC, odpowiedź CAT poziomu: {response};");
+            }
         }
     }
 
@@ -970,7 +1029,7 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
-    private string Query(string command, bool allowRejected = false, bool dispatchSplitResponse = false)
+    private string Query(string command, bool allowRejected = false, Func<string, bool>? dispatchResponse = null)
     {
         lock (_sync)
         {
@@ -985,7 +1044,7 @@ public sealed class CatSerialConnection : IDisposable
                 Command = command,
                 ExpectedPrefix = command.TrimEnd(';'),
                 AllowRejected = allowRejected,
-                DispatchSplitResponse = dispatchSplitResponse
+                DispatchResponse = dispatchResponse
             };
             _activeQuery = pending;
             var timeoutMilliseconds = serialPort.ReadTimeout;
@@ -1066,8 +1125,8 @@ public sealed class CatSerialConnection : IDisposable
             {
                 pending.Response = message;
                 _activeQuery = null;
-                // Preserve wire order between the initial ST response and unsolicited ST frames.
-                if (pending.DispatchSplitResponse && TryParseSplitState(message, out _))
+                // Dispatch selected query responses in wire order with unsolicited frames.
+                if (pending.DispatchResponse?.Invoke(message) == true)
                 {
                     DispatchAutoInformation(message);
                 }

@@ -102,7 +102,7 @@ The full state message is:
     "split": false,
     "mainVfo": {
       "frequencyHz": 7100000,
-      "modeCode": "C",
+      "modeCode": "2",
       "isMemoryMode": false
     },
     "subVfo": {
@@ -130,7 +130,9 @@ The full state message is:
     "pinnedFrequencySelected": true,
     "pinnedFrequencyCount": 2,
     "pinnedFrequencyRevision": 2,
-    "pinnedFrequencyValue": "SP1XYZ"
+    "pinnedFrequencyValue": "SP1XYZ",
+    "processorLevel": 53,
+    "processorEnabled": true
   }
 }
 ```
@@ -160,6 +162,8 @@ Additional top-level state fields are:
 | `digitalNoiseReductionLevel` | integer, 0–10 | MAIN DNR level; 0 means OFF. |
 | `digitalNoiseReductionEnabled` | boolean | `false` at DNR level 0, `true` at levels 1–10. |
 | `dLevel` | number, −30 to 30, steps of 0.5 | D-LEVEL in dB. |
+| `processorLevel` | integer or `null`, 0–100 | Raw CAT `PL` speech processor level; 0 is OFF, 1–100 are levels. |
+| `processorEnabled` | boolean or `null` | Speech processor switch from CAT `PR0`: `PR00` is OFF, `PR01` is ON; `PR02` is also accepted as ON as specified in the CAT manual. This is separate from the level. |
 | `pinnedCallSign` | string or `null` | Callsign of the selected pin for the transmit VFO; `null` if no pin matches or its callsign is empty/whitespace. |
 | `pinnedFrequencyValue` | string or `null` | PINS display value: the selected pin's callsign, or its frequency in MHz as text if the callsign is empty/whitespace; `null` if no pin matches. |
 | `pinnedFrequencySelected` | boolean | Whether a pin matches the current transmit VFO frequency **and mode**; `false` also means not known while disconnected or before synchronization. |
@@ -188,6 +192,27 @@ their existing CAT readings have arrived and can become `null` when the
 application invalidates a reading or a read fails. NB and DNR use the
 application's MAIN (`NL0`/`RL0`) controls; D-LEVEL follows its existing
 `SS04` control and is not exposed as separate MAIN/SUB values.
+
+PROC state is initially `null` and is cleared on CAT disconnect. After each
+connection, FTX1Control reads `PL;` and `PR0;` once, and publishes the
+answers as they arrive, including to already connected clients. Subsequent
+`PLnnn;` and `PR0n;` Auto Information frames update the same fields, without
+periodic polling. The `PR1` equalizer selector is unrelated. A successful
+encoder write for levels 1–100 updates the model; it is not a CAT readback
+confirmation. Turning PROC off sends `PR00;` and reads `PL;`; zero is only
+accepted if the radio reports `PL000`. This command follows the observed
+switch value; the cited manual describes a different set-command encoding.
+The `PR00`/`PR01` mapping follows observed radio reports when the processor
+level crossed between OFF and 1; it differs from the cited manual, which
+describes `PR01` as OFF and `PR02` as ON. `PR02` remains accepted as ON.
+`processorLevel: 0` is a real OFF value, not an unknown value. Clients must
+not infer either field from the other or assume a retained level while OFF.
+
+For example:
+
+```json
+{"type":"state.changed","protocolVersion":"1.0","data":{"processorLevel":53,"processorEnabled":true}}
+```
 
 The current application model represents NB/DNR OFF as level 0, not as a
 separate switch plus a retained nonzero setting. The enabled fields are
@@ -265,7 +290,7 @@ Notifications describe observed, confirmed application/radio state, not a
 client's requested value, except for the model-backed controls and writes
 described above. Changes in those models are broadcast regardless of the
 active encoder override. CAT auto-information frames update NB, DNR and
-D-LEVEL when the radio reports them; the existing frequency/connection reads
+D-LEVEL and PROC when the radio reports them; the existing frequency/connection reads
 also refresh them. UI and encoder changes use the same model notifications.
 No additional periodic CAT polling is performed. Therefore a physical change
 is visible when the radio reports it or an existing refresh reads it, not
@@ -614,7 +639,19 @@ konfigurowany czas (domyślnie 3 sekundy, zakres 1–10 sekund):
 
 Dostępne identyfikatory to `tx.power`, `main.volume`, `sub.volume`,
 `main.rfGain`, `sub.rfGain`, `main.squelch`, `sub.squelch`, `nb.level`,
-`dnr.level`, `dLevel` i `pinnedFrequency.select`.
+`dnr.level`, `dLevel`, `proc.level` i `pinnedFrequency.select`.
+
+`proc.level` (PROC) reguluje poziom procesora mowy o jeden krok na impuls,
+w zakresie 0–100, bez zawijania. Wartość 0 wyłącza procesor, a przejście
+z 0 na 1 go włącza, tak jak pokrętło radia. Funkcja jest dostępna przy
+połączonym radiu, znanym poziomie 0–100 i trybie nadawczego VFO LSB/USB,
+niezależnie od ostatniej odpowiedzi `PR`. W pozostałych przypadkach `available`
+wynosi `false`, a aktywne przypisanie jest anulowane. Poziomy 1–100 są
+ustawiane komendą `PL`; wyłączenie używa `PR00;` oraz odczytu `PL;`, ponieważ
+radio odrzuciło `PL000;`, a `PR01;` włączyło procesor. `PR00;` wynika z
+zaobserwowanego stanu wyłączenia, nie z kodowania opisanego w instrukcji.
+Szybkie obroty są łączone w krótkie serie przed
+zapisem. Utrata dostępności anuluje oczekującą regulację.
 
 Przypisanie `tx.power` wybiera kolejno 5, 10, 15, 20, 25, 30, 50 i 100 W,
 pomijając pozycje niedostępne przy aktualnym limicie mocy. Polecenie
@@ -711,7 +748,9 @@ tekstem lub `null`; PINS wskazuje tekstowe `pinnedFrequencyValue`, bez jednostki
 `available` dotyczy
 możliwości aktywacji funkcji w chwili odczytu listy, nie gwarantuje
 potwierdzenia wartości. Po zmianie połączenia lub dostępności odczytaj listę
-ponownie. Aktywne przypisanie ustala się porównując `id` z
+ponownie. Dla PROC ponów odczyt również po zmianie znanego poziomu lub trybu
+VFO: sama zmiana `available`
+nie jest osobnym powiadomieniem. Aktywne przypisanie ustala się porównując `id` z
 `encoder.overrideFunction` przy `encoder.overrideActive: true`; stan
 przypisania jest publikowany w `state.changed`.
 
@@ -721,8 +760,10 @@ Dla RF GAIN i SQUELCH `presentation` zawiera `rawMinimum: 0`,
 rawMinimum) / (rawMaximum - rawMinimum)`; dla prezentacji całkowitej
 zaokrąglij do najbliższego procentu. `null` pozostaje nieznane, nie 0%.
 `unit` na poziomie funkcji nadal jest `null`: surowa wartość nie jest
-procentem, `%` dotyczy tylko przeliczonej prezentacji. Inne funkcje mają
-obecnie `presentation: null`. `available` dla tych czterech funkcji jest
+procentem, `%` dotyczy tylko przeliczonej prezentacji. PROC używa tych samych
+metadanych prezentacji, ale z zakresem surowym 0–100 (0 oznacza OFF).
+Pozostałe funkcje mają
+obecnie `presentation: null`. `available` dla czterech funkcji RF/SQUELCH jest
 `false`, dopóki właściwy odczyt nie jest znany.
 
 Przykładowa pełna odpowiedź podczas połączenia:
@@ -745,6 +786,7 @@ Przykładowa pełna odpowiedź podczas połączenia:
       {"id":"nb.level","name":"Noise blanker level","category":"Noise reduction","available":true,"parameter":"noiseBlankerLevel","shortName":"NB","unit":null,"enabledParameter":"noiseBlankerEnabled","presentation":null},
       {"id":"dnr.level","name":"Digital noise reduction level","category":"Noise reduction","available":true,"parameter":"digitalNoiseReductionLevel","shortName":"DNR","unit":null,"enabledParameter":"digitalNoiseReductionEnabled","presentation":null},
       {"id":"dLevel","name":"D-LEVEL","category":"Receiver","available":true,"parameter":"dLevel","shortName":"D-LEVEL","unit":"dB","enabledParameter":null,"presentation":null},
+      {"id":"proc.level","name":"Speech Processor Level","category":"Encoder Override","available":true,"parameter":"processorLevel","shortName":"PROC","unit":null,"enabledParameter":"processorEnabled","presentation":{"rawMinimum":0,"rawMaximum":100,"format":"percent","unit":"%","direction":"ascending"}},
       {"id":"pinnedFrequency.select","name":"Pinned Frequency Selection","category":"Encoder Override","available":true,"parameter":"pinnedFrequencyValue","shortName":"PINS","unit":null,"enabledParameter":null,"presentation":null}
     ]
   }
@@ -799,7 +841,7 @@ Server:
 
 ```json
 {"type":"hello.ack","protocolVersion":"1.0","sessionId":"54ee7faf-3933-45dd-8ac2-cf408464b8ad"}
-{"type":"state","protocolVersion":"1.0","data":{"radioConnected":true,"txPowerWatts":20,"maxTxPowerWatts":50,"encoder":{"overrideActive":false,"overrideFunction":null,"overrideTimeoutSeconds":3},"split":false,"mainVfo":{"frequencyHz":7100000,"modeCode":"C","isMemoryMode":false},"subVfo":{"frequencyHz":145500000,"modeCode":"2","isMemoryMode":false},"mainVolumeLevel":120,"subVolumeLevel":90,"mainRfGainLevel":128,"subRfGainLevel":128,"mainSquelchLevel":128,"subSquelchLevel":128,"noiseBlankerLevel":0,"noiseBlankerEnabled":false,"digitalNoiseReductionLevel":4,"digitalNoiseReductionEnabled":true,"dLevel":-2.5}}
+{"type":"state","protocolVersion":"1.0","data":{"radioConnected":true,"txPowerWatts":20,"maxTxPowerWatts":50,"encoder":{"overrideActive":false,"overrideFunction":null,"overrideTimeoutSeconds":3},"split":false,"mainVfo":{"frequencyHz":7100000,"modeCode":"2","isMemoryMode":false},"subVfo":{"frequencyHz":145500000,"modeCode":"2","isMemoryMode":false},"mainVolumeLevel":120,"subVolumeLevel":90,"mainRfGainLevel":128,"subRfGainLevel":128,"mainSquelchLevel":128,"subSquelchLevel":128,"noiseBlankerLevel":0,"noiseBlankerEnabled":false,"digitalNoiseReductionLevel":4,"digitalNoiseReductionEnabled":true,"dLevel":-2.5,"pinnedCallSign":null,"pinnedFrequencySelected":false,"pinnedFrequencyCount":0,"pinnedFrequencyRevision":0,"pinnedFrequencyValue":null,"processorLevel":53,"processorEnabled":true}}
 ```
 
 Client:

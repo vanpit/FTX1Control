@@ -32,7 +32,9 @@ internal sealed record RadioApiState(
     bool PinnedFrequencySelected = false,
     int? PinnedFrequencyCount = null,
     long? PinnedFrequencyRevision = null,
-    string? PinnedFrequencyValue = null);
+    string? PinnedFrequencyValue = null,
+    int? ProcessorLevel = null,
+    bool? ProcessorEnabled = null);
 
 internal sealed record RadioVfoApiState(
     int? FrequencyHz,
@@ -73,6 +75,8 @@ internal static class RadioEncoderFunctions
         new("nb.level", "Noise blanker level", "Noise reduction", false, "noiseBlankerLevel", "NB", EnabledParameter: "noiseBlankerEnabled"),
         new("dnr.level", "Digital noise reduction level", "Noise reduction", false, "digitalNoiseReductionLevel", "DNR", EnabledParameter: "digitalNoiseReductionEnabled"),
         new("dLevel", "D-LEVEL", "Receiver", false, "dLevel", "D-LEVEL", "dB"),
+        new("proc.level", "Speech Processor Level", "Encoder Override", false, "processorLevel", "PROC",
+            EnabledParameter: "processorEnabled", Presentation: new(0, 100, "percent", "%", "ascending")),
         new("pinnedFrequency.select", "Pinned Frequency Selection", "Encoder Override", false, "pinnedFrequencyValue", "PINS")
     ];
 }

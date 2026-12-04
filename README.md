@@ -14,8 +14,9 @@ access to frequently used controls.
 ## Features
 
 - Connect to the radio over a detected Silicon Labs serial port, with selectable
-  baud rate and a live CAT status log. File logging is optional; click a red
-  status error to dismiss it.
+  baud rate and a live CAT status log. File logging is optional; a new log file
+  is created only when the first CAT frame is recorded, when write permissions
+  are also checked. Click a red status error to dismiss it.
 - Monitor the MAIN and SUB VFO frequencies, modes, receive signal strength,
   and transmit/receive status.
 - While connected, click either VFO frequency to enter nine digits in MHz; Enter
@@ -40,8 +41,12 @@ access to frequently used controls.
   and use its CUSTOM profile. On connection the application sets the CUSTOM resolution divider to
   the value selected in Settings (10–1,000, default 100) in device RAM, preserving
   the other settings and leaving Flash unchanged. Changes also apply while connected.
-  The centered footer shows `DIAL:` and the current function while the encoder is
+  The centered footer shows `ENCODER:` and the current function while the encoder is
   ready in its CUSTOM profile, updating as modifier keys change.
+  On Windows, encoder turns also show the active function in a non-interactive,
+  topmost overlay above the primary monitor's taskbar for two seconds. The
+  overlay includes temporary assignments from the local API and can be disabled
+  in Settings; it does not display radio values or issue CAT requests.
   Direction and acceleration settings still apply. Tuning is blocked during transmission,
   in memory mode, and while a TRX warning blocks the VFO. Settings can also disable
   encoder frequency changes for DATA-U modes.

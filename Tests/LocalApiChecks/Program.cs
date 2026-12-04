@@ -70,7 +70,8 @@ internal static class Program
                     && !data.GetProperty("digitalNoiseReductionEnabled").GetBoolean()
                     && data.GetProperty("dLevel").GetDecimal() == 0m
                     && GetInt(data, "mainRfGainLevel") == 0 && GetInt(data, "subRfGainLevel") == 132
-                    && GetInt(data, "mainSquelchLevel") == 255 && GetInt(data, "subSquelchLevel") == 0,
+                    && GetInt(data, "mainSquelchLevel") == 255 && GetInt(data, "subSquelchLevel") == 0
+                    && GetInt(data, "processorLevel") == 53 && data.GetProperty("processorEnabled").GetBoolean(),
                     "Reconnect did not receive current encoder values.");
                 Assert(GetString(data, "pinnedCallSign") == "K1ABC"
                     && GetString(data, "pinnedFrequencyValue") == "K1ABC"
@@ -139,6 +140,9 @@ internal static class Program
             && GetInt(data, "digitalNoiseReductionLevel") == 4 && data.GetProperty("digitalNoiseReductionEnabled").GetBoolean()
             && data.GetProperty("dLevel").GetDecimal() == -2.5m,
             "Initial noise and D-LEVEL values were incorrect.");
+        Assert(data.GetProperty("processorLevel").ValueKind == JsonValueKind.Null
+            && data.GetProperty("processorEnabled").ValueKind == JsonValueKind.Null,
+            "Unsynchronized PROC state was not unknown.");
     }
 
     private static async Task VerifyCommandsAndStateChanges(ClientWebSocket client)
@@ -343,7 +347,7 @@ internal static class Program
         {
             Assert(functions.RootElement.GetProperty("success").GetBoolean(),
                 "Encoder capability discovery failed.");
-            Assert(functions.RootElement.GetProperty("data").GetProperty("functions").GetArrayLength() == 11,
+            Assert(functions.RootElement.GetProperty("data").GetProperty("functions").GetArrayLength() == 12,
                 "Encoder capability discovery did not return all functions.");
             var mappings = new Dictionary<string, string>
             {
@@ -352,7 +356,7 @@ internal static class Program
                 ["sub.rfGain"] = "subRfGainLevel", ["main.squelch"] = "mainSquelchLevel",
                 ["sub.squelch"] = "subSquelchLevel", ["nb.level"] = "noiseBlankerLevel",
                 ["dnr.level"] = "digitalNoiseReductionLevel", ["dLevel"] = "dLevel",
-                ["pinnedFrequency.select"] = "pinnedFrequencyValue"
+                ["pinnedFrequency.select"] = "pinnedFrequencyValue", ["proc.level"] = "processorLevel"
             };
             foreach (var function in functions.RootElement.GetProperty("data").GetProperty("functions").EnumerateArray())
             {
@@ -375,14 +379,22 @@ internal static class Program
                     Assert(GetString(function, "enabledParameter") == (id == "nb.level"
                         ? "noiseBlankerEnabled" : "digitalNoiseReductionEnabled"), $"Incorrect enabled parameter for {id}.");
                 var presentation = function.GetProperty("presentation");
-                if (id is "main.rfGain" or "sub.rfGain" or "main.squelch" or "sub.squelch")
+                if (id is "main.rfGain" or "sub.rfGain" or "main.squelch" or "sub.squelch" or "proc.level")
                 {
-                    Assert(GetInt(presentation, "rawMinimum") == 0 && GetInt(presentation, "rawMaximum") == 255
+                    Assert(GetInt(presentation, "rawMinimum") == 0 && GetInt(presentation, "rawMaximum") == (id == "proc.level" ? 100 : 255)
                         && GetString(presentation, "format") == "percent" && GetString(presentation, "unit") == "%"
                         && GetString(presentation, "direction") == "ascending",
                         $"Incorrect presentation metadata for {id}.");
                     if (id == "main.rfGain")
                         Console.WriteLine($"Observed encoder capability: {function.GetRawText()}");
+                    if (id == "proc.level")
+                    {
+                        Assert(GetString(function, "name") == "Speech Processor Level"
+                            && GetString(function, "shortName") == "PROC"
+                            && GetString(function, "category") == "Encoder Override"
+                            && GetString(function, "enabledParameter") == "processorEnabled", "Incorrect PROC metadata.");
+                        Console.WriteLine($"Observed PROC capability: {function.GetRawText()}");
+                    }
                 }
                 else Assert(presentation.ValueKind == JsonValueKind.Null, $"Unexpected presentation metadata for {id}.");
             }
@@ -636,12 +648,20 @@ internal static class Program
 
     private static async Task VerifyEncoderValues(ClientWebSocket first, ClientWebSocket second, FakeRadioController controller)
     {
+        controller.SetState(controller.State with { ProcessorLevel = 0, ProcessorEnabled = false });
+        foreach (var client in new[] { first, second })
+        {
+            using var initial = await ReceiveAsync(client);
+            var data = initial.RootElement.GetProperty("data");
+            Assert(GetInt(data, "processorLevel") == 0 && !data.GetProperty("processorEnabled").GetBoolean(),
+                "Initial PROC synchronization lost zero or disabled state.");
+        }
         controller.SetState(controller.State with
         {
             NoiseBlankerLevel = 7, NoiseBlankerEnabled = true,
             DigitalNoiseReductionLevel = 0, DigitalNoiseReductionEnabled = false,
             DLevel = 0m, MainVolumeLevel = 5, MainRfGainLevel = 0, SubRfGainLevel = 132,
-            MainSquelchLevel = 255, SubSquelchLevel = 0
+            MainSquelchLevel = 255, SubSquelchLevel = 0, ProcessorLevel = 53, ProcessorEnabled = true
         });
         foreach (var client in new[] { first, second })
         {
@@ -652,7 +672,8 @@ internal static class Program
                 && GetInt(data, "digitalNoiseReductionLevel") == 0 && !data.GetProperty("digitalNoiseReductionEnabled").GetBoolean()
                 && data.GetProperty("dLevel").GetDecimal() == 0m && GetInt(data, "mainVolumeLevel") == 5
                 && GetInt(data, "mainRfGainLevel") == 0 && GetInt(data, "subRfGainLevel") == 132
-                && GetInt(data, "mainSquelchLevel") == 255 && GetInt(data, "subSquelchLevel") == 0,
+                && GetInt(data, "mainSquelchLevel") == 255 && GetInt(data, "subSquelchLevel") == 0
+                && GetInt(data, "processorLevel") == 53 && data.GetProperty("processorEnabled").GetBoolean(),
                 "Encoder change notification lost or misreported a value.");
             if (ReferenceEquals(client, first))
                 Console.WriteLine($"Observed WebSocket notification: {message.RootElement.GetRawText()}");
@@ -662,7 +683,9 @@ internal static class Program
         using var state = await ReceiveAsync(first);
         var full = state.RootElement.GetProperty("data");
         Assert(GetInt(full, "noiseBlankerLevel") == 7 && GetInt(full, "digitalNoiseReductionLevel") == 0
-            && full.GetProperty("dLevel").GetDecimal() == 0m, "get.state did not return current encoder values.");
+            && full.GetProperty("dLevel").GetDecimal() == 0m
+            && GetInt(full, "processorLevel") == 53 && full.GetProperty("processorEnabled").GetBoolean(),
+            "get.state did not return current encoder values.");
     }
 
     private static async Task VerifyPinnedValues(ClientWebSocket first, ClientWebSocket second, FakeRadioController controller)
@@ -729,6 +752,7 @@ internal static class Program
             MainRfGainLevel = null, SubRfGainLevel = null, MainSquelchLevel = null, SubSquelchLevel = null,
             NoiseBlankerLevel = null, NoiseBlankerEnabled = null,
             DigitalNoiseReductionLevel = null, DigitalNoiseReductionEnabled = null, DLevel = null,
+            ProcessorLevel = null, ProcessorEnabled = null,
             PinnedCallSign = null, PinnedFrequencyValue = null,
             PinnedFrequencySelected = false, PinnedFrequencyCount = null, PinnedFrequencyRevision = null
         });
@@ -743,6 +767,8 @@ internal static class Program
                 && data.GetProperty("digitalNoiseReductionLevel").ValueKind == JsonValueKind.Null
                 && data.GetProperty("digitalNoiseReductionEnabled").ValueKind == JsonValueKind.Null
                 && data.GetProperty("dLevel").ValueKind == JsonValueKind.Null
+                && data.GetProperty("processorLevel").ValueKind == JsonValueKind.Null
+                && data.GetProperty("processorEnabled").ValueKind == JsonValueKind.Null
                 && data.GetProperty("mainRfGainLevel").ValueKind == JsonValueKind.Null
                 && data.GetProperty("subRfGainLevel").ValueKind == JsonValueKind.Null
                 && data.GetProperty("mainSquelchLevel").ValueKind == JsonValueKind.Null
@@ -794,6 +820,7 @@ internal static class Program
             MainRfGainLevel = 0, SubRfGainLevel = 132, MainSquelchLevel = 255, SubSquelchLevel = 0,
             NoiseBlankerLevel = 7, NoiseBlankerEnabled = true,
             DigitalNoiseReductionLevel = 0, DigitalNoiseReductionEnabled = false, DLevel = 0m,
+            ProcessorLevel = 53, ProcessorEnabled = true,
             PinnedCallSign = "K1ABC", PinnedFrequencyValue = "K1ABC",
             PinnedFrequencySelected = true, PinnedFrequencyCount = 3, PinnedFrequencyRevision = 5
         });
