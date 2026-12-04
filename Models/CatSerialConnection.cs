@@ -44,6 +44,7 @@ public sealed class CatSerialConnection : IDisposable
         public required string Command { get; init; }
         public required string ExpectedPrefix { get; init; }
         public bool AllowRejected { get; init; }
+        public bool DispatchSplitResponse { get; init; }
         public string? Response { get; set; }
         public Exception? Error { get; set; }
         public Stopwatch Stopwatch { get; } = Stopwatch.StartNew();
@@ -372,6 +373,18 @@ public sealed class CatSerialConnection : IDisposable
             }
 
             return isSplit;
+        }
+    }
+
+    public void RequestInitialSplitState()
+    {
+        lock (_sync)
+        {
+            var response = Query("ST;", dispatchSplitResponse: true);
+            if (!TryParseSplitState(response, out _))
+            {
+                throw new InvalidDataException($"Unexpected CAT SPLIT response: {response};");
+            }
         }
     }
 
@@ -957,7 +970,7 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
-    private string Query(string command, bool allowRejected = false)
+    private string Query(string command, bool allowRejected = false, bool dispatchSplitResponse = false)
     {
         lock (_sync)
         {
@@ -971,7 +984,8 @@ public sealed class CatSerialConnection : IDisposable
             {
                 Command = command,
                 ExpectedPrefix = command.TrimEnd(';'),
-                AllowRejected = allowRejected
+                AllowRejected = allowRejected,
+                DispatchSplitResponse = dispatchSplitResponse
             };
             _activeQuery = pending;
             var timeoutMilliseconds = serialPort.ReadTimeout;
@@ -1052,6 +1066,11 @@ public sealed class CatSerialConnection : IDisposable
             {
                 pending.Response = message;
                 _activeQuery = null;
+                // Preserve wire order between the initial ST response and unsolicited ST frames.
+                if (pending.DispatchSplitResponse && TryParseSplitState(message, out _))
+                {
+                    DispatchAutoInformation(message);
+                }
                 return;
             }
         }

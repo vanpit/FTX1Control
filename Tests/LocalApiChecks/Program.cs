@@ -27,7 +27,9 @@ internal static class Program
             SubVfo: new RadioVfoApiState(145_500_000, '2', false),
             MainVolumeLevel: 0, SubVolumeLevel: 125,
             NoiseBlankerLevel: 0, NoiseBlankerEnabled: false,
-            DigitalNoiseReductionLevel: 4, DigitalNoiseReductionEnabled: true, DLevel: -2.5m));
+            DigitalNoiseReductionLevel: 4, DigitalNoiseReductionEnabled: true, DLevel: -2.5m,
+            PinnedCallSign: "SP1XYZ", PinnedFrequencySelected: true, PinnedFrequencyCount: 2,
+            PinnedFrequencyRevision: 2, PinnedFrequencyValue: "SP1XYZ"));
         var port = GetAvailablePort();
         var server = new LocalWebSocketServer(controller, port);
         server.Start();
@@ -44,7 +46,9 @@ internal static class Program
         await VerifyMultipleClients(first, second, controller);
         await VerifyVfoSwapBroadcastToMultipleClients(first, second);
         await VerifySplitBroadcastToMultipleClients(first, second);
+        await VerifyUnsolicitedSplitBroadcast(first, second, controller);
         await VerifyEncoderValues(first, second, controller);
+        await VerifyPinnedValues(first, second, controller);
         await VerifyDisconnectedRadio(first, controller);
 
         await second.CloseAsync(WebSocketCloseStatus.NormalClosure, "test complete", CancellationToken.None);
@@ -68,6 +72,10 @@ internal static class Program
                     && GetInt(data, "mainRfGainLevel") == 0 && GetInt(data, "subRfGainLevel") == 132
                     && GetInt(data, "mainSquelchLevel") == 255 && GetInt(data, "subSquelchLevel") == 0,
                     "Reconnect did not receive current encoder values.");
+                Assert(GetString(data, "pinnedCallSign") == "K1ABC"
+                    && GetString(data, "pinnedFrequencyValue") == "K1ABC"
+                    && data.GetProperty("pinnedFrequencySelected").GetBoolean()
+                    && GetInt(data, "pinnedFrequencyCount") == 3, "Reconnect lost the current pin.");
             }
         }
 
@@ -121,6 +129,10 @@ internal static class Program
         Assert(GetInt(data, "txPowerWatts") == expectedPower, "Initial configured power was incorrect.");
         Assert(GetInt(data, "maxTxPowerWatts") == 100, "Initial maximum power was incorrect.");
         Assert(!data.GetProperty("split").GetBoolean(), "Initial SPLIT state was incorrect.");
+        Assert(GetString(data, "pinnedCallSign") == "SP1XYZ"
+            && GetString(data, "pinnedFrequencyValue") == "SP1XYZ"
+            && data.GetProperty("pinnedFrequencySelected").GetBoolean()
+            && GetInt(data, "pinnedFrequencyCount") == 2, "Initial pin state was incorrect.");
         foreach (var name in new[] { "mainRfGainLevel", "subRfGainLevel", "mainSquelchLevel", "subSquelchLevel" })
             Assert(data.GetProperty(name).ValueKind == JsonValueKind.Null, $"{name} was not initially unknown.");
         Assert(GetInt(data, "noiseBlankerLevel") == 0 && !data.GetProperty("noiseBlankerEnabled").GetBoolean()
@@ -331,7 +343,7 @@ internal static class Program
         {
             Assert(functions.RootElement.GetProperty("success").GetBoolean(),
                 "Encoder capability discovery failed.");
-            Assert(functions.RootElement.GetProperty("data").GetProperty("functions").GetArrayLength() == 10,
+            Assert(functions.RootElement.GetProperty("data").GetProperty("functions").GetArrayLength() == 11,
                 "Encoder capability discovery did not return all functions.");
             var mappings = new Dictionary<string, string>
             {
@@ -339,7 +351,8 @@ internal static class Program
                 ["sub.volume"] = "subVolumeLevel", ["main.rfGain"] = "mainRfGainLevel",
                 ["sub.rfGain"] = "subRfGainLevel", ["main.squelch"] = "mainSquelchLevel",
                 ["sub.squelch"] = "subSquelchLevel", ["nb.level"] = "noiseBlankerLevel",
-                ["dnr.level"] = "digitalNoiseReductionLevel", ["dLevel"] = "dLevel"
+                ["dnr.level"] = "digitalNoiseReductionLevel", ["dLevel"] = "dLevel",
+                ["pinnedFrequency.select"] = "pinnedFrequencyValue"
             };
             foreach (var function in functions.RootElement.GetProperty("data").GetProperty("functions").EnumerateArray())
             {
@@ -351,6 +364,13 @@ internal static class Program
                 Assert(id == "tx.power" ? unit.GetString() == "W"
                     : id == "dLevel" ? unit.GetString() == "dB" : unit.ValueKind == JsonValueKind.Null,
                     $"Incorrect unit for {id}.");
+                if (id == "pinnedFrequency.select")
+                {
+                    Assert(GetString(function, "name") == "Pinned Frequency Selection"
+                        && GetString(function, "shortName") == "PINS"
+                        && GetString(function, "category") == "Encoder Override", "Incorrect PINS metadata.");
+                    Console.WriteLine($"Observed PINS capability: {function.GetRawText()}");
+                }
                 if (id is "nb.level" or "dnr.level")
                     Assert(GetString(function, "enabledParameter") == (id == "nb.level"
                         ? "noiseBlankerEnabled" : "digitalNoiseReductionEnabled"), $"Incorrect enabled parameter for {id}.");
@@ -397,6 +417,31 @@ internal static class Program
             Assert(read.RootElement.GetProperty("success").GetBoolean()
                 && GetString(read.RootElement.GetProperty("data"), "overrideFunction") == "main.volume",
                 "Encoder override readback was incorrect.");
+        }
+
+        await SendAsync(client,
+            "{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"override-pins\",\"command\":\"encoder.override.set\",\"value\":\"pinnedFrequency.select\"}");
+        sawAccepted = false;
+        sawChanged = false;
+        while (!sawAccepted || !sawChanged)
+        {
+            using var message = await ReceiveAsync(client);
+            var type = GetString(message.RootElement, "type");
+            if (type == "response")
+            {
+                Assert(message.RootElement.GetProperty("success").GetBoolean(), "PINS activation failed.");
+                Console.WriteLine($"Observed PINS activation: {message.RootElement.GetRawText()}");
+                sawAccepted = true;
+            }
+            else if (type == "state.changed")
+            {
+                var encoder = message.RootElement.GetProperty("data").GetProperty("encoder");
+                Assert(encoder.GetProperty("overrideActive").GetBoolean()
+                    && GetString(encoder, "overrideFunction") == "pinnedFrequency.select",
+                    "PINS did not replace the previous override.");
+                Console.WriteLine($"Observed PINS override notification: {message.RootElement.GetRawText()}");
+                sawChanged = true;
+            }
         }
 
         await SendAsync(client,
@@ -464,6 +509,22 @@ internal static class Program
         await SendAsync(first,
             "{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"split-broadcast\",\"command\":\"split.set\",\"value\":true}");
         await Task.WhenAll(ReceiveSplitCommandResultAndStateChange(first), ReceiveSplitStateChange(second));
+    }
+
+    private static async Task VerifyUnsolicitedSplitBroadcast(
+        ClientWebSocket first, ClientWebSocket second, FakeRadioController controller)
+    {
+        foreach (var value in new[] { false, true })
+        {
+            controller.SetState(controller.State with { Split = value });
+            foreach (var client in new[] { first, second })
+            {
+                using var message = await ReceiveAsync(client);
+                Assert(GetString(message.RootElement, "type") == "state.changed"
+                    && message.RootElement.GetProperty("data").GetProperty("split").GetBoolean() == value,
+                    "An unsolicited SPLIT change was not broadcast to every client.");
+            }
+        }
     }
 
     private static async Task VerifyVfoSwapBroadcastToMultipleClients(ClientWebSocket first, ClientWebSocket second)
@@ -604,6 +665,60 @@ internal static class Program
             && full.GetProperty("dLevel").GetDecimal() == 0m, "get.state did not return current encoder values.");
     }
 
+    private static async Task VerifyPinnedValues(ClientWebSocket first, ClientWebSocket second, FakeRadioController controller)
+    {
+        controller.SetState(controller.State with
+        {
+            PinnedCallSign = null, PinnedFrequencyValue = null,
+            PinnedFrequencySelected = false, PinnedFrequencyCount = 0, PinnedFrequencyRevision = 3
+        });
+        foreach (var client in new[] { first, second })
+        {
+            using var message = await ReceiveAsync(client);
+            var data = message.RootElement.GetProperty("data");
+            Assert(GetString(message.RootElement, "type") == "state.changed"
+                && data.GetProperty("pinnedCallSign").ValueKind == JsonValueKind.Null
+                && data.GetProperty("pinnedFrequencyValue").ValueKind == JsonValueKind.Null
+                && !data.GetProperty("pinnedFrequencySelected").GetBoolean()
+                && GetInt(data, "pinnedFrequencyCount") == 0, "Empty pin state was not broadcast.");
+            if (ReferenceEquals(client, first)) Console.WriteLine($"Observed PINS notification: {message.RootElement.GetRawText()}");
+        }
+        controller.SetState(controller.State with
+        {
+            PinnedFrequencyValue = "3.7395", PinnedFrequencySelected = true, PinnedFrequencyCount = 1, PinnedFrequencyRevision = 4
+        });
+        foreach (var client in new[] { first, second })
+        {
+            using var message = await ReceiveAsync(client);
+            var data = message.RootElement.GetProperty("data");
+            Assert(GetString(data, "pinnedFrequencyValue") == "3.7395"
+                && data.GetProperty("pinnedFrequencySelected").GetBoolean(), "Frequency fallback was not broadcast.");
+            if (ReferenceEquals(client, first)) Console.WriteLine($"Observed PINS fallback: {message.RootElement.GetRawText()}");
+        }
+        await SendAsync(first, "{\"type\":\"get.state\",\"protocolVersion\":\"1.0\",\"requestId\":\"pins-fallback\"}");
+        using (var state = await ReceiveAsync(first))
+        {
+            var data = state.RootElement.GetProperty("data");
+            Assert(GetString(data, "pinnedFrequencyValue") == "3.7395"
+                && data.GetProperty("pinnedCallSign").ValueKind == JsonValueKind.Null,
+                "Full state did not preserve the frequency fallback and callsign semantics.");
+        }
+        controller.SetState(controller.State with
+        {
+            PinnedCallSign = "K1ABC", PinnedFrequencyValue = "K1ABC",
+            PinnedFrequencySelected = true, PinnedFrequencyCount = 3, PinnedFrequencyRevision = 5
+        });
+        foreach (var client in new[] { first, second })
+        {
+            using var message = await ReceiveAsync(client);
+            var data = message.RootElement.GetProperty("data");
+            Assert(GetString(data, "pinnedCallSign") == "K1ABC"
+                && GetString(data, "pinnedFrequencyValue") == "K1ABC"
+                && GetInt(data, "pinnedFrequencyCount") == 3, "Text pin state was not broadcast.");
+            if (ReferenceEquals(client, first)) Console.WriteLine($"Observed PINS notification: {message.RootElement.GetRawText()}");
+        }
+    }
+
     private static async Task VerifyDisconnectedRadio(ClientWebSocket client, FakeRadioController controller)
     {
         controller.SetState(controller.State with
@@ -613,7 +728,9 @@ internal static class Program
             MaxTxPowerWatts = null,
             MainRfGainLevel = null, SubRfGainLevel = null, MainSquelchLevel = null, SubSquelchLevel = null,
             NoiseBlankerLevel = null, NoiseBlankerEnabled = null,
-            DigitalNoiseReductionLevel = null, DigitalNoiseReductionEnabled = null, DLevel = null
+            DigitalNoiseReductionLevel = null, DigitalNoiseReductionEnabled = null, DLevel = null,
+            PinnedCallSign = null, PinnedFrequencyValue = null,
+            PinnedFrequencySelected = false, PinnedFrequencyCount = null, PinnedFrequencyRevision = null
         });
         using (var stateChange = await ReceiveAsync(client))
         {
@@ -631,6 +748,11 @@ internal static class Program
                 && data.GetProperty("mainSquelchLevel").ValueKind == JsonValueKind.Null
                 && data.GetProperty("subSquelchLevel").ValueKind == JsonValueKind.Null,
                 "Radio disconnect did not invalidate noise and D-LEVEL values.");
+            Assert(data.GetProperty("pinnedCallSign").ValueKind == JsonValueKind.Null
+                && data.GetProperty("pinnedFrequencyValue").ValueKind == JsonValueKind.Null
+                && !data.GetProperty("pinnedFrequencySelected").GetBoolean()
+                && data.GetProperty("pinnedFrequencyCount").ValueKind == JsonValueKind.Null,
+                "Radio disconnect did not invalidate pin state.");
         }
 
         await SendAsync(client,
@@ -671,7 +793,9 @@ internal static class Program
             MaxTxPowerWatts = 100,
             MainRfGainLevel = 0, SubRfGainLevel = 132, MainSquelchLevel = 255, SubSquelchLevel = 0,
             NoiseBlankerLevel = 7, NoiseBlankerEnabled = true,
-            DigitalNoiseReductionLevel = 0, DigitalNoiseReductionEnabled = false, DLevel = 0m
+            DigitalNoiseReductionLevel = 0, DigitalNoiseReductionEnabled = false, DLevel = 0m,
+            PinnedCallSign = "K1ABC", PinnedFrequencyValue = "K1ABC",
+            PinnedFrequencySelected = true, PinnedFrequencyCount = 3, PinnedFrequencyRevision = 5
         });
         using var reconnect = await ReceiveAsync(client);
         Assert(GetString(reconnect.RootElement, "type") == "state.changed", "Radio reconnection was not broadcast.");

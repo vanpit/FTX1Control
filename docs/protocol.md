@@ -125,7 +125,12 @@ The full state message is:
     "noiseBlankerEnabled": false,
     "digitalNoiseReductionLevel": 4,
     "digitalNoiseReductionEnabled": true,
-    "dLevel": -2.5
+    "dLevel": -2.5,
+    "pinnedCallSign": "SP1XYZ",
+    "pinnedFrequencySelected": true,
+    "pinnedFrequencyCount": 2,
+    "pinnedFrequencyRevision": 2,
+    "pinnedFrequencyValue": "SP1XYZ"
   }
 }
 ```
@@ -143,7 +148,7 @@ VFO/Memory mode. Their members may be `null` when not known. `split` remains a
 boolean; while disconnected it retains the last confirmed value until another
 radio reading is available.
 
-Additional top-level state fields (all nullable when disconnected) are:
+Additional top-level state fields are:
 
 | Field | JSON type and range | Meaning |
 | --- | --- | --- |
@@ -155,6 +160,28 @@ Additional top-level state fields (all nullable when disconnected) are:
 | `digitalNoiseReductionLevel` | integer, 0–10 | MAIN DNR level; 0 means OFF. |
 | `digitalNoiseReductionEnabled` | boolean | `false` at DNR level 0, `true` at levels 1–10. |
 | `dLevel` | number, −30 to 30, steps of 0.5 | D-LEVEL in dB. |
+| `pinnedCallSign` | string or `null` | Callsign of the selected pin for the transmit VFO; `null` if no pin matches or its callsign is empty/whitespace. |
+| `pinnedFrequencyValue` | string or `null` | PINS display value: the selected pin's callsign, or its frequency in MHz as text if the callsign is empty/whitespace; `null` if no pin matches. |
+| `pinnedFrequencySelected` | boolean | Whether a pin matches the current transmit VFO frequency **and mode**; `false` also means not known while disconnected or before synchronization. |
+| `pinnedFrequencyCount` | integer or `null` | Number of pins on the current transmit VFO, including pins without callsigns. `null` if disconnected or the transmit VFO is unknown. |
+| `pinnedFrequencyRevision` | integer or `null` | Change token for that VFO's pin list; changes on add, remove, reorder and callsign edit. `null` when the list cannot be identified. |
+
+The pin fields are derived from the application's existing MAIN/SUB lists and
+radio state, even when PINS is inactive. They refer to the current transmit VFO,
+not both lists combined. When multiple entries match both frequency and mode,
+the first in UI order wins. The change token is scoped to a VFO and application
+run; compare it for equality only, and do not assume it increases across VFO
+switches or restarts. On disconnect, the selected flag is false and the other
+four fields are null. On reconnect they are populated as the transmit VFO,
+frequency and mode become known. A known list may have count 0 even while the
+frequency or mode is still unknown.
+
+For the frequency fallback, MHz is represented exactly to the nearest hertz,
+using a decimal point and no trailing zeroes or unit, e.g. `"3.7395"`,
+`"14.23"`, `"145.5"` or `"7"`. It is independent of the application's locale.
+`pinnedCallSign` retains its callsign-only meaning and remains `null` in this
+case; clients can use `pinnedFrequencySelected` to distinguish an empty
+callsign from no matching pin.
 
 `null` means unknown, not zero or OFF. NB, DNR and D-LEVEL are `null` until
 their existing CAT readings have arrived and can become `null` when the
@@ -246,6 +273,60 @@ necessarily immediately if the radio sends no applicable frame.
 Clients should replace each top-level field present in `state.changed.data`,
 including `null` and zero, and retain all fields not present. For example:
 
+For example, after a pin list and selection change:
+
+```json
+{
+  "type": "state.changed",
+  "protocolVersion": "1.0",
+  "data": {
+    "pinnedCallSign": "K1ABC",
+    "pinnedFrequencyValue": "K1ABC",
+    "pinnedFrequencySelected": true,
+    "pinnedFrequencyCount": 3,
+    "pinnedFrequencyRevision": 4
+  }
+}
+```
+
+Frequency/mode changes from the radio, UI or encoder and edits to pins use the
+same state notifications; reconnecting clients receive the full current
+state. The token also signals list edits that do not change the selected
+callsign or count. No additional periodic CAT polling is introduced.
+
+When a selected pin has no callsign, a change notification can contain:
+
+```json
+{
+  "type": "state.changed",
+  "protocolVersion": "1.0",
+  "data": {
+    "pinnedFrequencyValue": "3.7395",
+    "pinnedFrequencySelected": true,
+    "pinnedFrequencyCount": 1,
+    "pinnedFrequencyRevision": 4
+  }
+}
+```
+
+For an empty list, an observed notification is:
+
+```json
+{
+  "type": "state.changed",
+  "protocolVersion": "1.0",
+  "data": {
+    "pinnedCallSign": null,
+    "pinnedFrequencyValue": null,
+    "pinnedFrequencySelected": false,
+    "pinnedFrequencyCount": 0,
+    "pinnedFrequencyRevision": 3
+  }
+}
+```
+
+For example:
+
 ```json
 {
   "type": "state.changed",
@@ -304,8 +385,11 @@ The server reads `ST;` from the radio and returns the confirmed value:
 ```
 
 If the radio is disconnected or the CAT read fails, the request returns an
-error instead of returning a cached value as current. `get.state` includes the
-latest periodically observed `split` value.
+error instead of returning a cached value as current. At connection startup the
+server enables CAT Auto Information and reads `ST;` once; subsequent unsolicited
+`ST0;` and `ST1;` frames update `split` and are broadcast as `state.changed`.
+There is no periodic SPLIT polling. Explicit `get.split` and SPLIT commands still
+perform their documented CAT reads.
 
 ### 5.3 Swap MAIN and SUB
 
@@ -530,11 +614,43 @@ konfigurowany czas (domyślnie 3 sekundy, zakres 1–10 sekund):
 
 Dostępne identyfikatory to `tx.power`, `main.volume`, `sub.volume`,
 `main.rfGain`, `sub.rfGain`, `main.squelch`, `sub.squelch`, `nb.level`,
-`dnr.level` i `dLevel`.
+`dnr.level`, `dLevel` i `pinnedFrequency.select`.
 
 Przypisanie `tx.power` wybiera kolejno 5, 10, 15, 20, 25, 30, 50 i 100 W,
 pomijając pozycje niedostępne przy aktualnym limicie mocy. Polecenie
 `tx.power.set` nadal przyjmuje dowolne wartości z dozwolonego zakresu.
+
+`pinnedFrequency.select` (PINS) przełącza przypięcia bieżącego VFO nadawczego
+w kolejności widocznej w aplikacji: w prawo następna pozycja, w lewo poprzednia,
+z zawijaniem na obu końcach. Z częstotliwości/emisji bez pasującego przypięcia
+pierwszy krok wybiera odpowiednio pierwszą lub ostatnią pozycję. Jedno
+przypięcie jest wybierane niezależnie od kierunku, a pusta lista nie zmienia
+ustawień radia. Sama aktywacja niczego nie przestraja. Przywracanie używa tej
+samej kolejki i mechanizmu częstotliwości oraz emisji co przyciski przypięć;
+już ustawiona pozycja nie powoduje zbędnego zapisu CAT. Zachowane są ograniczenia
+strojenia enkodera (w tym nadawanie, tryb pamięci i blokady). Szybkie kroki
+są łączone w kolejce; usunięta pozycja nie zostanie wysłana, jeśli jej zapis
+jeszcze nie rozpoczął się. Wygaśnięcie nie przywraca poprzedniej częstotliwości.
+Funkcja jest dostępna, gdy radio jest połączone i znany jest VFO nadawczy,
+również przy pustej liście; dostępność nie gwarantuje możliwości strojenia
+w danej chwili.
+
+Przykładowe polecenie i odpowiedź:
+
+```json
+{"type":"command","protocolVersion":"1.0","requestId":"override-pins","command":"encoder.override.set","value":"pinnedFrequency.select"}
+```
+
+```json
+{"type":"response","protocolVersion":"1.0","requestId":"override-pins","success":true,"data":{"status":"active","function":"pinnedFrequency.select"}}
+```
+
+Powiadomienie o aktywnym przypisaniu (kolejność odpowiedzi i powiadomienia
+nie jest gwarantowana):
+
+```json
+{"type":"state.changed","protocolVersion":"1.0","data":{"encoder":{"overrideActive":true,"overrideFunction":"pinnedFrequency.select","overrideTimeoutSeconds":3}}}
+```
 
 Poprawne polecenie zwraca `success: true` i stan:
 
@@ -589,7 +705,10 @@ włączenia `enabledParameter` albo `null`. Opcjonalne `presentation` opisuje
 prezentację, nie zmieniając surowej wartości stanu. Ścieżki są nazwami pól bezpośrednio
 w `state.data` lub `get.state.data`; w `state.changed.data` pola występują
 tylko po zmianie. Klient może odczytywać wartość dowolnej funkcji według
-`parameter`, bez rozpoznawania jej identyfikatora. `available` dotyczy
+`parameter`, bez rozpoznawania jej identyfikatora. Wartość może być liczbą,
+tekstem lub `null`; PINS wskazuje tekstowe `pinnedFrequencyValue`, bez jednostki.
+`pinnedFrequencySelected` odróżnia brak znaku od braku pasującego przypięcia.
+`available` dotyczy
 możliwości aktywacji funkcji w chwili odczytu listy, nie gwarantuje
 potwierdzenia wartości. Po zmianie połączenia lub dostępności odczytaj listę
 ponownie. Aktywne przypisanie ustala się porównując `id` z
@@ -625,7 +744,8 @@ Przykładowa pełna odpowiedź podczas połączenia:
       {"id":"sub.squelch","name":"Squelch SUB","category":"Receiver","available":true,"parameter":"subSquelchLevel","shortName":"SQL SUB","unit":null,"enabledParameter":null,"presentation":{"rawMinimum":0,"rawMaximum":255,"format":"percent","unit":"%","direction":"ascending"}},
       {"id":"nb.level","name":"Noise blanker level","category":"Noise reduction","available":true,"parameter":"noiseBlankerLevel","shortName":"NB","unit":null,"enabledParameter":"noiseBlankerEnabled","presentation":null},
       {"id":"dnr.level","name":"Digital noise reduction level","category":"Noise reduction","available":true,"parameter":"digitalNoiseReductionLevel","shortName":"DNR","unit":null,"enabledParameter":"digitalNoiseReductionEnabled","presentation":null},
-      {"id":"dLevel","name":"D-LEVEL","category":"Receiver","available":true,"parameter":"dLevel","shortName":"D-LEVEL","unit":"dB","enabledParameter":null,"presentation":null}
+      {"id":"dLevel","name":"D-LEVEL","category":"Receiver","available":true,"parameter":"dLevel","shortName":"D-LEVEL","unit":"dB","enabledParameter":null,"presentation":null},
+      {"id":"pinnedFrequency.select","name":"Pinned Frequency Selection","category":"Encoder Override","available":true,"parameter":"pinnedFrequencyValue","shortName":"PINS","unit":null,"enabledParameter":null,"presentation":null}
     ]
   }
 }

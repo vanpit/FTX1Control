@@ -945,6 +945,7 @@
                                 <Border Background="{Binding MainVfoStateBrush}" BorderBrush="{Binding MainVfoStateBrush}" BorderThickness="1" CornerRadius="4" Opacity="0.3" />
                                 <TextBlock Text="{Binding MainVfoStateText}" Foreground="{Binding MainVfoStateBrush}" FontSize="12" FontWeight="Bold" Padding="7,3" />
                             </Grid>
+                            <TextBlock x:Name="SplitIndicator" Text="SPLIT" IsVisible="{Binding IsSplitActive}" Foreground="#A8ED35" FontSize="11" FontWeight="Bold" VerticalAlignment="Center" />
                         </StackPanel>
                         <Grid Grid.Column="1" Margin="8,4,8,0" VerticalAlignment="Center">
                             <TextBlock x:Name="MainFrequencyText" Text="{Binding MainFrequencyDisplay}" FontFamily="Consolas" FontSize="{Binding MainFrequencyFontSize}" FontWeight="Bold" Foreground="{Binding MainFrequencyBrush}" HorizontalAlignment="Left" VerticalAlignment="Center" Cursor="Arrow" IsHitTestVisible="{Binding IsMainFrequencyEditable}" PointerPressed="OnMainFrequencyPressed" PointerMoved="OnMainFrequencyPointerMoved" PointerExited="OnMainFrequencyPointerExited" PointerWheelChanged="OnMainFrequencyWheelChanged" />

@@ -33,6 +33,349 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+if (args.Contains("--split-auto-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var window = new MainWindow();
+    var model = CreateIsolatedModel();
+    window.DataContext = model;
+    window.Show();
+    var indicator = window.FindControl<TextBlock>("SplitIndicator")!;
+    var type = typeof(MainViewModel);
+    var connectionField = type.GetField("_catOperationsCancellation", PrivateInstance)!;
+    var connection = new CancellationTokenSource();
+    connectionField.SetValue(model, connection);
+    var controller = type.GetField("_radioApiController", PrivateInstance)!.GetValue(model)!;
+    var stateEvent = controller.GetType().GetEvent("StateChanged")!;
+    var snapshots = new List<bool>();
+    Action<object> capture = state => snapshots.Add((bool)state.GetType().GetProperty("Split")!.GetValue(state)!);
+    var listener = Delegate.CreateDelegate(stateEvent.EventHandlerType!, capture.Target, capture.Method);
+    stateEvent.AddEventHandler(controller, listener);
+    var received = type.GetMethod("OnAutoInformationReceived", PrivateInstance)!;
+    void Receive(string frame)
+    {
+        Task.Run(() => received.Invoke(model, new object[] { frame })).GetAwaiter().GetResult();
+        Dispatcher.UIThread.RunJobs();
+    }
+    try
+    {
+        type.GetField("_isInitializingSplit", PrivateInstance)!.SetValue(model, true);
+        Receive("ST1");
+        Assert(!indicator.IsVisible && snapshots.SequenceEqual(new[] { true }),
+            "The initial ST response was not applied while the connection was initializing.");
+        model.IsConnected = true;
+        type.GetField("_isInitializingSplit", PrivateInstance)!.SetValue(model, false);
+        Dispatcher.UIThread.RunJobs();
+        Assert(indicator.IsVisible, "The UI did not show the initialized SPLIT state.");
+        snapshots.Clear();
+        Receive("ST0");
+        Assert(!indicator.IsVisible && snapshots.SequenceEqual(new[] { false }),
+            "An asynchronous ST0 frame did not update the UI and API.");
+        Receive("ST0");
+        Assert(snapshots.Count == 1, "An unchanged ST frame produced a duplicate API notification.");
+        Receive("ST1");
+        Assert(indicator.IsVisible && snapshots.SequenceEqual(new[] { false, true }),
+            "An asynchronous ST1 frame did not update the UI and API.");
+        Receive("ST2");
+        Assert(indicator.IsVisible && snapshots.Count == 2 && model.CanDismissStatusError,
+            "An invalid ST frame changed SPLIT or was not reported.");
+
+        Task.Run(() => received.Invoke(model, new object[] { "ST0" })).GetAwaiter().GetResult();
+        var newConnection = new CancellationTokenSource();
+        connectionField.SetValue(model, newConnection);
+        Dispatcher.UIThread.RunJobs();
+        Assert(indicator.IsVisible && snapshots.Count == 2, "A stale frame from a previous connection was applied.");
+        connection.Dispose();
+        connection = newConnection;
+        Receive("ST0");
+        Assert(!indicator.IsVisible && snapshots.Last() == false, "The new connection did not accept ST frames.");
+
+        model.DismissStatusError();
+        var status = model.StatusMessage;
+        using var pollingCancellation = new CancellationTokenSource();
+        var polling = (Task)type.GetMethod("PollTransmitMetersAsync", PrivateInstance)!
+            .Invoke(model, new object[] { pollingCancellation.Token })!;
+        var clock = Stopwatch.StartNew();
+        while (clock.Elapsed < TimeSpan.FromMilliseconds(1600))
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        pollingCancellation.Cancel();
+        for (var i = 0; i < 200 && !polling.IsCompleted; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(5);
+        }
+        Assert(polling.IsCompletedSuccessfully && model.StatusMessage == status,
+            $"Idle meter polling did not stop cleanly or attempted a SPLIT CAT query: task={polling.Status}, before={status}, after={model.StatusMessage}");
+        model.IsConnected = false;
+        Receive("ST1");
+        Assert(!indicator.IsVisible && !model.IsSplitActive, "An offline ST frame changed the visible SPLIT state.");
+        Console.WriteLine("SPLIT Auto Information checks passed.");
+    }
+    finally
+    {
+        connection.Cancel();
+        stateEvent.RemoveEventHandler(controller, listener);
+        window.Close();
+        model.Dispose();
+    }
+    return;
+}
+
+if (args.Contains("--pinned-override-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    var writes = new ConcurrentQueue<(int Vfo, int Frequency, char Mode)>();
+    var cancellation = new CancellationTokenSource();
+    var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+    var controller = type.GetField("_radioApiController", PrivateInstance)!.GetValue(model)!;
+    var stateEvent = controller.GetType().GetEvent("StateChanged")!;
+    var snapshots = new List<string>();
+    Action<object> capture = state => snapshots.Add(JsonSerializer.Serialize(state,
+        new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+    var listener = Delegate.CreateDelegate(stateEvent.EventHandlerType!, capture.Target, capture.Method);
+    stateEvent.AddEventHandler(controller, listener);
+    var stateMethod = type.GetMethod("GetRadioApiState", PrivateInstance)!;
+    var setOverride = type.GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
+    var rotate = type.GetMethod("TryHandleEncoderOverride", PrivateInstance)!;
+    var updateFrequency = type.GetMethod("UpdateFrequency", PrivateInstance)!;
+    var updateMode = type.GetMethod("UpdateMode", PrivateInstance)!;
+    var makePin = type.GetMethod("CreatePinnedFrequency", PrivateInstance)!;
+    var running = type.GetField("_frequencyChangeRunning", PrivateInstance)!;
+    void CancelRefresh() => type.GetMethod("CancelFrequencyRefresh", PrivateInstance)!.Invoke(model, null);
+    void Pump()
+    {
+        for (var i = 0; i < 300 && (bool)running.GetValue(model)!; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(5);
+        }
+        CancelRefresh();
+        Assert(!(bool)running.GetValue(model)!, "Pinned frequency queue did not drain.");
+    }
+    JsonDocument State() => JsonDocument.Parse(JsonSerializer.Serialize(stateMethod.Invoke(model, null),
+        new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+    PinnedFrequencyViewModel Pin(int vfo, int frequency, string callSign)
+    {
+        var pins = vfo == 0 ? model.MainPinnedFrequencies : model.SubPinnedFrequencies;
+        var pin = (PinnedFrequencyViewModel)makePin.Invoke(model, new object[] { vfo, frequency, '2', "USB", pins, callSign })!;
+        pins.Add(pin);
+        return pin;
+    }
+    void Turn(int steps)
+    {
+        Assert((bool)rotate.Invoke(model, new object[] { steps })!, "PINS did not consume the encoder turn.");
+        Pump();
+    }
+    void ExpectLast(int vfo, int frequency)
+    {
+        Assert(writes.TryPeek(out _) && writes.Last() == (vfo, frequency, '2'), $"Expected pin {vfo}/{frequency}.");
+    }
+    try
+    {
+        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+        type.GetField("_setAndReadFrequencyAndMode", PrivateInstance)!.SetValue(model,
+            new Func<int, int, char, int>((vfo, frequency, mode) =>
+            {
+                writes.Enqueue((vfo, frequency, mode));
+                return frequency;
+            }));
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        updateMode.Invoke(model, new object[] { 0, '2', "USB" });
+        updateFrequency.Invoke(model, new object[] { 0, 7_000_000 });
+        CancelRefresh();
+        var outcome = setOverride.Invoke(model, new object[] { "pinnedFrequency.select" })!;
+        Assert((bool)outcome.GetType().GetProperty("Success")!.GetValue(outcome)! && writes.IsEmpty,
+            "Activating PINS changed frequency or was unavailable with an empty list.");
+        type.GetField("_encoderOverrideDeadlineTimestamp", PrivateInstance)!.SetValue(model, 1L);
+        Turn(1);
+        Assert(writes.IsEmpty && (long)type.GetField("_encoderOverrideDeadlineTimestamp", PrivateInstance)!.GetValue(model)! > 1,
+            "An empty list changed frequency or did not renew the timeout.");
+        var a = Pin(0, 7_100_000, "SP1XYZ");
+        Turn(1);
+        ExpectLast(0, 7_100_000);
+        var count = writes.Count;
+        Turn(-1);
+        Assert(writes.Count == count, "A single already-selected pin caused an unnecessary CAT write.");
+        var b = Pin(0, 7_200_000, "K1ABC");
+        var c = Pin(0, 7_300_000, "");
+        Turn(1); ExpectLast(0, 7_200_000);
+        Turn(1); ExpectLast(0, 7_300_000);
+        using (var state = State())
+            Assert(state.RootElement.GetProperty("pinnedFrequencySelected").GetBoolean()
+                && state.RootElement.GetProperty("pinnedCallSign").ValueKind == JsonValueKind.Null
+                && state.RootElement.GetProperty("pinnedFrequencyValue").GetString() == "7.3",
+                "A selected pin without a callsign was misreported.");
+        Turn(1); ExpectLast(0, 7_100_000);
+        Turn(-1); ExpectLast(0, 7_300_000);
+        Turn(-1); ExpectLast(0, 7_200_000);
+        b.CallSign = "N0CALL";
+        using (var state = State())
+            Assert(state.RootElement.GetProperty("pinnedCallSign").GetString() == "N0CALL"
+                && state.RootElement.GetProperty("pinnedFrequencyValue").GetString() == "N0CALL",
+                "Callsign edit was not published.");
+        Assert(snapshots.Any(json => json.Contains("\"pinnedCallSign\":\"N0CALL\"")), "Callsign edit did not notify clients.");
+        var duplicate = Pin(0, 7_200_000, "DUPLICATE");
+        using (var state = State())
+            Assert(state.RootElement.GetProperty("pinnedCallSign").GetString() == "N0CALL", "Duplicate pins did not use the first matching item.");
+        model.MainPinnedFrequencies.Remove(duplicate);
+        b.RemoveCommand.Execute(null);
+        using (var state = State())
+            Assert(!state.RootElement.GetProperty("pinnedFrequencySelected").GetBoolean()
+                && state.RootElement.GetProperty("pinnedCallSign").ValueKind == JsonValueKind.Null
+                && state.RootElement.GetProperty("pinnedFrequencyValue").ValueKind == JsonValueKind.Null
+                && state.RootElement.GetProperty("pinnedFrequencyCount").GetInt32() == 2, "Removing a selected pin left stale state.");
+        Turn(-1); ExpectLast(0, 7_300_000);
+        updateFrequency.Invoke(model, new object[] { 0, 7_050_000 });
+        CancelRefresh();
+        Turn(1); ExpectLast(0, 7_100_000);
+        updateFrequency.Invoke(model, new object[] { 0, 7_050_000 });
+        CancelRefresh();
+        Turn(-1); ExpectLast(0, 7_300_000);
+        model.MainPinnedFrequencies.Move(1, 0);
+        Assert(snapshots.Any(json => json.Contains("\"pinnedFrequencyRevision\"")), "Reordering did not publish list state.");
+        Turn(1); ExpectLast(0, 7_100_000);
+        snapshots.Clear();
+        type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "FA007300000" });
+        CancelRefresh();
+        using (var state = State())
+            Assert(state.RootElement.GetProperty("pinnedFrequencySelected").GetBoolean(),
+                "A physical frequency update did not identify a pin.");
+        Assert(snapshots.Any(json => json.Contains("\"pinnedFrequencySelected\":true")),
+            "A physical CAT frame did not notify clients of the pin selection.");
+        a.SelectCommand.Execute(null);
+        Pump();
+        ExpectLast(0, 7_100_000);
+        using (var state = State())
+            Assert(state.RootElement.GetProperty("pinnedCallSign").GetString() == "SP1XYZ",
+                "Selecting a pin in the UI did not update published state.");
+
+        var d = Pin(0, 7_400_000, "W1AW");
+        Turn(2); ExpectLast(0, 7_300_000);
+        Turn(-2); ExpectLast(0, 7_100_000);
+        var beforeRapidTurns = writes.Count;
+        gate.Wait();
+        try
+        {
+            rotate.Invoke(model, new object[] { 1 });
+            rotate.Invoke(model, new object[] { 1 });
+            rotate.Invoke(model, new object[] { 1 });
+            using var state = State();
+            Assert(state.RootElement.GetProperty("pinnedCallSign").GetString() == "SP1XYZ",
+                "Unconfirmed queued pins were published as actual radio state.");
+        }
+        finally { gate.Release(); }
+        Pump();
+        ExpectLast(0, 7_100_000);
+        Assert(writes.Count - beforeRapidTurns == 2, "Rapid turns were not coalesced into one active and one pending CAT operation.");
+        var beforeRemoval = writes.Count;
+        gate.Wait();
+        try
+        {
+            rotate.Invoke(model, new object[] { 1 });
+            model.MainPinnedFrequencies.Remove(d);
+        }
+        finally { gate.Release(); }
+        Pump();
+        Assert(writes.Count == beforeRemoval, "A removed queued pin was still written to CAT.");
+        model.IsTransmitting = true;
+        Turn(1);
+        Assert(writes.Count == beforeRemoval, "PINS tuned the transmitting VFO.");
+        model.IsTransmitting = false;
+
+        var sub = Pin(1, 145_500_000, "SUB1");
+        updateMode.Invoke(model, new object[] { 1, '2', "USB" });
+        updateFrequency.Invoke(model, new object[] { 1, 145_000_000 });
+        CancelRefresh();
+        model.TransmitVfo = 1;
+        Turn(1); ExpectLast(1, 145_500_000);
+        using (var state = State())
+            Assert(state.RootElement.GetProperty("pinnedCallSign").GetString() == "SUB1"
+                && state.RootElement.GetProperty("pinnedFrequencyCount").GetInt32() == 1, "SUB pin state was not independent.");
+        model.IsConnected = false;
+        using (var state = State())
+            Assert(state.RootElement.GetProperty("pinnedCallSign").ValueKind == JsonValueKind.Null
+                && state.RootElement.GetProperty("pinnedFrequencyCount").ValueKind == JsonValueKind.Null
+                && !state.RootElement.GetProperty("pinnedFrequencySelected").GetBoolean(), "Disconnected pin state was not cleared.");
+        type.GetMethod("ClearRadioReadings", PrivateInstance)!.Invoke(model, null);
+        model.IsConnected = true;
+        using (var state = State())
+            Assert(state.RootElement.GetProperty("pinnedCallSign").ValueKind == JsonValueKind.Null
+                && state.RootElement.GetProperty("pinnedFrequencyCount").ValueKind == JsonValueKind.Null,
+                "Reconnect published a pin before the VFO and frequency were observed.");
+        model.TransmitVfo = 1;
+        updateMode.Invoke(model, new object[] { 1, '2', "USB" });
+        updateFrequency.Invoke(model, new object[] { 1, 145_500_000 });
+        CancelRefresh();
+        using (var state = State())
+            Assert(state.RootElement.GetProperty("pinnedCallSign").GetString() == "SUB1", "Reconnect did not resynchronize pin state.");
+        setOverride.Invoke(model, new object[] { "pinnedFrequency.select" });
+        var timer = (DispatcherTimer)type.GetField("_encoderOverrideTimer", PrivateInstance)!.GetValue(model)!;
+        Assert(timer.IsEnabled, "PINS did not start the existing override timer.");
+        type.GetField("_encoderOverrideDeadlineTimestamp", PrivateInstance)!.SetValue(model, 0L);
+        type.GetMethod("ExpireEncoderOverrideIfNeeded", PrivateInstance)!.Invoke(model, null);
+        Assert(!timer.IsEnabled, "The override timer did not stop after expiration.");
+        Assert(!(bool)rotate.Invoke(model, new object[] { 1 })!, "Expired PINS still consumed turns.");
+        using (var state = State())
+            Assert(state.RootElement.GetProperty("pinnedCallSign").GetString() == "SUB1"
+                && !state.RootElement.GetProperty("encoder").GetProperty("overrideActive").GetBoolean(),
+                "Expiration changed the pin or did not clear override state.");
+
+        snapshots.Clear();
+        sub.CallSign = "  ";
+        using (var state = State())
+            Assert(state.RootElement.GetProperty("pinnedCallSign").ValueKind == JsonValueKind.Null
+                && state.RootElement.GetProperty("pinnedFrequencyValue").GetString() == "145.5",
+                "Removing a callsign did not publish the frequency.");
+        Assert(snapshots.Any(json => json.Contains("\"pinnedFrequencyValue\":\"145.5\"")),
+            "Removing a callsign did not notify clients of the fallback.");
+        sub.CallSign = "SUB1";
+        using (var state = State())
+            Assert(state.RootElement.GetProperty("pinnedFrequencyValue").GetString() == "SUB1",
+                "A callsign did not take priority over the frequency.");
+
+        var originalCulture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("pl-PL");
+            model.SubPinnedFrequencies.Clear();
+            foreach (var (frequency, expected) in new[]
+            {
+                (3_739_500, "3.7395"), (14_230_000, "14.23"), (145_500_000, "145.5"),
+                (7_000_000, "7"), (1, "0.000001"), (0, "0")
+            })
+            {
+                var pin = Pin(1, frequency, "");
+                snapshots.Clear();
+                type.GetMethod("ApplyAutoInformation", PrivateInstance)!
+                    .Invoke(model, new object[] { $"FB{frequency:D9}" });
+                CancelRefresh();
+                using (var state = State())
+                    Assert(state.RootElement.GetProperty("pinnedFrequencyValue").GetString() == expected
+                        && state.RootElement.GetProperty("pinnedCallSign").ValueKind == JsonValueKind.Null,
+                        $"Unexpected PINS fallback for {frequency} Hz.");
+                Assert(snapshots.Any(json => json.Contains($"\"pinnedFrequencyValue\":\"{expected}\"")),
+                    $"Frequency fallback for {frequency} Hz was not published.");
+                model.SubPinnedFrequencies.Remove(pin);
+            }
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = originalCulture; }
+        Console.WriteLine("Pinned frequency override checks passed.");
+    }
+    finally
+    {
+        cancellation.Cancel();
+        stateEvent.RemoveEventHandler(controller, listener);
+        model.Dispose();
+    }
+    return;
+}
+
 if (args.Contains("--radio-api-values-only"))
 {
     var model = CreateIsolatedModel();

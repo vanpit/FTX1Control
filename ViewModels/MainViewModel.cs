@@ -90,6 +90,7 @@ public partial class MainViewModel : ViewModelBase
         "nb.level" => Localize("Poziom NB", "NB level"),
         "dnr.level" => Localize("Poziom DNR", "DNR level"),
         "dLevel" => "D-LEVEL",
+        "pinnedFrequency.select" => Localize("Przypięte częstotliwości", "Pinned frequencies"),
         _ => Localize("Strojenie", "Tuning")
     };
 
@@ -216,6 +217,7 @@ public partial class MainViewModel : ViewModelBase
 
     private readonly CatSerialConnection _cat = new();
     private readonly Func<int, int, int> _setAndReadFrequency;
+    private readonly Func<int, int, char, int> _setAndReadFrequencyAndMode;
     private readonly Action<int, int> _setEncoderFrequency;
     private readonly Action<int, int> _setAudioGain;
     private readonly RotaryEncoderConnection _rotaryEncoder;
@@ -281,6 +283,7 @@ public partial class MainViewModel : ViewModelBase
     private int? _mainFrequencyHz;
     private int? _subFrequencyHz;
     private bool _isSplit;
+    private bool _isInitializingSplit;
     private int _apiVfoSwapInProgressCount;
     private FrequencyChange? _activeFrequencyChange;
     private FrequencyChange? _pendingFrequencyChange;
@@ -322,7 +325,7 @@ public partial class MainViewModel : ViewModelBase
         long StartedAtMilliseconds);
     private readonly record struct PendingAudioGainUpdate(AudioGainState State, int UpdatedVfoMask, long ReceivedAtMilliseconds);
     private sealed record FrequencyChange(int Vfo, int FrequencyHz, char? ModeCode, bool IsEncoder,
-        long EncoderGeneration, CancellationTokenSource? Connection)
+        long EncoderGeneration, CancellationTokenSource? Connection, PinnedFrequencyViewModel? PinnedFrequency)
     {
         public TaskCompletionSource<bool> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -999,6 +1002,7 @@ public partial class MainViewModel : ViewModelBase
         SwrAlarmSettingsStore? swrAlarmSettingsStore = null)
     {
         _setAndReadFrequency = setAndReadFrequency ?? _cat.SetAndReadFrequency;
+        _setAndReadFrequencyAndMode = _cat.SetAndReadFrequencyAndMode;
         _setEncoderFrequency = _cat.SetFrequencyNoReadback;
         _setAudioGain = setAudioGain ?? _cat.SetAudioGain;
         _catLogSettingsStore = catLogSettingsStore;
@@ -1957,7 +1961,6 @@ public partial class MainViewModel : ViewModelBase
                         var vfoModes = _cat.ReadVfoModes();
                         var vfoMemoryModes = _cat.ReadVfoMemoryModes();
                         var audioGains = _cat.ReadAudioGains();
-                        var isSplit = _cat.ReadSplitState();
                         bool? isPeakMeterDetector = null;
                         string? meterDetectorError = null;
                         (int Watts, Dictionary<int, int> Limits, string? Warning)? rfPowerSettings = null;
@@ -2002,7 +2005,7 @@ public partial class MainViewModel : ViewModelBase
                             tuningSpeedError = exception.Message;
                         }
 
-                        return (meters, readings, transmitVfo, vfoModes, vfoMemoryModes, audioGains, isSplit, isPeakMeterDetector, meterDetectorError, rfPowerSettings, rfPowerError, funcKnobCode, funcKnobError, tuningSpeedCode, tuningSpeedError);
+                        return (meters, readings, transmitVfo, vfoModes, vfoMemoryModes, audioGains, isPeakMeterDetector, meterDetectorError, rfPowerSettings, rfPowerError, funcKnobCode, funcKnobError, tuningSpeedCode, tuningSpeedError);
                     });
                     _mainMeterCode = connectionReadings.meters.Main;
                     _subMeterCode = connectionReadings.meters.Sub;
@@ -2016,7 +2019,6 @@ public partial class MainViewModel : ViewModelBase
                         connectionReadings.vfoModes,
                         connectionReadings.vfoMemoryModes,
                         connectionReadings.audioGains);
-                    ApplySplitFromRadio(connectionReadings.isSplit);
                     IsPeakMeterDetector = connectionReadings.isPeakMeterDetector;
                     _rfPowerLimits.Clear();
                     _rfPowerWatts = null;
@@ -2047,9 +2049,12 @@ public partial class MainViewModel : ViewModelBase
                     }
                     _cat.AutoInformationReceived += OnAutoInformationReceived;
                     _cat.AutoInformationError += OnAutoInformationError;
-                    _cat.EnableAutoInformation();
                     _catOperationsCancellation = new CancellationTokenSource();
+                    _isInitializingSplit = true;
+                    _cat.EnableAutoInformation();
+                    await RunCatAsync(_cat.RequestInitialSplitState);
                     IsConnected = true;
+                    _isInitializingSplit = false;
                     _hadCatConnection = true;
                     _catDisconnectAlertActive = false;
                     _catErrorAlertActive = false;
@@ -2102,6 +2107,7 @@ public partial class MainViewModel : ViewModelBase
                 }
                 catch (Exception exception)
                 {
+                    _isInitializingSplit = false;
                     _catOperationsCancellation?.Cancel();
                     _catOperationsCancellation?.Dispose();
                     _catOperationsCancellation = null;
@@ -2433,7 +2439,6 @@ public partial class MainViewModel : ViewModelBase
     {
         try
         {
-            var nextSplitReadAt = Environment.TickCount64 + 1000;
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -2460,26 +2465,6 @@ public partial class MainViewModel : ViewModelBase
                     finally
                     {
                         _transmitMeterRequestCancellation = null;
-                    }
-                }
-
-                if (Environment.TickCount64 >= nextSplitReadAt && IsConnected)
-                {
-                    nextSplitReadAt = Environment.TickCount64 + 1000;
-                    try
-                    {
-                        ApplySplitFromRadio(await RunCatAsync(_cat.ReadSplitState, cancellationToken));
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested
-                        || _catOperationsCancellation?.IsCancellationRequested == true)
-                    {
-                        throw;
-                    }
-                    catch (Exception exception) when (exception is IOException or TimeoutException
-                        or InvalidOperationException or UnauthorizedAccessException or InvalidDataException
-                        or System.ComponentModel.Win32Exception)
-                    {
-                        SetStatusError($"Nie udało się odczytać stanu SPLIT: {exception.Message}");
                     }
                 }
 
@@ -2690,14 +2675,17 @@ public partial class MainViewModel : ViewModelBase
 
     private void OnAutoInformationReceived(string message)
     {
+        var connection = _catOperationsCancellation;
         Dispatcher.UIThread.Post(() =>
         {
+            if (!ReferenceEquals(connection, _catOperationsCancellation)) return;
             if (Volatile.Read(ref _apiVfoSwapInProgressCount) > 0 && IsVfoStateAutoInformation(message))
             {
                 return;
             }
 
-            if (IsConnected && !_powerOffRequested)
+            if ((IsConnected || _isInitializingSplit && message.StartsWith("ST", StringComparison.OrdinalIgnoreCase))
+                && !_powerOffRequested)
             {
                 ApplyAutoInformation(message);
             }
@@ -4029,7 +4017,8 @@ public partial class MainViewModel : ViewModelBase
     public Task SetFrequencyFromUserAsync(int vfo, int frequencyHz) =>
         QueueFrequencyChange(vfo, frequencyHz);
 
-    private Task QueueFrequencyChange(int vfo, int frequencyHz, char? modeCode = null, bool isEncoder = false)
+    private Task QueueFrequencyChange(int vfo, int frequencyHz, char? modeCode = null, bool isEncoder = false,
+        PinnedFrequencyViewModel? pinnedFrequency = null)
     {
         if (IsTransmitting && (TransmitVfo is null || TransmitVfo == vfo))
         {
@@ -4042,7 +4031,7 @@ public partial class MainViewModel : ViewModelBase
             return Task.CompletedTask;
         }
 
-        var change = new FrequencyChange(vfo, frequencyHz, modeCode, isEncoder, _encoderAdjustmentGeneration, _catOperationsCancellation);
+        var change = new FrequencyChange(vfo, frequencyHz, modeCode, isEncoder, _encoderAdjustmentGeneration, _catOperationsCancellation, pinnedFrequency);
         if (_pendingFrequencyChanges.TryGetValue(vfo, out var replaced))
         {
             replaced.Completion.TrySetResult(false);
@@ -4120,6 +4109,9 @@ public partial class MainViewModel : ViewModelBase
         var connection = change.Connection;
         bool CanExecute() => !_isDisposed && IsConnected && ReferenceEquals(_catOperationsCancellation, connection)
             && !(IsTransmitting && (TransmitVfo is null || TransmitVfo == change.Vfo))
+            && (change.PinnedFrequency is null
+                || (change.EncoderGeneration == _encoderAdjustmentGeneration && CanTuneEncoderVfo(change.Vfo)
+                    && GetPinnedFrequencies(change.Vfo).Contains(change.PinnedFrequency)))
             && (!change.IsEncoder || (change.EncoderGeneration == _encoderAdjustmentGeneration && CanTuneEncoderVfo(change.Vfo)));
         try
         {
@@ -4146,7 +4138,7 @@ public partial class MainViewModel : ViewModelBase
             {
                 actualFrequency = await RunCatAsync(
                     () => change.ModeCode is char mode
-                        ? _cat.SetAndReadFrequencyAndMode(change.Vfo, change.FrequencyHz, mode)
+                        ? _setAndReadFrequencyAndMode(change.Vfo, change.FrequencyHz, mode)
                         : _setAndReadFrequency(change.Vfo, change.FrequencyHz),
                     canExecute: CanExecute);
             }
@@ -4214,7 +4206,7 @@ public partial class MainViewModel : ViewModelBase
     private void InvalidateEncoderMotion()
     {
         _encoderAdjustmentGeneration++;
-        if (_pendingFrequencyChange is { IsEncoder: true })
+        if (_pendingFrequencyChange is { } pending && (pending.IsEncoder || pending.PinnedFrequency is not null))
         {
             ClearPendingFrequencyChange();
         }
@@ -4394,6 +4386,9 @@ public partial class MainViewModel : ViewModelBase
             case "dLevel":
                 _ = ChangeDLevelAsync(Math.Sign(steps) * 0.5m);
                 break;
+            case "pinnedFrequency.select":
+                SelectNextPinnedFrequency(steps);
+                break;
         }
         return true;
     }
@@ -4543,7 +4538,46 @@ public partial class MainViewModel : ViewModelBase
         return (int)Math.Clamp(adjustedFrequency, 0, 999_999_999);
     }
 
-    private async void SelectPinnedFrequency(int vfo, int frequencyHz, char modeCode)
+    private ObservableCollection<PinnedFrequencyViewModel> GetPinnedFrequencies(int vfo) =>
+        vfo == 0 ? MainPinnedFrequencies : SubPinnedFrequencies;
+
+    private void SelectNextPinnedFrequency(int steps)
+    {
+        if (!IsConnected || TransmitVfo is not (0 or 1) || steps == 0) return;
+        var vfo = TransmitVfo.Value;
+        if (!CanTuneEncoderVfo(vfo)) return;
+        var pins = GetPinnedFrequencies(vfo);
+        if (pins.Count == 0) return;
+
+        var requested = _pendingFrequencyChanges.TryGetValue(vfo, out var pending) ? pending
+            : _activeFrequencyChange is { } active && active.Vfo == vfo ? active : null;
+        if (requested is not null && (!ReferenceEquals(requested.Connection, _catOperationsCancellation)
+            || (requested.IsEncoder || requested.PinnedFrequency is not null)
+                && requested.EncoderGeneration != _encoderAdjustmentGeneration
+            || requested.PinnedFrequency is not null && !pins.Contains(requested.PinnedFrequency)))
+            requested = null;
+        var frequency = requested?.FrequencyHz ?? (vfo == 0 ? _mainFrequencyHz : _subFrequencyHz);
+        var mode = requested?.ModeCode ?? (vfo == 0 ? _mainModeCode : _subModeCode);
+        var index = -1;
+        for (var i = 0; i < pins.Count; i++)
+            if (pins[i].FrequencyHz == frequency && pins[i].ModeCode == mode)
+            {
+                index = i;
+                break;
+            }
+
+        var offset = (int)(Math.Abs((long)steps) % pins.Count);
+        var target = index < 0
+            ? steps > 0 ? (int)((Math.Abs((long)steps) - 1) % pins.Count)
+                : pins.Count - 1 - (int)((Math.Abs((long)steps) - 1) % pins.Count)
+            : (index + (steps > 0 ? offset : -offset) + pins.Count) % pins.Count;
+        var pin = pins[target];
+        if (requested is null && frequency == pin.FrequencyHz && mode == pin.ModeCode) return;
+        if (requested is not null && requested.FrequencyHz == pin.FrequencyHz && requested.ModeCode == pin.ModeCode) return;
+        SelectPinnedFrequency(vfo, pin.FrequencyHz, pin.ModeCode, pin);
+    }
+
+    private async void SelectPinnedFrequency(int vfo, int frequencyHz, char modeCode, PinnedFrequencyViewModel? pinnedFrequency = null)
     {
         if (!IsConnected)
         {
@@ -4561,7 +4595,7 @@ public partial class MainViewModel : ViewModelBase
             _callsignSerial.RequestResend();
         }
 
-        await QueueFrequencyChange(vfo, frequencyHz, modeCode);
+        await QueueFrequencyChange(vfo, frequencyHz, modeCode, pinnedFrequency: pinnedFrequency);
     }
 
     private static string FormatSMeterValue(int raw)
@@ -5007,6 +5041,8 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
+    public bool IsSplitActive => IsConnected && _isSplit;
+
     private void ApplySplitFromRadio(bool split)
     {
         if (_isSplit == split)
@@ -5015,6 +5051,7 @@ public partial class MainViewModel : ViewModelBase
         }
 
         _isSplit = split;
+        OnPropertyChanged(nameof(IsSplitActive));
         PublishRadioApiStateChanged();
     }
 
@@ -5153,7 +5190,12 @@ public partial class MainViewModel : ViewModelBase
         NoiseBlankerEnabled: IsConnected && NoiseBlankerLevel is int nb ? nb > 0 : null,
         DigitalNoiseReductionLevel: IsConnected ? DigitalNoiseReductionLevel : null,
         DigitalNoiseReductionEnabled: IsConnected && DigitalNoiseReductionLevel is int dnr ? dnr > 0 : null,
-        DLevel: IsConnected ? DLevel : null);
+        DLevel: IsConnected ? DLevel : null,
+        PinnedCallSign: GetRadioApiPinnedCallSign(),
+        PinnedFrequencySelected: GetRadioApiSelectedPinnedFrequency() is not null,
+        PinnedFrequencyCount: IsConnected && TransmitVfo is 0 or 1 ? GetPinnedFrequencies(TransmitVfo.Value).Count : null,
+        PinnedFrequencyRevision: IsConnected && TransmitVfo is 0 or 1 ? _pinnedFrequencyRevisions[TransmitVfo.Value] : null,
+        PinnedFrequencyValue: GetRadioApiPinnedFrequencyValue());
 
     private void PublishRadioApiStateChanged() =>
         _radioApiController?.NotifyStateChanged(GetRadioApiState());
@@ -5199,6 +5241,7 @@ public partial class MainViewModel : ViewModelBase
         "nb.level" => IsConnected && NoiseBlankerLevel is not null,
         "dnr.level" => IsConnected && DigitalNoiseReductionLevel is not null,
         "dLevel" => IsConnected && DLevel is not null,
+        "pinnedFrequency.select" => IsConnected && TransmitVfo is 0 or 1,
         _ => false
     };
 
@@ -5516,6 +5559,7 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnIsConnectedChanged(bool value)
     {
+        OnPropertyChanged(nameof(IsSplitActive));
         if (!value)
         {
             InvalidateEncoderMotion();
@@ -5778,6 +5822,8 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(SubFrequencyFontSize));
         OnPropertyChanged(nameof(TransmitAmateurBand));
         UpdateCallsignSerial();
+        CancelEncoderOverrideIfUnavailable();
+        PublishRadioApiStateChanged();
         RefreshAntennaTuning();
         UpdateRfPowerContext();
     }

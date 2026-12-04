@@ -261,11 +261,43 @@ public partial class MainViewModel
                 : _log4OmContact?.FrequencyText);
     }
 
+    private readonly long[] _pinnedFrequencyRevisions = new long[2];
+
+    private PinnedFrequencyViewModel? GetRadioApiSelectedPinnedFrequency()
+    {
+        if (!IsConnected || TransmitVfo is not (0 or 1)) return null;
+        var vfo = TransmitVfo.Value;
+        var frequency = vfo == 0 ? _mainFrequencyHz : _subFrequencyHz;
+        var mode = vfo == 0 ? _mainModeCode : _subModeCode;
+        return GetPinnedFrequencies(vfo).FirstOrDefault(item => item.FrequencyHz == frequency && item.ModeCode == mode);
+    }
+
+    private string? GetRadioApiPinnedCallSign()
+    {
+        var callSign = GetRadioApiSelectedPinnedFrequency()?.CallSign;
+        return string.IsNullOrWhiteSpace(callSign) ? null : callSign;
+    }
+
+    private string? GetRadioApiPinnedFrequencyValue()
+    {
+        var pin = GetRadioApiSelectedPinnedFrequency();
+        if (pin is null) return null;
+        return string.IsNullOrWhiteSpace(pin.CallSign)
+            ? (pin.FrequencyHz / 1_000_000m).ToString("0.######", CultureInfo.InvariantCulture)
+            : pin.CallSign;
+    }
+
     private void OnMainPinnedFrequenciesChanged(object? sender, NotifyCollectionChangedEventArgs e)
-        => OnPinnedFrequenciesChanged();
+    {
+        _pinnedFrequencyRevisions[0]++;
+        OnPinnedFrequenciesChanged();
+    }
 
     private void OnSubPinnedFrequenciesChanged(object? sender, NotifyCollectionChangedEventArgs e)
-        => OnPinnedFrequenciesChanged();
+    {
+        _pinnedFrequencyRevisions[1]++;
+        OnPinnedFrequenciesChanged();
+    }
 
     private void OnPinnedFrequenciesChanged()
     {
@@ -280,12 +312,19 @@ public partial class MainViewModel
             if (_observedPinnedFrequencies.Add(item)) item.PropertyChanged += OnPinnedFrequencyChanged;
         }
         UpdateCallsignSerial();
+        PublishRadioApiStateChanged();
     }
 
     private void OnPinnedFrequencyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName is nameof(PinnedFrequencyViewModel.CallSign) or nameof(PinnedFrequencyViewModel.IsSelected))
             UpdateCallsignSerial();
+        if (e.PropertyName == nameof(PinnedFrequencyViewModel.CallSign) && sender is PinnedFrequencyViewModel item)
+        {
+            if (MainPinnedFrequencies.Contains(item)) _pinnedFrequencyRevisions[0]++;
+            if (SubPinnedFrequencies.Contains(item)) _pinnedFrequencyRevisions[1]++;
+            PublishRadioApiStateChanged();
+        }
     }
 
     private void OnCallsignSerialErrorChanged(string error) => Dispatcher.UIThread.Post(() =>

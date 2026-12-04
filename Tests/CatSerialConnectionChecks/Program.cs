@@ -566,6 +566,45 @@ foreach (var sendDatagram in new[] { false, true })
 }
 
 {
+    var (connection, port, received) = Create();
+    using (connection)
+    {
+        await port.Inject("ST1;");
+        port.AfterWrite = frame =>
+        {
+            if (frame == "ST;") _ = port.Inject("ST0;ST1;ST0;");
+        };
+        await Task.Run(connection.RequestInitialSplitState);
+        await WaitFor(() => { lock (received) return received.Count >= 4; });
+        lock (received)
+            Assert(received.SequenceEqual(new[] { "ST1", "ST0", "ST1", "ST0" }),
+                "The initial SPLIT response and asynchronous ST frames were not dispatched in wire order.");
+        Assert(port.Writes.Count(frame => frame == "ST;") == 1,
+            "Initial SPLIT synchronization did not send exactly one ST query.");
+        port.AfterWrite = frame => { if (frame == "ST;") _ = port.Inject("ST2;"); };
+        try
+        {
+            await Task.Run(connection.RequestInitialSplitState);
+            throw new InvalidOperationException("An invalid initial SPLIT response was accepted.");
+        }
+        catch (System.IO.InvalidDataException) { }
+        lock (received)
+            Assert(received.Count == 4, "An invalid initial SPLIT response was published.");
+
+        connection.Disconnect();
+        connection.Connect("COM1", 4800);
+        connection.EnableAutoInformation();
+        var reconnectedPort = SerialPort.Last;
+        reconnectedPort.AfterWrite = frame => { if (frame == "ST;") _ = reconnectedPort.Inject("ST1;"); };
+        await Task.Run(connection.RequestInitialSplitState);
+        await WaitFor(() => { lock (received) return received.Count == 5; });
+        lock (received) Assert(received.Last() == "ST1", "Reconnect did not resynchronize SPLIT.");
+        Assert(reconnectedPort.Writes.Count(frame => frame == "ST;") == 1,
+            "Reconnect did not perform exactly one initial SPLIT read.");
+    }
+}
+
+{
     var (connection, port, _) = Create();
     port.AfterWrite = frame =>
     {
