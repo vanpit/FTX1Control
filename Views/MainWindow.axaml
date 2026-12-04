@@ -545,7 +545,7 @@
                         </StackPanel>
                     </ComboBoxItem>
                 </ComboBox>
-                <Button Classes="settings" AutomationProperties.Name="{DynamicResource SettingsButton}" VerticalAlignment="Center">
+                <Button x:Name="SettingsButton" Classes="settings" AutomationProperties.Name="{DynamicResource SettingsButton}" VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal" Spacing="8">
                         <Viewbox Width="16" Height="16" VerticalAlignment="Center" IsHitTestVisible="False">
                             <Grid Width="24" Height="24">
@@ -597,10 +597,16 @@
                                     <TextBlock Grid.Row="2" Text="{DynamicResource CallsignSuffixColor}" VerticalAlignment="Center" />
                                     <ComboBox Grid.Row="2" Grid.Column="1" ItemsSource="{Binding CallsignColors}" SelectedItem="{Binding SuffixColor, Mode=TwoWay}" ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
                                 </Grid>
-                                <Border Height="1" Background="#40515D" />
                                 <Grid ColumnDefinitions="*,*" ColumnSpacing="10">
                                     <TextBlock Text="{DynamicResource FrequencyColor}" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
                                     <ComboBox Grid.Column="1" ItemsSource="{Binding FrequencyColorOptions}" SelectedItem="{Binding FrequencyColor, Mode=TwoWay}" ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
+                                </Grid>
+                                <Border Height="1" Background="#40515D" />
+                                <Grid ColumnDefinitions="*,*" ColumnSpacing="10" RowDefinitions="Auto,Auto" RowSpacing="6">
+                                    <TextBlock Text="{DynamicResource TuneColor}" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <ComboBox x:Name="TuneColorSelector" Grid.Column="1" ItemsSource="{Binding CallsignColors}" SelectedItem="{Binding TuneColor, Mode=TwoWay}" ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
+                                    <TextBlock Grid.Row="1" Text="{DynamicResource TuneFrequencyColor}" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <ComboBox x:Name="TuneFrequencyColorSelector" Grid.Row="1" Grid.Column="1" ItemsSource="{Binding FrequencyColorOptions}" SelectedItem="{Binding TuneFrequencyColor, Mode=TwoWay}" ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
                                 </Grid>
                                 <Border Height="1" Background="#40515D" />
                                 <TextBlock Text="{DynamicResource Log4OmSettings}" FontSize="13" FontWeight="Bold" Foreground="#8ECFF5" TextWrapping="Wrap" />
@@ -1147,7 +1153,7 @@
                     </DataTemplate>
                 </ItemsControl.ItemTemplate>
             </ItemsControl>
-            <Grid x:Name="SubNoiseWarning" Height="{Binding #SubVfoFrame.Bounds.Height}" RowDefinitions="*,*,*" IsVisible="{Binding IsSubNoiseWarning}">
+            <Grid x:Name="SubNoiseWarning" Height="{Binding #SubVfoFrame.Bounds.Height}" RowDefinitions="*,*,*" IsVisible="{Binding IsSubVfoWarning}">
                 <Viewbox x:Name="SubNoiseWarningIcon" Grid.Row="1" Stretch="Uniform">
                     <Canvas Width="120" Height="104">
                         <Path Data="M60,2 L118,102 L2,102 Z" Stroke="#FFDC00" StrokeThickness="4" StrokeJoin="Round" />
@@ -1156,11 +1162,13 @@
                     </Canvas>
                 </Viewbox>
                 <StackPanel Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Top" Spacing="4" Margin="0,4,0,0">
-                    <TextBlock x:Name="SubNoiseWarningLabel" Text="{DynamicResource NoiseWarningLabel}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
-                    <Button x:Name="SubNoiseWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissNoiseWarningCommand}" HorizontalAlignment="Center" />
+                    <TextBlock x:Name="SubNoiseWarningLabel" Text="{DynamicResource NoiseWarningLabel}" IsVisible="{Binding IsSubNoiseWarning}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
+                    <TextBlock x:Name="SubPowerWarningLabel" Text="{DynamicResource HfPowerWarningLabel}" IsVisible="{Binding ShowSubPowerWarning}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
+                    <Button x:Name="SubNoiseWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissNoiseWarningCommand}" IsVisible="{Binding IsSubNoiseWarning}" HorizontalAlignment="Center" />
+                    <Button x:Name="SubPowerWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissPowerWarningCommand}" IsVisible="{Binding ShowSubPowerWarning}" HorizontalAlignment="Center" />
                 </StackPanel>
             </Grid>
-            <Grid x:Name="MainNoiseWarning" Grid.Column="1" Height="{Binding #MainVfoFrame.Bounds.Height}" RowDefinitions="*,*,*" IsVisible="{Binding IsMainNoiseWarning}">
+            <Grid x:Name="MainNoiseWarning" Grid.Column="1" Height="{Binding #MainVfoFrame.Bounds.Height}" RowDefinitions="*,*,*" IsVisible="{Binding IsMainVfoWarning}">
                 <Viewbox x:Name="MainNoiseWarningIcon" Grid.Row="1" Stretch="Uniform">
                     <Canvas Width="120" Height="104">
                         <Path Data="M60,2 L118,102 L2,102 Z" Stroke="#FFDC00" StrokeThickness="4" StrokeJoin="Round" />
@@ -1169,8 +1177,10 @@
                     </Canvas>
                 </Viewbox>
                 <StackPanel Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Top" Spacing="4" Margin="0,4,0,0">
-                    <TextBlock x:Name="MainNoiseWarningLabel" Text="{DynamicResource NoiseWarningLabel}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
-                    <Button x:Name="MainNoiseWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissNoiseWarningCommand}" HorizontalAlignment="Center" />
+                    <TextBlock x:Name="MainNoiseWarningLabel" Text="{DynamicResource NoiseWarningLabel}" IsVisible="{Binding IsMainNoiseWarning}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
+                    <TextBlock x:Name="MainPowerWarningLabel" Text="{DynamicResource HfPowerWarningLabel}" IsVisible="{Binding ShowMainPowerWarning}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
+                    <Button x:Name="MainNoiseWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissNoiseWarningCommand}" IsVisible="{Binding IsMainNoiseWarning}" HorizontalAlignment="Center" />
+                    <Button x:Name="MainPowerWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissPowerWarningCommand}" IsVisible="{Binding ShowMainPowerWarning}" HorizontalAlignment="Center" />
                 </StackPanel>
             </Grid>
             <views:FrequencyEntry x:Name="SubFrequencyEntry" IsVisible="False" />

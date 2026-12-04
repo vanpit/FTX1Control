@@ -206,7 +206,7 @@ public partial class MainWindow : Window
 
             UpdateFrequencyCursors(connectionViewModel);
         }
-        else if (e.PropertyName is nameof(MainViewModel.IsMainNoiseWarning) or nameof(MainViewModel.IsSubNoiseWarning))
+        else if (e.PropertyName is nameof(MainViewModel.IsMainVfoWarning) or nameof(MainViewModel.IsSubVfoWarning))
         {
             UpdateVfoBlur(MainFrequencyEntry, MainVfoFrame, MainCallSignDisplays);
             UpdateVfoBlur(SubFrequencyEntry, SubVfoFrame, SubCallSignDisplays);
@@ -445,7 +445,7 @@ public partial class MainWindow : Window
     private void UpdateVfoBlur(FrequencyEntry editor, Border frame, ItemsControl callSigns)
     {
         var warning = DataContext is MainViewModel viewModel
-            && (frame == MainVfoFrame ? viewModel.IsMainNoiseWarning : viewModel.IsSubNoiseWarning);
+            && (frame == MainVfoFrame ? viewModel.IsMainVfoWarning : viewModel.IsSubVfoWarning);
         var isBlocked = editor.IsVisible || warning;
         var effect = isBlocked ? new BlurEffect { Radius = 5 } : null;
         frame.Effect = effect;

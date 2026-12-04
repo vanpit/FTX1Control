@@ -16,6 +16,7 @@ using FTX1Control.Services;
 using System.IO;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.IO.Ports;
 using System.Text.Json;
 
@@ -26,6 +27,7 @@ public partial class MainViewModel : ViewModelBase
     private const int MaximumCatLogLines = 300;
     private const int MaximumPinnedFrequencies = 5;
     private const int FrequencyRefreshDelayMilliseconds = 200;
+    private const int AltVirtualKey = 0x12;
     internal const double SwrWarningThreshold = 1.5;
     internal const double SwrCriticalThreshold = 2.0;
     private const long VfoSwapDetectionWindowMilliseconds = 1000;
@@ -80,6 +82,8 @@ public partial class MainViewModel : ViewModelBase
     }
 
     private readonly CatSerialConnection _cat = new();
+    private readonly Func<int, int, int> _setAndReadFrequency;
+    private readonly RotaryEncoderConnection _rotaryEncoder;
     private readonly ConnectionSettingsStore _connectionSettingsStore = ConnectionSettingsStore.CreateDefault();
     private readonly CatLogSettingsStore _catLogSettingsStore;
     private readonly HfPowerWarningSettingsStore _hfPowerWarningSettingsStore;
@@ -119,13 +123,14 @@ public partial class MainViewModel : ViewModelBase
     private int? _subMeterCode;
     private int? _mainFrequencyHz;
     private int? _subFrequencyHz;
-    private int? _pendingMainFrequencyAdjustmentHz;
-    private int? _pendingSubFrequencyAdjustmentHz;
-    private long _mainFrequencyAdjustmentGeneration;
-    private long _subFrequencyAdjustmentGeneration;
+    private FrequencyChange? _activeFrequencyChange;
+    private FrequencyChange? _pendingFrequencyChange;
+    private bool _frequencyChangeRunning;
+    private long _encoderAdjustmentGeneration;
     private char? _mainModeCode;
     private char? _subModeCode;
     private (bool Connected, int? Vfo, char? Mode, int? Nb, int? Dnr)? _dismissedNoiseWarning;
+    private (bool Active, int? Vfo, int? Watts, int Limit)? _dismissedPowerWarning;
     private bool _mainIsMemoryMode;
     private bool _subIsMemoryMode;
     private bool _isApplyingRadioAudioGain;
@@ -156,6 +161,11 @@ public partial class MainViewModel : ViewModelBase
         int ExpectedFrequencyHz,
         long StartedAtMilliseconds);
     private readonly record struct PendingAudioGainUpdate(AudioGainState State, int UpdatedVfoMask, long ReceivedAtMilliseconds);
+    private sealed record FrequencyChange(int Vfo, int FrequencyHz, char? ModeCode, bool IsEncoder,
+        long EncoderGeneration, CancellationTokenSource? Connection)
+    {
+        public TaskCompletionSource<bool> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
 
     [ObservableProperty]
     private ComPortOption? _selectedComPort;
@@ -506,7 +516,7 @@ public partial class MainViewModel : ViewModelBase
             _hfPowerWarningLimit = watts;
             OnPropertyChanged();
             OnPropertyChanged(nameof(HfPowerWarningLimitReading));
-            OnPropertyChanged(nameof(IsRfPowerWarning));
+            RefreshPowerWarnings();
             OnPropertyChanged(nameof(RfPowerOverLimitReading));
             try
             {
@@ -565,6 +575,12 @@ public partial class MainViewModel : ViewModelBase
         && (NoiseBlankerLevel is > 0 || DigitalNoiseReductionLevel is > 0) && _dismissedNoiseWarning is null;
     public bool IsSubNoiseWarning => IsConnected && TransmitVfo == 1 && _subModeCode == 'C'
         && (NoiseBlankerLevel is > 0 || DigitalNoiseReductionLevel is > 0) && _dismissedNoiseWarning is null;
+    public bool IsMainPowerWarning => IsRfPowerWarning && TransmitVfo == 0 && _dismissedPowerWarning is null;
+    public bool IsSubPowerWarning => IsRfPowerWarning && TransmitVfo == 1 && _dismissedPowerWarning is null;
+    public bool IsMainVfoWarning => IsMainNoiseWarning || IsMainPowerWarning;
+    public bool IsSubVfoWarning => IsSubNoiseWarning || IsSubPowerWarning;
+    public bool ShowMainPowerWarning => IsMainPowerWarning && !IsMainNoiseWarning;
+    public bool ShowSubPowerWarning => IsSubPowerWarning && !IsSubNoiseWarning;
     public bool IsRfPower5Selected => _rfPowerWatts == 5;
     public bool IsRfPower10Selected => _rfPowerWatts == 10;
     public bool IsRfPower15Selected => _rfPowerWatts == 15;
@@ -660,7 +676,16 @@ public partial class MainViewModel : ViewModelBase
     internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore,
         Log4OmSettingsStore log4OmSettingsStore, CloseAfterPowerOffSettingsStore closeAfterPowerOffSettingsStore,
         CallsignSerialSettingsStore callsignSerialSettingsStore)
+        : this(catLogSettingsStore, hfPowerWarningSettingsStore, log4OmSettingsStore, closeAfterPowerOffSettingsStore,
+            callsignSerialSettingsStore, null)
     {
+    }
+
+    internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore,
+        Log4OmSettingsStore log4OmSettingsStore, CloseAfterPowerOffSettingsStore closeAfterPowerOffSettingsStore,
+        CallsignSerialSettingsStore callsignSerialSettingsStore, Func<int, int, int>? setAndReadFrequency)
+    {
+        _setAndReadFrequency = setAndReadFrequency ?? _cat.SetAndReadFrequency;
         _catLogSettingsStore = catLogSettingsStore;
         _hfPowerWarningSettingsStore = hfPowerWarningSettingsStore;
         _log4OmSettingsStore = log4OmSettingsStore;
@@ -742,6 +767,11 @@ public partial class MainViewModel : ViewModelBase
         RefreshInitialComPorts();
         InitializeCallsignSerial();
         ApplyLog4OmReceiver();
+        _rotaryEncoder = new RotaryEncoderConnection(steps =>
+        {
+            var fineTuning = IsGlobalAltPressed();
+            Dispatcher.UIThread.Post(() => OnEncoderMotion(steps, fineTuning));
+        });
     }
 
     partial void OnSelectedLanguageIndexChanged(int value)
@@ -1466,7 +1496,7 @@ public partial class MainViewModel : ViewModelBase
             return true;
         }, cancellationToken);
 
-    private async Task<T> RunCatAsync<T>(Func<T> action, CancellationToken cancellationToken = default)
+    private async Task<T> RunCatAsync<T>(Func<T> action, CancellationToken cancellationToken = default, Func<bool>? canExecute = null)
     {
         var cancellation = _catOperationsCancellation
             ?? throw new InvalidOperationException("Connect to the radio before sending CAT commands.");
@@ -1475,6 +1505,10 @@ public partial class MainViewModel : ViewModelBase
         await _catOperation.WaitAsync(token);
         try
         {
+            if (canExecute is not null && !canExecute())
+            {
+                throw new OperationCanceledException();
+            }
             return await Task.Run(() =>
             {
                 token.ThrowIfCancellationRequested();
@@ -2631,10 +2665,7 @@ public partial class MainViewModel : ViewModelBase
         SubFrequencyDisplay = "--";
         _mainFrequencyHz = null;
         _subFrequencyHz = null;
-        _pendingMainFrequencyAdjustmentHz = null;
-        _pendingSubFrequencyAdjustmentHz = null;
-        _mainFrequencyAdjustmentGeneration++;
-        _subFrequencyAdjustmentGeneration++;
+        ClearPendingFrequencyChange();
         _mainModeCode = null;
         _subModeCode = null;
         UpdateVfoMemoryMode(0, false);
@@ -2801,6 +2832,10 @@ public partial class MainViewModel : ViewModelBase
 
     private void UpdateVfoMemoryMode(int vfo, bool isMemory)
     {
+        if (isMemory && TransmitVfo == vfo)
+        {
+            InvalidateEncoderMotion();
+        }
         if (vfo == 0)
         {
             if (_mainIsMemoryMode == isMemory)
@@ -3066,41 +3101,164 @@ public partial class MainViewModel : ViewModelBase
         UpdateCallsignSerial();
     }
 
-    public async Task SetFrequencyFromUserAsync(int vfo, int frequencyHz)
+    public Task SetFrequencyFromUserAsync(int vfo, int frequencyHz) =>
+        QueueFrequencyChange(vfo, frequencyHz);
+
+    private Task QueueFrequencyChange(int vfo, int frequencyHz, char? modeCode = null, bool isEncoder = false)
     {
         if (IsTransmitting && (TransmitVfo is null || TransmitVfo == vfo))
         {
-            return;
+            return Task.CompletedTask;
         }
 
         if (!IsConnected)
         {
             SetStatusError("Nie udało się ustawić częstotliwości: radio nie jest połączone.");
-            return;
+            return Task.CompletedTask;
         }
 
+        var change = new FrequencyChange(vfo, frequencyHz, modeCode, isEncoder, _encoderAdjustmentGeneration, _catOperationsCancellation);
+        ClearPendingFrequencyChange();
+        _pendingFrequencyChange = change;
+        if (!_frequencyChangeRunning)
+        {
+            _ = ProcessFrequencyChangesAsync();
+        }
+        return change.Completion.Task;
+    }
+
+    private void ClearPendingFrequencyChange()
+    {
+        var pending = _pendingFrequencyChange;
+        _pendingFrequencyChange = null;
+        pending?.Completion.TrySetResult(false);
+    }
+
+    private async Task ProcessFrequencyChangesAsync()
+    {
+        _frequencyChangeRunning = true;
         try
         {
-            var actualFrequency = await RunCatAsync(() => _cat.SetAndReadFrequency(vfo, frequencyHz));
-            if (IsConnected)
+            while (_pendingFrequencyChange is FrequencyChange change)
             {
-                UpdateFrequency(vfo, actualFrequency);
-                if (actualFrequency != frequencyHz)
+                _pendingFrequencyChange = null;
+                _activeFrequencyChange = change;
+                var confirmed = false;
+                try
                 {
-                    SetStatusError($"Radio ustawiło częstotliwość {(vfo == 0 ? "MAIN" : "SUB")} {FormatFrequency(actualFrequency)} zamiast żądanej {FormatFrequency(frequencyHz)}.");
+                    confirmed = await ExecuteFrequencyChangeAsync(change);
+                    if (!confirmed)
+                    {
+                        ClearPendingFrequencyChange();
+                    }
+                }
+                finally
+                {
+                    _activeFrequencyChange = null;
+                    change.Completion.TrySetResult(confirmed);
                 }
             }
         }
-        catch (OperationCanceledException)
+        finally
         {
-        }
-        catch (Exception exception) when (exception is IOException or InvalidDataException or TimeoutException or InvalidOperationException or UnauthorizedAccessException)
-        {
-            SetStatusError($"Nie udało się ustawić częstotliwości {(vfo == 0 ? "MAIN" : "SUB")}: {exception.Message}");
+            _frequencyChangeRunning = false;
         }
     }
 
-    public async Task AdjustFrequencyDigitAsync(int vfo, int digitOrdinal, int direction)
+    private async Task<bool> ExecuteFrequencyChangeAsync(FrequencyChange change)
+    {
+        var connection = change.Connection;
+        bool CanExecute() => !_isDisposed && IsConnected && ReferenceEquals(_catOperationsCancellation, connection)
+            && !(IsTransmitting && (TransmitVfo is null || TransmitVfo == change.Vfo))
+            && (!change.IsEncoder || (change.EncoderGeneration == _encoderAdjustmentGeneration && CanTuneEncoderVfo(change.Vfo)));
+        try
+        {
+            var actualFrequency = await RunCatAsync(
+                () => change.ModeCode is char mode
+                    ? _cat.SetAndReadFrequencyAndMode(change.Vfo, change.FrequencyHz, mode)
+                    : _setAndReadFrequency(change.Vfo, change.FrequencyHz),
+                canExecute: CanExecute);
+            if (!IsConnected || !ReferenceEquals(_catOperationsCancellation, connection))
+            {
+                return true;
+            }
+
+            UpdateFrequency(change.Vfo, actualFrequency);
+            if (actualFrequency != change.FrequencyHz)
+            {
+                SetStatusError($"Radio ustawiło częstotliwość {(change.Vfo == 0 ? "MAIN" : "SUB")} {FormatFrequency(actualFrequency)} zamiast żądanej {FormatFrequency(change.FrequencyHz)}.");
+                return false;
+            }
+            if (change.ModeCode is char modeCode && GetModeDisplay(modeCode) is string modeDisplay)
+            {
+                UpdateMode(change.Vfo, modeCode, modeDisplay);
+            }
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or TimeoutException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            if (_isDisposed || !ReferenceEquals(_catOperationsCancellation, connection))
+            {
+                return true;
+            }
+            SetStatusError($"Nie udało się ustawić częstotliwości {(change.Vfo == 0 ? "MAIN" : "SUB")}: {exception.Message}");
+            return false;
+        }
+    }
+
+    private int? GetRequestedFrequency(int vfo) =>
+        _pendingFrequencyChange is { } pending && pending.Vfo == vfo
+            && ReferenceEquals(pending.Connection, _catOperationsCancellation) ? pending.FrequencyHz
+        : _activeFrequencyChange is { } active && active.Vfo == vfo
+            && ReferenceEquals(active.Connection, _catOperationsCancellation) ? active.FrequencyHz
+        : vfo == 0 ? _mainFrequencyHz : _subFrequencyHz;
+
+    private bool CanTuneEncoderVfo(int vfo) =>
+        !_isDisposed && IsConnected && TransmitVfo == vfo
+        && (vfo == 0 ? IsMainFrequencyEditable && !IsMainVfoWarning
+                     : IsSubFrequencyEditable && !IsSubVfoWarning)
+        && (vfo == 0 ? _mainFrequencyHz : _subFrequencyHz).HasValue;
+
+    private void InvalidateEncoderMotion()
+    {
+        _encoderAdjustmentGeneration++;
+        if (_pendingFrequencyChange is { IsEncoder: true })
+        {
+            ClearPendingFrequencyChange();
+        }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int virtualKey);
+
+    private static bool IsGlobalAltPressed() =>
+        OperatingSystem.IsWindows() && (GetAsyncKeyState(AltVirtualKey) & 0x8000) != 0;
+
+    private void OnEncoderMotion(int steps, bool fineTuning)
+    {
+        if (steps == 0 || TransmitVfo is not int vfo || !CanTuneEncoderVfo(vfo))
+        {
+            return;
+        }
+
+        if (GetRequestedFrequency(vfo) is int currentFrequency)
+        {
+            var frequency = CalculateEncoderFrequency(currentFrequency, steps, fineTuning);
+            if (frequency != currentFrequency)
+            {
+                _ = QueueFrequencyChange(vfo, frequency, isEncoder: true);
+            }
+        }
+    }
+
+    private static int CalculateEncoderFrequency(int currentFrequency, long steps, bool fineTuning) =>
+        (int)Math.Clamp(currentFrequency + steps * (fineTuning ? 100 : 500), 0, 999_999_999);
+
+    public Task AdjustFrequencyDigitAsync(int vfo, int digitOrdinal, int direction)
     {
         if (vfo is not (0 or 1))
         {
@@ -3114,48 +3272,18 @@ public partial class MainViewModel : ViewModelBase
 
         if (!IsConnected
             || !(vfo == 0 ? IsMainFrequencyEditable : IsSubFrequencyEditable)
-            || (vfo == 0 ? _mainFrequencyHz : _subFrequencyHz) is not int currentFrequency)
+            || GetRequestedFrequency(vfo) is not int baseFrequency)
         {
-            return;
+            return Task.CompletedTask;
         }
 
-        var pendingFrequency = vfo == 0
-            ? _pendingMainFrequencyAdjustmentHz
-            : _pendingSubFrequencyAdjustmentHz;
-        var baseFrequency = pendingFrequency ?? currentFrequency;
         var requestedFrequency = AdjustFrequencyAtDigit(baseFrequency, digitOrdinal, direction);
         if (requestedFrequency == baseFrequency)
         {
-            return;
+            return Task.CompletedTask;
         }
 
-        var generation = vfo == 0
-            ? ++_mainFrequencyAdjustmentGeneration
-            : ++_subFrequencyAdjustmentGeneration;
-        if (vfo == 0)
-        {
-            _pendingMainFrequencyAdjustmentHz = requestedFrequency;
-        }
-        else
-        {
-            _pendingSubFrequencyAdjustmentHz = requestedFrequency;
-        }
-
-        try
-        {
-            await SetFrequencyFromUserAsync(vfo, requestedFrequency);
-        }
-        finally
-        {
-            if (vfo == 0 && _mainFrequencyAdjustmentGeneration == generation)
-            {
-                _pendingMainFrequencyAdjustmentHz = null;
-            }
-            else if (vfo == 1 && _subFrequencyAdjustmentGeneration == generation)
-            {
-                _pendingSubFrequencyAdjustmentHz = null;
-            }
-        }
+        return QueueFrequencyChange(vfo, requestedFrequency);
     }
 
     private static int AdjustFrequencyAtDigit(int frequencyHz, int digitOrdinal, int direction)
@@ -3204,22 +3332,7 @@ public partial class MainViewModel : ViewModelBase
             _callsignSerial.RequestResend();
         }
 
-        try
-        {
-            await RunCatAsync(() => _cat.SetFrequencyAndMode(vfo, frequencyHz, modeCode));
-            if (GetModeDisplay(modeCode) is string modeDisplay)
-            {
-                UpdateFrequency(vfo, frequencyHz);
-                UpdateMode(vfo, modeCode, modeDisplay);
-            }
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException or UnauthorizedAccessException)
-        {
-            SetStatusError($"Nie udało się w pełni ustawić częstotliwości i modulacji {(vfo == 0 ? "MAIN" : "SUB")}: {exception.Message}");
-        }
+        await QueueFrequencyChange(vfo, frequencyHz, modeCode);
     }
 
     private static string FormatSMeterValue(int raw)
@@ -3418,7 +3531,7 @@ public partial class MainViewModel : ViewModelBase
 
     private void UpdateRfPowerContext()
     {
-        OnPropertyChanged(nameof(IsRfPowerWarning));
+        RefreshPowerWarnings();
         var frequency = TransmitVfo == 0 ? _mainFrequencyHz : TransmitVfo == 1 ? _subFrequencyHz : null;
         var mode = TransmitVfo == 0 ? _mainModeCode : TransmitVfo == 1 ? _subModeCode : null;
         int? band = frequency switch
@@ -3477,7 +3590,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(RfPowerReading));
         OnPropertyChanged(nameof(RfPowerBarValue));
         OnPropertyChanged(nameof(RfPowerOverLimitReading));
-        OnPropertyChanged(nameof(IsRfPowerWarning));
+        RefreshPowerWarnings();
         OnPropertyChanged(nameof(IsRfPower5Selected));
         OnPropertyChanged(nameof(IsRfPower10Selected));
         OnPropertyChanged(nameof(IsRfPower15Selected));
@@ -3766,6 +3879,11 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnIsConnectedChanged(bool value)
     {
+        if (!value)
+        {
+            InvalidateEncoderMotion();
+            ClearPendingFrequencyChange();
+        }
         OnPropertyChanged(nameof(TransmitAmateurBand));
         OnPropertyChanged(nameof(ConnectButtonText));
         OnPropertyChanged(nameof(ConnectionIndicatorBrush));
@@ -3825,6 +3943,44 @@ public partial class MainViewModel : ViewModelBase
         }
         OnPropertyChanged(nameof(IsMainNoiseWarning));
         OnPropertyChanged(nameof(IsSubNoiseWarning));
+        NotifyVfoWarnings();
+    }
+
+    private void RefreshPowerWarnings()
+    {
+        if (_dismissedPowerWarning is { } dismissed && dismissed != GetPowerWarningState())
+        {
+            _dismissedPowerWarning = null;
+        }
+        OnPropertyChanged(nameof(IsRfPowerWarning));
+        OnPropertyChanged(nameof(IsMainPowerWarning));
+        OnPropertyChanged(nameof(IsSubPowerWarning));
+        NotifyVfoWarnings();
+    }
+
+    private void NotifyVfoWarnings()
+    {
+        if (IsMainVfoWarning || IsSubVfoWarning)
+        {
+            InvalidateEncoderMotion();
+        }
+        OnPropertyChanged(nameof(IsMainVfoWarning));
+        OnPropertyChanged(nameof(IsSubVfoWarning));
+        OnPropertyChanged(nameof(ShowMainPowerWarning));
+        OnPropertyChanged(nameof(ShowSubPowerWarning));
+    }
+
+    private (bool Active, int? Vfo, int? Watts, int Limit) GetPowerWarningState() =>
+        (IsRfPowerWarning, TransmitVfo, _rfPowerWatts, _hfPowerWarningLimit);
+
+    [RelayCommand]
+    private void DismissPowerWarning()
+    {
+        if (IsMainPowerWarning || IsSubPowerWarning)
+        {
+            _dismissedPowerWarning = GetPowerWarningState();
+            RefreshPowerWarnings();
+        }
     }
 
     private (bool Connected, int? Vfo, char? Mode, int? Nb, int? Dnr) GetNoiseWarningState() =>
@@ -3867,6 +4023,10 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnIsTransmittingChanged(bool value)
     {
+        if (value)
+        {
+            InvalidateEncoderMotion();
+        }
         if (!value)
         {
             _transmitMeterRequestCancellation?.Cancel();
@@ -3917,6 +4077,7 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnTransmitVfoChanged(int? value)
     {
+        InvalidateEncoderMotion();
         RefreshNoiseWarnings();
         OnPropertyChanged(nameof(MainVfoStateText));
         OnPropertyChanged(nameof(SubVfoStateText));
@@ -3960,6 +4121,8 @@ public partial class MainViewModel : ViewModelBase
     public void Dispose()
     {
         _isDisposed = true;
+        ClearPendingFrequencyChange();
+        _rotaryEncoder.Dispose();
         DisposeLog4OmReceiver();
         DisposeCallsignSerial();
         CancelFrequencyRefresh();

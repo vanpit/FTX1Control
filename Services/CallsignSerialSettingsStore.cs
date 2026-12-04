@@ -16,7 +16,8 @@ internal readonly record struct FrequencyColor(byte Red, byte Green, byte Blue)
 }
 
 internal sealed record CallsignSerialSettings(string? PortName, int BaudRate,
-    byte PrefixColor = 0xFF, byte DigitsColor = 0xFF, byte SuffixColor = 0xFF, byte FrequencyColor = 0);
+    byte PrefixColor = 0xFF, byte DigitsColor = 0xFF, byte SuffixColor = 0xFF, byte FrequencyColor = 0,
+    byte TuneColor = 0xFF, byte TuneFrequencyColor = 0);
 
 internal sealed class CallsignSerialSettingsStore
 {

@@ -653,6 +653,15 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
+    public int SetAndReadFrequencyAndMode(int vfo, int frequencyHz, char modeCode)
+    {
+        lock (_sync)
+        {
+            SetFrequencyAndMode(vfo, frequencyHz, modeCode);
+            return ReadFrequency(vfo == 0 ? "FA" : "FB");
+        }
+    }
+
     private void WriteFrequency(SerialPort serialPort, int vfo, int frequencyHz)
     {
         var command = $"{(vfo == 0 ? "FA" : "FB")}{frequencyHz:D9};";

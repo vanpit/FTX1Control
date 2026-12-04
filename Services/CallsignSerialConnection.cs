@@ -24,9 +24,9 @@ internal sealed class CallsignSerialConnection : IDisposable
     private readonly Task _worker;
     private string? _portName;
     private int _baudRate = 115200;
-    private string? _callsign;
+    private string? _callsign = "--";
     private int? _frequencyHz;
-    private string? _frequencyText;
+    private string? _frequencyText = "-- MHz";
     private CallsignColors _colors = CallsignColors.White;
     private FrequencyColor _frequencyColor = FrequencyColor.Default;
     private bool _resendRequested;
@@ -45,9 +45,9 @@ internal sealed class CallsignSerialConnection : IDisposable
             if (_disposed) return;
             _portName = portName;
             _baudRate = baudRate;
-            _callsign = callsign;
+            _callsign = string.IsNullOrWhiteSpace(callsign) ? "--" : callsign;
             _frequencyHz = frequencyHz;
-            _frequencyText = frequencyText;
+            _frequencyText = frequencyText ?? (frequencyHz is null ? "-- MHz" : null);
             _colors = colors ?? CallsignColors.White;
             _frequencyColor = frequencyColor ?? FrequencyColor.Default;
             _changed.Set();
@@ -290,7 +290,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                         }
                     }
 
-                    if (port is not null && string.IsNullOrWhiteSpace(callsign))
+                    if (port is not null && shuttingDown)
                     {
                         if (!clearSent)
                         {
@@ -307,16 +307,17 @@ internal sealed class CallsignSerialConnection : IDisposable
                     {
                         clearSent = false;
                         byte[]? frame;
+                        var normalized = string.Empty;
                         try
                         {
-                            frame = CreateFrame(callsign);
+                            normalized = NormalizeCallsign(callsign);
+                            frame = CreateFrame(0x01, normalized);
                         }
                         catch (ArgumentException)
                         {
                             frame = null;
                             error = "Znak wyświetlacza musi mieć od 1 do 16 znaków: A-Z, 0-9, / lub -.";
                         }
-                        var normalized = callsign.Trim().ToUpperInvariant();
                         if (frame is not null && lastSent != normalized)
                         {
                             port.Write(frame, 0, frame.Length);

@@ -14,7 +14,7 @@
             <x:String x:Key="HfPowerOverLimit">PONAD LIMIT</x:String>
             <x:String x:Key="CallsignDisplaySettings">Wyświetlacz znaku i częstotliwości</x:String>
             <x:String x:Key="DisableCallsignDisplay">Wyłącz port wyświetlacza</x:String>
-            <x:String x:Key="CallsignColors">Kolory znaku wywoławczego</x:String>
+            <x:String x:Key="CallsignColors">Kolory wyświetlacza LCD</x:String>
             <x:String x:Key="CallsignPrefixColor">Prefix</x:String>
             <x:String x:Key="CallsignDigitsColor">Okręg</x:String>
             <x:String x:Key="CallsignSuffixColor">Sufiks</x:String>
@@ -44,6 +44,7 @@
             <x:String x:Key="IncreaseDnrTip">Zwiększ poziom DNR</x:String>
             <x:String x:Key="DecreaseDnrTip">Zmniejsz poziom DNR</x:String>
             <x:String x:Key="NoiseWarningLabel">DIGIMODE z NB / DNR</x:String>
+            <x:String x:Key="HfPowerWarningLabel">LIMIT MOCY KF</x:String>
             <x:String x:Key="CloseNoiseWarning">Zamknij</x:String>
             <x:String x:Key="TransmitPowerTitle">MOC NADAWANIA</x:String>
             <x:String x:Key="AmateurBand">PASMO</x:String>

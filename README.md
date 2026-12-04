@@ -21,6 +21,16 @@ access to frequently used controls.
 - While connected, click either VFO frequency to enter nine digits in MHz; Enter
   fills remaining positions with zeros, while Escape or X cancels the change.
   The application reads the frequency back and reports a mismatch or CAT error.
+  Frequency changes wait for confirmation; at most one latest change is queued.
+  A mismatch or CAT error discards the queued change.
+- A Universal Rotary Controller (VID `1209`, PID `0002`) tunes the current TRX
+  VFO in 500 Hz increments per scaled encoder step. Hold Alt for 100 Hz
+  increments; on Windows this also works when the application is not focused
+  and does not intercept keyboard input. Connect or reconnect it at any time
+  and use its CUSTOM profile. On connection the application sets the CUSTOM resolution divider to
+  100 in device RAM, preserving the other settings and leaving Flash unchanged.
+  Direction and acceleration settings still apply. Tuning is blocked during transmission,
+  in memory mode, and while a TRX warning blocks the VFO.
 - Adjust transmit power, D-LEVEL, noise blanker (NB), digital noise reduction
   (DNR), the function assigned to the FUNC knob, and the radio's dial tuning speed.
   The TRX VFO is blocked and shows a warning when DATA-U is selected and NB or DNR is enabled;
@@ -35,7 +45,10 @@ access to frequently used controls.
   using its remote control interface.
 - Configure an HF transmit power warning for DATA-U mode, switch between
   English and Polish, keep the window on top, and power off the radio from the
-  application.
+  application. When configured power exceeds the warning limit on HF, the TRX
+  VFO is blurred and blocked by a dismissible warning; it reappears if the
+  power, limit, TRX VFO, or warning condition changes. If the NB/DNR warning is
+  also active, it is shown first.
 
 ## HDMI LCD terminal
 
@@ -46,6 +59,12 @@ transmit VFO frequency and callsign on the terminal.
 In the same settings, select separate colors for the initial letters, digits,
 and final letters of the callsign, as well as a color for the frequency text.
 Colors are saved and restored on reconnect.
+When no callsign or Log4OM message is displayed, the terminal shows the current
+amateur band (for example `40M` or `70CM`) and TRX frequency (for example
+`7.100 000 MHz`). Outside a known band it shows `--`; an unavailable
+frequency is shown as `-- MHz`. Band text and frequency colors are configured
+separately. The band labels use the original terminal protocol.
+The display is cleared on exit.
 
 ## Log4OM 2 integration
 

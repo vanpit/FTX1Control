@@ -31,6 +31,392 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+if (args.Contains("--tune-format-only"))
+{
+    var stores = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore", "CloseAfterPowerOffSettingsStore" }
+        .Select(name => Activator.CreateInstance(typeof(MainViewModel).Assembly.GetType("FTX1Control.Services." + name)!,
+            Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "settings"))!).ToArray();
+    var model = CreateIsolatedModel(stores);
+    try
+    {
+        var update = typeof(MainViewModel).GetMethod("UpdateFrequency", PrivateInstance)!;
+        var serial = typeof(MainViewModel).GetField("_callsignSerial", PrivateInstance)!.GetValue(model)!;
+        var text = serial.GetType().GetField("_frequencyText", PrivateInstance)!;
+        var label = serial.GetType().GetField("_callsign", PrivateInstance)!;
+        update.Invoke(model, new object[] { 1, 145_500_000 });
+        model.TransmitVfo = 0;
+        model.IsConnected = true;
+        foreach (var (frequency, expected) in new[]
+        {
+            (7_100_000, "7.100 000 MHz"),
+            (7_101_500, "7.101 500 MHz"),
+            (100_001, "0.100 001 MHz"),
+            (0, "0.000 000 MHz"),
+            (999_999_999, "999.999 999 MHz")
+        })
+        {
+            update.Invoke(model, new object[] { 0, frequency });
+            Assert((string?)text.GetValue(serial) == expected, $"Unexpected TUNE format for {frequency} Hz.");
+        }
+
+        foreach (var (frequency, expected) in new[]
+        {
+            (135_700, "2200M"), (137_800, "2200M"), (137_801, "--"),
+            (7_000_000, "40M"), (7_200_000, "40M"), (7_200_001, "--"),
+            (14_000_000, "20M"), (14_350_000, "20M"), (14_350_001, "--"),
+            (430_000_000, "70CM"), (440_000_000, "70CM"), (440_000_001, "--")
+        })
+        {
+            update.Invoke(model, new object[] { 0, frequency });
+            Assert((string?)label.GetValue(serial) == expected, $"Unexpected band label for {frequency} Hz.");
+        }
+        model.TransmitVfo = 1;
+        Assert((string?)label.GetValue(serial) == "2M", "The band did not follow the SUB TRX side.");
+        Assert((string?)text.GetValue(serial) == "145.500 000 MHz", "TUNE did not format the current SUB frequency.");
+        model.IsConnected = false;
+        Assert((string?)label.GetValue(serial) == "--" && (string?)text.GetValue(serial) == "-- MHz",
+            "The disconnected display retained a stale band or frequency.");
+        model.IsConnected = true;
+        Assert((string?)label.GetValue(serial) == "2M", "Reconnecting did not restore the band.");
+        var pinned = new PinnedFrequencyViewModel(145_500_000, '2', "USB", () => { }, _ => { }, "K1ABC") { IsSelected = true };
+        model.SubPinnedFrequencies.Add(pinned);
+        Assert((string?)label.GetValue(serial) == "K1ABC" && text.GetValue(serial) is null,
+            "The pinned callsign did not take priority over the band label.");
+        model.SubPinnedFrequencies.Remove(pinned);
+        var contactType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.Log4OmAdifContact")!;
+        typeof(MainViewModel).GetMethod("ReceiveLog4OmContact", PrivateInstance)!
+            .Invoke(model, new[] { Activator.CreateInstance(contactType, "K1ABC", "20m FT8")! });
+        Assert((string?)label.GetValue(serial) == "K1ABC" && (string?)text.GetValue(serial) == "20m FT8",
+            "The Log4OM message did not take priority over the band label.");
+    }
+    finally
+    {
+        model.Dispose();
+    }
+    Console.WriteLine("TUNE frequency format checks passed.");
+    return;
+}
+
+if (args.Contains("--tune-color-ui-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var originalLanguage = LanguageService.IsEnglish ? 1 : 0;
+    foreach (var (language, heading, bandText, bandFrequency) in new[]
+    {
+        (0, "Kolory wyświetlacza LCD", "Pasmo", "Częstotliwość pasma"),
+        (1, "LCD display colors", "Band", "Band frequency")
+    })
+    {
+        LanguageService.SetLanguage(language, savePreference: false);
+        Assert((string?)Application.Current!.Resources["CallsignColors"] == heading
+            && (string?)Application.Current.Resources["TuneColor"] == bandText
+            && (string?)Application.Current.Resources["TuneFrequencyColor"] == bandFrequency,
+            "Display color labels were not localized correctly.");
+    }
+    LanguageService.SetLanguage(originalLanguage, savePreference: false);
+    var model = CreateIsolatedModel();
+    model.TuneColor = model.CallsignColors.Single(color => color.Value == 0x1F);
+    model.TuneFrequencyColor = model.FrequencyColorOptions.Single(color => color.Value == 0x1C);
+    var window = new MainWindow { DataContext = model };
+    window.Show();
+    var button = window.FindControl<Button>("SettingsButton") ?? throw new InvalidOperationException("Settings button is missing.");
+    ((Flyout)button.Flyout!).ShowAt(button);
+    Dispatcher.UIThread.RunJobs();
+    var tuneSelector = window.FindControl<ComboBox>("TuneColorSelector")
+        ?? throw new InvalidOperationException("TUNE color selector is missing.");
+    var frequencySelector = window.FindControl<ComboBox>("TuneFrequencyColorSelector")
+        ?? throw new InvalidOperationException("TUNE frequency color selector is missing.");
+    var bandGrid = tuneSelector.Parent as Grid
+        ?? throw new InvalidOperationException("Band color grid is missing.");
+    var colorSection = bandGrid.Parent as StackPanel
+        ?? throw new InvalidOperationException("Display color section is missing.");
+    var bandIndex = colorSection.Children.IndexOf(bandGrid);
+    Assert(bandIndex >= 4
+        && colorSection.Children[bandIndex - 4] is TextBlock headingLabel
+        && headingLabel.Text == (LanguageService.IsEnglish ? "LCD display colors" : "Kolory wyświetlacza LCD")
+        && colorSection.Children[bandIndex - 1] is Border { Height: 1 }
+        && colorSection.Children[bandIndex - 2] is Grid frequencyGrid
+        && frequencyGrid.Children.OfType<TextBlock>().Any(label =>
+            label.Text == (LanguageService.IsEnglish ? "Frequency color" : "Kolor częstotliwości"))
+        && colorSection.Children[bandIndex - 3] is Grid callsignGrid
+        && callsignGrid.Children.OfType<TextBlock>().Any(label =>
+            label.Text == (LanguageService.IsEnglish ? "Suffix" : "Sufiks")),
+        "The separator must be between frequency color and band colors.");
+    Assert(ReferenceEquals(tuneSelector.SelectedItem, model.TuneColor)
+        && ReferenceEquals(frequencySelector.SelectedItem, model.TuneFrequencyColor),
+        "TUNE color selectors did not display their saved values.");
+    tuneSelector.SelectedItem = model.CallsignColors.Single(color => color.Value == 0xE3);
+    frequencySelector.SelectedItem = model.FrequencyColorOptions.Single(color => color.Value == 0xF0);
+    Assert(model.TuneColor.Value == 0xE3 && model.TuneFrequencyColor.Value == 0xF0,
+        "TUNE color selections did not update their settings.");
+    window.Close();
+    Console.WriteLine("TUNE color UI checks passed.");
+    return;
+}
+
+if (args.Contains("--encoder-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var encoderType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.RotaryEncoderConnection")!;
+    var readMotion = encoderType.GetMethod("TryReadMotion", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var report = Convert.FromHexString("0101006400000064000000640000000000000019000000");
+    bool Read(byte[] data, int length, out int steps)
+    {
+        var parameters = new object[] { data, length, 0 };
+        var result = (bool)readMotion.Invoke(null, parameters)!;
+        steps = (int)parameters[2];
+        return result;
+    }
+
+    var configureDivider = encoderType.GetMethod("ConfigureDivider", BindingFlags.Static | BindingFlags.NonPublic)!;
+    void Configure(FakeEncoderStream stream) =>
+        configureDivider.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None });
+    var initialConfig = Convert.FromHexString("01006009010064000105000103010401");
+    using (var stream = new FakeEncoderStream(initialConfig))
+    {
+        Configure(stream);
+        Assert(stream.Commands.Select(command => command[3]).SequenceEqual(new byte[] { 2, 3, 2 }),
+            "Divider setup did not read, update, and verify the configuration.");
+        var set = stream.Commands[1];
+        Assert(set.Length == 64 && set[0] == 4 && set[1] == 1 && set[2] == 0 && set[6] == 12
+            && set[7] == 100 && set[8] == 0 && set.AsSpan(9, 10).SequenceEqual(initialConfig.AsSpan(6, 10))
+            && set[63] == FakeEncoderStream.Crc8(set.AsSpan(1, 62)),
+            "SET_CONFIG did not preserve the writable settings or encode the HID request correctly.");
+        Assert(stream.Config[4] == 100 && stream.Config[5] == 0
+            && stream.Config.AsSpan(6).SequenceEqual(initialConfig.AsSpan(6)),
+            "Divider setup changed other encoder settings.");
+        Configure(stream);
+        Assert(stream.Commands.Count == 4 && stream.Commands[3][3] == 2,
+            "An already configured divider was unnecessarily rewritten.");
+    }
+
+    foreach (var faultyStream in new[]
+    {
+        new FakeEncoderStream(initialConfig) { CorruptResponse = true },
+        new FakeEncoderStream(initialConfig) { Status = 5 },
+        new FakeEncoderStream(initialConfig) { IgnoreSetConfig = true }
+    })
+    {
+        using (faultyStream)
+        {
+            try
+            {
+                Configure(faultyStream);
+                throw new InvalidOperationException("Invalid encoder setup was accepted.");
+            }
+            catch (TargetInvocationException exception) when (exception.InnerException is InvalidDataException or InvalidOperationException)
+            {
+            }
+        }
+    }
+
+    Assert(Read(report, report.Length, out var steps) && steps == 100, "Scaled encoder delta was not decoded.");
+    var paddedReport = new byte[64];
+    report.CopyTo(paddedReport, 0);
+    Assert(Read(paddedReport, paddedReport.Length, out steps) && steps == 100,
+        "A padded HID input report was not decoded.");
+    report[7] = 0xFE;
+    report[8] = report[9] = report[10] = 0xFF;
+    Assert(Read(report, report.Length, out steps) && steps == -2, "Negative encoder delta was not decoded.");
+    Assert(!Read(report, 22, out _) && !Read(report, 64, out _), "Invalid report lengths were accepted.");
+    report[0] = 3;
+    Assert(!Read(report, report.Length, out _), "A command response was treated as encoder motion.");
+    report[0] = 1;
+    report[22] = 1;
+    Assert(!Read(report, report.Length, out _), "A MEDIA profile report was treated as CUSTOM motion.");
+    report[22] = 0;
+    report[7] = report[8] = report[9] = report[10] = 0;
+    Assert(!Read(report, report.Length, out _), "A zero scaled delta was treated as motion.");
+
+    var calculate = typeof(MainViewModel).GetMethod("CalculateEncoderFrequency", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var readAlt = typeof(MainViewModel).GetMethod("IsGlobalAltPressed", BindingFlags.Static | BindingFlags.NonPublic)!;
+    Assert(readAlt.Invoke(null, null) is bool, "Global Alt state could not be read.");
+    int Calculate(int frequency, long delta, bool fine = false) =>
+        (int)calculate.Invoke(null, new object[] { frequency, delta, fine })!;
+    Assert(Calculate(7_100_000, 2) == 7_101_000 && Calculate(7_100_000, -3) == 7_098_500,
+        "Encoder tuning did not apply 500 Hz per signed step.");
+    Assert(Calculate(7_100_000, 2, true) == 7_100_200 && Calculate(7_100_000, -3, true) == 7_099_700,
+        "Holding Alt did not apply 100 Hz per signed step.");
+    Assert(Calculate(100, -1) == 0 && Calculate(999_999_900, 1) == 999_999_999,
+        "Encoder tuning exceeded the CAT frequency limits.");
+    Assert(Calculate(50, -1, true) == 0 && Calculate(999_999_950, 1, true) == 999_999_999,
+        "Fine tuning exceeded the CAT frequency limits.");
+
+    var model = CreateIsolatedModel();
+    var cancellation = new CancellationTokenSource();
+    var semaphore = (SemaphoreSlim)typeof(MainViewModel).GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+    var motion = typeof(MainViewModel).GetMethod("OnEncoderMotion", PrivateInstance)!;
+    void Move(MainViewModel target, int delta, bool fine = false) => motion.Invoke(target, new object[] { delta, fine });
+    var pendingChange = typeof(MainViewModel).GetField("_pendingFrequencyChange", PrivateInstance)!;
+    var running = typeof(MainViewModel).GetField("_frequencyChangeRunning", PrivateInstance)!;
+    (int Vfo, int Frequency)? Pending(MainViewModel target)
+    {
+        var pending = pendingChange.GetValue(target);
+        return pending is null ? null : ((int)pending.GetType().GetProperty("Vfo")!.GetValue(pending)!,
+            (int)pending.GetType().GetProperty("FrequencyHz")!.GetValue(pending)!);
+    }
+    try
+    {
+        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+        typeof(MainViewModel).GetField("_subFrequencyHz", PrivateInstance)!.SetValue(model, 145_500_000);
+        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+        Move(model, 1, true);
+        Assert(!(bool)running.GetValue(model)!, "Disconnected radio accepted encoder motion.");
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        model.IsTransmitting = true;
+        Move(model, 1, true);
+        Assert(!(bool)running.GetValue(model)!, "Encoder tuned the transmitting VFO.");
+        model.IsTransmitting = false;
+        typeof(MainViewModel).GetField("_mainIsMemoryMode", PrivateInstance)!.SetValue(model, true);
+        Move(model, 1, true);
+        Assert(!(bool)running.GetValue(model)!, "Encoder tuned a memory-mode VFO.");
+        typeof(MainViewModel).GetField("_mainIsMemoryMode", PrivateInstance)!.SetValue(model, false);
+        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(model, 'C');
+        model.NoiseBlankerLevel = 1;
+        Move(model, 1, true);
+        Assert(model.IsMainVfoWarning && !(bool)running.GetValue(model)!,
+            "Encoder tuned a VFO blocked by a warning.");
+        model.NoiseBlankerLevel = 0;
+
+        semaphore.Wait();
+        Move(model, 2);
+        Move(model, 3, true);
+        Move(model, -1);
+        Assert((bool)running.GetValue(model)! && Pending(model) == (0, 7_100_800),
+            "Mixed fine and normal encoder motions were not coalesced for MAIN.");
+        model.TransmitVfo = 1;
+        Move(model, -4, true);
+        Assert(Pending(model) == (1, 145_499_600),
+            "Changing TRX VFO did not discard stale pending motion.");
+        model.IsTransmitting = true;
+        model.IsTransmitting = false;
+        semaphore.Release();
+        for (var i = 0; i < 100 && (bool)running.GetValue(model)!; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(!(bool)running.GetValue(model)! && !model.CanDismissStatusError,
+            "Queued encoder tuning survived a transmission or VFO change.");
+    }
+    finally
+    {
+        cancellation.Cancel();
+        model.Dispose();
+    }
+
+    var writes = new ConcurrentQueue<(int Vfo, int Frequency)>();
+    using var firstWriteStarted = new ManualResetEventSlim();
+    using var releaseFirstWrite = new ManualResetEventSlim();
+    var fakeWrite = new Func<int, int, int>((vfo, frequency) =>
+    {
+        writes.Enqueue((vfo, frequency));
+        if (writes.Count == 1)
+        {
+            firstWriteStarted.Set();
+            if (!releaseFirstWrite.Wait(TimeSpan.FromSeconds(3)))
+                throw new TimeoutException("Timed out waiting to release the first encoder write.");
+        }
+        return frequency;
+    });
+    var storeNames = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore",
+        "CloseAfterPowerOffSettingsStore", "CallsignSerialSettingsStore" };
+    var constructorArgs = storeNames.Select(name =>
+        Activator.CreateInstance(typeof(MainViewModel).Assembly.GetType("FTX1Control.Services." + name)!,
+            Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "settings"))!)
+        .Concat(new object[] { fakeWrite }).ToArray();
+    var connectedModel = (MainViewModel)Activator.CreateInstance(typeof(MainViewModel), PrivateInstance, null, constructorArgs, null)!;
+    bool WaitFor(Func<bool> condition)
+    {
+        for (var i = 0; i < 300; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            if (condition()) return true;
+            Thread.Sleep(10);
+        }
+        return false;
+    }
+
+    try
+    {
+        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+            .SetValue(connectedModel, new CancellationTokenSource());
+        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(connectedModel, 7_100_000);
+        typeof(MainViewModel).GetField("_subFrequencyHz", PrivateInstance)!.SetValue(connectedModel, 145_500_000);
+        connectedModel.IsConnected = true;
+        connectedModel.TransmitVfo = 0;
+        Move(connectedModel, 2);
+        Assert(firstWriteStarted.Wait(TimeSpan.FromSeconds(3)), "The first encoder CAT write did not start.");
+        Move(connectedModel, 3, true);
+        Move(connectedModel, -1);
+        Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_100_800),
+            "A second CAT command was sent before the first readback.");
+        var replacedEntry = connectedModel.SetFrequencyFromUserAsync(0, 7_130_000);
+        var replacedWheel = connectedModel.AdjustFrequencyDigitAsync(0, 6, 1);
+        Assert(replacedEntry.IsCompleted && Pending(connectedModel) == (0, 7_130_001),
+            "Manual and wheel tuning did not replace the queued frequency.");
+        Move(connectedModel, -1, true);
+        Assert(replacedWheel.IsCompleted && writes.Count == 1 && Pending(connectedModel) == (0, 7_129_901),
+            "Encoder motion did not replace the queued wheel change.");
+        releaseFirstWrite.Set();
+        Assert(WaitFor(() => writes.Count >= 2 && !(bool)running.GetValue(connectedModel)!),
+            "Coalesced encoder motion was not sent.");
+        Assert(writes.ToArray().SequenceEqual(new[] { (0, 7_101_000), (0, 7_129_901) }),
+            "The latest queued frequency was not the only frequency sent after readback.");
+
+        connectedModel.TransmitVfo = 1;
+        Move(connectedModel, -1, true);
+        Assert(WaitFor(() => writes.Count >= 3 && !(bool)running.GetValue(connectedModel)!),
+            "SUB encoder motion was not sent.");
+        Assert(writes.Last() == (1, 145_499_900), "Fine tuning did not follow the current TRX side.");
+    }
+    finally
+    {
+        releaseFirstWrite.Set();
+        connectedModel.Dispose();
+    }
+
+    foreach (var throwError in new[] { false, true })
+    {
+        using var started = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var callCount = 0;
+        var failingWrite = new Func<int, int, int>((vfo, frequency) =>
+        {
+            Interlocked.Increment(ref callCount);
+            started.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(3))) throw new TimeoutException("Test readback timed out.");
+            if (throwError) throw new IOException("Test CAT failure");
+            return frequency - 500;
+        });
+        var failureArgs = (object[])constructorArgs.Clone();
+        failureArgs[^1] = failingWrite;
+        var failureModel = (MainViewModel)Activator.CreateInstance(typeof(MainViewModel), PrivateInstance, null, failureArgs, null)!;
+        try
+        {
+            typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+                .SetValue(failureModel, new CancellationTokenSource());
+            failureModel.IsConnected = true;
+            var first = failureModel.SetFrequencyFromUserAsync(0, 7_100_000);
+            Assert(started.Wait(TimeSpan.FromSeconds(3)), "The test CAT command did not start.");
+            var queued = failureModel.SetFrequencyFromUserAsync(0, 7_200_000);
+            release.Set();
+            Assert(WaitFor(() => first.IsCompleted && queued.IsCompleted),
+                "A failed frequency change did not complete its queue.");
+            Assert(callCount == 1 && failureModel.CanDismissStatusError,
+                "A queued change was sent despite an unconfirmed frequency or CAT error.");
+        }
+        finally
+        {
+            release.Set();
+            failureModel.Dispose();
+        }
+    }
+    Console.WriteLine("Rotary encoder checks passed.");
+    return;
+}
+
 if (args.Contains("--noise-warning-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -54,17 +440,25 @@ if (args.Contains("--noise-warning-only"))
     var subLabel = window.FindControl<TextBlock>("SubNoiseWarningLabel")!;
     var mainClose = window.FindControl<Button>("MainNoiseWarningClose")!;
     var subClose = window.FindControl<Button>("SubNoiseWarningClose")!;
+    var mainPowerLabel = window.FindControl<TextBlock>("MainPowerWarningLabel")!;
+    var subPowerLabel = window.FindControl<TextBlock>("SubPowerWarningLabel")!;
+    var mainPowerClose = window.FindControl<Button>("MainPowerWarningClose")!;
+    var subPowerClose = window.FindControl<Button>("SubPowerWarningClose")!;
     var originalLanguage = LanguageService.IsEnglish ? 1 : 0;
     LanguageService.SetLanguage(0, savePreference: false);
     Assert(mainLabel.Text == "DIGIMODE z NB / DNR" && subLabel.Text == "DIGIMODE z NB / DNR",
         "The Polish noise warning label was not applied to both VFOs.");
     Assert(Equals(mainClose.Content, "Zamknij") && Equals(subClose.Content, "Zamknij"),
         "The Polish close label was not applied to both VFOs.");
+    Assert(mainPowerLabel.Text == "LIMIT MOCY KF" && subPowerLabel.Text == "LIMIT MOCY KF",
+        "The Polish power warning label was not applied to both VFOs.");
     LanguageService.SetLanguage(1, savePreference: false);
     Assert(mainLabel.Text == "DIGIMODE with NB / DNR" && subLabel.Text == "DIGIMODE with NB / DNR",
         "The English noise warning label was not applied to both VFOs.");
     Assert(Equals(mainClose.Content, "Close") && Equals(subClose.Content, "Close"),
         "The English close label was not applied to both VFOs.");
+    Assert(mainPowerLabel.Text == "HF POWER LIMIT" && subPowerLabel.Text == "HF POWER LIMIT",
+        "The English power warning label was not applied to both VFOs.");
     LanguageService.SetLanguage(originalLanguage, savePreference: false);
     var mainEditor = window.FindControl<FrequencyEntry>("MainFrequencyEntry")!;
     var updateMode = typeof(MainViewModel).GetMethod("UpdateMode", PrivateInstance)!;
@@ -169,6 +563,60 @@ if (args.Contains("--noise-warning-only"))
     model.IsConnected = false;
     Assert(!mainWarning.IsVisible && !subWarning.IsVisible && subFrame.Effect is null,
         "Disconnecting did not clear the warning and blur.");
+
+    var updateFrequency = typeof(MainViewModel).GetMethod("UpdateFrequency", PrivateInstance)!;
+    var applyPower = typeof(MainViewModel).GetMethod("ApplyRfPowerFromRadio", PrivateInstance)!;
+    updateFrequency.Invoke(model, new object[] { 0, 7_100_000 });
+    updateFrequency.Invoke(model, new object[] { 1, 7_100_000 });
+    updateMode.Invoke(model, new object[] { 0, 'C', "DATA-U" });
+    updateMode.Invoke(model, new object[] { 1, 'C', "DATA-U" });
+    model.NoiseBlankerLevel = 0;
+    model.DigitalNoiseReductionLevel = 0;
+    model.TransmitVfo = 0;
+    model.IsConnected = true;
+    applyPower.Invoke(model, new object[] { 25 });
+    Assert(!mainWarning.IsVisible, "Power equal to the limit showed the overlay.");
+    applyPower.Invoke(model, new object[] { 26 });
+    Assert(mainWarning.IsVisible && mainPowerLabel.IsVisible && mainPowerClose.IsVisible
+        && !mainLabel.IsVisible && mainFrame.Effect is BlurEffect && !mainFrame.IsEnabled
+        && !mainCallSigns.IsEnabled && subFrame.Effect is null,
+        "The MAIN power warning did not show and block the transmitting VFO.");
+    AssertWarningIcon(mainWarning, mainIcon);
+    ClickClose(mainPowerClose);
+    Assert(!mainWarning.IsVisible && mainFrame.Effect is null && mainFrame.IsEnabled && model.IsRfPowerWarning,
+        "Closing the power overlay did not restore interaction or incorrectly cleared the meter warning.");
+    applyPower.Invoke(model, new object[] { 26 });
+    Assert(!mainWarning.IsVisible, "An unchanged power reading restored the dismissed overlay.");
+    applyPower.Invoke(model, new object[] { 27 });
+    Assert(mainWarning.IsVisible, "A power change did not restore the dismissed overlay.");
+    model.TransmitVfo = 1;
+    Assert(!mainWarning.IsVisible && subWarning.IsVisible && subPowerLabel.IsVisible
+        && subFrame.Effect is BlurEffect && mainFrame.Effect is null,
+        "Switching TRX did not move the power overlay to SUB.");
+    AssertWarningIcon(subWarning, subIcon);
+    ClickClose(subPowerClose);
+    Assert(!subWarning.IsVisible && subFrame.IsEnabled, "Closing the SUB power overlay did not restore interaction.");
+    model.HfPowerWarningLimit = 27;
+    model.HfPowerWarningLimit = 25;
+    Assert(subWarning.IsVisible, "A renewed power limit violation did not restore the overlay.");
+    model.NoiseBlankerLevel = 1;
+    Assert(subLabel.IsVisible && subClose.IsVisible && !subPowerLabel.IsVisible,
+        "The noise warning did not take precedence over the power warning.");
+    ClickClose(subClose);
+    Assert(subWarning.IsVisible && subPowerLabel.IsVisible && subFrame.Effect is BlurEffect && !subFrame.IsEnabled,
+        "Closing the noise warning did not reveal the active power warning.");
+    ClickClose(subPowerClose);
+    Assert(!subWarning.IsVisible && subFrame.Effect is null && subFrame.IsEnabled,
+        "Closing both warnings did not restore interaction.");
+    applyPower.Invoke(model, new object[] { 25 });
+    Assert(!subWarning.IsVisible, "Returning to the limit showed the power overlay.");
+    applyPower.Invoke(model, new object[] { 26 });
+    Assert(subWarning.IsVisible, "A new power limit violation did not show the overlay.");
+    updateMode.Invoke(model, new object[] { 1, '2', "USB" });
+    Assert(!subWarning.IsVisible && subFrame.Effect is null, "Leaving DATA-U did not clear the power overlay.");
+    updateMode.Invoke(model, new object[] { 1, 'C', "DATA-U" });
+    model.IsConnected = false;
+    Assert(!subWarning.IsVisible && subFrame.Effect is null, "Disconnecting did not clear the power overlay.");
     window.Close();
     Console.WriteLine("Noise warning checks passed.");
     return;
@@ -528,29 +976,50 @@ try
     Assert(viewModel.FrequencyColor.Value == 0 && viewModel.FrequencyColor.Brush == "#4080FF",
         "Frequency color did not default to the terminal's original blue.");
     viewModel.FrequencyColor = viewModel.FrequencyColorOptions.Single(color => color.Value == 0xE0);
+    Assert(viewModel.TuneColor.Value == 0xFF && viewModel.TuneFrequencyColor.Value == 0,
+        "TUNE colors did not use the default white and blue.");
+    viewModel.TuneColor = viewModel.CallsignColors.Single(color => color.Value == 0x1F);
+    viewModel.TuneFrequencyColor = viewModel.FrequencyColorOptions.Single(color => color.Value == 0x1C);
     var colorSerial = typeof(MainViewModel).GetField("_callsignSerial", PrivateInstance)!.GetValue(viewModel)!;
     var serialColors = colorSerial.GetType().GetField("_colors", PrivateInstance)!.GetValue(colorSerial)!;
     var serialFrequencyColor = colorSerial.GetType().GetField("_frequencyColor", PrivateInstance)!.GetValue(colorSerial)!;
+    Assert((byte)serialFrequencyColor.GetType().GetProperty("Red")!.GetValue(serialFrequencyColor)! == 0
+        && (byte)serialFrequencyColor.GetType().GetProperty("Green")!.GetValue(serialFrequencyColor)! == 0xFF
+        && (byte)serialFrequencyColor.GetType().GetProperty("Blue")!.GetValue(serialFrequencyColor)! == 0,
+        "TUNE frequency color was not forwarded as RGB888.");
+    Assert((byte)serialColors.GetType().GetProperty("Prefix")!.GetValue(serialColors)! == 0x1F
+        && (byte)serialColors.GetType().GetProperty("Digits")!.GetValue(serialColors)! == 0x1F
+        && (byte)serialColors.GetType().GetProperty("Suffix")!.GetValue(serialColors)! == 0x1F,
+        "TUNE text color was not forwarded uniformly.");
+    viewModel.TransmitVfo = 0;
+    var colorPinned = new PinnedFrequencyViewModel(7_100_000, '2', "USB", () => { }, _ => { }, "K1ABC") { IsSelected = true };
+    viewModel.MainPinnedFrequencies.Add(colorPinned);
+    serialColors = colorSerial.GetType().GetField("_colors", PrivateInstance)!.GetValue(colorSerial)!;
+    serialFrequencyColor = colorSerial.GetType().GetField("_frequencyColor", PrivateInstance)!.GetValue(colorSerial)!;
     Assert((byte)serialFrequencyColor.GetType().GetProperty("Red")!.GetValue(serialFrequencyColor)! == 0xFF
         && (byte)serialFrequencyColor.GetType().GetProperty("Green")!.GetValue(serialFrequencyColor)! == 0
         && (byte)serialFrequencyColor.GetType().GetProperty("Blue")!.GetValue(serialFrequencyColor)! == 0,
-        "Selected frequency color was not forwarded as RGB888.");
+        "Normal frequency color was not restored for a callsign.");
     Assert((byte)serialColors.GetType().GetProperty("Prefix")!.GetValue(serialColors)! == 0xE0
         && (byte)serialColors.GetType().GetProperty("Digits")!.GetValue(serialColors)! == 0x1C
         && (byte)serialColors.GetType().GetProperty("Suffix")!.GetValue(serialColors)! == 0x03,
         "Chosen callsign colors were not forwarded to the terminal connection.");
+    viewModel.MainPinnedFrequencies.Remove(colorPinned);
     var colorStore = typeof(MainViewModel).GetField("_callsignSerialSettingsStore", PrivateInstance)!.GetValue(viewModel)!;
     var savedColors = colorStore.GetType().GetMethod("Load")!.Invoke(colorStore, null)!;
     Assert((byte)savedColors.GetType().GetProperty("PrefixColor")!.GetValue(savedColors)! == 0xE0
         && (byte)savedColors.GetType().GetProperty("DigitsColor")!.GetValue(savedColors)! == 0x1C
         && (byte)savedColors.GetType().GetProperty("SuffixColor")!.GetValue(savedColors)! == 0x03
-        && (byte)savedColors.GetType().GetProperty("FrequencyColor")!.GetValue(savedColors)! == 0xE0,
+        && (byte)savedColors.GetType().GetProperty("FrequencyColor")!.GetValue(savedColors)! == 0xE0
+        && (byte)savedColors.GetType().GetProperty("TuneColor")!.GetValue(savedColors)! == 0x1F
+        && (byte)savedColors.GetType().GetProperty("TuneFrequencyColor")!.GetValue(savedColors)! == 0x1C,
         "Chosen callsign colors were not saved.");
     var restoredColorModel = CreateModelWithCallsignStore(colorStore);
     try
     {
         Assert(restoredColorModel.PrefixColor.Value == 0xE0 && restoredColorModel.DigitsColor.Value == 0x1C
-            && restoredColorModel.SuffixColor.Value == 0x03 && restoredColorModel.FrequencyColor.Value == 0xE0,
+            && restoredColorModel.SuffixColor.Value == 0x03 && restoredColorModel.FrequencyColor.Value == 0xE0
+            && restoredColorModel.TuneColor.Value == 0x1F && restoredColorModel.TuneFrequencyColor.Value == 0x1C,
             "Saved display colors were not restored.");
     }
     finally { restoredColorModel.Dispose(); }
@@ -558,6 +1027,8 @@ try
     viewModel.DigitsColor = viewModel.CallsignColors[0];
     viewModel.SuffixColor = viewModel.CallsignColors[0];
     viewModel.FrequencyColor = viewModel.FrequencyColorOptions[0];
+    viewModel.TuneColor = viewModel.CallsignColors[0];
+    viewModel.TuneFrequencyColor = viewModel.FrequencyColorOptions[0];
     var colorSettingsPath = (string)colorStore.GetType().GetField("_path", PrivateInstance)!.GetValue(colorStore)!;
     File.Delete(colorSettingsPath);
     Directory.Delete(Path.GetDirectoryName(colorSettingsPath)!);
@@ -576,6 +1047,10 @@ try
 
     var mainCallsign = new PinnedFrequencyViewModel(7_100_000, '2', "USB", () => { }, _ => { }, "K1ABC");
     var subCallsign = new PinnedFrequencyViewModel(7_200_000, '2', "USB", () => { }, _ => { }, "SP1XYZ");
+    var updateDisplayFrequency = typeof(MainViewModel).GetMethod("UpdateFrequency", PrivateInstance)!;
+    updateDisplayFrequency.Invoke(viewModel, new object[] { 0, 7_100_000 });
+    updateDisplayFrequency.Invoke(viewModel, new object[] { 1, 7_200_000 });
+    viewModel.IsConnected = true;
     viewModel.MainPinnedFrequencies.Add(mainCallsign);
     viewModel.SubPinnedFrequencies.Add(subCallsign);
     var serial = typeof(MainViewModel).GetField("_callsignSerial", PrivateInstance)!.GetValue(viewModel)!;
@@ -591,18 +1066,27 @@ try
     mainCallsign.CallSign = "K2ABC";
     Assert((string?)serialCallsign.GetValue(serial) == "K2ABC", "Edited MAIN callsign was not forwarded.");
     mainCallsign.CallSign = "";
-    Assert(serialCallsign.GetValue(serial) is null && (int?)serialFrequency.GetValue(serial) == 7_100_000,
-        "A selected MAIN frequency was lost when its callsign was blank.");
+    Assert((string?)serialCallsign.GetValue(serial) == "40M" && (int?)serialFrequency.GetValue(serial) == 7_100_000,
+        "A blank callsign did not show TUNE at the current MAIN frequency.");
     selectPinned.Invoke(viewModel, new object?[] { viewModel.MainPinnedFrequencies, 7_200_000, '2' });
-    Assert(serialCallsign.GetValue(serial) is null, "Deselected MAIN callsign was not cleared from pending state.");
-    Assert(serialFrequency.GetValue(serial) is null, "Deselected MAIN frequency was not cleared from pending state.");
+    Assert((string?)serialCallsign.GetValue(serial) == "40M" && (int?)serialFrequency.GetValue(serial) == 7_100_000,
+        "Deselecting a callsign did not restore the current TRX frequency.");
     mainCallsign.CallSign = "K1ABC";
     selectPinned.Invoke(viewModel, new object?[] { viewModel.MainPinnedFrequencies, 7_100_000, '2' });
     viewModel.MainPinnedFrequencies.Remove(mainCallsign);
-    Assert(serialCallsign.GetValue(serial) is null && serialFrequency.GetValue(serial) is null,
-        "Removing the selected MAIN frequency did not clear the display state.");
+    Assert((string?)serialCallsign.GetValue(serial) == "40M" && (int?)serialFrequency.GetValue(serial) == 7_100_000,
+        "Removing the selected MAIN frequency did not restore TUNE.");
     viewModel.MainPinnedFrequencies.Clear();
     viewModel.SubPinnedFrequencies.Clear();
+    updateDisplayFrequency.Invoke(viewModel, new object[] { 0, 7_101_500 });
+    Assert((int?)serialFrequency.GetValue(serial) == 7_101_500, "TUNE did not follow radio frequency updates.");
+    viewModel.TransmitVfo = 1;
+    Assert((int?)serialFrequency.GetValue(serial) == 7_200_000, "TUNE did not follow the TRX side.");
+    viewModel.IsConnected = false;
+    var serialFrequencyText = serial.GetType().GetField("_frequencyText", PrivateInstance)!;
+    Assert((string?)serialCallsign.GetValue(serial) == "--" && serialFrequency.GetValue(serial) is null
+        && (string?)serialFrequencyText.GetValue(serial) == "-- MHz",
+        "Disconnected TUNE displayed a stale frequency.");
 
     var integrationRoot = Path.Combine(Path.GetTempPath(), "FTX1Control-adif-check-" + Guid.NewGuid().ToString("N"));
     var integrationPath = Path.Combine(integrationRoot, "log4om.json");
@@ -668,11 +1152,11 @@ try
         PumpFor(8500);
         Assert((string?)integrationCallsign.GetValue(integrationSerial) == "K1ABC",
             "The default timeout cleared ADIF too early.");
-        PumpUntil(() => integrationCallsign.GetValue(integrationSerial) is null);
+        PumpUntil(() => (string?)integrationCallsign.GetValue(integrationSerial) == "--");
         Assert(defaultTimeout.Elapsed >= TimeSpan.FromSeconds(9.8)
             && defaultTimeout.Elapsed < TimeSpan.FromSeconds(12)
-            && integrationText.GetValue(integrationSerial) is null,
-            "The default timeout did not clear the complete ADIF message after 10 seconds.");
+            && (string?)integrationText.GetValue(integrationSerial) == "-- MHz",
+            "The default timeout did not restore TUNE after 10 seconds.");
 
         integrationModel.Log4OmDisplayTimeout = "1";
         integrationModel.SaveLog4OmSettingsCommand.Execute(null);
@@ -684,7 +1168,7 @@ try
         PumpFor(600);
         Assert((string?)integrationCallsign.GetValue(integrationSerial) == "K2ABC",
             "A new ADIF message did not restart the timeout.");
-        PumpUntil(() => integrationCallsign.GetValue(integrationSerial) is null);
+        PumpUntil(() => (string?)integrationCallsign.GetValue(integrationSerial) == "--");
 
         SendAdif("K1ABC");
         PumpUntil(() => (string?)integrationCallsign.GetValue(integrationSerial) == "K1ABC");
@@ -696,7 +1180,7 @@ try
         PumpFor(600);
         Assert((string?)integrationCallsign.GetValue(integrationSerial) == "K1ABC",
             "A repeated ADIF message did not restart the timeout.");
-        PumpUntil(() => integrationCallsign.GetValue(integrationSerial) is null);
+        PumpUntil(() => (string?)integrationCallsign.GetValue(integrationSerial) == "--");
 
         integrationModel.Log4OmDisplayTimeout = "3";
         integrationModel.SaveLog4OmSettingsCommand.Execute(null);
@@ -706,7 +1190,7 @@ try
         PumpFor(600);
         integrationModel.Log4OmDisplayTimeout = "1";
         integrationModel.SaveLog4OmSettingsCommand.Execute(null);
-        PumpUntil(() => integrationCallsign.GetValue(integrationSerial) is null);
+        PumpUntil(() => (string?)integrationCallsign.GetValue(integrationSerial) == "--");
         Assert(changedTimeout.Elapsed >= TimeSpan.FromSeconds(0.9)
             && changedTimeout.Elapsed < TimeSpan.FromSeconds(1.8),
             "Changing the timeout did not use the message's original arrival time.");
@@ -718,8 +1202,8 @@ try
         PumpFor(1100);
         integrationModel.Log4OmDisplayTimeout = "1";
         integrationModel.SaveLog4OmSettingsCommand.Execute(null);
-        Assert(integrationCallsign.GetValue(integrationSerial) is null,
-            "Shortening the timeout below the elapsed time did not clear ADIF immediately.");
+        Assert((string?)integrationCallsign.GetValue(integrationSerial) == "--",
+            "Shortening the timeout below the elapsed time did not restore TUNE immediately.");
 
         SendAdif("K1ABC");
         PumpUntil(() => (string?)integrationCallsign.GetValue(integrationSerial) == "K1ABC");
@@ -734,11 +1218,11 @@ try
         Assert((string?)integrationCallsign.GetValue(integrationSerial) == "SP1XYZ",
             "A UDP message or timeout displaced the pinned TRX station.");
         pinned.IsSelected = false;
-        Assert(integrationCallsign.GetValue(integrationSerial) is null,
+        Assert((string?)integrationCallsign.GetValue(integrationSerial) == "--",
             "An ignored UDP message reappeared after the pinned station was deselected.");
         SendAdif("K3ABC");
         PumpUntil(() => (string?)integrationCallsign.GetValue(integrationSerial) == "K3ABC");
-        PumpUntil(() => integrationCallsign.GetValue(integrationSerial) is null);
+        PumpUntil(() => (string?)integrationCallsign.GetValue(integrationSerial) == "--");
     }
     finally
     {
@@ -1712,7 +2196,7 @@ try
         Assert((string?)serialCallsign.GetValue(serial) == "SP1XYZ",
             "ADIF replaced a pinned TRX callsign.");
         pinned.IsSelected = false;
-        Assert(serialCallsign.GetValue(serial) is null, "Ignored ADIF or stale ADIF reappeared after unpinning.");
+        Assert((string?)serialCallsign.GetValue(serial) == "--", "Ignored ADIF or stale ADIF reappeared after unpinning.");
         Receive("K3ABC", "15m CW");
         Assert((string?)serialCallsign.GetValue(serial) == "K3ABC", "ADIF did not resume after unpinning.");
         model.TransmitVfo = 1;
@@ -1723,7 +2207,7 @@ try
 
         model.Log4OmReceiveEnabled = false;
         model.SaveLog4OmSettingsCommand.Execute(null);
-        Assert(serialCallsign.GetValue(serial) is null, "Disabling reception did not clear ADIF display state.");
+        Assert((string?)serialCallsign.GetValue(serial) == "--", "Disabling reception did not restore the band display.");
         using var rebound = new UdpClient(new IPEndPoint(IPAddress.Loopback, receivePort));
         var restored = CreateLog4OmModel(log4OmPath);
         Assert(!restored.Log4OmReceiveEnabled && restored.Log4OmReceivePort == receivePort.ToString()
@@ -1750,3 +2234,72 @@ finally
 }
 
 Console.WriteLine("Log4OM settings checks passed.");
+
+sealed class FakeEncoderStream : Stream
+{
+    private readonly Queue<byte[]> _responses = new();
+    public byte[] Config { get; }
+    public List<byte[]> Commands { get; } = new();
+    public bool CorruptResponse { get; set; }
+    public bool IgnoreSetConfig { get; set; }
+    public byte Status { get; set; }
+
+    public FakeEncoderStream(byte[] config) => Config = (byte[])config.Clone();
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => true;
+    public override long Length => throw new NotSupportedException();
+    public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+    public override void Flush() { }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        var response = _responses.Dequeue();
+        Array.Copy(response, 0, buffer, offset, response.Length);
+        return response.Length;
+    }
+
+    public override void Write(byte[] buffer, int offset, int count)
+    {
+        var request = buffer.AsSpan(offset, count).ToArray();
+        Commands.Add(request);
+        if (request[3] == 3 && Status == 0 && !IgnoreSetConfig)
+        {
+            Array.Copy(request, 7, Config, 4, 12);
+        }
+
+        var notification = new byte[64];
+        notification[0] = 3;
+        notification[3] = 0x80;
+        _responses.Enqueue(notification);
+        var response = new byte[64];
+        response[0] = 3;
+        response[1] = 1;
+        response[3] = request[3];
+        response[4] = Status;
+        response[5] = request[4];
+        response[6] = request[5];
+        if (request[3] == 2 && Status == 0)
+        {
+            response[7] = 16;
+            Array.Copy(Config, 0, response, 8, 16);
+        }
+        response[63] = Crc8(response.AsSpan(1, 62));
+        if (CorruptResponse) response[63] ^= 1;
+        _responses.Enqueue(response);
+    }
+
+    public static byte Crc8(ReadOnlySpan<byte> bytes)
+    {
+        byte crc = 0;
+        foreach (var value in bytes)
+        {
+            crc ^= value;
+            for (var bit = 0; bit < 8; bit++)
+                crc = (crc & 0x80) != 0 ? (byte)((crc << 1) ^ 0x07) : (byte)(crc << 1);
+        }
+        return crc;
+    }
+}

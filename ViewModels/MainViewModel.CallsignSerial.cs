@@ -47,6 +47,8 @@ public partial class MainViewModel
     private readonly CallsignColorOption _defaultFrequencyColor = new(0, "#4080FF", "Niebieski (domyślny)", "Blue (default)");
     private IReadOnlyList<CallsignColorOption>? _frequencyColorOptions;
     private CallsignColorOption? _frequencyColor;
+    private CallsignColorOption? _tuneColor;
+    private CallsignColorOption? _tuneFrequencyColor;
 
     public IReadOnlyList<CallsignColorOption> FrequencyColorOptions =>
         _frequencyColorOptions ??= new[] { _defaultFrequencyColor }.Concat(CallsignColors).ToArray();
@@ -55,6 +57,18 @@ public partial class MainViewModel
     {
         get => _frequencyColor ?? _defaultFrequencyColor;
         set { if (value is not null && SetProperty(ref _frequencyColor, value)) SaveAndUpdateCallsignSerial(); }
+    }
+
+    public CallsignColorOption TuneColor
+    {
+        get => _tuneColor ?? CallsignColors[0];
+        set { if (value is not null && SetProperty(ref _tuneColor, value)) SaveAndUpdateCallsignSerial(); }
+    }
+
+    public CallsignColorOption TuneFrequencyColor
+    {
+        get => _tuneFrequencyColor ?? _defaultFrequencyColor;
+        set { if (value is not null && SetProperty(ref _tuneFrequencyColor, value)) SaveAndUpdateCallsignSerial(); }
     }
 
     public CallsignColorOption PrefixColor
@@ -143,7 +157,10 @@ public partial class MainViewModel
             var digitsColor = CallsignColors.FirstOrDefault(color => color.Value == settings.DigitsColor);
             var suffixColor = CallsignColors.FirstOrDefault(color => color.Value == settings.SuffixColor);
             var frequencyColor = FrequencyColorOptions.FirstOrDefault(color => color.Value == settings.FrequencyColor);
-            if (prefixColor is null || digitsColor is null || suffixColor is null || frequencyColor is null)
+            var tuneColor = CallsignColors.FirstOrDefault(color => color.Value == settings.TuneColor);
+            var tuneFrequencyColor = FrequencyColorOptions.FirstOrDefault(color => color.Value == settings.TuneFrequencyColor);
+            if (prefixColor is null || digitsColor is null || suffixColor is null || frequencyColor is null
+                || tuneColor is null || tuneFrequencyColor is null)
                 throw new InvalidDataException("Unsupported saved display color.");
             _selectedCallsignPort = settings.PortName;
             _selectedCallsignBaudRate = baud;
@@ -151,6 +168,8 @@ public partial class MainViewModel
             _digitsColor = digitsColor;
             _suffixColor = suffixColor;
             _frequencyColor = frequencyColor;
+            _tuneColor = tuneColor;
+            _tuneFrequencyColor = tuneFrequencyColor;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
             or SecurityException or JsonException)
@@ -196,7 +215,8 @@ public partial class MainViewModel
         {
             _callsignSerialSettingsStore.Save(new CallsignSerialSettings(
                 SelectedCallsignPort, int.Parse(SelectedCallsignBaudRate, CultureInfo.InvariantCulture),
-                PrefixColor.Value, DigitsColor.Value, SuffixColor.Value, FrequencyColor.Value));
+                PrefixColor.Value, DigitsColor.Value, SuffixColor.Value, FrequencyColor.Value,
+                TuneColor.Value, TuneFrequencyColor.Value));
             CallsignSerialSettingsError = string.Empty;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
@@ -224,13 +244,21 @@ public partial class MainViewModel
         if (pinnedVisible && !wasPinnedVisible)
             System.Threading.Interlocked.Increment(ref _pinnedDisplayGeneration);
         if (pinnedVisible) ClearLog4OmContact();
-        var frequencyColor = Color.Parse(FrequencyColor.Brush);
+        var isBand = !pinnedVisible && _log4OmContact is null;
+        var frequency = isBand && IsConnected
+            ? TransmitVfo == 0 ? _mainFrequencyHz : TransmitVfo == 1 ? _subFrequencyHz : null
+            : pinnedVisible ? selected!.FrequencyHz : null;
+        var frequencyColor = Color.Parse((isBand ? TuneFrequencyColor : FrequencyColor).Brush);
+        var colors = isBand
+            ? new CallsignColors(TuneColor.Value, TuneColor.Value, TuneColor.Value)
+            : new CallsignColors(PrefixColor.Value, DigitsColor.Value, SuffixColor.Value);
         _callsignSerial.Update(SelectedCallsignPort,
             int.Parse(SelectedCallsignBaudRate, CultureInfo.InvariantCulture),
-            pinnedVisible ? selected!.CallSign : _log4OmContact?.Callsign,
-            _log4OmContact is null ? selected?.FrequencyHz : null,
-            new CallsignColors(PrefixColor.Value, DigitsColor.Value, SuffixColor.Value),
-            new FrequencyColor(frequencyColor.R, frequencyColor.G, frequencyColor.B), _log4OmContact?.FrequencyText);
+            pinnedVisible ? selected!.CallSign : _log4OmContact?.Callsign ?? TransmitAmateurBand.Replace(" ", string.Empty).ToUpperInvariant(),
+            frequency, colors,
+            new FrequencyColor(frequencyColor.R, frequencyColor.G, frequencyColor.B),
+            isBand ? frequency is int currentFrequency ? FormatFrequency(currentFrequency) : "-- MHz"
+                : _log4OmContact?.FrequencyText);
     }
 
     private void OnMainPinnedFrequenciesChanged(object? sender, NotifyCollectionChangedEventArgs e)
