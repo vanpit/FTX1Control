@@ -66,6 +66,13 @@ static (CatSerialConnection Connection, SerialPort Port, List<string> Received) 
     var expectedFrequency = new byte[] { 0xA5, 0x01, 0x02, 0x0B, 0x31, 0x34, 0x34, 0x2E, 0x33, 0x30, 0x30, 0x20, 0x4D, 0x48, 0x7A, 0x87 };
     Assert(CallsignSerialConnection.CreateDeviceIdRequestFrame().SequenceEqual(expectedDeviceIdRequest),
         "Device ID request does not match the protocol example.");
+    Assert(CallsignSerialConnection.CreateAlertFrame("ALERT")
+            .SequenceEqual(Convert.FromHexString("A5010705414C4552549F"))
+        && CallsignSerialConnection.CreateAlertStyleFrame(new FrequencyColor(0xFF, 0x00, 0x00), blinking: true)
+            .SequenceEqual(Convert.FromHexString("A5010804FF000001C9"))
+        && CallsignSerialConnection.CreateClearAlertFrame()
+            .SequenceEqual(Convert.FromHexString("A5010900D6")),
+        "Alert frames do not match the protocol examples.");
     Assert(CallsignSerialConnection.CreateFrame("sq8msx").SequenceEqual(expected),
         "Callsign frame does not match the protocol example.");
     Assert(CallsignSerialConnection.CreateFrame("20M").SequenceEqual(
@@ -199,6 +206,31 @@ static (CatSerialConnection Connection, SerialPort Port, List<string> Received) 
     wrongDeviceDisplay.Dispose();
     SerialPort.DeviceIdResponse =
         new byte[] { 0xA5, 0x01, 0x84, 0x14, 0x54, 0x41, 0x4E, 0x47, 0x2D, 0x48, 0x44, 0x4D, 0x49, 0x2D, 0x52, 0x41, 0x44, 0x49, 0x4F, 0x2D, 0x54, 0x45, 0x52, 0x4D, 0xD0 };
+    SerialPort.AvailablePorts = Array.Empty<string>();
+}
+
+{
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    using var display = new CallsignSerialConnection();
+    display.SetAlert("HI-SWR", new FrequencyColor(0xFF, 0xA5, 0x00), blinking: false);
+    display.Update("COM12", 115200, "K1ABC", 7_100_000);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length == 6);
+    var port = SerialPort.Last;
+    Assert(port.ByteWrites[4].SequenceEqual(CallsignSerialConnection.CreateAlertFrame("HI-SWR"))
+        && port.ByteWrites[5].SequenceEqual(
+            CallsignSerialConnection.CreateAlertStyleFrame(new FrequencyColor(0xFF, 0xA5, 0x00), blinking: false)),
+        "The orange SWR alarm was not sent without blinking.");
+    display.SetAlert("HI-SWR", new FrequencyColor(0xFF, 0x40, 0x40), blinking: true);
+    await WaitFor(() => port.ByteWrites.Length == 7);
+    Assert(port.ByteWrites[6].SequenceEqual(
+            CallsignSerialConnection.CreateAlertStyleFrame(new FrequencyColor(0xFF, 0x40, 0x40), blinking: true)),
+        "The critical SWR alarm was not set to blinking light red.");
+    display.ClearAlert();
+    await WaitFor(() => port.ByteWrites.Length == 8);
+    Assert(port.ByteWrites[7].SequenceEqual(CallsignSerialConnection.CreateClearAlertFrame()),
+        "Clearing an alarm did not send the clear-alert command.");
+    display.Update(null, 115200, null, null);
+    await WaitFor(() => !port.IsOpen);
     SerialPort.AvailablePorts = Array.Empty<string>();
 }
 

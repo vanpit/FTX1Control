@@ -1,0 +1,420 @@
+# FTX1Control Local Radio WebSocket Protocol
+
+Version 1.0
+
+This document is the normative specification for the local radio API. A client
+must not depend on FTX1Control implementation details or send CAT commands.
+
+## 1. Architecture and endpoint
+
+FTX1Control hosts the WebSocket server in the desktop application's process.
+The server is bound only to the IPv4 loopback interface. The default endpoint
+is `ws://127.0.0.1:18765/radio`; the port can be changed in application
+settings. A client connects to the configured endpoint using a standard
+WebSocket handshake. No subprotocol is required.
+
+The connection is bidirectional and supports multiple clients concurrently.
+The server accepts up to 32 simultaneous clients.
+Messages are UTF-8 JSON text messages. One complete JSON object occupies one
+WebSocket message; WebSocket frame fragmentation is allowed by the transport.
+Binary messages, messages larger than 16 KiB, and malformed JSON are rejected.
+The server does not expose arbitrary CAT commands.
+
+The API is local and unauthenticated. It is not reachable through a non-loopback
+interface. Native clients may omit the `Origin` header; if provided, it must be
+a loopback origin.
+
+## 2. Versioning and common envelope
+
+The protocol version is the string `"1.0"`. Every application-level message
+includes `protocolVersion`. A client starts each connection with `hello`.
+Only major version 1 is supported. A missing, malformed, or unsupported version
+is rejected; clients must not assume that unknown fields or message types are
+understood.
+
+All messages are JSON objects with a string `type`. Request/response operations
+use a client-generated `requestId`: a non-empty string of at most 64
+characters, unique among the client's outstanding requests. The server echoes
+it in the corresponding response and, for asynchronous commands, the eventual
+command result. Request IDs are opaque and are not globally unique.
+
+Server errors use:
+
+```json
+{
+  "type": "response",
+  "protocolVersion": "1.0",
+  "requestId": "client-id",
+  "success": false,
+  "error": {
+    "code": "invalid_value",
+    "message": "A concise human-readable explanation."
+  }
+}
+```
+
+Messages that cannot be associated with a valid request use `requestId: null`.
+Error messages are diagnostic text; clients must branch on stable `code`
+values, not message text.
+
+## 3. Connection and synchronization
+
+The first application message must be a `hello`:
+
+```json
+{
+  "type": "hello",
+  "protocolVersion": "1.0",
+  "client": {
+    "name": "Example controller",
+    "version": "1.2.0"
+  }
+}
+```
+
+`client.name` is required (1–128 characters); `client.version` is optional
+(maximum 64 characters). Once accepted, the server sends `hello.ack` and then
+an immediate full `state` snapshot. Clients must wait for this snapshot before
+displaying radio values as current. A reconnect always creates a new session
+and sends a fresh full snapshot; state is not replayed as a historical event
+stream.
+
+```json
+{
+  "type": "hello.ack",
+  "protocolVersion": "1.0",
+  "sessionId": "server-generated-uuid"
+}
+```
+
+## 4. Radio state
+
+The full state message is:
+
+```json
+{
+  "type": "state",
+  "protocolVersion": "1.0",
+  "data": {
+    "radioConnected": true,
+    "txPowerWatts": 25,
+    "maxTxPowerWatts": 50
+  }
+}
+```
+
+`radioConnected` reports whether FTX1Control currently has an active CAT
+connection to the radio. `txPowerWatts` is the radio-confirmed configured
+transmit power, or `null` if it is not currently known (including while
+disconnected). `maxTxPowerWatts` is the maximum currently allowed by the radio
+for its active transmit band and applicable mode/configuration, or `null` when
+it cannot be reliably determined. It is not a general hardware maximum.
+
+These fields describe the configured RF transmit power in watts. They are
+distinct from the instantaneous output power (`PO`) meter, which is not part
+of version 1.
+
+When a confirmed state value changes, the server broadcasts `state.changed` to
+all synchronized clients. Its `data` contains only changed fields, using the
+same names and meanings as the full state:
+
+```json
+{
+  "type": "state.changed",
+  "protocolVersion": "1.0",
+  "data": {
+    "txPowerWatts": 25
+  }
+}
+```
+
+Notifications describe observed, confirmed application/radio state, not a
+client's requested value. They are broadcast for changes originating from the
+radio's panel, the FTX1Control UI, this API, or another application mechanism.
+Clients should merge `state.changed.data` into their last full snapshot.
+
+## 5. Client messages and available operations
+
+After `hello.ack`, clients may send:
+
+### 5.1 Read current state
+
+```json
+{
+  "type": "get.state",
+  "protocolVersion": "1.0",
+  "requestId": "state-1"
+}
+```
+
+The response is a `response` with `success: true` and a full state in
+`data`, using the same fields as the initial `state` message.
+
+### 5.2 Set configured transmit power
+
+```json
+{
+  "type": "command",
+  "protocolVersion": "1.0",
+  "requestId": "power-1",
+  "command": "tx.power.set",
+  "value": 25
+}
+```
+
+`value` is an integer number of watts. The supported range is 5–100 W, further
+restricted by the radio's current band, mode, configuration, and reported
+power limits. Values are not restricted to UI presets. The application applies
+the same validation and safety checks as its existing power control; it does
+not queue a command while the radio is disconnected.
+
+Acceptance and radio confirmation are separate events. An accepted command
+receives:
+
+```json
+{
+  "type": "response",
+  "protocolVersion": "1.0",
+  "requestId": "power-1",
+  "success": true,
+  "data": {
+    "status": "accepted"
+  }
+}
+```
+
+Acceptance means the application accepted the request for immediate execution;
+it is not confirmation that the radio changed its setting. After the CAT
+readback, the server sends exactly one terminal `command.result` for the
+request:
+
+```json
+{
+  "type": "command.result",
+  "protocolVersion": "1.0",
+  "requestId": "power-1",
+  "success": true,
+  "data": {
+    "txPowerWatts": 25
+  }
+}
+```
+
+The result is successful only when CAT readback confirms the requested value.
+If the radio reports another value, the result fails with `power_not_applied`
+and includes the confirmed `txPowerWatts` in `data`. A corresponding
+`state.changed` notification is broadcast whenever the actual confirmed power
+changes, including when a command fails to set the requested value.
+
+### 5.3 Heartbeat
+
+Clients must send a `ping` at least once every 20 seconds, including while
+otherwise idle:
+
+```json
+{
+  "type": "ping",
+  "protocolVersion": "1.0",
+  "requestId": "heartbeat-1"
+}
+```
+
+The server replies with `pong`, echoing `requestId`. If no valid client message
+is received for 60 seconds, the server closes the connection. The WebSocket
+transport may additionally use protocol-level keepalive frames. Heartbeats are
+not reflected in the radio state and need not be logged by clients.
+
+## 6. Errors
+
+An unsuccessful command or operation uses the common error envelope above.
+Version 1 error codes are:
+
+| Code | Meaning |
+| --- | --- |
+| `invalid_message` | Malformed JSON, non-object JSON, or invalid message shape. |
+| `invalid_request` | Missing/invalid request ID or required field. |
+| `unsupported_version` | The protocol version is missing or unsupported. |
+| `unsupported_message` | Message type is not defined by this protocol. |
+| `unsupported_command` | Command name is not supported. |
+| `invalid_value` | `value` is not an integer or is outside the 5–100 W protocol range. |
+| `radio_disconnected` | No radio connection exists; the command was not queued. |
+| `power_limit_exceeded` | Value exceeds the currently applicable radio limit or required limit data is unavailable. |
+| `radio_busy` | The existing application control path cannot safely start the operation now. |
+| `radio_communication_error` | CAT communication failed while setting or reading back the value. |
+| `confirmation_timeout` | No CAT readback confirming the setting arrived before the confirmation timeout. |
+| `power_not_applied` | CAT readback succeeded but reported a different configured power. |
+
+Malformed messages after synchronization receive `invalid_message` when
+possible. Clients that send an invalid initial handshake, binary messages, or
+repeated malformed messages may be disconnected. Unexpected connection loss
+has no synthetic success response; clients should discard pending operations,
+reconnect, repeat `hello`, and use the new full state snapshot before issuing
+further commands. A client must not automatically retry a command unless its
+application is prepared for the setting to be applied again.
+
+## 7. Physical units and value semantics
+
+* `txPowerWatts` and `maxTxPowerWatts`: whole watts (W), configured RF transmit
+  power, not measured output power.
+* `value` in `tx.power.set`: whole watts (W).
+* `radioConnected`: boolean.
+
+## 8. Tymczasowe przypisanie enkodera
+
+Polecenie `encoder.override.set` aktywuje jedną funkcję głównego enkodera na
+konfigurowany czas (domyślnie 3 sekundy, zakres 1–10 sekund):
+
+```json
+{
+  "type": "command",
+  "protocolVersion": "1.0",
+  "requestId": "override-1",
+  "command": "encoder.override.set",
+  "value": "main.volume"
+}
+```
+
+Dostępne identyfikatory to `tx.power`, `main.volume`, `sub.volume`,
+`main.rfGain`, `sub.rfGain`, `main.squelch`, `sub.squelch`, `nb.level`,
+`dnr.level` i `dLevel`.
+
+Przypisanie `tx.power` wybiera kolejno 5, 10, 15, 20, 25, 30, 50 i 100 W,
+pomijając pozycje niedostępne przy aktualnym limicie mocy. Polecenie
+`tx.power.set` nadal przyjmuje dowolne wartości z dozwolonego zakresu.
+
+Poprawne polecenie zwraca `success: true` i stan:
+
+```json
+{
+  "type": "response",
+  "protocolVersion": "1.0",
+  "requestId": "override-1",
+  "success": true,
+  "data": {
+    "status": "active",
+    "function": "main.volume"
+  }
+}
+```
+
+Polecenie anulowania:
+
+```json
+{
+  "type": "command",
+  "protocolVersion": "1.0",
+  "requestId": "override-2",
+  "command": "encoder.override.clear"
+}
+```
+
+Klient może odczytać aktualne przypisanie:
+
+```json
+{
+  "type": "get.encoderOverride",
+  "protocolVersion": "1.0",
+  "requestId": "override-read"
+}
+```
+
+Dynamiczne wykrywanie funkcji:
+
+```json
+{
+  "type": "get.encoderFunctions",
+  "protocolVersion": "1.0",
+  "requestId": "functions-1"
+}
+```
+
+Odpowiedź zawiera stabilny `id`, czytelną nazwę, kategorię, informację
+`available` oraz opcjonalny identyfikator powiązanego parametru `parameter`.
+Lista pochodzi z centralnego rejestru FTX1Control.
+
+Pełny stan i odpowiedź `get.state` zawierają sekcję:
+
+```json
+{
+  "encoder": {
+    "overrideActive": true,
+    "overrideFunction": "main.volume",
+    "overrideTimeoutSeconds": 3
+  }
+}
+```
+
+Aktywacja, zastąpienie, anulowanie i automatyczne wygaszenie są publikowane jako
+`state.changed` do wszystkich klientów. Każdy obrót obsłużony przez tymczasową
+funkcję resetuje timer; obroty obsłużone przez modyfikatory klawiaturowe nie
+resetują go. Istniejące przypisania modyfikatorów mają najwyższy priorytet,
+następnie aktywne przypisanie tymczasowe, a na końcu strojenie częstotliwości.
+
+Rozłączenie klienta WebSocket nie usuwa przypisania. Tymczasowe przypisanie jest
+anulowane natychmiast po utracie połączenia radia, odłączeniu enkodera oraz po
+automatycznym wygaśnięciu. Nie jest przywracane po restarcie aplikacji i nie jest
+zapisywane w konfiguracji.
+
+Dodatkowe kody błędów:
+
+| Code | Meaning |
+| --- | --- |
+| `invalid_value` | Nieznany lub niepoprawny identyfikator funkcji. |
+| `function_unavailable` | Funkcja nie jest obecnie dostępna dla podłączonego radia. |
+
+All numeric power values are JSON integers, not numeric strings or floating
+point values. `null` means unknown/not available, not zero.
+
+## 8. Complete example
+
+The following is the logical message order on one WebSocket connection. Each
+JSON object is a separate WebSocket text message.
+
+Client:
+
+```json
+{"type":"hello","protocolVersion":"1.0","client":{"name":"Desk controller","version":"1.0"}}
+```
+
+Server:
+
+```json
+{"type":"hello.ack","protocolVersion":"1.0","sessionId":"54ee7faf-3933-45dd-8ac2-cf408464b8ad"}
+{"type":"state","protocolVersion":"1.0","data":{"radioConnected":true,"txPowerWatts":20,"maxTxPowerWatts":50}}
+```
+
+Client:
+
+```json
+{"type":"command","protocolVersion":"1.0","requestId":"set-25","command":"tx.power.set","value":25}
+```
+
+Server:
+
+```json
+{"type":"response","protocolVersion":"1.0","requestId":"set-25","success":true,"data":{"status":"accepted"}}
+{"type":"state.changed","protocolVersion":"1.0","data":{"txPowerWatts":25}}
+{"type":"command.result","protocolVersion":"1.0","requestId":"set-25","success":true,"data":{"txPowerWatts":25}}
+```
+
+The state notification may arrive before or after the terminal command result.
+Clients correlate the terminal result using `requestId` and independently
+merge state notifications.
+
+Heartbeat example:
+
+```json
+{"type":"ping","protocolVersion":"1.0","requestId":"hb-7"}
+{"type":"pong","protocolVersion":"1.0","requestId":"hb-7"}
+```
+
+## 9. Compatibility and extension
+
+Within protocol major version 1, existing fields keep their meaning and type.
+Clients should ignore unknown object fields so that additive optional fields
+can be introduced compatibly. Servers must continue to accept valid version
+1.0 clients when adding optional fields or new command names. New operations
+must have unique names, explicit validation, documented units, success and
+error semantics, and tests; they must never create a generic CAT passthrough.
+Changes that remove or reinterpret fields, message types, or command semantics
+require a new major protocol version and an explicit handshake version.

@@ -29,6 +29,10 @@ internal sealed class CallsignSerialConnection : IDisposable
     private string? _frequencyText = "-- MHz";
     private CallsignColors _colors = CallsignColors.White;
     private FrequencyColor _frequencyColor = FrequencyColor.Default;
+    private string? _alertText;
+    private FrequencyColor _alertColor = new(0xFF, 0x00, 0x00);
+    private bool _alertBlinking;
+    private bool _clearAlertRequested;
     private bool _resendRequested;
     private bool _disposed;
 
@@ -64,6 +68,31 @@ internal sealed class CallsignSerialConnection : IDisposable
         }
     }
 
+    public void SetAlert(string text, FrequencyColor color, bool blinking)
+    {
+        ValidateAlertText(text);
+        lock (_sync)
+        {
+            if (_disposed) return;
+            _alertText = text;
+            _alertColor = color;
+            _alertBlinking = blinking;
+            _clearAlertRequested = false;
+            _changed.Set();
+        }
+    }
+
+    public void ClearAlert()
+    {
+        lock (_sync)
+        {
+            if (_disposed) return;
+            _alertText = null;
+            _clearAlertRequested = true;
+            _changed.Set();
+        }
+    }
+
     private static string NormalizeCallsign(string callsign)
     {
         var text = callsign.Trim().ToUpperInvariant();
@@ -92,6 +121,17 @@ internal sealed class CallsignSerialConnection : IDisposable
         return CreateFrame(0x02, text);
     }
 
+    internal static byte[] CreateAlertFrame(string text)
+    {
+        ValidateAlertText(text);
+        return CreateFrame(0x07, text);
+    }
+
+    internal static byte[] CreateAlertStyleFrame(FrequencyColor color, bool blinking) =>
+        CreateFrame(0x08, new byte[] { color.Red, color.Green, color.Blue, blinking ? (byte)0x01 : (byte)0x00 });
+
+    internal static byte[] CreateClearAlertFrame() => CreateFrame(0x09, string.Empty);
+
     internal static byte[] CreateDeviceIdRequestFrame() => CreateFrame(0x04, string.Empty);
     internal static byte[] CreateFrequencyColorFrame(FrequencyColor color) =>
         CreateFrame(0x06, new byte[] { color.Red, color.Green, color.Blue });
@@ -112,6 +152,16 @@ internal sealed class CallsignSerialConnection : IDisposable
         for (var i = 0; i < payload.Length; i++)
             payload[i] = firstDigit < 0 || i < firstDigit ? colors.Prefix : i < endOfDigits ? colors.Digits : colors.Suffix;
         return CreateFrame(0x05, payload);
+    }
+
+    private static void ValidateAlertText(string text)
+    {
+        if (text.Length is < 1 or > 16 || text.Any(c =>
+            !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                || c is '.' or ',' or '+' or '-' or '/' or ' ')))
+        {
+            throw new ArgumentException("Alert text must contain 1–16 ASCII letters, digits, or frequency punctuation.", nameof(text));
+        }
     }
 
     private static byte[] CreateFrame(byte command, string text) => CreateFrame(command, Encoding.ASCII.GetBytes(text));
@@ -214,6 +264,9 @@ internal sealed class CallsignSerialConnection : IDisposable
         string? lastSentFrequencyText = null;
         CallsignColors? lastSentColors = null;
         FrequencyColor? lastSentFrequencyColor = null;
+        string? lastSentAlertText = null;
+        FrequencyColor? lastSentAlertColor = null;
+        bool? lastSentAlertBlinking = null;
         bool clearSent = false;
         string lastError = string.Empty;
         try
@@ -224,9 +277,13 @@ internal sealed class CallsignSerialConnection : IDisposable
                 string? callsign;
                 int? frequencyHz;
                 string? frequencyText;
+                string? alertText;
                 int baudRate;
                 CallsignColors colors;
                 FrequencyColor frequencyColor;
+                FrequencyColor alertColor;
+                bool alertBlinking;
+                bool clearAlertRequested;
                 bool shuttingDown;
                 bool resendRequested;
                 lock (_sync)
@@ -237,8 +294,12 @@ internal sealed class CallsignSerialConnection : IDisposable
                     callsign = shuttingDown ? null : _callsign;
                     frequencyHz = shuttingDown ? null : _frequencyHz;
                     frequencyText = shuttingDown ? null : _frequencyText;
+                    alertText = shuttingDown ? null : _alertText;
                     colors = _colors;
                     frequencyColor = _frequencyColor;
+                    alertColor = _alertColor;
+                    alertBlinking = _alertBlinking;
+                    clearAlertRequested = _clearAlertRequested;
                     resendRequested = _resendRequested;
                     _resendRequested = false;
                 }
@@ -249,6 +310,9 @@ internal sealed class CallsignSerialConnection : IDisposable
                     lastSentFrequencyText = null;
                     lastSentColors = null;
                     lastSentFrequencyColor = null;
+                    lastSentAlertText = null;
+                    lastSentAlertColor = null;
+                    lastSentAlertBlinking = null;
                 }
 
                 string error = string.Empty;
@@ -264,6 +328,9 @@ internal sealed class CallsignSerialConnection : IDisposable
                         lastSentFrequencyText = null;
                         lastSentColors = null;
                         lastSentFrequencyColor = null;
+                        lastSentAlertText = null;
+                        lastSentAlertColor = null;
+                        lastSentAlertBlinking = null;
                         clearSent = false;
                     }
 
@@ -286,6 +353,10 @@ internal sealed class CallsignSerialConnection : IDisposable
                             lastSent = null;
                             lastSentFrequencyText = null;
                             lastSentColors = null;
+                            lastSentFrequencyColor = null;
+                            lastSentAlertText = null;
+                            lastSentAlertColor = null;
+                            lastSentAlertBlinking = null;
                             clearSent = false;
                         }
                     }
@@ -358,6 +429,35 @@ internal sealed class CallsignSerialConnection : IDisposable
                         port.Write(frame, 0, frame.Length);
                         lastSentFrequencyColor = frequencyColor;
                     }
+
+                    if (port is not null && alertText is not null)
+                    {
+                        if (lastSentAlertText != alertText)
+                        {
+                            var frame = CreateAlertFrame(alertText);
+                            port.Write(frame, 0, frame.Length);
+                            lastSentAlertText = alertText;
+                        }
+                        if (lastSentAlertColor != alertColor || lastSentAlertBlinking != alertBlinking)
+                        {
+                            var frame = CreateAlertStyleFrame(alertColor, alertBlinking);
+                            port.Write(frame, 0, frame.Length);
+                            lastSentAlertColor = alertColor;
+                            lastSentAlertBlinking = alertBlinking;
+                        }
+                    }
+                    else if (port is not null && !shuttingDown && clearAlertRequested)
+                    {
+                        var frame = CreateClearAlertFrame();
+                        port.Write(frame, 0, frame.Length);
+                        lock (_sync)
+                        {
+                            if (_alertText is null) _clearAlertRequested = false;
+                        }
+                        lastSentAlertText = null;
+                        lastSentAlertColor = null;
+                        lastSentAlertBlinking = null;
+                    }
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
                     or InvalidOperationException or InvalidDataException or SecurityException or TimeoutException
@@ -371,6 +471,9 @@ internal sealed class CallsignSerialConnection : IDisposable
                     lastSentFrequencyText = null;
                     lastSentColors = null;
                     lastSentFrequencyColor = null;
+                    lastSentAlertText = null;
+                    lastSentAlertColor = null;
+                    lastSentAlertBlinking = null;
                     clearSent = false;
                 }
 

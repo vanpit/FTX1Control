@@ -233,6 +233,32 @@ public sealed class CatSerialConnection : IDisposable
             && watts >= 5 && watts <= (item switch { 5 or 6 => 100, 7 or 8 or 9 => 50, 10 => 25, _ => 13 });
     }
 
+    public void SetRfGain(int vfo, int level)
+    {
+        if (vfo is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(vfo));
+        if (level is < 0 or > 255) throw new ArgumentOutOfRangeException(nameof(level));
+        lock (_sync)
+        {
+            var serialPort = GetOpenPort();
+            var command = $"RG{vfo}{level:D3};";
+            LogFrame("TX", command);
+            serialPort.Write(command);
+        }
+    }
+
+    public void SetSquelch(int vfo, int level)
+    {
+        if (vfo is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(vfo));
+        if (level is < 0 or > 255) throw new ArgumentOutOfRangeException(nameof(level));
+        lock (_sync)
+        {
+            var serialPort = GetOpenPort();
+            var command = $"SQ{vfo}{level:D3};";
+            LogFrame("TX", command);
+            serialPort.Write(command);
+        }
+    }
+
     public void SetRfPower(int watts)
     {
         if (watts is < 5 or > 100)

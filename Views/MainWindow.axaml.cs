@@ -39,14 +39,22 @@ public partial class MainWindow : Window
     private Point? _subFrequencyPointerPosition;
     private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer _callSignToastTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly DispatcherTimer _encoderModifierTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    private EncoderModifierAssignmentViewModel? _encoderModifierCapture;
+    private readonly Func<int, bool> _encoderModifierKeyState;
     private readonly Cursor _frequencyEditCursor;
     private readonly Cursor _frequencyReadOnlyCursor;
     private bool _isSendingCallSign;
     private bool _isWindowClosed;
-    private const double VolumeWheelStep = 5;
+    private bool _apiShutdownStarted;
 
-    public MainWindow()
+    public MainWindow() : this(MainViewModel.IsGlobalKeyPressed)
     {
+    }
+
+    internal MainWindow(Func<int, bool> encoderModifierKeyState)
+    {
+        _encoderModifierKeyState = encoderModifierKeyState;
         InitializeComponent();
         _frequencyEditCursor = new Cursor(StandardCursorType.Hand);
         _frequencyReadOnlyCursor = new Cursor(StandardCursorType.Arrow);
@@ -68,6 +76,7 @@ public partial class MainWindow : Window
             _lastKnownWindowPosition = Position;
         };
         _clockTimer.Tick += (_, _) => UpdateClock();
+        _encoderModifierTimer.Tick += (_, _) => UpdateEncoderModifierCapture();
         _callSignToastTimer.Tick += (_, _) =>
         {
             CallSignToast.IsVisible = false;
@@ -100,11 +109,36 @@ public partial class MainWindow : Window
             }
         };
         Closing += (_, _) => SaveWindowPosition();
+        Closing += async (_, e) =>
+        {
+            if (_apiShutdownStarted)
+            {
+                return;
+            }
+
+            e.Cancel = true;
+            _apiShutdownStarted = true;
+            if (DataContext is MainViewModel viewModel)
+            {
+                try
+                {
+                    await viewModel.DisposeAsync();
+                }
+                catch (Exception exception)
+                {
+                    Trace.TraceError($"Unable to shut down the application services cleanly: {exception}");
+                }
+            }
+
+            Close();
+        };
         Closed += (_, _) =>
         {
             _isWindowClosed = true;
             _clockTimer.Stop();
             _callSignToastTimer.Stop();
+            _encoderModifierTimer.Stop();
+            _encoderModifierCapture = null;
             LayoutUpdated -= OnPinnedCallSignFocusLayoutUpdated;
             _pendingPinnedCallSignFocus = null;
             if (DataContext is MainViewModel viewModel)
@@ -114,12 +148,46 @@ public partial class MainWindow : Window
                 viewModel.CatLogLineAdded -= OnCatLogLineAdded;
                 viewModel.CloseRequested -= OnCloseRequested;
                 viewModel.Log4OmMessageReceived -= OnLog4OmMessageReceived;
-                viewModel.Dispose();
             }
         };
     }
 
     private void UpdateClock() => ClockText.Text = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
+
+    private void OnEncoderModifierGotFocus(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not TextBox { DataContext: EncoderModifierAssignmentViewModel assignment }) return;
+        _encoderModifierCapture = assignment;
+        assignment.SetCapturing(true);
+        UpdateEncoderModifierCapture();
+        _encoderModifierTimer.Start();
+    }
+
+    private void OnEncoderModifierLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not TextBox { DataContext: EncoderModifierAssignmentViewModel assignment }
+            || !ReferenceEquals(_encoderModifierCapture, assignment)) return;
+        UpdateEncoderModifierCapture();
+        _encoderModifierTimer.Stop();
+        assignment.SetCapturing(false);
+        _encoderModifierCapture = null;
+    }
+
+    private void UpdateEncoderModifierCapture() =>
+        _encoderModifierCapture?.UpdateCandidate(MainViewModel.ReadEncoderModifiers(_encoderModifierKeyState));
+
+    private void OnAssignEncoderModifier(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { DataContext: EncoderModifierAssignmentViewModel assignment }) return;
+        assignment.UpdateCandidate(MainViewModel.ReadEncoderModifiers(_encoderModifierKeyState));
+        assignment.Assign();
+    }
+
+    private void OnClearEncoderModifier(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: EncoderModifierAssignmentViewModel assignment })
+            assignment.Clear();
+    }
 
     private void UpdateFrequencyCursors(MainViewModel viewModel)
     {
@@ -818,7 +886,7 @@ public partial class MainWindow : Window
         }
 
         var currentLevel = isMainVfo ? viewModel.MainVolumeLevel : viewModel.SubVolumeLevel;
-        var step = Math.Sign(e.Delta.Y) * VolumeWheelStep;
+        var step = Math.Sign(e.Delta.Y) * MainViewModel.VolumeStep;
         var newLevel = Math.Clamp(currentLevel + step, 0, 255);
         viewModel.SetVolumeLevelFromUser(isMainVfo ? 0 : 1, newLevel);
     }

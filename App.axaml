@@ -14,6 +14,16 @@
             <x:String x:Key="HfPowerOverLimit">PONAD LIMIT</x:String>
             <x:String x:Key="CallsignDisplaySettings">Wyświetlacz znaku i częstotliwości</x:String>
             <x:String x:Key="DisableCallsignDisplay">Wyłącz port wyświetlacza</x:String>
+            <x:String x:Key="EncoderTuningSettings">Precyzja strojenia enkoderem</x:String>
+            <x:String x:Key="EncoderShiftStep">Szybkie (Hz)</x:String>
+            <x:String x:Key="EncoderNormalStep">Normalne (Hz)</x:String>
+            <x:String x:Key="EncoderAltStep">Precyzyjne (Hz)</x:String>
+            <x:String x:Key="EncoderControlStep">Wolne (Hz)</x:String>
+            <x:String x:Key="EncoderModifiersTitle">Modyfikatory enkodera</x:String>
+            <x:String x:Key="EncoderModifiersHint">Kliknij pole, przytrzymaj modyfikatory i kliknij Przypisz.</x:String>
+            <x:String x:Key="AssignEncoderModifier">Przypisz</x:String>
+            <x:String x:Key="ClearEncoderModifier">Wyczyść</x:String>
+            <x:String x:Key="SaveEncoderTuningSettings">Zapisz precyzję</x:String>
             <x:String x:Key="CallsignColors">Kolory wyświetlacza LCD</x:String>
             <x:String x:Key="CallsignPrefixColor">Prefix</x:String>
             <x:String x:Key="CallsignDigitsColor">Okręg</x:String>

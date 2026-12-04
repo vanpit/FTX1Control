@@ -11,15 +11,19 @@ namespace FTX1Control.Services;
 
 internal sealed class RotaryEncoderConnection : IDisposable
 {
-    private const ushort ResolutionDivider = 100;
     private const int ReportLength = 64;
     private static int _nextRequestId = Random.Shared.Next(1, ushort.MaxValue);
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Action<int> _onMotion;
+    private readonly Action<bool> _onAvailabilityChanged;
+    private readonly Func<int> _getResolutionDivider;
 
-    public RotaryEncoderConnection(Action<int> onMotion)
+    public RotaryEncoderConnection(Action<int> onMotion, Action<bool> onAvailabilityChanged,
+        Func<int> getResolutionDivider)
     {
         _onMotion = onMotion;
+        _onAvailabilityChanged = onAvailabilityChanged;
+        _getResolutionDivider = getResolutionDivider;
         _ = Task.Run(() => MonitorAsync(_cancellation.Token));
     }
 
@@ -55,25 +59,8 @@ internal sealed class RotaryEncoderConnection : IDisposable
                     {
                         stream.ReadTimeout = 500;
                         var report = new byte[Math.Max(ReportLength, device.GetMaxInputReportLength())];
-                        ConfigureDivider(stream, report, cancellationToken);
-                        while (!cancellationToken.IsCancellationRequested)
-                        {
-                            try
-                            {
-                                var count = stream.Read(report, 0, report.Length);
-                                if (count == 0)
-                                {
-                                    throw new IOException("The rotary encoder HID stream closed.");
-                                }
-                                if (TryReadMotion(report, count, out var steps))
-                                {
-                                    _onMotion(steps);
-                                }
-                            }
-                            catch (TimeoutException)
-                            {
-                            }
-                        }
+                        ProcessStream(stream, report, cancellationToken, _onMotion, _onAvailabilityChanged,
+                            _getResolutionDivider);
                     }
                 }
             }
@@ -81,7 +68,7 @@ internal sealed class RotaryEncoderConnection : IDisposable
             {
                 break;
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or TimeoutException)
+            catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or TimeoutException)
             {
                 if (!cancellationToken.IsCancellationRequested)
                 {
@@ -100,21 +87,98 @@ internal sealed class RotaryEncoderConnection : IDisposable
         }
     }
 
-    internal static void ConfigureDivider(Stream stream, byte[] inputReport, CancellationToken cancellationToken)
+    internal static void ProcessStream(Stream stream, byte[] report, CancellationToken cancellationToken,
+        Action<int> onMotion, Action<bool> onAvailabilityChanged, Func<int> getResolutionDivider)
     {
+        var divider = getResolutionDivider();
+        var available = ConfigureDivider(stream, report, cancellationToken, divider) == 0;
+        onAvailabilityChanged(available);
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                var requestedDivider = getResolutionDivider();
+                if (requestedDivider != divider)
+                {
+                    if (available)
+                    {
+                        available = false;
+                        onAvailabilityChanged(false);
+                    }
+                    var profile = ConfigureDivider(stream, report, cancellationToken, requestedDivider);
+                    divider = requestedDivider;
+                    available = profile == 0;
+                    if (available) onAvailabilityChanged(true);
+                }
+                try
+                {
+                    var count = stream.Read(report, 0, report.Length);
+                    if (count == 0)
+                    {
+                        throw new IOException("The rotary encoder HID stream closed.");
+                    }
+                    if (TryReadProfile(report, count, out var profile))
+                    {
+                        var newAvailability = profile == 0;
+                        if (available != newAvailability)
+                        {
+                            available = newAvailability;
+                            onAvailabilityChanged(available);
+                        }
+                    }
+                    if (TryReadMotion(report, count, out var steps))
+                    {
+                        onMotion(steps);
+                    }
+                }
+                catch (TimeoutException)
+                {
+                }
+            }
+        }
+        finally
+        {
+            if (available) onAvailabilityChanged(false);
+        }
+    }
+
+    internal static bool TryReadProfile(byte[] report, int count, out byte profile)
+    {
+        profile = 0;
+        if (count < 4 || count > report.Length || report[0] != 0x03 || report[3] != 0x80)
+            return false;
+
+        if (count < ReportLength || BinaryPrimitives.ReadUInt16LittleEndian(report.AsSpan(1, 2)) != 1
+            || report[4] != 0
+            || BinaryPrimitives.ReadUInt16LittleEndian(report.AsSpan(5, 2)) != 0
+            || report[7] != 2 || report[8] > 1
+            || Crc8(report.AsSpan(1, 62)) != report[63])
+        {
+            throw new InvalidDataException("The rotary encoder returned an invalid profile notification.");
+        }
+
+        profile = report[8];
+        return true;
+    }
+
+    internal static byte ConfigureDivider(Stream stream, byte[] inputReport, CancellationToken cancellationToken,
+        int resolutionDivider)
+    {
+        if (resolutionDivider is < 10 or > 1000)
+            throw new ArgumentOutOfRangeException(nameof(resolutionDivider));
         var config = SendCommand(stream, inputReport, 0x02, Array.Empty<byte>(), cancellationToken);
-        if (config.Length != 16 || BinaryPrimitives.ReadUInt16LittleEndian(config.AsSpan(0, 2)) != 1)
+        if (config.Length != 16 || BinaryPrimitives.ReadUInt16LittleEndian(config.AsSpan(0, 2)) != 1 || config[15] > 1)
         {
             throw new InvalidDataException("The rotary encoder returned an invalid configuration.");
         }
 
-        if (BinaryPrimitives.ReadUInt16LittleEndian(config.AsSpan(4, 2)) == ResolutionDivider)
+        if (BinaryPrimitives.ReadUInt16LittleEndian(config.AsSpan(4, 2)) == resolutionDivider)
         {
-            return;
+            return config[15];
         }
 
         var writableConfig = config.AsSpan(4, 12).ToArray();
-        BinaryPrimitives.WriteUInt16LittleEndian(writableConfig.AsSpan(0, 2), ResolutionDivider);
+        BinaryPrimitives.WriteUInt16LittleEndian(writableConfig.AsSpan(0, 2), (ushort)resolutionDivider);
         var response = SendCommand(stream, inputReport, 0x03, writableConfig, cancellationToken);
         if (response.Length != 0)
         {
@@ -123,10 +187,11 @@ internal sealed class RotaryEncoderConnection : IDisposable
 
         config = SendCommand(stream, inputReport, 0x02, Array.Empty<byte>(), cancellationToken);
         if (config.Length != 16 || BinaryPrimitives.ReadUInt16LittleEndian(config.AsSpan(0, 2)) != 1
-            || BinaryPrimitives.ReadUInt16LittleEndian(config.AsSpan(4, 2)) != ResolutionDivider)
+            || BinaryPrimitives.ReadUInt16LittleEndian(config.AsSpan(4, 2)) != resolutionDivider || config[15] > 1)
         {
             throw new InvalidDataException("The rotary encoder did not apply the resolution divider.");
         }
+        return config[15];
     }
 
     private static byte[] SendCommand(Stream stream, byte[] inputReport, byte command, byte[] payload,

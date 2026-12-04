@@ -564,6 +564,27 @@
                                 <CheckBox Content="{DynamicResource CloseAfterPowerOff}" IsChecked="{Binding CloseAfterPowerOff, Mode=TwoWay}" />
                                 <TextBlock Text="{Binding CloseAfterPowerOffSettingsError}" IsVisible="{Binding HasCloseAfterPowerOffSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <Border Height="1" Background="#40515D" />
+                                <TextBlock Text="{DynamicResource LocalApiSettings}" FontSize="13" FontWeight="Bold" Foreground="#8ECFF5" />
+                                <CheckBox Content="{DynamicResource EnableLocalApi}" IsChecked="{Binding IsLocalApiEnabled, Mode=TwoWay}" />
+                                <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
+                                    <TextBlock Text="{DynamicResource LocalApiPort}" VerticalAlignment="Center" />
+                                    <TextBox Grid.Column="1" Text="{Binding LocalApiPort, Mode=TwoWay}" />
+                                </Grid>
+                                <Button Classes="detector" Content="{DynamicResource SaveLocalApiSettings}" Command="{Binding SaveLocalApiConfigurationCommand}" />
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                    <TextBlock Text="{DynamicResource LocalApiStatus}" FontWeight="SemiBold" />
+                                    <TextBlock Grid.Column="1" Text="{Binding LocalApiStatus}" TextWrapping="Wrap" />
+                                </Grid>
+                                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                                    <TextBlock Text="{DynamicResource LocalApiClients}" FontWeight="SemiBold" />
+                                    <TextBlock Grid.Column="1" Text="{Binding LocalApiClientCount}" />
+                                </Grid>
+                                <StackPanel Spacing="2">
+                                    <TextBlock Text="{DynamicResource LocalApiAddress}" FontWeight="SemiBold" />
+                                    <TextBlock Text="{Binding LocalApiAddress}" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <TextBlock Text="{Binding LocalApiSettingsError}" IsVisible="{Binding HasLocalApiSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
+                                <Border Height="1" Background="#40515D" />
                                 <TextBlock Text="{DynamicResource HfPowerWarningLimit}" FontSize="13" FontWeight="Bold" Foreground="#8ECFF5" TextWrapping="Wrap" />
                                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" MinWidth="250">
                                     <Slider Minimum="5" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1"
@@ -571,6 +592,14 @@
                                     <TextBlock Grid.Column="1" Text="{Binding HfPowerWarningLimitReading}" MinWidth="45" TextAlignment="Right" VerticalAlignment="Center" />
                                 </Grid>
                                 <TextBlock Text="{Binding HfPowerWarningSettingsError}" IsVisible="{Binding HasHfPowerWarningSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
+                                <Border Height="1" Background="#40515D" />
+                                <TextBlock Text="{DynamicResource SwrAlarmSettings}" FontSize="13" FontWeight="Bold" Foreground="#8ECFF5" />
+                                <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
+                                    <TextBlock Text="{DynamicResource SwrAlarmTimeout}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <ComboBox Grid.Column="1" ItemsSource="{Binding SwrAlarmTimeoutOptions}"
+                                              SelectedItem="{Binding SwrAlarmTimeoutSeconds, Mode=TwoWay}" />
+                                </Grid>
+                                <TextBlock Text="{Binding SwrAlarmSettingsError}" IsVisible="{Binding HasSwrAlarmSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <Border Height="1" Background="#40515D" />
                                 <TextBlock Text="{DynamicResource CallsignDisplaySettings}" FontSize="13" FontWeight="Bold" Foreground="#8ECFF5" TextWrapping="Wrap" />
                                 <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
@@ -587,6 +616,62 @@
                                 <Button Classes="detector" Content="{DynamicResource DisableCallsignDisplay}" Command="{Binding DisableCallsignSerialCommand}" />
                                 <TextBlock Text="{Binding CallsignSerialSettingsError}" IsVisible="{Binding HasCallsignSerialSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <TextBlock Text="{Binding CallsignSerialConnectionError}" IsVisible="{Binding HasCallsignSerialConnectionError}" Foreground="#E74C3C" TextWrapping="Wrap" />
+                                <Border Height="1" Background="#40515D" />
+                                <TextBlock Text="{DynamicResource EncoderOverrideTimeoutTitle}" FontSize="13" FontWeight="Bold" Foreground="#8ECFF5" />
+                                <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
+                                    <TextBlock Text="{DynamicResource EncoderOverrideTimeoutLabel}" VerticalAlignment="Center" TextWrapping="Wrap"
+                                               ToolTip.Tip="{DynamicResource EncoderOverrideTimeoutHint}" />
+                                    <ComboBox Grid.Column="1"
+                                              ItemsSource="{Binding EncoderOverrideTimeoutOptions}"
+                                              SelectedItem="{Binding EncoderOverrideTimeoutSeconds, Mode=TwoWay}"
+                                              HorizontalAlignment="Stretch"
+                                              ToolTip.Tip="{DynamicResource EncoderOverrideTimeoutHint}" />
+                                </Grid>
+                                <Border Height="1" Background="#40515D" />
+                                <TextBlock Text="{DynamicResource EncoderModifiersTitle}" FontSize="13" FontWeight="Bold" Foreground="#8ECFF5" />
+                                <TextBlock Text="{DynamicResource EncoderModifiersHint}" TextWrapping="Wrap" />
+                                <ItemsControl x:Name="EncoderModifierAssignments" ItemsSource="{Binding EncoderModifierAssignments}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:EncoderModifierAssignmentViewModel">
+                                            <StackPanel Spacing="4" Margin="0,0,0,8">
+                                                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                                                    <TextBlock Text="{Binding Label}" TextWrapping="Wrap" VerticalAlignment="Center" />
+                                                    <Button Grid.Column="1" Classes="detector" Content="{DynamicResource AssignEncoderModifier}"
+                                                            Click="OnAssignEncoderModifier" />
+                                                    <Button Grid.Column="2" Classes="detector" Content="{DynamicResource ClearEncoderModifier}"
+                                                            Click="OnClearEncoderModifier" />
+                                                </Grid>
+                                                <TextBox Text="{Binding ModifierText, Mode=OneWay}" IsReadOnly="True"
+                                                         GotFocus="OnEncoderModifierGotFocus" LostFocus="OnEncoderModifierLostFocus" />
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBlock Text="{Binding EncoderModifiersError}" IsVisible="{Binding HasEncoderModifiersError}" Foreground="#E74C3C" TextWrapping="Wrap" />
+                                <Border Height="1" Background="#40515D" />
+                                <TextBlock Text="{DynamicResource EncoderTuningSettings}" FontSize="13" FontWeight="Bold" Foreground="#8ECFF5" TextWrapping="Wrap" />
+                                <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
+                                    <TextBlock Text="{DynamicResource EncoderResolutionDivider}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <NumericUpDown x:Name="EncoderResolutionDividerInput" Grid.Column="1"
+                                                   Minimum="10" Maximum="1000" Increment="1" FormatString="0"
+                                                   ShowButtonSpinner="False" AllowSpin="False"
+                                                   Value="{Binding EncoderResolutionDivider, Mode=TwoWay}" />
+                                </Grid>
+                                <CheckBox x:Name="DisableEncoderTuningForDataUCheckBox"
+                                          Content="{DynamicResource DisableEncoderTuningForDataU}"
+                                          IsChecked="{Binding DisableEncoderTuningForDataU, Mode=TwoWay}" />
+                                <Grid ColumnDefinitions="*,100" ColumnSpacing="10" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="6">
+                                    <TextBlock Text="{DynamicResource EncoderShiftStep}" VerticalAlignment="Center" />
+                                    <TextBox x:Name="EncoderShiftStepInput" Grid.Column="1" Text="{Binding EncoderShiftStepHz, Mode=TwoWay}" />
+                                    <TextBlock Grid.Row="1" Text="{DynamicResource EncoderNormalStep}" VerticalAlignment="Center" />
+                                    <TextBox x:Name="EncoderNormalStepInput" Grid.Row="1" Grid.Column="1" Text="{Binding EncoderNormalStepHz, Mode=TwoWay}" />
+                                    <TextBlock Grid.Row="2" Text="{DynamicResource EncoderControlStep}" VerticalAlignment="Center" />
+                                    <TextBox x:Name="EncoderControlStepInput" Grid.Row="2" Grid.Column="1" Text="{Binding EncoderControlStepHz, Mode=TwoWay}" />
+                                    <TextBlock Grid.Row="3" Text="{DynamicResource EncoderAltStep}" VerticalAlignment="Center" />
+                                    <TextBox x:Name="EncoderAltStepInput" Grid.Row="3" Grid.Column="1" Text="{Binding EncoderAltStepHz, Mode=TwoWay}" />
+                                </Grid>
+                                <Button x:Name="SaveEncoderTuningButton" Classes="detector" Content="{DynamicResource SaveEncoderTuningSettings}" Command="{Binding SaveEncoderTuningSettingsCommand}" />
+                                <TextBlock Text="{Binding EncoderTuningSettingsError}" IsVisible="{Binding HasEncoderTuningSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <Border Height="1" Background="#40515D" />
                                 <TextBlock Text="{DynamicResource CallsignColors}" FontSize="13" FontWeight="Bold" Foreground="#8ECFF5" />
                                 <Grid ColumnDefinitions="*,*" ColumnSpacing="10" RowDefinitions="Auto,Auto,Auto" RowSpacing="6">
@@ -1190,18 +1275,23 @@
     </Grid>
     </ScrollViewer>
     <Border Grid.Row="1" Background="#0CFFFFFF" BorderBrush="#34434F" BorderThickness="0,1,0,0" Padding="22.5,8">
-        <Grid ColumnDefinitions="*,Auto">
+        <Grid ColumnDefinitions="*,Auto,*">
             <TextBlock Text="{Binding BuildInfo}" FontSize="10" Foreground="#98A8A2" VerticalAlignment="Center" />
-            <Canvas Grid.Column="1" Width="0" Height="0" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
-                <Ellipse Canvas.Left="-25" Canvas.Top="-8" Width="15" Height="15" Stroke="#CBD6E2" StrokeThickness="1.5" />
-                <Path Canvas.Left="-25" Canvas.Top="-8" Data="M7.5,3.5 L7.5,8 L10.5,10" Stroke="#CBD6E2" StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round" />
-            </Canvas>
-            <TextBlock x:Name="ClockText" Grid.Column="1" FontFamily="Consolas" FontSize="21"
-                       Margin="0,-8,0,-8" VerticalAlignment="Center">
-                <TextBlock.RenderTransform>
-                    <TranslateTransform Y="2" />
-                </TextBlock.RenderTransform>
-            </TextBlock>
+            <TextBlock x:Name="EncoderDialText" Grid.Column="1" Text="{Binding EncoderDialText}"
+                       IsVisible="{Binding IsEncoderAvailable}" FontSize="14" FontWeight="Normal"
+                       VerticalAlignment="Center" Margin="0,-8,0,-8" />
+            <Grid Grid.Column="2" HorizontalAlignment="Right">
+                <Canvas Width="0" Height="0" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
+                    <Ellipse Canvas.Left="-25" Canvas.Top="-8" Width="15" Height="15" Stroke="#CBD6E2" StrokeThickness="1.5" />
+                    <Path Canvas.Left="-25" Canvas.Top="-8" Data="M7.5,3.5 L7.5,8 L10.5,10" Stroke="#CBD6E2" StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round" />
+                </Canvas>
+                <TextBlock x:Name="ClockText" FontFamily="Consolas" FontSize="21"
+                           Margin="0,-8,0,-8" VerticalAlignment="Center">
+                    <TextBlock.RenderTransform>
+                        <TranslateTransform Y="2" />
+                    </TextBlock.RenderTransform>
+                </TextBlock>
+            </Grid>
         </Grid>
     </Border>
     <Border x:Name="CallSignToast"

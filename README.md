@@ -24,13 +24,27 @@ access to frequently used controls.
   Frequency changes wait for confirmation; at most one latest change is queued.
   A mismatch or CAT error discards the queued change.
 - A Universal Rotary Controller (VID `1209`, PID `0002`) tunes the current TRX
-  VFO in 500 Hz increments per scaled encoder step. Hold Alt for 100 Hz
-  increments; on Windows this also works when the application is not focused
-  and does not intercept keyboard input. Connect or reconnect it at any time
+  VFO in 500 Hz increments per scaled encoder step. By default, hold Alt for
+  3,000 Hz, Ctrl for 100 Hz, or Ctrl+Alt for 10 Hz. Shift+Ctrl adjusts SUB volume and
+  Shift+Alt adjusts MAIN volume by 5 units per scaled step (range 0–255).
+  In settings, click a modifier field, hold the desired combination of Shift,
+  Ctrl, Alt and/or Windows, and click Assign. Each assigned function needs a
+  different, nonempty combination; Clear leaves that function unassigned.
+  Normal tuning always uses no modifier.
+  Unassigned combinations and combinations with any additional non-modifier key
+  do not tune or adjust volume.
+  All four frequency steps can be
+  configured from 1 to 100,000 Hz in the settings and are applied when saved. On Windows
+  this also works when the application is not focused and does not intercept
+  keyboard input. Connect or reconnect it at any time
   and use its CUSTOM profile. On connection the application sets the CUSTOM resolution divider to
-  100 in device RAM, preserving the other settings and leaving Flash unchanged.
+  the value selected in Settings (10–1,000, default 100) in device RAM, preserving
+  the other settings and leaving Flash unchanged. Changes also apply while connected.
+  The centered footer shows `DIAL:` and the current function while the encoder is
+  ready in its CUSTOM profile, updating as modifier keys change.
   Direction and acceleration settings still apply. Tuning is blocked during transmission,
-  in memory mode, and while a TRX warning blocks the VFO.
+  in memory mode, and while a TRX warning blocks the VFO. Settings can also disable
+  encoder frequency changes for DATA-U modes.
 - Adjust transmit power, D-LEVEL, noise blanker (NB), digital noise reduction
   (DNR), the function assigned to the FUNC knob, and the radio's dial tuning speed.
   The TRX VFO is blocked and shows a warning when DATA-U is selected and NB or DNR is enabled;
@@ -49,6 +63,9 @@ access to frequently used controls.
   VFO is blurred and blocked by a dismissible warning; it reappears if the
   power, limit, TRX VFO, or warning condition changes. If the NB/DNR warning is
   also active, it is shown first.
+- Control confirmed transmit-power settings through the loopback-only local
+  WebSocket API. Configure its enable switch and port in **Settings → Local
+  WebSocket API**; its default address is `ws://127.0.0.1:18765/radio`.
 
 ## HDMI LCD terminal
 
@@ -65,6 +82,14 @@ amateur band (for example `40M` or `70CM`) and TRX frequency (for example
 frequency is shown as `-- MHz`. Band text and frequency colors are configured
 separately. The band labels use the original terminal protocol.
 The display is cleared on exit.
+SWR alarms show `HI-SWR` on the display: steady orange (`#FFA500`) when
+`1.5 < SWR <= 2.5`, and blinking light red (`#FF4040`) above `2.5`.
+After SWR returns to `1.5` or lower, the alert remains for the configured
+hold time (5–30 seconds, default 15) in Settings.
+DATA-U also shows steady orange `DATA-U TX Power` when transmit power exceeds
+the configured HF limit, and ` Digi NB DNR` while noise blanker or digital noise
+reduction is enabled. These alerts clear immediately when their conditions end;
+blinking red `HI-SWR` always takes priority.
 
 ## Log4OM 2 integration
 
@@ -99,3 +124,32 @@ requires Windows.
 
 The displayed output power and SWR readings are estimates; consult the radio
 and suitable external instruments when accurate measurements are required.
+
+## Local WebSocket API
+
+The local API starts with the application by default and listens only on
+`127.0.0.1`. It does not expose arbitrary CAT commands. Clients complete the
+versioned JSON handshake, receive the current confirmed radio state, and can
+set transmit power using `tx.power.set`; changes are then broadcast to all
+connected clients. Radio band, mode, configuration, and power-limit checks are
+the same as in the application UI. The API reports configured RF transmit
+power separately from the live PO output meter.
+
+See [docs/protocol.md](docs/protocol.md) for the complete, normative
+protocol specification. Run the radio-independent WebSocket integration
+checks with:
+
+```sh
+dotnet run --project Tests/LocalApiChecks/LocalApiChecks.csproj
+```
+
+For manual testing while FTX1Control is running, start the included console
+client:
+
+```sh
+dotnet run --project Tests/LocalApiTestClient/LocalApiTestClient.csproj
+```
+
+It prints the handshake and full state, then accepts `power <watts>`,
+`state`, `ping`, and `quit`. Change the default endpoint by passing a URI as
+the first argument. The console client sends heartbeats automatically.

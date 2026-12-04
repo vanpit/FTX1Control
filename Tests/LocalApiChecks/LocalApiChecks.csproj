@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Services\RadioApiContracts.cs" Link="RadioApiContracts.cs" />
+    <Compile Include="..\..\Services\RadioApiProtocol.cs" Link="RadioApiProtocol.cs" />
+    <Compile Include="..\..\Services\LocalWebSocketServer.cs" Link="LocalWebSocketServer.cs" />
+  </ItemGroup>
+</Project>

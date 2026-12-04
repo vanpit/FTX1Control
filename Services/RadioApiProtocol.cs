@@ -1,0 +1,388 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using System.Threading.Tasks;
+
+namespace FTX1Control.Services;
+
+internal sealed record RadioApiRequestResult(object? Response, string? RequestId = null, Task<RadioApiCommandOutcome>? Completion = null);
+
+internal static class RadioApiProtocol
+{
+    public const string Version = "1.0";
+    public const int MaximumMessageBytes = 16 * 1024;
+    private const int MinimumPowerWatts = 5;
+    private const int MaximumPowerWatts = 100;
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase
+    };
+
+    public static bool TryReadHello(string json, out string clientName, out string? errorCode, out string? errorMessage)
+    {
+        clientName = string.Empty;
+        errorCode = null;
+        errorMessage = null;
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !TryGetString(root, "type", out var type)
+                || type != "hello")
+            {
+                errorCode = "invalid_message";
+                errorMessage = "The first message must be a hello object.";
+                return false;
+            }
+
+            if (!TryGetString(root, "protocolVersion", out var version) || version != Version)
+            {
+                errorCode = "unsupported_version";
+                errorMessage = $"Protocol version {Version} is required.";
+                return false;
+            }
+
+            if (!root.TryGetProperty("client", out var client)
+                || client.ValueKind != JsonValueKind.Object
+                || !TryGetString(client, "name", out clientName)
+                || clientName.Length is < 1 or > 128)
+            {
+                errorCode = "invalid_request";
+                errorMessage = "client.name must contain between 1 and 128 characters.";
+                return false;
+            }
+
+            if (client.TryGetProperty("version", out var clientVersion)
+                && (clientVersion.ValueKind != JsonValueKind.String
+                    || clientVersion.GetString()!.Length > 64))
+            {
+                errorCode = "invalid_request";
+                errorMessage = "client.version must be a string of at most 64 characters.";
+                return false;
+            }
+
+            return true;
+        }
+        catch (JsonException)
+        {
+            errorCode = "invalid_message";
+            errorMessage = "The message is not valid JSON.";
+            return false;
+        }
+    }
+
+    public static object CreateHelloAck(Guid sessionId) => new
+    {
+        type = "hello.ack",
+        protocolVersion = Version,
+        sessionId = sessionId.ToString()
+    };
+
+    public static object CreateState(RadioApiState state) => new
+    {
+        type = "state",
+        protocolVersion = Version,
+        data = state
+    };
+
+    public static object? CreateStateChanged(RadioApiState previous, RadioApiState current)
+    {
+        var changed = new Dictionary<string, object?>();
+        if (previous.RadioConnected != current.RadioConnected)
+        {
+            changed.Add("radioConnected", current.RadioConnected);
+        }
+
+        if (previous.TxPowerWatts != current.TxPowerWatts)
+        {
+            changed.Add("txPowerWatts", current.TxPowerWatts);
+        }
+
+        if (previous.MaxTxPowerWatts != current.MaxTxPowerWatts)
+        {
+            changed.Add("maxTxPowerWatts", current.MaxTxPowerWatts);
+        }
+
+        if (previous.Encoder != current.Encoder)
+        {
+            changed.Add("encoder", current.Encoder);
+        }
+
+        return changed.Count == 0
+            ? null
+            : new { type = "state.changed", protocolVersion = Version, data = changed };
+    }
+
+    public static async Task<RadioApiRequestResult> HandleRequestAsync(
+        string json,
+        IRadioApiController controller,
+        Func<string, bool> isRequestPending)
+    {
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(json);
+        }
+        catch (JsonException)
+        {
+            return Error(null, "invalid_message", "The message is not valid JSON.");
+        }
+
+        using (document)
+        {
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return Error(null, "invalid_message", "A message must be a JSON object.");
+            }
+
+            if (!TryGetString(root, "protocolVersion", out var version) || version != Version)
+            {
+                return Error(GetRequestId(root), "unsupported_version", $"Protocol version {Version} is required.");
+            }
+
+            if (!TryGetString(root, "type", out var type))
+            {
+                return Error(GetRequestId(root), "invalid_message", "type must be a string.");
+            }
+
+            if (type is not ("ping" or "get.state" or "get.encoderFunctions" or "get.encoderOverride" or "command"))
+            {
+                return Error(GetRequestId(root), "unsupported_message", $"Message type '{type}' is not supported.");
+            }
+
+            if (!TryGetString(root, "requestId", out var requestId) || requestId.Length is < 1 or > 64)
+            {
+                return Error(null, "invalid_request", "requestId must contain between 1 and 64 characters.");
+            }
+
+            if (isRequestPending(requestId))
+            {
+                return Error(requestId, "invalid_request", "requestId is already in use.");
+            }
+
+            switch (type)
+            {
+                case "ping":
+                    return new RadioApiRequestResult(new
+                    {
+                        type = "pong",
+                        protocolVersion = Version,
+                        requestId
+                    }, requestId);
+                case "get.state":
+                {
+                    var state = await controller.GetStateAsync();
+                    return new RadioApiRequestResult(new
+                    {
+                        type = "response",
+                        protocolVersion = Version,
+                        requestId,
+                        success = true,
+                        data = state
+                    }, requestId);
+                }
+                case "get.encoderFunctions":
+                {
+                    var functions = await controller.GetEncoderFunctionsAsync();
+                    return new RadioApiRequestResult(new
+                    {
+                        type = "response",
+                        protocolVersion = Version,
+                        requestId,
+                        success = true,
+                        data = new { functions }
+                    }, requestId);
+                }
+                case "get.encoderOverride":
+                {
+                    var state = await controller.GetStateAsync();
+                    return new RadioApiRequestResult(new
+                    {
+                        type = "response",
+                        protocolVersion = Version,
+                        requestId,
+                        success = true,
+                        data = state.Encoder
+                    }, requestId);
+                }
+                case "command":
+                    return await HandleCommandAsync(root, requestId, controller);
+                default:
+                    throw new InvalidOperationException($"Unexpected protocol message type: {type}.");
+            }
+        }
+    }
+
+    public static string Serialize(object message) => JsonSerializer.Serialize(message, JsonOptions);
+
+    public static object CreateResponse(string requestId, RadioApiCommandOutcome outcome)
+    {
+        if (outcome.Success)
+        {
+            return new
+            {
+                type = "command.result",
+                protocolVersion = Version,
+                requestId,
+                success = true,
+                data = new { txPowerWatts = outcome.TxPowerWatts }
+            };
+        }
+
+        var response = new Dictionary<string, object?>
+        {
+            ["type"] = "command.result",
+            ["protocolVersion"] = Version,
+            ["requestId"] = requestId,
+            ["success"] = false,
+            ["error"] = new
+            {
+                code = outcome.ErrorCode ?? "radio_communication_error",
+                message = outcome.ErrorMessage ?? "The radio did not confirm the requested power."
+            }
+        };
+        if (outcome.TxPowerWatts is int actual)
+        {
+            response["data"] = new { txPowerWatts = actual };
+        }
+
+        return response;
+    }
+
+    public static object CreateResponse(string? requestId, string code, string message) => new
+    {
+        type = "response",
+        protocolVersion = Version,
+        requestId,
+        success = false,
+        error = new { code, message }
+    };
+
+    private static async Task<RadioApiRequestResult> HandleCommandAsync(
+        JsonElement root,
+        string requestId,
+        IRadioApiController controller)
+    {
+        if (!TryGetString(root, "command", out var command))
+        {
+            return Error(requestId, "invalid_request", "command must be a string.");
+        }
+
+        if (command == "encoder.override.set")
+        {
+            if (!TryGetString(root, "value", out var function) || function.Length is < 1 or > 64)
+            {
+                return Error(requestId, "invalid_value", "value must be a stable encoder function identifier.");
+            }
+
+            var outcome = await controller.SetEncoderOverrideAsync(function);
+            return outcome.Success
+                ? new RadioApiRequestResult(new
+                {
+                    type = "response",
+                    protocolVersion = Version,
+                    requestId,
+                    success = true,
+                    data = new { status = "active", function }
+                }, requestId)
+                : Error(requestId, outcome.ErrorCode ?? "radio_busy", outcome.ErrorMessage ?? "The encoder function could not be activated.");
+        }
+
+        if (command == "encoder.override.clear")
+        {
+            var outcome = await controller.ClearEncoderOverrideAsync();
+            return outcome.Success
+                ? new RadioApiRequestResult(new
+                {
+                    type = "response",
+                    protocolVersion = Version,
+                    requestId,
+                    success = true,
+                    data = new { status = "cleared" }
+                }, requestId)
+                : Error(requestId, outcome.ErrorCode ?? "radio_busy", outcome.ErrorMessage ?? "The encoder override could not be cleared.");
+        }
+
+        if (command != "tx.power.set")
+        {
+            return Error(requestId, "unsupported_command", $"Command '{command}' is not supported.");
+        }
+
+        if (!root.TryGetProperty("value", out var value)
+            || value.ValueKind != JsonValueKind.Number
+            || !value.TryGetInt32(out var watts))
+        {
+            return Error(requestId, "invalid_value", "value must be an integer number of watts.");
+        }
+
+        if (watts is < MinimumPowerWatts or > MaximumPowerWatts)
+        {
+            return Error(requestId, "invalid_value",
+                $"Transmit power must be between {MinimumPowerWatts.ToString(CultureInfo.InvariantCulture)} and {MaximumPowerWatts.ToString(CultureInfo.InvariantCulture)} W.");
+        }
+
+        Trace.TraceInformation($"Local radio API command received: {command} = {watts} W, request {requestId}.");
+        var start = await controller.StartSetTxPowerAsync(watts);
+        if (!start.Accepted)
+        {
+            return Error(requestId, start.ErrorCode ?? "radio_busy",
+                start.ErrorMessage ?? "The application could not start the command.");
+        }
+
+        if (start.Completion is null)
+        {
+            return Error(requestId, "radio_busy", "The application did not start the command.");
+        }
+
+        return new RadioApiRequestResult(new
+        {
+            type = "response",
+            protocolVersion = Version,
+            requestId,
+            success = true,
+            data = new { status = "accepted" }
+        }, requestId, start.Completion);
+    }
+
+    private static RadioApiRequestResult Error(string? requestId, string code, string message) =>
+        CreateErrorResult(requestId, code, message);
+
+    private static RadioApiRequestResult CreateErrorResult(string? requestId, string code, string message)
+    {
+        Trace.TraceWarning($"Rejected local radio API request ({code}): {message}");
+        return new RadioApiRequestResult(new
+        {
+            type = "response",
+            protocolVersion = Version,
+            requestId,
+            success = false,
+            error = new { code, message }
+        }, requestId);
+    }
+
+    private static string? GetRequestId(JsonElement root) =>
+        root.ValueKind == JsonValueKind.Object
+        && root.TryGetProperty("requestId", out var value)
+        && value.ValueKind == JsonValueKind.String
+        && value.GetString() is { Length: >= 1 and <= 64 } requestId
+            ? requestId
+            : null;
+
+    private static bool TryGetString(JsonElement element, string propertyName, out string value)
+    {
+        value = string.Empty;
+        if (!element.TryGetProperty(propertyName, out var property)
+            || property.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        value = property.GetString() ?? string.Empty;
+        return true;
+    }
+}

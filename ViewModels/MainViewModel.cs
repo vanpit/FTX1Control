@@ -19,6 +19,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.IO.Ports;
 using System.Text.Json;
+using System.Net;
 
 namespace FTX1Control.ViewModels;
 
@@ -28,6 +29,136 @@ public partial class MainViewModel : ViewModelBase
     private const int MaximumPinnedFrequencies = 5;
     private const int FrequencyRefreshDelayMilliseconds = 200;
     private const int AltVirtualKey = 0x12;
+    private const int ControlVirtualKey = 0x11;
+    private const int ShiftVirtualKey = 0x10;
+    private const int LeftWindowsVirtualKey = 0x5B;
+    private const int RightWindowsVirtualKey = 0x5C;
+    internal const int VolumeStep = 5;
+    internal const double SwrAlarmCriticalThreshold = 2.5;
+    private readonly EncoderTuningSettingsStore _encoderTuningSettingsStore;
+    private EncoderTuningSettings _encoderTuningSettings = new();
+    private int _encoderResolutionDivider = 100;
+    private string _encoderTuningSettingsError = string.Empty;
+    private string _encoderModifiersError = string.Empty;
+    private readonly DispatcherTimer _encoderDialTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private readonly DispatcherTimer _encoderOverrideTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private readonly DispatcherTimer _swrAlarmClearTimer = new();
+    private readonly object _encoderOverrideGate = new();
+    private string? _encoderOverrideFunction;
+    private long _encoderOverrideDeadlineTimestamp;
+    private bool _isEncoderAvailable;
+    private EncoderAction _encoderDialAction;
+
+    private enum EncoderAction
+    {
+        Normal, Slow, Fine, Fast, MainVolume, SubVolume, Disabled
+    }
+
+    private enum SwrAlarmLevel
+    {
+        None, Orange, Red
+    }
+
+    public bool IsEncoderAvailable
+    {
+        get => _isEncoderAvailable;
+        private set => SetProperty(ref _isEncoderAvailable, value);
+    }
+
+    public string EncoderDialText => "DIAL: " + (_encoderDialAction switch
+    {
+        EncoderAction.Normal => _encoderOverrideFunction is { } function
+            ? GetEncoderOverrideDisplayName(function)
+            : Localize("Strojenie", "Tuning"),
+        EncoderAction.Slow => Localize("Strojenie wolne", "Slow tuning"),
+        EncoderAction.Fine => Localize("Strojenie precyzyjne", "Fine tuning"),
+        EncoderAction.Fast => Localize("Strojenie szybkie", "Fast tuning"),
+        EncoderAction.MainVolume => Localize("Głośność MAIN", "MAIN volume"),
+        EncoderAction.SubVolume => Localize("Głośność SUB", "SUB volume"),
+        _ => Localize("Nieaktywne", "Inactive")
+    });
+
+    private static string GetEncoderOverrideDisplayName(string function) => function switch
+    {
+        "tx.power" => Localize("Moc nadawcza", "Transmit power"),
+        "main.volume" => Localize("Głośność MAIN", "MAIN volume"),
+        "sub.volume" => Localize("Głośność SUB", "SUB volume"),
+        "main.rfGain" => Localize("RF GAIN MAIN", "RF GAIN MAIN"),
+        "sub.rfGain" => Localize("RF GAIN SUB", "RF GAIN SUB"),
+        "main.squelch" => Localize("SQUELCH MAIN", "SQUELCH MAIN"),
+        "sub.squelch" => Localize("SQUELCH SUB", "SQUELCH SUB"),
+        "nb.level" => Localize("Poziom NB", "NB level"),
+        "dnr.level" => Localize("Poziom DNR", "DNR level"),
+        "dLevel" => "D-LEVEL",
+        _ => Localize("Strojenie", "Tuning")
+    };
+
+    [ObservableProperty]
+    private string _encoderShiftStepHz = "3000";
+
+    [ObservableProperty]
+    private string _encoderNormalStepHz = "500";
+
+    [ObservableProperty]
+    private string _encoderAltStepHz = "10";
+
+    [ObservableProperty]
+    private string _encoderControlStepHz = "100";
+
+    [ObservableProperty]
+    private bool _disableEncoderTuningForDataU;
+
+    [ObservableProperty]
+    private int _encoderOverrideTimeoutSeconds = 3;
+
+    public IReadOnlyList<int> EncoderOverrideTimeoutOptions { get; } =
+        Enumerable.Range(1, 10).ToArray();
+
+    public string EncoderTuningSettingsError
+    {
+        get => LanguageService.TranslateStatus(_encoderTuningSettingsError);
+        private set
+        {
+            if (SetProperty(ref _encoderTuningSettingsError, value))
+                OnPropertyChanged(nameof(HasEncoderTuningSettingsError));
+        }
+    }
+    public bool HasEncoderTuningSettingsError => _encoderTuningSettingsError.Length > 0;
+    public int EncoderResolutionDivider
+    {
+        get => _encoderResolutionDivider;
+        set
+        {
+            if (value is < 10 or > 1000) throw new ArgumentOutOfRangeException(nameof(value));
+            if (_encoderResolutionDivider == value) return;
+            var settings = _encoderTuningSettings with { ResolutionDivider = value };
+            try
+            {
+                _encoderTuningSettingsStore.Save(settings);
+                _encoderTuningSettings = settings;
+                InvalidateEncoderMotion();
+                Volatile.Write(ref _encoderResolutionDivider, value);
+                OnPropertyChanged();
+                EncoderTuningSettingsError = string.Empty;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+            {
+                Trace.TraceError($"Unable to save encoder resolution divider: {exception}");
+                EncoderTuningSettingsError = $"Nie można zapisać ustawień strojenia enkodera: {exception.Message}";
+            }
+        }
+    }
+    public IReadOnlyList<EncoderModifierAssignmentViewModel> EncoderModifierAssignments { get; }
+    public string EncoderModifiersError
+    {
+        get => LanguageService.TranslateStatus(_encoderModifiersError);
+        private set
+        {
+            if (SetProperty(ref _encoderModifiersError, value))
+                OnPropertyChanged(nameof(HasEncoderModifiersError));
+        }
+    }
+    public bool HasEncoderModifiersError => _encoderModifiersError.Length > 0;
     internal const double SwrWarningThreshold = 1.5;
     internal const double SwrCriticalThreshold = 2.0;
     private const long VfoSwapDetectionWindowMilliseconds = 1000;
@@ -83,15 +214,31 @@ public partial class MainViewModel : ViewModelBase
 
     private readonly CatSerialConnection _cat = new();
     private readonly Func<int, int, int> _setAndReadFrequency;
+    private readonly Action<int, int> _setAudioGain;
     private readonly RotaryEncoderConnection _rotaryEncoder;
     private readonly ConnectionSettingsStore _connectionSettingsStore = ConnectionSettingsStore.CreateDefault();
     private readonly CatLogSettingsStore _catLogSettingsStore;
     private readonly HfPowerWarningSettingsStore _hfPowerWarningSettingsStore;
+    private readonly SwrAlarmSettingsStore _swrAlarmSettingsStore;
     private readonly Log4OmSettingsStore _log4OmSettingsStore;
     private readonly CloseAfterPowerOffSettingsStore _closeAfterPowerOffSettingsStore;
+    private readonly LocalApiSettingsStore _localApiSettingsStore;
+    private LocalApiSettings _localApiSettings = new();
+    private readonly SemaphoreSlim _localApiLifecycle = new(1, 1);
+    private LocalWebSocketServer? _localApiServer;
+    private MainViewModelRadioApiController? _radioApiController;
+    private string _localApiStatus = "Serwer wyłączony";
+    private string _localApiSettingsError = string.Empty;
+    private int _localApiClientCount;
     private Log4OmSettings? _savedLog4OmSettings;
     private int _hfPowerWarningLimit = 25;
     private string _hfPowerWarningSettingsError = string.Empty;
+    private int _swrAlarmTimeoutSeconds = SwrAlarmSettingsStore.DefaultTimeoutSeconds;
+    private string _swrAlarmSettingsError = string.Empty;
+    private long _swrAlarmClearStartedAtTimestamp;
+    private bool _isSwrAlarmConditionActive;
+    private SwrAlarmLevel _activeSwrAlarmLevel;
+    private (string Text, FrequencyColor Color, bool Blinking)? _displayedAlarm;
     private string _log4OmSettingsError = string.Empty;
     private string _closeAfterPowerOffSettingsError = string.Empty;
     private ConnectionSettings? _savedConnectionSettings;
@@ -181,6 +328,12 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _closeAfterPowerOff = true;
+
+    [ObservableProperty]
+    private bool _isLocalApiEnabled = true;
+
+    [ObservableProperty]
+    private string _localApiPort = "18765";
 
     [ObservableProperty]
     private int _selectedLanguageIndex;
@@ -300,6 +453,18 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _isDigitalNoiseReductionUpdating;
+
+    [ObservableProperty]
+    private int _mainRfGainLevel = 128;
+
+    [ObservableProperty]
+    private int _subRfGainLevel = 128;
+
+    [ObservableProperty]
+    private int _mainSquelchLevel = 128;
+
+    [ObservableProperty]
+    private int _subSquelchLevel = 128;
 
     [ObservableProperty]
     private bool _isTransmitting;
@@ -531,6 +696,43 @@ public partial class MainViewModel : ViewModelBase
         }
     }
     public string HfPowerWarningLimitReading => $"{_hfPowerWarningLimit} W";
+    public IReadOnlyList<int> SwrAlarmTimeoutOptions { get; } =
+        Enumerable.Range(SwrAlarmSettingsStore.MinimumTimeoutSeconds,
+            SwrAlarmSettingsStore.MaximumTimeoutSeconds - SwrAlarmSettingsStore.MinimumTimeoutSeconds + 1).ToArray();
+    public int SwrAlarmTimeoutSeconds
+    {
+        get => _swrAlarmTimeoutSeconds;
+        set
+        {
+            if (value is < SwrAlarmSettingsStore.MinimumTimeoutSeconds or > SwrAlarmSettingsStore.MaximumTimeoutSeconds)
+                throw new ArgumentOutOfRangeException(nameof(value));
+            if (_swrAlarmTimeoutSeconds == value) return;
+
+            _swrAlarmTimeoutSeconds = value;
+            OnPropertyChanged();
+            if (_swrAlarmClearTimer.IsEnabled) UpdateSwrAlarmClearTimer();
+            try
+            {
+                _swrAlarmSettingsStore.Save(value);
+                SwrAlarmSettingsError = string.Empty;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+            {
+                Trace.TraceError($"Unable to save the SWR alarm settings: {exception}");
+                SwrAlarmSettingsError = $"Nie można zapisać ustawień alarmu SWR: {exception.Message}";
+            }
+        }
+    }
+    public string SwrAlarmSettingsError
+    {
+        get => LanguageService.TranslateStatus(_swrAlarmSettingsError);
+        private set
+        {
+            if (SetProperty(ref _swrAlarmSettingsError, value))
+                OnPropertyChanged(nameof(HasSwrAlarmSettingsError));
+        }
+    }
+    public bool HasSwrAlarmSettingsError => _swrAlarmSettingsError.Length > 0;
     public string HfPowerWarningSettingsError
     {
         get => LanguageService.TranslateStatus(_hfPowerWarningSettingsError);
@@ -555,6 +757,35 @@ public partial class MainViewModel : ViewModelBase
         }
     }
     public bool HasCloseAfterPowerOffSettingsError => _closeAfterPowerOffSettingsError.Length > 0;
+    public string LocalApiStatus
+    {
+        get => LanguageService.TranslateStatus(_localApiStatus);
+        private set
+        {
+            if (SetProperty(ref _localApiStatus, value))
+            {
+                OnPropertyChanged(nameof(LocalApiAddress));
+            }
+        }
+    }
+    public string LocalApiSettingsError
+    {
+        get => LanguageService.TranslateStatus(_localApiSettingsError);
+        private set
+        {
+            if (SetProperty(ref _localApiSettingsError, value))
+            {
+                OnPropertyChanged(nameof(HasLocalApiSettingsError));
+            }
+        }
+    }
+    public bool HasLocalApiSettingsError => _localApiSettingsError.Length > 0;
+    public int LocalApiClientCount
+    {
+        get => _localApiClientCount;
+        private set => SetProperty(ref _localApiClientCount, value);
+    }
+    public string LocalApiAddress => $"ws://127.0.0.1:{_localApiSettings.Port}/radio";
     public string Log4OmSettingsError
     {
         get => LanguageService.TranslateStatus(_log4OmSettingsError);
@@ -575,6 +806,9 @@ public partial class MainViewModel : ViewModelBase
         && (NoiseBlankerLevel is > 0 || DigitalNoiseReductionLevel is > 0) && _dismissedNoiseWarning is null;
     public bool IsSubNoiseWarning => IsConnected && TransmitVfo == 1 && _subModeCode == 'C'
         && (NoiseBlankerLevel is > 0 || DigitalNoiseReductionLevel is > 0) && _dismissedNoiseWarning is null;
+    private bool IsDataUNoiseAlarmActive => IsConnected
+        && (TransmitVfo == 0 ? _mainModeCode : TransmitVfo == 1 ? _subModeCode : null) == 'C'
+        && (NoiseBlankerLevel is > 0 || DigitalNoiseReductionLevel is > 0);
     public bool IsMainPowerWarning => IsRfPowerWarning && TransmitVfo == 0 && _dismissedPowerWarning is null;
     public bool IsSubPowerWarning => IsRfPowerWarning && TransmitVfo == 1 && _dismissedPowerWarning is null;
     public bool IsMainVfoWarning => IsMainNoiseWarning || IsMainPowerWarning;
@@ -604,6 +838,24 @@ public partial class MainViewModel : ViewModelBase
                 : maximum;
         }
     }
+    private int? GetRadioApiMaximumRfPower()
+    {
+        if (_rfPowerContext is not { } context || !_rfPowerLimits.TryGetValue(context.Band, out var maximum))
+        {
+            return null;
+        }
+
+        if (!context.IsAm)
+        {
+            return maximum;
+        }
+
+        var amItem = context.Band is 8 or 9 ? 11 : 10;
+        return _rfPowerLimits.TryGetValue(amItem, out var amMaximum)
+            ? Math.Min(maximum, amMaximum)
+            : null;
+    }
+
     public bool CanSetRfPower => IsConnected && _rfPowerWatts.HasValue && _rfPowerContext.HasValue
         && _rfPowerLimits.ContainsKey(_rfPowerContext.Value.Band)
         && (!_rfPowerContext.Value.IsAm || _rfPowerLimits.ContainsKey(_rfPowerContext.Value.Band is 8 or 9 ? 11 : 10));
@@ -646,7 +898,11 @@ public partial class MainViewModel : ViewModelBase
             ? new SolidColorBrush(Color.FromRgb(213, 154, 66))
             : new SolidColorBrush(Color.FromRgb(233, 239, 237));
 
-    public MainViewModel() : this(CatLogSettingsStore.CreateDefault())
+    public MainViewModel()
+        : this(CatLogSettingsStore.CreateDefault(), HfPowerWarningSettingsStore.CreateDefault(),
+            Log4OmSettingsStore.CreateDefault(), CloseAfterPowerOffSettingsStore.CreateDefault(),
+            CallsignSerialSettingsStore.CreateDefault(), null, EncoderTuningSettingsStore.CreateDefault(),
+            null, LocalApiSettingsStore.CreateDefault(), startLocalApiServer: true)
     {
     }
 
@@ -684,15 +940,85 @@ public partial class MainViewModel : ViewModelBase
     internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore,
         Log4OmSettingsStore log4OmSettingsStore, CloseAfterPowerOffSettingsStore closeAfterPowerOffSettingsStore,
         CallsignSerialSettingsStore callsignSerialSettingsStore, Func<int, int, int>? setAndReadFrequency)
+        : this(catLogSettingsStore, hfPowerWarningSettingsStore, log4OmSettingsStore, closeAfterPowerOffSettingsStore,
+            callsignSerialSettingsStore, setAndReadFrequency, EncoderTuningSettingsStore.CreateDefault())
+    {
+    }
+
+    internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore,
+        Log4OmSettingsStore log4OmSettingsStore, CloseAfterPowerOffSettingsStore closeAfterPowerOffSettingsStore,
+        CallsignSerialSettingsStore callsignSerialSettingsStore, Func<int, int, int>? setAndReadFrequency,
+        EncoderTuningSettingsStore encoderTuningSettingsStore)
+        : this(catLogSettingsStore, hfPowerWarningSettingsStore, log4OmSettingsStore, closeAfterPowerOffSettingsStore,
+            callsignSerialSettingsStore, setAndReadFrequency, encoderTuningSettingsStore, null)
+    {
+    }
+
+    internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore,
+        Log4OmSettingsStore log4OmSettingsStore, CloseAfterPowerOffSettingsStore closeAfterPowerOffSettingsStore,
+        CallsignSerialSettingsStore callsignSerialSettingsStore, Func<int, int, int>? setAndReadFrequency,
+        EncoderTuningSettingsStore encoderTuningSettingsStore, Action<int, int>? setAudioGain)
+        : this(catLogSettingsStore, hfPowerWarningSettingsStore, log4OmSettingsStore, closeAfterPowerOffSettingsStore,
+            callsignSerialSettingsStore, setAndReadFrequency, encoderTuningSettingsStore, setAudioGain,
+            LocalApiSettingsStore.CreateDefault(), startLocalApiServer: false)
+    {
+    }
+
+    internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore,
+        Log4OmSettingsStore log4OmSettingsStore, CloseAfterPowerOffSettingsStore closeAfterPowerOffSettingsStore,
+        CallsignSerialSettingsStore callsignSerialSettingsStore, Func<int, int, int>? setAndReadFrequency,
+        EncoderTuningSettingsStore encoderTuningSettingsStore, Action<int, int>? setAudioGain,
+        LocalApiSettingsStore localApiSettingsStore, bool startLocalApiServer,
+        SwrAlarmSettingsStore? swrAlarmSettingsStore = null)
     {
         _setAndReadFrequency = setAndReadFrequency ?? _cat.SetAndReadFrequency;
+        _setAudioGain = setAudioGain ?? _cat.SetAudioGain;
         _catLogSettingsStore = catLogSettingsStore;
         _hfPowerWarningSettingsStore = hfPowerWarningSettingsStore;
         _log4OmSettingsStore = log4OmSettingsStore;
         _closeAfterPowerOffSettingsStore = closeAfterPowerOffSettingsStore;
         _callsignSerialSettingsStore = callsignSerialSettingsStore;
+        _encoderTuningSettingsStore = encoderTuningSettingsStore;
+        _swrAlarmSettingsStore = swrAlarmSettingsStore ?? SwrAlarmSettingsStore.CreateDefault();
+        _localApiSettingsStore = localApiSettingsStore;
+        _swrAlarmClearTimer.Tick += OnSwrAlarmClearTimerTick;
+        _radioApiController = new MainViewModelRadioApiController(this);
         _selectedLanguageIndex = LanguageService.LoadPreferredLanguageIndex();
         LanguageService.SetLanguage(_selectedLanguageIndex, savePreference: false);
+        try
+        {
+            _encoderTuningSettings = _encoderTuningSettingsStore.Load();
+            _encoderResolutionDivider = _encoderTuningSettings.ResolutionDivider;
+            _encoderShiftStepHz = _encoderTuningSettings.ShiftHz.ToString(CultureInfo.InvariantCulture);
+            _encoderNormalStepHz = _encoderTuningSettings.NormalHz.ToString(CultureInfo.InvariantCulture);
+            _encoderAltStepHz = _encoderTuningSettings.AltHz.ToString(CultureInfo.InvariantCulture);
+            _encoderControlStepHz = _encoderTuningSettings.ControlHz.ToString(CultureInfo.InvariantCulture);
+            _disableEncoderTuningForDataU = _encoderTuningSettings.DisableEncoderTuningForDataU;
+            _encoderOverrideTimeoutSeconds = _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException or JsonException)
+        {
+            Trace.TraceError($"Unable to read encoder tuning settings: {exception}");
+            EncoderTuningSettingsError = $"Nie można odczytać ustawień strojenia enkodera: {exception.Message}";
+        }
+        EncoderModifierAssignments = new[]
+        {
+            new EncoderModifierAssignmentViewModel("Strojenie szybkie", "Fast tuning", _encoderTuningSettings.FastModifiers,
+                value => AssignEncoderModifiers(EncoderAction.Fast, value),
+                () => SaveEncoderModifiers(EncoderAction.Fast, EncoderModifiers.None)),
+            new EncoderModifierAssignmentViewModel("Strojenie wolne", "Slow tuning", _encoderTuningSettings.SlowModifiers,
+                value => AssignEncoderModifiers(EncoderAction.Slow, value),
+                () => SaveEncoderModifiers(EncoderAction.Slow, EncoderModifiers.None)),
+            new EncoderModifierAssignmentViewModel("Strojenie precyzyjne", "Fine tuning", _encoderTuningSettings.FineModifiers,
+                value => AssignEncoderModifiers(EncoderAction.Fine, value),
+                () => SaveEncoderModifiers(EncoderAction.Fine, EncoderModifiers.None)),
+            new EncoderModifierAssignmentViewModel("Głośność MAIN", "MAIN volume", _encoderTuningSettings.MainVolumeModifiers,
+                value => AssignEncoderModifiers(EncoderAction.MainVolume, value),
+                () => SaveEncoderModifiers(EncoderAction.MainVolume, EncoderModifiers.None)),
+            new EncoderModifierAssignmentViewModel("Głośność SUB", "SUB volume", _encoderTuningSettings.SubVolumeModifiers,
+                value => AssignEncoderModifiers(EncoderAction.SubVolume, value),
+                () => SaveEncoderModifiers(EncoderAction.SubVolume, EncoderModifiers.None))
+        };
         try
         {
             _closeAfterPowerOff = _closeAfterPowerOffSettingsStore.Load();
@@ -710,6 +1036,16 @@ public partial class MainViewModel : ViewModelBase
         {
             Trace.TraceError($"Unable to read the HF power warning limit: {exception}");
             HfPowerWarningSettingsError = $"Nie można odczytać limitu ostrzegawczego mocy KF: {exception.Message}";
+        }
+        try
+        {
+            _swrAlarmTimeoutSeconds = _swrAlarmSettingsStore.Load();
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException
+            or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to read the SWR alarm settings: {exception}");
+            SwrAlarmSettingsError = $"Nie można odczytać ustawień alarmu SWR: {exception.Message}";
         }
         try
         {
@@ -733,6 +1069,18 @@ public partial class MainViewModel : ViewModelBase
         {
             Trace.TraceError($"Unable to read Log4OM settings: {exception}");
             Log4OmSettingsError = $"Nie można odczytać ustawień Log4OM 2: {exception.Message}";
+        }
+        try
+        {
+            _localApiSettings = _localApiSettingsStore.Load();
+            _isLocalApiEnabled = _localApiSettings.Enabled;
+            _localApiPort = _localApiSettings.Port.ToString(CultureInfo.InvariantCulture);
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException
+            or UnauthorizedAccessException or SecurityException or JsonException)
+        {
+            Trace.TraceError($"Unable to read local radio API settings: {exception}");
+            LocalApiSettingsError = $"Nie można odczytać ustawień lokalnego API: {exception.Message}";
         }
         try
         {
@@ -767,11 +1115,27 @@ public partial class MainViewModel : ViewModelBase
         RefreshInitialComPorts();
         InitializeCallsignSerial();
         ApplyLog4OmReceiver();
+        _encoderDialTimer.Tick += (_, _) => RefreshEncoderDial(IsGlobalKeyPressed);
+        _encoderOverrideTimer.Tick += (_, _) => ExpireEncoderOverrideIfNeeded();
         _rotaryEncoder = new RotaryEncoderConnection(steps =>
         {
-            var fineTuning = IsGlobalAltPressed();
-            Dispatcher.UIThread.Post(() => OnEncoderMotion(steps, fineTuning));
-        });
+            var altPressed = IsGlobalKeyPressed(AltVirtualKey);
+            var controlPressed = IsGlobalKeyPressed(ControlVirtualKey);
+            var shiftPressed = IsGlobalKeyPressed(ShiftVirtualKey);
+            var windowsPressed = IsGlobalKeyPressed(LeftWindowsVirtualKey) || IsGlobalKeyPressed(RightWindowsVirtualKey);
+            var otherKeyPressed = (altPressed || controlPressed || shiftPressed || windowsPressed)
+                && HasOtherEncoderKeysPressed(IsGlobalKeyPressed);
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!_isDisposed)
+                    OnEncoderInput(steps, altPressed, controlPressed, shiftPressed, otherKeyPressed, windowsPressed);
+            });
+        }, available => Dispatcher.UIThread.Post(() => SetEncoderAvailability(available)),
+            () => Volatile.Read(ref _encoderResolutionDivider));
+        if (startLocalApiServer && _localApiSettings.Enabled)
+        {
+            _ = ReconfigureLocalApiAsync();
+        }
     }
 
     partial void OnSelectedLanguageIndexChanged(int value)
@@ -784,9 +1148,16 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(StatusMessage));
         OnPropertyChanged(nameof(CatLogFileError));
         OnPropertyChanged(nameof(HfPowerWarningSettingsError));
+        OnPropertyChanged(nameof(SwrAlarmSettingsError));
         OnPropertyChanged(nameof(Log4OmSettingsError));
         OnPropertyChanged(nameof(Log4OmReceiverError));
         OnPropertyChanged(nameof(CloseAfterPowerOffSettingsError));
+        OnPropertyChanged(nameof(LocalApiStatus));
+        OnPropertyChanged(nameof(LocalApiSettingsError));
+        OnPropertyChanged(nameof(EncoderTuningSettingsError));
+        OnPropertyChanged(nameof(EncoderModifiersError));
+        foreach (var assignment in EncoderModifierAssignments) assignment.NotifyLanguageChanged();
+        OnPropertyChanged(nameof(EncoderDialText));
         OnPropertyChanged(nameof(CallsignSerialSettingsError));
         OnPropertyChanged(nameof(CallsignSerialConnectionError));
         OnPropertyChanged(nameof(ConnectButtonText));
@@ -801,6 +1172,118 @@ public partial class MainViewModel : ViewModelBase
     partial void OnIsCatLogAutoScrollChanged(bool value) =>
         OnPropertyChanged(nameof(CatLogAutoScrollButtonText));
 
+    partial void OnEncoderOverrideTimeoutSecondsChanged(int value)
+    {
+        if (value is < 1 or > 10) return;
+        var settings = _encoderTuningSettings with { EncoderOverrideTimeoutSeconds = value };
+        try
+        {
+            _encoderTuningSettingsStore.Save(settings);
+            _encoderTuningSettings = settings;
+            EncoderTuningSettingsError = string.Empty;
+            PublishRadioApiStateChanged();
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save encoder override timeout: {exception}");
+            EncoderTuningSettingsError = $"Nie można zapisać czasu przydzielenia enkodera: {exception.Message}";
+        }
+    }
+
+    partial void OnDisableEncoderTuningForDataUChanged(bool value)
+    {
+        InvalidateEncoderMotion();
+        var settings = _encoderTuningSettings with { DisableEncoderTuningForDataU = value };
+        _encoderTuningSettings = settings;
+        try
+        {
+            _encoderTuningSettingsStore.Save(settings);
+            EncoderTuningSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save DATA-U encoder tuning setting: {exception}");
+            EncoderTuningSettingsError = $"Nie można zapisać ustawień strojenia enkodera: {exception.Message}";
+        }
+    }
+
+    [RelayCommand]
+    private void SaveEncoderTuningSettings()
+    {
+        if (!int.TryParse(EncoderShiftStepHz, NumberStyles.None, CultureInfo.InvariantCulture, out var shift)
+            || !int.TryParse(EncoderNormalStepHz, NumberStyles.None, CultureInfo.InvariantCulture, out var normal)
+            || !int.TryParse(EncoderAltStepHz, NumberStyles.None, CultureInfo.InvariantCulture, out var alt)
+            || !int.TryParse(EncoderControlStepHz, NumberStyles.None, CultureInfo.InvariantCulture, out var control)
+            || !EncoderTuningSettingsStore.IsValid(new EncoderTuningSettings(normal, control, alt, shift,
+                EncoderOverrideTimeoutSeconds: EncoderOverrideTimeoutSeconds)))
+        {
+            EncoderTuningSettingsError = "Podaj kroki strojenia od 1 do 100000 Hz.";
+            return;
+        }
+
+        var settings = _encoderTuningSettings with
+        {
+            NormalHz = normal,
+            ControlHz = control,
+            AltHz = alt,
+            ShiftHz = shift,
+            EncoderOverrideTimeoutSeconds = EncoderOverrideTimeoutSeconds
+        };
+        try
+        {
+            _encoderTuningSettingsStore.Save(settings);
+            _encoderTuningSettings = settings;
+            EncoderTuningSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save encoder tuning settings: {exception}");
+            EncoderTuningSettingsError = $"Nie można zapisać ustawień strojenia enkodera: {exception.Message}";
+        }
+    }
+
+    private bool AssignEncoderModifiers(EncoderAction action, EncoderModifiers modifiers)
+    {
+        if (modifiers == EncoderModifiers.None)
+        {
+            EncoderModifiersError = "Wybierz co najmniej jeden modyfikator.";
+            return false;
+        }
+        return SaveEncoderModifiers(action, modifiers);
+    }
+
+    private bool SaveEncoderModifiers(EncoderAction action, EncoderModifiers modifiers)
+    {
+        var settings = action switch
+        {
+            EncoderAction.Fast => _encoderTuningSettings with { FastModifiers = modifiers },
+            EncoderAction.Slow => _encoderTuningSettings with { SlowModifiers = modifiers },
+            EncoderAction.Fine => _encoderTuningSettings with { FineModifiers = modifiers },
+            EncoderAction.MainVolume => _encoderTuningSettings with { MainVolumeModifiers = modifiers },
+            EncoderAction.SubVolume => _encoderTuningSettings with { SubVolumeModifiers = modifiers },
+            _ => throw new ArgumentOutOfRangeException(nameof(action))
+        };
+        if (!EncoderTuningSettingsStore.IsValid(settings))
+        {
+            EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
+            return false;
+        }
+        try
+        {
+            _encoderTuningSettingsStore.Save(settings);
+            _encoderTuningSettings = settings;
+            EncoderModifiersError = string.Empty;
+            if (IsEncoderAvailable) RefreshEncoderDial(IsGlobalKeyPressed);
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save encoder modifier settings: {exception}");
+            EncoderModifiersError = $"Nie można zapisać ustawień strojenia enkodera: {exception.Message}";
+            return false;
+        }
+    }
+
     partial void OnCloseAfterPowerOffChanged(bool value)
     {
         try
@@ -813,6 +1296,101 @@ public partial class MainViewModel : ViewModelBase
             Trace.TraceError($"Unable to save the close-after-power-off setting: {exception}");
             CloseAfterPowerOffSettingsError = $"Nie można zapisać ustawienia zamykania po wyłączeniu FTX-1: {exception.Message}";
         }
+    }
+
+    partial void OnIsLocalApiEnabledChanged(bool value)
+    {
+        _localApiSettings = _localApiSettings with { Enabled = value };
+        SaveLocalApiSettingsToDisk();
+        _ = ReconfigureLocalApiAsync();
+    }
+
+    [RelayCommand]
+    private void SaveLocalApiConfiguration()
+    {
+        if (!int.TryParse(LocalApiPort?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var port)
+            || port is < 1 or > 65535)
+        {
+            LocalApiSettingsError = "Podaj poprawny port lokalnego API od 1 do 65535.";
+            return;
+        }
+
+        _localApiSettings = _localApiSettings with { Port = port, Enabled = IsLocalApiEnabled };
+        LocalApiPort = port.ToString(CultureInfo.InvariantCulture);
+        OnPropertyChanged(nameof(LocalApiAddress));
+        SaveLocalApiSettingsToDisk();
+        _ = ReconfigureLocalApiAsync();
+    }
+
+    private void SaveLocalApiSettingsToDisk()
+    {
+        try
+        {
+            _localApiSettingsStore.Save(_localApiSettings);
+            LocalApiSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save local radio API settings: {exception}");
+            LocalApiSettingsError = $"Nie można zapisać ustawień lokalnego API: {exception.Message}";
+        }
+    }
+
+    private async Task ReconfigureLocalApiAsync()
+    {
+        await _localApiLifecycle.WaitAsync();
+        try
+        {
+            var previousServer = _localApiServer;
+            _localApiServer = null;
+            if (previousServer is not null)
+            {
+                previousServer.ClientCountChanged -= OnLocalApiClientCountChanged;
+                await previousServer.StopAsync();
+            }
+
+            LocalApiClientCount = 0;
+            if (_isDisposed || !_localApiSettings.Enabled)
+            {
+                LocalApiStatus = "Serwer wyłączony";
+                return;
+            }
+
+            LocalApiStatus = "Uruchamianie serwera";
+            var server = new LocalWebSocketServer(_radioApiController!, _localApiSettings.Port);
+            server.ClientCountChanged += OnLocalApiClientCountChanged;
+            try
+            {
+                server.Start();
+                _localApiServer = server;
+                LocalApiStatus = "Serwer uruchomiony";
+                LocalApiSettingsError = string.Empty;
+            }
+            catch (Exception exception) when (exception is HttpListenerException or IOException
+                or UnauthorizedAccessException or InvalidOperationException or PlatformNotSupportedException)
+            {
+                server.ClientCountChanged -= OnLocalApiClientCountChanged;
+                await server.StopAsync();
+                Trace.TraceError($"Unable to start local radio API at {server.Address}: {exception}");
+                LocalApiStatus = "Błąd serwera";
+                LocalApiSettingsError = $"Nie można uruchomić lokalnego API: {exception.Message}";
+            }
+        }
+        finally
+        {
+            _localApiLifecycle.Release();
+        }
+    }
+
+    private void OnLocalApiClientCountChanged(int count)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_isDisposed)
+            {
+                LocalApiClientCount = count;
+            }
+        });
     }
 
     [RelayCommand]
@@ -2604,6 +3182,7 @@ public partial class MainViewModel : ViewModelBase
         PowerOutputMeterValue = null;
         SwrReading = "--";
         _swrValue = 0;
+        UpdateSwrAlarm(_swrValue);
         OnPropertyChanged(nameof(SwrIndicatorBrush));
         OnPropertyChanged(nameof(SwrMeterValue));
         AlcReading = "-- %";
@@ -2615,8 +3194,99 @@ public partial class MainViewModel : ViewModelBase
     {
         _swrValue = ConvertSwrReading(raw);
         SwrReading = $"{_swrValue:0.0}:1";
+        UpdateSwrAlarm(_swrValue);
         OnPropertyChanged(nameof(SwrIndicatorBrush));
         OnPropertyChanged(nameof(SwrMeterValue));
+    }
+
+    private void UpdateSwrAlarm(double swr)
+    {
+        var level = swr > SwrAlarmCriticalThreshold
+            ? SwrAlarmLevel.Red
+            : swr > SwrWarningThreshold ? SwrAlarmLevel.Orange : SwrAlarmLevel.None;
+        if (level == SwrAlarmLevel.None)
+        {
+            if (!_isSwrAlarmConditionActive) return;
+            _isSwrAlarmConditionActive = false;
+            _swrAlarmClearStartedAtTimestamp = Stopwatch.GetTimestamp();
+            _swrAlarmClearTimer.Interval = TimeSpan.FromSeconds(_swrAlarmTimeoutSeconds);
+            _swrAlarmClearTimer.Start();
+            RefreshDisplayAlarm();
+            return;
+        }
+
+        _swrAlarmClearTimer.Stop();
+        _isSwrAlarmConditionActive = true;
+        if (_activeSwrAlarmLevel == level) return;
+        _activeSwrAlarmLevel = level;
+        RefreshDisplayAlarm();
+    }
+
+    private void RefreshDisplayAlarm()
+    {
+        var orange = new FrequencyColor(0xFF, 0xA5, 0x00);
+        var red = new FrequencyColor(0xFF, 0x40, 0x40);
+        (string Text, FrequencyColor Color, bool Blinking)? alarm = null;
+        if (_activeSwrAlarmLevel == SwrAlarmLevel.Red)
+        {
+            alarm = ("HI-SWR", red, true);
+        }
+        else if (_activeSwrAlarmLevel == SwrAlarmLevel.Orange && _isSwrAlarmConditionActive)
+        {
+            alarm = ("HI-SWR", orange, false);
+        }
+        else if (IsRfPowerWarning)
+        {
+            alarm = ("DATA-U TX Power", orange, false);
+        }
+        else if (IsDataUNoiseAlarmActive)
+        {
+            alarm = (" Digi NB DNR", orange, false);
+        }
+        else if (_activeSwrAlarmLevel == SwrAlarmLevel.Orange)
+        {
+            alarm = ("HI-SWR", orange, false);
+        }
+
+        if (_displayedAlarm == alarm) return;
+        _displayedAlarm = alarm;
+        if (alarm is { } current)
+        {
+            _callsignSerial.SetAlert(current.Text, current.Color, current.Blinking);
+        }
+        else
+        {
+            _callsignSerial.ClearAlert();
+        }
+    }
+
+    private void UpdateSwrAlarmClearTimer()
+    {
+        var remaining = TimeSpan.FromSeconds(_swrAlarmTimeoutSeconds)
+            - Stopwatch.GetElapsedTime(_swrAlarmClearStartedAtTimestamp);
+        _swrAlarmClearTimer.Stop();
+        if (remaining <= TimeSpan.Zero)
+        {
+            ClearSwrAlarm();
+            return;
+        }
+
+        _swrAlarmClearTimer.Interval = remaining;
+        _swrAlarmClearTimer.Start();
+    }
+
+    private void OnSwrAlarmClearTimerTick(object? sender, EventArgs e)
+    {
+        _swrAlarmClearTimer.Stop();
+        if (!_isSwrAlarmConditionActive) ClearSwrAlarm();
+    }
+
+    private void ClearSwrAlarm()
+    {
+        _swrAlarmClearTimer.Stop();
+        if (_isSwrAlarmConditionActive || _activeSwrAlarmLevel == SwrAlarmLevel.None) return;
+        _activeSwrAlarmLevel = SwrAlarmLevel.None;
+        RefreshDisplayAlarm();
     }
 
     private void SetTransmitState(bool isTransmitting)
@@ -3212,13 +3882,16 @@ public partial class MainViewModel : ViewModelBase
 
     private int? GetRequestedFrequency(int vfo) =>
         _pendingFrequencyChange is { } pending && pending.Vfo == vfo
+            && (!pending.IsEncoder || pending.EncoderGeneration == _encoderAdjustmentGeneration)
             && ReferenceEquals(pending.Connection, _catOperationsCancellation) ? pending.FrequencyHz
         : _activeFrequencyChange is { } active && active.Vfo == vfo
+            && (!active.IsEncoder || active.EncoderGeneration == _encoderAdjustmentGeneration)
             && ReferenceEquals(active.Connection, _catOperationsCancellation) ? active.FrequencyHz
         : vfo == 0 ? _mainFrequencyHz : _subFrequencyHz;
 
     private bool CanTuneEncoderVfo(int vfo) =>
         !_isDisposed && IsConnected && TransmitVfo == vfo
+        && (!DisableEncoderTuningForDataU || (vfo == 0 ? _mainModeCode : _subModeCode) != 'C')
         && (vfo == 0 ? IsMainFrequencyEditable && !IsMainVfoWarning
                      : IsSubFrequencyEditable && !IsSubVfoWarning)
         && (vfo == 0 ? _mainFrequencyHz : _subFrequencyHz).HasValue;
@@ -3235,19 +3908,237 @@ public partial class MainViewModel : ViewModelBase
     [DllImport("user32.dll")]
     private static extern short GetAsyncKeyState(int virtualKey);
 
-    private static bool IsGlobalAltPressed() =>
-        OperatingSystem.IsWindows() && (GetAsyncKeyState(AltVirtualKey) & 0x8000) != 0;
+    internal static bool IsGlobalKeyPressed(int virtualKey) =>
+        OperatingSystem.IsWindows() && (GetAsyncKeyState(virtualKey) & 0x8000) != 0;
 
-    private void OnEncoderMotion(int steps, bool fineTuning)
+    private static bool HasOtherEncoderKeysPressed(Func<int, bool> isPressed)
     {
-        if (steps == 0 || TransmitVfo is not int vfo || !CanTuneEncoderVfo(vfo))
+        for (var key = 0x08; key <= 0xFE; key++)
+        {
+            if (key is AltVirtualKey or ControlVirtualKey or ShiftVirtualKey
+                or LeftWindowsVirtualKey or RightWindowsVirtualKey or >= 0xA0 and <= 0xA5)
+                continue;
+            if (isPressed(key)) return true;
+        }
+        return false;
+    }
+
+    internal static EncoderModifiers ReadEncoderModifiers(Func<int, bool> isPressed)
+    {
+        var modifiers = EncoderModifiers.None;
+        if (isPressed(AltVirtualKey)) modifiers |= EncoderModifiers.Alt;
+        if (isPressed(ControlVirtualKey)) modifiers |= EncoderModifiers.Control;
+        if (isPressed(ShiftVirtualKey)) modifiers |= EncoderModifiers.Shift;
+        if (isPressed(LeftWindowsVirtualKey) || isPressed(RightWindowsVirtualKey)) modifiers |= EncoderModifiers.Windows;
+        return modifiers;
+    }
+
+    private EncoderAction GetEncoderAction(EncoderModifiers modifiers, bool otherKeyPressed)
+    {
+        if (otherKeyPressed && modifiers != EncoderModifiers.None)
+            return EncoderAction.Disabled;
+        if (modifiers == EncoderModifiers.None) return EncoderAction.Normal;
+        if (modifiers == _encoderTuningSettings.SlowModifiers) return EncoderAction.Slow;
+        if (modifiers == _encoderTuningSettings.FineModifiers) return EncoderAction.Fine;
+        if (modifiers == _encoderTuningSettings.FastModifiers) return EncoderAction.Fast;
+        if (modifiers == _encoderTuningSettings.MainVolumeModifiers) return EncoderAction.MainVolume;
+        if (modifiers == _encoderTuningSettings.SubVolumeModifiers) return EncoderAction.SubVolume;
+        return EncoderAction.Disabled;
+    }
+
+    private static EncoderModifiers MakeEncoderModifiers(bool alt, bool control, bool shift, bool windows) =>
+        (alt ? EncoderModifiers.Alt : EncoderModifiers.None)
+        | (control ? EncoderModifiers.Control : EncoderModifiers.None)
+        | (shift ? EncoderModifiers.Shift : EncoderModifiers.None)
+        | (windows ? EncoderModifiers.Windows : EncoderModifiers.None);
+
+    private int GetEncoderStepHz(bool altPressed, bool controlPressed, bool shiftPressed, bool windowsPressed) =>
+        GetEncoderStepForAction(GetEncoderAction(MakeEncoderModifiers(altPressed, controlPressed, shiftPressed, windowsPressed), false));
+
+    private int GetEncoderStepForAction(EncoderAction action) =>
+        action switch
+        {
+            EncoderAction.Normal => _encoderTuningSettings.NormalHz,
+            EncoderAction.Slow => _encoderTuningSettings.ControlHz,
+            EncoderAction.Fine => _encoderTuningSettings.AltHz,
+            EncoderAction.Fast => _encoderTuningSettings.ShiftHz,
+            _ => 0
+        };
+
+    private void OnEncoderInput(int steps, bool altPressed, bool controlPressed, bool shiftPressed, bool otherKeyPressed, bool windowsPressed)
+    {
+        if (steps == 0) return;
+        var action = GetEncoderAction(MakeEncoderModifiers(altPressed, controlPressed, shiftPressed, windowsPressed), otherKeyPressed);
+        if (action == EncoderAction.MainVolume)
+            AdjustEncoderVolume(0, steps);
+        else if (action == EncoderAction.SubVolume)
+            AdjustEncoderVolume(1, steps);
+        else if (action != EncoderAction.Disabled)
+        {
+            if (action == EncoderAction.Normal && TryHandleEncoderOverride(steps))
+                return;
+            OnEncoderMotion(steps, GetEncoderStepHz(altPressed, controlPressed, shiftPressed, windowsPressed));
+        }
+    }
+
+    private void SetEncoderAvailability(bool available)
+    {
+        if (_isDisposed) return;
+        IsEncoderAvailable = available;
+        if (available)
+        {
+            RefreshEncoderDial(IsGlobalKeyPressed);
+            _encoderDialTimer.Start();
+        }
+        else
+        {
+            _encoderDialTimer.Stop();
+            var hadOverride = false;
+            lock (_encoderOverrideGate)
+            {
+                hadOverride = _encoderOverrideFunction is not null;
+                _encoderOverrideFunction = null;
+                _encoderOverrideDeadlineTimestamp = 0;
+            }
+            if (hadOverride)
+            {
+                _encoderOverrideTimer.Stop();
+                RefreshEncoderDial(IsGlobalKeyPressed);
+                OnPropertyChanged(nameof(EncoderDialText));
+                PublishRadioApiStateChanged();
+            }
+        }
+    }
+
+    private void RefreshEncoderDial(Func<int, bool> isPressed)
+    {
+        var modifiers = ReadEncoderModifiers(isPressed);
+        UpdateEncoderDial(modifiers, modifiers != EncoderModifiers.None && HasOtherEncoderKeysPressed(isPressed));
+    }
+
+    private void UpdateEncoderDial(EncoderModifiers modifiers, bool otherKeyPressed)
+    {
+        SetEncoderDialAction(GetEncoderAction(modifiers, otherKeyPressed));
+    }
+
+    private void SetEncoderDialAction(EncoderAction action)
+    {
+        if (_encoderDialAction == action) return;
+        _encoderDialAction = action;
+        OnPropertyChanged(nameof(EncoderDialText));
+    }
+
+    private void AdjustEncoderVolume(int vfo, int steps)
+    {
+        var current = vfo == 0 ? MainVolumeLevel : SubVolumeLevel;
+        SetVolumeLevelFromUser(vfo, Math.Clamp(current + steps * (double)VolumeStep, 0, 255));
+    }
+
+    private static readonly int[] EncoderTxPowerPositions = [5, 10, 15, 20, 25, 30, 50, 100];
+
+    private bool TryHandleEncoderOverride(int steps)
+    {
+        string? function;
+        lock (_encoderOverrideGate)
+        {
+            function = _encoderOverrideFunction;
+        }
+        if (function is null)
+            return false;
+
+        ResetEncoderOverrideTimer();
+        switch (function)
+        {
+            case "tx.power":
+                AdjustEncoderTxPower(steps);
+                break;
+            case "main.volume":
+                AdjustEncoderVolume(0, steps);
+                break;
+            case "sub.volume":
+                AdjustEncoderVolume(1, steps);
+                break;
+            case "main.rfGain":
+                AdjustMainRfGain(steps);
+                break;
+            case "sub.rfGain":
+                AdjustSubRfGain(steps);
+                break;
+            case "main.squelch":
+                AdjustMainSquelch(steps);
+                break;
+            case "sub.squelch":
+                AdjustSubSquelch(steps);
+                break;
+            case "nb.level":
+                _ = ChangeNoiseBlankerLevelAsync(Math.Sign(steps));
+                break;
+            case "dnr.level":
+                _ = ChangeDigitalNoiseReductionLevelAsync(Math.Sign(steps));
+                break;
+            case "dLevel":
+                _ = ChangeDLevelAsync(Math.Sign(steps) * 0.5m);
+                break;
+        }
+        return true;
+    }
+
+    private void AdjustEncoderTxPower(int steps)
+    {
+        if (!CanSetRfPower || _rfPowerWatts is not int current)
+            return;
+
+        if (GetEncoderTxPowerTarget(current, MaximumRfPower, steps) is int target)
+            SelectRfPowerPreset(target.ToString(CultureInfo.InvariantCulture));
+    }
+
+    private static int? GetEncoderTxPowerTarget(int current, int maximum, int steps)
+    {
+        var available = EncoderTxPowerPositions.Where(watts => watts <= maximum);
+        var target = steps > 0
+            ? available.FirstOrDefault(watts => watts > current)
+            : steps < 0 ? available.LastOrDefault(watts => watts < current) : 0;
+        return target == 0 ? null : target;
+    }
+
+    private void AdjustMainRfGain(int steps)
+    {
+        if (!IsConnected) return;
+        MainRfGainLevel = Math.Clamp(MainRfGainLevel + Math.Sign(steps) * 5, 0, 255);
+        _ = RunCatAsync(() => _cat.SetRfGain(0, MainRfGainLevel));
+    }
+
+    private void AdjustSubRfGain(int steps)
+    {
+        if (!IsConnected) return;
+        SubRfGainLevel = Math.Clamp(SubRfGainLevel + Math.Sign(steps) * 5, 0, 255);
+        _ = RunCatAsync(() => _cat.SetRfGain(1, SubRfGainLevel));
+    }
+
+    private void AdjustMainSquelch(int steps)
+    {
+        if (!IsConnected) return;
+        MainSquelchLevel = Math.Clamp(MainSquelchLevel + Math.Sign(steps) * 5, 0, 255);
+        _ = RunCatAsync(() => _cat.SetSquelch(0, MainSquelchLevel));
+    }
+
+    private void AdjustSubSquelch(int steps)
+    {
+        if (!IsConnected) return;
+        SubSquelchLevel = Math.Clamp(SubSquelchLevel + Math.Sign(steps) * 5, 0, 255);
+        _ = RunCatAsync(() => _cat.SetSquelch(1, SubSquelchLevel));
+    }
+
+    private void OnEncoderMotion(int steps, int stepHz)
+    {
+        if (steps == 0 || stepHz == 0 || TransmitVfo is not int vfo || !CanTuneEncoderVfo(vfo))
         {
             return;
         }
 
         if (GetRequestedFrequency(vfo) is int currentFrequency)
         {
-            var frequency = CalculateEncoderFrequency(currentFrequency, steps, fineTuning);
+            var frequency = CalculateEncoderFrequency(currentFrequency, steps, stepHz);
             if (frequency != currentFrequency)
             {
                 _ = QueueFrequencyChange(vfo, frequency, isEncoder: true);
@@ -3255,8 +4146,8 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    private static int CalculateEncoderFrequency(int currentFrequency, long steps, bool fineTuning) =>
-        (int)Math.Clamp(currentFrequency + steps * (fineTuning ? 100 : 500), 0, 999_999_999);
+    private static int CalculateEncoderFrequency(int currentFrequency, long steps, int stepHz) =>
+        (int)Math.Clamp(currentFrequency + steps * stepHz, 0, 999_999_999);
 
     public Task AdjustFrequencyDigitAsync(int vfo, int digitOrdinal, int direction)
     {
@@ -3600,6 +4491,8 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsRfPower50Selected));
         OnPropertyChanged(nameof(IsRfPower100Selected));
         SelectRfPowerPresetCommand.NotifyCanExecuteChanged();
+        CancelEncoderOverrideIfUnavailable();
+        PublishRadioApiStateChanged();
     }
 
     private void CancelRfPowerChange()
@@ -3640,34 +4533,56 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    private async Task SetRfPowerAsync(int watts, CancellationTokenSource cancellation)
+    private async Task<RadioApiCommandOutcome> SetRfPowerAsync(int watts, CancellationTokenSource cancellation)
     {
         try
         {
-            if (!CanSetRfPower || watts > MaximumRfPower)
+            if (!IsConnected)
             {
-                return;
+                return new RadioApiCommandOutcome(false, ErrorCode: "radio_disconnected",
+                    ErrorMessage: "The radio disconnected before the command could be executed.");
             }
 
+            if (!CanSetRfPower || watts > MaximumRfPower)
+            {
+                return new RadioApiCommandOutcome(false, ErrorCode: "power_limit_exceeded",
+                    ErrorMessage: "The requested power exceeds the currently available radio limit.");
+            }
+
+            await RunCatAsync(() => _cat.SetRfPower(watts), cancellation.Token);
             var completion = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
             _rfPowerReadCompletion = completion;
-            await RunCatAsync(() =>
-            {
-                _cat.SetRfPower(watts);
-                _cat.RequestRfPower();
-            }, cancellation.Token);
+            await RunCatAsync(_cat.RequestRfPower, cancellation.Token);
             var actual = await completion.Task.WaitAsync(TimeSpan.FromSeconds(2), cancellation.Token);
             if (actual != watts)
             {
                 SetStatusError($"Radio ustawiło {actual} W zamiast żądanych {watts} W.");
+                return new RadioApiCommandOutcome(false, actual, "power_not_applied",
+                    $"The radio confirmed {actual} W instead of the requested {watts} W.");
             }
+
+            return new RadioApiCommandOutcome(true, actual);
         }
         catch (OperationCanceledException)
         {
+            return new RadioApiCommandOutcome(false,
+                ErrorCode: IsConnected ? "radio_busy" : "radio_disconnected",
+                ErrorMessage: IsConnected
+                    ? "The operation was interrupted before the radio confirmed the setting."
+                    : "The radio disconnected before confirming the setting.");
         }
-        catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException or UnauthorizedAccessException or InvalidDataException)
+        catch (TimeoutException exception)
         {
             SetStatusError($"Nie udało się potwierdzić mocy RF: {exception.Message}");
+            return new RadioApiCommandOutcome(false, ErrorCode: "confirmation_timeout",
+                ErrorMessage: "The radio did not confirm the requested power before the timeout.");
+        }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            SetStatusError($"Nie udało się potwierdzić mocy RF: {exception.Message}");
+            return new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
+                ErrorMessage: $"CAT communication failed: {exception.Message}");
         }
         finally
         {
@@ -3697,6 +4612,173 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
+    private RadioApiState GetRadioApiState() => new(
+        IsConnected,
+        IsConnected ? _rfPowerWatts : null,
+        IsConnected ? GetRadioApiMaximumRfPower() : null,
+        GetEncoderApiState());
+
+    private void PublishRadioApiStateChanged() =>
+        _radioApiController?.NotifyStateChanged(GetRadioApiState());
+
+    private RadioApiCommandStart StartSetRfPowerFromApi(int watts)
+    {
+        if (_isDisposed || !IsConnected)
+        {
+            return new RadioApiCommandStart(false, "radio_disconnected",
+                "The radio is not connected; the command was not queued.");
+        }
+
+        if (!CanSetRfPower || watts > MaximumRfPower)
+        {
+            return new RadioApiCommandStart(false, "power_limit_exceeded",
+                "The requested power exceeds the currently available radio limit.");
+        }
+
+        if (_rfPowerChangeCancellation is not null)
+        {
+            return new RadioApiCommandStart(false, "radio_busy",
+                "A power read or change is already in progress.");
+        }
+
+        if (_rfPowerWatts == watts)
+        {
+            return new RadioApiCommandStart(true, Completion: Task.FromResult(new RadioApiCommandOutcome(true, watts)));
+        }
+
+        var cancellation = new CancellationTokenSource();
+        _rfPowerChangeCancellation = cancellation;
+        return new RadioApiCommandStart(true, Completion: SetRfPowerAsync(watts, cancellation));
+    }
+
+    private bool IsEncoderOverrideFunctionAvailable(string function) => function switch
+    {
+        "tx.power" => IsConnected && CanSetRfPower,
+        "main.volume" or "sub.volume" => IsConnected,
+        "main.rfGain" or "sub.rfGain" or "main.squelch" or "sub.squelch" => IsConnected,
+        "nb.level" => IsConnected && NoiseBlankerLevel is not null,
+        "dnr.level" => IsConnected && DigitalNoiseReductionLevel is not null,
+        "dLevel" => IsConnected && DLevel is not null,
+        _ => false
+    };
+
+    private RadioApiCommandOutcome SetEncoderOverrideFromApi(string function)
+    {
+        if (RadioEncoderFunctions.All.All(candidate => candidate.Id != function))
+        {
+            return new RadioApiCommandOutcome(false, ErrorCode: "invalid_value",
+                ErrorMessage: "The encoder function identifier is not known.");
+        }
+        if (!IsEncoderOverrideFunctionAvailable(function))
+        {
+            return new RadioApiCommandOutcome(false, ErrorCode: "function_unavailable",
+                ErrorMessage: "The requested encoder function is not currently available.");
+        }
+
+        lock (_encoderOverrideGate)
+        {
+            _encoderOverrideFunction = function;
+            _encoderOverrideDeadlineTimestamp = Stopwatch.GetTimestamp()
+                + Stopwatch.Frequency * _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
+        }
+        _encoderOverrideTimer.Start();
+        OnPropertyChanged(nameof(EncoderDialText));
+        PublishRadioApiStateChanged();
+        return new RadioApiCommandOutcome(true);
+    }
+
+    private RadioApiCommandOutcome ClearEncoderOverrideFromApi()
+    {
+        lock (_encoderOverrideGate)
+        {
+            _encoderOverrideFunction = null;
+            _encoderOverrideDeadlineTimestamp = 0;
+        }
+        _encoderOverrideTimer.Stop();
+        RefreshEncoderDial(IsGlobalKeyPressed);
+        OnPropertyChanged(nameof(EncoderDialText));
+        PublishRadioApiStateChanged();
+        return new RadioApiCommandOutcome(true);
+    }
+
+    private void ResetEncoderOverrideTimer()
+    {
+        lock (_encoderOverrideGate)
+        {
+            if (_encoderOverrideFunction is null) return;
+            _encoderOverrideDeadlineTimestamp = Stopwatch.GetTimestamp()
+                + Stopwatch.Frequency * _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
+        }
+    }
+
+    private void CancelEncoderOverrideIfUnavailable()
+    {
+        string? function;
+        lock (_encoderOverrideGate)
+        {
+            function = _encoderOverrideFunction;
+        }
+        if (function is not null && !IsEncoderOverrideFunctionAvailable(function))
+        {
+            ClearEncoderOverrideFromApi();
+        }
+    }
+
+    private void ExpireEncoderOverrideIfNeeded()
+    {
+        var shouldClear = false;
+        lock (_encoderOverrideGate)
+        {
+            if (_encoderOverrideFunction is not null
+                && Stopwatch.GetTimestamp() >= _encoderOverrideDeadlineTimestamp)
+            {
+                _encoderOverrideFunction = null;
+                _encoderOverrideDeadlineTimestamp = 0;
+                shouldClear = true;
+            }
+        }
+        if (shouldClear)
+        {
+            _encoderOverrideTimer.Stop();
+            RefreshEncoderDial(IsGlobalKeyPressed);
+            OnPropertyChanged(nameof(EncoderDialText));
+            PublishRadioApiStateChanged();
+        }
+    }
+
+    private IReadOnlyList<RadioEncoderFunction> GetEncoderFunctionsFromApi() =>
+        RadioEncoderFunctions.All.Select(function => function with
+        {
+            Available = IsEncoderOverrideFunctionAvailable(function.Id)
+        }).ToArray();
+
+    private RadioEncoderApiState GetEncoderApiState() => new(
+        _encoderOverrideFunction is not null,
+        _encoderOverrideFunction,
+        _encoderTuningSettings.EncoderOverrideTimeoutSeconds);
+
+    private sealed class MainViewModelRadioApiController(MainViewModel owner) : IRadioApiController
+    {
+        public event Action<RadioApiState>? StateChanged;
+
+        public async Task<RadioApiState> GetStateAsync() =>
+            await Dispatcher.UIThread.InvokeAsync(owner.GetRadioApiState);
+
+        public async Task<RadioApiCommandStart> StartSetTxPowerAsync(int watts) =>
+            await Dispatcher.UIThread.InvokeAsync(() => owner.StartSetRfPowerFromApi(watts));
+
+        public async Task<RadioApiCommandOutcome> SetEncoderOverrideAsync(string function) =>
+            await Dispatcher.UIThread.InvokeAsync(() => owner.SetEncoderOverrideFromApi(function));
+
+        public async Task<RadioApiCommandOutcome> ClearEncoderOverrideAsync() =>
+            await Dispatcher.UIThread.InvokeAsync(owner.ClearEncoderOverrideFromApi);
+
+        public async Task<IReadOnlyList<RadioEncoderFunction>> GetEncoderFunctionsAsync() =>
+            await Dispatcher.UIThread.InvokeAsync(owner.GetEncoderFunctionsFromApi);
+
+        public void NotifyStateChanged(RadioApiState state) => StateChanged?.Invoke(state);
+    }
+
     private async void SendAudioGain(int vfo, double level)
     {
         if (_isApplyingRadioAudioGain || !IsConnected)
@@ -3706,7 +4788,7 @@ public partial class MainViewModel : ViewModelBase
 
         try
         {
-            await RunCatAsync(() => _cat.SetAudioGain(vfo, Math.Clamp((int)Math.Round(level, MidpointRounding.AwayFromZero), 0, 255)));
+            await RunCatAsync(() => _setAudioGain(vfo, Math.Clamp((int)Math.Round(level, MidpointRounding.AwayFromZero), 0, 255)));
         }
         catch (OperationCanceledException)
         {
@@ -3883,6 +4965,20 @@ public partial class MainViewModel : ViewModelBase
         {
             InvalidateEncoderMotion();
             ClearPendingFrequencyChange();
+            var hadOverride = false;
+            lock (_encoderOverrideGate)
+            {
+                hadOverride = _encoderOverrideFunction is not null;
+                _encoderOverrideFunction = null;
+                _encoderOverrideDeadlineTimestamp = 0;
+            }
+            if (hadOverride)
+            {
+                _encoderOverrideTimer.Stop();
+                RefreshEncoderDial(IsGlobalKeyPressed);
+                OnPropertyChanged(nameof(EncoderDialText));
+                PublishRadioApiStateChanged();
+            }
         }
         OnPropertyChanged(nameof(TransmitAmateurBand));
         OnPropertyChanged(nameof(ConnectButtonText));
@@ -3899,6 +4995,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanPinSubFrequency));
         UpdatePinnedFrequencySelection(MainPinnedFrequencies, value ? _mainFrequencyHz : null, _mainModeCode);
         UpdatePinnedFrequencySelection(SubPinnedFrequencies, value ? _subFrequencyHz : null, _subModeCode);
+        PublishRadioApiStateChanged();
         ToggleConnectionCommand.NotifyCanExecuteChanged();
         PowerOffRadioCommand.NotifyCanExecuteChanged();
     }
@@ -3912,15 +5009,27 @@ public partial class MainViewModel : ViewModelBase
     partial void OnIsMeterDetectorUpdatingChanged(bool value) =>
         OnPropertyChanged(nameof(CanSelectMeterDetector));
 
-    partial void OnDLevelChanged(decimal? value) => RefreshDLevelControls();
+    partial void OnDLevelChanged(decimal? value)
+    {
+        RefreshDLevelControls();
+        CancelEncoderOverrideIfUnavailable();
+    }
 
     partial void OnIsDLevelUpdatingChanged(bool value) => RefreshDLevelControls();
 
-    partial void OnNoiseBlankerLevelChanged(int? value) => RefreshNoiseControlLevels();
+    partial void OnNoiseBlankerLevelChanged(int? value)
+    {
+        RefreshNoiseControlLevels();
+        CancelEncoderOverrideIfUnavailable();
+    }
 
     partial void OnIsNoiseBlankerUpdatingChanged(bool value) => RefreshNoiseControlLevels();
 
-    partial void OnDigitalNoiseReductionLevelChanged(int? value) => RefreshNoiseControlLevels();
+    partial void OnDigitalNoiseReductionLevelChanged(int? value)
+    {
+        RefreshNoiseControlLevels();
+        CancelEncoderOverrideIfUnavailable();
+    }
 
     partial void OnIsDigitalNoiseReductionUpdatingChanged(bool value) => RefreshNoiseControlLevels();
 
@@ -3944,6 +5053,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsMainNoiseWarning));
         OnPropertyChanged(nameof(IsSubNoiseWarning));
         NotifyVfoWarnings();
+        RefreshDisplayAlarm();
     }
 
     private void RefreshPowerWarnings()
@@ -3956,6 +5066,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsMainPowerWarning));
         OnPropertyChanged(nameof(IsSubPowerWarning));
         NotifyVfoWarnings();
+        RefreshDisplayAlarm();
     }
 
     private void NotifyVfoWarnings()
@@ -4121,6 +5232,14 @@ public partial class MainViewModel : ViewModelBase
     public void Dispose()
     {
         _isDisposed = true;
+        if (_localApiServer is not null)
+        {
+            _ = StopLocalApiServerAsync();
+        }
+        _encoderDialTimer.Stop();
+        _encoderOverrideTimer.Stop();
+        _swrAlarmClearTimer.Stop();
+        IsEncoderAvailable = false;
         ClearPendingFrequencyChange();
         _rotaryEncoder.Dispose();
         DisposeLog4OmReceiver();
@@ -4140,6 +5259,41 @@ public partial class MainViewModel : ViewModelBase
         finally
         {
             _cat.CatFrameLogged -= OnCatFrameLogged;
+        }
+    }
+
+    public async Task DisposeAsync()
+    {
+        _isDisposed = true;
+        try
+        {
+            await StopLocalApiServerAsync();
+        }
+        finally
+        {
+            Dispose();
+        }
+    }
+
+    private async Task StopLocalApiServerAsync()
+    {
+        await _localApiLifecycle.WaitAsync();
+        try
+        {
+            var server = _localApiServer;
+            _localApiServer = null;
+            if (server is not null)
+            {
+                server.ClientCountChanged -= OnLocalApiClientCountChanged;
+                await server.StopAsync();
+            }
+
+            LocalApiClientCount = 0;
+            LocalApiStatus = "Serwer wyłączony";
+        }
+        finally
+        {
+            _localApiLifecycle.Release();
         }
     }
 }

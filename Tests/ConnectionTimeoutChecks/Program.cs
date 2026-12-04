@@ -19,6 +19,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using AvaloniaPath = Avalonia.Controls.Shapes.Path;
 using FTX1Control.Models;
 using FTX1Control.Services;
@@ -154,6 +155,544 @@ if (args.Contains("--tune-color-ui-only"))
     return;
 }
 
+if (args.Contains("--encoder-modifiers-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var settingsPath = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "encoder.json");
+    var assembly = typeof(MainViewModel).Assembly;
+    var storeType = assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!;
+    var modifierType = assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
+    var store = Activator.CreateInstance(storeType, settingsPath)!;
+    var model = CreateModelWithStores(null, store);
+    var pressedKeys = new HashSet<int>();
+    var window = (MainWindow)Activator.CreateInstance(typeof(MainWindow), PrivateInstance, null,
+        new object[] { new Func<int, bool>(pressedKeys.Contains) }, null)!;
+    window.DataContext = model;
+    var updateCandidate = typeof(EncoderModifierAssignmentViewModel).GetMethod("UpdateCandidate", PrivateInstance)!;
+    var assign = typeof(EncoderModifierAssignmentViewModel).GetMethod("Assign", PrivateInstance)!;
+    var step = typeof(MainViewModel).GetMethod("GetEncoderStepHz", PrivateInstance)!;
+    var refresh = typeof(MainViewModel).GetMethod("RefreshEncoderDial", PrivateInstance)!;
+    var encoderInput = typeof(MainViewModel).GetMethod("OnEncoderInput", PrivateInstance)!;
+    var capture = typeof(MainWindow).GetMethod("UpdateEncoderModifierCapture", PrivateInstance)!;
+    var language = LanguageService.IsEnglish ? 1 : 0;
+    void Candidate(int index, int flags) =>
+        updateCandidate.Invoke(model.EncoderModifierAssignments[index], new[] { Enum.ToObject(modifierType, flags) });
+    void Assign(int index) => assign.Invoke(model.EncoderModifierAssignments[index], null);
+    int Step(bool alt, bool control, bool shift, bool windows) =>
+        (int)step.Invoke(model, new object[] { alt, control, shift, windows })!;
+    void Poll(params int[] pressed) =>
+        refresh.Invoke(model, new object[] { new Func<int, bool>(pressed.Contains) });
+    try
+    {
+        LanguageService.SetLanguage(0, savePreference: false);
+        var powerTarget = typeof(MainViewModel).GetMethod("GetEncoderTxPowerTarget", BindingFlags.Static | BindingFlags.NonPublic)!;
+        foreach (var (current, maximum, direction, expected) in new (int, int, int, int?)[]
+        {
+            (30, 100, 1, 50), (50, 100, -1, 30), (40, 100, 1, 50),
+            (40, 100, -1, 30), (30, 49, 1, null), (50, 100, 1, 100),
+            (100, 100, 1, null), (5, 100, -1, null)
+        })
+        {
+            var actual = (int?)powerTarget.Invoke(null, new object[] { current, maximum, direction });
+            Assert(actual == expected, $"Unexpected encoder power target for {current} W, limit {maximum} W, direction {direction}: {actual}.");
+        }
+        window.Show();
+        var settingsButton = window.FindControl<Button>("SettingsButton")!;
+        ((Flyout)settingsButton.Flyout!).ShowAt(settingsButton);
+        Dispatcher.UIThread.RunJobs();
+        var items = window.FindControl<ItemsControl>("EncoderModifierAssignments")!;
+        var fields = items.GetVisualDescendants().OfType<TextBox>().ToArray();
+        var buttons = items.GetVisualDescendants().OfType<Button>().Where(button => (string?)button.Content == "Przypisz").ToArray();
+        var clearButtons = items.GetVisualDescendants().OfType<Button>().Where(button => (string?)button.Content == "Wyczyść").ToArray();
+        Assert(fields.Length == 5 && buttons.Length == 5 && clearButtons.Length == 5 && fields.All(field => field.IsReadOnly),
+            "The five modifier fields, assign buttons, and clear buttons were not displayed.");
+        Assert(fields[0].Text == "Alt" && fields[1].Text == "Ctrl" && fields[2].Text == "Ctrl + Alt"
+            && fields[3].Text == "Alt + Shift" && fields[4].Text == "Ctrl + Shift",
+            "Default modifier assignments were not displayed.");
+        foreach (var (index, labels) in new[]
+        {
+            (0, new[] { "Szybkie (Hz)", "Normalne (Hz)", "Wolne (Hz)", "Precyzyjne (Hz)" }),
+            (1, new[] { "Fast (Hz)", "Normal (Hz)", "Slow (Hz)", "Fine (Hz)" })
+        })
+        {
+            LanguageService.SetLanguage(index, savePreference: false);
+            Assert(new[] { "EncoderShiftStep", "EncoderNormalStep", "EncoderControlStep", "EncoderAltStep" }
+                .Select(key => (string)Application.Current!.Resources[key]!).SequenceEqual(labels),
+                "The precision labels were not localized correctly.");
+            Assert((string?)clearButtons[0].Content == (index == 0 ? "Wyczyść" : "Clear"),
+                "The clear button was not localized.");
+        }
+        LanguageService.SetLanguage(0, savePreference: false);
+        Assert(fields[0].Focus(), "The modifier field could not receive focus.");
+        var captureTimer = (DispatcherTimer)typeof(MainWindow).GetField("_encoderModifierTimer", PrivateInstance)!.GetValue(window)!;
+        Assert(captureTimer.IsEnabled, "Modifier capture did not start on focus.");
+        pressedKeys.UnionWith(new[] { 0x11, 0x5C });
+        capture.Invoke(window, null);
+        Assert(fields[0].Text == "Ctrl + Windows", "The focused field did not show the current combination.");
+        buttons[0].Focus();
+        Assert(!captureTimer.IsEnabled && fields[0].Text == "Alt",
+            "Modifier capture did not stop or restore the saved combination on focus loss.");
+        pressedKeys.Clear();
+
+        Candidate(0, 0);
+        Assign(0);
+        Assert(model.HasEncoderModifiersError && !File.Exists(settingsPath) && fields[0].Text == "Alt",
+            "An empty combination was saved or not restored after rejection.");
+        Candidate(0, 2);
+        Assign(0);
+        Assert(model.HasEncoderModifiersError && !File.Exists(settingsPath) && Step(true, false, false, false) == 3000,
+            "A duplicate combination was saved or applied.");
+
+        fields[0].Focus();
+        pressedKeys.UnionWith(new[] { 0x11, 0x5C });
+        capture.Invoke(window, null);
+        Assert(fields[0].Text == "Ctrl + Windows", "Held modifiers were not shown in the field.");
+        Assert(Step(false, true, false, true) == 0, "A preview changed the active assignment.");
+        buttons[0].Focus();
+        buttons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        pressedKeys.Clear();
+        Assert(!model.HasEncoderModifiersError && File.Exists(settingsPath)
+            && Step(false, true, false, true) == 3000 && Step(true, false, false, false) == 0,
+            "Assign did not save and apply Ctrl+Windows to fast tuning.");
+        Candidate(1, 9); Assign(1);
+        Candidate(2, 12); Assign(2);
+        Candidate(3, 8); Assign(3);
+        Candidate(4, 15); Assign(4);
+        Assert(!model.HasEncoderModifiersError && Step(false, false, true, true) == 100
+            && Step(true, false, false, true) == 10 && Step(false, false, false, false) == 500,
+            "Custom fast, slow, fine, or normal tuning did not use the correct step.");
+        Poll(0x5C, 0x11);
+        Assert(model.EncoderDialText == "DIAL: Strojenie szybkie", "DIAL did not show a Windows-based assignment.");
+        Poll(0x5B);
+        Assert(model.EncoderDialText == "DIAL: Głośność MAIN", "DIAL did not show the reassigned MAIN volume.");
+        Poll(0x5B, 0x10, 0x11, 0x12);
+        Assert(model.EncoderDialText == "DIAL: Głośność SUB", "DIAL did not show the reassigned SUB volume.");
+        Poll(0x5B, 0x41);
+        Assert(model.EncoderDialText == "DIAL: Nieaktywne", "Other keys did not block a Windows combination.");
+
+        var saved = File.ReadAllText(settingsPath);
+        Candidate(3, 10); Assign(3);
+        Assert(model.HasEncoderModifiersError && File.ReadAllText(settingsPath) == saved
+            && model.EncoderModifierAssignments[3].ModifierText == "Windows",
+            "A duplicate assignment replaced a saved combination.");
+        model.EncoderNormalStepHz = "750";
+        model.SaveEncoderTuningSettingsCommand.Execute(null);
+        Assert(!model.HasEncoderTuningSettingsError && Step(false, true, false, true) == 3000,
+            "Saving steps discarded modifier assignments.");
+        var restored = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(restored.EncoderModifierAssignments.Select(item => item.ModifierText).SequenceEqual(
+                new[] { "Ctrl + Windows", "Shift + Windows", "Alt + Windows", "Windows", "Ctrl + Alt + Shift + Windows" })
+                && (int)step.Invoke(restored, new object[] { false, false, false, false })! == 750,
+                "Saved steps and modifier assignments were not restored.");
+        }
+        finally { restored.Dispose(); }
+
+        var volumeWrites = new ConcurrentQueue<(int Vfo, int Level)>();
+        var frequencyWrites = new ConcurrentQueue<(int Vfo, int Frequency)>();
+        object StoreField(string name) => typeof(MainViewModel).GetField(name, PrivateInstance)!.GetValue(model)!;
+        var volumeModel = (MainViewModel)Activator.CreateInstance(typeof(MainViewModel), PrivateInstance, null, new object?[]
+        {
+            StoreField("_catLogSettingsStore"), StoreField("_hfPowerWarningSettingsStore"),
+            StoreField("_log4OmSettingsStore"), StoreField("_closeAfterPowerOffSettingsStore"),
+            StoreField("_callsignSerialSettingsStore"),
+            new Func<int, int, int>((vfo, frequency) => { frequencyWrites.Enqueue((vfo, frequency)); return frequency; }), store,
+            new Action<int, int>((vfo, level) => volumeWrites.Enqueue((vfo, level)))
+        }, null)!;
+        void PollVolume(params int[] pressed) =>
+            refresh.Invoke(volumeModel, new object[] { new Func<int, bool>(pressed.Contains) });
+        try
+        {
+            typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+                .SetValue(volumeModel, new CancellationTokenSource());
+            volumeModel.IsConnected = true;
+            volumeModel.TransmitVfo = 0;
+            typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(volumeModel, 7_100_000);
+            var setOverride = typeof(MainViewModel).GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
+            var clearOverride = typeof(MainViewModel).GetMethod("ClearEncoderOverrideFromApi", PrivateInstance)!;
+            var overrideOutcome = setOverride.Invoke(volumeModel, new object[] { "sub.volume" })!;
+            Assert((bool)overrideOutcome.GetType().GetProperty("Success")!.GetValue(overrideOutcome)!
+                && volumeModel.EncoderDialText == "DIAL: Głośność SUB",
+                "The WebSocket-selected function was not shown in the DIAL footer.");
+            PollVolume(0x5C, 0x11);
+            Assert(volumeModel.EncoderDialText == "DIAL: Strojenie szybkie",
+                "The temporary function hid an active keyboard modifier assignment.");
+            PollVolume();
+            Assert(volumeModel.EncoderDialText == "DIAL: Głośność SUB",
+                "The temporary function was not restored in the DIAL footer after modifier release.");
+            clearOverride.Invoke(volumeModel, null);
+            Assert(volumeModel.EncoderDialText == "DIAL: Strojenie",
+                "Clearing the temporary function did not restore the default DIAL footer text.");
+            volumeModel.MainVolumeLevel = 100;
+            volumeModel.SubVolumeLevel = 100;
+            encoderInput.Invoke(volumeModel, new object[] { 1, false, false, false, false, true });
+            encoderInput.Invoke(volumeModel, new object[] { 1, true, true, true, false, true });
+            Assert(volumeModel.MainVolumeLevel == 105 && volumeModel.SubVolumeLevel == 105,
+                "Reassigned Windows combinations did not control MAIN and SUB volume.");
+            encoderInput.Invoke(volumeModel, new object[] { 1, false, false, false, true, true });
+            Assert(volumeModel.MainVolumeLevel == 105, "Another pressed key did not block volume adjustment.");
+            encoderInput.Invoke(volumeModel, new object[] { 2, false, true, false, false, true });
+            encoderInput.Invoke(volumeModel, new object[] { 2, false, true, false, true, true });
+            for (var i = 0; i < 300 && volumeWrites.Count < 2; i++)
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(10);
+            }
+            Assert(volumeWrites.Count == 2
+                && volumeWrites.ToArray().SequenceEqual(new[] { (0, 105), (1, 105) }),
+                "Reassigned Windows volume controls did not issue the expected CAT commands.");
+            for (var i = 0; i < 300 && frequencyWrites.IsEmpty; i++)
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(10);
+            }
+            Assert(frequencyWrites.ToArray().SequenceEqual(new[] { (0, 7_106_000) }),
+                "The reassigned fast tuning combination did not issue the expected CAT command.");
+        }
+        finally { volumeModel.Dispose(); }
+
+        LanguageService.SetLanguage(0, savePreference: false);
+        clearButtons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert(!model.HasEncoderModifiersError && fields[0].Text == "Brak"
+            && Step(false, true, false, true) == 0 && Step(false, false, false, false) == 750,
+            "Clearing fast tuning did not disable its assignment or preserve normal tuning.");
+        Poll(0x5C, 0x11);
+        Assert(model.EncoderDialText == "DIAL: Nieaktywne", "DIAL retained a cleared assignment.");
+        clearButtons[1].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert(fields[1].Text == "Brak" && Step(false, false, true, true) == 0,
+            "A second assignment could not be cleared.");
+        Candidate(2, 10); Assign(2);
+        Assert(!model.HasEncoderModifiersError && Step(false, true, false, true) == 10,
+            "The freed combination could not be assigned to another function.");
+        model.EncoderNormalStepHz = "800";
+        model.SaveEncoderTuningSettingsCommand.Execute(null);
+        var cleared = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(!cleared.HasEncoderTuningSettingsError
+                && cleared.EncoderModifierAssignments.Select(item => item.ModifierText).SequenceEqual(
+                    new[] { "Brak", "Brak", "Ctrl + Windows", "Windows", "Ctrl + Alt + Shift + Windows" })
+                && (int)step.Invoke(cleared, new object[] { false, false, false, false })! == 800,
+                "Cleared assignments or remaining settings were not restored.");
+        }
+        finally { cleared.Dispose(); }
+
+        File.WriteAllText(settingsPath, "{\"FastModifiers\":2}");
+        var invalid = CreateModelWithStores(null, store);
+        try { Assert(invalid.HasEncoderTuningSettingsError, "Conflicting saved modifier assignments were accepted."); }
+        finally { invalid.Dispose(); }
+        File.WriteAllText(settingsPath, "{\"FastModifiers\":16}");
+        invalid = CreateModelWithStores(null, store);
+        try { Assert(invalid.HasEncoderTuningSettingsError, "Unknown saved modifier bits were accepted."); }
+        finally { invalid.Dispose(); }
+        var badStore = Activator.CreateInstance(storeType, Path.GetDirectoryName(settingsPath)!)!;
+        var unavailable = CreateModelWithStores(null, badStore);
+        try
+        {
+            var row = unavailable.EncoderModifierAssignments[0];
+            updateCandidate.Invoke(row, new[] { Enum.ToObject(modifierType, 8) });
+            assign.Invoke(row, null);
+            Assert(unavailable.HasEncoderModifiersError && row.ModifierText == "Alt"
+                && (int)step.Invoke(unavailable, new object[] { true, false, false, false })! == 3000,
+                "A failed assignment save changed the active or displayed combination.");
+            typeof(EncoderModifierAssignmentViewModel).GetMethod("Clear", PrivateInstance)!.Invoke(row, null);
+            Assert(unavailable.HasEncoderModifiersError && row.ModifierText == "Alt"
+                && (int)step.Invoke(unavailable, new object[] { true, false, false, false })! == 3000,
+                "A failed clear changed the active or displayed combination.");
+        }
+        finally { unavailable.Dispose(); }
+    }
+    finally
+    {
+        LanguageService.SetLanguage(language, savePreference: false);
+        window.Close();
+        model.Dispose();
+        if (File.Exists(settingsPath)) File.Delete(settingsPath);
+        var directory = Path.GetDirectoryName(settingsPath)!;
+        if (Directory.Exists(directory)) Directory.Delete(directory);
+    }
+    Console.WriteLine("Encoder modifier assignment checks passed.");
+    return;
+}
+
+if (args.Contains("--encoder-settings-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var settingsPath = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "encoder.json");
+    var storeType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!;
+    var store = Activator.CreateInstance(storeType, settingsPath)!;
+    var model = CreateModelWithStores(null, store);
+    var step = typeof(MainViewModel).GetMethod("GetEncoderStepHz", PrivateInstance)!;
+    int Step(MainViewModel target, bool alt, bool control, bool shift = false) =>
+        (int)step.Invoke(target, new object[] { alt, control, shift, false })!;
+    var window = new MainWindow { DataContext = model };
+    try
+    {
+        Assert(model.EncoderShiftStepHz == "3000" && model.EncoderNormalStepHz == "500"
+            && model.EncoderAltStepHz == "10" && model.EncoderControlStepHz == "100"
+            && !model.DisableEncoderTuningForDataU && model.EncoderResolutionDivider == 100,
+            "Default encoder steps were not loaded.");
+        Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
+        File.WriteAllText(settingsPath, "{\"NormalHz\":250,\"AltHz\":25,\"AltControlHz\":5}");
+        var legacy = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(legacy.EncoderShiftStepHz == "3000" && legacy.EncoderNormalStepHz == "250"
+                && legacy.EncoderAltStepHz == "5" && legacy.EncoderControlStepHz == "25"
+                && !legacy.DisableEncoderTuningForDataU && legacy.EncoderResolutionDivider == 100
+                && Step(legacy, false, true) == 25 && Step(legacy, true, true) == 5,
+                "Existing encoder step values were not retained.");
+        }
+        finally { legacy.Dispose(); }
+        File.WriteAllText(settingsPath,
+            "{\"NormalHz\":500,\"AltHz\":100,\"AltControlHz\":10,\"ShiftHz\":3000," +
+            "\"FastModifiers\":1,\"SlowModifiers\":2,\"FineModifiers\":4,\"MainVolumeModifiers\":5,\"SubVolumeModifiers\":3}");
+        var existing = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(!existing.HasEncoderTuningSettingsError
+                && Step(existing, false, false, true) == 3000 && Step(existing, true, false) == 10
+                && Step(existing, true, true) == 0,
+                "Existing saved modifier assignments were replaced by new defaults.");
+        }
+        finally { existing.Dispose(); }
+        File.Delete(settingsPath);
+        window.Show();
+        var settingsButton = window.FindControl<Button>("SettingsButton")!;
+        ((Flyout)settingsButton.Flyout!).ShowAt(settingsButton);
+        Dispatcher.UIThread.RunJobs();
+        var normal = window.FindControl<TextBox>("EncoderNormalStepInput")!;
+        var alt = window.FindControl<TextBox>("EncoderAltStepInput")!;
+        var control = window.FindControl<TextBox>("EncoderControlStepInput")!;
+        var shift = window.FindControl<TextBox>("EncoderShiftStepInput")!;
+        var disableDataUEncoderTuning = window.FindControl<CheckBox>("DisableEncoderTuningForDataUCheckBox")!;
+        var save = window.FindControl<Button>("SaveEncoderTuningButton")!;
+        var colorSelector = window.FindControl<ComboBox>("TuneColorSelector")!;
+        var tuningGrid = (Grid)normal.Parent!;
+        var colorGrid = (Grid)colorSelector.Parent!;
+        var section = (StackPanel)tuningGrid.Parent!;
+        Assert(ReferenceEquals(section, colorGrid.Parent)
+            && section.Children.IndexOf(tuningGrid) < section.Children.IndexOf(colorGrid),
+            "Encoder precision settings are not above display colors.");
+        Assert(shift.Text == "3000" && normal.Text == "500" && alt.Text == "10" && control.Text == "100"
+            && Grid.GetRow(shift) < Grid.GetRow(normal) && Grid.GetRow(control) < Grid.GetRow(alt),
+            "Encoder step inputs did not show their defaults.");
+        Assert(disableDataUEncoderTuning.IsChecked == false,
+            "The DATA-U encoder tuning checkbox should default to unchecked.");
+        var dividerInput = window.FindControl<NumericUpDown>("EncoderResolutionDividerInput")!;
+        Assert(dividerInput.Value == 100 && dividerInput.Minimum == 10 && dividerInput.Maximum == 1000,
+            "The encoder divider input has incorrect defaults or bounds.");
+        Assert(!dividerInput.ShowButtonSpinner && !dividerInput.AllowSpin,
+            "The encoder divider input should only allow typing, without spinner controls.");
+        dividerInput.Value = 1000;
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.EncoderResolutionDivider == 1000, "The encoder divider input did not update its setting.");
+        var restoredDivider = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(restoredDivider.EncoderResolutionDivider == 1000,
+                "The encoder divider was not restored after restarting.");
+        }
+        finally { restoredDivider.Dispose(); }
+        model.EncoderResolutionDivider = 10;
+        Dispatcher.UIThread.RunJobs();
+        Assert(dividerInput.Value == 10, "The encoder divider input did not reflect the updated setting.");
+        foreach (var invalidDivider in new[] { 9, 1001 })
+        {
+            try
+            {
+                model.EncoderResolutionDivider = invalidDivider;
+                throw new InvalidOperationException("An out-of-range encoder divider was accepted.");
+            }
+            catch (ArgumentOutOfRangeException) { }
+        }
+        shift.Text = "4000";
+        normal.Text = "250";
+        alt.Text = "25";
+        control.Text = "5";
+        Dispatcher.UIThread.RunJobs();
+        Assert(Step(model, false, true) == 100 && Step(model, true, false) == 3000,
+            "Unapplied input changed the active encoder step.");
+        save.Command!.Execute(save.CommandParameter);
+        Assert(!model.HasEncoderTuningSettingsError && File.Exists(settingsPath)
+            && Step(model, false, false) == 250 && Step(model, false, true) == 5
+            && Step(model, true, true) == 25 && Step(model, true, false) == 4000,
+            "Saving did not apply all four encoder steps.");
+        disableDataUEncoderTuning.IsChecked = true;
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.DisableEncoderTuningForDataU,
+            "The DATA-U encoder tuning checkbox did not update its setting.");
+        var restoredDataUSetting = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(restoredDataUSetting.DisableEncoderTuningForDataU,
+                "The DATA-U encoder tuning setting was not restored after restarting.");
+        }
+        finally { restoredDataUSetting.Dispose(); }
+        disableDataUEncoderTuning.IsChecked = false;
+        Dispatcher.UIThread.RunJobs();
+        Assert(!model.DisableEncoderTuningForDataU,
+            "Unchecking the DATA-U encoder tuning option did not restore encoder tuning.");
+        var saved = File.ReadAllText(settingsPath);
+        foreach (var invalid in new[] { "", "0", "-1", "abc", "100001", "999999999" })
+        {
+            model.EncoderControlStepHz = invalid;
+            model.SaveEncoderTuningSettingsCommand.Execute(null);
+            Assert(model.HasEncoderTuningSettingsError && Step(model, false, true) == 5
+                && File.ReadAllText(settingsPath) == saved,
+                $"Invalid encoder step '{invalid}' changed the saved or active settings.");
+        }
+        var restored = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(restored.EncoderShiftStepHz == "4000" && restored.EncoderNormalStepHz == "250"
+                && restored.EncoderAltStepHz == "25" && restored.EncoderControlStepHz == "5"
+                && Step(restored, false, true) == 5 && Step(restored, true, false) == 4000,
+                "Encoder steps were not restored after restarting.");
+        }
+        finally { restored.Dispose(); }
+
+        model.EncoderNormalStepHz = "100000";
+        model.EncoderAltStepHz = "1";
+        model.EncoderControlStepHz = "1";
+        model.EncoderShiftStepHz = "100001";
+        model.SaveEncoderTuningSettingsCommand.Execute(null);
+        Assert(model.HasEncoderTuningSettingsError && Step(model, true, false) == 4000,
+            "Out-of-range fast step was accepted.");
+        model.EncoderShiftStepHz = "1";
+        model.SaveEncoderTuningSettingsCommand.Execute(null);
+        Assert(!model.HasEncoderTuningSettingsError && Step(model, false, false) == 100_000
+            && Step(model, false, true) == 1 && Step(model, true, false) == 1,
+            "Valid step boundaries were rejected.");
+
+        File.WriteAllText(settingsPath, "{\"NormalHz\":100001,\"AltHz\":25,\"AltControlHz\":5}");
+        var invalidSaved = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(invalidSaved.HasEncoderTuningSettingsError && Step(invalidSaved, false, false) == 500,
+                "Invalid saved encoder steps were not reported.");
+        }
+        finally { invalidSaved.Dispose(); }
+
+        var badStore = Activator.CreateInstance(storeType, Path.GetDirectoryName(settingsPath)!)!;
+        var unavailable = CreateModelWithStores(null, badStore);
+        try
+        {
+            unavailable.EncoderNormalStepHz = "250";
+            unavailable.SaveEncoderTuningSettingsCommand.Execute(null);
+            Assert(unavailable.HasEncoderTuningSettingsError && Step(unavailable, false, false) == 500,
+                "A failed settings save changed the active encoder step or was not reported.");
+            unavailable.EncoderResolutionDivider = 250;
+            Assert(unavailable.HasEncoderTuningSettingsError && unavailable.EncoderResolutionDivider == 100,
+                "A failed divider save changed the active divider or was not reported.");
+        }
+        finally { unavailable.Dispose(); }
+    }
+    finally
+    {
+        window.Close();
+        model.Dispose();
+        if (File.Exists(settingsPath)) File.Delete(settingsPath);
+        var directory = Path.GetDirectoryName(settingsPath)!;
+        if (Directory.Exists(directory)) Directory.Delete(directory);
+    }
+    Console.WriteLine("Encoder tuning settings checks passed.");
+    return;
+}
+
+if (args.Contains("--dial-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var stores = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore", "CloseAfterPowerOffSettingsStore" }
+        .Select(name => Activator.CreateInstance(typeof(MainViewModel).Assembly.GetType("FTX1Control.Services." + name)!,
+            Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "settings"))!).ToArray();
+    var model = CreateIsolatedModel(stores);
+    var window = new MainWindow { DataContext = model };
+    var availability = typeof(MainViewModel).GetMethod("SetEncoderAvailability", PrivateInstance)!;
+    var update = typeof(MainViewModel).GetMethod("UpdateEncoderDial", PrivateInstance)!;
+    var refresh = typeof(MainViewModel).GetMethod("RefreshEncoderDial", PrivateInstance)!;
+    var modifierType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
+    var timer = (DispatcherTimer)typeof(MainViewModel).GetField("_encoderDialTimer", PrivateInstance)!.GetValue(model)!;
+    var language = LanguageService.IsEnglish ? 1 : 0;
+    void Update(bool alt, bool control, bool shift, bool other) =>
+        update.Invoke(model, new[] { Enum.ToObject(modifierType,
+            (alt ? 4 : 0) | (control ? 2 : 0) | (shift ? 1 : 0)), (object)other });
+    try
+    {
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        var dial = window.FindControl<TextBlock>("EncoderDialText")!;
+        var clock = window.FindControl<TextBlock>("ClockText")!;
+        availability.Invoke(model, new object[] { false });
+        Assert(!dial.IsVisible && !timer.IsEnabled, "DIAL was visible or polled without an available encoder.");
+        availability.Invoke(model, new object[] { true });
+        Assert(dial.IsVisible && timer.IsEnabled && !model.IsConnected,
+            "DIAL did not appear when the encoder became ready independently of the radio.");
+        Assert(dial.FontSize * 3 == clock.FontSize * 2 && dial.FontWeight == FontWeight.Normal,
+            "DIAL font size or weight was incorrect.");
+        window.Width = 1000;
+        window.UpdateLayout();
+        var footer = (Grid)dial.Parent!;
+        var position = dial.TranslatePoint(new Point(0, 0), footer)!.Value;
+        Assert(Math.Abs(position.X + dial.Bounds.Width / 2 - footer.Bounds.Width / 2) < 1,
+            "DIAL was not centered in the footer.");
+        LanguageService.SetLanguage(0, savePreference: false);
+        refresh.Invoke(model, new object[] { new Func<int, bool>(key => key == 0x11) });
+        Assert(dial.Text == "DIAL: Strojenie wolne", "DIAL did not update from key state without encoder motion.");
+        refresh.Invoke(model, new object[] { new Func<int, bool>(key => key is 0x11 or 0x41) });
+        Assert(dial.Text == "DIAL: Nieaktywne", "DIAL did not detect another key during polling.");
+
+        foreach (var (index, cases) in new[]
+        {
+            (0, new[] { "Strojenie", "Strojenie wolne", "Strojenie precyzyjne", "Strojenie szybkie",
+                "Głośność MAIN", "Głośność SUB", "Nieaktywne" }),
+            (1, new[] { "Tuning", "Slow tuning", "Fine tuning", "Fast tuning",
+                "MAIN volume", "SUB volume", "Inactive" })
+        })
+        {
+            LanguageService.SetLanguage(index, savePreference: false);
+            Update(true, true, true, false);
+            foreach (var (alt, control, shift, other, expected) in new[]
+            {
+                (false, false, false, false, cases[0]),
+                (false, false, false, true, cases[0]),
+                (false, true, false, false, cases[1]),
+                (true, true, false, false, cases[2]),
+                (true, false, false, false, cases[3]),
+                (true, false, true, false, cases[4]),
+                (false, true, true, false, cases[5]),
+                (false, false, true, false, cases[6]),
+                (true, true, true, false, cases[6]),
+                (false, true, true, true, cases[6]),
+                (true, false, false, true, cases[6])
+            })
+            {
+                Update(alt, control, shift, other);
+                Assert(model.EncoderDialText == "DIAL: " + expected,
+                    $"Incorrect DIAL function for Alt={alt}, Ctrl={control}, Shift={shift}, other={other}.");
+                Assert(dial.Text == model.EncoderDialText, "The DIAL footer binding was not updated.");
+            }
+        }
+
+        availability.Invoke(model, new object[] { false });
+        Assert(!dial.IsVisible && !timer.IsEnabled, "DIAL did not hide or stop polling on disconnection.");
+        availability.Invoke(model, new object[] { true });
+        window.Close();
+        Assert(!model.IsEncoderAvailable && !timer.IsEnabled, "DIAL polling was not stopped on disposal.");
+        availability.Invoke(model, new object[] { true });
+        Assert(!model.IsEncoderAvailable && !timer.IsEnabled, "A late HID notification revived a disposed DIAL.");
+    }
+    finally
+    {
+        LanguageService.SetLanguage(language, savePreference: false);
+        window.Close();
+        model.Dispose();
+    }
+    Console.WriteLine("DIAL footer checks passed.");
+    return;
+}
+
 if (args.Contains("--encoder-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -169,8 +708,8 @@ if (args.Contains("--encoder-only"))
     }
 
     var configureDivider = encoderType.GetMethod("ConfigureDivider", BindingFlags.Static | BindingFlags.NonPublic)!;
-    void Configure(FakeEncoderStream stream) =>
-        configureDivider.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None });
+    void Configure(FakeEncoderStream stream, int divider = 100) =>
+        configureDivider.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None, divider });
     var initialConfig = Convert.FromHexString("01006009010064000105000103010401");
     using (var stream = new FakeEncoderStream(initialConfig))
     {
@@ -188,6 +727,110 @@ if (args.Contains("--encoder-only"))
         Configure(stream);
         Assert(stream.Commands.Count == 4 && stream.Commands[3][3] == 2,
             "An already configured divider was unnecessarily rewritten.");
+        foreach (var divider in new[] { 10, 1000 })
+        {
+            Configure(stream, divider);
+            Assert((stream.Config[4] | stream.Config[5] << 8) == divider
+                && stream.Config.AsSpan(6).SequenceEqual(initialConfig.AsSpan(6)),
+                "The requested divider was not encoded or other configuration bytes changed.");
+        }
+    }
+
+    var readProfile = encoderType.GetMethod("TryReadProfile", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var notification = new byte[64];
+    notification[0] = 3;
+    notification[1] = 1;
+    notification[3] = 0x80;
+    notification[7] = 2;
+    notification[8] = 1;
+    notification[63] = FakeEncoderStream.Crc8(notification.AsSpan(1, 62));
+    var profileArgs = new object[] { notification, notification.Length, (byte)0 };
+    Assert((bool)readProfile.Invoke(null, profileArgs)! && (byte)profileArgs[2] == 1,
+        "A MEDIA profile notification was not decoded.");
+    notification[8] = 0;
+    notification[63] = FakeEncoderStream.Crc8(notification.AsSpan(1, 62));
+    Assert((bool)readProfile.Invoke(null, profileArgs)! && (byte)profileArgs[2] == 0,
+        "A CUSTOM profile notification was not decoded.");
+    notification[63] ^= 1;
+    try
+    {
+        readProfile.Invoke(null, profileArgs);
+        throw new InvalidOperationException("A corrupt profile notification was accepted.");
+    }
+    catch (TargetInvocationException exception) when (exception.InnerException is InvalidDataException)
+    {
+    }
+    using (var stream = new FakeEncoderStream(initialConfig))
+    {
+        Assert((byte)configureDivider.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None, 100 })! == 1,
+            "The configured profile was not returned after initialization.");
+    }
+    var processStream = encoderType.GetMethod("ProcessStream", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var readyConfig = (byte[])initialConfig.Clone();
+    readyConfig[4] = 100;
+    readyConfig[15] = 0;
+    byte[] ProfileNotification(byte profile)
+    {
+        var data = new byte[64];
+        data[0] = 3;
+        data[1] = 1;
+        data[3] = 0x80;
+        data[7] = 2;
+        data[8] = profile;
+        data[63] = FakeEncoderStream.Crc8(data.AsSpan(1, 62));
+        return data;
+    }
+    using (var stream = new FakeEncoderStream(readyConfig) { DisconnectWhenEmpty = true })
+    {
+        stream.InputAfterFirstResponse.Add(ProfileNotification(1));
+        stream.InputAfterFirstResponse.Add(ProfileNotification(0));
+        stream.InputAfterFirstResponse.Add(Convert.FromHexString("0101006400000001000000640000000000000019000000"));
+        var availabilityChanges = new List<bool>();
+        var motions = new List<int>();
+        try
+        {
+            processStream.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None,
+                new Action<int>(motions.Add), new Action<bool>(availabilityChanges.Add), new Func<int>(() => 100) });
+            throw new InvalidOperationException("The simulated HID stream did not disconnect.");
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException is IOException)
+        {
+        }
+        Assert(availabilityChanges.SequenceEqual(new[] { true, false, true, false }) && motions.SequenceEqual(new[] { 1 }),
+            "Encoder readiness did not follow configuration, profile switches, and disconnection.");
+    }
+    using (var stream = new FakeEncoderStream(readyConfig) { CorruptResponse = true })
+    {
+        var availabilityChanges = new List<bool>();
+        try
+        {
+            processStream.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None,
+                new Action<int>(_ => { }), new Action<bool>(availabilityChanges.Add), new Func<int>(() => 100) });
+            throw new InvalidOperationException("A corrupt setup response was accepted.");
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException is InvalidDataException)
+        {
+        }
+        Assert(availabilityChanges.Count == 0, "Encoder readiness was announced before configuration succeeded.");
+    }
+    using (var stream = new FakeEncoderStream(readyConfig) { DisconnectWhenEmpty = true })
+    {
+        var divider = 100;
+        var availabilityChanges = new List<bool>();
+        try
+        {
+            processStream.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None,
+                new Action<int>(_ => { }), new Action<bool>(available =>
+                {
+                    availabilityChanges.Add(available);
+                    if (available) divider = 1000;
+                }), new Func<int>(() => divider) });
+            throw new InvalidOperationException("The simulated HID stream did not disconnect.");
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException is IOException) { }
+        Assert((stream.Config[4] | stream.Config[5] << 8) == 1000
+            && availabilityChanges.SequenceEqual(new[] { true, false, true, false }),
+            "Changing the divider while connected did not reconfigure and verify the encoder.");
     }
 
     foreach (var faultyStream in new[]
@@ -229,24 +872,49 @@ if (args.Contains("--encoder-only"))
     Assert(!Read(report, report.Length, out _), "A zero scaled delta was treated as motion.");
 
     var calculate = typeof(MainViewModel).GetMethod("CalculateEncoderFrequency", BindingFlags.Static | BindingFlags.NonPublic)!;
-    var readAlt = typeof(MainViewModel).GetMethod("IsGlobalAltPressed", BindingFlags.Static | BindingFlags.NonPublic)!;
-    Assert(readAlt.Invoke(null, null) is bool, "Global Alt state could not be read.");
-    int Calculate(int frequency, long delta, bool fine = false) =>
-        (int)calculate.Invoke(null, new object[] { frequency, delta, fine })!;
+    var readKey = typeof(MainViewModel).GetMethod("IsGlobalKeyPressed", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var selectStep = typeof(MainViewModel).GetMethod("GetEncoderStepHz", PrivateInstance)!;
+    Assert(readKey.Invoke(null, new object[] { 0x12 }) is bool && readKey.Invoke(null, new object[] { 0x11 }) is bool
+        && readKey.Invoke(null, new object[] { 0x10 }) is bool,
+        "Global Alt, Ctrl, or Shift state could not be read.");
+    var scanOtherKeys = typeof(MainViewModel).GetMethod("HasOtherEncoderKeysPressed", BindingFlags.Static | BindingFlags.NonPublic)!;
+    bool OtherKeys(params int[] pressed) => (bool)scanOtherKeys.Invoke(null,
+        new object[] { new Func<int, bool>(pressed.Contains) })!;
+    Assert(!OtherKeys(0x10, 0x11, 0x12, 0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5)
+        && !OtherKeys(0x01) && !OtherKeys(0x5B, 0x5C) && OtherKeys(0x41) && OtherKeys(0x7B),
+        "Additional keyboard keys or modifier aliases were classified incorrectly.");
+    var model = CreateIsolatedModel();
+    int Step(bool alt, bool control, bool shift = false) =>
+        (int)selectStep.Invoke(model, new object[] { alt, control, shift, false })!;
+    Assert(Step(false, false) == 500 && Step(false, true) == 100
+        && Step(true, false) == 3000 && Step(true, true) == 10
+        && Step(false, false, true) == 0 && Step(true, false, true) == 0
+        && Step(false, true, true) == 0 && Step(true, true, true) == 0,
+        "Default encoder step selection used the wrong modifiers.");
+    int Calculate(int frequency, long delta, bool fine = false, bool control = false, bool shift = false) =>
+        (int)calculate.Invoke(null, new object[] { frequency, delta, Step(fine || shift, fine || control) })!;
     Assert(Calculate(7_100_000, 2) == 7_101_000 && Calculate(7_100_000, -3) == 7_098_500,
         "Encoder tuning did not apply 500 Hz per signed step.");
-    Assert(Calculate(7_100_000, 2, true) == 7_100_200 && Calculate(7_100_000, -3, true) == 7_099_700,
-        "Holding Alt did not apply 100 Hz per signed step.");
+    Assert(Calculate(7_100_000, 2, true) == 7_100_020 && Calculate(7_100_000, -3, true) == 7_099_970,
+        "Holding Ctrl+Alt did not apply 10 Hz per signed step.");
+    Assert(Calculate(7_100_000, 2, false, true) == 7_100_200
+        && Calculate(7_100_000, -3, false, true) == 7_099_700,
+        "Holding Ctrl did not apply 100 Hz per signed step.");
+    Assert(Calculate(7_100_000, 2, false, false, true) == 7_106_000
+        && Calculate(7_100_000, -3, false, false, true) == 7_091_000,
+        "Holding Alt did not apply 3000 Hz per signed step.");
     Assert(Calculate(100, -1) == 0 && Calculate(999_999_900, 1) == 999_999_999,
         "Encoder tuning exceeded the CAT frequency limits.");
-    Assert(Calculate(50, -1, true) == 0 && Calculate(999_999_950, 1, true) == 999_999_999,
+    Assert(Calculate(50, -1, false, true) == 0 && Calculate(999_999_950, 1, false, true) == 999_999_999,
         "Fine tuning exceeded the CAT frequency limits.");
+    Assert(Calculate(5, -1, true) == 0 && Calculate(999_999_995, 1, true) == 999_999_999,
+        "Extra-fine tuning exceeded the CAT frequency limits.");
 
-    var model = CreateIsolatedModel();
     var cancellation = new CancellationTokenSource();
     var semaphore = (SemaphoreSlim)typeof(MainViewModel).GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
     var motion = typeof(MainViewModel).GetMethod("OnEncoderMotion", PrivateInstance)!;
-    void Move(MainViewModel target, int delta, bool fine = false) => motion.Invoke(target, new object[] { delta, fine });
+    void Move(MainViewModel target, int delta, bool fine = false, bool control = false, bool shift = false) =>
+        motion.Invoke(target, new object[] { delta, (int)selectStep.Invoke(target, new object[] { fine || shift, fine || control, false, false })! });
     var pendingChange = typeof(MainViewModel).GetField("_pendingFrequencyChange", PrivateInstance)!;
     var running = typeof(MainViewModel).GetField("_frequencyChangeRunning", PrivateInstance)!;
     (int Vfo, int Frequency)? Pending(MainViewModel target)
@@ -278,16 +946,36 @@ if (args.Contains("--encoder-only"))
         Assert(model.IsMainVfoWarning && !(bool)running.GetValue(model)!,
             "Encoder tuned a VFO blocked by a warning.");
         model.NoiseBlankerLevel = 0;
+        var canTuneEncoderVfo = typeof(MainViewModel).GetMethod("CanTuneEncoderVfo", PrivateInstance)!;
+        model.DisableEncoderTuningForDataU = true;
+        Assert(!(bool)canTuneEncoderVfo.Invoke(model, new object[] { 0 })!,
+            "The DATA-U setting did not disable frequency changes through the encoder.");
+        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        Assert((bool)canTuneEncoderVfo.Invoke(model, new object[] { 0 })!,
+            "The DATA-U setting disabled encoder tuning in a non-DATA-U mode.");
+        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(model, 'C');
+        model.DisableEncoderTuningForDataU = false;
+        Assert((bool)canTuneEncoderVfo.Invoke(model, new object[] { 0 })!,
+            "Unchecking the DATA-U setting did not restore encoder tuning.");
 
         semaphore.Wait();
         Move(model, 2);
         Move(model, 3, true);
         Move(model, -1);
-        Assert((bool)running.GetValue(model)! && Pending(model) == (0, 7_100_800),
+        Assert((bool)running.GetValue(model)! && Pending(model) == (0, 7_100_530),
             "Mixed fine and normal encoder motions were not coalesced for MAIN.");
+        model.DisableEncoderTuningForDataU = true;
+        Assert(Pending(model) is null,
+            "Enabling the DATA-U setting did not discard queued encoder tuning.");
+        model.DisableEncoderTuningForDataU = false;
+        Move(model, 2);
+        Move(model, 3, true);
+        Move(model, -1);
+        Assert(Pending(model) == (0, 7_100_530),
+            "Encoder tuning did not resume from the confirmed frequency after disabling the DATA-U restriction.");
         model.TransmitVfo = 1;
         Move(model, -4, true);
-        Assert(Pending(model) == (1, 145_499_600),
+        Assert(Pending(model) == (1, 145_499_960),
             "Changing TRX VFO did not discard stale pending motion.");
         model.IsTransmitting = true;
         model.IsTransmitting = false;
@@ -322,10 +1010,13 @@ if (args.Contains("--encoder-only"))
     });
     var storeNames = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore",
         "CloseAfterPowerOffSettingsStore", "CallsignSerialSettingsStore" };
+    var encoderSettingsPath = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "encoder.json");
     var constructorArgs = storeNames.Select(name =>
         Activator.CreateInstance(typeof(MainViewModel).Assembly.GetType("FTX1Control.Services." + name)!,
             Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "settings"))!)
-        .Concat(new object[] { fakeWrite }).ToArray();
+        .Concat(new object[] { fakeWrite, Activator.CreateInstance(
+            typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!,
+            encoderSettingsPath)! }).ToArray();
     var connectedModel = (MainViewModel)Activator.CreateInstance(typeof(MainViewModel), PrivateInstance, null, constructorArgs, null)!;
     bool WaitFor(Func<bool> condition)
     {
@@ -350,32 +1041,112 @@ if (args.Contains("--encoder-only"))
         Assert(firstWriteStarted.Wait(TimeSpan.FromSeconds(3)), "The first encoder CAT write did not start.");
         Move(connectedModel, 3, true);
         Move(connectedModel, -1);
-        Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_100_800),
+        Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_100_530),
             "A second CAT command was sent before the first readback.");
         var replacedEntry = connectedModel.SetFrequencyFromUserAsync(0, 7_130_000);
         var replacedWheel = connectedModel.AdjustFrequencyDigitAsync(0, 6, 1);
         Assert(replacedEntry.IsCompleted && Pending(connectedModel) == (0, 7_130_001),
             "Manual and wheel tuning did not replace the queued frequency.");
         Move(connectedModel, -1, true);
-        Assert(replacedWheel.IsCompleted && writes.Count == 1 && Pending(connectedModel) == (0, 7_129_901),
+        Assert(replacedWheel.IsCompleted && writes.Count == 1 && Pending(connectedModel) == (0, 7_129_991),
             "Encoder motion did not replace the queued wheel change.");
+        Move(connectedModel, 2, false, true);
+        Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_130_191),
+            "Extra-fine motion did not replace the pending frequency while waiting for confirmation.");
+        Move(connectedModel, 1, false, false, true);
+        Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_133_191),
+            "Fast motion did not replace the pending frequency while waiting for confirmation.");
+        Move(connectedModel, -1, false, false, true);
+        Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_130_191),
+            "Reverse fast motion did not adjust the queued frequency.");
         releaseFirstWrite.Set();
         Assert(WaitFor(() => writes.Count >= 2 && !(bool)running.GetValue(connectedModel)!),
             "Coalesced encoder motion was not sent.");
-        Assert(writes.ToArray().SequenceEqual(new[] { (0, 7_101_000), (0, 7_129_901) }),
+        Assert(writes.ToArray().SequenceEqual(new[] { (0, 7_101_000), (0, 7_130_191) }),
             "The latest queued frequency was not the only frequency sent after readback.");
 
+        connectedModel.EncoderNormalStepHz = "250";
+        connectedModel.EncoderAltStepHz = "25";
+        connectedModel.EncoderControlStepHz = "5";
+        connectedModel.EncoderShiftStepHz = "4000";
+        connectedModel.SaveEncoderTuningSettingsCommand.Execute(null);
+        Assert(!connectedModel.HasEncoderTuningSettingsError, "Custom encoder settings were not saved.");
         connectedModel.TransmitVfo = 1;
         Move(connectedModel, -1, true);
         Assert(WaitFor(() => writes.Count >= 3 && !(bool)running.GetValue(connectedModel)!),
             "SUB encoder motion was not sent.");
-        Assert(writes.Last() == (1, 145_499_900), "Fine tuning did not follow the current TRX side.");
+        Assert(writes.Last() == (1, 145_499_975), "Custom fine tuning did not follow the current TRX side.");
+        Move(connectedModel, 2, false, false, true);
+        Assert(WaitFor(() => writes.Count >= 4 && !(bool)running.GetValue(connectedModel)!)
+            && writes.Last() == (1, 145_507_975), "Custom fast tuning was not sent to the TRX side.");
+        Move(connectedModel, -1, false, true);
+        Assert(WaitFor(() => writes.Count >= 5 && !(bool)running.GetValue(connectedModel)!)
+            && writes.Last() == (1, 145_507_970), "Custom Ctrl-only tuning was not sent to the TRX side.");
     }
     finally
     {
         releaseFirstWrite.Set();
         connectedModel.Dispose();
+        if (File.Exists(encoderSettingsPath)) File.Delete(encoderSettingsPath);
+        var directory = Path.GetDirectoryName(encoderSettingsPath)!;
+        if (Directory.Exists(directory)) Directory.Delete(directory);
     }
+
+    var volumeWrites = new ConcurrentQueue<(int Vfo, int Level)>();
+    var volumeArgs = constructorArgs.Concat(new object[] { new Action<int, int>((vfo, level) =>
+        volumeWrites.Enqueue((vfo, level))) }).ToArray();
+    var volumeModel = (MainViewModel)Activator.CreateInstance(typeof(MainViewModel), PrivateInstance, null, volumeArgs, null)!;
+    var encoderInput = typeof(MainViewModel).GetMethod("OnEncoderInput", PrivateInstance)!;
+    void Input(int delta, bool alt, bool control, bool shift, bool other) =>
+        encoderInput.Invoke(volumeModel, new object[] { delta, alt, control, shift, other, false });
+    try
+    {
+        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+            .SetValue(volumeModel, new CancellationTokenSource());
+        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(volumeModel, 7_100_000);
+        volumeModel.IsConnected = true;
+        volumeModel.TransmitVfo = 0;
+        volumeModel.MainVolumeLevel = 100;
+        volumeModel.SubVolumeLevel = 200;
+        var frequencyWrites = writes.Count;
+        foreach (var (alt, control, shift, other) in new[]
+        {
+            (true, false, false, true), (false, true, false, true), (false, false, true, true),
+            (false, false, true, false), (true, true, true, false),
+            (true, false, true, true), (false, true, true, true)
+        })
+            Input(1, alt, control, shift, other);
+        Assert(writes.Count == frequencyWrites && volumeWrites.IsEmpty
+            && volumeModel.MainVolumeLevel == 100 && volumeModel.SubVolumeLevel == 200,
+            "An unsupported chord tuned the radio or changed volume.");
+
+        Input(2, true, false, true, false);
+        Input(-3, false, true, true, false);
+        Assert(volumeModel.MainVolumeLevel == 110 && volumeModel.SubVolumeLevel == 185,
+            "Shift+Alt and Shift+Ctrl did not adjust MAIN and SUB independently.");
+        Input(-100, true, false, true, false);
+        Input(100, false, true, true, false);
+        Assert(volumeModel.MainVolumeLevel == 0 && volumeModel.SubVolumeLevel == 255,
+            "Encoder volume did not respect the radio's 0–255 limits.");
+        Assert(WaitFor(() => volumeWrites.Count == 4)
+            && volumeWrites.ToArray().SequenceEqual(new[] { (0, 110), (1, 185), (0, 0), (1, 255) })
+            && writes.Count == frequencyWrites,
+            "Encoder volume did not send the expected MAIN/SUB CAT commands without tuning.");
+        Input(1, false, true, false, false);
+        Assert(WaitFor(() => writes.Count == frequencyWrites + 1 && !(bool)running.GetValue(volumeModel)!)
+            && writes.Last() == (0, 7_100_100), "Ctrl alone did not send the first slow tuning step.");
+        Input(1, true, true, false, false);
+        Assert(WaitFor(() => writes.Count == frequencyWrites + 2 && !(bool)running.GetValue(volumeModel)!)
+            && writes.Last() == (0, 7_100_110), "Ctrl+Alt did not send the fine tuning step.");
+        Input(1, true, false, false, false);
+        Assert(WaitFor(() => writes.Count == frequencyWrites + 3 && !(bool)running.GetValue(volumeModel)!)
+            && writes.Last() == (0, 7_103_110), "Alt alone did not send the fast tuning step.");
+        volumeModel.IsConnected = false;
+        Input(1, true, false, true, false);
+        Assert(volumeModel.MainVolumeLevel == 0 && volumeWrites.Count == 4,
+            "Encoder changed volume while disconnected.");
+    }
+    finally { volumeModel.Dispose(); }
 
     foreach (var throwError in new[] { false, true })
     {
@@ -391,7 +1162,7 @@ if (args.Contains("--encoder-only"))
             return frequency - 500;
         });
         var failureArgs = (object[])constructorArgs.Clone();
-        failureArgs[^1] = failingWrite;
+        failureArgs[5] = failingWrite;
         var failureModel = (MainViewModel)Activator.CreateInstance(typeof(MainViewModel), PrivateInstance, null, failureArgs, null)!;
         try
         {
@@ -912,18 +1683,33 @@ if (args.Contains("--frequency-entry-only"))
 
 static MainViewModel CreateIsolatedModel(params object[] stores) => CreateModelWithCallsignStore(null, stores);
 
-static MainViewModel CreateModelWithCallsignStore(object? callsignStore, params object[] stores)
+static MainViewModel CreateModelWithCallsignStore(object? callsignStore, params object[] stores) =>
+    CreateModelWithStores(callsignStore, null, stores);
+
+static MainViewModel CreateModelWithStores(object? callsignStore, object? encoderStore, params object[] stores)
 {
     var assembly = typeof(MainViewModel).Assembly;
     var names = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore", "CloseAfterPowerOffSettingsStore" };
-    var args = new object[5];
+    var args = new object?[11];
     for (var i = 0; i < names.Length; i++)
     {
         var type = assembly.GetType("FTX1Control.Services." + names[i])!;
-        args[i] = i < stores.Length ? stores[i] : type.GetMethod("CreateDefault")!.Invoke(null, null)!;
+        args[i] = stores.FirstOrDefault(store => type.IsInstanceOfType(store))
+            ?? type.GetMethod("CreateDefault")!.Invoke(null, null)!;
     }
     args[4] = callsignStore ?? Activator.CreateInstance(assembly.GetType("FTX1Control.Services.CallsignSerialSettingsStore")!,
         Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "display.json"))!;
+    args[5] = null;
+    args[6] = encoderStore ?? Activator.CreateInstance(assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!,
+        Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "encoder.json"))!;
+    args[7] = null;
+    args[8] = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.LocalApiSettingsStore")!,
+        Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "local-api.json"))!;
+    args[9] = false;
+    var alarmStoreType = assembly.GetType("FTX1Control.Services.SwrAlarmSettingsStore")!;
+    args[10] = stores.FirstOrDefault(store => alarmStoreType.IsInstanceOfType(store))
+        ?? Activator.CreateInstance(alarmStoreType,
+            Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "swr-alarm.txt"))!;
     return (MainViewModel)Activator.CreateInstance(
         typeof(MainViewModel), PrivateInstance, null, args, null)!;
 }
@@ -1635,11 +2421,32 @@ try
         warningModel.HfPowerWarningLimit = 5;
         Assert(warningModel.IsRfPowerWarning && warningModel.RfPowerOverLimitReading == "+21 W",
             "The minimum limit did not update the power excess.");
+        var warningSerial = typeof(MainViewModel).GetField("_callsignSerial", PrivateInstance)!
+            .GetValue(warningModel)!;
+        var warningAlertText = warningSerial.GetType().GetField("_alertText", PrivateInstance)!;
+        Assert((string?)warningAlertText.GetValue(warningSerial) == "DATA-U TX Power",
+            "The DATA-U power alarm was not displayed.");
         warningModel.HfPowerWarningLimit = 100;
-        Assert(!warningModel.IsRfPowerWarning, "The maximum limit did not clear the warning.");
+        Assert(!warningModel.IsRfPowerWarning && (string?)warningAlertText.GetValue(warningSerial) is null,
+            "The maximum limit did not clear the power warning and alarm.");
+        warningModel.NoiseBlankerLevel = 1;
+        Assert((string?)warningAlertText.GetValue(warningSerial) == " Digi NB DNR",
+            "The DATA-U NB/DNR alarm was not displayed.");
+        warningModel.NoiseBlankerLevel = 0;
+        Assert((string?)warningAlertText.GetValue(warningSerial) is null,
+            "The DATA-U NB/DNR alarm did not clear immediately when disabled.");
+        warningModel.DigitalNoiseReductionLevel = 1;
+        Assert((string?)warningAlertText.GetValue(warningSerial) == " Digi NB DNR",
+            "The DATA-U digital noise reduction alarm was not displayed.");
+        warningModel.DigitalNoiseReductionLevel = 0;
+        Assert((string?)warningAlertText.GetValue(warningSerial) is null,
+            "The DATA-U digital noise reduction alarm did not clear immediately when disabled.");
         warningModel.HfPowerWarningLimit = 5;
+        Assert((string?)warningAlertText.GetValue(warningSerial) == "DATA-U TX Power",
+            "The power alarm did not return when power exceeded the restored limit.");
         warningModel.IsConnected = false;
-        Assert(!warningModel.IsRfPowerWarning, "The warning remained active after disconnecting.");
+        Assert(!warningModel.IsRfPowerWarning && (string?)warningAlertText.GetValue(warningSerial) is null,
+            "The warning or alarm remained active after disconnecting.");
         warningModel.HfPowerWarningLimit = 100;
         typeof(MainViewModel).GetMethod("ClearRadioReadings", PrivateInstance)!.Invoke(warningModel, null);
         Assert(warningModel.RfPowerBarValue == 0, "The power bar was not cleared with the radio readings.");
@@ -1652,6 +2459,11 @@ try
         var updatePower = typeof(MainViewModel).GetMethod("UpdatePowerReading", PrivateInstance)!;
         var updateSwr = typeof(MainViewModel).GetMethod("UpdateSwrReading", PrivateInstance)!;
         var updateAlc = typeof(MainViewModel).GetMethod("UpdateAlcReading", PrivateInstance)!;
+        var callsignSerial = typeof(MainViewModel).GetField("_callsignSerial", PrivateInstance)!
+            .GetValue(meterModel)!;
+        var alertTextField = callsignSerial.GetType().GetField("_alertText", PrivateInstance)!;
+        var alertColorField = callsignSerial.GetType().GetField("_alertColor", PrivateInstance)!;
+        var alertBlinkingField = callsignSerial.GetType().GetField("_alertBlinking", PrivateInstance)!;
         Assert(meterModel.PowerOutputMeterValue is null && meterModel.SwrMeterValue is null
             && meterModel.AlcMeterValue is null, "Meters should not show markers before readings arrive.");
         updateFrequency.Invoke(meterModel, new object[] { 0, 14_000_000 });
@@ -1667,13 +2479,17 @@ try
         updatePower.Invoke(meterModel, new object[] { 97 });
         Assert(meterModel.PowerOutputMeterValue == 20 && meterModel.PowerOutputReading == "20 W",
             "The PO marker did not follow the calibrated power reading.");
+        meterModel.NoiseBlankerLevel = 1;
+        Assert((string?)alertTextField.GetValue(callsignSerial) == " Digi NB DNR",
+            "The orange DATA-U noise alarm was not displayed.");
         updateSwr.Invoke(meterModel, new object[] { 65 });
         Assert(meterModel.SwrMeterValue == 1.5
             && ((ISolidColorBrush)meterModel.SwrIndicatorBrush).Color == Color.FromRgb(233, 239, 237),
             "SWR 1.5 should remain below the orange threshold.");
         updateSwr.Invoke(meterModel, new object[] { 66 });
         Assert(meterModel.SwrMeterValue > 1.5
-            && ((ISolidColorBrush)meterModel.SwrIndicatorBrush).Color == Color.FromRgb(213, 154, 66),
+            && ((ISolidColorBrush)meterModel.SwrIndicatorBrush).Color == Color.FromRgb(213, 154, 66)
+            && (string?)alertTextField.GetValue(callsignSerial) == "HI-SWR",
             "SWR above 1.5 should be orange.");
         updateSwr.Invoke(meterModel, new object[] { 113 });
         Assert(meterModel.SwrMeterValue == 2.0
@@ -1683,6 +2499,49 @@ try
         Assert(meterModel.SwrMeterValue > 2.0
             && ((ISolidColorBrush)meterModel.SwrIndicatorBrush).Color == Color.FromRgb(229, 57, 53),
             "SWR above 2.0 should be red.");
+        Assert(meterModel.SwrAlarmTimeoutSeconds == 15
+            && meterModel.SwrAlarmTimeoutOptions.SequenceEqual(Enumerable.Range(5, 26)),
+            "The SWR alarm timeout defaults or options are incorrect.");
+        var alarmLevelField = typeof(MainViewModel).GetField("_activeSwrAlarmLevel", PrivateInstance)!;
+        var alarmClearTimer = (DispatcherTimer)typeof(MainViewModel)
+            .GetField("_swrAlarmClearTimer", PrivateInstance)!.GetValue(meterModel)!;
+        updateSwr.Invoke(meterModel, new object[] { 144 });
+        Assert(alarmLevelField.GetValue(meterModel)!.ToString() == "Orange",
+            "SWR 2.5 should trigger the steady orange alarm.");
+        updateSwr.Invoke(meterModel, new object[] { 145 });
+        Assert(alarmLevelField.GetValue(meterModel)!.ToString() == "Red",
+            "SWR above 2.5 should trigger the blinking red alarm.");
+        var alertColor = alertColorField.GetValue(callsignSerial)!;
+        Assert((string?)alertTextField.GetValue(callsignSerial) == "HI-SWR"
+            && (byte)alertColor.GetType().GetProperty("Red")!.GetValue(alertColor)! == 0xFF
+            && (byte)alertColor.GetType().GetProperty("Green")!.GetValue(alertColor)! == 0x40
+            && (byte)alertColor.GetType().GetProperty("Blue")!.GetValue(alertColor)! == 0x40
+            && (bool)alertBlinkingField.GetValue(callsignSerial)!,
+            "The red SWR alarm did not take priority over the orange noise alarm.");
+        updateSwr.Invoke(meterModel, new object[] { 65 });
+        Assert(alarmClearTimer.IsEnabled && alarmLevelField.GetValue(meterModel)!.ToString() == "Red",
+            "The alarm did not remain visible during its clear timeout.");
+        meterModel.SwrAlarmTimeoutSeconds = 5;
+        Assert(meterModel.SwrAlarmTimeoutSeconds == 5 && alarmClearTimer.Interval <= TimeSpan.FromSeconds(5),
+            "Changing the alarm timeout did not update the active countdown.");
+        try
+        {
+            meterModel.SwrAlarmTimeoutSeconds = 31;
+            throw new InvalidOperationException("An out-of-range SWR alarm timeout was accepted.");
+        }
+        catch (ArgumentOutOfRangeException) { }
+        var alarmSettingsStore = typeof(MainViewModel).GetField("_swrAlarmSettingsStore", PrivateInstance)!
+            .GetValue(meterModel)!;
+        Assert((int)alarmSettingsStore.GetType().GetMethod("Load")!.Invoke(alarmSettingsStore, null)! == 5,
+            "The selected alarm timeout was not saved.");
+        typeof(MainViewModel).GetMethod("OnSwrAlarmClearTimerTick", PrivateInstance)!
+            .Invoke(meterModel, new object?[] { null, EventArgs.Empty });
+        Assert(alarmLevelField.GetValue(meterModel)!.ToString() == "None"
+            && (string?)alertTextField.GetValue(callsignSerial) == " Digi NB DNR",
+            "The active orange noise alarm did not return when the SWR timeout elapsed.");
+        meterModel.NoiseBlankerLevel = 0;
+        Assert((string?)alertTextField.GetValue(callsignSerial) is null,
+            "The orange noise alarm did not clear immediately after its cause ended.");
         updateAlc.Invoke(meterModel, new object[] { 0 });
         Assert(meterModel.AlcMeterValue == 0 && meterModel.AlcReading == "0%",
             "A zero ALC reading was confused with missing data.");
@@ -2243,6 +3102,8 @@ sealed class FakeEncoderStream : Stream
     public bool CorruptResponse { get; set; }
     public bool IgnoreSetConfig { get; set; }
     public byte Status { get; set; }
+    public bool DisconnectWhenEmpty { get; set; }
+    public List<byte[]> InputAfterFirstResponse { get; } = new();
 
     public FakeEncoderStream(byte[] config) => Config = (byte[])config.Clone();
     public override bool CanRead => true;
@@ -2256,6 +3117,7 @@ sealed class FakeEncoderStream : Stream
 
     public override int Read(byte[] buffer, int offset, int count)
     {
+        if (DisconnectWhenEmpty && _responses.Count == 0) return 0;
         var response = _responses.Dequeue();
         Array.Copy(response, 0, buffer, offset, response.Length);
         return response.Length;
@@ -2289,6 +3151,8 @@ sealed class FakeEncoderStream : Stream
         response[63] = Crc8(response.AsSpan(1, 62));
         if (CorruptResponse) response[63] ^= 1;
         _responses.Enqueue(response);
+        if (Commands.Count == 1)
+            foreach (var input in InputAfterFirstResponse) _responses.Enqueue(input);
     }
 
     public static byte Crc8(ReadOnlySpan<byte> bytes)

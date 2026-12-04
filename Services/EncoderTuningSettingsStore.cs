@@ -1,0 +1,96 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Security;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace FTX1Control.Services;
+
+[Flags]
+internal enum EncoderModifiers
+{
+    None = 0, Shift = 1, Control = 2, Alt = 4, Windows = 8
+}
+
+// Preserve the two slow-stage values stored under their former modifier names.
+internal sealed record EncoderTuningSettings(int NormalHz = 500,
+    [property: JsonPropertyName("AltHz")] int ControlHz = 100,
+    [property: JsonPropertyName("AltControlHz")] int AltHz = 10, int ShiftHz = 3000,
+    EncoderModifiers FastModifiers = EncoderModifiers.Alt,
+    EncoderModifiers SlowModifiers = EncoderModifiers.Control,
+    EncoderModifiers FineModifiers = EncoderModifiers.Control | EncoderModifiers.Alt,
+    EncoderModifiers MainVolumeModifiers = EncoderModifiers.Shift | EncoderModifiers.Alt,
+    EncoderModifiers SubVolumeModifiers = EncoderModifiers.Shift | EncoderModifiers.Control,
+    int EncoderOverrideTimeoutSeconds = 3,
+    bool DisableEncoderTuningForDataU = false,
+    int ResolutionDivider = 100);
+
+internal sealed class EncoderTuningSettingsStore
+{
+    public const int MaximumStepHz = 100_000;
+    private readonly string _path;
+
+    public EncoderTuningSettingsStore(string path) => _path = path;
+
+    public static EncoderTuningSettingsStore CreateDefault() => new(Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "FTX1Control", "encoder-tuning.json"));
+
+    public static bool IsValid(EncoderTuningSettings settings) =>
+        settings.NormalHz is >= 1 and <= MaximumStepHz
+        && settings.AltHz is >= 1 and <= MaximumStepHz
+        && settings.ControlHz is >= 1 and <= MaximumStepHz
+        && settings.ShiftHz is >= 1 and <= MaximumStepHz
+        && settings.EncoderOverrideTimeoutSeconds is >= 1 and <= 10
+        && settings.ResolutionDivider is >= 10 and <= 1000
+        && ValidModifiers(settings);
+
+    private static bool ValidModifiers(EncoderTuningSettings settings)
+    {
+        var modifiers = new[] { settings.FastModifiers, settings.SlowModifiers, settings.FineModifiers,
+            settings.MainVolumeModifiers, settings.SubVolumeModifiers };
+        var assigned = new HashSet<EncoderModifiers>();
+        foreach (var value in modifiers)
+        {
+            if ((value & ~(EncoderModifiers.Shift | EncoderModifiers.Control | EncoderModifiers.Alt | EncoderModifiers.Windows)) != 0
+                || (value != EncoderModifiers.None && !assigned.Add(value)))
+                return false;
+        }
+        return true;
+    }
+
+    public EncoderTuningSettings Load()
+    {
+        string json;
+        try { json = File.ReadAllText(_path); }
+        catch (FileNotFoundException) { return new(); }
+        catch (DirectoryNotFoundException) { return new(); }
+
+        var settings = JsonSerializer.Deserialize<EncoderTuningSettings>(json);
+        if (settings is null || !IsValid(settings))
+            throw new InvalidDataException("Invalid encoder tuning settings.");
+        return settings;
+    }
+
+    public void Save(EncoderTuningSettings settings)
+    {
+        if (!IsValid(settings)) throw new ArgumentException("Invalid encoder tuning settings.", nameof(settings));
+        Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
+        var temporaryPath = $"{_path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temporaryPath, JsonSerializer.Serialize(settings));
+            File.Move(temporaryPath, _path, overwrite: true);
+        }
+        finally
+        {
+            try { File.Delete(temporaryPath); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+            {
+                Trace.TraceError($"Unable to remove temporary encoder tuning settings: {exception}");
+            }
+        }
+    }
+}
