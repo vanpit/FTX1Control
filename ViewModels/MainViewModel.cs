@@ -16,7 +16,6 @@ using FTX1Control.Services;
 using System.IO;
 using System.Globalization;
 using System.Reflection;
-using System.Runtime.InteropServices;
 using System.IO.Ports;
 using System.Text.Json;
 using System.Net;
@@ -4403,11 +4402,8 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    [DllImport("user32.dll")]
-    private static extern short GetAsyncKeyState(int virtualKey);
-
     internal static bool IsGlobalKeyPressed(int virtualKey) =>
-        OperatingSystem.IsWindows() && (GetAsyncKeyState(virtualKey) & 0x8000) != 0;
+        EncoderKeyboardStateTracker.IsPressed(virtualKey);
 
     private static bool HasOtherEncoderKeysPressed(Func<int, bool> isPressed)
     {

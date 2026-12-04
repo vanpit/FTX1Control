@@ -166,6 +166,46 @@ if (args.Contains("--encoder-osd-native-only"))
     return;
 }
 
+if (args.Contains("--encoder-keyboard-native-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The native keyboard check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var window = new Window();
+    window.Show();
+    Dispatcher.UIThread.RunJobs();
+
+    var tracker = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderKeyboardStateTracker")!;
+    var attach = tracker.GetMethod("Attach", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var detach = tracker.GetMethod("Detach", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var updateKeyState = tracker.GetMethod("UpdateKeyState", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var resynchronize = tracker.GetMethod("Resynchronize", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var isRegistered = tracker.GetField("_isRegistered", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var isGlobalKeyPressed = typeof(MainViewModel).GetMethod("IsGlobalKeyPressed", BindingFlags.Static | BindingFlags.NonPublic)!;
+    try
+    {
+        attach.Invoke(null, new object[] { window });
+        Assert((bool)isRegistered.GetValue(null)!, "Background keyboard input registration failed.");
+        updateKeyState.Invoke(null, new object[] { 0xA2, true });
+        Assert((bool)isGlobalKeyPressed.Invoke(null, new object[] { 0x11 })!,
+            "The encoder did not read the tracked background Ctrl state.");
+        resynchronize.Invoke(null, null);
+        updateKeyState.Invoke(null, new object[] { 0xA2, false });
+        Assert(!(bool)isGlobalKeyPressed.Invoke(null, new object[] { 0x11 })!,
+            "The encoder kept a released Ctrl state.");
+        detach.Invoke(null, new object[] { window });
+        Assert(!(bool)isRegistered.GetValue(null)!, "Background keyboard input was not unregistered.");
+    }
+    finally
+    {
+        detach.Invoke(null, new object[] { window });
+        window.Close();
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    Console.WriteLine("Native encoder keyboard checks passed.");
+    return;
+}
+
 if (args.Contains("--cat-log-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -1754,6 +1794,21 @@ if (args.Contains("--encoder-only"))
     report[22] = 0;
     report[7] = report[8] = report[9] = report[10] = 0;
     Assert(!Read(report, report.Length, out _), "A zero scaled delta was treated as motion.");
+
+    var keyboardTracker = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderKeyboardStateTracker")!;
+    var updateKeyState = keyboardTracker.GetMethod("UpdateKeyState", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var isTrackedKeyPressed = keyboardTracker.GetMethod("IsTrackedKeyPressed", BindingFlags.Static | BindingFlags.NonPublic)!;
+    void SetTrackedKey(int virtualKey, bool isDown) => updateKeyState.Invoke(null, new object[] { virtualKey, isDown });
+    bool TrackedKey(int virtualKey) => (bool)isTrackedKeyPressed.Invoke(null, new object[] { virtualKey })!;
+    SetTrackedKey(0xA2, true);
+    SetTrackedKey(0xA3, true);
+    SetTrackedKey(0xA2, false);
+    Assert(TrackedKey(0x11), "Releasing one Ctrl key cleared the other held Ctrl key.");
+    SetTrackedKey(0xA3, false);
+    Assert(!TrackedKey(0x11), "Releasing both Ctrl keys left the generic Ctrl state pressed.");
+    SetTrackedKey(0x41, true);
+    Assert(TrackedKey(0x41), "A non-modifier key state was not retained.");
+    SetTrackedKey(0x41, false);
 
     var calculate = typeof(MainViewModel).GetMethod("CalculateEncoderFrequency", BindingFlags.Static | BindingFlags.NonPublic)!;
     var readKey = typeof(MainViewModel).GetMethod("IsGlobalKeyPressed", BindingFlags.Static | BindingFlags.NonPublic)!;

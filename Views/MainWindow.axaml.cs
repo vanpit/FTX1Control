@@ -66,6 +66,7 @@ public partial class MainWindow : Window
         CatLogScrollViewer.ScrollChanged += OnCatLogScrollChanged;
         Opened += (_, _) =>
         {
+            EncoderKeyboardStateTracker.Attach(this);
             UpdateClock();
             _clockTimer.Start();
             if (_savedWindowPosition is PixelPoint savedPosition)
@@ -75,6 +76,7 @@ public partial class MainWindow : Window
 
             _lastKnownWindowPosition = Position;
         };
+        Activated += (_, _) => EncoderKeyboardStateTracker.Resynchronize();
         _clockTimer.Tick += (_, _) => UpdateClock();
         _encoderModifierTimer.Tick += (_, _) => UpdateEncoderModifierCapture();
         _callSignToastTimer.Tick += (_, _) =>
@@ -134,6 +136,7 @@ public partial class MainWindow : Window
         };
         Closed += (_, _) =>
         {
+            EncoderKeyboardStateTracker.Detach(this);
             _isWindowClosed = true;
             _clockTimer.Stop();
             _callSignToastTimer.Stop();

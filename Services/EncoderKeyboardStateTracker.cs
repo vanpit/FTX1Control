@@ -1,0 +1,308 @@
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using Avalonia.Controls;
+
+namespace FTX1Control.Services;
+
+internal static class EncoderKeyboardStateTracker
+{
+    private const uint RawInput = 0x10000003;
+    private const uint RawInputSink = 0x00000100;
+    private const uint RawInputRemove = 0x00000001;
+    private const uint RawKeyboardType = 1;
+    private const uint MapVirtualKeyScanCodeToVirtualKeyEx = 3;
+    private const uint KeyDown = 0x0100;
+    private const uint KeyUp = 0x0101;
+    private const uint SystemKeyDown = 0x0104;
+    private const uint SystemKeyUp = 0x0105;
+    private const ushort KeyboardE0 = 0x0002;
+    private const uint WmInput = 0x00FF;
+    private const int VirtualKeyShift = 0x10;
+    private const int VirtualKeyControl = 0x11;
+    private const int VirtualKeyAlt = 0x12;
+    private const int VirtualKeyLeftShift = 0xA0;
+    private const int VirtualKeyRightShift = 0xA1;
+    private const int VirtualKeyLeftControl = 0xA2;
+    private const int VirtualKeyRightControl = 0xA3;
+    private const int VirtualKeyLeftAlt = 0xA4;
+    private const int VirtualKeyRightAlt = 0xA5;
+    private const int VirtualKeyLeftWindows = 0x5B;
+    private const int VirtualKeyRightWindows = 0x5C;
+
+    private static readonly object Gate = new();
+    private static readonly bool[] KeyDownStates = new bool[256];
+    private static TopLevel? _topLevel;
+    private static Win32Properties.CustomWndProcHookCallback? _windowProcedureHook;
+    private static bool _isRegistered;
+
+    internal static bool IsPressed(int virtualKey)
+    {
+        if (!OperatingSystem.IsWindows() || (uint)virtualKey >= KeyDownStates.Length)
+            return false;
+
+        lock (Gate)
+        {
+            if (_isRegistered)
+                return KeyDownStates[virtualKey];
+        }
+
+        return (GetAsyncKeyState(virtualKey) & 0x8000) != 0;
+    }
+
+    internal static bool IsTrackedKeyPressed(int virtualKey)
+    {
+        if ((uint)virtualKey >= KeyDownStates.Length)
+            return false;
+
+        lock (Gate)
+            return KeyDownStates[virtualKey];
+    }
+
+    internal static void UpdateKeyState(int virtualKey, bool isDown)
+    {
+        if ((uint)virtualKey >= KeyDownStates.Length)
+            return;
+
+        lock (Gate)
+            SetKeyDown(virtualKey, isDown);
+    }
+
+    internal static void Resynchronize()
+    {
+        lock (Gate)
+        {
+            if (_isRegistered)
+                ReadInitialState();
+        }
+    }
+
+    internal static void Attach(TopLevel topLevel)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var platformHandle = topLevel.TryGetPlatformHandle();
+        if (platformHandle?.HandleDescriptor != "HWND")
+            return;
+
+        lock (Gate)
+        {
+            if (ReferenceEquals(_topLevel, topLevel))
+                return;
+
+            DetachLocked();
+            ReadInitialState();
+
+            _windowProcedureHook = OnWindowMessage;
+            Win32Properties.AddWndProcHookCallback(topLevel, _windowProcedureHook);
+
+            var device = new RawInputDevice
+            {
+                UsagePage = 0x01,
+                Usage = 0x06,
+                Flags = RawInputSink,
+                Target = platformHandle.Handle
+            };
+            Marshal.SetLastPInvokeError(0);
+            if (!RegisterRawInputDevices(new[] { device }, 1, (uint)Marshal.SizeOf<RawInputDevice>()))
+            {
+                var exception = new Win32Exception(Marshal.GetLastPInvokeError());
+                Win32Properties.RemoveWndProcHookCallback(topLevel, _windowProcedureHook);
+                _windowProcedureHook = null;
+                Array.Clear(KeyDownStates);
+                Trace.TraceError($"Unable to register background keyboard input: {exception}");
+                return;
+            }
+
+            _topLevel = topLevel;
+            _isRegistered = true;
+        }
+    }
+
+    internal static void Detach(TopLevel topLevel)
+    {
+        lock (Gate)
+        {
+            if (ReferenceEquals(_topLevel, topLevel))
+                DetachLocked();
+        }
+    }
+
+    private static void DetachLocked()
+    {
+        if (_topLevel is not null)
+        {
+            var device = new RawInputDevice
+            {
+                UsagePage = 0x01,
+                Usage = 0x06,
+                Flags = RawInputRemove,
+                Target = IntPtr.Zero
+            };
+            Marshal.SetLastPInvokeError(0);
+            if (!RegisterRawInputDevices(new[] { device }, 1, (uint)Marshal.SizeOf<RawInputDevice>()))
+            {
+                Trace.TraceError($"Unable to unregister background keyboard input: {new Win32Exception(Marshal.GetLastPInvokeError())}");
+            }
+
+            if (_windowProcedureHook is not null)
+                Win32Properties.RemoveWndProcHookCallback(_topLevel, _windowProcedureHook);
+        }
+
+        _topLevel = null;
+        _windowProcedureHook = null;
+        _isRegistered = false;
+        Array.Clear(KeyDownStates);
+    }
+
+    private static IntPtr OnWindowMessage(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam,
+        ref bool handled)
+    {
+        if (message == WmInput)
+        {
+            try
+            {
+                ProcessRawKeyboardInput(lParam);
+            }
+            catch (Exception exception)
+            {
+                Trace.TraceError($"Unable to process background keyboard input: {exception}");
+            }
+        }
+
+        return IntPtr.Zero;
+    }
+
+    private static void ProcessRawKeyboardInput(IntPtr rawInputHandle)
+    {
+        var headerSize = (uint)Marshal.SizeOf<RawInputHeader>();
+        uint size = 0;
+        Marshal.SetLastPInvokeError(0);
+        if (GetRawInputData(rawInputHandle, RawInput, IntPtr.Zero, ref size, headerSize) == uint.MaxValue)
+            throw new Win32Exception(Marshal.GetLastPInvokeError());
+
+        var minimumSize = headerSize + (uint)Marshal.SizeOf<RawKeyboard>();
+        if (size < minimumSize)
+            throw new InvalidDataException("The operating system returned an incomplete raw keyboard input report.");
+
+        var buffer = Marshal.AllocHGlobal(checked((int)size));
+        try
+        {
+            Marshal.SetLastPInvokeError(0);
+            var bytesRead = GetRawInputData(rawInputHandle, RawInput, buffer, ref size, headerSize);
+            if (bytesRead == uint.MaxValue)
+                throw new Win32Exception(Marshal.GetLastPInvokeError());
+            if (bytesRead < minimumSize)
+                throw new InvalidDataException("The operating system returned an incomplete raw keyboard input report.");
+
+            var header = Marshal.PtrToStructure<RawInputHeader>(buffer);
+            if (header.Type != RawKeyboardType)
+                return;
+            if (header.Size < minimumSize || header.Size > bytesRead)
+                throw new InvalidDataException("The operating system returned an invalid raw keyboard input report size.");
+
+            var keyboard = Marshal.PtrToStructure<RawKeyboard>(IntPtr.Add(buffer, (int)headerSize));
+            var isDown = keyboard.Message is KeyDown or SystemKeyDown;
+            if (!isDown && keyboard.Message is not (KeyUp or SystemKeyUp))
+                return;
+
+            var virtualKey = NormalizeVirtualKey(keyboard);
+            if (virtualKey is >= 0 and < 256)
+                UpdateKeyState(virtualKey, isDown);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
+    private static int NormalizeVirtualKey(RawKeyboard keyboard)
+    {
+        var virtualKey = keyboard.VirtualKey;
+        if (virtualKey == VirtualKeyShift)
+        {
+            var mappedKey = MapVirtualKey(keyboard.MakeCode, MapVirtualKeyScanCodeToVirtualKeyEx);
+            if (mappedKey is VirtualKeyLeftShift or VirtualKeyRightShift)
+                return (int)mappedKey;
+        }
+        else if (virtualKey == VirtualKeyControl)
+        {
+            return (keyboard.Flags & KeyboardE0) != 0 ? VirtualKeyRightControl : VirtualKeyLeftControl;
+        }
+        else if (virtualKey == VirtualKeyAlt)
+        {
+            return (keyboard.Flags & KeyboardE0) != 0 ? VirtualKeyRightAlt : VirtualKeyLeftAlt;
+        }
+
+        return virtualKey;
+    }
+
+    private static void ReadInitialState()
+    {
+        Array.Clear(KeyDownStates);
+        for (var virtualKey = 0x08; virtualKey <= 0xFE; virtualKey++)
+            KeyDownStates[virtualKey] = (GetAsyncKeyState(virtualKey) & 0x8000) != 0;
+        RefreshModifierAliases();
+    }
+
+    private static void SetKeyDown(int virtualKey, bool isDown)
+    {
+        KeyDownStates[virtualKey] = isDown;
+        RefreshModifierAliases();
+    }
+
+    private static void RefreshModifierAliases()
+    {
+        KeyDownStates[VirtualKeyShift] =
+            KeyDownStates[VirtualKeyLeftShift] || KeyDownStates[VirtualKeyRightShift];
+        KeyDownStates[VirtualKeyControl] =
+            KeyDownStates[VirtualKeyLeftControl] || KeyDownStates[VirtualKeyRightControl];
+        KeyDownStates[VirtualKeyAlt] =
+            KeyDownStates[VirtualKeyLeftAlt] || KeyDownStates[VirtualKeyRightAlt];
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern short GetAsyncKeyState(int virtualKey);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool RegisterRawInputDevices(RawInputDevice[] devices, uint deviceCount, uint structureSize);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint GetRawInputData(IntPtr rawInput, uint command, IntPtr data, ref uint size, uint headerSize);
+
+    [DllImport("user32.dll", EntryPoint = "MapVirtualKeyW")]
+    private static extern uint MapVirtualKey(uint code, uint mapType);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RawInputDevice
+    {
+        public ushort UsagePage;
+        public ushort Usage;
+        public uint Flags;
+        public IntPtr Target;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RawInputHeader
+    {
+        public uint Type;
+        public uint Size;
+        public IntPtr Device;
+        public UIntPtr WParam;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RawKeyboard
+    {
+        public ushort MakeCode;
+        public ushort Flags;
+        public ushort Reserved;
+        public ushort VirtualKey;
+        public uint Message;
+        public uint ExtraInformation;
+    }
+}
