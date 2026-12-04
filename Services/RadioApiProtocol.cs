@@ -112,6 +112,21 @@ internal static class RadioApiProtocol
             changed.Add("encoder", current.Encoder);
         }
 
+        if (previous.Split != current.Split)
+        {
+            changed.Add("split", current.Split);
+        }
+
+        if (previous.MainVfo != current.MainVfo)
+        {
+            changed.Add("mainVfo", current.MainVfo);
+        }
+
+        if (previous.SubVfo != current.SubVfo)
+        {
+            changed.Add("subVfo", current.SubVfo);
+        }
+
         return changed.Count == 0
             ? null
             : new { type = "state.changed", protocolVersion = Version, data = changed };
@@ -150,7 +165,7 @@ internal static class RadioApiProtocol
                 return Error(GetRequestId(root), "invalid_message", "type must be a string.");
             }
 
-            if (type is not ("ping" or "get.state" or "get.encoderFunctions" or "get.encoderOverride" or "command"))
+            if (type is not ("ping" or "get.state" or "get.split" or "get.encoderFunctions" or "get.encoderOverride" or "command"))
             {
                 return Error(GetRequestId(root), "unsupported_message", $"Message type '{type}' is not supported.");
             }
@@ -185,6 +200,21 @@ internal static class RadioApiProtocol
                         success = true,
                         data = state
                     }, requestId);
+                }
+                case "get.split":
+                {
+                    var outcome = await controller.ReadSplitAsync();
+                    return outcome.Success && outcome.Split is bool split
+                        ? new RadioApiRequestResult(new
+                        {
+                            type = "response",
+                            protocolVersion = Version,
+                            requestId,
+                            success = true,
+                            data = new { split }
+                        }, requestId)
+                        : Error(requestId, outcome.ErrorCode ?? "radio_communication_error",
+                            outcome.ErrorMessage ?? "The radio did not report its SPLIT state.");
                 }
                 case "get.encoderFunctions":
                 {
@@ -224,13 +254,27 @@ internal static class RadioApiProtocol
     {
         if (outcome.Success)
         {
+            var data = new Dictionary<string, object?>();
+            if (outcome.TxPowerWatts is int watts)
+            {
+                data["txPowerWatts"] = watts;
+            }
+            if (outcome.Split is bool split)
+            {
+                data["split"] = split;
+            }
+            if (outcome.MainSubSwapped is bool swapped)
+            {
+                data["mainSubSwapped"] = swapped;
+            }
+
             return new
             {
                 type = "command.result",
                 protocolVersion = Version,
                 requestId,
                 success = true,
-                data = new { txPowerWatts = outcome.TxPowerWatts }
+                data = data.Count == 0 ? new Dictionary<string, object?> { ["txPowerWatts"] = outcome.TxPowerWatts } : data
             };
         }
 
@@ -249,6 +293,10 @@ internal static class RadioApiProtocol
         if (outcome.TxPowerWatts is int actual)
         {
             response["data"] = new { txPowerWatts = actual };
+        }
+        else if (outcome.Split is bool split)
+        {
+            response["data"] = new { split };
         }
 
         return response;
@@ -308,6 +356,28 @@ internal static class RadioApiProtocol
                 : Error(requestId, outcome.ErrorCode ?? "radio_busy", outcome.ErrorMessage ?? "The encoder override could not be cleared.");
         }
 
+        if (command == "split.set")
+        {
+            if (!root.TryGetProperty("value", out var splitValue)
+                || splitValue.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                return Error(requestId, "invalid_value", "value must be a boolean SPLIT state.");
+            }
+
+            return await StartCommandAsync(requestId, command,
+                () => controller.StartSetSplitAsync(splitValue.GetBoolean()));
+        }
+
+        if (command == "split.toggle")
+        {
+            return await StartCommandAsync(requestId, command, controller.StartToggleSplitAsync);
+        }
+
+        if (command == "vfo.swap")
+        {
+            return await StartCommandAsync(requestId, command, controller.StartSwapMainSubAsync);
+        }
+
         if (command != "tx.power.set")
         {
             return Error(requestId, "unsupported_command", $"Command '{command}' is not supported.");
@@ -328,6 +398,34 @@ internal static class RadioApiProtocol
 
         Trace.TraceInformation($"Local radio API command received: {command} = {watts} W, request {requestId}.");
         var start = await controller.StartSetTxPowerAsync(watts);
+        if (!start.Accepted)
+        {
+            return Error(requestId, start.ErrorCode ?? "radio_busy",
+                start.ErrorMessage ?? "The application could not start the command.");
+        }
+
+        if (start.Completion is null)
+        {
+            return Error(requestId, "radio_busy", "The application did not start the command.");
+        }
+
+        return new RadioApiRequestResult(new
+        {
+            type = "response",
+            protocolVersion = Version,
+            requestId,
+            success = true,
+            data = new { status = "accepted" }
+        }, requestId, start.Completion);
+    }
+
+    private static async Task<RadioApiRequestResult> StartCommandAsync(
+        string requestId,
+        string command,
+        Func<Task<RadioApiCommandStart>> startCommand)
+    {
+        Trace.TraceInformation($"Local radio API command received: {command}, request {requestId}.");
+        var start = await startCommand();
         if (!start.Accepted)
         {
             return Error(requestId, start.ErrorCode ?? "radio_busy",

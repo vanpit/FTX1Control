@@ -275,6 +275,56 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
+    public bool ReadSplitState()
+    {
+        lock (_sync)
+        {
+            var response = Query("ST;");
+            if (!TryParseSplitState(response, out var isSplit))
+            {
+                throw new InvalidDataException($"Unexpected CAT SPLIT response: {response};");
+            }
+
+            return isSplit;
+        }
+    }
+
+    public bool SetSplitState(bool isSplit)
+    {
+        lock (_sync)
+        {
+            var serialPort = GetOpenPort();
+            var command = isSplit ? "ST1;" : "ST0;";
+            LogFrame("TX", command);
+            serialPort.Write(command);
+            return ReadSplitState();
+        }
+    }
+
+    public void SwapMainSub()
+    {
+        lock (_sync)
+        {
+            var serialPort = GetOpenPort();
+            LogFrame("TX", "SV;");
+            serialPort.Write("SV;");
+        }
+    }
+
+    public static bool TryParseSplitState(string response, out bool isSplit)
+    {
+        isSplit = false;
+        if (response.Length != 3
+            || !response.StartsWith("ST", StringComparison.OrdinalIgnoreCase)
+            || response[2] is not ('0' or '1'))
+        {
+            return false;
+        }
+
+        isSplit = response[2] == '1';
+        return true;
+    }
+
     public void RequestRfPower()
     {
         lock (_sync)

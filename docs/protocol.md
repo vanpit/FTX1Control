@@ -98,7 +98,18 @@ The full state message is:
   "data": {
     "radioConnected": true,
     "txPowerWatts": 25,
-    "maxTxPowerWatts": 50
+    "maxTxPowerWatts": 50,
+    "split": false,
+    "mainVfo": {
+      "frequencyHz": 7100000,
+      "modeCode": "C",
+      "isMemoryMode": false
+    },
+    "subVfo": {
+      "frequencyHz": 145500000,
+      "modeCode": "2",
+      "isMemoryMode": false
+    }
   }
 }
 ```
@@ -109,6 +120,12 @@ transmit power, or `null` if it is not currently known (including while
 disconnected). `maxTxPowerWatts` is the maximum currently allowed by the radio
 for its active transmit band and applicable mode/configuration, or `null` when
 it cannot be reliably determined. It is not a general hardware maximum.
+
+`split` is the latest radio-confirmed SPLIT state. `mainVfo` and `subVfo`
+contain the latest CAT-confirmed frequency in whole hertz, CAT mode code, and
+VFO/Memory mode. Their members may be `null` when not known. `split` remains a
+boolean; while disconnected it retains the last confirmed value until another
+radio reading is available.
 
 These fields describe the configured RF transmit power in watts. They are
 distinct from the instantaneous output power (`PO`) meter, which is not part
@@ -128,6 +145,40 @@ same names and meanings as the full state:
 }
 ```
 
+For example, a confirmed SPLIT change is broadcast as:
+
+```json
+{
+  "type": "state.changed",
+  "protocolVersion": "1.0",
+  "data": {
+    "split": true
+  }
+}
+```
+
+After `vfo.swap`, changed CAT-confirmed VFO values are included in this same
+notification:
+
+```json
+{
+  "type": "state.changed",
+  "protocolVersion": "1.0",
+  "data": {
+    "mainVfo": {
+      "frequencyHz": 145500000,
+      "modeCode": "2",
+      "isMemoryMode": false
+    },
+    "subVfo": {
+      "frequencyHz": 7100000,
+      "modeCode": "C",
+      "isMemoryMode": false
+    }
+  }
+}
+```
+
 Notifications describe observed, confirmed application/radio state, not a
 client's requested value. They are broadcast for changes originating from the
 radio's panel, the FTX1Control UI, this API, or another application mechanism.
@@ -136,6 +187,10 @@ Clients should merge `state.changed.data` into their last full snapshot.
 ## 5. Client messages and available operations
 
 After `hello.ack`, clients may send:
+
+The CAT commands used by these operations follow Yaesu's [FTX-1 Series CAT
+Operation Reference Manual (2508-C)](https://www.yaesu.com/Files/4CB893D7-1018-01AF-FA97E9E9AD48B50C/FTX-1_CAT_OM_ENG_2508-C.pdf):
+`ST;` reads SPLIT, `ST0;`/`ST1;` set it, and `SV;` swaps MAIN and SUB.
 
 ### 5.1 Read current state
 
@@ -150,7 +205,128 @@ After `hello.ack`, clients may send:
 The response is a `response` with `success: true` and a full state in
 `data`, using the same fields as the initial `state` message.
 
-### 5.2 Set configured transmit power
+### 5.2 Read current SPLIT state
+
+```json
+{
+  "type": "get.split",
+  "protocolVersion": "1.0",
+  "requestId": "split-read-1"
+}
+```
+
+The server reads `ST;` from the radio and returns the confirmed value:
+
+```json
+{
+  "type": "response",
+  "protocolVersion": "1.0",
+  "requestId": "split-read-1",
+  "success": true,
+  "data": {
+    "split": true
+  }
+}
+```
+
+If the radio is disconnected or the CAT read fails, the request returns an
+error instead of returning a cached value as current. `get.state` includes the
+latest periodically observed `split` value.
+
+### 5.3 Swap MAIN and SUB
+
+```json
+{
+  "type": "command",
+  "protocolVersion": "1.0",
+  "requestId": "swap-1",
+  "command": "vfo.swap"
+}
+```
+
+The command has no parameters. The server sends CAT `SV;`, then reads the
+updated CAT state of both VFOs from the radio before completing the operation.
+An accepted command first receives:
+
+```json
+{
+  "type": "response",
+  "protocolVersion": "1.0",
+  "requestId": "swap-1",
+  "success": true,
+  "data": {
+    "status": "accepted"
+  }
+}
+```
+
+When the radio has returned the refreshed VFO state, the terminal result is:
+
+```json
+{
+  "type": "command.result",
+  "protocolVersion": "1.0",
+  "requestId": "swap-1",
+  "success": true,
+  "data": {
+    "mainSubSwapped": true
+  }
+}
+```
+
+The server broadcasts changed `mainVfo` and `subVfo` values in `state.changed`
+to every connected client. A failed CAT write or readback produces an
+unsuccessful `command.result`; the application does not report a successful
+swap based only on a local model update.
+
+### 5.4 Set or toggle SPLIT
+
+`split.set` takes a JSON boolean `value`:
+
+```json
+{
+  "type": "command",
+  "protocolVersion": "1.0",
+  "requestId": "split-set-1",
+  "command": "split.set",
+  "value": true
+}
+```
+
+`split.toggle` takes no value and is based on the latest confirmed radio state:
+
+```json
+{
+  "type": "command",
+  "protocolVersion": "1.0",
+  "requestId": "split-toggle-1",
+  "command": "split.toggle"
+}
+```
+
+The server sends `ST1;` or `ST0;` as appropriate, then verifies execution with
+`ST;`. Accepted operations receive a `response` with `data.status` equal to
+`"accepted"`, followed by one terminal `command.result`:
+
+```json
+{
+  "type": "command.result",
+  "protocolVersion": "1.0",
+  "requestId": "split-set-1",
+  "success": true,
+  "data": {
+    "split": true
+  }
+}
+```
+
+The verified state is also sent in `state.changed` to all synchronized clients
+whenever it differs from the previous confirmed state, including changes made
+directly on the radio. A mismatch between requested and read-back state returns
+`split_not_applied` and includes the actual `data.split`. No operation is queued
+while disconnected.
+
+### 5.5 Set configured transmit power
 
 ```json
 {
@@ -206,7 +382,7 @@ and includes the confirmed `txPowerWatts` in `data`. A corresponding
 `state.changed` notification is broadcast whenever the actual confirmed power
 changes, including when a command fails to set the requested value.
 
-### 5.3 Heartbeat
+### 5.6 Heartbeat
 
 Clients must send a `ping` at least once every 20 seconds, including while
 otherwise idle:
@@ -236,13 +412,14 @@ Version 1 error codes are:
 | `unsupported_version` | The protocol version is missing or unsupported. |
 | `unsupported_message` | Message type is not defined by this protocol. |
 | `unsupported_command` | Command name is not supported. |
-| `invalid_value` | `value` is not an integer or is outside the 5–100 W protocol range. |
-| `radio_disconnected` | No radio connection exists; the command was not queued. |
+| `invalid_value` | A value has an invalid type/range, or power is outside the 5–100 W protocol range. |
+| `radio_disconnected` | No radio connection exists; the CAT operation was not queued or read. |
 | `power_limit_exceeded` | Value exceeds the currently applicable radio limit or required limit data is unavailable. |
 | `radio_busy` | The existing application control path cannot safely start the operation now. |
-| `radio_communication_error` | CAT communication failed while setting or reading back the value. |
-| `confirmation_timeout` | No CAT readback confirming the setting arrived before the confirmation timeout. |
+| `radio_communication_error` | CAT communication failed while setting or reading radio state. |
+| `confirmation_timeout` | CAT did not return the required command confirmation or VFO refresh in time. |
 | `power_not_applied` | CAT readback succeeded but reported a different configured power. |
+| `split_not_applied` | CAT readback succeeded but reported a different SPLIT state than requested. |
 
 Malformed messages after synchronization receive `invalid_message` when
 possible. Clients that send an invalid initial handshake, binary messages, or
@@ -258,6 +435,9 @@ application is prepared for the setting to be applied again.
   power, not measured output power.
 * `value` in `tx.power.set`: whole watts (W).
 * `radioConnected`: boolean.
+* `split`: boolean.
+* `mainVfo.frequencyHz` and `subVfo.frequencyHz`: whole hertz (Hz).
+* `mainVfo.modeCode` and `subVfo.modeCode`: CAT mode-code strings.
 
 ## 8. Tymczasowe przypisanie enkodera
 

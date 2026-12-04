@@ -18,7 +18,13 @@ internal static class Program
     {
         await VerifyOccupiedPort();
 
-        var controller = new FakeRadioController(new RadioApiState(true, 20, 100));
+        var controller = new FakeRadioController(new RadioApiState(
+            true,
+            20,
+            100,
+            Split: false,
+            MainVfo: new RadioVfoApiState(7_100_000, 'C', false),
+            SubVfo: new RadioVfoApiState(145_500_000, '2', false)));
         var port = GetAvailablePort();
         var server = new LocalWebSocketServer(controller, port);
         server.Start();
@@ -26,12 +32,15 @@ internal static class Program
         using var first = await ConnectAsync(port, "test-client");
         await VerifyInitialState(first, 20);
         await VerifyCommandsAndStateChanges(first);
+        await VerifySplitAndSwapCommands(first, controller);
         await VerifyEncoderOverrideCommands(first, controller);
         await VerifyRadioPowerLimit(first, controller);
 
         using var second = await ConnectAsync(port, "second-client");
         await VerifyInitialState(second, 25);
         await VerifyMultipleClients(first, second, controller);
+        await VerifyVfoSwapBroadcastToMultipleClients(first, second);
+        await VerifySplitBroadcastToMultipleClients(first, second);
         await VerifyDisconnectedRadio(first, controller);
 
         await second.CloseAsync(WebSocketCloseStatus.NormalClosure, "test complete", CancellationToken.None);
@@ -98,6 +107,7 @@ internal static class Program
         Assert(data.GetProperty("radioConnected").GetBoolean(), "Initial connection state was incorrect.");
         Assert(GetInt(data, "txPowerWatts") == expectedPower, "Initial configured power was incorrect.");
         Assert(GetInt(data, "maxTxPowerWatts") == 100, "Initial maximum power was incorrect.");
+        Assert(!data.GetProperty("split").GetBoolean(), "Initial SPLIT state was incorrect.");
     }
 
     private static async Task VerifyCommandsAndStateChanges(ClientWebSocket client)
@@ -171,6 +181,129 @@ internal static class Program
             "get.state did not return the full current state.");
     }
 
+    private static async Task VerifySplitAndSwapCommands(ClientWebSocket client, FakeRadioController controller)
+    {
+        await SendAsync(client,
+            "{\"type\":\"get.split\",\"protocolVersion\":\"1.0\",\"requestId\":\"split-read\"}");
+        using (var read = await ReceiveAsync(client))
+        {
+            Assert(GetString(read.RootElement, "type") == "response"
+                && read.RootElement.GetProperty("success").GetBoolean()
+                && !read.RootElement.GetProperty("data").GetProperty("split").GetBoolean(),
+                "get.split did not return the current SPLIT value.");
+        }
+
+        await VerifySplitCommand(client, "set-split", "split.set", "\"value\":true", expectedSplit: true);
+        await VerifySplitCommand(client, "toggle-split", "split.toggle", string.Empty, expectedSplit: false);
+
+        controller.IgnoreSplitCommands = true;
+        await SendAsync(client,
+            "{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"split-not-applied\",\"command\":\"split.set\",\"value\":true}");
+        using (var accepted = await ReceiveAsync(client))
+        {
+            Assert(accepted.RootElement.GetProperty("success").GetBoolean()
+                && GetString(accepted.RootElement.GetProperty("data"), "status") == "accepted",
+                "An unconfirmed SPLIT command was not accepted for readback.");
+        }
+        using (var failed = await ReceiveAsync(client))
+        {
+            Assert(GetString(failed.RootElement, "type") == "command.result"
+                && !failed.RootElement.GetProperty("success").GetBoolean()
+                && GetString(failed.RootElement, "error", "code") == "split_not_applied"
+                && !failed.RootElement.GetProperty("data").GetProperty("split").GetBoolean(),
+                "A SPLIT readback mismatch did not return the actual state.");
+        }
+        controller.IgnoreSplitCommands = false;
+
+        await SendAsync(client,
+            "{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"swap-main-sub\",\"command\":\"vfo.swap\"}");
+        var sawAccepted = false;
+        var sawVfoChange = false;
+        var sawResult = false;
+        while (!sawResult)
+        {
+            using var message = await ReceiveAsync(client);
+            var root = message.RootElement;
+            var type = GetString(root, "type");
+            if (type == "response")
+            {
+                Assert(root.GetProperty("success").GetBoolean(), "MAIN/SUB swap was not accepted.");
+                sawAccepted = true;
+            }
+            else if (type == "state.changed")
+            {
+                var data = root.GetProperty("data");
+                if (data.TryGetProperty("mainVfo", out var mainVfo))
+                {
+                    Assert(GetInt(mainVfo, "frequencyHz") == 145_500_000,
+                        "MAIN VFO state was not refreshed from the radio after swap.");
+                    Assert(GetInt(data.GetProperty("subVfo"), "frequencyHz") == 7_100_000,
+                        "SUB VFO state was not refreshed from the radio after swap.");
+                    sawVfoChange = true;
+                }
+            }
+            else if (type == "command.result")
+            {
+                Assert(root.GetProperty("success").GetBoolean()
+                    && root.GetProperty("data").GetProperty("mainSubSwapped").GetBoolean(),
+                    "MAIN/SUB swap did not return a confirmed result.");
+                sawResult = true;
+            }
+        }
+
+        Assert(sawAccepted && sawVfoChange, "MAIN/SUB swap did not report acceptance and updated radio state.");
+        Assert(controller.State.MainVfo?.FrequencyHz == 145_500_000
+            && controller.State.SubVfo?.FrequencyHz == 7_100_000,
+            "The fake radio did not retain the swapped VFO state.");
+
+        await SendAsync(client,
+            "{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"invalid-split\",\"command\":\"split.set\",\"value\":\"true\"}");
+        using var invalid = await ReceiveAsync(client);
+        Assert(GetString(invalid.RootElement, "error", "code") == "invalid_value",
+            "split.set accepted a non-boolean value.");
+    }
+
+    private static async Task VerifySplitCommand(
+        ClientWebSocket client,
+        string requestId,
+        string command,
+        string value,
+        bool expectedSplit)
+    {
+        var parameter = value.Length == 0 ? string.Empty : $",{value}";
+        await SendAsync(client,
+            $"{{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"{requestId}\",\"command\":\"{command}\"{parameter}}}");
+        var sawAccepted = false;
+        var sawStateChange = false;
+        var sawResult = false;
+        while (!sawResult)
+        {
+            using var message = await ReceiveAsync(client);
+            var root = message.RootElement;
+            var type = GetString(root, "type");
+            if (type == "response")
+            {
+                Assert(root.GetProperty("success").GetBoolean(), $"{command} was not accepted.");
+                sawAccepted = true;
+            }
+            else if (type == "state.changed" && root.GetProperty("data").TryGetProperty("split", out var split))
+            {
+                Assert(split.GetBoolean() == expectedSplit, $"{command} broadcast the incorrect SPLIT state.");
+                sawStateChange = true;
+            }
+            else if (type == "command.result")
+            {
+                Assert(root.GetProperty("success").GetBoolean()
+                    && root.GetProperty("data").GetProperty("split").GetBoolean() == expectedSplit,
+                    $"{command} did not return the confirmed SPLIT state.");
+                sawResult = true;
+            }
+        }
+
+        Assert(sawAccepted && sawStateChange,
+            $"{command} did not report acceptance and broadcast the changed SPLIT state.");
+    }
+
     private static async Task VerifyEncoderOverrideCommands(ClientWebSocket client, FakeRadioController controller)
     {
         await SendAsync(client,
@@ -241,7 +374,7 @@ internal static class Program
 
     private static async Task VerifyRadioPowerLimit(ClientWebSocket client, FakeRadioController controller)
     {
-        controller.SetState(new RadioApiState(true, 25, 25));
+        controller.SetState(controller.State with { TxPowerWatts = 25, MaxTxPowerWatts = 25 });
         using (var stateChange = await ReceiveAsync(client))
         {
             Assert(GetString(stateChange.RootElement, "type") == "state.changed", "Radio power limit change was not published.");
@@ -255,7 +388,7 @@ internal static class Program
         Assert(GetString(response.RootElement, "error", "code") == "power_limit_exceeded",
             "A value above the active radio power limit was not rejected.");
         Assert(controller.State.TxPowerWatts == 25, "An over-limit command changed the configured power.");
-        controller.SetState(new RadioApiState(true, 25, 100));
+        controller.SetState(controller.State with { TxPowerWatts = 25, MaxTxPowerWatts = 100 });
         using var restoredLimit = await ReceiveAsync(client);
         Assert(GetString(restoredLimit.RootElement, "type") == "state.changed"
             && GetInt(restoredLimit.RootElement.GetProperty("data"), "maxTxPowerWatts") == 100,
@@ -272,6 +405,88 @@ internal static class Program
             "{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"shared\",\"command\":\"tx.power.set\",\"value\":30}");
 
         await Task.WhenAll(ReceiveFirstCommandResultAndStateChange(first), ReceiveStateChange(second));
+    }
+
+    private static async Task VerifySplitBroadcastToMultipleClients(ClientWebSocket first, ClientWebSocket second)
+    {
+        await SendAsync(first,
+            "{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"split-broadcast\",\"command\":\"split.set\",\"value\":true}");
+        await Task.WhenAll(ReceiveSplitCommandResultAndStateChange(first), ReceiveSplitStateChange(second));
+    }
+
+    private static async Task VerifyVfoSwapBroadcastToMultipleClients(ClientWebSocket first, ClientWebSocket second)
+    {
+        await SendAsync(first,
+            "{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"swap-broadcast\",\"command\":\"vfo.swap\"}");
+        await Task.WhenAll(ReceiveVfoSwapCommandAndStateChange(first), ReceiveVfoStateChange(second));
+    }
+
+    private static async Task ReceiveVfoSwapCommandAndStateChange(ClientWebSocket client)
+    {
+        var sawChange = false;
+        var sawResult = false;
+        while (!sawChange || !sawResult)
+        {
+            using var message = await ReceiveAsync(client);
+            var root = message.RootElement;
+            var type = GetString(root, "type");
+            if (type == "state.changed" && root.GetProperty("data").TryGetProperty("mainVfo", out var mainVfo))
+            {
+                Assert(GetInt(mainVfo, "frequencyHz") == 7_100_000
+                    && GetInt(root.GetProperty("data").GetProperty("subVfo"), "frequencyHz") == 145_500_000,
+                    "The requesting client received incorrect swapped VFO state.");
+                sawChange = true;
+            }
+            else if (type == "command.result")
+            {
+                Assert(root.GetProperty("success").GetBoolean()
+                    && root.GetProperty("data").GetProperty("mainSubSwapped").GetBoolean(),
+                    "The MAIN/SUB swap did not return a confirmed result.");
+                sawResult = true;
+            }
+        }
+    }
+
+    private static async Task ReceiveVfoStateChange(ClientWebSocket client)
+    {
+        using var message = await ReceiveAsync(client);
+        var data = message.RootElement.GetProperty("data");
+        Assert(GetString(message.RootElement, "type") == "state.changed"
+            && GetInt(data.GetProperty("mainVfo"), "frequencyHz") == 7_100_000
+            && GetInt(data.GetProperty("subVfo"), "frequencyHz") == 145_500_000,
+            "The second client did not receive refreshed VFO state.");
+    }
+
+    private static async Task ReceiveSplitCommandResultAndStateChange(ClientWebSocket client)
+    {
+        var sawChange = false;
+        var sawResult = false;
+        while (!sawChange || !sawResult)
+        {
+            using var message = await ReceiveAsync(client);
+            var root = message.RootElement;
+            var type = GetString(root, "type");
+            if (type == "state.changed" && root.GetProperty("data").TryGetProperty("split", out var split))
+            {
+                Assert(split.GetBoolean(), "The requesting client received an incorrect SPLIT notification.");
+                sawChange = true;
+            }
+            else if (type == "command.result")
+            {
+                Assert(root.GetProperty("success").GetBoolean()
+                    && root.GetProperty("data").GetProperty("split").GetBoolean(),
+                    "The SPLIT command did not return its confirmed state.");
+                sawResult = true;
+            }
+        }
+    }
+
+    private static async Task ReceiveSplitStateChange(ClientWebSocket client)
+    {
+        using var message = await ReceiveAsync(client);
+        Assert(GetString(message.RootElement, "type") == "state.changed"
+            && message.RootElement.GetProperty("data").GetProperty("split").GetBoolean(),
+            "The second client did not receive the confirmed SPLIT notification.");
     }
 
     private static async Task ReceiveFirstCommandResultAndStateChange(ClientWebSocket client)
@@ -308,7 +523,12 @@ internal static class Program
 
     private static async Task VerifyDisconnectedRadio(ClientWebSocket client, FakeRadioController controller)
     {
-        controller.SetState(new RadioApiState(false, null, null));
+        controller.SetState(controller.State with
+        {
+            RadioConnected = false,
+            TxPowerWatts = null,
+            MaxTxPowerWatts = null
+        });
         using (var stateChange = await ReceiveAsync(client))
         {
             Assert(GetString(stateChange.RootElement, "type") == "state.changed", "Radio disconnect was not broadcast.");
@@ -322,7 +542,37 @@ internal static class Program
         Assert(GetString(response.RootElement, "error", "code") == "radio_disconnected",
             "Power command while disconnected was not rejected.");
         Assert(controller.State.TxPowerWatts is null, "A disconnected command changed radio state.");
-        controller.SetState(new RadioApiState(true, 30, 100));
+
+        await SendAsync(client,
+            "{\"type\":\"get.split\",\"protocolVersion\":\"1.0\",\"requestId\":\"offline-split-read\"}");
+        using (var splitRead = await ReceiveAsync(client))
+        {
+            Assert(GetString(splitRead.RootElement, "error", "code") == "radio_disconnected",
+                "get.split returned a value while the radio was disconnected.");
+        }
+
+        await SendAsync(client,
+            "{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"offline-split-toggle\",\"command\":\"split.toggle\"}");
+        using (var splitCommand = await ReceiveAsync(client))
+        {
+            Assert(GetString(splitCommand.RootElement, "error", "code") == "radio_disconnected",
+                "split.toggle was queued while the radio was disconnected.");
+        }
+
+        await SendAsync(client,
+            "{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"offline-swap\",\"command\":\"vfo.swap\"}");
+        using (var swapCommand = await ReceiveAsync(client))
+        {
+            Assert(GetString(swapCommand.RootElement, "error", "code") == "radio_disconnected",
+                "vfo.swap was queued while the radio was disconnected.");
+        }
+
+        controller.SetState(controller.State with
+        {
+            RadioConnected = true,
+            TxPowerWatts = 30,
+            MaxTxPowerWatts = 100
+        });
         using var reconnect = await ReceiveAsync(client);
         Assert(GetString(reconnect.RootElement, "type") == "state.changed", "Radio reconnection was not broadcast.");
     }
@@ -413,6 +663,7 @@ internal static class Program
         public event Action<RadioApiState>? StateChanged;
 
         public RadioApiState State { get; private set; } = initialState;
+        public bool IgnoreSplitCommands { get; set; }
 
         public Task<RadioApiState> GetStateAsync() => Task.FromResult(State);
 
@@ -432,6 +683,56 @@ internal static class Program
             return Task.FromResult(new RadioApiCommandStart(true,
                 Completion: Task.FromResult(new RadioApiCommandOutcome(true, watts))));
         }
+
+        public Task<RadioApiCommandStart> StartSetSplitAsync(bool isSplit)
+        {
+            if (!State.RadioConnected)
+            {
+                return Task.FromResult(new RadioApiCommandStart(false, "radio_disconnected", "No radio connection."));
+            }
+
+            if (IgnoreSplitCommands)
+            {
+                return Task.FromResult(new RadioApiCommandStart(true,
+                    Completion: Task.FromResult(new RadioApiCommandOutcome(false,
+                        ErrorCode: "split_not_applied",
+                        ErrorMessage: "SPLIT readback did not match the request.",
+                        Split: State.Split))));
+            }
+
+            SetState(State with { Split = isSplit });
+            return Task.FromResult(new RadioApiCommandStart(true,
+                Completion: Task.FromResult(new RadioApiCommandOutcome(true, Split: State.Split))));
+        }
+
+        public Task<RadioApiCommandStart> StartToggleSplitAsync()
+        {
+            if (!State.RadioConnected)
+            {
+                return Task.FromResult(new RadioApiCommandStart(false, "radio_disconnected", "No radio connection."));
+            }
+
+            SetState(State with { Split = !State.Split });
+            return Task.FromResult(new RadioApiCommandStart(true,
+                Completion: Task.FromResult(new RadioApiCommandOutcome(true, Split: State.Split))));
+        }
+
+        public Task<RadioApiCommandStart> StartSwapMainSubAsync()
+        {
+            if (!State.RadioConnected)
+            {
+                return Task.FromResult(new RadioApiCommandStart(false, "radio_disconnected", "No radio connection."));
+            }
+
+            SetState(State with { MainVfo = State.SubVfo, SubVfo = State.MainVfo });
+            return Task.FromResult(new RadioApiCommandStart(true,
+                Completion: Task.FromResult(new RadioApiCommandOutcome(true, MainSubSwapped: true))));
+        }
+
+        public Task<RadioApiCommandOutcome> ReadSplitAsync() =>
+            Task.FromResult(State.RadioConnected
+                ? new RadioApiCommandOutcome(true, Split: State.Split)
+                : new RadioApiCommandOutcome(false, ErrorCode: "radio_disconnected", ErrorMessage: "No radio connection."));
 
         public Task<RadioApiCommandOutcome> SetEncoderOverrideAsync(string function)
         {

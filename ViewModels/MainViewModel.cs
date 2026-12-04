@@ -83,8 +83,8 @@ public partial class MainViewModel : ViewModelBase
         "tx.power" => Localize("Moc nadawcza", "Transmit power"),
         "main.volume" => Localize("Głośność MAIN", "MAIN volume"),
         "sub.volume" => Localize("Głośność SUB", "SUB volume"),
-        "main.rfGain" => Localize("RF GAIN MAIN", "RF GAIN MAIN"),
-        "sub.rfGain" => Localize("RF GAIN SUB", "RF GAIN SUB"),
+        "main.rfGain" => Localize("RF gain MAIN", "RF gain MAIN"),
+        "sub.rfGain" => Localize("RF gain SUB", "RF gain SUB"),
         "main.squelch" => Localize("SQUELCH MAIN", "SQUELCH MAIN"),
         "sub.squelch" => Localize("SQUELCH SUB", "SQUELCH SUB"),
         "nb.level" => Localize("Poziom NB", "NB level"),
@@ -270,6 +270,8 @@ public partial class MainViewModel : ViewModelBase
     private int? _subMeterCode;
     private int? _mainFrequencyHz;
     private int? _subFrequencyHz;
+    private bool _isSplit;
+    private int _apiVfoSwapInProgressCount;
     private FrequencyChange? _activeFrequencyChange;
     private FrequencyChange? _pendingFrequencyChange;
     private bool _frequencyChangeRunning;
@@ -1876,6 +1878,7 @@ public partial class MainViewModel : ViewModelBase
                         var vfoModes = _cat.ReadVfoModes();
                         var vfoMemoryModes = _cat.ReadVfoMemoryModes();
                         var audioGains = _cat.ReadAudioGains();
+                        var isSplit = _cat.ReadSplitState();
                         bool? isPeakMeterDetector = null;
                         string? meterDetectorError = null;
                         (int Watts, Dictionary<int, int> Limits, string? Warning)? rfPowerSettings = null;
@@ -1920,7 +1923,7 @@ public partial class MainViewModel : ViewModelBase
                             tuningSpeedError = exception.Message;
                         }
 
-                        return (meters, readings, transmitVfo, vfoModes, vfoMemoryModes, audioGains, isPeakMeterDetector, meterDetectorError, rfPowerSettings, rfPowerError, funcKnobCode, funcKnobError, tuningSpeedCode, tuningSpeedError);
+                        return (meters, readings, transmitVfo, vfoModes, vfoMemoryModes, audioGains, isSplit, isPeakMeterDetector, meterDetectorError, rfPowerSettings, rfPowerError, funcKnobCode, funcKnobError, tuningSpeedCode, tuningSpeedError);
                     });
                     _mainMeterCode = connectionReadings.meters.Main;
                     _subMeterCode = connectionReadings.meters.Sub;
@@ -1934,6 +1937,7 @@ public partial class MainViewModel : ViewModelBase
                         connectionReadings.vfoModes,
                         connectionReadings.vfoMemoryModes,
                         connectionReadings.audioGains);
+                    ApplySplitFromRadio(connectionReadings.isSplit);
                     IsPeakMeterDetector = connectionReadings.isPeakMeterDetector;
                     _rfPowerLimits.Clear();
                     _rfPowerWatts = null;
@@ -2285,6 +2289,7 @@ public partial class MainViewModel : ViewModelBase
     {
         try
         {
+            var nextSplitReadAt = Environment.TickCount64 + 1000;
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -2311,6 +2316,26 @@ public partial class MainViewModel : ViewModelBase
                     finally
                     {
                         _transmitMeterRequestCancellation = null;
+                    }
+                }
+
+                if (Environment.TickCount64 >= nextSplitReadAt && IsConnected)
+                {
+                    nextSplitReadAt = Environment.TickCount64 + 1000;
+                    try
+                    {
+                        ApplySplitFromRadio(await RunCatAsync(_cat.ReadSplitState, cancellationToken));
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested
+                        || _catOperationsCancellation?.IsCancellationRequested == true)
+                    {
+                        throw;
+                    }
+                    catch (Exception exception) when (exception is IOException or TimeoutException
+                        or InvalidOperationException or UnauthorizedAccessException or InvalidDataException
+                        or System.ComponentModel.Win32Exception)
+                    {
+                        SetStatusError($"Nie udało się odczytać stanu SPLIT: {exception.Message}");
                     }
                 }
 
@@ -2523,12 +2548,26 @@ public partial class MainViewModel : ViewModelBase
     {
         Dispatcher.UIThread.Post(() =>
         {
+            if (Volatile.Read(ref _apiVfoSwapInProgressCount) > 0 && IsVfoStateAutoInformation(message))
+            {
+                return;
+            }
+
             if (IsConnected && !_powerOffRequested)
             {
                 ApplyAutoInformation(message);
             }
         });
     }
+
+    private static bool IsVfoStateAutoInformation(string message) =>
+        message.StartsWith("IF", StringComparison.OrdinalIgnoreCase)
+        || message.StartsWith("OI", StringComparison.OrdinalIgnoreCase)
+        || message.StartsWith("FA", StringComparison.OrdinalIgnoreCase)
+        || message.StartsWith("FB", StringComparison.OrdinalIgnoreCase)
+        || message.StartsWith("MD", StringComparison.OrdinalIgnoreCase)
+        || message.StartsWith("VM", StringComparison.OrdinalIgnoreCase)
+        || message.StartsWith("AG", StringComparison.OrdinalIgnoreCase);
 
     private void OnAutoInformationError(Exception exception)
     {
@@ -2642,7 +2681,10 @@ public partial class MainViewModel : ViewModelBase
 
         if (TryParseVfoInformation(message, out var informationVfo, out var informationFrequency, out var informationMode, out var isMemory))
         {
-            return $"{frame} — {Localize("stan VFO", "VFO state")} {(informationVfo == 0 ? "MAIN" : "SUB")}: {FormatFrequency(informationFrequency)}, {GetModeDisplay(informationMode)}, {(isMemory ? "MEM" : "VFO")}";
+            var memoryDisplay = isMemory is bool memoryMode
+                ? memoryMode ? "MEM" : "VFO"
+                : "CAT P";
+            return $"{frame} — {Localize("stan VFO", "VFO state")} {(informationVfo == 0 ? "MAIN" : "SUB")}: {FormatFrequency(informationFrequency)}, {GetModeDisplay(informationMode)}, {memoryDisplay}";
         }
 
         if (CatSerialConnection.TryParseMeterDetector(message, out var isPeak))
@@ -2739,6 +2781,14 @@ public partial class MainViewModel : ViewModelBase
     {
         description = string.Empty;
 
+        if (CatSerialConnection.TryParseSplitState(message, out var isSplit))
+        {
+            description = Localize(
+                $"SPLIT: {(isSplit ? "włączony" : "wyłączony")}",
+                $"SPLIT: {(isSplit ? "on" : "off")}");
+            return true;
+        }
+
         if (message.StartsWith("EX06", StringComparison.OrdinalIgnoreCase)
             && message.Length > 8
             && int.TryParse(message.AsSpan(4, 2), NumberStyles.None, CultureInfo.InvariantCulture, out var group)
@@ -2755,8 +2805,8 @@ public partial class MainViewModel : ViewModelBase
             || message.Equals("FR01", StringComparison.OrdinalIgnoreCase))
         {
             description = Localize(
-                $"VFO odbiorcze: {(message[3] == '0' ? "MAIN" : "SUB")}",
-                $"receive VFO: {(message[3] == '0' ? "MAIN" : "SUB")}");
+                $"tryb odbioru: {(message[3] == '0' ? "podwójny" : "pojedynczy")}",
+                $"receive mode: {(message[3] == '0' ? "dual" : "single")}");
             return true;
         }
 
@@ -2947,6 +2997,17 @@ public partial class MainViewModel : ViewModelBase
                 return;
             }
 
+            if (message.StartsWith("ST", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!CatSerialConnection.TryParseSplitState(message, out var isSplit))
+                {
+                    throw new InvalidDataException($"Nieoczekiwana ramka CAT SPLIT: {message};");
+                }
+
+                ApplySplitFromRadio(isSplit);
+                return;
+            }
+
             if (TryParseTransmitStatus(message, out var isTransmitting))
             {
                 SetTransmitState(isTransmitting);
@@ -3044,8 +3105,7 @@ public partial class MainViewModel : ViewModelBase
             if (message.StartsWith("IF", StringComparison.OrdinalIgnoreCase)
                 || message.StartsWith("OI", StringComparison.OrdinalIgnoreCase))
             {
-                if (!TryParseVfoInformation(message, out var vfo, out var frequency, out var modeCode, out var isMemory)
-                    || GetModeDisplay(modeCode) is not string modeDisplay)
+                if (!TryParseVfoInformation(message, out var vfo, out var frequency, out var modeCode, out var isMemory))
                 {
                     throw new InvalidDataException($"Nieoczekiwana ramka CAT informacji VFO: {message};");
                 }
@@ -3057,8 +3117,14 @@ public partial class MainViewModel : ViewModelBase
                 }
 
                 UpdateFrequency(vfo, frequency);
-                UpdateMode(vfo, modeCode, modeDisplay);
-                UpdateVfoMemoryMode(vfo, isMemory);
+                if (GetModeDisplay(modeCode) is string modeDisplay)
+                {
+                    UpdateMode(vfo, modeCode, modeDisplay);
+                }
+                if (isMemory is bool isMemoryMode)
+                {
+                    UpdateVfoMemoryMode(vfo, isMemoryMode);
+                }
                 if (vfoSwapDetected)
                 {
                     RefreshPinnedFrequencySelections();
@@ -3410,6 +3476,7 @@ public partial class MainViewModel : ViewModelBase
             RefreshAntennaTuning();
         }
         UpdateRfPowerContext();
+        PublishRadioApiStateChanged();
     }
 
     private void ScheduleFrequencyRefresh(int vfo)
@@ -3498,6 +3565,7 @@ public partial class MainViewModel : ViewModelBase
 
         RefreshNoiseWarnings();
         UpdateRfPowerContext();
+        PublishRadioApiStateChanged();
     }
 
     private void UpdateVfoMemoryMode(int vfo, bool isMemory)
@@ -3528,6 +3596,8 @@ public partial class MainViewModel : ViewModelBase
             OnPropertyChanged(nameof(SubVfoModeLabel));
             OnPropertyChanged(nameof(IsSubFrequencyEditable));
         }
+
+        PublishRadioApiStateChanged();
     }
 
     [RelayCommand]
@@ -4347,26 +4417,33 @@ public partial class MainViewModel : ViewModelBase
         out int vfo,
         out int frequencyHz,
         out char modeCode,
-        out bool isMemory)
+        out bool? isMemory)
     {
         vfo = -1;
         frequencyHz = 0;
         modeCode = '\0';
-        isMemory = false;
+        isMemory = null;
         if (message.Length != 29
             || (!message.StartsWith("IF", StringComparison.OrdinalIgnoreCase)
                 && !message.StartsWith("OI", StringComparison.OrdinalIgnoreCase))
             || message[16] is not ('+' or '-')
             || !int.TryParse(message.AsSpan(7, 9), NumberStyles.None, CultureInfo.InvariantCulture, out frequencyHz)
             || GetModeDisplay(message[23]) is null
-            || message[24] is not ('0' or '1'))
+            || (message[24] is not ('0' or '1')
+                && !(message.StartsWith("IF", StringComparison.OrdinalIgnoreCase)
+                    && char.ToUpperInvariant(message[24]) == 'P')))
         {
             return false;
         }
 
         vfo = message.StartsWith("IF", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
         modeCode = char.ToUpperInvariant(message[23]);
-        isMemory = message[24] == '1';
+        isMemory = message[24] switch
+        {
+            '0' => false,
+            '1' => true,
+            _ => null
+        };
         return true;
     }
 
@@ -4495,6 +4572,184 @@ public partial class MainViewModel : ViewModelBase
         PublishRadioApiStateChanged();
     }
 
+    private RadioApiCommandStart StartSetSplitFromApi(bool isSplit)
+    {
+        if (_isDisposed || !IsConnected)
+        {
+            return new RadioApiCommandStart(false, "radio_disconnected",
+                "The radio is not connected; the command was not queued.");
+        }
+
+        return new RadioApiCommandStart(true, Completion: SetSplitFromApiAsync(isSplit));
+    }
+
+    private RadioApiCommandStart StartToggleSplitFromApi()
+    {
+        if (_isDisposed || !IsConnected)
+        {
+            return new RadioApiCommandStart(false, "radio_disconnected",
+                "The radio is not connected; the command was not queued.");
+        }
+
+        return new RadioApiCommandStart(true, Completion: SetSplitFromApiAsync(null));
+    }
+
+    private RadioApiCommandStart StartSwapMainSubFromApi()
+    {
+        if (_isDisposed || !IsConnected)
+        {
+            return new RadioApiCommandStart(false, "radio_disconnected",
+                "The radio is not connected; the command was not queued.");
+        }
+
+        return new RadioApiCommandStart(true, Completion: SwapMainSubFromApiAsync());
+    }
+
+    private async Task<RadioApiCommandOutcome> SetSplitFromApiAsync(bool? requestedSplit)
+    {
+        try
+        {
+            var result = await RunCatAsync(() =>
+            {
+                var target = requestedSplit ?? !_cat.ReadSplitState();
+                return (Target: target, Confirmed: _cat.SetSplitState(target));
+            });
+            ApplySplitFromRadio(result.Confirmed);
+            if (result.Confirmed != result.Target)
+            {
+                SetStatusError($"Radio nie potwierdziło żądanego stanu SPLIT ({result.Target}). Odczytano: {result.Confirmed}.");
+                return new RadioApiCommandOutcome(false, ErrorCode: "split_not_applied",
+                    ErrorMessage: $"The radio confirmed SPLIT={result.Confirmed} instead of the requested state.",
+                    Split: result.Confirmed);
+            }
+
+            return new RadioApiCommandOutcome(true, Split: result.Confirmed);
+        }
+        catch (OperationCanceledException)
+        {
+            return new RadioApiCommandOutcome(false,
+                ErrorCode: IsConnected ? "radio_busy" : "radio_disconnected",
+                ErrorMessage: IsConnected
+                    ? "The operation was interrupted before the radio confirmed SPLIT."
+                    : "The radio disconnected before confirming SPLIT.");
+        }
+        catch (TimeoutException exception)
+        {
+            SetStatusError($"Nie udało się potwierdzić stanu SPLIT: {exception.Message}");
+            return new RadioApiCommandOutcome(false, ErrorCode: "confirmation_timeout",
+                ErrorMessage: "The radio did not confirm the requested SPLIT state before the timeout.");
+        }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            SetStatusError($"Nie udało się ustawić SPLIT: {exception.Message}");
+            return new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
+                ErrorMessage: $"CAT communication failed: {exception.Message}");
+        }
+    }
+
+    private async Task<RadioApiCommandOutcome> ReadSplitFromApiAsync()
+    {
+        if (_isDisposed || !IsConnected)
+        {
+            return new RadioApiCommandOutcome(false, ErrorCode: "radio_disconnected",
+                ErrorMessage: "The radio is not connected.");
+        }
+
+        try
+        {
+            var split = await RunCatAsync(_cat.ReadSplitState);
+            ApplySplitFromRadio(split);
+            return new RadioApiCommandOutcome(true, Split: split);
+        }
+        catch (OperationCanceledException)
+        {
+            return new RadioApiCommandOutcome(false,
+                ErrorCode: IsConnected ? "radio_busy" : "radio_disconnected",
+                ErrorMessage: IsConnected
+                    ? "The SPLIT read was interrupted."
+                    : "The radio disconnected before reporting SPLIT.");
+        }
+        catch (TimeoutException exception)
+        {
+            SetStatusError($"Nie udało się odczytać stanu SPLIT: {exception.Message}");
+            return new RadioApiCommandOutcome(false, ErrorCode: "confirmation_timeout",
+                ErrorMessage: "The radio did not report SPLIT before the timeout.");
+        }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            SetStatusError($"Nie udało się odczytać stanu SPLIT: {exception.Message}");
+            return new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
+                ErrorMessage: $"CAT communication failed: {exception.Message}");
+        }
+    }
+
+    private async Task<RadioApiCommandOutcome> SwapMainSubFromApiAsync()
+    {
+        Interlocked.Increment(ref _apiVfoSwapInProgressCount);
+        _pendingVfoSwap = null;
+        try
+        {
+            var readings = await RunCatAsync(() =>
+            {
+                _cat.SwapMainSub();
+                return (
+                    Radio: _cat.ReadRadioState(),
+                    TransmitVfo: _cat.ReadTransmitVfo(),
+                    Modes: _cat.ReadVfoModes(),
+                    MemoryModes: _cat.ReadVfoMemoryModes(),
+                    AudioGains: _cat.ReadAudioGains());
+            });
+            ApplyVfoSwap();
+            ApplyRadioReadings(
+                readings.Radio,
+                readings.TransmitVfo,
+                readings.Modes,
+                readings.MemoryModes,
+                readings.AudioGains);
+            RefreshPinnedFrequencySelections();
+            PublishRadioApiStateChanged();
+            return new RadioApiCommandOutcome(true, MainSubSwapped: true);
+        }
+        catch (OperationCanceledException)
+        {
+            return new RadioApiCommandOutcome(false,
+                ErrorCode: IsConnected ? "radio_busy" : "radio_disconnected",
+                ErrorMessage: IsConnected
+                    ? "The MAIN/SUB swap was interrupted before radio state could be refreshed."
+                    : "The radio disconnected before MAIN/SUB state could be refreshed.");
+        }
+        catch (TimeoutException exception)
+        {
+            SetStatusError($"Nie udało się odświeżyć stanu VFO po zamianie MAIN/SUB: {exception.Message}");
+            return new RadioApiCommandOutcome(false, ErrorCode: "confirmation_timeout",
+                ErrorMessage: "The radio did not return updated VFO parameters before the timeout.");
+        }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            SetStatusError($"Nie udało się zamienić MAIN/SUB: {exception.Message}");
+            return new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
+                ErrorMessage: $"CAT communication failed: {exception.Message}");
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _apiVfoSwapInProgressCount);
+        }
+    }
+
+    private void ApplySplitFromRadio(bool split)
+    {
+        if (_isSplit == split)
+        {
+            return;
+        }
+
+        _isSplit = split;
+        PublishRadioApiStateChanged();
+    }
+
     private void CancelRfPowerChange()
     {
         var cancellation = _rfPowerChangeCancellation;
@@ -4616,7 +4871,10 @@ public partial class MainViewModel : ViewModelBase
         IsConnected,
         IsConnected ? _rfPowerWatts : null,
         IsConnected ? GetRadioApiMaximumRfPower() : null,
-        GetEncoderApiState());
+        GetEncoderApiState(),
+        _isSplit,
+        new RadioVfoApiState(_mainFrequencyHz, _mainModeCode, IsConnected ? _mainIsMemoryMode : null),
+        new RadioVfoApiState(_subFrequencyHz, _subModeCode, IsConnected ? _subIsMemoryMode : null));
 
     private void PublishRadioApiStateChanged() =>
         _radioApiController?.NotifyStateChanged(GetRadioApiState());
@@ -4766,6 +5024,21 @@ public partial class MainViewModel : ViewModelBase
 
         public async Task<RadioApiCommandStart> StartSetTxPowerAsync(int watts) =>
             await Dispatcher.UIThread.InvokeAsync(() => owner.StartSetRfPowerFromApi(watts));
+
+        public async Task<RadioApiCommandStart> StartSetSplitAsync(bool isSplit) =>
+            await Dispatcher.UIThread.InvokeAsync(() => owner.StartSetSplitFromApi(isSplit));
+
+        public async Task<RadioApiCommandStart> StartToggleSplitAsync() =>
+            await Dispatcher.UIThread.InvokeAsync(owner.StartToggleSplitFromApi);
+
+        public async Task<RadioApiCommandStart> StartSwapMainSubAsync() =>
+            await Dispatcher.UIThread.InvokeAsync(owner.StartSwapMainSubFromApi);
+
+        public async Task<RadioApiCommandOutcome> ReadSplitAsync()
+        {
+            var read = await Dispatcher.UIThread.InvokeAsync(() => owner.ReadSplitFromApiAsync());
+            return read;
+        }
 
         public async Task<RadioApiCommandOutcome> SetEncoderOverrideAsync(string function) =>
             await Dispatcher.UIThread.InvokeAsync(() => owner.SetEncoderOverrideFromApi(function));

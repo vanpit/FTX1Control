@@ -609,6 +609,37 @@ foreach (var sendDatagram in new[] { false, true })
     var (connection, port, _) = Create();
     using (connection)
     {
+        var split = false;
+        var ignoreSplitEnable = false;
+        port.AfterWrite = frame =>
+        {
+            if (frame == "ST1;" && !ignoreSplitEnable) split = true;
+            if (frame == "ST0;") split = false;
+            if (frame == "ST;") _ = port.Inject($"ST{(split ? 1 : 0)};");
+        };
+
+        Assert(!connection.ReadSplitState(), "ST; did not report disabled SPLIT.");
+        Assert(connection.SetSplitState(true), "ST1; was not confirmed by ST; readback.");
+        Assert(!connection.SetSplitState(false), "ST0; was not confirmed by ST; readback.");
+        ignoreSplitEnable = true;
+        Assert(!connection.SetSplitState(true), "A rejected ST1; command was not detected by ST; readback.");
+        connection.SwapMainSub();
+
+        Assert(port.Writes.TakeLast(8).SequenceEqual(
+            new[] { "ST;", "ST1;", "ST;", "ST0;", "ST;", "ST1;", "ST;", "SV;" }),
+            "SPLIT set/readback or MAIN/SUB swap sent unexpected CAT commands.");
+        Assert(CatSerialConnection.TryParseSplitState("ST1", out var enabled) && enabled
+            && CatSerialConnection.TryParseSplitState("ST0", out var disabled) && !disabled
+            && !CatSerialConnection.TryParseSplitState("ST2", out _)
+            && !CatSerialConnection.TryParseSplitState("ST", out _),
+            "SPLIT CAT response parsing accepted an invalid state.");
+    }
+}
+
+{
+    var (connection, port, _) = Create();
+    using (connection)
+    {
         port.AfterWrite = frame =>
         {
             if (frame == "FA;") _ = port.Inject("FA014074000;");

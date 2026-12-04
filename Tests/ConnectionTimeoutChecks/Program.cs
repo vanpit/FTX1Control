@@ -1443,6 +1443,51 @@ if (args.Contains("--cat-status-only"))
     applyFuncUpdate.Invoke(model, new object[] { "IF00000003725000+000000402002" });
     Assert(model.MainVfoModeLabel == "VFO",
         "The IF Auto Information VFO-mode field did not update MAIN.");
+    var mainFrequencyField = typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!;
+    var mainModeField = typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!;
+    applyFuncUpdate.Invoke(model, new object[] { "MD01" });
+    var statusBeforeSplitInformation = model.StatusMessage;
+    const string splitVfoInformation = "IF00002003710000+0000001P0002";
+    applyFuncUpdate.Invoke(model, new object[] { splitVfoInformation });
+    Assert((int?)mainFrequencyField.GetValue(model) == 3_710_000
+        && (char?)mainModeField.GetValue(model) == '1'
+        && model.MainVfoModeLabel == "VFO"
+        && model.StatusMessage == statusBeforeSplitInformation,
+        "A split-mode IF information frame did not update frequency while preserving the separately reported mode and memory state.");
+    applyFuncUpdate.Invoke(model, new object[] { "MD0H" });
+    const string splitC4fmInformation = "IF00002439525000+000000HP2002";
+    applyFuncUpdate.Invoke(model, new object[] { splitC4fmInformation });
+    Assert((int?)mainFrequencyField.GetValue(model) == 439_525_000
+        && (char?)mainModeField.GetValue(model) == 'H'
+        && model.MainVfoModeLabel == "VFO"
+        && model.StatusMessage == statusBeforeSplitInformation,
+        "A split-mode IF information frame with C4FM mode did not preserve the independent memory state.");
+    var describeCatFrame = typeof(MainViewModel).GetMethod(
+        "DescribeCatFrame",
+        BindingFlags.Static | BindingFlags.NonPublic)!;
+    var splitVfoDescription = (string)describeCatFrame.Invoke(null, new object[] { $"[RX] {splitVfoInformation};" })!;
+    Assert(splitVfoDescription.Contains("3.710 000", StringComparison.Ordinal)
+        && splitVfoDescription.Contains("CAT P", StringComparison.Ordinal)
+        && !splitVfoDescription.Contains("unrecognized CAT frame", StringComparison.Ordinal)
+        && !splitVfoDescription.Contains("nierozpoznana ramka CAT", StringComparison.Ordinal),
+        "A split-mode IF information frame was still described as unrecognized.");
+    var splitField = typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!;
+    applyFuncUpdate.Invoke(model, new object[] { "ST1" });
+    Assert((bool)splitField.GetValue(model)!,
+        "An Auto Information ST1 frame did not synchronize the SPLIT state.");
+    applyFuncUpdate.Invoke(model, new object[] { "ST0" });
+    Assert(!(bool)splitField.GetValue(model)!,
+        "An Auto Information ST0 frame did not synchronize the SPLIT state.");
+    var splitStatusDescription = (string)describeCatFrame.Invoke(null, new object[] { "[RX] ST1;" })!;
+    Assert(splitStatusDescription.Contains("SPLIT", StringComparison.Ordinal),
+        "An ST1 response was still described as an unrecognized CAT frame.");
+    var dualReceiveDescription = (string)describeCatFrame.Invoke(null, new object[] { "[RX] FR00;" })!;
+    var singleReceiveDescription = (string)describeCatFrame.Invoke(null, new object[] { "[RX] FR01;" })!;
+    Assert((dualReceiveDescription.Contains("podwójny", StringComparison.Ordinal)
+            || dualReceiveDescription.Contains("dual", StringComparison.Ordinal))
+        && (singleReceiveDescription.Contains("pojedynczy", StringComparison.Ordinal)
+            || singleReceiveDescription.Contains("single", StringComparison.Ordinal)),
+        "FR00 and FR01 were not described as dual and single receive modes.");
     Assert(model.IsMainFrequencyEditable,
         "MAIN frequency editability did not return after switching to VFO mode.");
     typeof(MainWindow).GetMethod("UpdateFrequencyCursors", PrivateInstance)!
