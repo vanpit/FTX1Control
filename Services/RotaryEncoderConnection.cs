@@ -164,7 +164,7 @@ internal sealed class RotaryEncoderConnection : IDisposable
     internal static byte ConfigureDivider(Stream stream, byte[] inputReport, CancellationToken cancellationToken,
         int resolutionDivider)
     {
-        if (resolutionDivider is < 10 or > 1000)
+        if (resolutionDivider is < 1 or > 1000)
             throw new ArgumentOutOfRangeException(nameof(resolutionDivider));
         var config = SendCommand(stream, inputReport, 0x02, Array.Empty<byte>(), cancellationToken);
         if (config.Length != 16 || BinaryPrimitives.ReadUInt16LittleEndian(config.AsSpan(0, 2)) != 1 || config[15] > 1)

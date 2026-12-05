@@ -37,6 +37,10 @@ public partial class MainViewModel : ViewModelBase
     private readonly EncoderTuningSettingsStore _encoderTuningSettingsStore;
     private EncoderTuningSettings _encoderTuningSettings = new();
     private int _encoderResolutionDivider = 100;
+    private int _tuningEncoderDivider = 100;
+    private long _encoderMotionRemainder;
+    private EncoderAction? _encoderMotionAction;
+    private string? _encoderMotionOverrideFunction;
     private string _encoderTuningSettingsError = string.Empty;
     private string _encoderModifiersError = string.Empty;
     private readonly DispatcherTimer _encoderDialTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
@@ -140,7 +144,7 @@ public partial class MainViewModel : ViewModelBase
         get => _encoderResolutionDivider;
         set
         {
-            if (value is < 10 or > 1000) throw new ArgumentOutOfRangeException(nameof(value));
+            if (value is < 1 or > 1000) throw new ArgumentOutOfRangeException(nameof(value));
             if (_encoderResolutionDivider == value) return;
             var settings = _encoderTuningSettings with { ResolutionDivider = value };
             try
@@ -155,6 +159,30 @@ public partial class MainViewModel : ViewModelBase
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
             {
                 Trace.TraceError($"Unable to save encoder resolution divider: {exception}");
+                EncoderTuningSettingsError = $"Nie można zapisać ustawień strojenia enkodera: {exception.Message}";
+            }
+        }
+    }
+    public int TuningEncoderDivider
+    {
+        get => _tuningEncoderDivider;
+        set
+        {
+            if (value is < 1 or > 1000) throw new ArgumentOutOfRangeException(nameof(value));
+            if (_tuningEncoderDivider == value) return;
+            var settings = _encoderTuningSettings with { TuningResolutionDivider = value };
+            try
+            {
+                _encoderTuningSettingsStore.Save(settings);
+                _encoderTuningSettings = settings;
+                ResetEncoderMotionAccumulator();
+                Volatile.Write(ref _tuningEncoderDivider, value);
+                OnPropertyChanged();
+                EncoderTuningSettingsError = string.Empty;
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+            {
+                Trace.TraceError($"Unable to save tuning encoder divider: {exception}");
                 EncoderTuningSettingsError = $"Nie można zapisać ustawień strojenia enkodera: {exception.Message}";
             }
         }
@@ -1048,6 +1076,7 @@ public partial class MainViewModel : ViewModelBase
         {
             _encoderTuningSettings = _encoderTuningSettingsStore.Load();
             _encoderResolutionDivider = _encoderTuningSettings.ResolutionDivider;
+            _tuningEncoderDivider = _encoderTuningSettings.TuningResolutionDivider;
             _encoderCatSendIntervalMilliseconds = _encoderTuningSettings.CatTuningIntervalMilliseconds;
             _encoderShiftStepHz = _encoderTuningSettings.ShiftHz.ToString(CultureInfo.InvariantCulture);
             _encoderNormalStepHz = _encoderTuningSettings.NormalHz.ToString(CultureInfo.InvariantCulture);
@@ -1192,7 +1221,7 @@ public partial class MainViewModel : ViewModelBase
                     OnEncoderInput(steps, altPressed, controlPressed, shiftPressed, otherKeyPressed, windowsPressed);
             });
         }, available => Dispatcher.UIThread.Post(() => SetEncoderAvailability(available)),
-            () => Volatile.Read(ref _encoderResolutionDivider));
+            GetEncoderHardwareResolutionDivider);
         if (startLocalApiServer && _localApiSettings.Enabled)
         {
             _ = ReconfigureLocalApiAsync();
@@ -4422,12 +4451,24 @@ public partial class MainViewModel : ViewModelBase
 
     private void InvalidateEncoderMotion()
     {
+        ResetEncoderMotionAccumulator();
         _encoderAdjustmentGeneration++;
         if (_pendingFrequencyChange is { } pending && (pending.IsEncoder || pending.PinnedFrequency is not null))
         {
             ClearPendingFrequencyChange();
         }
     }
+
+    private void ResetEncoderMotionAccumulator()
+    {
+        _encoderMotionRemainder = 0;
+        _encoderMotionAction = null;
+        _encoderMotionOverrideFunction = null;
+    }
+
+    // Keep HID reports at the finer resolution; ApplyEncoderDivider applies the active function's setting.
+    private int GetEncoderHardwareResolutionDivider() =>
+        Math.Min(Volatile.Read(ref _encoderResolutionDivider), Volatile.Read(ref _tuningEncoderDivider));
 
     internal static bool IsGlobalKeyPressed(int virtualKey) =>
         EncoderKeyboardStateTracker.IsPressed(virtualKey);
@@ -4491,27 +4532,64 @@ public partial class MainViewModel : ViewModelBase
         if (steps == 0) return;
         var dLevelBeforeInput = DLevel;
         var action = GetEncoderAction(MakeEncoderModifiers(altPressed, controlPressed, shiftPressed, windowsPressed), otherKeyPressed);
-        string? overrideFunction = null;
+        var overrideFunction = action == EncoderAction.Normal ? GetActiveEncoderOverrideFunction() : null;
+        var effectiveSteps = ApplyEncoderDivider(steps, action, overrideFunction);
         Task? valueChange = null;
         if (action == EncoderAction.MainVolume)
-            AdjustEncoderVolume(0, steps);
+            AdjustEncoderVolume(0, effectiveSteps);
         else if (action == EncoderAction.SubVolume)
-            AdjustEncoderVolume(1, steps);
+            AdjustEncoderVolume(1, effectiveSteps);
         else if (action != EncoderAction.Disabled)
         {
             if (action != EncoderAction.Normal
-                || !TryHandleEncoderOverrideWithFunction(steps, out overrideFunction, out valueChange))
-                valueChange = OnEncoderMotion(steps, GetEncoderStepForAction(action));
+                || !TryHandleEncoderOverrideWithFunction(effectiveSteps, out overrideFunction, out valueChange))
+                valueChange = OnEncoderMotion(effectiveSteps, GetEncoderStepForAction(action));
         }
         if (action != EncoderAction.Disabled && EncoderOsdEnabled)
         {
             var sequence = ++_encoderOsdSequence;
-            EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(action, overrideFunction, steps,
+            EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(action, overrideFunction, effectiveSteps,
                 dLevelBeforeInput, sequence));
             if (valueChange is not null)
                 _ = RefreshEncoderOsdAfterActionAsync(valueChange, action, overrideFunction, sequence);
         }
     }
+
+    private string? GetActiveEncoderOverrideFunction()
+    {
+        lock (_encoderOverrideGate)
+            return _encoderOverrideFunction;
+    }
+
+    private int ApplyEncoderDivider(int steps, EncoderAction action, string? overrideFunction)
+    {
+        if (action == EncoderAction.Disabled)
+        {
+            ResetEncoderMotionAccumulator();
+            return 0;
+        }
+
+        if (_encoderMotionAction != action
+            || !string.Equals(_encoderMotionOverrideFunction, overrideFunction, StringComparison.Ordinal))
+        {
+            _encoderMotionRemainder = 0;
+            _encoderMotionAction = action;
+            _encoderMotionOverrideFunction = overrideFunction;
+        }
+
+        var inputPulseResolution = GetEncoderHardwareResolutionDivider();
+        var divider = IsTuningFunction(action, overrideFunction)
+            ? TuningEncoderDivider
+            : EncoderResolutionDivider;
+        var accumulatedPulses = _encoderMotionRemainder + (long)steps * inputPulseResolution;
+        var effectiveSteps = accumulatedPulses / divider;
+        _encoderMotionRemainder = accumulatedPulses % divider;
+        return (int)Math.Clamp(effectiveSteps, int.MinValue, int.MaxValue);
+    }
+
+    private static bool IsTuningFunction(EncoderAction action, string? overrideFunction) =>
+        overrideFunction is null
+        && action is EncoderAction.Normal or EncoderAction.Slow or EncoderAction.Fine or EncoderAction.Fast;
 
     private async Task RefreshEncoderOsdAfterActionAsync(Task valueChange, EncoderAction action,
         string? overrideFunction, long sequence)
@@ -4617,6 +4695,7 @@ public partial class MainViewModel : ViewModelBase
         }
         else
         {
+            ResetEncoderMotionAccumulator();
             _encoderDialTimer.Stop();
             var hadOverride = false;
             lock (_encoderOverrideGate)
@@ -4807,8 +4886,13 @@ public partial class MainViewModel : ViewModelBase
         return null;
     }
 
-    private static int CalculateEncoderFrequency(int currentFrequency, long steps, int stepHz) =>
-        (int)Math.Clamp(currentFrequency + steps * stepHz, 0, 999_999_999);
+    private static int CalculateEncoderFrequency(int currentFrequency, long steps, int stepHz)
+    {
+        if (steps == 0) return currentFrequency;
+        var targetStep = currentFrequency / stepHz + steps;
+        if (steps < 0 && currentFrequency % stepHz != 0) targetStep++;
+        return (int)Math.Clamp(targetStep * stepHz, 0, 999_999_999);
+    }
 
     public Task AdjustFrequencyDigitAsync(int vfo, int digitOrdinal, int direction)
     {

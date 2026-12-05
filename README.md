@@ -37,7 +37,10 @@ access to frequently used controls.
   Unassigned combinations and combinations with any additional non-modifier key
   do not tune or adjust volume.
   All four frequency steps can be
-  configured from 1 to 100,000 Hz in the settings and are applied when saved. On Windows
+  configured from 1 to 100,000 Hz in the settings and are applied when saved.
+  Turning the encoder aligns an off-grid frequency to the next multiple of the
+  current step in the direction of rotation; this alignment counts as the first step.
+  Changing the step or tuning function alone does not change the frequency. On Windows
   this also works when the application is not focused and does not intercept
   keyboard input. Connect or reconnect it at any time
   and use its CUSTOM profile. On connection the application sets the CUSTOM resolution divider to

@@ -1414,7 +1414,7 @@ if (args.Contains("--encoder-modifiers-only"))
                 Dispatcher.UIThread.RunJobs();
                 Thread.Sleep(10);
             }
-            Assert(frequencyWrites.ToArray().SequenceEqual(new[] { (0, 7_106_000) }),
+            Assert(frequencyWrites.ToArray().SequenceEqual(new[] { (0, 7_104_000) }),
                 "The reassigned fast tuning combination did not issue the expected CAT command.");
         }
         finally { volumeModel.Dispose(); }
@@ -1498,7 +1498,8 @@ if (args.Contains("--encoder-settings-only"))
     {
         Assert(model.EncoderShiftStepHz == "3000" && model.EncoderNormalStepHz == "500"
             && model.EncoderAltStepHz == "10" && model.EncoderControlStepHz == "100"
-            && !model.DisableEncoderTuningForDataU && model.EncoderResolutionDivider == 100,
+            && !model.DisableEncoderTuningForDataU && model.EncoderResolutionDivider == 100
+            && model.TuningEncoderDivider == 100,
             "Default encoder steps were not loaded.");
         Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
         File.WriteAllText(settingsPath, "{\"NormalHz\":250,\"AltHz\":25,\"AltControlHz\":5}");
@@ -1512,6 +1513,14 @@ if (args.Contains("--encoder-settings-only"))
                 "Existing encoder step values were not retained.");
         }
         finally { legacy.Dispose(); }
+        File.WriteAllText(settingsPath, "{\"ResolutionDivider\":4}");
+        var legacyDivider = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(legacyDivider.EncoderResolutionDivider == 4 && legacyDivider.TuningEncoderDivider == 4,
+                "A legacy encoder divider was not copied to the tuning divider.");
+        }
+        finally { legacyDivider.Dispose(); }
         File.WriteAllText(settingsPath,
             "{\"NormalHz\":500,\"AltHz\":100,\"AltControlHz\":10,\"ShiftHz\":3000," +
             "\"FastModifiers\":1,\"SlowModifiers\":2,\"FineModifiers\":4,\"MainVolumeModifiers\":5,\"SubVolumeModifiers\":3}");
@@ -1554,24 +1563,38 @@ if (args.Contains("--encoder-settings-only"))
         Assert(!model.EncoderOsdEnabled, "The OSD checkbox did not update its setting.");
         encoderOsd.IsChecked = true;
         var dividerInput = window.FindControl<NumericUpDown>("EncoderResolutionDividerInput")!;
-        Assert(dividerInput.Value == 100 && dividerInput.Minimum == 10 && dividerInput.Maximum == 1000,
+        Assert(dividerInput.Value == 100 && dividerInput.Minimum == 1 && dividerInput.Maximum == 1000,
             "The encoder divider input has incorrect defaults or bounds.");
         Assert(!dividerInput.ShowButtonSpinner && !dividerInput.AllowSpin,
             "The encoder divider input should only allow typing, without spinner controls.");
         dividerInput.Value = 1000;
         Dispatcher.UIThread.RunJobs();
         Assert(model.EncoderResolutionDivider == 1000, "The encoder divider input did not update its setting.");
+        var tuningDividerInput = window.FindControl<NumericUpDown>("TuningEncoderDividerInput")!;
+        Assert(tuningDividerInput.Value == 100 && tuningDividerInput.Minimum == 1
+            && tuningDividerInput.Maximum == 1000 && !tuningDividerInput.ShowButtonSpinner
+            && !tuningDividerInput.AllowSpin,
+            "The tuning encoder divider input has incorrect defaults or bounds.");
+        tuningDividerInput.Value = 16;
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.TuningEncoderDivider == 16 && model.EncoderResolutionDivider == 1000,
+            "Changing the tuning divider also changed the regular encoder divider.");
         var restoredDivider = CreateModelWithStores(null, store);
         try
         {
-            Assert(restoredDivider.EncoderResolutionDivider == 1000,
-                "The encoder divider was not restored after restarting.");
+            Assert(restoredDivider.EncoderResolutionDivider == 1000 && restoredDivider.TuningEncoderDivider == 16,
+                "The encoder dividers were not restored independently after restarting.");
         }
         finally { restoredDivider.Dispose(); }
         model.EncoderResolutionDivider = 10;
         Dispatcher.UIThread.RunJobs();
-        Assert(dividerInput.Value == 10, "The encoder divider input did not reflect the updated setting.");
-        foreach (var invalidDivider in new[] { 9, 1001 })
+        Assert(dividerInput.Value == 10 && tuningDividerInput.Value == 16,
+            "Changing the regular divider altered the tuning divider input.");
+        model.TuningEncoderDivider = 4;
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.TuningEncoderDivider == 4 && model.EncoderResolutionDivider == 10,
+            "Changing the tuning divider also changed the regular encoder divider.");
+        foreach (var invalidDivider in new[] { 0, 1001 })
         {
             try
             {
@@ -1579,6 +1602,147 @@ if (args.Contains("--encoder-settings-only"))
                 throw new InvalidOperationException("An out-of-range encoder divider was accepted.");
             }
             catch (ArgumentOutOfRangeException) { }
+        }
+        var dividerModel = CreateModelWithStores(null, store);
+        var encoderInput = typeof(MainViewModel).GetMethod("OnEncoderInput", PrivateInstance)!;
+        var requestedFrequency = typeof(MainViewModel).GetMethod("GetRequestedFrequency", PrivateInstance)!;
+        var dividerSemaphore = (SemaphoreSlim)typeof(MainViewModel).GetField("_catOperation", PrivateInstance)!
+            .GetValue(dividerModel)!;
+        var frequencyField = typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!;
+        var operationsCancellationField = typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!;
+        var activeOverrideField = typeof(MainViewModel).GetField("_encoderOverrideFunction", PrivateInstance)!;
+        var deadlineField = typeof(MainViewModel).GetField("_encoderOverrideDeadlineTimestamp", PrivateInstance)!;
+        try
+        {
+            dividerModel.EncoderResolutionDivider = 4;
+            dividerModel.TuningEncoderDivider = 16;
+            dividerModel.EncoderNormalStepHz = "1";
+            dividerModel.EncoderControlStepHz = "1";
+            dividerModel.EncoderAltStepHz = "1";
+            dividerModel.EncoderShiftStepHz = "1";
+            dividerModel.SaveEncoderTuningSettingsCommand.Execute(null);
+            dividerModel.IsConnected = true;
+            dividerModel.TransmitVfo = 0;
+            frequencyField.SetValue(dividerModel, 7_100_000);
+            operationsCancellationField.SetValue(dividerModel, new CancellationTokenSource());
+            dividerSemaphore.Wait();
+            int RequestedFrequency() => (int)requestedFrequency.Invoke(dividerModel, new object[] { 0 })!;
+            void Turn(int steps, bool alt = false, bool control = false) =>
+                encoderInput.Invoke(dividerModel, new object[] { steps, alt, control, false, false, false });
+            foreach (var modifiers in new[] { (Alt: false, Control: false), (Alt: false, Control: true),
+                         (Alt: true, Control: true), (Alt: true, Control: false) })
+            {
+                var before = RequestedFrequency();
+                for (var i = 0; i < 3; i++)
+                {
+                    Turn(1, modifiers.Alt, modifiers.Control);
+                    Assert(RequestedFrequency() == before,
+                        "A tuning action occurred before 16 physical encoder pulses.");
+                }
+                Turn(1, modifiers.Alt, modifiers.Control);
+                Assert(RequestedFrequency() == before + 1,
+                    "A tuning action did not occur after 16 physical encoder pulses.");
+                for (var i = 0; i < 3; i++)
+                {
+                    Turn(-1, modifiers.Alt, modifiers.Control);
+                    Assert(RequestedFrequency() == before + 1,
+                        "Reverse tuning occurred before 16 physical encoder pulses.");
+                }
+                Turn(-1, modifiers.Alt, modifiers.Control);
+                Assert(RequestedFrequency() == before,
+                    "Reverse tuning did not occur after 16 physical encoder pulses.");
+            }
+
+            var beforeOverride = RequestedFrequency();
+            Turn(1);
+            var volumeBefore = dividerModel.MainVolumeLevel;
+            var activateOverride = typeof(MainViewModel).GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
+            var overrideOutcome = activateOverride.Invoke(dividerModel, new object[] { "main.volume" })!;
+            Assert((bool)overrideOutcome.GetType().GetProperty("Success")!.GetValue(overrideOutcome)!,
+                "The Stream Deck encoder override could not be activated during tuning.");
+            Turn(1);
+            Assert(dividerModel.MainVolumeLevel == volumeBefore + 5
+                && RequestedFrequency() == beforeOverride,
+                "An override did not use the regular divider or discard the tuning remainder.");
+            deadlineField.SetValue(dividerModel, Stopwatch.GetTimestamp() - 1);
+            typeof(MainViewModel).GetMethod("ExpireEncoderOverrideIfNeeded", PrivateInstance)!
+                .Invoke(dividerModel, null);
+            Assert(activeOverrideField.GetValue(dividerModel) is null,
+                "The encoder override did not expire.");
+            for (var i = 0; i < 3; i++)
+            {
+                Turn(1);
+                Assert(RequestedFrequency() == beforeOverride,
+                    "Tuning resumed using the override's leftover pulses.");
+            }
+            Turn(1);
+            Assert(RequestedFrequency() == beforeOverride + 1,
+                "Tuning did not resume after the override expired.");
+
+            var beforeSettingsChange = RequestedFrequency();
+            dividerModel.EncoderNormalStepHz = "500";
+            dividerModel.EncoderControlStepHz = "100";
+            dividerModel.EncoderAltStepHz = "10";
+            dividerModel.EncoderShiftStepHz = "3000";
+            dividerModel.SaveEncoderTuningSettingsCommand.Execute(null);
+            Assert(!dividerModel.HasEncoderTuningSettingsError && RequestedFrequency() == beforeSettingsChange,
+                "Saving tuning steps failed or changed the frequency.");
+            var beforeFine = RequestedFrequency();
+            for (var i = 0; i < 4; i++) Turn(1, alt: true, control: true);
+            Assert(RequestedFrequency() == (beforeFine / 10 + 1) * 10,
+                "Fine tuning did not align after a complete divided step.");
+            var afterFine = RequestedFrequency();
+            var refreshDial = typeof(MainViewModel).GetMethod("RefreshEncoderDial", PrivateInstance)!;
+            foreach (var keys in new[] { new[] { 0x11, 0x12 }, new[] { 0x12 }, Array.Empty<int>() })
+            {
+                refreshDial.Invoke(dividerModel, new object[] { new Func<int, bool>(keys.Contains) });
+                Assert(RequestedFrequency() == afterFine,
+                    "Changing tuning modifiers without motion changed frequency.");
+            }
+            Turn(0);
+            Assert(RequestedFrequency() == afterFine, "Zero encoder motion changed frequency.");
+            for (var i = 0; i < 3; i++)
+            {
+                Turn(1);
+                Assert(RequestedFrequency() == afterFine,
+                    "Normal tuning aligned before the divider produced a complete step.");
+            }
+            Turn(1);
+            Assert(RequestedFrequency() == (afterFine / 500 + 1) * 500,
+                "Normal tuning did not align after the divider produced a complete step.");
+            for (var i = 0; i < 4; i++) Turn(1, alt: true, control: true);
+            var beforeFast = RequestedFrequency();
+            for (var i = 0; i < 4; i++) Turn(1, alt: true);
+            Assert(RequestedFrequency() == (beforeFast / 3000 + 1) * 3000,
+                "Fast tuning did not align after fine tuning and a complete divided step.");
+            for (var i = 0; i < 4; i++) Turn(1, alt: true, control: true);
+            var beforeReverse = RequestedFrequency();
+            Turn(-8, alt: true);
+            Assert(RequestedFrequency() == (beforeReverse / 3000 - 1) * 3000,
+                "Accelerated reverse motion did not apply two divided fast-tuning steps.");
+
+            var applyDivider = typeof(MainViewModel).GetMethod("ApplyEncoderDivider", PrivateInstance)!;
+            var normalAction = Enum.Parse(typeof(MainViewModel).GetNestedType("EncoderAction", BindingFlags.NonPublic)!,
+                "Normal");
+            int ApplyOverridePulses(int steps, string function) =>
+                (int)applyDivider.Invoke(dividerModel, new[] { (object)steps, normalAction, function })!;
+            foreach (var function in new[]
+                     {
+                         "tx.power", "main.volume", "sub.volume", "main.rfGain", "sub.rfGain",
+                         "main.squelch", "sub.squelch", "nb.level", "dnr.level", "dLevel",
+                         "proc.level", "pinnedFrequency.select", "future.function"
+                     })
+            {
+                Assert(ApplyOverridePulses(1, function) == 1,
+                    $"{function} did not execute after 4 physical encoder pulses.");
+                Assert(ApplyOverridePulses(-1, function) == -1,
+                    $"Reverse {function} did not execute after 4 physical encoder pulses.");
+            }
+        }
+        finally
+        {
+            dividerSemaphore.Release();
+            dividerModel.Dispose();
         }
         shift.Text = "4000";
         normal.Text = "250";
@@ -1988,9 +2152,30 @@ if (args.Contains("--encoder-only"))
     Assert(Calculate(7_100_000, 2, false, true) == 7_100_200
         && Calculate(7_100_000, -3, false, true) == 7_099_700,
         "Holding Ctrl did not apply 100 Hz per signed step.");
-    Assert(Calculate(7_100_000, 2, false, false, true) == 7_106_000
-        && Calculate(7_100_000, -3, false, false, true) == 7_091_000,
+    Assert(Calculate(7_101_000, 2, false, false, true) == 7_107_000
+        && Calculate(7_101_000, -3, false, false, true) == 7_092_000,
         "Holding Alt did not apply 3000 Hz per signed step.");
+    foreach (var (alt, control, shift) in new[]
+             {
+                 (false, false, false), (false, true, false), (true, true, false), (true, false, false)
+             })
+    {
+        var step = Step(alt, control, shift);
+        var aligned = 14_310_000 / step * step;
+        var offGrid = aligned + step - 1;
+        int Snap(int frequency, long delta) => (int)calculate.Invoke(null, new object[] { frequency, delta, step })!;
+        Assert(Snap(offGrid, 1) == aligned + step && Snap(offGrid, -1) == aligned
+            && Snap(offGrid, 2) == aligned + 2 * step && Snap(offGrid, -2) == aligned - step,
+            $"Off-grid tuning failed for step {step}.");
+        Assert(Snap(aligned, 1) == aligned + step && Snap(aligned, -1) == aligned - step
+            && Snap(offGrid, 0) == offGrid,
+            $"Aligned or zero-step tuning failed for step {step}.");
+        Assert(Snap(Snap(offGrid, 1), -1) == aligned && Snap(Snap(offGrid, -1), 1) == aligned + step,
+            $"Changing tuning direction failed for step {step}.");
+    }
+    Assert(Calculate(14_310_125, 1) == 14_310_500 && Calculate(14_310_125, -1) == 14_310_000
+        && Calculate(14_310_125, 2) == 14_311_000 && Calculate(14_310_125, -2) == 14_309_500,
+        "The specified directional snapping examples failed.");
     Assert(Calculate(100, -1) == 0 && Calculate(999_999_900, 1) == 999_999_999,
         "Encoder tuning exceeded the CAT frequency limits.");
     Assert(Calculate(50, -1, false, true) == 0 && Calculate(999_999_950, 1, false, true) == 999_999_999,
@@ -2050,7 +2235,7 @@ if (args.Contains("--encoder-only"))
         Move(model, 2);
         Move(model, 3, true);
         Move(model, -1);
-        Assert((bool)running.GetValue(model)! && Pending(model) == (0, 7_100_530),
+        Assert((bool)running.GetValue(model)! && Pending(model) == (0, 7_101_000),
             "Mixed fine and normal encoder motions were not coalesced for MAIN.");
         var actionType = typeof(MainViewModel).GetNestedType("EncoderAction", BindingFlags.NonPublic)!;
         var makeContent = typeof(MainViewModel).GetMethod("CreateEncoderOsdContent", PrivateInstance)!;
@@ -2059,7 +2244,7 @@ if (args.Contains("--encoder-only"))
             var content = makeContent.Invoke(model, new object?[]
                 { Enum.Parse(actionType, "Fine"), null, refreshOnly ? 0 : -1, null, 1L, refreshOnly })!;
             var osdValue = content.GetType().GetProperty("Value")!.GetValue(content)!;
-            Assert((string)osdValue.GetType().GetProperty("Text")!.GetValue(osdValue)! == "7.100.530"
+            Assert((string)osdValue.GetType().GetProperty("Text")!.GetValue(osdValue)! == "7.101.000"
                 && (string)osdValue.GetType().GetProperty("Unit")!.GetValue(osdValue)! == "MHz",
                 "Fine tuning OSD did not show the queued frequency during initial or post-action refresh.");
         }
@@ -2070,12 +2255,15 @@ if (args.Contains("--encoder-only"))
         Move(model, 2);
         Move(model, 3, true);
         Move(model, -1);
-        Assert(Pending(model) == (0, 7_100_530),
+        Assert(Pending(model) == (0, 7_101_000),
             "Encoder tuning did not resume from the confirmed frequency after disabling the DATA-U restriction.");
         model.TransmitVfo = 1;
         Move(model, -4, true);
         Assert(Pending(model) == (1, 145_499_960),
             "Changing TRX VFO did not discard stale pending motion.");
+        var statusMessageBeforeInvalidation = typeof(MainViewModel)
+            .GetField("_statusMessage", PrivateInstance)!.GetValue(model);
+        var canDismissStatusBeforeInvalidation = model.CanDismissStatusError;
         model.IsTransmitting = true;
         model.IsTransmitting = false;
         semaphore.Release();
@@ -2084,8 +2272,11 @@ if (args.Contains("--encoder-only"))
             Dispatcher.UIThread.RunJobs();
             Thread.Sleep(10);
         }
-        Assert(!(bool)running.GetValue(model)! && !model.CanDismissStatusError,
-            "Queued encoder tuning survived a transmission or VFO change.");
+        Assert(!(bool)running.GetValue(model)!
+            && Equals(statusMessageBeforeInvalidation,
+                typeof(MainViewModel).GetField("_statusMessage", PrivateInstance)!.GetValue(model))
+            && model.CanDismissStatusError == canDismissStatusBeforeInvalidation,
+            "Queued encoder tuning survived a transmission change or changed status unexpectedly.");
     }
     finally
     {
@@ -2142,28 +2333,28 @@ if (args.Contains("--encoder-only"))
         Assert(firstWriteStarted.Wait(TimeSpan.FromSeconds(3)), "The first encoder CAT write did not start.");
         Move(connectedModel, 3, true);
         Move(connectedModel, -1);
-        Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_100_530),
+        Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_101_000),
             "A second CAT command was sent before the first readback.");
         var replacedEntry = connectedModel.SetFrequencyFromUserAsync(0, 7_130_000);
         var replacedWheel = connectedModel.AdjustFrequencyDigitAsync(0, 6, 1);
         Assert(replacedEntry.IsCompleted && Pending(connectedModel) == (0, 7_130_001),
             "Manual and wheel tuning did not replace the queued frequency.");
         Move(connectedModel, -1, true);
-        Assert(replacedWheel.IsCompleted && writes.Count == 1 && Pending(connectedModel) == (0, 7_129_991),
+        Assert(replacedWheel.IsCompleted && writes.Count == 1 && Pending(connectedModel) == (0, 7_130_000),
             "Encoder motion did not replace the queued wheel change.");
         Move(connectedModel, 2, false, true);
-        Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_130_191),
+        Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_130_200),
             "Extra-fine motion did not replace the pending frequency while waiting for confirmation.");
         Move(connectedModel, 1, false, false, true);
-        Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_133_191),
+        Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_131_000),
             "Fast motion did not replace the pending frequency while waiting for confirmation.");
         Move(connectedModel, -1, false, false, true);
-        Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_130_191),
+        Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_128_000),
             "Reverse fast motion did not adjust the queued frequency.");
         releaseFirstWrite.Set();
         Assert(WaitFor(() => writes.Count >= 2 && !(bool)running.GetValue(connectedModel)!),
             "Coalesced encoder motion was not sent.");
-        Assert(writes.ToArray().SequenceEqual(new[] { (0, 7_101_000), (0, 7_130_191) }),
+        Assert(writes.ToArray().SequenceEqual(new[] { (0, 7_101_000), (0, 7_128_000) }),
             "The latest queued frequency was not the only frequency sent after readback.");
 
         connectedModel.EncoderNormalStepHz = "250";
@@ -2179,10 +2370,10 @@ if (args.Contains("--encoder-only"))
         Assert(writes.Last() == (1, 145_499_975), "Custom fine tuning did not follow the current TRX side.");
         Move(connectedModel, 2, false, false, true);
         Assert(WaitFor(() => writes.Count >= 4 && !(bool)running.GetValue(connectedModel)!)
-            && writes.Last() == (1, 145_507_975), "Custom fast tuning was not sent to the TRX side.");
+            && writes.Last() == (1, 145_504_000), "Custom fast tuning was not sent to the TRX side.");
         Move(connectedModel, -1, false, true);
         Assert(WaitFor(() => writes.Count >= 5 && !(bool)running.GetValue(connectedModel)!)
-            && writes.Last() == (1, 145_507_970), "Custom Ctrl-only tuning was not sent to the TRX side.");
+            && writes.Last() == (1, 145_503_995), "Custom Ctrl-only tuning was not sent to the TRX side.");
     }
     finally
     {
@@ -2243,7 +2434,7 @@ if (args.Contains("--encoder-only"))
             && writes.Last() == (0, 7_100_110), "Ctrl+Alt did not send the fine tuning step.");
         Input(1, true, false, false, false);
         Assert(WaitFor(() => writes.Count == frequencyWrites + 3 && !(bool)running.GetValue(volumeModel)!)
-            && writes.Last() == (0, 7_103_110), "Alt alone did not send the fast tuning step.");
+            && writes.Last() == (0, 7_101_000), "Alt alone did not send the fast tuning step.");
         volumeModel.IsConnected = false;
         Input(1, true, false, true, false);
         Assert(volumeModel.MainVolumeLevel == 0 && volumeWrites.Count == 4,

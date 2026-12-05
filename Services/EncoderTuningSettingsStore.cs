@@ -27,7 +27,8 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     bool DisableEncoderTuningForDataU = false,
     int ResolutionDivider = 100,
     int CatTuningIntervalMilliseconds = 50,
-    bool EncoderOsdEnabled = true);
+    bool EncoderOsdEnabled = true,
+    int TuningResolutionDivider = 100);
 
 internal sealed class EncoderTuningSettingsStore
 {
@@ -47,7 +48,8 @@ internal sealed class EncoderTuningSettingsStore
         && settings.ShiftHz is >= 1 and <= MaximumStepHz
         && settings.EncoderOverrideTimeoutSeconds is >= 1 and <= 10
         && settings.CatTuningIntervalMilliseconds is >= 10 and <= 1000
-        && settings.ResolutionDivider is >= 10 and <= 1000
+        && settings.ResolutionDivider is >= 1 and <= 1000
+        && settings.TuningResolutionDivider is >= 1 and <= 1000
         && ValidModifiers(settings);
 
     private static bool ValidModifiers(EncoderTuningSettings settings)
@@ -71,7 +73,14 @@ internal sealed class EncoderTuningSettingsStore
         catch (FileNotFoundException) { return new(); }
         catch (DirectoryNotFoundException) { return new(); }
 
-        var settings = JsonSerializer.Deserialize<EncoderTuningSettings>(json);
+        using var document = JsonDocument.Parse(json);
+        var settings = document.RootElement.Deserialize<EncoderTuningSettings>();
+        if (settings is not null
+            && document.RootElement.ValueKind == JsonValueKind.Object
+            && !document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.TuningResolutionDivider), out _))
+        {
+            settings = settings with { TuningResolutionDivider = settings.ResolutionDivider };
+        }
         if (settings is null || !IsValid(settings))
             throw new InvalidDataException("Invalid encoder tuning settings.");
         return settings;

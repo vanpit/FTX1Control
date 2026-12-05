@@ -660,9 +660,16 @@
                                 <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
                                     <TextBlock Text="{DynamicResource EncoderResolutionDivider}" VerticalAlignment="Center" TextWrapping="Wrap" />
                                     <NumericUpDown x:Name="EncoderResolutionDividerInput" Grid.Column="1"
-                                                   Minimum="10" Maximum="1000" Increment="1" FormatString="0"
+                                                   Minimum="1" Maximum="1000" Increment="1" FormatString="0"
                                                    ShowButtonSpinner="False" AllowSpin="False"
                                                    Value="{Binding EncoderResolutionDivider, Mode=TwoWay}" />
+                                </Grid>
+                                <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
+                                    <TextBlock Text="{DynamicResource TuningEncoderDivider}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <NumericUpDown x:Name="TuningEncoderDividerInput" Grid.Column="1"
+                                                   Minimum="1" Maximum="1000" Increment="1" FormatString="0"
+                                                   ShowButtonSpinner="False" AllowSpin="False"
+                                                   Value="{Binding TuningEncoderDivider, Mode=TwoWay}" />
                                 </Grid>
                                 <CheckBox x:Name="DisableEncoderTuningForDataUCheckBox"
                                           Content="{DynamicResource DisableEncoderTuningForDataU}"
