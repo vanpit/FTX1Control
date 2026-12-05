@@ -246,13 +246,17 @@
             <Setter Property="BorderBrush" Value="#3B4948" />
             <Setter Property="BorderThickness" Value="1" />
         </Style>
-        <Style Selector="Border.pinned-frequency-callsign-display">
+        <Style Selector="Button.pinned-frequency-callsign-display">
             <Setter Property="Background" Value="#303030" />
             <Setter Property="BorderBrush" Value="#8A8A8A" />
             <Setter Property="BorderThickness" Value="1" />
             <Setter Property="CornerRadius" Value="6" />
             <Setter Property="Padding" Value="10,2" />
             <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
         </Style>
         <Style Selector="TextBlock.pinned-frequency-callsign-display">
             <Setter Property="FontSize" Value="22" />
@@ -1202,46 +1206,30 @@
                     <Border Classes="vfo-top-right" CornerRadius="8" />
                 </Grid>
             </Border>
-            <ItemsControl x:Name="SubCallSignDisplays" Grid.Column="0" ItemsSource="{Binding SubPinnedFrequencies}"
-                          HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,19"
-                          IsHitTestVisible="True">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="vm:PinnedFrequencyViewModel">
-                        <Border Classes="pinned-frequency-callsign-display"
-                                IsVisible="{Binding IsCallSignDisplayVisible}"
-                                Cursor="Hand"
-                                ToolTip.Tip="{DynamicResource SendCallSignToLog4OmTip}"
-                                ToolTip.Placement="Top"
-                                PointerPressed="OnPinnedCallSignDisplayPointerPressed">
-                            <TextBlock Classes="pinned-frequency-callsign-display" Text="{Binding CallSign}">
-                                <TextBlock.RenderTransform>
-                                    <TranslateTransform Y="-1" />
-                                </TextBlock.RenderTransform>
-                            </TextBlock>
-                        </Border>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
-            <ItemsControl x:Name="MainCallSignDisplays" Grid.Column="1" ItemsSource="{Binding MainPinnedFrequencies}"
-                          HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,19"
-                          IsHitTestVisible="True">
-                <ItemsControl.ItemTemplate>
-                    <DataTemplate x:DataType="vm:PinnedFrequencyViewModel">
-                        <Border Classes="pinned-frequency-callsign-display"
-                                IsVisible="{Binding IsCallSignDisplayVisible}"
-                                Cursor="Hand"
-                                ToolTip.Tip="{DynamicResource SendCallSignToLog4OmTip}"
-                                ToolTip.Placement="Top"
-                                PointerPressed="OnPinnedCallSignDisplayPointerPressed">
-                            <TextBlock Classes="pinned-frequency-callsign-display" Text="{Binding CallSign}">
-                                <TextBlock.RenderTransform>
-                                    <TranslateTransform Y="-1" />
-                                </TextBlock.RenderTransform>
-                            </TextBlock>
-                        </Border>
-                    </DataTemplate>
-                </ItemsControl.ItemTemplate>
-            </ItemsControl>
+            <Button x:Name="SubCallSignDisplays" Grid.Column="0" Classes="pinned-frequency-callsign-display"
+                    IsVisible="{Binding SubSelectedPinnedFrequency.IsCallSignDisplayVisible, FallbackValue=False}"
+                    ToolTip.Tip="{DynamicResource SendCallSignToLog4OmTip}"
+                    ToolTip.Placement="Top"
+                    HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,19"
+                    Click="OnPinnedCallSignDisplayClicked">
+                <TextBlock Classes="pinned-frequency-callsign-display" Text="{Binding SubSelectedPinnedFrequency.CallSign}">
+                    <TextBlock.RenderTransform>
+                        <TranslateTransform Y="-1" />
+                    </TextBlock.RenderTransform>
+                </TextBlock>
+            </Button>
+            <Button x:Name="MainCallSignDisplays" Grid.Column="1" Classes="pinned-frequency-callsign-display"
+                    IsVisible="{Binding MainSelectedPinnedFrequency.IsCallSignDisplayVisible, FallbackValue=False}"
+                    ToolTip.Tip="{DynamicResource SendCallSignToLog4OmTip}"
+                    ToolTip.Placement="Top"
+                    HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,19"
+                    Click="OnPinnedCallSignDisplayClicked">
+                <TextBlock Classes="pinned-frequency-callsign-display" Text="{Binding MainSelectedPinnedFrequency.CallSign}">
+                    <TextBlock.RenderTransform>
+                        <TranslateTransform Y="-1" />
+                    </TextBlock.RenderTransform>
+                </TextBlock>
+            </Button>
             <Grid x:Name="SubNoiseWarning" Height="{Binding #SubVfoFrame.Bounds.Height}" RowDefinitions="*,*,*" IsVisible="{Binding IsSubVfoWarning}">
                 <Viewbox x:Name="SubNoiseWarningIcon" Grid.Row="1" Stretch="Uniform">
                     <Canvas Width="120" Height="104">

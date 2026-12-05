@@ -543,6 +543,10 @@ public partial class MainViewModel : ViewModelBase
     public ObservableCollection<MeterOptionViewModel> SubMeters { get; }
     public ObservableCollection<PinnedFrequencyViewModel> MainPinnedFrequencies { get; } = new();
     public ObservableCollection<PinnedFrequencyViewModel> SubPinnedFrequencies { get; } = new();
+    public PinnedFrequencyViewModel? MainSelectedPinnedFrequency =>
+        MainPinnedFrequencies.FirstOrDefault(item => item.IsSelected);
+    public PinnedFrequencyViewModel? SubSelectedPinnedFrequency =>
+        SubPinnedFrequencies.FirstOrDefault(item => item.IsSelected);
     public ObservableCollection<string> FuncKnobOptions { get; } = new()
     {
         "D-LEVEL",
@@ -4005,8 +4009,20 @@ public partial class MainViewModel : ViewModelBase
             modeCode,
             modeDisplay,
             () => SelectPinnedFrequency(vfo, frequencyHz, modeCode),
-            item => frequencies.Remove(item),
+            item => RemovePinnedFrequency(frequencies, item),
             callSign);
+
+    private void RemovePinnedFrequency(
+        ObservableCollection<PinnedFrequencyViewModel> frequencies,
+        PinnedFrequencyViewModel item)
+    {
+        if (frequencies.Remove(item))
+        {
+            OnPropertyChanged(ReferenceEquals(frequencies, MainPinnedFrequencies)
+                ? nameof(MainSelectedPinnedFrequency)
+                : nameof(SubSelectedPinnedFrequency));
+        }
+    }
 
     private void SwapPinnedFrequencyCollections()
     {
@@ -4026,6 +4042,9 @@ public partial class MainViewModel : ViewModelBase
             SubPinnedFrequencies.Add(CreatePinnedFrequency(
                 1, frequency.FrequencyHz, frequency.ModeCode, frequency.ModeDisplay, SubPinnedFrequencies, frequency.CallSign));
         }
+
+        OnPropertyChanged(nameof(MainSelectedPinnedFrequency));
+        OnPropertyChanged(nameof(SubSelectedPinnedFrequency));
     }
 
     private void ApplyVfoSwap()
@@ -4206,6 +4225,9 @@ public partial class MainViewModel : ViewModelBase
         {
             item.IsSelected = item.FrequencyHz == frequencyHz && item.ModeCode == modeCode;
         }
+        OnPropertyChanged(ReferenceEquals(frequencies, MainPinnedFrequencies)
+            ? nameof(MainSelectedPinnedFrequency)
+            : nameof(SubSelectedPinnedFrequency));
         UpdateCallsignSerial();
     }
 

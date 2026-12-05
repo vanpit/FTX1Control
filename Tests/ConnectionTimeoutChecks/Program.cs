@@ -2303,8 +2303,8 @@ if (args.Contains("--noise-warning-only"))
     Dispatcher.UIThread.RunJobs();
     var mainFrame = window.FindControl<Border>("MainVfoFrame")!;
     var subFrame = window.FindControl<Border>("SubVfoFrame")!;
-    var mainCallSigns = window.FindControl<ItemsControl>("MainCallSignDisplays")!;
-    var subCallSigns = window.FindControl<ItemsControl>("SubCallSignDisplays")!;
+    var mainCallSigns = window.FindControl<Control>("MainCallSignDisplays")!;
+    var subCallSigns = window.FindControl<Control>("SubCallSignDisplays")!;
     var mainFrequency = window.FindControl<TextBlock>("MainFrequencyText")!;
     var mainWarning = window.FindControl<Grid>("MainNoiseWarning")!;
     var subWarning = window.FindControl<Grid>("SubNoiseWarning")!;
@@ -2869,6 +2869,126 @@ static MainViewModel CreateModel(string settingsPath)
 {
     var storeType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.CatLogSettingsStore")!;
     return CreateIsolatedModel(Activator.CreateInstance(storeType, settingsPath)!);
+}
+
+if (args.Contains("--log4om-click-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var window = new MainWindow();
+    var storeType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.Log4OmSettingsStore")!;
+    var settingsPath = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "log4om.json");
+    var store = Activator.CreateInstance(storeType, settingsPath)!;
+    var model = CreateIsolatedModel(store);
+    using var listener = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    var port = ((IPEndPoint)listener.Client.LocalEndPoint!).Port;
+    model.Log4OmHost = "127.0.0.1";
+    model.Log4OmPort = port.ToString();
+    model.SaveLog4OmSettingsCommand.Execute(null);
+    window.DataContext = model;
+    var display = window.FindControl<Button>("MainCallSignDisplays")!;
+    var subDisplay = window.FindControl<Button>("SubCallSignDisplays")!;
+    window.Show();
+    Dispatcher.UIThread.RunJobs();
+    Assert(!display.IsVisible && !subDisplay.IsVisible,
+        "Empty callsign display buttons were visible when no pinned frequency was selected.");
+    var oldFrequency = new PinnedFrequencyViewModel(14_074_000, '1', "USB", () => { }, _ => { }, "OLD1")
+    {
+        IsSelected = true
+    };
+    var newFrequency = new PinnedFrequencyViewModel(14_075_000, '1', "USB", () => { }, _ => { }, "K1ABC");
+    model.MainPinnedFrequencies.Add(oldFrequency);
+    model.MainPinnedFrequencies.Add(newFrequency);
+    var updatePinnedSelection = typeof(MainViewModel).GetMethod("UpdatePinnedFrequencySelection", PrivateInstance)!;
+    void SelectPinnedFrequency(PinnedFrequencyViewModel frequency) =>
+        updatePinnedSelection.Invoke(model, new object[] { model.MainPinnedFrequencies, frequency.FrequencyHz, frequency.ModeCode });
+    var toast = window.FindControl<Border>("CallSignToast")!;
+    var toastText = window.FindControl<TextBlock>("CallSignToastText")!;
+    Dispatcher.UIThread.RunJobs();
+    var previousLanguage = LanguageService.IsEnglish;
+    try
+    {
+        LanguageService.SetLanguage(1, savePreference: false);
+        var transientFrequency = new PinnedFrequencyViewModel(14_076_000, '1', "USB", () => { }, _ => { }, "TEMP");
+        model.MainPinnedFrequencies.Add(transientFrequency);
+        Dispatcher.UIThread.RunJobs();
+        SelectPinnedFrequency(newFrequency);
+        Dispatcher.UIThread.RunJobs();
+        Assert(display.IsVisible, "The selected pinned callsign button was not shown.");
+        window.UpdateLayout();
+        var displayPosition = display.TranslatePoint(
+            new Point(display.Bounds.Width / 2, display.Bounds.Height / 2), window)!.Value;
+        window.MouseDown(displayPosition, MouseButton.Left, RawInputModifiers.None);
+        window.MouseUp(displayPosition, MouseButton.Left, RawInputModifiers.None);
+        var firstRequest = await listener.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var firstXml = XElement.Parse(Encoding.UTF8.GetString(firstRequest.Buffer));
+        Assert((string?)firstXml.Element("Callsign") == "K1ABC",
+            "The first callsign button click after adding a pinned frequency did not send the selected callsign.");
+        var firstReply = new XElement("RemoteControlResponse",
+            new XElement("MessageId", (string)firstXml.Element("MessageId")!),
+            new XElement("RemoteControlMessage", "SetCallsign"),
+            new XElement("Done", true));
+        await listener.SendAsync(Encoding.UTF8.GetBytes(firstReply.ToString(SaveOptions.DisableFormatting)), firstRequest.RemoteEndPoint);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (toastText.Text != "Sent to Log4OM 2: K1ABC" && DateTime.UtcNow < deadline)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(toast.IsVisible && toastText.Text == "Sent to Log4OM 2: K1ABC",
+            "The first callsign click after adding a pinned frequency did not show the sent notification.");
+
+        model.MainPinnedFrequencies.Remove(transientFrequency);
+        Dispatcher.UIThread.RunJobs();
+        SelectPinnedFrequency(oldFrequency);
+        Dispatcher.UIThread.RunJobs();
+        SelectPinnedFrequency(newFrequency);
+        Dispatcher.UIThread.RunJobs();
+        Assert(display.IsVisible, "The selected pinned callsign button was not restored after removal.");
+        window.UpdateLayout();
+        var positionAfterRemoval = display.TranslatePoint(
+            new Point(display.Bounds.Width / 2, display.Bounds.Height / 2), window)!.Value;
+        window.MouseDown(positionAfterRemoval, MouseButton.Left, RawInputModifiers.None);
+        window.MouseUp(positionAfterRemoval, MouseButton.Left, RawInputModifiers.None);
+        var secondRequest = await listener.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var secondXml = XElement.Parse(Encoding.UTF8.GetString(secondRequest.Buffer));
+        var reply = new XElement("RemoteControlResponse",
+            new XElement("MessageId", (string)secondXml.Element("MessageId")!),
+            new XElement("RemoteControlMessage", "SetCallsign"),
+            new XElement("Done", true));
+        await listener.SendAsync(Encoding.UTF8.GetBytes(reply.ToString(SaveOptions.DisableFormatting)), secondRequest.RemoteEndPoint);
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        while (toastText.Text != "Sent to Log4OM 2: K1ABC" && DateTime.UtcNow < deadline)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(toast.IsVisible && toastText.Text == "Sent to Log4OM 2: K1ABC",
+            "The first callsign click after removing a pinned frequency did not confirm successful sending.");
+
+        window.MouseDown(positionAfterRemoval, MouseButton.Left, RawInputModifiers.None);
+        window.MouseUp(positionAfterRemoval, MouseButton.Left, RawInputModifiers.None);
+        var invalidRequest = await listener.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        await listener.SendAsync(Encoding.UTF8.GetBytes("<not-xml"), invalidRequest.RemoteEndPoint);
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        while (toastText.Text != "Could not confirm sending to Log4OM 2. Check its settings." && DateTime.UtcNow < deadline)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(toast.IsVisible && toastText.Text == "Could not confirm sending to Log4OM 2. Check its settings.",
+            "An invalid Log4OM response did not produce a failure notification.");
+    }
+    finally
+    {
+        window.Close();
+        model.Dispose();
+        LanguageService.SetLanguage(previousLanguage ? 1 : 0, savePreference: false);
+        if (File.Exists(settingsPath)) File.Delete(settingsPath);
+        var directory = Path.GetDirectoryName(settingsPath)!;
+        if (Directory.Exists(directory)) Directory.Delete(directory);
+    }
+    Console.WriteLine("Log4OM click checks passed.");
+    return;
 }
 
 var isolatedSettingsPath = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "settings.txt");

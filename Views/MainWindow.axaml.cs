@@ -491,7 +491,7 @@ public partial class MainWindow : Window
         PointerPressedEventArgs e,
         FrequencyEntry editor,
         Border frame,
-        ItemsControl callSigns,
+        Control callSigns,
         bool isMainVfo)
     {
         if (DataContext is not MainViewModel viewModel
@@ -507,13 +507,13 @@ public partial class MainWindow : Window
         e.Handled = true;
     }
 
-    private void CloseFrequencyEditor(FrequencyEntry editor, Border frame, ItemsControl callSigns)
+    private void CloseFrequencyEditor(FrequencyEntry editor, Border frame, Control callSigns)
     {
         editor.IsVisible = false;
         UpdateVfoBlur(editor, frame, callSigns);
     }
 
-    private void UpdateVfoBlur(FrequencyEntry editor, Border frame, ItemsControl callSigns)
+    private void UpdateVfoBlur(FrequencyEntry editor, Border frame, Control callSigns)
     {
         var warning = DataContext is MainViewModel viewModel
             && (frame == MainVfoFrame ? viewModel.IsMainVfoWarning : viewModel.IsSubVfoWarning);
@@ -527,7 +527,7 @@ public partial class MainWindow : Window
         callSigns.IsHitTestVisible = !isBlocked;
     }
 
-    private async void SubmitFrequency(FrequencyEntry editor, Border frame, ItemsControl callSigns, int vfo, int frequency)
+    private async void SubmitFrequency(FrequencyEntry editor, Border frame, Control callSigns, int vfo, int frequency)
     {
         CloseFrequencyEditor(editor, frame, callSigns);
         if (DataContext is MainViewModel viewModel)
@@ -703,20 +703,24 @@ public partial class MainWindow : Window
         }
     }
 
-    private async void OnPinnedCallSignDisplayPointerPressed(object? sender, PointerPressedEventArgs e)
+    private async void OnPinnedCallSignDisplayClicked(object? sender, RoutedEventArgs e)
     {
-        if (sender is not Border { DataContext: PinnedFrequencyViewModel frequency }
-            || e.GetCurrentPoint((Border)sender).Properties.PointerUpdateKind != PointerUpdateKind.LeftButtonPressed
-            || string.IsNullOrWhiteSpace(frequency.CallSign) || _isSendingCallSign)
+        if (sender is not Button button || DataContext is not MainViewModel viewModel)
+        {
+            return;
+        }
+
+        var frequency = button == MainCallSignDisplays
+            ? viewModel.MainSelectedPinnedFrequency
+            : button == SubCallSignDisplays
+                ? viewModel.SubSelectedPinnedFrequency
+                : null;
+        if (frequency is null || string.IsNullOrWhiteSpace(frequency.CallSign) || _isSendingCallSign)
         {
             return;
         }
 
         e.Handled = true;
-        if (DataContext is not MainViewModel viewModel)
-        {
-            return;
-        }
 
         var callSign = frequency.CallSign;
         _isSendingCallSign = true;
@@ -728,7 +732,9 @@ public partial class MainWindow : Window
                 ? $"Sent to Log4OM 2: {callSign}"
                 : $"Wysłano do Log4OM 2: {callSign}";
         }
-        catch (Exception exception) when (exception is SocketException or IOException or InvalidOperationException or OperationCanceledException or ArgumentException)
+        catch (Exception exception) when (
+            exception is SocketException or IOException or InvalidDataException
+                or InvalidOperationException or OperationCanceledException or ArgumentException)
         {
             Trace.TraceError($"Unable to confirm callsign delivery to Log4OM 2: {exception}");
             message = LanguageService.IsEnglish
