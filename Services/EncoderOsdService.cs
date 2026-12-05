@@ -24,16 +24,27 @@ internal sealed class EncoderOsdService : IDisposable
         _fadeTimer.Tick += OnFadeComplete;
     }
 
-    private void OnEncoderFunctionUsed(string name) =>
-        Dispatcher.UIThread.Post(() => Show(name));
+    private long _lastSequence;
 
-    private void Show(string name)
+    private void OnEncoderFunctionUsed(EncoderOsdContent content) =>
+        Dispatcher.UIThread.Post(() => Show(content));
+
+    private void Show(EncoderOsdContent content)
     {
         if (_disposed || !_model.EncoderOsdEnabled) return;
+        if (content.RefreshOnly)
+        {
+            if (content.Sequence == _lastSequence && _window?.IsVisible == true)
+                _window.SetContent(content, resizeToContent: false);
+            return;
+        }
+        if (content.Sequence <= _lastSequence) return;
+        _lastSequence = content.Sequence;
         try
         {
             _window ??= new EncoderOsdWindow();
-            _window.SetFunction(name);
+            var resizeToContent = !_window.IsVisible;
+            _window.SetContent(content, resizeToContent);
             _fadeTimer.Stop();
             if (!_window.IsVisible)
             {

@@ -64,7 +64,8 @@ public partial class MainViewModel : ViewModelBase
         private set => SetProperty(ref _isEncoderAvailable, value);
     }
 
-    internal event Action<string>? EncoderFunctionUsed;
+    internal event Action<EncoderOsdContent>? EncoderFunctionUsed;
+    private long _encoderOsdSequence;
 
     public string EncoderDialText => "ENCODER: " + GetEncoderActionDisplayName(_encoderDialAction, _encoderOverrideFunction);
 
@@ -274,6 +275,7 @@ public partial class MainViewModel : ViewModelBase
     private CancellationTokenSource? _catOperationsCancellation;
     private bool _isCatTimeoutMessageDismissed;
     private bool _catDiagnosticRunning;
+    private int? _encoderPowerPendingTarget;
     private CancellationTokenSource? _frequencyRefreshCancellation;
     private bool _frequencyRefreshDelayPending;
     private bool _frequencyNoiseRefreshPending;
@@ -2378,6 +2380,7 @@ public partial class MainViewModel : ViewModelBase
                 }
 
                 var requested = Math.Clamp(latest + step, -30m, 30m);
+                DLevel = requested;
                 await RunCatAsync(() => _cat.SetDLevel(requested));
                 DLevel = requested;
             }
@@ -2434,6 +2437,7 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             var requested = Math.Clamp(level + step, 0, 10);
+            NoiseBlankerLevel = requested;
             await RunCatAsync(() => _cat.SetNoiseBlankerLevel(requested));
             NoiseBlankerLevel = requested;
         }
@@ -2470,6 +2474,7 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             var requested = Math.Clamp(level + step, 0, 10);
+            DigitalNoiseReductionLevel = requested;
             await RunCatAsync(() => _cat.SetDigitalNoiseReductionLevel(requested));
             DigitalNoiseReductionLevel = requested;
         }
@@ -4462,19 +4467,124 @@ public partial class MainViewModel : ViewModelBase
     private void OnEncoderInput(int steps, bool altPressed, bool controlPressed, bool shiftPressed, bool otherKeyPressed, bool windowsPressed)
     {
         if (steps == 0) return;
+        var dLevelBeforeInput = DLevel;
         var action = GetEncoderAction(MakeEncoderModifiers(altPressed, controlPressed, shiftPressed, windowsPressed), otherKeyPressed);
         string? overrideFunction = null;
+        Task? valueChange = null;
         if (action == EncoderAction.MainVolume)
             AdjustEncoderVolume(0, steps);
         else if (action == EncoderAction.SubVolume)
             AdjustEncoderVolume(1, steps);
         else if (action != EncoderAction.Disabled)
         {
-            if (action != EncoderAction.Normal || !TryHandleEncoderOverrideWithFunction(steps, out overrideFunction))
-                OnEncoderMotion(steps, GetEncoderStepForAction(action));
+            if (action != EncoderAction.Normal
+                || !TryHandleEncoderOverrideWithFunction(steps, out overrideFunction, out valueChange))
+                valueChange = OnEncoderMotion(steps, GetEncoderStepForAction(action));
         }
         if (action != EncoderAction.Disabled && EncoderOsdEnabled)
-            EncoderFunctionUsed?.Invoke(GetEncoderActionDisplayName(action, overrideFunction));
+        {
+            var sequence = ++_encoderOsdSequence;
+            EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(action, overrideFunction, steps,
+                dLevelBeforeInput, sequence));
+            if (valueChange is not null)
+                _ = RefreshEncoderOsdAfterActionAsync(valueChange, action, overrideFunction, sequence);
+        }
+    }
+
+    private async Task RefreshEncoderOsdAfterActionAsync(Task valueChange, EncoderAction action,
+        string? overrideFunction, long sequence)
+    {
+        try
+        {
+            await valueChange;
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or IOException
+            or TimeoutException or InvalidOperationException or UnauthorizedAccessException
+            or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            Trace.TraceError($"Unable to refresh encoder OSD after an encoder action: {exception}");
+        }
+
+        if (!_isDisposed && EncoderOsdEnabled && sequence == _encoderOsdSequence)
+        {
+            EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(action, overrideFunction, 0,
+                DLevel, sequence, refreshOnly: true));
+        }
+    }
+
+    private EncoderOsdContent CreateEncoderOsdContent(EncoderAction action, string? overrideFunction,
+        int steps, decimal? dLevelBeforeInput, long sequence, bool refreshOnly = false)
+    {
+        var functionName = GetEncoderActionDisplayName(action, overrideFunction);
+        var function = overrideFunction ?? action switch
+        {
+            EncoderAction.MainVolume => "main.volume",
+            EncoderAction.SubVolume => "sub.volume",
+            EncoderAction.Fine => "encoder.fine",
+            _ => "encoder.tuning"
+        };
+        var value = function switch
+        {
+            "encoder.fine" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.FineStep,
+                (long)steps * GetEncoderStepForAction(action)),
+            "encoder.tuning" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Frequency,
+                TransmitVfo is int vfo ? GetRequestedFrequency(vfo) : null),
+            "tx.power" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Power,
+                _encoderPowerPendingTarget ?? _rfPowerWatts),
+            "main.volume" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Percentage, MainVolumeLevel),
+            "sub.volume" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Percentage, SubVolumeLevel),
+            "main.rfGain" => FormatReceiverOsdPercentage(MainRfGainLevel, function),
+            "sub.rfGain" => FormatReceiverOsdPercentage(SubRfGainLevel, function),
+            "main.squelch" => FormatReceiverOsdPercentage(MainSquelchLevel, function),
+            "sub.squelch" => FormatReceiverOsdPercentage(SubSquelchLevel, function),
+            "nb.level" => FormatEncoderLevel(EncoderOsdValueKind.Level,
+                NoiseBlankerLevel),
+            "dnr.level" => FormatEncoderLevel(EncoderOsdValueKind.Level,
+                DigitalNoiseReductionLevel),
+            "dLevel" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Decibels,
+                GetAdjustedDLevel(dLevelBeforeInput, steps)),
+            "proc.level" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Level,
+                _pendingProcessorLevel ?? _sendingProcessorLevel ?? ProcessorLevel),
+            "pinnedFrequency.select" => FormatEncoderPinnedFrequency(),
+            _ => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Level, null)
+        };
+        return new EncoderOsdContent(functionName, value, sequence, refreshOnly);
+    }
+
+    private static EncoderOsdValue FormatReceiverOsdPercentage(int? level, string function)
+    {
+        var presentation = RadioEncoderFunctions.All
+            .FirstOrDefault(candidate => candidate.Id == function)?.Presentation;
+        return EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Percentage, level, presentation);
+    }
+
+    private static EncoderOsdValue FormatEncoderLevel(EncoderOsdValueKind kind, int? requestedLevel) =>
+        EncoderOsdValueFormatter.Format(kind, requestedLevel);
+
+    private static decimal? GetAdjustedDLevel(decimal? current, int steps)
+    {
+        if (current is not decimal level || steps == 0)
+            return current;
+        var amount = Math.Sign(steps) * 0.5m;
+        var adjusted = level + amount;
+        return adjusted is >= -30m and <= 30m ? adjusted : level;
+    }
+
+    private EncoderOsdValue FormatEncoderPinnedFrequency()
+    {
+        if (TransmitVfo is not (0 or 1))
+            return EncoderOsdValueFormatter.Format(EncoderOsdValueKind.PinnedFrequency, null);
+
+        var vfo = TransmitVfo.Value;
+        var requested = _pendingFrequencyChanges.TryGetValue(vfo, out var pending) ? pending
+            : _activeFrequencyChange is { } active && active.Vfo == vfo ? active : null;
+        var frequency = requested?.FrequencyHz ?? (vfo == 0 ? _mainFrequencyHz : _subFrequencyHz);
+        var mode = requested?.ModeCode ?? (vfo == 0 ? _mainModeCode : _subModeCode);
+        var pin = requested?.PinnedFrequency
+            ?? GetPinnedFrequencies(vfo).FirstOrDefault(item =>
+                item.FrequencyHz == frequency && item.ModeCode == mode);
+        return EncoderOsdValueFormatter.Format(EncoderOsdValueKind.PinnedFrequency,
+            string.IsNullOrWhiteSpace(pin?.CallSign) ? pin?.FrequencyHz : pin.CallSign);
     }
 
     private void SetEncoderAvailability(bool available)
@@ -4534,12 +4644,16 @@ public partial class MainViewModel : ViewModelBase
 
     private bool TryHandleEncoderOverride(int steps) => TryHandleEncoderOverrideWithFunction(steps, out _);
 
-    private bool TryHandleEncoderOverrideWithFunction(int steps, out string? function)
+    private bool TryHandleEncoderOverrideWithFunction(int steps, out string? function) =>
+        TryHandleEncoderOverrideWithFunction(steps, out function, out _);
+
+    private bool TryHandleEncoderOverrideWithFunction(int steps, out string? function, out Task? valueChange)
     {
         lock (_encoderOverrideGate)
         {
             function = _encoderOverrideFunction;
         }
+        valueChange = null;
         if (function is null)
             return false;
 
@@ -4547,7 +4661,7 @@ public partial class MainViewModel : ViewModelBase
         switch (function)
         {
             case "tx.power":
-                AdjustEncoderTxPower(steps);
+                valueChange = AdjustEncoderTxPower(steps);
                 break;
             case "main.volume":
                 AdjustEncoderVolume(0, steps);
@@ -4568,13 +4682,13 @@ public partial class MainViewModel : ViewModelBase
                 AdjustSubSquelch(steps);
                 break;
             case "nb.level":
-                _ = ChangeNoiseBlankerLevelAsync(Math.Sign(steps));
+                valueChange = ChangeNoiseBlankerLevelAsync(Math.Sign(steps));
                 break;
             case "dnr.level":
-                _ = ChangeDigitalNoiseReductionLevelAsync(Math.Sign(steps));
+                valueChange = ChangeDigitalNoiseReductionLevelAsync(Math.Sign(steps));
                 break;
             case "dLevel":
-                _ = ChangeDLevelAsync(Math.Sign(steps) * 0.5m);
+                valueChange = ChangeDLevelAsync(Math.Sign(steps) * 0.5m);
                 break;
             case "proc.level":
                 AdjustProcessorLevel(steps);
@@ -4586,13 +4700,14 @@ public partial class MainViewModel : ViewModelBase
         return true;
     }
 
-    private void AdjustEncoderTxPower(int steps)
+    private Task? AdjustEncoderTxPower(int steps)
     {
-        if (!CanSetRfPower || _rfPowerWatts is not int current)
-            return;
+        if (!CanSetRfPower || (_encoderPowerPendingTarget ?? _rfPowerWatts) is not int current)
+            return null;
 
         if (GetEncoderTxPowerTarget(current, MaximumRfPower, steps) is int target)
-            SelectRfPowerPreset(target.ToString(CultureInfo.InvariantCulture));
+            return StartRfPowerPreset(target.ToString(CultureInfo.InvariantCulture), fromEncoder: true);
+        return null;
     }
 
     private static int? GetEncoderTxPowerTarget(int current, int maximum, int steps)
@@ -4655,11 +4770,11 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    private void OnEncoderMotion(int steps, int stepHz)
+    private Task? OnEncoderMotion(int steps, int stepHz)
     {
         if (steps == 0 || stepHz == 0 || TransmitVfo is not int vfo || !CanTuneEncoderVfo(vfo))
         {
-            return;
+            return null;
         }
 
         if (GetRequestedFrequency(vfo) is int currentFrequency)
@@ -4667,9 +4782,10 @@ public partial class MainViewModel : ViewModelBase
             var frequency = CalculateEncoderFrequency(currentFrequency, steps, stepHz);
             if (frequency != currentFrequency)
             {
-                _ = QueueFrequencyChange(vfo, frequency, isEncoder: true);
+                return QueueFrequencyChange(vfo, frequency, isEncoder: true);
             }
         }
+        return null;
     }
 
     private static int CalculateEncoderFrequency(int currentFrequency, long steps, int stepHz) =>
@@ -4734,13 +4850,13 @@ public partial class MainViewModel : ViewModelBase
     private ObservableCollection<PinnedFrequencyViewModel> GetPinnedFrequencies(int vfo) =>
         vfo == 0 ? MainPinnedFrequencies : SubPinnedFrequencies;
 
-    private void SelectNextPinnedFrequency(int steps)
+    private Task? SelectNextPinnedFrequency(int steps)
     {
-        if (!IsConnected || TransmitVfo is not (0 or 1) || steps == 0) return;
+        if (!IsConnected || TransmitVfo is not (0 or 1) || steps == 0) return null;
         var vfo = TransmitVfo.Value;
-        if (!CanTuneEncoderVfo(vfo)) return;
+        if (!CanTuneEncoderVfo(vfo)) return null;
         var pins = GetPinnedFrequencies(vfo);
-        if (pins.Count == 0) return;
+        if (pins.Count == 0) return null;
 
         var requested = _pendingFrequencyChanges.TryGetValue(vfo, out var pending) ? pending
             : _activeFrequencyChange is { } active && active.Vfo == vfo ? active : null;
@@ -4765,16 +4881,16 @@ public partial class MainViewModel : ViewModelBase
                 : pins.Count - 1 - (int)((Math.Abs((long)steps) - 1) % pins.Count)
             : (index + (steps > 0 ? offset : -offset) + pins.Count) % pins.Count;
         var pin = pins[target];
-        if (requested is null && frequency == pin.FrequencyHz && mode == pin.ModeCode) return;
-        if (requested is not null && requested.FrequencyHz == pin.FrequencyHz && requested.ModeCode == pin.ModeCode) return;
-        SelectPinnedFrequency(vfo, pin.FrequencyHz, pin.ModeCode, pin);
+        if (requested is null && frequency == pin.FrequencyHz && mode == pin.ModeCode) return null;
+        if (requested is not null && requested.FrequencyHz == pin.FrequencyHz && requested.ModeCode == pin.ModeCode) return null;
+        return SelectPinnedFrequency(vfo, pin.FrequencyHz, pin.ModeCode, pin);
     }
 
-    private async void SelectPinnedFrequency(int vfo, int frequencyHz, char modeCode, PinnedFrequencyViewModel? pinnedFrequency = null)
+    private Task SelectPinnedFrequency(int vfo, int frequencyHz, char modeCode, PinnedFrequencyViewModel? pinnedFrequency = null)
     {
         if (!IsConnected)
         {
-            return;
+            return Task.CompletedTask;
         }
 
         var isAlreadySelectedTransmitFrequency = vfo switch
@@ -4788,7 +4904,7 @@ public partial class MainViewModel : ViewModelBase
             _callsignSerial.RequestResend();
         }
 
-        await QueueFrequencyChange(vfo, frequencyHz, modeCode, pinnedFrequency: pinnedFrequency);
+        return QueueFrequencyChange(vfo, frequencyHz, modeCode, pinnedFrequency: pinnedFrequency);
     }
 
     private static string FormatSMeterValue(int raw)
@@ -5252,6 +5368,7 @@ public partial class MainViewModel : ViewModelBase
     {
         var cancellation = _rfPowerChangeCancellation;
         _rfPowerChangeCancellation = null;
+        _encoderPowerPendingTarget = null;
         cancellation?.Cancel();
         _rfPowerReadCompletion?.TrySetCanceled();
         _rfPowerReadCompletion = null;
@@ -5279,6 +5396,7 @@ public partial class MainViewModel : ViewModelBase
             {
                 _rfPowerChangeCancellation = null;
                 _rfPowerReadCompletion = null;
+                _encoderPowerPendingTarget = null;
                 RefreshRfPowerControls();
             }
 
@@ -5343,6 +5461,7 @@ public partial class MainViewModel : ViewModelBase
             {
                 _rfPowerChangeCancellation = null;
                 _rfPowerReadCompletion = null;
+                _encoderPowerPendingTarget = null;
                 RefreshRfPowerControls();
             }
 
@@ -5354,15 +5473,20 @@ public partial class MainViewModel : ViewModelBase
         CanSetRfPower && int.TryParse(value, out var watts) && watts >= 5 && watts <= MaximumRfPower;
 
     [RelayCommand(CanExecute = nameof(CanSelectRfPowerPreset))]
-    private void SelectRfPowerPreset(string? value)
+    private void SelectRfPowerPreset(string? value) => _ = StartRfPowerPreset(value, fromEncoder: false);
+
+    private Task? StartRfPowerPreset(string? value, bool fromEncoder)
     {
         if (CanSelectRfPowerPreset(value) && int.TryParse(value, out var watts) && _rfPowerWatts != watts)
         {
             CancelRfPowerChange();
+            if (fromEncoder)
+                _encoderPowerPendingTarget = watts;
             var cancellation = new CancellationTokenSource();
             _rfPowerChangeCancellation = cancellation;
-            _ = SetRfPowerAsync(watts, cancellation);
+            return SetRfPowerAsync(watts, cancellation);
         }
+        return null;
     }
 
     private RadioApiState GetRadioApiState() => new(

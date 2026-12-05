@@ -33,6 +33,18 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+static object CreateOsdContent(Type assemblyType, string functionName, string value, string unit, long sequence)
+{
+    var assembly = assemblyType.Assembly;
+    var valueType = assembly.GetType("FTX1Control.Services.EncoderOsdValue")!;
+    var kindType = assembly.GetType("FTX1Control.Services.EncoderOsdValueKind")!;
+    var contentType = assembly.GetType("FTX1Control.Services.EncoderOsdContent")!;
+    var valueObject = Activator.CreateInstance(valueType,
+        new[] { (object)value, unit, Enum.Parse(kindType, "Level") })!;
+    return Activator.CreateInstance(contentType,
+        new[] { (object)functionName, valueObject, sequence, false })!;
+}
+
 if (args.Contains("--encoder-osd-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -43,9 +55,17 @@ if (args.Contains("--encoder-osd-only"))
     var model = CreateModelWithStores(null, store);
     var input = typeof(MainViewModel).GetMethod("OnEncoderInput", PrivateInstance)!;
     var overrideField = typeof(MainViewModel).GetField("_encoderOverrideFunction", PrivateInstance)!;
+    var mainFrequencyField = typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!;
     var usedEvent = typeof(MainViewModel).GetEvent("EncoderFunctionUsed", PrivateInstance)!;
     var names = new List<string>();
-    Action<string> listener = names.Add;
+    var values = new List<string>();
+    Action<object> capture = content =>
+    {
+        names.Add((string)content.GetType().GetProperty("FunctionName")!.GetValue(content)!);
+        var value = content.GetType().GetProperty("Value")!.GetValue(content)!;
+        values.Add((string)value.GetType().GetProperty("Text")!.GetValue(value)!);
+    };
+    var listener = Delegate.CreateDelegate(usedEvent.EventHandlerType!, capture.Target, capture.Method);
     usedEvent.GetAddMethod(true)!.Invoke(model, new object[] { listener });
     var language = LanguageService.IsEnglish ? 1 : 0;
     void Turn(bool alt = false, bool control = false, bool shift = false, bool other = false) =>
@@ -59,17 +79,26 @@ if (args.Contains("--encoder-osd-only"))
         Turn(shift: true, alt: true);
         Assert(names.SequenceEqual(new[] { "Tuning", "Fine tuning", "MAIN volume" }),
             "OSD did not use the action resolved from the encoder modifiers.");
+        Assert(values[0] == "—" && values[1] == "+10",
+            "OSD did not format the current tuning value or the fine-tuning step.");
+        model.TransmitVfo = 0;
+        mainFrequencyField.SetValue(model, 14074000);
+        Turn();
+        Assert(values[^1] == "14.074.000", "OSD did not use the active VFO frequency.");
         overrideField.SetValue(model, "proc.level");
         Turn();
         Turn(control: true);
         Assert(names[^2] == "PROC level" && names[^1] == "Slow tuning",
             "OSD did not follow override precedence or the PROC function.");
+        model.MainRfGainLevel = 153;
         overrideField.SetValue(model, "main.rfGain");
         Turn();
         overrideField.SetValue(model, "pinnedFrequency.select");
         Turn();
         Assert(names[^2] == "RF gain MAIN" && names[^1] == "Pinned frequencies",
             "OSD did not update after an override changed.");
+        Assert(values[^2] == "60" && values[^1] == "—",
+            "OSD did not format receiver levels or unknown pinned values safely.");
         overrideField.SetValue(model, null);
         model.IsConnected = true;
         model.TransmitVfo = 0;
@@ -93,8 +122,32 @@ if (args.Contains("--encoder-osd-only"))
         var windowType = assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!;
         var position = windowType.GetMethod("CalculatePosition", BindingFlags.Static | BindingFlags.NonPublic)!;
         var area = new PixelRect(-1920, 100, 1920, 1040);
-        var result = (PixelPoint)position.Invoke(null, new object[] { area, 1.5, 320d, 88d })!;
-        Assert(result == new PixelPoint(-1200, 990), "OSD positioning did not use pixel working area and DPI scaling.");
+        var result = (PixelPoint)position.Invoke(null, new object[] { area, 1.5, 430d, 116d })!;
+        Assert(result == new PixelPoint(-1282, 948), "OSD positioning did not use pixel working area and DPI scaling.");
+
+        var formatterType = assembly.GetType("FTX1Control.Services.EncoderOsdValueFormatter")!;
+        var kindType = assembly.GetType("FTX1Control.Services.EncoderOsdValueKind")!;
+        var format = formatterType.GetMethod("Format", BindingFlags.Static | BindingFlags.NonPublic)!;
+        object Format(string kind, object? value) =>
+            format.Invoke(null, new[] { Enum.Parse(kindType, kind), value, null })!;
+        string FormattedText(object formatted) =>
+            (string)formatted.GetType().GetProperty("Text")!.GetValue(formatted)!;
+        string FormattedUnit(object formatted) =>
+            (string)formatted.GetType().GetProperty("Unit")!.GetValue(formatted)!;
+        var formattedFrequency = Format("Frequency", 14074000);
+        Assert(FormattedText(formattedFrequency) == "14.074.000"
+            && FormattedUnit(formattedFrequency) == "MHz",
+            "Radio frequency formatting was incorrect.");
+        Assert(FormattedText(Format("Percentage", 153)) == "60"
+            && FormattedUnit(Format("Percentage", 153)) == "%",
+            "Percentage formatting was incorrect.");
+        Assert(FormattedText(Format("Power", 25)) == "25"
+            && FormattedUnit(Format("Power", 25)) == "W",
+            "Power formatting was incorrect.");
+        Assert(FormattedText(Format("PinnedFrequency", "SP5ABC")) == "SP5ABC"
+            && FormattedText(Format("PinnedFrequency", 3739500)) == "3.7395"
+            && FormattedText(Format("Level", null)) == "—",
+            "Pinned frequency or fallback formatting was incorrect.");
     }
     finally
     {
@@ -118,29 +171,54 @@ if (args.Contains("--encoder-osd-native-only"))
     var service = Activator.CreateInstance(serviceType, new object[] { model })!;
     var show = serviceType.GetMethod("Show", PrivateInstance)!;
     var field = serviceType.GetField("_window", PrivateInstance)!;
+    var osdContent = CreateOsdContent(typeof(MainViewModel), "Poziom DNR", "2", string.Empty, 1);
     var foreground = OsdNativeChecks.GetForegroundWindow();
     try
     {
-        show.Invoke(service, new object[] { "Tuning" });
+        show.Invoke(service, new[] { osdContent });
         Dispatcher.UIThread.RunJobs();
         var window = (Window?)field.GetValue(service) ?? throw new InvalidOperationException("The native OSD was not created.");
         Assert(window.IsVisible, "The native OSD did not open.");
+        var functionName = window.FindControl<TextBlock>("FunctionName")!;
+        var valueText = window.FindControl<TextBlock>("ValueText")!;
+        void CheckLabel(string label, string value)
+        {
+            window.UpdateLayout();
+            Assert(functionName.Text == label && valueText.Text == value
+                && functionName.TextLayout.TextLines.All(line => !line.HasCollapsed)
+                && valueText.TextLayout.TextLines.All(line => !line.HasCollapsed),
+                $"OSD content '{label}' / '{value}' is clipped: label width {functionName.Bounds.Width:F1}, window {window.Width:F1}.");
+        }
+        CheckLabel("Poziom DNR", "2");
         var handle = window.TryGetPlatformHandle()!.Handle;
         var style = OsdNativeChecks.GetWindowLongPtr(handle, -20).ToInt64();
         Assert((style & 0x080800A8) == 0x080800A8 && (style & 0x40000) == 0,
             $"The native OSD has unexpected extended styles: 0x{style:X}.");
         Assert(OsdNativeChecks.GetForegroundWindow() == foreground, "The OSD changed the foreground window.");
+        Assert(window.Width < 430, "The OSD retained excessive empty width for short content.");
         var screen = window.Screens.Primary!;
-        var expected = new PixelPoint(screen.WorkingArea.X + (int)Math.Round((screen.WorkingArea.Width - 320 * screen.Scaling) / 2),
-            screen.WorkingArea.Bottom - (int)Math.Round(100 * screen.Scaling));
+        var expected = new PixelPoint(screen.WorkingArea.X + (int)Math.Round((screen.WorkingArea.Width - window.Width * screen.Scaling) / 2),
+            screen.WorkingArea.Bottom - (int)Math.Round(128 * screen.Scaling));
         Assert(window.Position == expected, "The native OSD is not positioned above the primary working area.");
         var point = new OsdNativeChecks.Point(window.Position.X + (int)(160 * screen.Scaling),
             window.Position.Y + (int)(44 * screen.Scaling));
         Assert(OsdNativeChecks.WindowFromPoint(point) != handle, "The native OSD intercepts pointer hit testing.");
         Thread.Sleep(1200);
         Dispatcher.UIThread.RunJobs();
-        show.Invoke(service, new object[] { "PROC level" });
+        var initialWidth = window.Width;
+        show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Poziom DNR", "123456789012345", string.Empty, 2) });
         Assert(ReferenceEquals(window, field.GetValue(service)), "The OSD created a second window.");
+        expected = new PixelPoint(screen.WorkingArea.X + (int)Math.Round((screen.WorkingArea.Width - window.Width * screen.Scaling) / 2),
+            screen.WorkingArea.Bottom - (int)Math.Round(128 * screen.Scaling));
+        Assert(window.Width == initialWidth && window.Position == expected,
+            "The OSD resized while its content was changing during an encoder session.");
+        show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Poziom DNR", "2", string.Empty, 3) });
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.Width == initialWidth, "The OSD resized when only the value changed.");
+        CheckLabel("Poziom DNR", "2");
+        show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Poziom NB", "1", string.Empty, 4) });
+        Dispatcher.UIThread.RunJobs();
+        CheckLabel("Poziom NB", "1");
         Thread.Sleep(1100);
         Dispatcher.UIThread.RunJobs();
         Assert(window.IsVisible, "A new encoder event did not restart the idle timeout.");
@@ -149,13 +227,73 @@ if (args.Contains("--encoder-osd-native-only"))
         Thread.Sleep(200);
         Dispatcher.UIThread.RunJobs();
         Assert(!window.IsVisible, "The OSD did not hide after the idle timeout.");
-        show.Invoke(service, new object[] { "Tuning" });
+        show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "A much longer function name", "12345678901234567890", string.Empty, 5) });
         Dispatcher.UIThread.RunJobs();
         Assert(window.IsVisible && ReferenceEquals(window, field.GetValue(service))
+            && window.Width > initialWidth
             && (OsdNativeChecks.GetWindowLongPtr(handle, -20).ToInt64() & 0x080800A8) == 0x080800A8
             && OsdNativeChecks.GetForegroundWindow() == foreground
             && OsdNativeChecks.WindowFromPoint(point) != handle,
             "The reused OSD lost its non-activating or click-through behavior.");
+
+        var sequence = 5L;
+        var cases = new[]
+        {
+            ("Poziom NB", "1", ""),
+            ("Poziom DNR", "2", ""),
+            ("Poziom PROC", "2", ""),
+            ("Poziom PROC", "9", ""),
+            ("Głośność MAIN", "9", "%"),
+            ("Moc nadawcza", "9", "W"),
+            ("Strojenie", "7.174.000", "MHz"),
+            ("Przypięte częstotliwości", "3.7395", "")
+        };
+        foreach (var (label, value, unit) in cases)
+        {
+            window.Hide();
+            show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), label, value, unit, ++sequence) });
+            Dispatcher.UIThread.RunJobs();
+            CheckLabel(label, value);
+            var labelEnd = functionName.TranslatePoint(new Point(functionName.Bounds.Width, 0), window)!.Value.X;
+            var valueStart = valueText.TranslatePoint(new Point(0, 0), window)!.Value.X;
+            Assert(valueStart - labelEnd >= 52, $"Initial OSD spacing is too small for '{label}'.");
+            var width = window.Width;
+            if (value == "9")
+            {
+                foreach (var nextValue in new[] { "10", "99", "100" })
+                {
+                    show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), label, nextValue, unit, ++sequence) });
+                    Dispatcher.UIThread.RunJobs();
+                    CheckLabel(label, nextValue);
+                    Assert(window.Width == width, $"OSD width changed while adjusting '{label}'.");
+                }
+            }
+
+            const string frequency = "7.174.000";
+            show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Strojenie szybkie", frequency, "MHz", ++sequence) });
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(250);
+            Dispatcher.UIThread.RunJobs();
+            CheckLabel("Strojenie szybkie", frequency);
+            var fastWidth = window.Width;
+            var panel = window.FindControl<Border>("OsdPanel")!;
+            Assert(panel.Opacity == 1, "The OSD unexpectedly started fading.");
+            show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Strojenie", frequency, "MHz", ++sequence) });
+            Dispatcher.UIThread.RunJobs();
+            CheckLabel("Strojenie", frequency);
+            var tuningWidth = window.Width;
+            expected = new PixelPoint(screen.WorkingArea.X + (int)Math.Round((screen.WorkingArea.Width - tuningWidth * screen.Scaling) / 2),
+                screen.WorkingArea.Bottom - (int)Math.Round(128 * screen.Scaling));
+            Assert(tuningWidth < fastWidth && window.Position == expected && panel.Opacity == 1,
+                "The OSD did not resize and recenter without fading when switching to a shorter function.");
+            show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Strojenie szybkie", frequency, "MHz", ++sequence) });
+            Dispatcher.UIThread.RunJobs();
+            CheckLabel("Strojenie szybkie", frequency);
+            expected = new PixelPoint(screen.WorkingArea.X + (int)Math.Round((screen.WorkingArea.Width - window.Width * screen.Scaling) / 2),
+                screen.WorkingArea.Bottom - (int)Math.Round(128 * screen.Scaling));
+            Assert(window.Width > tuningWidth && window.Position == expected && panel.Opacity == 1,
+                "The OSD did not resize and recenter without fading when switching to a longer function.");
+        }
     }
     finally
     {

@@ -3,11 +3,17 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
+using FTX1Control.Services;
 
 namespace FTX1Control.Views;
 
 internal sealed partial class EncoderOsdWindow : Window
 {
+    private const double HorizontalChromeWidth = 116;
+    private const double InitialValueReserve = 42;
+    private const double LayoutRoundingReserve = 4;
+    private const double FunctionWidthRatio = 0.6;
+    private const double ValueStackSpacing = 7;
     private const int GwlExStyle = -20;
     private const long WsExTransparent = 0x20;
     private const long WsExToolWindow = 0x80;
@@ -47,7 +53,51 @@ internal sealed partial class EncoderOsdWindow : Window
             throw new Win32Exception(Marshal.GetLastPInvokeError());
     }
 
-    internal void SetFunction(string name) => FunctionName.Text = name;
+    internal void SetContent(EncoderOsdContent content, bool resizeToContent)
+    {
+        resizeToContent |= !string.Equals(FunctionName.Text, content.FunctionName, StringComparison.Ordinal);
+        FunctionName.Text = content.FunctionName;
+        ValueText.Text = content.Value.Text;
+        UnitText.Text = content.Value.Unit;
+        var primaryScreen = Screens.Primary;
+        var maximumWidth = primaryScreen is null
+            ? 650
+            : Math.Max(280, Math.Min(650, primaryScreen.WorkingArea.Width / primaryScreen.Scaling - 32));
+        if (resizeToContent)
+        {
+            ConfigureContentWidths(maximumWidth);
+            OsdPanel.Measure(new Size(double.PositiveInfinity, Height));
+            Width = Math.Clamp(OsdPanel.DesiredSize.Width + InitialValueReserve + LayoutRoundingReserve, 280, maximumWidth);
+        }
+
+        ConfigureContentWidths(Width);
+        OsdPanel.Measure(new Size(Width, Height));
+        PositionOnPrimaryScreen();
+    }
+
+    private void ConfigureContentWidths(double panelWidth)
+    {
+        var flexibleWidth = Math.Max(1, panelWidth - HorizontalChromeWidth - LayoutRoundingReserve);
+        FunctionName.MaxWidth = flexibleWidth;
+        ValueContent.MaxWidth = flexibleWidth;
+        FunctionName.Measure(new Size(double.PositiveInfinity, Height));
+        EncoderLabel.Measure(new Size(double.PositiveInfinity, Height));
+        UnitText.Measure(new Size(double.PositiveInfinity, Height));
+        ValueText.MaxWidth = Math.Max(1, flexibleWidth - UnitText.DesiredSize.Width - ValueStackSpacing);
+        ValueText.Measure(new Size(double.PositiveInfinity, Height));
+
+        var functionWidth = Math.Max(FunctionName.DesiredSize.Width, EncoderLabel.DesiredSize.Width);
+        var valueWidth = ValueText.DesiredSize.Width + UnitText.DesiredSize.Width + ValueStackSpacing;
+        if (functionWidth + valueWidth > flexibleWidth)
+        {
+            var valueReserve = Math.Min(valueWidth, flexibleWidth * (1 - FunctionWidthRatio));
+            var maxFunctionWidth = Math.Max(1, flexibleWidth - valueReserve);
+            FunctionName.MaxWidth = maxFunctionWidth;
+            ValueContent.MaxWidth = Math.Max(1, flexibleWidth - maxFunctionWidth);
+            ValueText.MaxWidth = Math.Max(1,
+                ValueContent.MaxWidth - UnitText.DesiredSize.Width - ValueStackSpacing);
+        }
+    }
 
     internal void SetPanelVisible(bool visible) => OsdPanel.Opacity = visible ? 1 : 0;
 
