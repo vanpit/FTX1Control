@@ -24,8 +24,10 @@ access to frequently used controls.
   The application reads the frequency back and reports a mismatch or CAT error.
   Frequency changes wait for confirmation; at most one latest change is queued.
   A mismatch or CAT error discards the queued change.
-- A Universal Rotary Controller (VID `1209`, PID `0002`) tunes the current TRX
-  VFO in 500 Hz increments per scaled encoder step. By default, hold Alt for
+- A Universal Rotary Controller built with an STM32 Black Pill and a
+  C38S6G5-600B-G24N rotary encoder (or a compatible encoder) tunes the current
+  TRX VFO. The controller must identify as VID `1209`, PID `0002` and use its
+  CUSTOM profile. Tuning defaults to 500 Hz per scaled encoder step. Hold Alt for
   3,000 Hz, Ctrl for 100 Hz, or Ctrl+Alt for 10 Hz. Shift+Ctrl adjusts SUB volume and
   Shift+Alt adjusts MAIN volume by 5 units per scaled step (range 0–255).
   In settings, click a modifier field, hold the desired combination of Shift,
@@ -71,6 +73,8 @@ access to frequently used controls.
 - Control confirmed transmit-power settings through the loopback-only local
   WebSocket API. Configure its enable switch and port in **Settings → Local
   WebSocket API**; its default address is `ws://127.0.0.1:18765/radio`.
+  An Elgato Stream Deck can control the application through a compatible
+  client that uses this API.
 
 ## HDMI LCD terminal
 
