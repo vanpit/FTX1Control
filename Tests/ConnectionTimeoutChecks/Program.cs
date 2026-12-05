@@ -59,11 +59,13 @@ if (args.Contains("--encoder-osd-only"))
     var usedEvent = typeof(MainViewModel).GetEvent("EncoderFunctionUsed", PrivateInstance)!;
     var names = new List<string>();
     var values = new List<string>();
+    var units = new List<string>();
     Action<object> capture = content =>
     {
         names.Add((string)content.GetType().GetProperty("FunctionName")!.GetValue(content)!);
         var value = content.GetType().GetProperty("Value")!.GetValue(content)!;
         values.Add((string)value.GetType().GetProperty("Text")!.GetValue(value)!);
+        units.Add((string)value.GetType().GetProperty("Unit")!.GetValue(value)!);
     };
     var listener = Delegate.CreateDelegate(usedEvent.EventHandlerType!, capture.Target, capture.Method);
     usedEvent.GetAddMethod(true)!.Invoke(model, new object[] { listener });
@@ -79,12 +81,21 @@ if (args.Contains("--encoder-osd-only"))
         Turn(shift: true, alt: true);
         Assert(names.SequenceEqual(new[] { "Tuning", "Fine tuning", "MAIN volume" }),
             "OSD did not use the action resolved from the encoder modifiers.");
-        Assert(values[0] == "—" && values[1] == "+10",
-            "OSD did not format the current tuning value or the fine-tuning step.");
+        Assert(values[0] == "—" && values[1] == "—" && units[1] == string.Empty,
+            "OSD did not safely handle an unavailable tuning frequency.");
         model.TransmitVfo = 0;
         mainFrequencyField.SetValue(model, 14074000);
         Turn();
         Assert(values[^1] == "14.074.000", "OSD did not use the active VFO frequency.");
+        Turn(control: true, alt: true);
+        Assert(names[^1] == "Fine tuning" && values[^1] == "14.074.000" && units[^1] == "MHz",
+            "Fine tuning did not show the current MAIN frequency.");
+        typeof(MainViewModel).GetField("_subFrequencyHz", PrivateInstance)!.SetValue(model, 145500000);
+        model.TransmitVfo = 1;
+        Turn(control: true, alt: true);
+        Assert(values[^1] == "145.500.000" && units[^1] == "MHz",
+            "Fine tuning did not show the current SUB frequency.");
+        model.TransmitVfo = 0;
         overrideField.SetValue(model, "proc.level");
         Turn();
         Turn(control: true);
@@ -2041,6 +2052,17 @@ if (args.Contains("--encoder-only"))
         Move(model, -1);
         Assert((bool)running.GetValue(model)! && Pending(model) == (0, 7_100_530),
             "Mixed fine and normal encoder motions were not coalesced for MAIN.");
+        var actionType = typeof(MainViewModel).GetNestedType("EncoderAction", BindingFlags.NonPublic)!;
+        var makeContent = typeof(MainViewModel).GetMethod("CreateEncoderOsdContent", PrivateInstance)!;
+        foreach (var refreshOnly in new[] { false, true })
+        {
+            var content = makeContent.Invoke(model, new object?[]
+                { Enum.Parse(actionType, "Fine"), null, refreshOnly ? 0 : -1, null, 1L, refreshOnly })!;
+            var osdValue = content.GetType().GetProperty("Value")!.GetValue(content)!;
+            Assert((string)osdValue.GetType().GetProperty("Text")!.GetValue(osdValue)! == "7.100.530"
+                && (string)osdValue.GetType().GetProperty("Unit")!.GetValue(osdValue)! == "MHz",
+                "Fine tuning OSD did not show the queued frequency during initial or post-action refresh.");
+        }
         model.DisableEncoderTuningForDataU = true;
         Assert(Pending(model) is null,
             "Enabling the DATA-U setting did not discard queued encoder tuning.");

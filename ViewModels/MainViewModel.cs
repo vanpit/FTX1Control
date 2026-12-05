@@ -4520,13 +4520,10 @@ public partial class MainViewModel : ViewModelBase
         {
             EncoderAction.MainVolume => "main.volume",
             EncoderAction.SubVolume => "sub.volume",
-            EncoderAction.Fine => "encoder.fine",
             _ => "encoder.tuning"
         };
         var value = function switch
         {
-            "encoder.fine" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.FineStep,
-                (long)steps * GetEncoderStepForAction(action)),
             "encoder.tuning" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Frequency,
                 TransmitVfo is int vfo ? GetRequestedFrequency(vfo) : null),
             "tx.power" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Power,

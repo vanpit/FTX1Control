@@ -5,7 +5,6 @@ namespace FTX1Control.Services;
 internal enum EncoderOsdValueKind
 {
     Frequency,
-    FineStep,
     Percentage,
     Power,
     Level,
@@ -27,8 +26,6 @@ internal static class EncoderOsdValueFormatter
         {
             EncoderOsdValueKind.Frequency when value is int frequency =>
                 new(FormatFrequency(frequency), "MHz", kind),
-            EncoderOsdValueKind.FineStep when value is long step =>
-                new(step.ToString("+0;-0;0", CultureInfo.InvariantCulture), "Hz", kind),
             EncoderOsdValueKind.Percentage when TryGetDouble(value, out var raw) =>
                 new(FormatPercentage(raw, presentation), "%", kind),
             EncoderOsdValueKind.Power when value is int watts =>
