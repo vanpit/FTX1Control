@@ -41,6 +41,8 @@ public partial class MainViewModel : ViewModelBase
     private EncoderTuningSettings _encoderTuningSettings = new();
     private int _encoderResolutionDivider = 100;
     private int _tuningEncoderDivider = 100;
+    private EncoderModifiers _tuningOsdShortcutModifiers =
+        EncoderModifiers.Windows | EncoderModifiers.Shift;
     private long _encoderMotionRemainder;
     private EncoderAction? _encoderMotionAction;
     private string? _encoderMotionOverrideFunction;
@@ -73,6 +75,16 @@ public partial class MainViewModel : ViewModelBase
 
     internal event Action<EncoderOsdContent>? EncoderFunctionUsed;
     private long _encoderOsdSequence;
+
+    internal void RequestTuningOsd()
+    {
+        if (_isDisposed || !EncoderOsdEnabled || !TuningSpectrumEnabled)
+            return;
+
+        var sequence = ++_encoderOsdSequence;
+        EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(
+            EncoderAction.Normal, null, 0, DLevel, sequence));
+    }
 
     public string EncoderDialText => "ENCODER: " + GetEncoderActionDisplayName(_encoderDialAction, _encoderOverrideFunction);
 
@@ -200,6 +212,8 @@ public partial class MainViewModel : ViewModelBase
         }
     }
     public IReadOnlyList<EncoderModifierAssignmentViewModel> EncoderModifierAssignments { get; }
+    public EncoderModifierAssignmentViewModel TuningOsdShortcutAssignment { get; }
+    internal EncoderModifiers TuningOsdShortcutModifiers => _tuningOsdShortcutModifiers;
     public string EncoderModifiersError
     {
         get => LanguageService.TranslateStatus(_encoderModifiersError);
@@ -1099,6 +1113,7 @@ public partial class MainViewModel : ViewModelBase
             _disableEncoderTuningForDataU = _encoderTuningSettings.DisableEncoderTuningForDataU;
             _encoderOsdEnabled = _encoderTuningSettings.EncoderOsdEnabled;
             _tuningSpectrumEnabled = _encoderTuningSettings.TuningSpectrumEnabled;
+            _tuningOsdShortcutModifiers = _encoderTuningSettings.TuningOsdShortcutModifiers;
             _audioInputDeviceId = _encoderTuningSettings.AudioInputDeviceId;
             _tuningOsdDurationSeconds = _encoderTuningSettings.TuningOsdDurationSeconds;
             _encoderOverrideTimeoutSeconds = _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
@@ -1126,6 +1141,22 @@ public partial class MainViewModel : ViewModelBase
                 value => AssignEncoderModifiers(EncoderAction.SubVolume, value),
                 () => SaveEncoderModifiers(EncoderAction.SubVolume, EncoderModifiers.None))
         };
+        if (HasEncoderModifierConflict(_tuningOsdShortcutModifiers))
+        {
+            Trace.TraceError("The tuning OSD shortcut conflicts with an encoder modifier assignment and was disabled.");
+            _tuningOsdShortcutModifiers = EncoderModifiers.None;
+            _encoderTuningSettings = _encoderTuningSettings with
+            {
+                TuningOsdShortcutModifiers = EncoderModifiers.None
+            };
+            EncoderModifiersError = "Skrót OSD kolidował z przypisaniem enkodera i został wyłączony.";
+        }
+        TuningOsdShortcutAssignment = new EncoderModifierAssignmentViewModel(
+            "Skrót wyświetlania ramki strojenia",
+            "Show tuning frame shortcut",
+            _tuningOsdShortcutModifiers,
+            AssignTuningOsdShortcut,
+            () => AssignTuningOsdShortcut(EncoderModifiers.None));
         try
         {
             _closeAfterPowerOff = _closeAfterPowerOffSettingsStore.Load();
@@ -1269,6 +1300,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(EncoderTuningSettingsError));
         OnPropertyChanged(nameof(EncoderModifiersError));
         foreach (var assignment in EncoderModifierAssignments) assignment.NotifyLanguageChanged();
+        TuningOsdShortcutAssignment.NotifyLanguageChanged();
         OnPropertyChanged(nameof(EncoderDialText));
         OnPropertyChanged(nameof(CallsignSerialSettingsError));
         OnPropertyChanged(nameof(CallsignSerialConnectionError));
@@ -1414,8 +1446,47 @@ public partial class MainViewModel : ViewModelBase
             EncoderModifiersError = "Wybierz co najmniej jeden modyfikator.";
             return false;
         }
+        if (modifiers == _tuningOsdShortcutModifiers)
+        {
+            EncoderModifiersError = "Ta kombinacja jest używana przez skrót wyświetlania OSD.";
+            return false;
+        }
         return SaveEncoderModifiers(action, modifiers);
     }
+
+    private bool AssignTuningOsdShortcut(EncoderModifiers modifiers)
+    {
+        if (modifiers != EncoderModifiers.None && HasEncoderModifierConflict(modifiers))
+        {
+            EncoderModifiersError = "Ta kombinacja jest już przypisana do funkcji enkodera.";
+            return false;
+        }
+
+        var settings = _encoderTuningSettings with { TuningOsdShortcutModifiers = modifiers };
+        try
+        {
+            _encoderTuningSettingsStore.Save(settings);
+            _encoderTuningSettings = settings;
+            _tuningOsdShortcutModifiers = modifiers;
+            OnPropertyChanged(nameof(TuningOsdShortcutModifiers));
+            EncoderModifiersError = string.Empty;
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save tuning OSD shortcut: {exception}");
+            EncoderModifiersError = $"Nie można zapisać skrótu OSD: {exception.Message}";
+            return false;
+        }
+    }
+
+    private bool HasEncoderModifierConflict(EncoderModifiers modifiers) =>
+        modifiers != EncoderModifiers.None
+        && (modifiers == _encoderTuningSettings.FastModifiers
+            || modifiers == _encoderTuningSettings.SlowModifiers
+            || modifiers == _encoderTuningSettings.FineModifiers
+            || modifiers == _encoderTuningSettings.MainVolumeModifiers
+            || modifiers == _encoderTuningSettings.SubVolumeModifiers);
 
     private bool SaveEncoderModifiers(EncoderAction action, EncoderModifiers modifiers)
     {
@@ -4829,6 +4900,7 @@ public partial class MainViewModel : ViewModelBase
     private void OnEncoderInput(int steps, bool altPressed, bool controlPressed, bool shiftPressed, bool otherKeyPressed, bool windowsPressed)
     {
         if (steps == 0) return;
+        EncoderKeyboardStateTracker.NotifyEncoderActivity();
         var dLevelBeforeInput = DLevel;
         var action = GetEncoderAction(MakeEncoderModifiers(altPressed, controlPressed, shiftPressed, windowsPressed), otherKeyPressed);
         var overrideFunction = action == EncoderAction.Normal ? GetActiveEncoderOverrideFunction() : null;

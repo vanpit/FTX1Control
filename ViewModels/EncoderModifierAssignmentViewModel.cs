@@ -52,6 +52,12 @@ public sealed class EncoderModifierAssignmentViewModel : ViewModelBase
         OnPropertyChanged(nameof(ModifierText));
     }
 
+    internal void ResetDefault(EncoderModifiers defaultValue)
+    {
+        _candidate = defaultValue;
+        Assign();
+    }
+
     internal void SetCapturing(bool capturing)
     {
         _isCapturing = capturing;

@@ -35,7 +35,8 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
-static object CreateOsdContent(Type assemblyType, string functionName, string value, string unit, long sequence)
+static object CreateOsdContent(Type assemblyType, string functionName, string value, string unit, long sequence,
+    bool isTuning = false, int? frequencyHz = null, char? modeCode = null, bool refreshOnly = false)
 {
     var assembly = assemblyType.Assembly;
     var valueType = assembly.GetType("FTX1Control.Services.EncoderOsdValue")!;
@@ -44,7 +45,7 @@ static object CreateOsdContent(Type assemblyType, string functionName, string va
     var valueObject = Activator.CreateInstance(valueType,
         new[] { (object)value, unit, Enum.Parse(kindType, "Level") })!;
     return Activator.CreateInstance(contentType,
-        new[] { (object)functionName, valueObject, sequence, false })!;
+        new object?[] { functionName, valueObject, sequence, refreshOnly, frequencyHz, modeCode, isTuning, null })!;
 }
 
 if (args.Contains("--cat-polling-only"))
@@ -352,12 +353,14 @@ if (args.Contains("--encoder-osd-only"))
     var names = new List<string>();
     var values = new List<string>();
     var units = new List<string>();
+    var tuningContent = new List<bool>();
     Action<object> capture = content =>
     {
         names.Add((string)content.GetType().GetProperty("FunctionName")!.GetValue(content)!);
         var value = content.GetType().GetProperty("Value")!.GetValue(content)!;
         values.Add((string)value.GetType().GetProperty("Text")!.GetValue(value)!);
         units.Add((string)value.GetType().GetProperty("Unit")!.GetValue(value)!);
+        tuningContent.Add((bool)content.GetType().GetProperty("IsTuning")!.GetValue(content)!);
     };
     var listener = Delegate.CreateDelegate(usedEvent.EventHandlerType!, capture.Target, capture.Method);
     usedEvent.GetAddMethod(true)!.Invoke(model, new object[] { listener });
@@ -410,6 +413,20 @@ if (args.Contains("--encoder-osd-only"))
         Assert((bool)outcome.GetType().GetProperty("Success")!.GetValue(outcome)!, "API override activation failed.");
         Turn();
         Assert(names[^1] == "Pinned frequencies", "The API override was not reflected in the OSD.");
+        var shortcutRequest = typeof(MainViewModel).GetMethod("RequestTuningOsd", PrivateInstance)!;
+        var frequencyBeforeShortcut = mainFrequencyField.GetValue(model);
+        var overrideBeforeShortcut = overrideField.GetValue(model);
+        var countBeforeShortcut = names.Count;
+        shortcutRequest.Invoke(model, null);
+        Assert(names.Count == countBeforeShortcut + 1 && names[^1] == "Tuning" && tuningContent[^1]
+            && values[^1] == "14.074.000" && Equals(mainFrequencyField.GetValue(model), frequencyBeforeShortcut)
+            && Equals(overrideField.GetValue(model), overrideBeforeShortcut),
+            "The tuning OSD shortcut did not show current tuning state without changing the radio or override.");
+        model.TuningSpectrumEnabled = false;
+        countBeforeShortcut = names.Count;
+        shortcutRequest.Invoke(model, null);
+        Assert(names.Count == countBeforeShortcut, "The tuning OSD shortcut worked while the extended frame was disabled.");
+        model.TuningSpectrumEnabled = true;
         var count = names.Count;
         Turn(shift: true);
         Turn(alt: true, other: true);
@@ -597,6 +614,34 @@ if (args.Contains("--encoder-osd-native-only"))
             Assert(window.Width > tuningWidth && window.Position == expected && panel.Opacity == 1,
                 "The OSD did not resize and recenter without fading when switching to a longer function.");
         }
+
+        var tuningSequence = ++sequence;
+        var tuningOsd = CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.074.000", "MHz",
+            tuningSequence, true, 14_074_000, '2');
+        show.Invoke(service, new[] { tuningOsd });
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible && window.FindControl<Grid>("TuningContent")!.IsVisible
+            && window.FindControl<TextBlock>("TuningFrequencyText")!.Text == "14.074.000",
+            "The extended tuning frame did not render the requested active frequency.");
+        var tracker = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderKeyboardStateTracker")!;
+        var updateKeyState = tracker.GetMethod("UpdateKeyState", BindingFlags.Static | BindingFlags.NonPublic)!;
+        updateKeyState.Invoke(null, new object[] { 0x1B, true });
+        Dispatcher.UIThread.RunJobs();
+        Assert(!window.IsVisible, "Escape did not immediately hide the extended tuning frame.");
+        updateKeyState.Invoke(null, new object[] { 0x1B, true });
+        show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.074.000", "MHz",
+            tuningSequence, true, 14_074_000, '2', true) });
+        var spectrumUpdated = serviceType.GetMethod("OnSpectrumUpdated", PrivateInstance)!;
+        spectrumUpdated.Invoke(service, new object[] { new[] { -75f, -80f }, 48000 });
+        Dispatcher.UIThread.RunJobs();
+        Assert(!window.IsVisible, "A repeated Escape or stale tuning event reopened the hidden OSD.");
+        updateKeyState.Invoke(null, new object[] { 0x1B, false });
+        show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Poziom DNR", "2", string.Empty,
+            tuningSequence + 1) });
+        updateKeyState.Invoke(null, new object[] { 0x1B, true });
+        Dispatcher.UIThread.RunJobs();
+        Assert(!window.IsVisible, "Escape did not immediately hide the standard OSD frame.");
+        updateKeyState.Invoke(null, new object[] { 0x1B, false });
     }
     finally
     {
@@ -604,6 +649,127 @@ if (args.Contains("--encoder-osd-native-only"))
         model.Dispose();
     }
     Console.WriteLine("Native encoder OSD checks passed.");
+    return;
+}
+
+if (args.Contains("--encoder-shortcut-only"))
+{
+    var tracker = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderKeyboardStateTracker")!;
+    var configure = tracker.GetMethod("ConfigureTuningOsdShortcut", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var update = tracker.GetMethod("UpdateKeyState", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var notifyEncoder = tracker.GetMethod("NotifyEncoderActivity", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var shortcutEvent = tracker.GetEvent("TuningOsdShortcutPressed", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var modifiersType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
+    var shortcutCount = 0;
+    Action shortcutHandler = () => shortcutCount++;
+    shortcutEvent.GetAddMethod(true)!.Invoke(null, new object[] { shortcutHandler });
+    void Key(int key, bool down) => update.Invoke(null, new object[] { key, down });
+    var winShift = Enum.Parse(modifiersType, "Windows, Shift");
+    try
+    {
+        configure.Invoke(null, new[] { winShift });
+        Key(0x5B, true);
+        Key(0xA0, true);
+        Key(0xA0, true);
+        Assert(shortcutCount == 0, "Win+Shift fired before its modifiers were released.");
+        Key(0xA0, false);
+        Key(0x5B, false);
+        Assert(shortcutCount == 1, "Left Win+Shift did not fire exactly once on release.");
+
+        Key(0x5C, true);
+        Key(0xA1, true);
+        Key(0x5C, false);
+        Key(0xA1, false);
+        Assert(shortcutCount == 2, "Right Win+Shift did not fire exactly once on release.");
+
+        Key(0x5C, true);
+        Key(0xA1, true);
+        Key(0x53, true);
+        Key(0x53, false);
+        Key(0xA1, false);
+        Key(0x5C, false);
+        Assert(shortcutCount == 2, "Win+Shift+S incorrectly triggered the tuning OSD shortcut.");
+
+        Key(0x5B, true);
+        Key(0xA0, true);
+        notifyEncoder.Invoke(null, null);
+        Key(0x5B, false);
+        Key(0xA0, false);
+        Assert(shortcutCount == 2, "Encoder use did not cancel the modifier shortcut.");
+
+        configure.Invoke(null, new[] { Enum.Parse(modifiersType, "None") });
+        Key(0x5B, true);
+        Key(0xA0, true);
+        Key(0xA0, false);
+        Key(0x5B, false);
+        Assert(shortcutCount == 2, "The disabled modifier shortcut still fired.");
+    }
+    finally
+    {
+        configure.Invoke(null, new[] { Enum.Parse(modifiersType, "None") });
+        shortcutEvent.GetRemoveMethod(true)!.Invoke(null, new object[] { shortcutHandler });
+    }
+
+    Console.WriteLine("Encoder modifier shortcut checks passed.");
+    return;
+}
+
+if (args.Contains("--encoder-audio-health-only"))
+{
+    var assembly = typeof(MainViewModel).Assembly;
+    var stateType = assembly.GetType("FTX1Control.Services.AudioCaptureState")!;
+    var snapshotType = assembly.GetType("FTX1Control.Services.AudioCaptureSnapshot")!;
+    var serviceType = assembly.GetType("FTX1Control.Services.AudioSpectrumService")!;
+    var evaluate = serviceType.GetMethod("EvaluatePresentation", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var now = Stopwatch.GetTimestamp();
+    object Snapshot(string state, long lastPcm, long lastFft, long started) =>
+        Activator.CreateInstance(snapshotType,
+            new[] { Enum.Parse(stateType, state), lastPcm, lastFft, started, 7L })!;
+    object Presentation(object snapshot) => evaluate.Invoke(null, new[] { snapshot, (object)now })!;
+    string Status(object value) => (string)value.GetType().GetProperty("Status")!.GetValue(value)!;
+    double Opacity(object value) => (double)value.GetType().GetProperty("SpectrumOpacity")!.GetValue(value)!;
+
+    var silentPcm = Presentation(Snapshot("Active", now - Stopwatch.Frequency, now - Stopwatch.Frequency / 10, now));
+    Assert(Status(silentPcm) == string.Empty && Opacity(silentPcm) == 1,
+        "Active PCM silence was reported as missing audio.");
+    var temporaryFftGap = Presentation(Snapshot("Active", now, now - Stopwatch.Frequency, now));
+    Assert(Status(temporaryFftGap) == string.Empty && Opacity(temporaryFftGap) == 1,
+        "A temporary FFT gap cleared valid audio status or the last spectrum.");
+    var staleFft = Presentation(Snapshot("Active", now, now - Stopwatch.Frequency * 3, now));
+    Assert(Status(staleFft) == string.Empty && Math.Abs(Opacity(staleFft) - 0.5) < 0.02,
+        "A stale FFT did not fade gradually while PCM remained active.");
+    var missingPcm = Presentation(Snapshot("Active", now - Stopwatch.Frequency * 4,
+        now - Stopwatch.Frequency * 3, now));
+    Assert(Status(missingPcm) == "Brak sygnału audio",
+        "A sustained absence of PCM did not produce the missing-audio status.");
+    Assert(Status(Presentation(Snapshot("DeviceUnavailable", 0, 0, 0))) == "Urządzenie audio niedostępne"
+        && Status(Presentation(Snapshot("CaptureError", 0, 0, 0))) == "Błąd przechwytywania audio"
+        && Status(Presentation(Snapshot("NotConfigured", 0, 0, 0))) == "Brak urządzenia audio",
+        "Distinct audio capture states were not presented separately.");
+    Console.WriteLine("Audio capture health checks passed.");
+    return;
+}
+
+if (args.Contains("--encoder-spectrum-preservation-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var spectrumType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Views.SpectrumControl")!;
+    var spectrum = Activator.CreateInstance(spectrumType, true)!;
+    var updateSpectrum = spectrumType.GetMethod("UpdateSpectrum", PrivateInstance)!;
+    var updateOverlay = spectrumType.GetMethod("UpdateOverlay", PrivateInstance)!;
+    var setStatus = spectrumType.GetMethod("SetAudioStatus", PrivateInstance)!;
+    var hasSpectrum = spectrumType.GetProperty("HasSpectrum", PrivateInstance)!;
+    var audioStatus = spectrumType.GetProperty("AudioStatus", PrivateInstance)!;
+    updateSpectrum.Invoke(spectrum, new object[] { new[] { -100f, -100f, -96f }, 48000 });
+    updateOverlay.Invoke(spectrum, new object?[] { '2', null });
+    Assert((bool)hasSpectrum.GetValue(spectrum)! && (string)audioStatus.GetValue(spectrum)! == string.Empty,
+        "Refreshing tuning/filter overlays discarded valid silent PCM spectrum data.");
+    setStatus.Invoke(spectrum, new object[] { "Brak sygnału audio" });
+    updateOverlay.Invoke(spectrum, new object?[] { '1', null });
+    Assert((bool)hasSpectrum.GetValue(spectrum)!
+        && (string)audioStatus.GetValue(spectrum)! == "Brak sygnału audio",
+        "Updating the tuning overlay cleared spectrum data or its independent audio status.");
+    Console.WriteLine("Encoder spectrum preservation checks passed.");
     return;
 }
 
@@ -1575,6 +1741,34 @@ if (args.Contains("--encoder-modifiers-only"))
         Assert(fields[0].Text == "Alt" && fields[1].Text == "Ctrl" && fields[2].Text == "Ctrl + Alt"
             && fields[3].Text == "Alt + Shift" && fields[4].Text == "Ctrl + Shift",
             "Default modifier assignments were not displayed.");
+        var shortcutField = window.FindControl<TextBox>("TuningOsdShortcutField")!;
+        var shortcutClearButton = window.FindControl<Button>("ClearTuningOsdShortcutButton")!;
+        var shortcutResetButton = window.FindControl<Button>("ResetTuningOsdShortcutButton")!;
+        Assert(shortcutField.Text == "Shift + Windows",
+            "The default tuning OSD shortcut was not Win+Shift.");
+        var shortcutAssignment = model.TuningOsdShortcutAssignment;
+        updateCandidate.Invoke(shortcutAssignment, new[] { Enum.ToObject(modifierType, 10) });
+        assign.Invoke(shortcutAssignment, null);
+        Assert(!model.HasEncoderModifiersError && shortcutField.Text == "Ctrl + Windows",
+            "A custom tuning OSD shortcut could not be assigned.");
+        var shortcutReload = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(shortcutReload.TuningOsdShortcutAssignment.ModifierText == "Ctrl + Windows",
+                "The custom tuning OSD shortcut was not persisted.");
+        }
+        finally { shortcutReload.Dispose(); }
+        shortcutClearButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert(shortcutField.Text == "Brak", "The tuning OSD shortcut could not be disabled.");
+        shortcutResetButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert(shortcutField.Text == "Shift + Windows",
+            "The tuning OSD shortcut could not be restored to Win+Shift.");
+        updateCandidate.Invoke(shortcutAssignment, new[] { Enum.ToObject(modifierType, 4) });
+        assign.Invoke(shortcutAssignment, null);
+        Assert(model.HasEncoderModifiersError && shortcutField.Text == "Shift + Windows",
+            "A tuning OSD shortcut conflicting with an encoder function was accepted.");
+        shortcutResetButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        shortcutClearButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         foreach (var (index, labels) in new[]
         {
             (0, new[] { "Szybkie (Hz)", "Normalne (Hz)", "Wolne (Hz)", "Precyzyjne (Hz)" }),
@@ -1600,13 +1794,16 @@ if (args.Contains("--encoder-modifiers-only"))
             "Modifier capture did not stop or restore the saved combination on focus loss.");
         pressedKeys.Clear();
 
+        var savedSettingsBeforeInvalid = File.ReadAllText(settingsPath);
         Candidate(0, 0);
         Assign(0);
-        Assert(model.HasEncoderModifiersError && !File.Exists(settingsPath) && fields[0].Text == "Alt",
+        Assert(model.HasEncoderModifiersError && File.ReadAllText(settingsPath) == savedSettingsBeforeInvalid
+            && fields[0].Text == "Alt",
             "An empty combination was saved or not restored after rejection.");
         Candidate(0, 2);
         Assign(0);
-        Assert(model.HasEncoderModifiersError && !File.Exists(settingsPath) && Step(true, false, false, false) == 3000,
+        Assert(model.HasEncoderModifiersError && File.ReadAllText(settingsPath) == savedSettingsBeforeInvalid
+            && Step(true, false, false, false) == 3000,
             "A duplicate combination was saved or applied.");
 
         fields[0].Focus();
@@ -1650,6 +1847,7 @@ if (args.Contains("--encoder-modifiers-only"))
         {
             Assert(restored.EncoderModifierAssignments.Select(item => item.ModifierText).SequenceEqual(
                 new[] { "Ctrl + Windows", "Shift + Windows", "Alt + Windows", "Windows", "Ctrl + Alt + Shift + Windows" })
+                && restored.TuningOsdShortcutAssignment.ModifierText == "Brak"
                 && (int)step.Invoke(restored, new object[] { false, false, false, false })! == 750,
                 "Saved steps and modifier assignments were not restored.");
         }
@@ -1810,10 +2008,20 @@ if (args.Contains("--encoder-settings-only"))
             Assert(legacy.EncoderShiftStepHz == "3000" && legacy.EncoderNormalStepHz == "250"
                 && legacy.EncoderAltStepHz == "5" && legacy.EncoderControlStepHz == "25"
                 && !legacy.DisableEncoderTuningForDataU && legacy.EncoderOsdEnabled && legacy.EncoderResolutionDivider == 100
+                && legacy.TuningOsdShortcutAssignment.ModifierText == "Shift + Windows"
                 && Step(legacy, false, true) == 25 && Step(legacy, true, true) == 5,
                 "Existing encoder step values were not retained.");
         }
         finally { legacy.Dispose(); }
+        File.WriteAllText(settingsPath,
+            "{\"FastModifiers\":9,\"SlowModifiers\":1,\"FineModifiers\":2,\"MainVolumeModifiers\":3,\"SubVolumeModifiers\":4}");
+        var legacyShortcutConflict = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(legacyShortcutConflict.TuningOsdShortcutAssignment.ModifierText == "Brak",
+                "A legacy encoder assignment conflicting with the new default shortcut was not preserved safely.");
+        }
+        finally { legacyShortcutConflict.Dispose(); }
         File.WriteAllText(settingsPath, "{\"ResolutionDivider\":4}");
         var legacyDivider = CreateModelWithStores(null, store);
         try

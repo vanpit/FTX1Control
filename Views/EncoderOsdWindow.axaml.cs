@@ -112,20 +112,28 @@ internal sealed partial class EncoderOsdWindow : Window
             ? (filters.ContourHz is int contour ? FormatContour(contour) : "ON")
                 + (filters.ContourLevelDb is decimal level ? $" {level:+0;-0;0} dB" : string.Empty)
             : filters is null ? "—" : "OFF";
-        if (Spectrum != null)
-            Spectrum.SetData(null, 48000, content.ModeCode, filters, _spectrumStatus);
+        Spectrum.UpdateOverlay(content.ModeCode, filters);
+        Spectrum.SetAudioStatus(_spectrumStatus);
         PositionOnPrimaryScreen();
     }
 
-    internal void SetSpectrum(float[]? samples, int sampleRate, char? modeCode,
-        ReceiverFilterOsdState? filters, string? status = null)
+    internal void SetSpectrum(float[] samples, int sampleRate)
     {
         if (TuningContent.IsVisible)
-        {
-            if (status is not null)
-                _spectrumStatus = status;
-            Spectrum.SetData(samples, sampleRate, modeCode, filters, _spectrumStatus);
-        }
+            Spectrum.UpdateSpectrum(samples, sampleRate);
+    }
+
+    internal void SetAudioStatus(string status)
+    {
+        _spectrumStatus = status;
+        if (TuningContent.IsVisible)
+            Spectrum.SetAudioStatus(status);
+    }
+
+    internal void SetSpectrumOpacity(double opacity)
+    {
+        if (TuningContent.IsVisible)
+            Spectrum.SetSpectrumOpacity(opacity);
     }
 
     private static string FormatWidth(int hz) =>

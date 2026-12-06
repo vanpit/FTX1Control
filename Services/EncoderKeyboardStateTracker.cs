@@ -36,6 +36,10 @@ internal static class EncoderKeyboardStateTracker
     private static readonly bool[] KeyDownStates = new bool[256];
     private const int VirtualKeyEscape = 0x1B;
     internal static event Action? EscapePressed;
+    internal static event Action? TuningOsdShortcutPressed;
+    private static EncoderModifiers _tuningOsdShortcutModifiers = EncoderModifiers.Windows | EncoderModifiers.Shift;
+    private static bool _shortcutGestureActive;
+    private static bool _shortcutGestureCancelled;
     private static TopLevel? _topLevel;
     private static Win32Properties.CustomWndProcHookCallback? _windowProcedureHook;
     private static bool _isRegistered;
@@ -69,15 +73,106 @@ internal static class EncoderKeyboardStateTracker
             return;
 
         var escapePressed = false;
+        var shortcutPressed = false;
         lock (Gate)
         {
             var wasDown = KeyDownStates[virtualKey];
             SetKeyDown(virtualKey, isDown);
             escapePressed = virtualKey == VirtualKeyEscape && isDown && !wasDown;
+            shortcutPressed = UpdateShortcutGesture(virtualKey, isDown, wasDown);
         }
         if (escapePressed)
             EscapePressed?.Invoke();
+        if (shortcutPressed)
+            TuningOsdShortcutPressed?.Invoke();
     }
+
+    internal static void ConfigureTuningOsdShortcut(EncoderModifiers modifiers)
+    {
+        lock (Gate)
+        {
+            _tuningOsdShortcutModifiers = modifiers;
+            _shortcutGestureActive = false;
+            _shortcutGestureCancelled = false;
+        }
+    }
+
+    internal static void NotifyEncoderActivity()
+    {
+        lock (Gate)
+        {
+            if (_shortcutGestureActive)
+                _shortcutGestureCancelled = true;
+        }
+    }
+
+    private static bool UpdateShortcutGesture(int virtualKey, bool isDown, bool wasDown)
+    {
+        var isModifier = IsModifierKey(virtualKey);
+        if (_tuningOsdShortcutModifiers == EncoderModifiers.None)
+        {
+            _shortcutGestureActive = false;
+            _shortcutGestureCancelled = false;
+            return false;
+        }
+
+        if (!_shortcutGestureActive)
+        {
+            if (isModifier && isDown && !wasDown
+                && ReadCurrentModifiers() == _tuningOsdShortcutModifiers)
+            {
+                _shortcutGestureActive = true;
+                _shortcutGestureCancelled = false;
+            }
+            return false;
+        }
+
+        if (isDown && !wasDown && !isModifier)
+            _shortcutGestureCancelled = true;
+        else if (isDown && !wasDown && isModifier
+            && (ReadModifier(virtualKey) & _tuningOsdShortcutModifiers) == 0)
+            _shortcutGestureCancelled = true;
+
+        if (!isDown && wasDown && isModifier
+            && (ReadModifier(virtualKey) & _tuningOsdShortcutModifiers) != 0
+            && ReadCurrentModifiers() != _tuningOsdShortcutModifiers)
+        {
+            var fire = !_shortcutGestureCancelled;
+            _shortcutGestureActive = false;
+            _shortcutGestureCancelled = false;
+            return fire;
+        }
+        return false;
+    }
+
+    private static EncoderModifiers ReadCurrentModifiers()
+    {
+        var modifiers = EncoderModifiers.None;
+        if (KeyDownStates[VirtualKeyLeftShift] || KeyDownStates[VirtualKeyRightShift])
+            modifiers |= EncoderModifiers.Shift;
+        if (KeyDownStates[VirtualKeyLeftControl] || KeyDownStates[VirtualKeyRightControl])
+            modifiers |= EncoderModifiers.Control;
+        if (KeyDownStates[VirtualKeyLeftAlt] || KeyDownStates[VirtualKeyRightAlt])
+            modifiers |= EncoderModifiers.Alt;
+        if (KeyDownStates[VirtualKeyLeftWindows] || KeyDownStates[VirtualKeyRightWindows])
+            modifiers |= EncoderModifiers.Windows;
+        return modifiers;
+    }
+
+    private static EncoderModifiers ReadModifier(int virtualKey) => virtualKey switch
+    {
+        VirtualKeyLeftShift or VirtualKeyRightShift => EncoderModifiers.Shift,
+        VirtualKeyLeftControl or VirtualKeyRightControl => EncoderModifiers.Control,
+        VirtualKeyLeftAlt or VirtualKeyRightAlt => EncoderModifiers.Alt,
+        VirtualKeyLeftWindows or VirtualKeyRightWindows => EncoderModifiers.Windows,
+        _ => EncoderModifiers.None
+    };
+
+    private static bool IsModifierKey(int virtualKey) =>
+        virtualKey is VirtualKeyLeftShift or VirtualKeyRightShift
+            or VirtualKeyLeftControl or VirtualKeyRightControl
+            or VirtualKeyLeftAlt or VirtualKeyRightAlt
+            or VirtualKeyLeftWindows or VirtualKeyRightWindows;
 
     internal static void Resynchronize()
     {
@@ -164,6 +259,8 @@ internal static class EncoderKeyboardStateTracker
         _topLevel = null;
         _windowProcedureHook = null;
         _isRegistered = false;
+        _shortcutGestureActive = false;
+        _shortcutGestureCancelled = false;
         Array.Clear(KeyDownStates);
     }
 

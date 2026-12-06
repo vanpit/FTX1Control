@@ -13,13 +13,14 @@ internal sealed class SpectrumControl : Control
     private int _modeRangeHz = 4000;
     private ReceiverFilterOsdState? _filters;
     private bool _hasAudio;
-    private string _status = "Brak sygnału audio";
+    private string _status = "Brak urządzenia audio";
+    private double _spectrumOpacity = 1;
 
-    public void SetData(float[]? samples, int sampleRate, char? modeCode,
-        ReceiverFilterOsdState? filters, string status = "")
+    internal bool HasSpectrum => _hasAudio;
+    internal string AudioStatus => _status;
+
+    internal void UpdateOverlay(char? modeCode, ReceiverFilterOsdState? filters)
     {
-        _samples = samples;
-        _sampleRate = sampleRate > 0 ? sampleRate : 48000;
         _modeRangeHz = modeCode switch
         {
             '1' or '2' or '8' or '9' or 'C' or 'E' => 4000,
@@ -28,10 +29,28 @@ internal sealed class SpectrumControl : Control
             _ => 4000
         };
         _filters = filters;
-        _hasAudio = samples is { Length: > 0 };
-        _status = string.IsNullOrWhiteSpace(status)
-            ? (_hasAudio ? string.Empty : "Brak sygnału audio")
-            : status;
+        InvalidateVisual();
+    }
+
+    internal void UpdateSpectrum(float[] samples, int sampleRate)
+    {
+        _samples = samples;
+        _sampleRate = sampleRate > 0 ? sampleRate : 48000;
+        _hasAudio = samples.Length > 0;
+        _spectrumOpacity = 1;
+        _status = string.Empty;
+        InvalidateVisual();
+    }
+
+    internal void SetAudioStatus(string status)
+    {
+        _status = status;
+        InvalidateVisual();
+    }
+
+    internal void SetSpectrumOpacity(double opacity)
+    {
+        _spectrumOpacity = Math.Clamp(opacity, 0, 1);
         InvalidateVisual();
     }
 
@@ -117,7 +136,7 @@ internal sealed class SpectrumControl : Control
             context.DrawGeometry(null, contourPen, contour);
         }
 
-        if (_hasAudio && _samples is not null)
+        if (_hasAudio && _samples is not null && _spectrumOpacity > 0)
         {
             var points = new StreamGeometry();
             using (var geometry = points.Open())
@@ -145,9 +164,9 @@ internal sealed class SpectrumControl : Control
                 }
                 geometry.EndFigure(false);
             }
-            context.DrawGeometry(new SolidColorBrush(Color.FromArgb(35, 74, 174, 255)), null, points);
+            context.DrawGeometry(new SolidColorBrush(Color.FromArgb((byte)(35 * _spectrumOpacity), 74, 174, 255)), null, points);
             context.DrawGeometry(null,
-                new Pen(new SolidColorBrush(Color.Parse("#4AAEFF")), 1.5),
+                new Pen(new SolidColorBrush(Color.FromArgb((byte)(255 * _spectrumOpacity), 74, 174, 255)), 1.5),
                 points);
         }
 

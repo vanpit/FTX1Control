@@ -21,10 +21,30 @@ internal enum AudioCaptureState
     Stopped
 }
 
+internal readonly record struct AudioCaptureSnapshot(
+    AudioCaptureState State,
+    long LastPcmTimestamp,
+    long LastFftTimestamp,
+    long SessionStartedTimestamp,
+    long SessionId);
+
+internal readonly record struct AudioCapturePresentation(
+    string Status,
+    TimeSpan PcmAge,
+    TimeSpan FftAge,
+    double SpectrumOpacity);
+
 internal sealed class AudioSpectrumService : IDisposable
 {
     public const int FFTSize = 4096;
+    internal static readonly TimeSpan MissingPcmThreshold = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan ReconnectWithoutPcmThreshold = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan ReconnectRetryInterval = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan FullSpectrumFreshness = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan SpectrumFadeDuration = TimeSpan.FromSeconds(2);
     private readonly object _gate = new();
+    private readonly object _analysisGate = new();
+    private readonly Timer _reconnectTimer;
     private readonly float[] _fftInput = new float[FFTSize];
     private readonly float[] _fftOutput = new float[FFTSize * 2];
     private readonly float[] _window = new float[FFTSize];
@@ -34,16 +54,65 @@ internal sealed class AudioSpectrumService : IDisposable
     private string? _deviceId;
     private int _channels = 1;
     private int _sampleRate = 48000;
-    private bool _disposed;
+    private volatile bool _disposed;
     private AudioCaptureState _state = AudioCaptureState.NotConfigured;
+    private long _lastPcmTimestamp;
+    private long _lastFftTimestamp;
+    private long _sessionStartedTimestamp;
+    private long _sessionId;
+    private long _lastProcessingDelayLogTimestamp;
+    private long _lastReconnectTimestamp;
+    private long _lastStateLogTimestamp;
+    private long _lastCaptureFailureLogTimestamp;
+    private long _lastBufferResetLogTimestamp;
+    private long _bufferResetCount;
 
     public event Action<float[], int>? SpectrumUpdated;
-    public event Action<string>? ErrorChanged;
+    public event Action<AudioCaptureState, string>? StateChanged;
+
+    public AudioCaptureSnapshot GetSnapshot() => new(
+        _state,
+        Interlocked.Read(ref _lastPcmTimestamp),
+        Interlocked.Read(ref _lastFftTimestamp),
+        Interlocked.Read(ref _sessionStartedTimestamp),
+        Interlocked.Read(ref _sessionId));
+
+    internal static AudioCapturePresentation EvaluatePresentation(
+        AudioCaptureSnapshot snapshot, long nowTimestamp)
+    {
+        var pcmTimestamp = snapshot.LastPcmTimestamp != 0
+            ? snapshot.LastPcmTimestamp
+            : snapshot.SessionStartedTimestamp;
+        var pcmAge = pcmTimestamp == 0
+            ? TimeSpan.MaxValue
+            : Stopwatch.GetElapsedTime(pcmTimestamp, nowTimestamp);
+        var fftAge = snapshot.LastFftTimestamp == 0
+            ? TimeSpan.MaxValue
+            : Stopwatch.GetElapsedTime(snapshot.LastFftTimestamp, nowTimestamp);
+        var status = snapshot.State switch
+        {
+            AudioCaptureState.NotConfigured => "Brak urządzenia audio",
+            AudioCaptureState.Initializing => "Inicjalizacja audio",
+            AudioCaptureState.DeviceUnavailable => "Urządzenie audio niedostępne",
+            AudioCaptureState.CaptureError => "Błąd przechwytywania audio",
+            AudioCaptureState.Stopped => "Przechwytywanie audio zatrzymane",
+            AudioCaptureState.Active when pcmAge >= MissingPcmThreshold => "Brak sygnału audio",
+            AudioCaptureState.Active => string.Empty,
+            _ => "Oczekiwanie na audio"
+        };
+        var opacity = fftAge <= FullSpectrumFreshness
+            ? 1d
+            : Math.Clamp(1d - (fftAge.TotalSeconds - FullSpectrumFreshness.TotalSeconds)
+                / SpectrumFadeDuration.TotalSeconds, 0d, 1d);
+        return new AudioCapturePresentation(status, pcmAge, fftAge, opacity);
+    }
 
     public AudioSpectrumService()
     {
+        _reconnectTimer = new Timer(OnReconnectTimer, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         for (var i = 0; i < FFTSize; i++)
             _window[i] = 0.5f - 0.5f * (float)Math.Cos(2 * Math.PI * i / (FFTSize - 1));
+        Trace.TraceInformation("AudioSpectrum: audio capture and FFT service created.");
     }
 
     public static IReadOnlyList<AudioInputDeviceOption> EnumerateDevices()
@@ -58,7 +127,8 @@ internal sealed class AudioSpectrumService : IDisposable
             foreach (var device in enumerator.EnumerateAudioEndPoints(DataFlow.Capture, DeviceState.Active))
                 devices.Add(new AudioInputDeviceOption(device.ID, device.FriendlyName));
         }
-        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
+        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception
+            or System.Runtime.InteropServices.COMException)
         {
             Trace.TraceError($"Unable to enumerate audio capture devices: {exception}");
         }
@@ -73,10 +143,18 @@ internal sealed class AudioSpectrumService : IDisposable
                 return;
             StopCapture();
             _deviceId = deviceId;
+            ResetAnalysisBuffers("device change");
+            Interlocked.Exchange(ref _lastPcmTimestamp, 0);
+            Interlocked.Exchange(ref _lastFftTimestamp, 0);
+            Interlocked.Exchange(ref _sessionStartedTimestamp, 0);
+            Interlocked.Exchange(ref _lastReconnectTimestamp, 0);
             if (!string.IsNullOrWhiteSpace(deviceId))
                 StartCapture(deviceId);
             else
+            {
+                _reconnectTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
                 SetState(AudioCaptureState.NotConfigured, "No audio input device configured.");
+            }
         }
     }
 
@@ -93,36 +171,120 @@ internal sealed class AudioSpectrumService : IDisposable
             _channels = Math.Max(1, _capture.WaveFormat.Channels);
             _sampleRate = _capture.WaveFormat.SampleRate;
             _capture.StartRecording();
+            Interlocked.CompareExchange(ref _sessionStartedTimestamp, Stopwatch.GetTimestamp(), 0);
+            Interlocked.Increment(ref _sessionId);
+            _reconnectTimer.Change(TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
             SetState(AudioCaptureState.Active,
                 $"Audio capture active: {_sampleRate} Hz, {_channels} channel(s), device={deviceId}");
-            ErrorChanged?.Invoke(string.Empty);
         }
-        catch (Exception exception) when (exception is IOException or InvalidOperationException or UnauthorizedAccessException or Win32Exception)
+        catch (Exception exception) when (exception is IOException or InvalidOperationException
+            or UnauthorizedAccessException or Win32Exception or System.Runtime.InteropServices.COMException)
         {
             StopCapture();
-            Trace.TraceError($"Unable to start audio capture: {exception}");
+            if (TryMarkLog(ref _lastCaptureFailureLogTimestamp, TimeSpan.FromSeconds(10)))
+                Trace.TraceError($"Unable to start audio capture: {exception}");
             SetState(AudioCaptureState.DeviceUnavailable,
                 $"Audio input unavailable: {exception.Message}");
-            ErrorChanged?.Invoke(exception.Message);
+            ScheduleReconnect();
         }
     }
 
     private void OnRecordingStopped(object? sender, StoppedEventArgs e)
     {
+        if (_disposed || !ReferenceEquals(sender, _capture))
+            return;
         if (e.Exception is not null)
         {
             Trace.TraceError($"Audio capture stopped: {e.Exception}");
             SetState(AudioCaptureState.CaptureError, $"Capture stopped: {e.Exception.Message}");
-            ErrorChanged?.Invoke(e.Exception.Message);
+        }
+        else
+            SetState(AudioCaptureState.Stopped, "Audio capture stopped unexpectedly.");
+        ScheduleReconnect();
+    }
+
+    private void OnReconnectTimer(object? state)
+    {
+        lock (_gate)
+        {
+            if (_disposed || string.IsNullOrWhiteSpace(_deviceId))
+                return;
+
+            if (_state == AudioCaptureState.Active)
+            {
+                var lastPcm = Interlocked.Read(ref _lastPcmTimestamp);
+                var start = lastPcm != 0 ? lastPcm : Interlocked.Read(ref _sessionStartedTimestamp);
+                var now = Stopwatch.GetTimestamp();
+                var lastReconnect = Interlocked.Read(ref _lastReconnectTimestamp);
+                if (start == 0 || Stopwatch.GetElapsedTime(start) < ReconnectWithoutPcmThreshold
+                    || (lastReconnect != 0
+                        && Stopwatch.GetElapsedTime(lastReconnect, now) < ReconnectWithoutPcmThreshold))
+                {
+                    _reconnectTimer.Change(TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
+                    return;
+                }
+                Trace.TraceWarning(
+                    $"AudioSpectrum: no PCM received for {Stopwatch.GetElapsedTime(start).TotalMilliseconds:0} ms; reconnecting session {_sessionId}.");
+            }
+            else if (_state is not (AudioCaptureState.DeviceUnavailable or AudioCaptureState.CaptureError or AudioCaptureState.Stopped))
+            {
+                return;
+            }
+
+            if (_capture is not null)
+            {
+                var capture = _capture;
+                _capture = null;
+                DisposeCapture(capture, stopRecording: true);
+            }
+            ResetAnalysisBuffers("capture reconnect");
+            Interlocked.Exchange(ref _lastReconnectTimestamp, Stopwatch.GetTimestamp());
+            SetState(AudioCaptureState.Stopped, "Restarting audio capture session.");
+            StartCapture(_deviceId);
+        }
+    }
+
+    private void ScheduleReconnect()
+    {
+        if (_disposed)
+            return;
+        try
+        {
+            _reconnectTimer.Change(ReconnectRetryInterval, Timeout.InfiniteTimeSpan);
+        }
+        catch (ObjectDisposedException) when (_disposed)
+        {
         }
     }
 
     private void OnDataAvailable(object? sender, WaveInEventArgs e)
     {
-        if (_disposed || e.BytesRecorded == 0)
+        if (_disposed || e.BytesRecorded == 0 || sender is not WasapiCapture capture
+            || !ReferenceEquals(capture, _capture))
             return;
 
-        var format = _capture?.WaveFormat;
+        var processingStarted = Stopwatch.GetTimestamp();
+        lock (_analysisGate)
+        {
+            if (!ReferenceEquals(capture, _capture))
+                return;
+            ProcessPcmBuffer(e, capture.WaveFormat);
+        }
+        var processingDuration = Stopwatch.GetElapsedTime(processingStarted);
+        var now = Stopwatch.GetTimestamp();
+        var lastLog = Interlocked.Read(ref _lastProcessingDelayLogTimestamp);
+        if (processingDuration >= TimeSpan.FromMilliseconds(100)
+            && (lastLog == 0 || Stopwatch.GetElapsedTime(lastLog, now) >= TimeSpan.FromSeconds(5))
+            && Interlocked.CompareExchange(ref _lastProcessingDelayLogTimestamp, now, lastLog) == lastLog)
+        {
+            Trace.TraceWarning(
+                $"AudioSpectrum: delayed audio processing ({processingDuration.TotalMilliseconds:0} ms); session={_sessionId}");
+        }
+    }
+
+    private void ProcessPcmBuffer(WaveInEventArgs e, WaveFormat format)
+    {
+        var hasCompleteSample = false;
         if (format is { Encoding: WaveFormatEncoding.IeeeFloat })
         {
             var floatChannels = Math.Max(1, format.Channels);
@@ -130,7 +292,10 @@ internal sealed class AudioSpectrumService : IDisposable
             if (floatChannels == 1)
             {
                 for (var i = 0; i < sampleCount; i++)
+                {
                     _ring.Add(BitConverter.ToSingle(e.Buffer, i * 4));
+                    hasCompleteSample = true;
+                }
             }
             else
             {
@@ -140,12 +305,13 @@ internal sealed class AudioSpectrumService : IDisposable
                     for (var channel = 0; channel < floatChannels; channel++)
                         sum += BitConverter.ToSingle(e.Buffer, (i + channel) * 4);
                     _ring.Add(sum / floatChannels);
+                    hasCompleteSample = true;
                 }
             }
         }
         else
         {
-            var bits = format?.BitsPerSample ?? 16;
+            var bits = format.BitsPerSample;
             var bytesPerSample = Math.Max(2, bits / 8);
             var frameBytes = bytesPerSample * _channels;
             for (var offset = 0; offset + frameBytes <= e.BytesRecorded; offset += frameBytes)
@@ -169,9 +335,14 @@ internal sealed class AudioSpectrumService : IDisposable
                         sum += BitConverter.ToInt32(e.Buffer, index) / 2147483648f;
                 }
                 _ring.Add(sum / _channels);
+                hasCompleteSample = true;
             }
         }
 
+        if (!hasCompleteSample)
+            return;
+
+        Interlocked.Exchange(ref _lastPcmTimestamp, Stopwatch.GetTimestamp());
         if (_ring.Count < FFTSize)
             return;
 
@@ -197,6 +368,7 @@ internal sealed class AudioSpectrumService : IDisposable
             _smoothed[i] = _smoothed[i] * 0.72f + db * 0.28f;
             spectrum[i] = _smoothed[i];
         }
+        Interlocked.Exchange(ref _lastFftTimestamp, Stopwatch.GetTimestamp());
         SpectrumUpdated?.Invoke(spectrum, _sampleRate);
     }
 
@@ -250,10 +422,42 @@ internal sealed class AudioSpectrumService : IDisposable
 
     private void SetState(AudioCaptureState state, string message)
     {
+        var changed = _state != state;
         _state = state;
-        Trace.TraceInformation($"AudioSpectrum: state={state}; {message}");
-        if (state is AudioCaptureState.DeviceUnavailable or AudioCaptureState.CaptureError)
-            ErrorChanged?.Invoke(message);
+        if (changed)
+        {
+            if (TryMarkLog(ref _lastStateLogTimestamp, TimeSpan.FromSeconds(5)))
+                Trace.TraceInformation($"AudioSpectrum: state={state}; {message}; session={_sessionId}");
+            StateChanged?.Invoke(state, message);
+        }
+    }
+
+    private void ResetAnalysisBuffers(string reason)
+    {
+        lock (_analysisGate)
+        {
+            _ring.Clear();
+            Array.Clear(_fftInput, 0, _fftInput.Length);
+            Array.Clear(_fftOutput, 0, _fftOutput.Length);
+            Array.Clear(_smoothed, 0, _smoothed.Length);
+        }
+        var resetCount = Interlocked.Increment(ref _bufferResetCount);
+        if (TryMarkLog(ref _lastBufferResetLogTimestamp, TimeSpan.FromSeconds(5)))
+            Trace.TraceInformation(
+                $"AudioSpectrum: analysis buffers reset ({reason}); resetCount={resetCount}; session={_sessionId}");
+    }
+
+    private static bool TryMarkLog(ref long timestamp, TimeSpan interval)
+    {
+        var now = Stopwatch.GetTimestamp();
+        while (true)
+        {
+            var previous = Interlocked.Read(ref timestamp);
+            if (previous != 0 && Stopwatch.GetElapsedTime(previous, now) < interval)
+                return false;
+            if (Interlocked.CompareExchange(ref timestamp, now, previous) == previous)
+                return true;
+        }
     }
 
     private void StopCapture()
@@ -265,12 +469,38 @@ internal sealed class AudioSpectrumService : IDisposable
                 : AudioCaptureState.Stopped, "Audio capture stopped.");
             return;
         }
-        _capture.DataAvailable -= OnDataAvailable;
-        _capture.RecordingStopped -= OnRecordingStopped;
-        _capture.StopRecording();
-        _capture.Dispose();
+        var capture = _capture;
         _capture = null;
+        DisposeCapture(capture, stopRecording: true);
+        Trace.TraceInformation($"AudioSpectrum: capture session stopped; session={_sessionId}");
         SetState(AudioCaptureState.Stopped, "Audio capture stopped.");
+    }
+
+    private void DisposeCapture(WasapiCapture capture, bool stopRecording)
+    {
+        capture.DataAvailable -= OnDataAvailable;
+        capture.RecordingStopped -= OnRecordingStopped;
+        if (stopRecording)
+        {
+            try
+            {
+                capture.StopRecording();
+            }
+            catch (Exception exception) when (exception is IOException or InvalidOperationException
+                or Win32Exception or System.Runtime.InteropServices.COMException)
+            {
+                Trace.TraceError($"Unable to stop the previous audio capture session cleanly: {exception}");
+            }
+        }
+        try
+        {
+            capture.Dispose();
+        }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException
+            or Win32Exception or System.Runtime.InteropServices.COMException)
+        {
+            Trace.TraceError($"Unable to dispose the previous audio capture session cleanly: {exception}");
+        }
     }
 
     public void Dispose()
@@ -278,7 +508,9 @@ internal sealed class AudioSpectrumService : IDisposable
         lock (_gate)
         {
             _disposed = true;
+            _reconnectTimer.Dispose();
             StopCapture();
+            Trace.TraceInformation($"AudioSpectrum: service disposed; session={_sessionId}");
         }
     }
 
@@ -304,6 +536,13 @@ internal sealed class AudioSpectrumService : IDisposable
             var start = (_head - count + _data.Length) % _data.Length;
             for (var i = 0; i < count; i++)
                 destination[i] = _data[(start + i) % _data.Length];
+        }
+
+        public void Clear()
+        {
+            Array.Clear(_data, 0, _data.Length);
+            _count = 0;
+            _head = 0;
         }
     }
 }

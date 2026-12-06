@@ -31,7 +31,8 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     bool TuningSpectrumEnabled = true,
     string? AudioInputDeviceId = null,
     int TuningOsdDurationSeconds = 10,
-    int TuningResolutionDivider = 100);
+    int TuningResolutionDivider = 100,
+    EncoderModifiers TuningOsdShortcutModifiers = EncoderModifiers.Windows | EncoderModifiers.Shift);
 
 internal sealed class EncoderTuningSettingsStore
 {
@@ -54,6 +55,8 @@ internal sealed class EncoderTuningSettingsStore
         && settings.TuningOsdDurationSeconds is >= 1 and <= 60
         && settings.ResolutionDivider is >= 1 and <= 1000
         && settings.TuningResolutionDivider is >= 1 and <= 1000
+        && (settings.TuningOsdShortcutModifiers
+            & ~(EncoderModifiers.Shift | EncoderModifiers.Control | EncoderModifiers.Alt | EncoderModifiers.Windows)) == 0
         && ValidModifiers(settings);
 
     private static bool ValidModifiers(EncoderTuningSettings settings)

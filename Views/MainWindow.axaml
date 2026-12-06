@@ -724,6 +724,20 @@
                                         </DataTemplate>
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+                                <StackPanel Spacing="4" Margin="0,0,0,8" DataContext="{Binding TuningOsdShortcutAssignment}">
+                                    <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
+                                    <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+                                        <TextBox x:Name="TuningOsdShortcutField" Text="{Binding ModifierText, Mode=OneWay}" IsReadOnly="True"
+                                                 GotFocus="OnEncoderModifierGotFocus" LostFocus="OnEncoderModifierLostFocus" />
+                                        <Button Grid.Column="1" Classes="detector" Content="{DynamicResource AssignEncoderModifier}"
+                                                x:Name="AssignTuningOsdShortcutButton" Click="OnAssignEncoderModifier" />
+                                        <Button Grid.Column="2" Classes="detector" Content="{DynamicResource ClearEncoderModifier}"
+                                                x:Name="ClearTuningOsdShortcutButton" Click="OnClearEncoderModifier" />
+                                        <Button Grid.Column="3" Classes="detector" Content="{DynamicResource RestoreDefault}"
+                                                x:Name="ResetTuningOsdShortcutButton" Click="OnResetTuningOsdShortcut" />
+                                    </Grid>
+                                    <TextBlock Text="{DynamicResource TuningOsdShortcutHint}" TextWrapping="Wrap" FontSize="11" />
+                                </StackPanel>
                                 <TextBlock Text="{Binding EncoderModifiersError}" IsVisible="{Binding HasEncoderModifiersError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <Border Height="1" Background="#40515D" />
                                 <TextBlock Text="{DynamicResource EncoderTuningSettings}" FontSize="13" FontWeight="Bold" Foreground="#8ECFF5" TextWrapping="Wrap" />
