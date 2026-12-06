@@ -16,7 +16,23 @@ access to frequently used controls.
 - Connect to the radio over a detected Silicon Labs serial port, with selectable
   baud rate and a live CAT status log. File logging is optional; a new log file
   is created only when the first CAT frame is recorded, when write permissions
-  are also checked. Click a red status error to dismiss it.
+  are also checked. CAT queries are serialized; after a query timeout, the next
+  response-bearing request first performs an ID synchronization query. Background
+  transmit-meter polling yields instead of queueing behind another CAT operation.
+  A single query timeout does not disconnect the radio: after three consecutive
+  timeouts, a diagnostic ID query is attempted, and disconnection requires a
+  closed port or repeated timeouts with five seconds of CAT silence. The CAT
+  operation queue is capped at 64 waiters; excess requests fail explicitly.
+  Click a red status error to dismiss it.
+- CAT diagnostics use a bounded, asynchronous writer independent of the CAT
+  status panel. The latest 60 seconds are also retained in a bounded in-memory
+  buffer, and communication failures automatically create incident reports
+  with recovery activity. Continuous JSONL logs are enabled only when a folder
+  is selected in Settings; they rotate at 20 MB, with a 200 MB total diagnostic
+  storage budget. Incident reports are saved under `Incidents` in the selected
+  folder, or under `%LOCALAPPDATA%\FTX1Control\Logs\Incidents` when no selected
+  folder is available. JSONL entries omit null fields; the selected log folder
+  is stored in session metadata rather than repeated on every event.
 - Monitor the MAIN and SUB VFO frequencies, modes, receive signal strength,
   and transmit/receive status.
 - While connected, click either VFO frequency to enter nine digits in MHz; Enter
@@ -64,9 +80,13 @@ access to frequently used controls.
 - View transmit meters for estimated output power and SWR, and ALC; select
   AVG or PEAK metering and request antenna tuning on supported frequencies.
 - Select the radio's MAIN and SUB meters, adjust or mute each VFO's audio,
-  and pin frequencies with their modes for quick recall.
+  and pin frequencies with their modes for quick recall. Each VFO holds up to
+  five pins; adding another replaces the oldest. Right-click a pin to remove it.
 - Associate callsigns with pinned frequencies and send a callsign to Log4OM 2
-  using its remote control interface.
+  using its remote control interface. Click the lower part of a pin to edit its
+  callsign: Enter or leaving the field saves it, Escape cancels, and an empty
+  value clears the callsign without removing the pin. Callsigns accept up to
+  16 ASCII letters, digits or `/`; letters are converted to uppercase.
 - Configure an HF transmit power warning for DATA-U mode, switch between
   English and Polish, keep the window on top, and power off the radio from the
   application. When configured power exceeds the warning limit on HF, the TRX

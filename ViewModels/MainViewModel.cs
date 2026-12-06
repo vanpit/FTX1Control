@@ -16,6 +16,7 @@ using FTX1Control.Services;
 using System.IO;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.IO.Ports;
 using System.Text.Json;
 using System.Net;
@@ -24,6 +25,8 @@ namespace FTX1Control.ViewModels;
 
 public partial class MainViewModel : ViewModelBase
 {
+    private const int MaxQueuedCatOperations = 64;
+
     private const int MaximumCatLogLines = 300;
     private const int MaximumPinnedFrequencies = 5;
     private const int FrequencyRefreshDelayMilliseconds = 200;
@@ -289,16 +292,15 @@ public partial class MainViewModel : ViewModelBase
     private string _closeAfterPowerOffSettingsError = string.Empty;
     private ConnectionSettings? _savedConnectionSettings;
     private readonly Queue<string> _catLogLines = new();
-    private readonly object _catLogFileSync = new();
-    private string? _catLogFilePath;
     private string? _catLogFolder;
-    private bool _catLogFileFailed;
-    private int _catLogFileGeneration;
     private CancellationTokenSource? _transmitMeterPollingCancellation;
     private CancellationTokenSource? _transmitMeterRequestCancellation;
     private Task? _transmitMeterPollingTask;
     private readonly SemaphoreSlim _dLevelOperation = new(1, 1);
     private readonly SemaphoreSlim _catOperation = new(1, 1);
+    private int _catOperationWaiterCount;
+    private int _catMaximumQueueLength;
+    private long _catSkippedPollCount;
     private readonly SemaphoreSlim _meterSelectionOperation = new(1, 1);
     private CancellationTokenSource? _catOperationsCancellation;
     private bool _isCatTimeoutMessageDismissed;
@@ -1182,9 +1184,11 @@ public partial class MainViewModel : ViewModelBase
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException or ArgumentException or NotSupportedException)
         {
-            Trace.TraceError($"Unable to read the CAT log folder: {exception}");
+            _cat.Diagnostics.Record("continuous_log_folder.load_failed", reason: exception.Message, critical: true);
             CatLogFileError = $"Nie można odczytać ustawienia folderu logów CAT: {exception.Message}";
         }
+        _cat.SetContinuousLogFolder(_catLogFolder);
+        _cat.Diagnostics.StorageError += OnCatDiagnosticsStorageError;
         MainMeters = CreateMeterOptions(0);
         SubMeters = CreateMeterOptions(1);
         SelectedFuncKnobOption = null;
@@ -1572,22 +1576,17 @@ public partial class MainViewModel : ViewModelBase
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException or ArgumentException or NotSupportedException)
         {
-            Trace.TraceError($"Unable to save the CAT log folder: {exception}");
+            _cat.Diagnostics.Record("continuous_log_folder.save_failed", reason: exception.Message, critical: true);
             CatLogFileError = $"Nie można zapisać ustawienia folderu logów CAT: {exception.Message}";
             return;
         }
 
-        lock (_catLogFileSync)
+        _cat.SetContinuousLogFolder(folder);
+        _catLogFolder = folder;
+        CatLogFileError = string.Empty;
+        if (folder is not null)
         {
-            _catLogFileGeneration++;
-            _catLogFilePath = null;
-            _catLogFolder = folder;
-            _catLogFileFailed = false;
-            CatLogFileError = string.Empty;
-            if (folder is not null)
-            {
-                ValidateCatLogFolder(folder);
-            }
+            ValidateCatLogFolder(folder);
         }
 
         OnPropertyChanged(nameof(CatLogFolder));
@@ -1604,8 +1603,7 @@ public partial class MainViewModel : ViewModelBase
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException or ArgumentException or NotSupportedException)
         {
-            _catLogFileFailed = true;
-            Trace.TraceError($"Unable to access CAT log folder: {exception}");
+            _cat.Diagnostics.Record("continuous_log_folder.unavailable", reason: exception.Message, critical: true);
             CatLogFileError = $"Nie można utworzyć pliku logu CAT: {exception.Message}";
         }
     }
@@ -1755,7 +1753,7 @@ public partial class MainViewModel : ViewModelBase
             }
             catch (Exception exception)
             {
-                Trace.TraceError($"Unable to stop CAT operations: {exception}");
+                _cat.Diagnostics.Record("operation.shutdown_error", reason: exception.Message, critical: true);
                 disconnectErrors.Add(exception.Message);
             }
 
@@ -1779,16 +1777,22 @@ public partial class MainViewModel : ViewModelBase
             }
             try
             {
-                _cat.Disconnect();
+                var disconnectReason = _catDisconnectWasUserInitiated
+                    ? "user initiated"
+                    : _catTimeoutMessage is not null
+                        ? _catTimeoutMessage
+                        : "application disconnect";
+                _cat.Disconnect(disconnectReason);
             }
             catch (Exception exception) when (powerOffSent && exception is (IOException or UnauthorizedAccessException
                 or InvalidOperationException or System.ComponentModel.Win32Exception))
             {
-                Trace.TraceInformation($"CAT port disappeared after FTX-1 power-off: {exception.Message}");
+                _cat.Diagnostics.Record("connection.disconnected",
+                    reason: $"CAT port closed after the power-off command: {exception.Message}");
             }
             catch (Exception exception)
             {
-                Trace.TraceError($"Unable to close the CAT port: {exception}");
+                _cat.Diagnostics.Record("transport.error", reason: $"Unable to close the CAT port: {exception.Message}", critical: true);
                 disconnectErrors.Add(exception.Message);
             }
 
@@ -1848,18 +1852,25 @@ public partial class MainViewModel : ViewModelBase
         }
 
         _catDiagnosticRunning = true;
+        _cat.Diagnostics.Record("recovery.diagnostic_started", expectedResponse: "ID0840",
+            reason: "Three consecutive CAT query timeouts; queued a controlled radio identification query.",
+            critical: true);
         try
         {
             await Task.Delay(TimeSpan.FromSeconds(1), operationCancellation);
             if (!_isDisposed && IsConnected && !operationCancellation.IsCancellationRequested)
             {
                 await RunCatAsync(_cat.VerifyRadioIdentification, operationCancellation);
+                _cat.Diagnostics.Record("recovery.diagnostic_succeeded", frame: "ID0840;",
+                    expectedResponse: "ID0840", matchResult: "matched");
                 SetStatusMessage("Połączenie CAT zostało potwierdzone po ponownym testowym zapytaniu.", isError: false);
                 return;
             }
         }
         catch (TimeoutException)
         {
+            _cat.Diagnostics.Record("recovery.failed", expectedResponse: "ID0840",
+                reason: "The controlled radio identification query timed out.", critical: true);
             await Task.Delay(TimeSpan.FromSeconds(5), operationCancellation);
             var snapshot = _cat.GetCommunicationSnapshot();
             var silentSince = snapshot.LastValidMessageUtc == default
@@ -1874,6 +1885,8 @@ public partial class MainViewModel : ViewModelBase
         catch (Exception exception) when (exception is IOException or InvalidOperationException
             or UnauthorizedAccessException or InvalidDataException)
         {
+            _cat.Diagnostics.Record("recovery.failed", expectedResponse: "ID0840",
+                reason: $"The controlled diagnostic query failed: {exception.Message}", critical: true);
             if (!_cat.IsPortOpen)
             {
                 SetCatTimeoutMessage($"Utracono połączenie z radiem: {_cat.GetCommunicationSnapshot().PortErrorCount} błędów portu szeregowego.");
@@ -1883,20 +1896,6 @@ public partial class MainViewModel : ViewModelBase
         finally
         {
             _catDiagnosticRunning = false;
-        }
-    }
-
-    private async Task DisconnectAfterTimeoutAsync(TimeoutException exception)
-    {
-        SetCatTimeoutMessage($"Utracono połączenie z radiem: {exception.Message}");
-        try
-        {
-            await BeginDisconnectAsync();
-        }
-        catch (Exception disconnectException)
-        {
-            Trace.TraceError($"Unable to disconnect after a CAT timeout: {disconnectException}");
-            SetCatTimeoutMessage($"{_catTimeoutMessage} Błąd zamykania portu: {disconnectException.Message}");
         }
     }
 
@@ -2016,6 +2015,8 @@ public partial class MainViewModel : ViewModelBase
             {
                 ConnectionStatus = "ŁĄCZENIE";
                 StatusMessage = string.Empty;
+                _cat.Diagnostics.Record(attempt == 1 ? "connection.attempt" : "connection.retry",
+                    reason: $"Attempt {attempt} of {maximumAttempts}.", critical: attempt > 1);
                 _cat.CatFrameLogged -= OnCatFrameLogged;
                 _cat.CatFrameLogged += OnCatFrameLogged;
 
@@ -2023,6 +2024,8 @@ public partial class MainViewModel : ViewModelBase
                 {
                     var portName = selectedComPort.PortName;
                     var baudRate = int.Parse(SelectedBaudRate);
+                    using var diagnosticOperation = _cat.Diagnostics.BeginOperation(
+                        $"ConnectAsync attempt {attempt}", 0, DateTimeOffset.UtcNow, 0);
                     var connectionReadings = await Task.Run(() =>
                     {
                         _cat.Connect(portName, baudRate);
@@ -2189,7 +2192,7 @@ public partial class MainViewModel : ViewModelBase
                     var errorMessage = exception.Message;
                     try
                     {
-                        _cat.Disconnect();
+                        _cat.Disconnect("connection attempt failed");
                     }
                     catch (Exception disconnectException)
                     {
@@ -2215,6 +2218,9 @@ public partial class MainViewModel : ViewModelBase
 
                     if (attempt < maximumAttempts)
                     {
+                        _cat.Diagnostics.Record("connection.retry_scheduled",
+                            reason: $"Attempt {attempt} failed: {errorMessage}; retrying after {750 * attempt}ms.",
+                            critical: true);
                         ConnectionStatus = "ŁĄCZENIE";
                         SetStatusError($"Nie udało się połączyć: {errorMessage} Ponawianie...");
                         await Task.Delay(750 * attempt);
@@ -2234,25 +2240,77 @@ public partial class MainViewModel : ViewModelBase
 
     private bool CanToggleConnection() => !IsConnecting && (IsConnected || SelectedComPort is not null);
 
-    private Task RunCatAsync(Action action, CancellationToken cancellationToken = default) =>
+    private Task RunCatAsync(Action action, CancellationToken cancellationToken = default,
+        [CallerMemberName] string source = "") =>
         RunCatAsync(() =>
         {
             action();
             return true;
-        }, cancellationToken);
+        }, cancellationToken, source: source);
 
-    private async Task<T> RunCatAsync<T>(Func<T> action, CancellationToken cancellationToken = default, Func<bool>? canExecute = null)
+    private async Task<T> RunCatAsync<T>(Func<T> action, CancellationToken cancellationToken = default,
+        Func<bool>? canExecute = null, [CallerMemberName] string source = "")
     {
         var cancellation = _catOperationsCancellation
             ?? throw new InvalidOperationException("Connect to the radio before sending CAT commands.");
-        using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token, cancellationToken);
+        var connectionToken = cancellation.Token;
+        using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(connectionToken, cancellationToken);
         var token = linkedCancellation.Token;
-        await _catOperation.WaitAsync(token);
+        var queuedAt = Stopwatch.GetTimestamp();
+        var enqueuedUtc = DateTimeOffset.UtcNow;
+        _cat.Diagnostics.Record("operation.queued", source: source, queueLength: Volatile.Read(ref _catOperationWaiterCount),
+            enqueuedUtc: enqueuedUtc, reason: "Waiting for the serialized CAT operation gate.");
+        bool acquiredImmediately;
+        try
+        {
+            acquiredImmediately = await _catOperation.WaitAsync(0, token);
+        }
+        catch (OperationCanceledException exception)
+        {
+            _cat.Diagnostics.Record("operation.cancelled", source: source, enqueuedUtc: enqueuedUtc,
+                reason: GetCatCancellationReason(cancellationToken, connectionToken,
+                    exception.Message, "Cancelled before acquiring the CAT operation gate."),
+                critical: true);
+            throw;
+        }
+        var queueLength = 0;
+        if (!acquiredImmediately)
+        {
+            queueLength = Interlocked.Increment(ref _catOperationWaiterCount);
+            if (queueLength > MaxQueuedCatOperations)
+            {
+                Interlocked.Decrement(ref _catOperationWaiterCount);
+                _cat.Diagnostics.Record("operation.queue_overflow", source: source, queueLength: queueLength,
+                    enqueuedUtc: enqueuedUtc, reason: $"CAT operation wait queue capacity is {MaxQueuedCatOperations}.",
+                    critical: true);
+                throw new InvalidOperationException("CAT operation queue is full; retry the operation after current radio activity settles.");
+            }
+            UpdateMaximum(ref _catMaximumQueueLength, queueLength);
+            try
+            {
+                await _catOperation.WaitAsync(token);
+            }
+            catch (OperationCanceledException exception)
+            {
+                _cat.Diagnostics.Record("operation.cancelled", source: source, queueLength: queueLength,
+                    enqueuedUtc: enqueuedUtc, queueWaitMilliseconds: Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds,
+                    reason: GetCatCancellationReason(cancellationToken, connectionToken,
+                        exception.Message, "Cancelled while waiting for the CAT operation gate."),
+                    critical: true);
+                throw;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _catOperationWaiterCount);
+            }
+        }
+        var queueWaitMilliseconds = Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds;
+        using var diagnosticOperation = _cat.Diagnostics.BeginOperation(source, queueLength, enqueuedUtc, queueWaitMilliseconds);
         try
         {
             if (canExecute is not null && !canExecute())
             {
-                throw new OperationCanceledException();
+                throw new OperationCanceledException("CAT operation became inapplicable before execution.");
             }
             return await Task.Run(() =>
             {
@@ -2262,18 +2320,131 @@ public partial class MainViewModel : ViewModelBase
         }
         catch (TimeoutException exception)
         {
-            Trace.TraceWarning($"CAT query timeout: {exception.Message}");
-            var snapshot = _cat.GetCommunicationSnapshot();
-            if (!_isDisposed && !_powerOffRequested && snapshot.ConsecutiveTimeoutCount >= 3
-                && ReferenceEquals(_catOperationsCancellation, cancellation) && IsConnected)
-            {
-                _ = DiagnoseCatConnectionAsync(cancellation.Token);
-            }
+            HandleCatTimeout(exception, cancellation);
+            throw;
+        }
+        catch (OperationCanceledException exception)
+        {
+            _cat.Diagnostics.Record("operation.cancelled", source: source, queueLength: queueLength,
+                enqueuedUtc: enqueuedUtc, queueWaitMilliseconds: queueWaitMilliseconds,
+                reason: GetCatCancellationReason(cancellationToken, connectionToken, exception.Message),
+                critical: true);
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _cat.Diagnostics.Record("operation.failed", source: source, queueLength: queueLength,
+                enqueuedUtc: enqueuedUtc, queueWaitMilliseconds: queueWaitMilliseconds,
+                reason: exception.Message, critical: true);
             throw;
         }
         finally
         {
             _catOperation.Release();
+        }
+    }
+
+    private async Task<bool> TryRunCatAsync(Action action, CancellationToken cancellationToken,
+        [CallerMemberName] string source = "")
+    {
+        var cancellation = _catOperationsCancellation
+            ?? throw new InvalidOperationException("Connect to the radio before sending CAT commands.");
+        var connectionToken = cancellation.Token;
+        using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(connectionToken, cancellationToken);
+        var token = linkedCancellation.Token;
+        bool acquired;
+        try
+        {
+            acquired = await _catOperation.WaitAsync(0, token);
+        }
+        catch (OperationCanceledException exception)
+        {
+            _cat.Diagnostics.Record("operation.cancelled", source: source,
+                reason: GetCatCancellationReason(cancellationToken, connectionToken, exception.Message),
+                critical: true);
+            throw;
+        }
+        if (!acquired)
+        {
+            var skipped = Interlocked.Increment(ref _catSkippedPollCount);
+            _cat.Diagnostics.Record("poll.skipped", source: source,
+                reason: $"Active CAT operation owns the gate; cumulative skipped polls={skipped}.");
+            return false;
+        }
+
+        using var diagnosticOperation = _cat.Diagnostics.BeginOperation(source, 0,
+            DateTimeOffset.UtcNow, 0);
+        try
+        {
+            token.ThrowIfCancellationRequested();
+            await Task.Run(() =>
+            {
+                token.ThrowIfCancellationRequested();
+                action();
+            }, token);
+            return true;
+        }
+        catch (TimeoutException exception)
+        {
+            HandleCatTimeout(exception, cancellation);
+            throw;
+        }
+        catch (OperationCanceledException exception)
+        {
+            _cat.Diagnostics.Record("operation.cancelled", source: source,
+                reason: GetCatCancellationReason(cancellationToken, connectionToken, exception.Message),
+                critical: true);
+            throw;
+        }
+        catch (Exception exception)
+        {
+            _cat.Diagnostics.Record("operation.failed", reason: exception.Message, critical: true);
+            throw;
+        }
+        finally
+        {
+            _catOperation.Release();
+        }
+    }
+
+    private static string GetCatCancellationReason(CancellationToken callerToken,
+        CancellationToken connectionToken, string fallback, string? defaultReason = null)
+    {
+        if (callerToken.IsCancellationRequested)
+        {
+            return "Caller-provided cancellation token was cancelled.";
+        }
+        if (connectionToken.IsCancellationRequested)
+        {
+            return "CAT connection cancellation token was cancelled (disconnect or shutdown).";
+        }
+        return string.IsNullOrWhiteSpace(fallback) ? defaultReason ?? "CAT operation was cancelled." : fallback;
+    }
+
+    private static void UpdateMaximum(ref int maximum, int value)
+    {
+        var current = Volatile.Read(ref maximum);
+        while (value > current)
+        {
+            var observed = Interlocked.CompareExchange(ref maximum, value, current);
+            if (observed == current)
+            {
+                return;
+            }
+            current = observed;
+        }
+    }
+
+    private void HandleCatTimeout(TimeoutException exception, CancellationTokenSource cancellation)
+    {
+        var snapshot = _cat.GetCommunicationSnapshot();
+        if (!_isDisposed && !_powerOffRequested && snapshot.ConsecutiveTimeoutCount >= 3
+            && ReferenceEquals(_catOperationsCancellation, cancellation) && IsConnected)
+        {
+            _cat.Diagnostics.Record("recovery.diagnostic_scheduled", reason:
+                $"Consecutive timeouts={snapshot.ConsecutiveTimeoutCount}; scheduling an ID query after the current operation.",
+                critical: true);
+            _ = DiagnoseCatConnectionAsync(cancellation.Token);
         }
     }
 
@@ -2634,8 +2805,26 @@ public partial class MainViewModel : ViewModelBase
                                 break;
                             }
 
-                            await RunCatAsync(() => _cat.RequestTransmitMeterReading(meterCode, requestCancellation.Token),
-                                requestCancellation.Token);
+                            try
+                            {
+                                if (!await TryRunCatAsync(
+                                    () => _cat.RequestTransmitMeterReading(meterCode, requestCancellation.Token),
+                                    requestCancellation.Token))
+                                {
+                                    break;
+                                }
+                            }
+                            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                            {
+                                break;
+                            }
+                            catch (Exception exception) when (exception is IOException or TimeoutException
+                                or InvalidOperationException or UnauthorizedAccessException or InvalidDataException)
+                            {
+                                _cat.Diagnostics.Record("poll.failed", source: nameof(PollTransmitMetersAsync),
+                                    reason: $"Transmit meter {meterCode} poll failed: {exception.Message}", critical: true);
+                                break;
+                            }
                         }
                     }
                     catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -2893,61 +3082,31 @@ public partial class MainViewModel : ViewModelBase
 
     private void OnCatFrameLogged(string frame)
     {
-        lock (_catLogFileSync)
+        var singleLineFrame = frame.Replace("\r", "\\r").Replace("\n", "\\n");
+        var line = $"{DateTime.Now:HH:mm:ss.fff} {DescribeCatFrame(singleLineFrame)}";
+        Dispatcher.UIThread.Post(() =>
         {
-            var singleLineFrame = frame.Replace("\r", "\\r").Replace("\n", "\\n");
-            var line = $"{DateTime.Now:HH:mm:ss.fff} {DescribeCatFrame(singleLineFrame)}";
-            if (_catLogFolder is not null && !_catLogFileFailed)
+            _catLogLines.Enqueue(line);
+            while (_catLogLines.Count > MaximumCatLogLines)
             {
-                try
-                {
-                    if (_catLogFilePath is null)
-                    {
-                        var path = Path.Combine(_catLogFolder, $"CAT_{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fffffff}_{Guid.NewGuid():N}.txt");
-                        using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
-                        using (var writer = new StreamWriter(stream))
-                        {
-                            writer.WriteLine(line);
-                        }
-                        _catLogFilePath = path;
-                    }
-                    else
-                    {
-                        File.AppendAllText(_catLogFilePath, line + Environment.NewLine);
-                    }
-                }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException or ArgumentException or NotSupportedException)
-                {
-                    Trace.TraceError($"Unable to write CAT log file: {exception}");
-                    _catLogFilePath = null;
-                    _catLogFileFailed = true;
-                    var generation = _catLogFileGeneration;
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        lock (_catLogFileSync)
-                        {
-                            if (_catLogFileGeneration == generation)
-                            {
-                                CatLogFileError = $"Nie można zapisać logu CAT; dalsze wpisy nie będą zapisywane: {exception.Message}";
-                            }
-                        }
-                    });
-                }
+                _catLogLines.Dequeue();
+                CatLogOldestLineRemoved?.Invoke();
             }
 
-            Dispatcher.UIThread.Post(() =>
-            {
-                _catLogLines.Enqueue(line);
-                while (_catLogLines.Count > MaximumCatLogLines)
-                {
-                    _catLogLines.Dequeue();
-                    CatLogOldestLineRemoved?.Invoke();
-                }
+            CatLogLineAdded?.Invoke(line);
+            CatLog = string.Join(Environment.NewLine, _catLogLines);
+        });
+    }
 
-                CatLogLineAdded?.Invoke(line);
-                CatLog = string.Join(Environment.NewLine, _catLogLines);
-            });
-        }
+    private void OnCatDiagnosticsStorageError(Exception exception)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_isDisposed)
+            {
+                CatLogFileError = $"Nie można zapisać diagnostyki CAT; komunikacja radiowa jest niezależna od zapisu: {exception.Message}";
+            }
+        });
     }
 
     private static string DescribeCatFrame(string frame)
@@ -4280,6 +4439,9 @@ public partial class MainViewModel : ViewModelBase
         var change = new FrequencyChange(vfo, frequencyHz, modeCode, isEncoder, _encoderAdjustmentGeneration, _catOperationsCancellation, pinnedFrequency);
         if (_pendingFrequencyChanges.TryGetValue(vfo, out var replaced))
         {
+            _cat.Diagnostics.Record("frequency.command_coalesced", source: isEncoder ? "encoder" : "frequency request",
+                frame: $"{(vfo == 0 ? "MAIN" : "SUB")} {replaced.FrequencyHz} -> {frequencyHz}",
+                reason: "Replaced a pending frequency target for the same VFO.");
             replaced.Completion.TrySetResult(false);
         }
         _pendingFrequencyChanges[vfo] = change;
@@ -6314,6 +6476,7 @@ public partial class MainViewModel : ViewModelBase
         _catOperationsCancellation?.Cancel();
         _cat.AutoInformationReceived -= OnAutoInformationReceived;
         _cat.AutoInformationError -= OnAutoInformationError;
+        _cat.Diagnostics.StorageError -= OnCatDiagnosticsStorageError;
         try
         {
             _cat.Dispose();

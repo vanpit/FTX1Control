@@ -14,9 +14,11 @@ using System.Threading.Tasks;
 using System.Xml.Linq;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Primitives;
 using Avalonia.Data;
 using Avalonia.Headless;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
@@ -43,6 +45,296 @@ static object CreateOsdContent(Type assemblyType, string functionName, string va
         new[] { (object)value, unit, Enum.Parse(kindType, "Level") })!;
     return Activator.CreateInstance(contentType,
         new[] { (object)functionName, valueObject, sequence, false })!;
+}
+
+if (args.Contains("--cat-polling-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    var cancellation = new CancellationTokenSource();
+    var operationsCancellation = type.GetField("_catOperationsCancellation", PrivateInstance)!;
+    var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+    var tryRun = type.GetMethod("TryRunCatAsync", PrivateInstance)!;
+    var writes = 0;
+    try
+    {
+        operationsCancellation.SetValue(model, cancellation);
+        Assert(gate.Wait(0), "The test could not reserve the CAT operation gate.");
+        var skipped = (Task<bool>)Task.Run(() => tryRun.Invoke(model, new object[]
+            { new Action(() => Interlocked.Increment(ref writes)), CancellationToken.None, "poll-test" })).GetAwaiter().GetResult()!;
+        Assert(!skipped.GetAwaiter().GetResult() && writes == 0 && gate.CurrentCount == 0,
+            "A background CAT poll waited behind an active command instead of being skipped.");
+        gate.Release();
+
+        var executed = (Task<bool>)Task.Run(() => tryRun.Invoke(model, new object[]
+            { new Action(() => Interlocked.Increment(ref writes)), CancellationToken.None, "poll-test" })).GetAwaiter().GetResult()!;
+        Assert(executed.GetAwaiter().GetResult() && writes == 1 && gate.CurrentCount == 1,
+            "A skipped CAT poll could not execute once the operation gate became free.");
+
+        var diagnostics = ((CatSerialConnection)type.GetField("_cat", PrivateInstance)!
+            .GetValue(model)!).Diagnostics;
+        using var callerCancellation = new CancellationTokenSource();
+        callerCancellation.Cancel();
+        var callerCancelled = (Task<bool>)Task.Run(() => tryRun.Invoke(model, new object[]
+            { new Action(() => Interlocked.Increment(ref writes)), callerCancellation.Token, "caller-cancel-test" }))
+            .GetAwaiter().GetResult()!;
+        try { await callerCancelled; throw new InvalidOperationException("Caller cancellation was not propagated."); }
+        catch (OperationCanceledException) { }
+        var callerCancellationEvent = diagnostics.GetRecentEvents()
+            .Last(entry => entry.Event == "operation.cancelled" && entry.Source == "caller-cancel-test");
+        Assert(callerCancellationEvent.Reason?.Contains("Caller-provided cancellation token", StringComparison.Ordinal) == true,
+            "Caller cancellation was not classified with its actual cause.");
+
+        var runCat = type.GetMethods(PrivateInstance)
+            .Single(method => method.Name == "RunCatAsync" && !method.IsGenericMethod
+                && method.GetParameters()[0].ParameterType == typeof(Action));
+        var runCallerCancelled = (Task)Task.Run(() => runCat.Invoke(model, new object[]
+            { (Action)(() => Interlocked.Increment(ref writes)), callerCancellation.Token, "run-caller-cancel-test" }))
+            .GetAwaiter().GetResult()!;
+        try { await runCallerCancelled; throw new InvalidOperationException("RunCat caller cancellation was not propagated."); }
+        catch (OperationCanceledException) { }
+        var runCallerCancellationEvent = diagnostics.GetRecentEvents()
+            .Last(entry => entry.Event == "operation.cancelled" && entry.Source == "run-caller-cancel-test");
+        Assert(runCallerCancellationEvent.Reason?.Contains("Caller-provided cancellation token", StringComparison.Ordinal) == true,
+            "RunCat caller cancellation was not classified with its actual cause.");
+
+        cancellation.Cancel();
+        var runConnectionCancelled = (Task)Task.Run(() => runCat.Invoke(model, new object[]
+            { (Action)(() => Interlocked.Increment(ref writes)), CancellationToken.None, "run-connection-cancel-test" }))
+            .GetAwaiter().GetResult()!;
+        try { await runConnectionCancelled; throw new InvalidOperationException("RunCat connection cancellation was not propagated."); }
+        catch (OperationCanceledException) { }
+        var runConnectionCancellationEvent = diagnostics.GetRecentEvents()
+            .Last(entry => entry.Event == "operation.cancelled" && entry.Source == "run-connection-cancel-test");
+        Assert(runConnectionCancellationEvent.Reason?.Contains("CAT connection cancellation token", StringComparison.Ordinal) == true,
+            "RunCat connection cancellation was not classified with its actual cause.");
+
+        var connectionCancelled = (Task<bool>)Task.Run(() => tryRun.Invoke(model, new object[]
+            { new Action(() => Interlocked.Increment(ref writes)), CancellationToken.None, "connection-cancel-test" }))
+            .GetAwaiter().GetResult()!;
+        try { await connectionCancelled; throw new InvalidOperationException("Connection cancellation was not propagated."); }
+        catch (OperationCanceledException) { }
+        var connectionCancellationEvent = diagnostics.GetRecentEvents()
+            .Last(entry => entry.Event == "operation.cancelled" && entry.Source == "connection-cancel-test");
+        Assert(connectionCancellationEvent.Reason?.Contains("CAT connection cancellation token", StringComparison.Ordinal) == true,
+            "Connection cancellation was not classified with its actual cause.");
+    }
+    finally
+    {
+        cancellation.Cancel();
+        model.Dispose();
+    }
+    Console.WriteLine("CAT polling priority checks passed.");
+    return;
+}
+
+if (args.Contains("--pinned-ui-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var window = new MainWindow { Width = 1000, Height = 1010 };
+    var model = CreateIsolatedModel();
+    window.Show();
+    window.DataContext = model;
+    model.IsConnected = true;
+    var selections = 0;
+    var removals = 0;
+    void Refresh()
+    {
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+    }
+    void Click(Control control, MouseButton button = MouseButton.Left)
+    {
+        var point = control.TranslatePoint(new Point(control.Bounds.Width / 2, control.Bounds.Height / 2), window)!.Value;
+        window.MouseDown(point, button, RawInputModifiers.None);
+        window.MouseUp(point, button, RawInputModifiers.None);
+        Refresh();
+    }
+    Grid Tile(PinnedFrequencyViewModel pin) => window.GetVisualDescendants().OfType<Grid>()
+        .Single(control => control.Classes.Contains("pinned-tile") && ReferenceEquals(control.DataContext, pin));
+    try
+    {
+        foreach (var pins in new[] { model.MainPinnedFrequencies, model.SubPinnedFrequencies })
+        {
+            for (var count = 0; count <= 5; count++)
+            {
+                if (count > 0)
+                    pins.Add(new PinnedFrequencyViewModel(145_500_000 + count * 1000, '2', "C4FM-DN",
+                        () => selections++, item => { pins.Remove(item); removals++; }, count == 1 ? "SP1XYZ" : ""));
+                Refresh();
+                var tiles = pins.Select(Tile).ToArray();
+                Assert(tiles.Length == count, "Pinned tile count is incorrect.");
+                if (count == 0) continue;
+                var parent = tiles[0].FindAncestorOfType<StackPanel>()!;
+                var volume = window.FindControl<Border>(ReferenceEquals(pins, model.MainPinnedFrequencies) ? "MainVolumeTrack" : "SubVolumeTrack")!;
+                var volumeX = volume.TranslatePoint(new Point(0, 0), window)!.Value.X;
+                var positions = tiles.Select(tile => tile.TranslatePoint(new Point(0, 0), window)!.Value).ToArray();
+                var frame = window.FindControl<Border>(ReferenceEquals(pins, model.MainPinnedFrequencies) ? "MainVfoFrame" : "SubVfoFrame")!;
+                var pinButton = frame.GetVisualDescendants().OfType<Button>()
+                    .Single(button => button.Classes.Contains("pin"));
+                var pinPosition = pinButton.TranslatePoint(new Point(0, 0), window)!.Value;
+                Assert(tiles.All(tile => tile.Bounds.Width == 70 && tile.Bounds.Height == 70)
+                    && positions.All(position => Math.Abs(position.Y - positions[0].Y) < 0.1)
+                    && Math.Abs(pinPosition.Y - positions[0].Y) < 0.1 && pinPosition.X + pinButton.Bounds.Width <= positions[0].X
+                    && positions[^1].X + 70 <= volumeX
+                    && parent.Bounds.Width >= count * 72,
+                    "Pinned tiles did not fit in one row before the volume slider.");
+                Assert(tiles.SelectMany(tile => tile.GetVisualDescendants().OfType<TextBlock>())
+                    .Where(text => text.Text == "C4FM-DN" || text.Text?.StartsWith("145.") == true)
+                    .All(text => text.DesiredSize.Width <= 68),
+                    "A frequency or mode label does not fit inside its tile.");
+            }
+        }
+
+        foreach (var pins in new[] { model.MainPinnedFrequencies, model.SubPinnedFrequencies })
+        {
+            var pin = pins[0];
+            var selectionsBeforeEdit = selections;
+            var tile = Tile(pin);
+            var placeholder = Tile(pins[1]).GetVisualDescendants().OfType<TextBlock>()
+                .Single(text => text.Classes.Contains("pinned-callsign-placeholder"));
+            var language = LanguageService.IsEnglish;
+            LanguageService.SetLanguage(1, savePreference: false);
+            Refresh();
+            Assert(placeholder.IsVisible && placeholder.Text == "+ Callsign", "English callsign placeholder was not shown.");
+            LanguageService.SetLanguage(0, savePreference: false);
+            Refresh();
+            Assert(placeholder.Text == "+ Znak", "Polish callsign placeholder was not shown.");
+            LanguageService.SetLanguage(language ? 1 : 0, savePreference: false);
+            Refresh();
+            typeof(MainViewModel).GetMethod("UpdatePinnedFrequencySelection", PrivateInstance)!
+                .Invoke(model, new object[] { pins, pin.FrequencyHz, pin.ModeCode });
+            Refresh();
+            Assert(tile.GetVisualDescendants().OfType<Button>().Single(button => button.Classes.Contains("pinned-frequency")).Classes.Contains("selected"),
+                "The selected pinned frequency was not highlighted.");
+            var display = window.FindControl<Button>(ReferenceEquals(pins, model.MainPinnedFrequencies) ? "MainCallSignDisplays" : "SubCallSignDisplays")!;
+            var tilePoint = tile.TranslatePoint(new Point(0, 0), window)!.Value;
+            var displayPoint = display.TranslatePoint(new Point(0, 0), window)!.Value;
+            Assert(display.IsVisible && displayPoint.Y >= tilePoint.Y + tile.Bounds.Height,
+                $"Callsign display overlaps the pinned row: tile bottom {tilePoint.Y + tile.Bounds.Height}, display top {displayPoint.Y}.");
+            var editorButton = tile.GetVisualDescendants().OfType<Button>().Single(button => button.Classes.Contains("pinned-callsign-edit"));
+            var editor = tile.GetVisualDescendants().OfType<TextBox>().Single(box => box.Classes.Contains("pinned-frequency-callsign"));
+            var originalPosition = tile.TranslatePoint(new Point(0, 0), window);
+            Click(editorButton);
+            Assert(editor.IsVisible && editor.IsFocused && editor.SelectionStart == 0 && editor.SelectionEnd == pin.CallSign.Length,
+                "Editing did not focus and select the existing callsign.");
+            window.KeyTextInput("k1abc");
+            Refresh();
+            Assert(pin.CallSign == "SP1XYZ" && selections == selectionsBeforeEdit,
+                $"Editing changed the model early or selected a frequency: {pin.CallSign}, {selections}, {selectionsBeforeEdit}.");
+            window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+            Refresh();
+            Assert(!editor.IsVisible && pin.CallSign == "SP1XYZ", "Escape did not cancel callsign editing.");
+            Click(editorButton);
+            window.KeyTextInput("k1abc");
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            Refresh();
+            Assert(pin.CallSign == "K1ABC" && !editor.IsVisible && selections == selectionsBeforeEdit,
+                "Enter did not commit the normalized callsign without selecting a frequency.");
+            Click(editorButton);
+            window.KeyTextInput("a$żb/9-ø");
+            Refresh();
+            Assert(editor.Text == "AB/9" && pin.CallSign == "K1ABC",
+                "Invalid callsign characters were not rejected while editing.");
+            Assert(window.FindControl<Border>("CallSignToast")!.IsVisible,
+                "Invalid callsign input did not show the validation rules.");
+            editor.CaretIndex = 1;
+            window.KeyTextInput("$c");
+            Refresh();
+            Assert(editor.Text == "ACB/9" && editor.CaretIndex == 2,
+                "Filtering callsign input moved the caret to the wrong position.");
+            window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+            Refresh();
+            Assert(pin.CallSign == "K1ABC", "Cancelling invalid callsign input changed the saved value.");
+            Click(editorButton);
+            window.KeyTextInput("ab1234567890cd/e");
+            Refresh();
+            Assert(editor.Text == "AB1234567890CD/E", "A valid 16-character callsign was not accepted.");
+            editor.CaretIndex = 0;
+            window.KeyTextInput("z");
+            Refresh();
+            Assert(editor.Text == "AB1234567890CD/E", "Input over the 16-character limit changed the callsign.");
+            window.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+            Refresh();
+            Click(editorButton);
+            window.Clipboard!.SetTextAsync("sp1!abc/9").GetAwaiter().GetResult();
+            window.KeyPress(Key.V, RawInputModifiers.Control, PhysicalKey.V, null);
+            Refresh();
+            Assert(editor.Text == "SP1ABC/9", $"Pasted callsign was not filtered and normalized: {editor.Text}.");
+            editor.Text = "ab!1234567890cd/ef";
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            Refresh();
+            Assert(pin.CallSign == "AB1234567890CD/E", "Commit did not enforce callsign rules before TextChanged.");
+            Click(editorButton);
+            editor.Text = "sp?9xyz/";
+            tile.GetVisualDescendants().OfType<Button>().Single(button => button.Classes.Contains("pinned-frequency")).Focus();
+            Refresh();
+            Assert(pin.CallSign == "SP9XYZ/", "Losing focus did not validate the callsign.");
+            Click(editorButton);
+            window.KeyPress(Key.Back, RawInputModifiers.None, PhysicalKey.Backspace, null);
+            tile.GetVisualDescendants().OfType<Button>().Single(button => button.Classes.Contains("pinned-frequency")).Focus();
+            Refresh();
+            Assert(pin.CallSign == "" && !editor.IsVisible && selections == selectionsBeforeEdit,
+                "Losing focus did not commit an empty callsign.");
+            Assert(tile.TranslatePoint(new Point(0, 0), window) == originalPosition && tile.Bounds.Size == new Size(70, 70),
+                "Editing changed tile layout.");
+            var selectButton = tile.GetVisualDescendants().OfType<Button>().Single(button => button.Classes.Contains("pinned-frequency"));
+            var top = selectButton.TranslatePoint(new Point(35, 20), window)!.Value;
+            window.MouseDown(top, MouseButton.Left, RawInputModifiers.None);
+            window.MouseUp(top, MouseButton.Left, RawInputModifiers.None);
+            Refresh();
+            Click(editorButton, MouseButton.Right);
+        }
+        Assert(selections == 2 && removals == 2, "Selecting or right-click removal failed.");
+        var meters = window.GetVisualDescendants().OfType<ToggleButton>().Where(button => button.Classes.Contains("meter")).ToArray();
+        Assert(meters.Length == 12 && meters.All(meter => meter.Bounds.Height == 32), "Meter buttons have an incorrect height.");
+        model.MainMeters[0].IsSelected = true;
+        model.SubMeters[1].IsSelected = true;
+        Refresh();
+        Assert(meters.Single(button => ReferenceEquals(button.DataContext, model.MainMeters[0])).IsChecked == true
+            && meters.Single(button => ReferenceEquals(button.DataContext, model.SubMeters[1])).IsChecked == true,
+            "Meter selection bindings did not update in both panels.");
+
+        model.IsConnected = false;
+        foreach (var prefix in new[] { "main", "sub" })
+        {
+            typeof(MainViewModel).GetField("_" + prefix + "FrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+            typeof(MainViewModel).GetField("_" + prefix + "ModeCode", PrivateInstance)!.SetValue(model, '2');
+        }
+        model.IsConnected = true;
+        Refresh();
+        foreach (var pair in new[] { (model.MainPinnedFrequencies, "MainVfoFrame"), (model.SubPinnedFrequencies, "SubVfoFrame") })
+        {
+            var pinButton = window.FindControl<Border>(pair.Item2)!.GetVisualDescendants().OfType<Button>()
+                .Single(button => button.Classes.Contains("pin"));
+            Click(pinButton);
+            Refresh();
+            var newPin = pair.Item1[0];
+            var editor = Tile(newPin).GetVisualDescendants().OfType<TextBox>().Single(box => box.Classes.Contains("pinned-frequency-callsign"));
+            Assert(pair.Item1.Count == 5 && newPin.FrequencyHz == 7_100_000 && editor.IsVisible && editor.IsFocused,
+                "Adding a pinned frequency did not open its callsign editor.");
+            window.KeyTextInput("n0call");
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            Refresh();
+            Assert(newPin.CallSign == "N0CALL", "New pinned frequency callsign was not saved.");
+            var oldest = pair.Item1[^1];
+            var prefix = pair.Item2 == "MainVfoFrame" ? "main" : "sub";
+            typeof(MainViewModel).GetField("_" + prefix + "FrequencyHz", PrivateInstance)!.SetValue(model, 7_200_000);
+            Click(pinButton);
+            Refresh();
+            Assert(pair.Item1.Count == 5 && pair.Item1[0].FrequencyHz == 7_200_000 && !pair.Item1.Contains(oldest),
+                "Adding at the limit did not replace the oldest pin.");
+        }
+        Console.WriteLine("Pinned frequency UI checks passed.");
+    }
+    finally
+    {
+        model.IsConnected = false;
+        model.Dispose();
+        window.Close();
+    }
+    return;
 }
 
 if (args.Contains("--encoder-osd-only"))
@@ -2351,10 +2643,21 @@ if (args.Contains("--encoder-only"))
         Move(connectedModel, -1, false, false, true);
         Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_128_000),
             "Reverse fast motion did not adjust the queued frequency.");
+        var pendingChanges = typeof(MainViewModel).GetField("_pendingFrequencyChanges", PrivateInstance)!
+            .GetValue(connectedModel)!;
+        var pendingCount = (int)pendingChanges.GetType().GetProperty("Count")!.GetValue(pendingChanges)!;
+        for (var i = 0; i < 2000; i++)
+        {
+            Move(connectedModel, 1, false, false, true);
+        }
+        var expectedLatestFrequency = 7_128_000 + 2000 * 3000;
+        Assert(writes.Count == 1 && Pending(connectedModel) == (0, expectedLatestFrequency)
+            && (int)pendingChanges.GetType().GetProperty("Count")!.GetValue(pendingChanges)! == pendingCount,
+            "Thousands of encoder turns were not reduced to one pending latest frequency.");
         releaseFirstWrite.Set();
         Assert(WaitFor(() => writes.Count >= 2 && !(bool)running.GetValue(connectedModel)!),
             "Coalesced encoder motion was not sent.");
-        Assert(writes.ToArray().SequenceEqual(new[] { (0, 7_101_000), (0, 7_128_000) }),
+        Assert(writes.ToArray().SequenceEqual(new[] { (0, 7_101_000), (0, expectedLatestFrequency) }),
             "The latest queued frequency was not the only frequency sent after readback.");
 
         connectedModel.EncoderNormalStepHz = "250";
@@ -3540,40 +3843,59 @@ try
     try
     {
         LanguageService.SetLanguage(0, savePreference: false);
-        pendingTimeoutModel.StatusMessage = "Informacja";
+        var connectionCancellation = new CancellationTokenSource();
         typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
-            .SetValue(pendingTimeoutModel, new CancellationTokenSource());
+            .SetValue(pendingTimeoutModel, connectionCancellation);
         pendingTimeoutModel.IsConnected = true;
-        var semaphore = (SemaphoreSlim)typeof(MainViewModel).GetField("_catOperation", PrivateInstance)!.GetValue(pendingTimeoutModel)!;
+        typeof(MainViewModel).GetMethod("HandleCatTimeout", PrivateInstance)!
+            .Invoke(pendingTimeoutModel, new object[] { new TimeoutException("Test timeout"), connectionCancellation });
+        Assert(pendingTimeoutModel.IsConnected
+            && ReferenceEquals(typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+                .GetValue(pendingTimeoutModel), connectionCancellation)
+            && !connectionCancellation.IsCancellationRequested,
+            "A single CAT query timeout disconnected the radio or cancelled the connection.");
+    }
+    finally
+    {
+        pendingTimeoutModel.Dispose();
+    }
+    var boundedQueueModel = CreateIsolatedModel();
+    try
+    {
+        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+            .SetValue(boundedQueueModel, new CancellationTokenSource());
+        var semaphore = (SemaphoreSlim)typeof(MainViewModel).GetField("_catOperation", PrivateInstance)!
+            .GetValue(boundedQueueModel)!;
+        var runCatAsync = typeof(MainViewModel).GetMethods(PrivateInstance)
+            .Single(method => method.Name == "RunCatAsync" && !method.IsGenericMethod
+                && method.GetParameters().Length == 3
+                && method.GetParameters()[0].ParameterType == typeof(Action));
         await semaphore.WaitAsync();
-        var pendingDisconnect = (Task)typeof(MainViewModel).GetMethod("DisconnectAfterTimeoutAsync", PrivateInstance)!
-            .Invoke(pendingTimeoutModel, new object[] { new TimeoutException("Test timeout") })!;
+        var queuedOperations = new List<Task>();
         try
         {
-            Assert(pendingTimeoutModel.CanDismissStatusError && !pendingDisconnect.IsCompleted,
-                "Timeout error did not appear during disconnect.");
-            pendingTimeoutModel.DismissStatusError();
-            Assert(pendingTimeoutModel.StatusMessage == "Informacja" && !pendingTimeoutModel.CanDismissStatusError,
-                "Dismissing the timeout did not preserve the underlying informational status.");
-            Assert(typeof(MainViewModel).GetField("_catTimeoutMessage", PrivateInstance)!.GetValue(pendingTimeoutModel) is string,
-                "Dismissing the timeout cleared the disconnect's failure state.");
+            for (var index = 0; index < 65; index++)
+            {
+                queuedOperations.Add((Task)runCatAsync.Invoke(boundedQueueModel,
+                    new object[] { (Action)(() => { }), CancellationToken.None, "queue-test" })!);
+            }
         }
         finally
         {
             semaphore.Release();
         }
-        await pendingDisconnect.WaitAsync(TimeSpan.FromSeconds(3));
-        Assert(!pendingTimeoutModel.IsConnected && pendingTimeoutModel.ConnectionStatus == "BŁĄD POŁĄCZENIA"
-            && pendingTimeoutModel.StatusMessage == "Informacja",
-            "Dismissing a timeout changed the disconnect result or made the error reappear.");
-        typeof(MainViewModel).GetMethod("SetCatTimeoutMessage", PrivateInstance)!
-            .Invoke(pendingTimeoutModel, new object?[] { "Nowy błąd zamykania portu" });
-        Assert(pendingTimeoutModel.CanDismissStatusError && pendingTimeoutModel.StatusMessage == "Nowy błąd zamykania portu",
-            "A new timeout error did not reappear after dismissal.");
+        await Task.WhenAll(queuedOperations.Take(64)).WaitAsync(TimeSpan.FromSeconds(5));
+        var overflowWasRejected = false;
+        try { await queuedOperations[64]; }
+        catch (InvalidOperationException) { overflowWasRejected = true; }
+        Assert(overflowWasRejected, "The CAT operation queue accepted more than its configured capacity.");
+        Assert((int)typeof(MainViewModel).GetField("_catOperationWaiterCount", PrivateInstance)!
+            .GetValue(boundedQueueModel)! == 0,
+            "The CAT operation queue count was not restored after reaching capacity.");
     }
     finally
     {
-        pendingTimeoutModel.Dispose();
+        boundedQueueModel.Dispose();
     }
     LanguageService.SetLanguage(1, savePreference: false);
     viewModel.StatusMessage = "Wybierz wykryty port COM Silicon Labs.";
@@ -3600,7 +3922,8 @@ try
     var rejected = (Task)run.Invoke(viewModel, new object[]
     {
         (Action)(() => throw new InvalidDataException("Rejected")),
-        CancellationToken.None
+        CancellationToken.None,
+        "rejected-test"
     })!;
     try { await rejected; throw new Exception("Invalid response did not fail."); }
     catch (InvalidDataException) { }
@@ -3609,7 +3932,8 @@ try
     var timedOut = (Task)run.Invoke(viewModel, new object[]
     {
         (Action)(() => throw new TimeoutException("Test timeout")),
-        CancellationToken.None
+        CancellationToken.None,
+        "timeout-test"
     })!;
     try { await timedOut; throw new Exception("Timeout was not propagated."); }
     catch (TimeoutException) { }
@@ -3635,7 +3959,8 @@ try
         var operation = (Task)run.Invoke(viewModel, new object[]
         {
             (Action)(() => throw new TimeoutException("Polling timeout")),
-            CancellationToken.None
+            CancellationToken.None,
+            "polling-timeout-test"
         })!;
         try { await operation; }
         catch (TimeoutException) { }
@@ -3664,7 +3989,8 @@ try
             finish.Wait();
             throw new TimeoutException("Disconnect timeout");
         }),
-        CancellationToken.None
+        CancellationToken.None,
+        "disconnect-timeout-test"
     })!;
     Assert(started.Wait(TimeSpan.FromSeconds(3)), "The request did not start.");
     var manualDisconnect = (Task)typeof(MainViewModel).GetMethod("ToggleConnectionAsync", PrivateInstance)!
@@ -4236,8 +4562,38 @@ void VerifyCatLogFolder()
         var secondFolder = Path.Combine(testRoot, "second");
         Directory.CreateDirectory(firstFolder);
         Directory.CreateDirectory(secondFolder);
-        var logField = typeof(MainViewModel).GetField("_catLogFilePath", PrivateInstance)!;
-        var logFrame = typeof(MainViewModel).GetMethod("OnCatFrameLogged", PrivateInstance)!;
+        CatDiagnosticsService GetDiagnostics(MainViewModel model) =>
+            ((CatSerialConnection)typeof(MainViewModel).GetField("_cat", PrivateInstance)!.GetValue(model)!).Diagnostics;
+        void LogFrame(MainViewModel model, string frame) =>
+            GetDiagnostics(model).Record("frame", "TX", frame);
+        string[] LogFiles(string folder) => Directory.GetFiles(folder, "CAT-session-*.jsonl");
+        string ReadLog(string path)
+        {
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
+        }
+        string WaitForLog(string folder, string frame)
+        {
+            for (var attempt = 0; attempt < 200; attempt++)
+            {
+                foreach (var path in LogFiles(folder))
+                {
+                    try
+                    {
+                        if (ReadLog(path).Contains(frame, StringComparison.Ordinal))
+                        {
+                            return path;
+                        }
+                    }
+                    catch (IOException)
+                    {
+                    }
+                }
+                Thread.Sleep(10);
+            }
+            throw new TimeoutException($"CAT diagnostic frame {frame} was not written to {folder}.");
+        }
 
         {
             var model = CreateIsolatedModel();
@@ -4247,27 +4603,29 @@ void VerifyCatLogFolder()
 
         {
             var model = CreateLogModel(settingsPath);
-            Assert(!model.HasCatLogFolder && model.IsCatLogFolderUnset && logField.GetValue(model) is null,
+            Assert(!model.HasCatLogFolder && model.IsCatLogFolderUnset,
                 "File logging is not disabled by default.");
-            logFrame.Invoke(model, new object[] { "[TX] FA;" });
-            Assert(!File.Exists(settingsPath) && Directory.GetFiles(firstFolder).Length == 0,
+            LogFrame(model, "FA;");
+            Thread.Sleep(100);
+            Assert(!File.Exists(settingsPath) && LogFiles(firstFolder).Length == 0,
                 "A CAT frame created a file while file logging was disabled.");
 
             model.SetCatLogFolder(firstFolder);
             Assert(model.CatLogFolder == firstFolder && model.HasCatLogFolder && !model.HasCatLogFileError
-                && logField.GetValue(model) is null && Directory.GetFiles(firstFolder).Length == 0,
+                && LogFiles(firstFolder).Length == 0,
                 "Selecting a folder created an empty CAT log.");
-            logFrame.Invoke(model, new object[] { "[TX] FA;" });
-            var firstLog = (string?)logField.GetValue(model);
-            Assert(firstLog is not null && File.ReadAllText(firstLog).Contains("[TX] FA;", StringComparison.Ordinal),
+            LogFrame(model, "FA;");
+            var firstLog = WaitForLog(firstFolder, "FA;");
+            Assert(ReadLog(firstLog).Contains("\"frame\":\"FA;\"", StringComparison.Ordinal),
                 "The CAT frame was not written to the selected folder.");
 
             model.SetCatLogFolder("relative-folder");
             Assert(model.HasCatLogFileError && model.CatLogFolder == firstFolder
-                && Equals(logField.GetValue(model), firstLog) && File.ReadAllText(settingsPath) == firstFolder,
+                && File.ReadAllText(settingsPath) == firstFolder,
                 "An invalid folder changed the active or saved logging destination.");
-            logFrame.Invoke(model, new object[] { "[TX] MD;" });
-            Assert(File.ReadAllText(firstLog!).Contains("[TX] MD;", StringComparison.Ordinal),
+            LogFrame(model, "MD;");
+            WaitForLog(firstFolder, "MD;");
+            Assert(ReadLog(firstLog).Contains("\"frame\":\"FA;\"", StringComparison.Ordinal),
                 "A rejected folder stopped the previously active log.");
 
             var settingsDirectory = Path.GetDirectoryName(settingsPath)!;
@@ -4277,8 +4635,7 @@ void VerifyCatLogFolder()
             try
             {
                 model.SetCatLogFolder(secondFolder);
-                Assert(model.HasCatLogFileError && model.CatLogFolder == firstFolder
-                    && Equals(logField.GetValue(model), firstLog),
+                Assert(model.HasCatLogFileError && model.CatLogFolder == firstFolder,
                     "A settings write failure changed the active logging destination.");
             }
             finally
@@ -4290,43 +4647,46 @@ void VerifyCatLogFolder()
                 "A settings write failure changed the saved logging destination.");
 
             model.SetCatLogFolder(secondFolder);
-            Assert(logField.GetValue(model) is null && Directory.GetFiles(secondFolder).Length == 0,
+            Assert(LogFiles(secondFolder).Length == 0,
                 "Changing folders created an empty CAT log.");
-            logFrame.Invoke(model, new object[] { "[TX] FB;" });
-            var secondLog = (string?)logField.GetValue(model);
-            Assert(secondLog is not null && File.ReadAllText(secondLog).Contains("[TX] FB;", StringComparison.Ordinal)
-                && !File.ReadAllText(firstLog!).Contains("[TX] FB;", StringComparison.Ordinal) && !model.HasCatLogFileError,
+            LogFrame(model, "FB;");
+            var secondLog = WaitForLog(secondFolder, "FB;");
+            Assert(ReadLog(secondLog).Contains("\"frame\":\"FB;\"", StringComparison.Ordinal)
+                && !ReadLog(firstLog).Contains("\"frame\":\"FB;\"", StringComparison.Ordinal) && !model.HasCatLogFileError,
                 "Changing folders did not redirect subsequent CAT frames.");
         }
 
         {
             var model = CreateLogModel(settingsPath);
-            Assert(model.CatLogFolder == secondFolder && logField.GetValue(model) is null
-                && Directory.GetFiles(secondFolder).Length == 1, "Restart created an empty CAT log.");
-            logFrame.Invoke(model, new object[] { "[TX] MD;" });
-            var restartedLog = (string?)logField.GetValue(model);
-            Assert(restartedLog is not null && File.ReadAllText(restartedLog).Contains("[TX] MD;", StringComparison.Ordinal)
-                && Directory.GetFiles(secondFolder).Length == 2, "Restart did not create a new log on the first frame.");
+            var existingLogs = LogFiles(secondFolder).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            Assert(model.CatLogFolder == secondFolder && existingLogs.Count == 1,
+                "The saved CAT log folder did not retain the prior continuous log.");
+            LogFrame(model, "MD;");
+            var restartedLog = WaitForLog(secondFolder, "MD;");
+            Assert(!existingLogs.Contains(restartedLog)
+                && ReadLog(restartedLog).Contains("\"frame\":\"MD;\"", StringComparison.Ordinal),
+                "A restarted model did not write the first CAT frame.");
             model.SetCatLogFolder(null);
-            logFrame.Invoke(model, new object[] { "[TX] PC;" });
-            Assert(!model.HasCatLogFolder && logField.GetValue(model) is null
-                && !File.ReadAllText(restartedLog!).Contains("[TX] PC;", StringComparison.Ordinal),
+            LogFrame(model, "PC;");
+            Thread.Sleep(100);
+            Assert(!model.HasCatLogFolder
+                && !ReadLog(restartedLog).Contains("\"frame\":\"PC;\"", StringComparison.Ordinal),
                 "Disabling file logging did not stop subsequent writes.");
         }
 
         {
             var model = CreateLogModel(settingsPath);
-            Assert(!model.HasCatLogFolder && logField.GetValue(model) is null,
+            Assert(!model.HasCatLogFolder,
                 "The disabled setting was not restored on restart.");
             var missingFolder = Path.Combine(testRoot, "missing");
             model.SetCatLogFolder(missingFolder);
-            Assert(model.CatLogFolder == missingFolder && model.HasCatLogFileError && logField.GetValue(model) is null,
+            Assert(model.CatLogFolder == missingFolder && model.HasCatLogFileError,
                 "A missing selected folder did not report a log creation error.");
         }
 
         {
             var model = CreateLogModel(settingsPath);
-            Assert(model.HasCatLogFileError && logField.GetValue(model) is null,
+            Assert(model.HasCatLogFileError,
                 "An unavailable saved folder did not report an error on restart.");
             model.SetCatLogFolder(null);
             Assert(!model.HasCatLogFileError, "Disabling file logging did not clear the error.");
@@ -4338,22 +4698,24 @@ void VerifyCatLogFolder()
             var removedFolder = Path.Combine(testRoot, "removed");
             Directory.CreateDirectory(removedFolder);
             model.SetCatLogFolder(removedFolder);
-            Assert(!model.HasCatLogFileError && logField.GetValue(model) is null,
+            Assert(!model.HasCatLogFileError,
                 "An unused valid log folder was not accepted.");
             Directory.Delete(removedFolder);
-            logFrame.Invoke(model, new object[] { "[TX] FA;" });
+            LogFrame(model, "FA;");
+            Thread.Sleep(100);
             Dispatcher.UIThread.RunJobs();
-            Assert(model.HasCatLogFileError && logField.GetValue(model) is null,
+            Assert(model.HasCatLogFileError,
                 "A first-write failure was not reported.");
             Directory.CreateDirectory(removedFolder);
-            logFrame.Invoke(model, new object[] { "[TX] FB;" });
-            Assert(Directory.GetFiles(removedFolder).Length == 0,
+            LogFrame(model, "FB;");
+            Thread.Sleep(100);
+            Assert(LogFiles(removedFolder).Length == 0,
                 "Logging resumed silently after a write failure.");
             model.SetCatLogFolder(removedFolder);
-            logFrame.Invoke(model, new object[] { "[TX] PC;" });
-            var recoveredLog = (string?)logField.GetValue(model);
-            Assert(!model.HasCatLogFileError && recoveredLog is not null
-                && File.ReadAllText(recoveredLog).Contains("[TX] PC;", StringComparison.Ordinal),
+            LogFrame(model, "PC;");
+            var recoveredLog = WaitForLog(removedFolder, "PC;");
+            Assert(!model.HasCatLogFileError
+                && ReadLog(recoveredLog).Contains("\"frame\":\"PC;\"", StringComparison.Ordinal),
                 "Reselecting the folder did not resume logging.");
         }
 
@@ -4362,7 +4724,7 @@ void VerifyCatLogFolder()
         {
             var model = CreateLogModel(Path.Combine(invalidParent, "settings.txt"));
             model.SetCatLogFolder(firstFolder);
-            Assert(!model.HasCatLogFolder && model.HasCatLogFileError && logField.GetValue(model) is null,
+            Assert(!model.HasCatLogFolder && model.HasCatLogFileError,
                 "Failure to save the folder setting was not reported.");
         }
     }

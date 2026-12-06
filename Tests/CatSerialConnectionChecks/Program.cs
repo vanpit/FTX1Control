@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.IO;
 using System.IO.Ports;
 using System.Linq;
 using System.Net;
@@ -52,7 +53,7 @@ static byte[] CreateTerminalIdResponse(string deviceId)
 
 static (CatSerialConnection Connection, SerialPort Port, List<string> Received) Create()
 {
-    var connection = new CatSerialConnection();
+    var connection = new CatSerialConnection(new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path));
     var received = new List<string>();
     connection.AutoInformationReceived += value => { lock (received) received.Add(value); };
     connection.Connect("COM1", 4800);
@@ -725,7 +726,7 @@ foreach (var sendDatagram in new[] { false, true })
 }
 
 {
-    var (connection, port, _) = Create();
+    var (connection, port, received) = Create();
     using (connection)
     {
         port.AfterWrite = frame =>
@@ -825,7 +826,7 @@ foreach (var sendDatagram in new[] { false, true })
 }
 
 {
-    var (connection, port, _) = Create();
+    var (connection, port, received) = Create();
     using (connection)
     {
         port.AfterWrite = frame =>
@@ -839,6 +840,37 @@ foreach (var sendDatagram in new[] { false, true })
             "Frequency readback did not report the actual value returned by the radio.");
         Assert(port.Writes.TakeLast(4).SequenceEqual(new[] { "FA014074000;", "FA;", "FB145500000;", "FB;" }),
             "Direct frequency entry did not set and read the correct VFOs without changing mode.");
+        port.AfterWrite = null;
+        port.ReadTimeout = 50;
+        try
+        {
+            connection.SetAndReadFrequency(0, 7_100_000);
+            throw new InvalidOperationException("The missing frequency response did not time out.");
+        }
+        catch (TimeoutException)
+        {
+        }
+        port.ReadTimeout = 1000;
+        port.AfterWrite = frame =>
+        {
+            if (frame == "ID;") _ = port.Inject("FA007100000;ID0840;");
+            if (frame == "FA;") _ = port.Inject("FA007100000;");
+        };
+        Assert(connection.SetAndReadFrequency(0, 7_100_000) == 7_100_000,
+            "A valid frequency response was blocked after recovery from a previous timeout.");
+        Assert(port.Writes.TakeLast(3).SequenceEqual(new[] { "FA007100000;", "ID;", "FA;" }),
+            "A CAT synchronization query was not completed before the next frequency transaction.");
+        lock (received)
+        {
+            Assert(received.Contains("FA007100000"),
+                "A late frequency response was not dispatched as asynchronous state during resynchronization.");
+        }
+        var communication = connection.GetCommunicationSnapshot();
+        Assert(communication.TotalTimeouts == 1 && communication.Resynchronizations == 1
+            && communication.QueriesSent == 5 && communication.FramesReceived >= 5
+            && communication.AverageResponseMilliseconds > 0
+            && communication.MaximumResponseMilliseconds >= communication.AverageResponseMilliseconds,
+            "CAT communication diagnostics did not record timeout recovery and response metrics.");
         var count = port.Writes.Length;
         foreach (var (vfo, frequency) in new[] { (-1, 1), (2, 1), (0, -1), (1, 1_000_000_000) })
         {
@@ -880,7 +912,7 @@ foreach (var sendDatagram in new[] { false, true })
 }
 
 {
-    using var connection = new CatSerialConnection();
+    using var connection = new CatSerialConnection(new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path));
     var frames = new List<string>();
     connection.CatFrameLogged += frames.Add;
     connection.Connect("COM1", 4800);
@@ -897,7 +929,7 @@ foreach (var sendDatagram in new[] { false, true })
 
 foreach (var response in new[] { "ID1234", "ID084", "ID08400" })
 {
-    using var connection = new CatSerialConnection();
+    using var connection = new CatSerialConnection(new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path));
     connection.Connect("COM1", 4800);
     var port = SerialPort.Last;
     var identification = Task.Run(connection.VerifyRadioIdentification);
@@ -1148,6 +1180,31 @@ foreach (var isPeak in new[] { false, true })
     var (connection, port, received) = Create();
     using (connection)
     {
+        port.AfterWrite = frame =>
+        {
+            if (frame == "FN;")
+            {
+                _ = port.Inject(string.Concat(Enumerable.Repeat("RM0000000;", 2000)) + "FN2;");
+            }
+        };
+        Assert(await Task.Run(connection.ReadTuningSpeed) == 2,
+            "A query response was lost while dispatching a burst of Auto Information frames.");
+        await WaitFor(() =>
+        {
+            lock (received) return received.Count == 2000;
+        });
+        lock (received)
+        {
+            Assert(received.All(frame => frame == "RM0000000"),
+                "The CAT reader corrupted or reordered Auto Information frames in a burst.");
+        }
+    }
+}
+
+{
+    var (connection, port, received) = Create();
+    using (connection)
+    {
         await port.Inject("TX2;TX0;BI1;");
         await WaitFor(() => received.Count >= 3);
         lock (received)
@@ -1172,9 +1229,338 @@ foreach (var isPeak in new[] { false, true })
     }
 }
 
+{
+    var (connection, port, _) = Create();
+    var query = Task.Run(connection.ReadTuningSpeed);
+    await WaitFor(() => port.Writes.Contains("FN;"));
+    connection.Disconnect();
+    try
+    {
+        await query;
+        throw new InvalidOperationException("Disconnect did not cancel the active CAT transaction.");
+    }
+    catch (InvalidOperationException exception) when (exception.Message.Contains("CAT connection was closed.", StringComparison.Ordinal))
+    {
+    }
+    Assert(!port.IsOpen, "Disconnect left the port open while a CAT transaction was pending.");
+    connection.Dispose();
+}
+
+{
+    var folder = Path.Combine(TestDiagnosticsRoot.Path, "ordering");
+    Directory.CreateDirectory(folder);
+    var diagnostics = new CatDiagnosticsService(
+        defaultLogsFolder: Path.Combine(TestDiagnosticsRoot.Path, "ordering-default"),
+        maxFileBytes: 900,
+        maxTotalBytes: 32 * 1024);
+    diagnostics.SetContinuousLogFolder(folder);
+    for (var index = 0; index < 30; index++)
+    {
+        diagnostics.Record("test.frame", direction: "TX", frame: new string((char)('A' + index % 20), 90));
+    }
+    diagnostics.Dispose();
+
+    var paths = Directory.GetFiles(folder, "CAT-session-*.jsonl");
+    Assert(paths.Length > 1, "The continuous CAT log did not rotate at the configured size.");
+    Assert(paths.All(path => new FileInfo(path).Length <= 900),
+        "A rotated continuous CAT file exceeded its configured size.");
+    var events = paths.SelectMany(path => File.ReadAllLines(path))
+        .Select(line => System.Text.Json.JsonDocument.Parse(line))
+        .Select(document => new
+        {
+            Sequence = document.RootElement.GetProperty("sequence").GetInt64(),
+            Timestamp = document.RootElement.GetProperty("timestampUtc").GetDateTimeOffset(),
+            Monotonic = document.RootElement.GetProperty("monotonicMilliseconds").GetDouble(),
+            Direction = document.RootElement.GetProperty("direction").GetString(),
+            NullFieldsOmitted = !document.RootElement.TryGetProperty("reason", out _)
+                && !document.RootElement.TryGetProperty("expectedResponse", out _)
+                && !document.RootElement.TryGetProperty("continuousLogFolder", out _)
+        })
+        .OrderBy(item => item.Sequence)
+        .ToArray();
+    Assert(events.Length == 30
+        && events.Zip(events.Skip(1), (left, right) =>
+            left.Sequence < right.Sequence && left.Monotonic < right.Monotonic
+            && left.Timestamp <= right.Timestamp).All(value => value)
+        && events.All(item => item.Direction == "TX" && item.NullFieldsOmitted),
+        "CAT diagnostic timestamps, directions, or event ordering were incorrect.");
+}
+
+{
+    var firstFolder = Path.Combine(TestDiagnosticsRoot.Path, "session-metadata-first");
+    var secondFolder = Path.Combine(TestDiagnosticsRoot.Path, "session-metadata-second");
+    Directory.CreateDirectory(firstFolder);
+    Directory.CreateDirectory(secondFolder);
+    var diagnostics = new CatDiagnosticsService(
+        defaultLogsFolder: Path.Combine(TestDiagnosticsRoot.Path, "session-metadata-default"));
+    diagnostics.SetContinuousLogFolder(firstFolder);
+    var sessionId = Guid.NewGuid();
+    diagnostics.SetSession(sessionId);
+    diagnostics.Record("test.frame", direction: "TX", frame: "FA;");
+    diagnostics.SetContinuousLogFolder(secondFolder);
+    diagnostics.Record("test.frame", direction: "RX", frame: "FA0000710000;");
+    diagnostics.Dispose();
+
+    var entries = Directory.GetFiles(firstFolder, "CAT-session-*.jsonl")
+        .Concat(Directory.GetFiles(secondFolder, "CAT-session-*.jsonl"))
+        .SelectMany(path => File.ReadAllLines(path))
+        .Select(line => System.Text.Json.JsonDocument.Parse(line).RootElement.Clone())
+        .ToArray();
+    var metadata = entries.Where(entry => entry.GetProperty("event").GetString() == "session.metadata").ToArray();
+    Assert(metadata.Length == 2
+        && metadata.All(entry => entry.GetProperty("sessionId").GetString() == sessionId.ToString("N"))
+        && metadata.Select(entry => entry.GetProperty("sessionMetadata").GetProperty("continuousLogFolder").GetString())
+            .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+            .SequenceEqual(new[] { firstFolder, secondFolder }.OrderBy(path => path, StringComparer.OrdinalIgnoreCase))
+        && entries.All(entry => !entry.TryGetProperty("continuousLogFolder", out _))
+        && entries.Where(entry => entry.GetProperty("event").GetString() == "test.frame")
+            .All(entry => !entry.TryGetProperty("reason", out _)
+                && !entry.TryGetProperty("sessionMetadata", out _)),
+        "Continuous log-folder metadata was repeated on each event or null fields were serialized.");
+}
+
+{
+    var folder = Path.Combine(TestDiagnosticsRoot.Path, "bounded-total");
+    var secondFolder = Path.Combine(TestDiagnosticsRoot.Path, "bounded-total-second");
+    var defaultLogs = Path.Combine(TestDiagnosticsRoot.Path, "bounded-default");
+    Directory.CreateDirectory(folder);
+    Directory.CreateDirectory(secondFolder);
+    var userFile = Path.Combine(folder, "user-data.txt");
+    File.WriteAllText(userFile, "preserve");
+    var diagnostics = new CatDiagnosticsService(
+        defaultLogsFolder: defaultLogs,
+        maxFileBytes: 700,
+        maxTotalBytes: 1400);
+    diagnostics.SetContinuousLogFolder(folder);
+    for (var index = 0; index < 80; index++)
+    {
+        diagnostics.Record("test.frame", direction: "RX", frame: new string('X', 120));
+    }
+    diagnostics.Dispose();
+    var secondDiagnostics = new CatDiagnosticsService(
+        defaultLogsFolder: defaultLogs,
+        maxFileBytes: 700,
+        maxTotalBytes: 1400);
+    secondDiagnostics.SetContinuousLogFolder(secondFolder);
+    for (var index = 0; index < 80; index++)
+    {
+        secondDiagnostics.Record("test.frame", direction: "RX", frame: new string('Y', 120));
+    }
+    secondDiagnostics.Dispose();
+    var files = Directory.GetFiles(folder, "CAT-session-*.jsonl")
+        .Concat(Directory.GetFiles(secondFolder, "CAT-session-*.jsonl"))
+        .ToArray();
+    Assert(files.Length > 0 && files.Sum(path => new FileInfo(path).Length) <= 1400
+        && File.Exists(userFile),
+        "The CAT diagnostics total storage budget did not cover changed folders or deleted unrelated data.");
+}
+
+{
+    var defaultLogs = Path.Combine(TestDiagnosticsRoot.Path, "incident-default");
+    var diagnostics = new CatDiagnosticsService(defaultLogsFolder: defaultLogs,
+        incidentTail: TimeSpan.FromMilliseconds(100));
+    diagnostics.Record("before.failure", reason: "ring context");
+    diagnostics.Record("query.timeout", transactionId: 7, expectedResponse: "FA",
+        reason: "simulated timeout", critical: true);
+    await Task.Delay(35);
+    diagnostics.Record("transport.error", reason: "related transport failure", critical: true);
+    await Task.Delay(35);
+    diagnostics.Record("after.failure", reason: "recovery context");
+    diagnostics.Dispose();
+
+    var incidentFiles = Directory.GetFiles(Path.Combine(defaultLogs, "Incidents"), "CAT-incident-*.json");
+    Assert(incidentFiles.Length == 1, "A query timeout without continuous logging did not create an incident report.");
+    var report = File.ReadAllText(incidentFiles[0]);
+    Assert(report.Contains("simulated timeout", StringComparison.Ordinal)
+        && report.Contains("related transport failure", StringComparison.Ordinal)
+        && report.Contains("before.failure", StringComparison.Ordinal)
+        && report.Contains("after.failure", StringComparison.Ordinal)
+        && report.Contains("triggeredAtUtc", StringComparison.Ordinal),
+        "The incident report did not preserve its reason, trigger timestamp, and pre/post-error events.");
+}
+
+{
+    var diagnostics = new CatDiagnosticsService(
+        defaultLogsFolder: Path.Combine(TestDiagnosticsRoot.Path, "ring-default"),
+        maxRingEvents: 3,
+        maxRingBytes: 16 * 1024,
+        ringWindow: TimeSpan.FromMilliseconds(100));
+    for (var index = 0; index < 5; index++)
+    {
+        diagnostics.Record("ring.event", frame: index.ToString());
+    }
+
+    var bounded = diagnostics.GetRecentEvents();
+    Assert(bounded.Count == 3 && bounded.Select(entry => entry.Frame).SequenceEqual(new[] { "2", "3", "4" }),
+        "The CAT diagnostics ring did not enforce its event-count limit in sequence order.");
+    await Task.Delay(120);
+    diagnostics.Record("ring.fresh");
+    Assert(diagnostics.GetRecentEvents().Count == 1,
+        "The CAT diagnostics ring retained events older than its configured time window.");
+    diagnostics.Dispose();
+}
+
+{
+    var folder = Path.Combine(TestDiagnosticsRoot.Path, "failed-storage");
+    Directory.CreateDirectory(folder);
+    var storageError = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var diagnostics = new CatDiagnosticsService(
+        defaultLogsFolder: Path.Combine(TestDiagnosticsRoot.Path, "failed-storage-default"),
+        openWrite: _ => throw new IOException("Simulated storage failure."));
+    diagnostics.StorageError += exception => storageError.TrySetResult(exception);
+    diagnostics.SetContinuousLogFolder(folder);
+    var started = Stopwatch.StartNew();
+    diagnostics.Record("transport.error", reason: "radio transport remains independent", critical: true);
+    Assert(started.Elapsed < TimeSpan.FromMilliseconds(100),
+        "A storage failure blocked the CAT diagnostics producer.");
+    Assert((await storageError.Task.WaitAsync(TimeSpan.FromSeconds(5))).Message.Contains(
+            "Simulated storage failure.", StringComparison.Ordinal),
+        "A diagnostics writer failure was not surfaced.");
+    Assert(diagnostics.GetRecentEvents().Any(entry => entry.Event == "transport.error"),
+        "A failed file writer prevented the in-memory diagnostic ring from recording an event.");
+    diagnostics.Dispose();
+}
+
+{
+    var defaultLogs = Path.Combine(TestDiagnosticsRoot.Path, "fallback-default");
+    var unavailableFolder = Path.Combine(TestDiagnosticsRoot.Path, "unavailable", "selected");
+    var diagnostics = new CatDiagnosticsService(defaultLogsFolder: defaultLogs);
+    diagnostics.SetContinuousLogFolder(unavailableFolder);
+    var storageError = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+    diagnostics.StorageError += exception => storageError.TrySetResult(exception);
+    diagnostics.Record("query.timeout", expectedResponse: "ID0840",
+        reason: "fallback test", critical: true);
+    await storageError.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    diagnostics.Dispose();
+    Assert(!Directory.Exists(unavailableFolder)
+        && Directory.GetFiles(Path.Combine(defaultLogs, "Incidents"), "CAT-incident-*.json").Length == 1,
+        "An unavailable user log folder was not bypassed in favor of the default incident directory.");
+}
+
+{
+    var folder = Path.Combine(TestDiagnosticsRoot.Path, "slow-storage");
+    var defaultLogs = Path.Combine(TestDiagnosticsRoot.Path, "slow-default");
+    Directory.CreateDirectory(folder);
+    using var releaseWriter = new ManualResetEventSlim();
+    var slowStreamEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    Stream OpenForTest(string path) => path.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
+        ? new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read,
+            4096, FileOptions.Asynchronous)
+        : new BlockingWriteStream(releaseWriter, slowStreamEntered);
+
+    var diagnostics = new CatDiagnosticsService(defaultLogsFolder: defaultLogs,
+        routineCapacity: 1, criticalCapacity: 1, maxFileBytes: 64 * 1024,
+        maxTotalBytes: 256 * 1024, openWrite: OpenForTest);
+    diagnostics.SetContinuousLogFolder(folder);
+    diagnostics.Record("writer.warmup");
+    await slowStreamEntered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+    for (var index = 0; index < 20; index++)
+    {
+        diagnostics.Record("test.backpressure", frame: index.ToString());
+    }
+    diagnostics.Record("query.timeout", expectedResponse: "FN",
+        reason: "critical event under storage backpressure", critical: true);
+
+    var connection = new CatSerialConnection(diagnostics);
+    connection.Connect("COM1", 4800);
+    var port = SerialPort.Last;
+    port.AfterWrite = frame =>
+    {
+        if (frame == "FN;") _ = port.Inject("FN2;");
+    };
+    var staleEnqueuedUtc = DateTimeOffset.UtcNow.AddMinutes(-5);
+    Task<int> responseTask;
+    using (diagnostics.BeginOperation("ConnectAsync", 0, staleEnqueuedUtc, 0))
+    {
+        responseTask = Task.Run(connection.ReadTuningSpeed);
+    }
+    var response = await responseTask.WaitAsync(TimeSpan.FromMilliseconds(500));
+    Assert(response == 2, "A blocked CAT diagnostics file write caused a healthy CAT query to time out.");
+    using (diagnostics.BeginOperation("ConnectAsync", 0, staleEnqueuedUtc, 0))
+    {
+        await port.Inject("RM4001000;");
+    }
+    var recent = diagnostics.GetRecentEvents();
+    var matchedResponse = recent.Single(entry => entry.Event == "query.response.matched");
+    var autoInformation = recent.Single(entry => entry.Event == "autoinformation.dispatched");
+    Assert(diagnostics.DroppedRoutineEvents > 0
+        && recent.Any(entry => entry.Event == "diagnostics.queue_overflow")
+        && matchedResponse.TransactionId is not null && matchedResponse.SessionId is not null
+        && matchedResponse.SentUtc is not null && matchedResponse.EnqueuedUtc is null
+        && matchedResponse.Source == "radio"
+        && autoInformation.TransactionId is null && autoInformation.SessionId is not null
+        && autoInformation.EnqueuedUtc is null && autoInformation.Source == "radio"
+        && autoInformation.Frame == "RM4001000;",
+        "Diagnostic backpressure/loss reporting or CAT/Auto Information correlation was incorrect.");
+
+    releaseWriter.Set();
+    connection.Dispose();
+}
+
+{
+    var (connection, _, _) = Create();
+    var diagnostics = connection.Diagnostics;
+    connection.Disconnect("test reconnect");
+    connection.Connect("COM2", 4800);
+    var sessions = diagnostics.GetRecentEvents()
+        .Where(entry => entry.Event == "connection.connected")
+        .Select(entry => entry.SessionId)
+        .ToArray();
+    Assert(sessions.Length == 2 && sessions[0] is not null && sessions[1] is not null
+        && !string.Equals(sessions[0], sessions[1], StringComparison.Ordinal),
+        "Repeated CAT reconnects did not receive distinct diagnostic session identifiers.");
+    connection.Dispose();
+}
+
 Console.WriteLine("CAT command sequencing checks passed.");
+if (Directory.Exists(TestDiagnosticsRoot.Path))
+{
+    Directory.Delete(TestDiagnosticsRoot.Path, recursive: true);
+}
 
 sealed class UnpumpedSynchronizationContext : SynchronizationContext
 {
     public override void Post(SendOrPostCallback d, object? state) { }
+}
+
+static class TestDiagnosticsRoot
+{
+    public static string Path { get; } = System.IO.Path.Combine(
+        System.IO.Path.GetTempPath(), "FTX1Control-cat-diagnostics-tests-" + Guid.NewGuid().ToString("N"));
+}
+
+sealed class BlockingWriteStream(ManualResetEventSlim release, TaskCompletionSource entered) : Stream
+{
+    private readonly MemoryStream _buffer = new();
+    public override bool CanRead => false;
+    public override bool CanSeek => false;
+    public override bool CanWrite => true;
+    public override long Length => _buffer.Length;
+    public override long Position { get => _buffer.Position; set => throw new NotSupportedException(); }
+    public override void Flush() { }
+    public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => WriteCore(buffer.AsMemory(offset, count));
+    public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+        WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+    public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+    {
+        entered.TrySetResult();
+        await Task.Run(() => release.Wait(cancellationToken), cancellationToken);
+        _buffer.Write(buffer.Span);
+    }
+    private void WriteCore(ReadOnlyMemory<byte> buffer)
+    {
+        entered.TrySetResult();
+        release.Wait();
+        _buffer.Write(buffer.Span);
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _buffer.Dispose();
+        base.Dispose(disposing);
+    }
 }

@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.ComponentModel;
 using System.Linq;
 using System.Net.Sockets;
+using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
@@ -35,6 +36,7 @@ public partial class MainWindow : Window
     private Size _lastCatLogViewport;
     private bool _catLogContentUpdatePending;
     private PinnedFrequencyViewModel? _pendingPinnedCallSignFocus;
+    private TextBox? _editingPinnedCallSign;
     private Point? _mainFrequencyPointerPosition;
     private Point? _subFrequencyPointerPosition;
     private readonly DispatcherTimer _clockTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
@@ -693,10 +695,10 @@ public partial class MainWindow : Window
 
     private void OnPinnedFrequencyPointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (sender is Button { DataContext: PinnedFrequencyViewModel frequency } button
+        if (sender is Control { DataContext: PinnedFrequencyViewModel frequency } tile
             && !(e.Source is Control source
                 && (source is TextBox || source.FindAncestorOfType<TextBox>() is not null))
-            && e.GetCurrentPoint(button).Properties.PointerUpdateKind == PointerUpdateKind.RightButtonPressed)
+            && e.GetCurrentPoint(tile).Properties.PointerUpdateKind == PointerUpdateKind.RightButtonPressed)
         {
             e.Handled = true;
             frequency.RemoveCommand.Execute(null);
@@ -805,28 +807,125 @@ public partial class MainWindow : Window
 
         LayoutUpdated -= OnPinnedCallSignFocusLayoutUpdated;
         _pendingPinnedCallSignFocus = null;
+        BeginPinnedCallSignEdit(textBox);
+    }
+
+    private void OnPinnedCallSignEditClicked(object? sender, RoutedEventArgs e)
+    {
+        if (sender is Button button
+            && button.FindAncestorOfType<Grid>() is { } container
+            && container.Children.OfType<TextBox>().FirstOrDefault() is { } textBox)
+        {
+            e.Handled = true;
+            BeginPinnedCallSignEdit(textBox);
+        }
+    }
+
+    private void BeginPinnedCallSignEdit(TextBox textBox)
+    {
+        if (textBox.DataContext is not PinnedFrequencyViewModel frequency
+            || textBox.Parent is not Grid container)
+        {
+            return;
+        }
+
+        if (_editingPinnedCallSign is { } previous && !ReferenceEquals(previous, textBox))
+        {
+            FinishPinnedCallSignEdit(previous, commit: true);
+        }
+
+        textBox.Text = frequency.CallSign;
+        _editingPinnedCallSign = textBox;
+        container.Children.OfType<Button>().First().IsVisible = false;
+        textBox.IsVisible = true;
         textBox.Focus();
-        textBox.CaretIndex = textBox.Text?.Length ?? 0;
+        textBox.SelectAll();
+    }
+
+    private void FinishPinnedCallSignEdit(TextBox textBox, bool commit)
+    {
+        if (!ReferenceEquals(_editingPinnedCallSign, textBox))
+        {
+            return;
+        }
+
+        _editingPinnedCallSign = null;
+        if (commit && textBox.DataContext is PinnedFrequencyViewModel frequency)
+        {
+            var callSign = NormalizePinnedCallSign(textBox.Text ?? string.Empty, out var rejected);
+            if (rejected) ShowPinnedCallSignRules();
+            frequency.CallSign = callSign;
+        }
+
+        textBox.IsVisible = false;
+        if (textBox.Parent is Grid container)
+        {
+            container.Children.OfType<Button>().First().IsVisible = true;
+        }
+    }
+
+    private void OnPinnedCallSignKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (sender is TextBox textBox && e.Key is Key.Enter or Key.Escape)
+        {
+            e.Handled = true;
+            FinishPinnedCallSignEdit(textBox, commit: e.Key == Key.Enter);
+        }
+    }
+
+    private void OnPinnedCallSignLostFocus(object? sender, RoutedEventArgs e)
+    {
+        if (sender is TextBox textBox)
+        {
+            FinishPinnedCallSignEdit(textBox, commit: true);
+        }
     }
 
     private void OnPinnedCallSignTextChanged(object? sender, TextChangedEventArgs e)
     {
-        if (sender is not TextBox textBox)
+        if (sender is not TextBox textBox || !ReferenceEquals(_editingPinnedCallSign, textBox))
         {
             return;
         }
 
         var text = textBox.Text ?? string.Empty;
-        var upperText = text.ToUpperInvariant();
-        if (text == upperText)
+        var normalized = NormalizePinnedCallSign(text, out var rejected);
+        if (rejected) ShowPinnedCallSignRules();
+        if (text == normalized)
         {
             return;
         }
 
-        var caretIndex = textBox.CaretIndex;
-        textBox.Text = upperText;
-        textBox.CaretIndex = Math.Min(caretIndex, upperText.Length);
+        var caretIndex = Math.Clamp(textBox.CaretIndex, 0, text.Length);
+        var normalizedPrefix = NormalizePinnedCallSign(text.Substring(0, caretIndex), out _);
+        textBox.Text = normalized;
+        textBox.CaretIndex = normalizedPrefix.Length;
     }
+
+    private static string NormalizePinnedCallSign(string text, out bool rejected)
+    {
+        var result = new StringBuilder(16);
+        rejected = false;
+        foreach (var character in text)
+        {
+            if (character is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '/')
+            {
+                if (result.Length < 16)
+                {
+                    result.Append(char.ToUpperInvariant(character));
+                    continue;
+                }
+            }
+
+            rejected = true;
+        }
+
+        return result.ToString();
+    }
+
+    private void ShowPinnedCallSignRules() => ShowCallSignToast(LanguageService.IsEnglish
+        ? "Callsign: up to 16 characters, A–Z, 0–9 or /."
+        : "Znak: maksymalnie 16 znaków A–Z, 0–9 lub /.");
 
     private void OnMainVolumeWheelChanged(object? sender, PointerWheelEventArgs e) =>
         AdjustVolumeWithWheel(e, isMainVfo: true);

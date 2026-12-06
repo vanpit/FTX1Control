@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\Models\CatSerialConnection.cs" Link="CatSerialConnection.cs" />
+    <Compile Include="..\..\Services\CatDiagnosticsService.cs" Link="CatDiagnosticsService.cs" />
     <Compile Include="..\..\Services\CallsignSerialConnection.cs" Link="CallsignSerialConnection.cs" />
     <Compile Include="..\..\Services\CallsignSerialSettingsStore.cs" Link="CallsignSerialSettingsStore.cs" />
     <Compile Include="..\..\Services\Log4OmAdifReceiver.cs" Link="Log4OmAdifReceiver.cs" />
