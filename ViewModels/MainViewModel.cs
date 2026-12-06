@@ -143,6 +143,12 @@ public partial class MainViewModel : ViewModelBase
     private string? _audioInputDeviceId;
 
     [ObservableProperty]
+    private int _audioChannel;
+
+    [ObservableProperty]
+    private bool _isAudioChannelSelectionEnabled = true;
+
+    [ObservableProperty]
     private int _tuningOsdDurationSeconds = 10;
 
     [ObservableProperty]
@@ -1115,6 +1121,7 @@ public partial class MainViewModel : ViewModelBase
             _tuningSpectrumEnabled = _encoderTuningSettings.TuningSpectrumEnabled;
             _tuningOsdShortcutModifiers = _encoderTuningSettings.TuningOsdShortcutModifiers;
             _audioInputDeviceId = _encoderTuningSettings.AudioInputDeviceId;
+            _audioChannel = _encoderTuningSettings.AudioChannel;
             _tuningOsdDurationSeconds = _encoderTuningSettings.TuningOsdDurationSeconds;
             _encoderOverrideTimeoutSeconds = _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
         }
@@ -1386,6 +1393,36 @@ public partial class MainViewModel : ViewModelBase
         var settings = _encoderTuningSettings with { AudioInputDeviceId = value };
         _encoderTuningSettings = settings;
         SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnAudioChannelChanged(int value)
+    {
+        value = Math.Clamp(value, 0, 1);
+        if (value != AudioChannel)
+        {
+            AudioChannel = value;
+            return;
+        }
+        var settings = _encoderTuningSettings with { AudioChannel = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+        OnPropertyChanged(nameof(IsLeftAudioChannelSelected));
+        OnPropertyChanged(nameof(IsRightAudioChannelSelected));
+    }
+
+    public bool IsLeftAudioChannelSelected => AudioChannel == 0;
+    public bool IsRightAudioChannelSelected => AudioChannel == 1;
+
+    [RelayCommand]
+    private void SelectLeftAudioChannel() => AudioChannel = 0;
+
+    [RelayCommand]
+    private void SelectRightAudioChannel() => AudioChannel = 1;
+
+    internal void SetAvailableAudioChannels(int channels)
+    {
+        IsAudioChannelSelectionEnabled = channels > 1;
+        OnPropertyChanged(nameof(IsAudioChannelSelectionEnabled));
     }
 
     partial void OnTuningOsdDurationSecondsChanged(int value)
@@ -3757,6 +3794,7 @@ public partial class MainViewModel : ViewModelBase
                         _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { WidthCode = widthCode };
                     else
                         _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { WidthCode = widthCode };
+                    UpdateCallsignSerial();
                 }
                 return;
             }
@@ -3769,6 +3807,7 @@ public partial class MainViewModel : ViewModelBase
                     _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ShiftHz = shiftHz };
                 else
                     _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ShiftHz = shiftHz };
+                UpdateCallsignSerial();
                 return;
             }
 
@@ -3782,6 +3821,7 @@ public partial class MainViewModel : ViewModelBase
                         _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { NotchEnabled = enabled };
                     else
                         _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { NotchEnabled = enabled };
+                    UpdateCallsignSerial();
                 }
                 else if (message[3] == '1'
                     && CatSerialConnection.TryParseManualNotchFrequency(message, vfo, out var notchHz))
@@ -3790,6 +3830,7 @@ public partial class MainViewModel : ViewModelBase
                         _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { NotchHz = notchHz };
                     else
                         _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { NotchHz = notchHz };
+                    UpdateCallsignSerial();
                 }
                 return;
             }
@@ -3804,6 +3845,7 @@ public partial class MainViewModel : ViewModelBase
                         _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ContourEnabled = enabled };
                     else
                         _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ContourEnabled = enabled };
+                    UpdateCallsignSerial();
                 }
                 else if (message[3] == '1'
                     && CatSerialConnection.TryParseContourFrequency(message, vfo, out var contourHz))
@@ -3812,6 +3854,7 @@ public partial class MainViewModel : ViewModelBase
                         _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ContourFrequencyHz = contourHz };
                     else
                         _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ContourFrequencyHz = contourHz };
+                    UpdateCallsignSerial();
                 }
                 return;
             }
@@ -5028,22 +5071,26 @@ public partial class MainViewModel : ViewModelBase
         var osdVfo = TransmitVfo;
         var frequency = osdVfo == 0 ? _mainFrequencyHz : osdVfo == 1 ? _subFrequencyHz : null;
         var mode = osdVfo == 0 ? _mainModeCode : osdVfo == 1 ? _subModeCode : null;
-        var filterState = osdVfo == 0 ? _mainFilterState : osdVfo == 1 ? _subFilterState : null;
-        ReceiverFilterOsdState? filterOsd = null;
-        if (IsConnected && filterState is { } filters)
-        {
-            filterOsd = new ReceiverFilterOsdState(
-                GetWidthHz(filters.WidthCode, mode),
-                filters.ShiftHz,
-                filters.NotchEnabled,
-                filters.NotchHz,
-                filters.ContourEnabled,
-                filters.ContourFrequencyHz,
-                filters.ContourLevelDb,
-                filters.ContourWidthCode);
-        }
+        var filterOsd = GetReceiverFilterOsdState(osdVfo, mode);
         return new EncoderOsdContent(functionName, value, sequence, refreshOnly,
             frequency, mode, isTuning && TuningSpectrumEnabled, filterOsd);
+    }
+
+    private ReceiverFilterOsdState? GetReceiverFilterOsdState(int? vfo, char? mode)
+    {
+        var filterState = vfo == 0 ? _mainFilterState : vfo == 1 ? _subFilterState : null;
+        if (!IsConnected || filterState is not { } filters)
+            return null;
+
+        return new ReceiverFilterOsdState(
+            GetWidthHz(filters.WidthCode, mode),
+            filters.ShiftHz,
+            filters.NotchEnabled,
+            filters.NotchHz,
+            filters.ContourEnabled,
+            filters.ContourFrequencyHz,
+            filters.ContourLevelDb,
+            filters.ContourWidthCode);
     }
 
     private static int? GetWidthHz(int widthCode, char? modeCode)
@@ -6634,6 +6681,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(MainFrequencyBrush));
         OnPropertyChanged(nameof(SubFrequencyBrush));
         RefreshAntennaTuning();
+        UpdateCallsignSerial();
     }
 
     partial void OnMainVolumeLevelChanged(double value)

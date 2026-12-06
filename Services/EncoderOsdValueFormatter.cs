@@ -14,16 +14,6 @@ internal enum EncoderOsdValueKind
 
 internal sealed record EncoderOsdValue(string Text, string Unit, EncoderOsdValueKind Kind);
 
-internal sealed record ReceiverFilterOsdState(
-    int? WidthHz = null,
-    int? ShiftHz = null,
-    bool? NotchEnabled = null,
-    int? NotchHz = null,
-    bool? ContourEnabled = null,
-    int? ContourHz = null,
-    decimal? ContourLevelDb = null,
-    int? ContourWidthCode = null);
-
 internal sealed record EncoderOsdContent(string FunctionName, EncoderOsdValue Value, long Sequence,
     bool RefreshOnly = false,
     int? FrequencyHz = null,

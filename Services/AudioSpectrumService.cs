@@ -52,8 +52,11 @@ internal sealed class AudioSpectrumService : IDisposable
     private readonly RingBuffer<float> _ring = new(FFTSize * 2);
     private WasapiCapture? _capture;
     private string? _deviceId;
+    private string _deviceName = string.Empty;
+    private string _formatName = "unknown";
     private int _channels = 1;
     private int _sampleRate = 48000;
+    private int _selectedChannel;
     private volatile bool _disposed;
     private AudioCaptureState _state = AudioCaptureState.NotConfigured;
     private long _lastPcmTimestamp;
@@ -69,6 +72,7 @@ internal sealed class AudioSpectrumService : IDisposable
 
     public event Action<float[], int>? SpectrumUpdated;
     public event Action<AudioCaptureState, string>? StateChanged;
+    public event Action<int>? AvailableChannelsChanged;
 
     public AudioCaptureSnapshot GetSnapshot() => new(
         _state,
@@ -153,9 +157,36 @@ internal sealed class AudioSpectrumService : IDisposable
             else
             {
                 _reconnectTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                AvailableChannelsChanged?.Invoke(2);
                 SetState(AudioCaptureState.NotConfigured, "No audio input device configured.");
             }
         }
+    }
+
+    public void SetChannel(int channel)
+    {
+        var normalized = channel == 1 ? 1 : 0;
+        lock (_analysisGate)
+        {
+            if (Volatile.Read(ref _selectedChannel) == normalized)
+                return;
+            Volatile.Write(ref _selectedChannel, normalized);
+            _ring.Clear();
+            Array.Clear(_fftInput, 0, _fftInput.Length);
+            Array.Clear(_fftOutput, 0, _fftOutput.Length);
+            Array.Clear(_smoothed, 0, _smoothed.Length);
+            Interlocked.Exchange(ref _lastPcmTimestamp, 0);
+            Interlocked.Exchange(ref _lastFftTimestamp, 0);
+        }
+        var resetCount = Interlocked.Increment(ref _bufferResetCount);
+        var effectiveChannel = _channels == 1
+            ? "Mono"
+            : (normalized == 1 ? "Right (R)" : "Left (L)");
+        Trace.TraceInformation(
+            $"AudioSpectrum: channel changed; device='{_deviceName}'; format={_formatName}; "
+            + $"sampleRate={_sampleRate}; channels={_channels}; "
+            + $"selectedChannel={effectiveChannel}; "
+            + $"resetCount={resetCount}; session={_sessionId}");
     }
 
     private void StartCapture(string deviceId)
@@ -170,10 +201,20 @@ internal sealed class AudioSpectrumService : IDisposable
             _capture.RecordingStopped += OnRecordingStopped;
             _channels = Math.Max(1, _capture.WaveFormat.Channels);
             _sampleRate = _capture.WaveFormat.SampleRate;
+            AvailableChannelsChanged?.Invoke(_channels);
             _capture.StartRecording();
             Interlocked.CompareExchange(ref _sessionStartedTimestamp, Stopwatch.GetTimestamp(), 0);
             Interlocked.Increment(ref _sessionId);
             _reconnectTimer.Change(TimeSpan.FromSeconds(1), Timeout.InfiniteTimeSpan);
+            var formatName = _capture.WaveFormat.Encoding == WaveFormatEncoding.IeeeFloat
+                ? $"IEEE Float {_capture.WaveFormat.BitsPerSample}-bit"
+                : $"PCM {_capture.WaveFormat.BitsPerSample}-bit";
+            _deviceName = device.FriendlyName;
+            _formatName = formatName;
+            var effectiveChannel = _channels == 1 ? "Mono" : (Volatile.Read(ref _selectedChannel) == 1 ? "Right (R)" : "Left (L)");
+            Trace.TraceInformation(
+                $"AudioSpectrum: capture started; device='{_deviceName}'; format={formatName}; "
+                + $"sampleRate={_sampleRate}; channels={_channels}; selectedChannel={effectiveChannel}; deviceId={deviceId}");
             SetState(AudioCaptureState.Active,
                 $"Audio capture active: {_sampleRate} Hz, {_channels} channel(s), device={deviceId}");
         }
@@ -181,6 +222,7 @@ internal sealed class AudioSpectrumService : IDisposable
             or UnauthorizedAccessException or Win32Exception or System.Runtime.InteropServices.COMException)
         {
             StopCapture();
+            AvailableChannelsChanged?.Invoke(2);
             if (TryMarkLog(ref _lastCaptureFailureLogTimestamp, TimeSpan.FromSeconds(10)))
                 Trace.TraceError($"Unable to start audio capture: {exception}");
             SetState(AudioCaptureState.DeviceUnavailable,
@@ -285,58 +327,12 @@ internal sealed class AudioSpectrumService : IDisposable
     private void ProcessPcmBuffer(WaveInEventArgs e, WaveFormat format)
     {
         var hasCompleteSample = false;
-        if (format is { Encoding: WaveFormatEncoding.IeeeFloat })
+        var channels = Math.Max(1, format.Channels);
+        var selectedChannel = channels == 1 ? 0 : (Volatile.Read(ref _selectedChannel) == 1 ? 1 : 0);
+        foreach (var sample in ExtractChannelSamples(e.Buffer, e.BytesRecorded, format, selectedChannel))
         {
-            var floatChannels = Math.Max(1, format.Channels);
-            var sampleCount = e.BytesRecorded / 4;
-            if (floatChannels == 1)
-            {
-                for (var i = 0; i < sampleCount; i++)
-                {
-                    _ring.Add(BitConverter.ToSingle(e.Buffer, i * 4));
-                    hasCompleteSample = true;
-                }
-            }
-            else
-            {
-                for (var i = 0; i + floatChannels <= sampleCount; i += floatChannels)
-                {
-                    var sum = 0f;
-                    for (var channel = 0; channel < floatChannels; channel++)
-                        sum += BitConverter.ToSingle(e.Buffer, (i + channel) * 4);
-                    _ring.Add(sum / floatChannels);
-                    hasCompleteSample = true;
-                }
-            }
-        }
-        else
-        {
-            var bits = format.BitsPerSample;
-            var bytesPerSample = Math.Max(2, bits / 8);
-            var frameBytes = bytesPerSample * _channels;
-            for (var offset = 0; offset + frameBytes <= e.BytesRecorded; offset += frameBytes)
-            {
-                var sum = 0f;
-                for (var channel = 0; channel < _channels; channel++)
-                {
-                    var index = offset + channel * bytesPerSample;
-                    if (bytesPerSample == 2)
-                        sum += BitConverter.ToInt16(e.Buffer, index) / 32768f;
-                    else if (bytesPerSample == 3)
-                    {
-                        var value = e.Buffer[index]
-                            | (e.Buffer[index + 1] << 8)
-                            | (e.Buffer[index + 2] << 16);
-                        if ((value & 0x800000) != 0)
-                            value |= unchecked((int)0xff000000);
-                        sum += value / 8388608f;
-                    }
-                    else
-                        sum += BitConverter.ToInt32(e.Buffer, index) / 2147483648f;
-                }
-                _ring.Add(sum / _channels);
-                hasCompleteSample = true;
-            }
+            _ring.Add(sample);
+            hasCompleteSample = true;
         }
 
         if (!hasCompleteSample)
@@ -348,6 +344,57 @@ internal sealed class AudioSpectrumService : IDisposable
 
         _ring.CopyLatest(_fftInput, FFTSize);
         ComputeSpectrum();
+    }
+
+    internal static IReadOnlyList<float> ExtractChannelSamples(
+        byte[] buffer, int bytesRecorded, WaveFormat format, int selectedChannel)
+    {
+        var channels = Math.Max(1, format.Channels);
+        selectedChannel = channels == 1 ? 0 : Math.Clamp(selectedChannel, 0, channels - 1);
+        var samples = new List<float>(Math.Max(1, bytesRecorded / Math.Max(1, format.BlockAlign)));
+        if (format is { Encoding: WaveFormatEncoding.IeeeFloat })
+        {
+            var frameBytes = format.BlockAlign > 0 ? format.BlockAlign : channels * 4;
+            var channelOffset = selectedChannel * 4;
+            for (var offset = 0; offset + channelOffset + 4 <= bytesRecorded; offset += frameBytes)
+            {
+                if (offset + frameBytes > bytesRecorded)
+                    break;
+                samples.Add(BitConverter.ToSingle(buffer, offset + channelOffset));
+            }
+        }
+        else
+        {
+            var bits = format.BitsPerSample;
+            var bytesPerSample = Math.Max(2, bits / 8);
+            if (bits == 8)
+                bytesPerSample = 1;
+            var frameBytes = format.BlockAlign > 0 ? format.BlockAlign : bytesPerSample * channels;
+            for (var offset = 0; offset + frameBytes <= bytesRecorded; offset += frameBytes)
+            {
+                var index = offset + selectedChannel * bytesPerSample;
+                if (index + bytesPerSample > offset + frameBytes)
+                    break;
+                float sample;
+                if (bytesPerSample == 1)
+                    sample = (buffer[index] - 128) / 128f;
+                else if (bytesPerSample == 2)
+                    sample = BitConverter.ToInt16(buffer, index) / 32768f;
+                else if (bytesPerSample == 3)
+                {
+                    var value = buffer[index]
+                        | (buffer[index + 1] << 8)
+                        | (buffer[index + 2] << 16);
+                    if ((value & 0x800000) != 0)
+                        value |= unchecked((int)0xff000000);
+                    sample = value / 8388608f;
+                }
+                else
+                    sample = BitConverter.ToInt32(buffer, index) / 2147483648f;
+                samples.Add(sample);
+            }
+        }
+        return samples;
     }
 
     private void ComputeSpectrum()

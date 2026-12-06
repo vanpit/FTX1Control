@@ -23,6 +23,7 @@ using Avalonia.Interactivity;
 using Avalonia.Media;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using NAudio.Wave;
 using AvaloniaPath = Avalonia.Controls.Shapes.Path;
 using FTX1Control.Models;
 using FTX1Control.Services;
@@ -142,6 +143,11 @@ if (args.Contains("--callsign-baud-only"))
         var savedSettings = storeType.GetMethod("Load")!.Invoke(store, null)!;
         return (int)savedSettings.GetType().GetProperty("BaudRate")!.GetValue(savedSettings)!;
     }
+    bool ReadSavedSpectrumEnabled(object store)
+    {
+        var savedSettings = storeType.GetMethod("Load")!.Invoke(store, null)!;
+        return (bool)savedSettings.GetType().GetProperty("ExternalSpectrumEnabled")!.GetValue(savedSettings)!;
+    }
 
     Directory.CreateDirectory(directory);
     try
@@ -149,17 +155,22 @@ if (args.Contains("--callsign-baud-only"))
         var store = CreateStore();
         var model = CreateModelWithCallsignStore(store);
         Assert(model.CallsignSerialBaudRates.SequenceEqual(new[] { "115200", "3000000" })
-            && model.SelectedCallsignBaudRate == "115200",
+            && model.SelectedCallsignBaudRate == "115200" && !model.CanEnableExternalSpectrum
+            && !model.ExternalSpectrumEnabled && !ReadSavedSpectrumEnabled(store),
             "The display baud-rate choices or default are incorrect.");
         model.SelectedCallsignBaudRate = "3000000";
-        Assert(ReadSavedBaud(store) == 3000000, "The 3000000 baud setting was not saved.");
+        Assert(ReadSavedBaud(store) == 3000000 && model.CanEnableExternalSpectrum,
+            "The 3000000 baud setting was not saved or did not enable the spectrum option.");
+        model.ExternalSpectrumEnabled = true;
+        Assert(ReadSavedSpectrumEnabled(store), "External spectrum setting was not persisted.");
         model.SelectedCallsignBaudRate = "9600";
         Assert(model.SelectedCallsignBaudRate == "3000000" && model.HasCallsignSerialSettingsError,
             "An unsupported display baud rate was accepted without an error.");
         model.SelectedCallsignBaudRate = "115200";
         Assert(model.SelectedCallsignBaudRate == "115200" && !model.HasCallsignSerialSettingsError
-            && ReadSavedBaud(store) == 115200,
-            "The 115200 baud setting was not saved or did not clear the validation error.");
+            && ReadSavedBaud(store) == 115200 && !model.CanEnableExternalSpectrum
+            && model.ExternalSpectrumEnabled,
+            "The 115200 baud setting was not saved, did not disable the option, or cleared the user's preference.");
         model.SelectedCallsignBaudRate = "3000000";
         Assert(ReadSavedBaud(store) == 3000000, "The 3000000 baud setting was not saved.");
         model.Dispose();
@@ -181,8 +192,9 @@ if (args.Contains("--callsign-baud-only"))
             File.WriteAllText(settingsPath, $"{{\"PortName\":null,\"BaudRate\":{legacyBaudRate}}}");
             var legacyStore = CreateStore();
             var legacyModel = CreateModelWithCallsignStore(legacyStore);
-            Assert(legacyModel.SelectedCallsignBaudRate == "115200" && ReadSavedBaud(legacyStore) == 115200,
-                $"Legacy display baud rate {legacyBaudRate} was not migrated to 115200.");
+            Assert(legacyModel.SelectedCallsignBaudRate == "115200" && ReadSavedBaud(legacyStore) == 115200
+                && !legacyModel.ExternalSpectrumEnabled,
+                $"Legacy display baud rate {legacyBaudRate} was not migrated safely.");
             legacyModel.Dispose();
         }
     }
@@ -405,8 +417,8 @@ if (args.Contains("--pinned-ui-only"))
 if (args.Contains("--encoder-osd-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
-    var settingsPath = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "encoder.json");
     var assembly = typeof(MainViewModel).Assembly;
+    var settingsPath = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "encoder.json");
     var storeType = assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!;
     var store = Activator.CreateInstance(storeType, settingsPath)!;
     var model = CreateModelWithStores(null, store);
@@ -810,6 +822,68 @@ if (args.Contains("--encoder-audio-health-only"))
         && Status(Presentation(Snapshot("CaptureError", 0, 0, 0))) == "Błąd przechwytywania audio"
         && Status(Presentation(Snapshot("NotConfigured", 0, 0, 0))) == "Brak urządzenia audio",
         "Distinct audio capture states were not presented separately.");
+
+    var extract = serviceType.GetMethod("ExtractChannelSamples", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var pcmFormat = new WaveFormat(48000, 16, 2);
+    var pcmBuffer = new byte[12];
+    var left = (short)1234;
+    var right = (short)-4321;
+    for (var frame = 0; frame < 3; frame++)
+    {
+        var offset = frame * 4;
+        BitConverter.GetBytes(left).CopyTo(pcmBuffer, offset);
+        BitConverter.GetBytes(right).CopyTo(pcmBuffer, offset + 2);
+    }
+    var leftSamples = ((System.Collections.IEnumerable)extract.Invoke(null, new object[]
+        { pcmBuffer, pcmBuffer.Length, pcmFormat, 0 })!).Cast<float>().ToArray();
+    var rightSamples = ((System.Collections.IEnumerable)extract.Invoke(null, new object[]
+        { pcmBuffer, pcmBuffer.Length, pcmFormat, 1 })!).Cast<float>().ToArray();
+    Assert(leftSamples.Length == 3 && leftSamples.All(value => Math.Abs(value - left / 32768f) < 0.00001f),
+        "PCM stereo extraction did not return only left-channel samples.");
+    Assert(rightSamples.Length == 3 && rightSamples.All(value => Math.Abs(value - right / 32768f) < 0.00001f),
+        "PCM stereo extraction did not return only right-channel samples.");
+
+    var floatFormat = WaveFormat.CreateIeeeFloatWaveFormat(48000, 2);
+    var floatBuffer = new byte[32 * 8];
+    for (var i = 0; i < 32; i++)
+    {
+        var offset = i * 8;
+        BitConverter.GetBytes((float)Math.Sin(2 * Math.PI * 1000 * i / 48000)).CopyTo(floatBuffer, offset);
+        BitConverter.GetBytes((float)Math.Sin(2 * Math.PI * 2000 * i / 48000)).CopyTo(floatBuffer, offset + 4);
+    }
+    var floatLeft = ((System.Collections.IEnumerable)extract.Invoke(null, new object[]
+        { floatBuffer, floatBuffer.Length, floatFormat, 0 })!).Cast<float>().ToArray();
+    var floatRight = ((System.Collections.IEnumerable)extract.Invoke(null, new object[]
+        { floatBuffer, floatBuffer.Length, floatFormat, 1 })!).Cast<float>().ToArray();
+    Assert(floatLeft.Length == 32 && floatRight.Length == 32,
+        "IEEE float stereo extraction lost complete frames.");
+
+    var tempSettings = Path.Combine(Path.GetTempPath(), $"ftx1-audio-channel-{Guid.NewGuid():N}.json");
+    try
+    {
+        var audioAssembly = typeof(MainViewModel).Assembly;
+        var storeType = audioAssembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!;
+        var settingsType = audioAssembly.GetType("FTX1Control.Services.EncoderTuningSettings")!;
+        var store = Activator.CreateInstance(storeType,
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+            null, new object[] { tempSettings }, null)!;
+        var rightSettings = JsonSerializer.Deserialize("{\"AudioChannel\":1}", settingsType)!;
+        storeType.GetMethod("Save", BindingFlags.Instance | BindingFlags.Public)!
+            .Invoke(store, new[] { rightSettings });
+        var loaded = storeType.GetMethod("Load", BindingFlags.Instance | BindingFlags.Public)!
+            .Invoke(store, null)!;
+        Assert((int)settingsType.GetProperty("AudioChannel")!.GetValue(loaded)! == 1,
+            "The selected audio channel was not persisted and loaded.");
+        File.WriteAllText(tempSettings, "{}");
+        var legacyLoaded = storeType.GetMethod("Load", BindingFlags.Instance | BindingFlags.Public)!
+            .Invoke(store, null)!;
+        Assert((int)settingsType.GetProperty("AudioChannel")!.GetValue(legacyLoaded)! == 0,
+            "Older settings files did not default to the left audio channel.");
+    }
+    finally
+    {
+        if (File.Exists(tempSettings)) File.Delete(tempSettings);
+    }
     Console.WriteLine("Audio capture health checks passed.");
     return;
 }

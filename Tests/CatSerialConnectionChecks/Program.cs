@@ -7,6 +7,7 @@ using System.IO.Ports;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -51,6 +52,23 @@ static byte[] CreateTerminalIdResponse(string deviceId)
     return frame;
 }
 
+static byte[] DecodeCobs(ReadOnlySpan<byte> encoded)
+{
+    var decoded = new List<byte>();
+    var index = 0;
+    while (index < encoded.Length)
+    {
+        var code = encoded[index++];
+        if (code == 0 || index + code - 1 > encoded.Length)
+            throw new InvalidDataException("Invalid test COBS frame.");
+        for (var i = 1; i < code; i++)
+            decoded.Add(encoded[index++]);
+        if (code < 0xff && index < encoded.Length)
+            decoded.Add(0);
+    }
+    return decoded.ToArray();
+}
+
 static (CatSerialConnection Connection, SerialPort Port, List<string> Received) Create()
 {
     var connection = new CatSerialConnection(new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path));
@@ -62,6 +80,73 @@ static (CatSerialConnection Connection, SerialPort Port, List<string> Received) 
 }
 
 {
+    Assert(FpgaSpectrumProtocol.CalculateCrc16(Encoding.ASCII.GetBytes("123456789")) == 0x29B1,
+        "CRC-16/CCITT-FALSE failed its standard check vector.");
+    Assert(FpgaSpectrumProtocol.CobsEncode(new byte[] { 0, 0x11, 0x22, 0, 0x33 })
+            .SequenceEqual(new byte[] { 1, 3, 0x11, 0x22, 2, 0x33 }),
+        "COBS encoding does not match the protocol test vector.");
+
+    var testAmplitudes = Enumerable.Range(0, FpgaSpectrumProtocol.PointCount)
+        .Select(index => (byte)(index & 0xff)).ToArray();
+    var spectrumPacket = FpgaSpectrumProtocol.CreateSpectrumPacket(testAmplitudes, 0x1234);
+    Assert(spectrumPacket.Length == 1039 && spectrumPacket[0] == 0 && spectrumPacket[^1] == 0
+        && Convert.ToHexString(SHA256.HashData(spectrumPacket)).Equals(
+            "79B3F10DD681B62059F17481CD10ACA0E490F88221D0C29122E8382E51CF246A",
+            StringComparison.Ordinal),
+        "Complete spectrum packet differs from the Python hardware-test reference.");
+    var decodedSpectrum = DecodeCobs(spectrumPacket.AsSpan(1, spectrumPacket.Length - 2));
+    Assert(decodedSpectrum.Length == 1032 && decodedSpectrum[0] == 1 && decodedSpectrum[1] == 1
+        && decodedSpectrum[2] == 0 && decodedSpectrum[3] == 4
+        && decodedSpectrum[4] == 0x34 && decodedSpectrum[5] == 0x12
+        && decodedSpectrum.AsSpan(6, 1024).SequenceEqual(testAmplitudes)
+        && FpgaSpectrumProtocol.CalculateCrc16(decodedSpectrum.AsSpan(0, 1030)) == 0x5140
+        && decodedSpectrum[1030] == (byte)FpgaSpectrumProtocol.CalculateCrc16(decodedSpectrum.AsSpan(0, 1030))
+        && decodedSpectrum[1031] == (byte)(FpgaSpectrumProtocol.CalculateCrc16(decodedSpectrum.AsSpan(0, 1030)) >> 8),
+        "Binary packet fields, little-endian order, payload, or CRC are incorrect.");
+
+    var constantSpectrum = Enumerable.Repeat(-50f, 2048).ToArray();
+    var resampled = FpgaSpectrumProtocol.ResampleSpectrum(constantSpectrum, 48000, 0, 4000);
+    Assert(resampled.Length == 1024 && resampled.All(value => value == 128),
+        "FFT amplitudes were not resampled and scaled on the OSD's fixed -100..0 dB scale.");
+    constantSpectrum[0] = float.NaN;
+    constantSpectrum[1] = float.PositiveInfinity;
+    constantSpectrum[2] = float.NegativeInfinity;
+    var sanitizedSpectrum = FpgaSpectrumProtocol.ResampleSpectrum(constantSpectrum, 48000, 0, 4000);
+    Assert(sanitizedSpectrum[0] == 0
+        && sanitizedSpectrum.All(value => value <= byte.MaxValue),
+        "Non-finite FFT values were not bounded to valid byte amplitudes.");
+    var lowRateSpectrum = FpgaSpectrumProtocol.ResampleSpectrum(
+        Enumerable.Repeat(-20f, 2048).ToArray(), 4000, 0, 4000);
+    Assert(lowRateSpectrum[100] > 0 && lowRateSpectrum[^1] == 0,
+        "Spectrum frequencies above the audio input's Nyquist limit were not treated as silence.");
+
+    var filters = new ReceiverFilterOsdState(3000, 200, true, 1950, true, 2500, null, 64);
+    var spectrumConfiguration = FpgaSpectrumProtocol.CreateConfiguration(true, '2', filters);
+    Assert(spectrumConfiguration.RangeLowHz == 0 && spectrumConfiguration.RangeHighHz == 4000
+        && spectrumConfiguration.PassbandEnabled && spectrumConfiguration.PassbandLeft == 128
+        && spectrumConfiguration.PassbandRight == 818
+        && spectrumConfiguration.NotchEnabled && spectrumConfiguration.NotchPosition == 499
+        && spectrumConfiguration.NotchRight == 503
+        && spectrumConfiguration.ContourEnabled && spectrumConfiguration.ContourPosition == 639
+        && spectrumConfiguration.WidthText == "3.0 kHz"
+        && spectrumConfiguration.ShiftText == "+200 Hz"
+        && spectrumConfiguration.NotchText == "1950 Hz"
+        && spectrumConfiguration.ContourText == "2500 Hz",
+        "Spectrum range, filter locations, or text do not use the OSD state.");
+    Assert(spectrumConfiguration != FpgaSpectrumProtocol.CreateConfiguration(true, '1', filters, 0)
+        && spectrumConfiguration != FpgaSpectrumProtocol.CreateConfiguration(true, '2', filters, 1),
+        "A modulation or receiver change with the same graph range would not invalidate queued FFT data.");
+    var offscreenConfiguration = FpgaSpectrumProtocol.CreateConfiguration(true, '2',
+        new ReceiverFilterOsdState(500, 4000, true, 4500, false, null));
+    Assert(!offscreenConfiguration.PassbandEnabled && !offscreenConfiguration.NotchEnabled
+        && offscreenConfiguration.NotchText == "4500 Hz",
+        "A filter entirely outside the displayed range was clamped onto the graph edge.");
+    var configurationFrames = FpgaSpectrumProtocol.CreateConfigurationFrames(spectrumConfiguration);
+    Assert(configurationFrames.Select(frame => frame[2]).SequenceEqual(new byte[] { 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x0A })
+        && configurationFrames[0][3] == 4 && configurationFrames[4][3] == 68
+        && configurationFrames[5][4] == 1,
+        "Spectrum ASCII configuration frames are out of order or have incorrect lengths.");
+
     var expectedDeviceIdRequest = new byte[] { 0xA5, 0x01, 0x04, 0x00, 0x3F };
     var expected = new byte[] { 0xA5, 0x01, 0x01, 0x06, 0x53, 0x51, 0x38, 0x4D, 0x53, 0x58, 0x1F };
     var expectedFrequency = new byte[] { 0xA5, 0x01, 0x02, 0x0B, 0x31, 0x34, 0x34, 0x2E, 0x33, 0x30, 0x30, 0x20, 0x4D, 0x48, 0x7A, 0x87 };
@@ -231,6 +316,24 @@ static (CatSerialConnection Connection, SerialPort Port, List<string> Received) 
     Assert(port.ByteWrites[7].SequenceEqual(CallsignSerialConnection.CreateClearAlertFrame()),
         "Clearing an alarm did not send the clear-alert command.");
     display.Update(null, 115200, null, null);
+    await WaitFor(() => !port.IsOpen);
+    SerialPort.AvailablePorts = Array.Empty<string>();
+}
+
+{
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    using var display = new CallsignSerialConnection();
+    var config = FpgaSpectrumProtocol.CreateConfiguration(false, '2', null);
+    display.Update("COM12", 115200, "K1ABC", 7_100_000, spectrumConfiguration: config);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length == 5);
+    var port = SerialPort.Last;
+    Assert(port.ByteWrites[4].SequenceEqual(FpgaSpectrumProtocol.CreateAsciiFrame(0x0A, new byte[] { 0 })),
+        "The spectrum disable command was not sent with the legacy UART speed.");
+    display.SubmitSpectrum(Enumerable.Repeat(-50f, 2048).ToArray(), 48000, Stopwatch.GetTimestamp());
+    await Task.Delay(100);
+    Assert(port.ByteWrites.Length == 5,
+        "A spectrum packet was sent when the external spectrum setting was inactive at 115200 baud.");
+    display.Update(null, 115200, null, null, spectrumConfiguration: config);
     await WaitFor(() => !port.IsOpen);
     SerialPort.AvailablePorts = Array.Empty<string>();
 }
@@ -577,8 +680,51 @@ foreach (var sendDatagram in new[] { false, true })
     Assert(settings.Load() == new CallsignSerialSettings("COM12", 9600), "Display settings did not round-trip.");
     settings.Save(new CallsignSerialSettings(null, 9600));
     Assert(settings.Load() == new CallsignSerialSettings(null, 9600), "Disabled display settings did not round-trip.");
+    settings.Save(new CallsignSerialSettings("COM12", 3_000_000, ExternalSpectrumEnabled: true));
+    Assert(settings.Load().ExternalSpectrumEnabled, "External spectrum setting did not round-trip.");
+    System.IO.File.WriteAllText(path, "{\"PortName\":\"COM12\",\"BaudRate\":9600}");
+    Assert(!settings.Load().ExternalSpectrumEnabled,
+        "Legacy display settings did not default external spectrum to disabled.");
     System.IO.File.Delete(path);
     System.IO.Directory.Delete(System.IO.Path.GetDirectoryName(path)!);
+}
+
+{
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    using var display = new CallsignSerialConnection();
+    var config = FpgaSpectrumProtocol.CreateConfiguration(
+        true, '2', new ReceiverFilterOsdState(3000, 200, true, 1950, true, 2500, null, 64));
+    display.Update("COM12", 3_000_000, "K1ABC", 7_100_000,
+        spectrumConfiguration: config);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length == 10);
+    var port = SerialPort.Last;
+    Assert(port.ByteWrites.Skip(4).Select(frame => frame[2])
+            .SequenceEqual(new byte[] { 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x0A }),
+        "Spectrum configuration was not serialized after ordinary display controls.");
+
+    using var packetStarted = new ManualResetEventSlim();
+    using var releasePacket = new ManualResetEventSlim();
+    port.BeforeByteWrite = bytes =>
+    {
+        if (bytes.Length > 1000 && bytes[0] == 0 && bytes[^1] == 0)
+        {
+            packetStarted.Set();
+            if (!releasePacket.Wait(TimeSpan.FromSeconds(2)))
+                throw new TimeoutException("Test did not release the active binary packet.");
+        }
+    };
+    display.SubmitSpectrum(Enumerable.Repeat(-50f, 2048).ToArray(), 48000, Stopwatch.GetTimestamp());
+    Assert(packetStarted.Wait(TimeSpan.FromSeconds(2)), "The shared display worker did not send the pending spectrum.");
+    display.Update("COM12", 3_000_000, "K1ABC", 7_200_000,
+        spectrumConfiguration: config);
+    releasePacket.Set();
+    await WaitFor(() => port.ByteWrites.Length == 12);
+    Assert(port.ByteWrites[10].Length > 1000 && port.ByteWrites[10][0] == 0 && port.ByteWrites[10][^1] == 0
+        && port.ByteWrites[11].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_200_000)),
+        "A control frame was interleaved with a binary spectrum packet or lost its priority at the next packet boundary.");
+    display.Update(null, 3_000_000, null, null, spectrumConfiguration: config);
+    await WaitFor(() => !port.IsOpen);
+    SerialPort.AvailablePorts = Array.Empty<string>();
 }
 
 {

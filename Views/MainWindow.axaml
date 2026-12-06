@@ -692,6 +692,9 @@
                                     </StackPanel>
                                 </Grid>
                                 <Button Classes="detector" Content="{DynamicResource DisableCallsignDisplay}" Command="{Binding DisableCallsignSerialCommand}" />
+                                <CheckBox Content="{DynamicResource ExternalSpectrumEnabled}"
+                                          IsChecked="{Binding ExternalSpectrumEnabled, Mode=TwoWay}"
+                                          IsEnabled="{Binding CanEnableExternalSpectrum}" />
                                 <TextBlock Text="{Binding CallsignSerialSettingsError}" IsVisible="{Binding HasCallsignSerialSettingsError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <TextBlock Text="{Binding CallsignSerialConnectionError}" IsVisible="{Binding HasCallsignSerialConnectionError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <Border Height="1" Background="#40515D" />
@@ -762,6 +765,16 @@
                                             </DataTemplate>
                                         </ComboBox.ItemTemplate>
                                     </ComboBox>
+                                </Grid>
+                                <Grid ColumnDefinitions="*,*" ColumnSpacing="10" Margin="0,6,0,0">
+                                    <TextBlock Text="{DynamicResource TuningAudioChannel}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4"
+                                                IsEnabled="{Binding IsAudioChannelSelectionEnabled}">
+                                        <Button Classes="detector" Classes.selected="{Binding IsLeftAudioChannelSelected}"
+                                                Content="Lewy (L)" Command="{Binding SelectLeftAudioChannelCommand}" />
+                                        <Button Classes="detector" Classes.selected="{Binding IsRightAudioChannelSelected}"
+                                                Content="Prawy (R)" Command="{Binding SelectRightAudioChannelCommand}" />
+                                    </StackPanel>
                                 </Grid>
                                 <Grid ColumnDefinitions="*,100" ColumnSpacing="10">
                                     <TextBlock Text="{DynamicResource TuningOsdDuration}" VerticalAlignment="Center" TextWrapping="Wrap" />

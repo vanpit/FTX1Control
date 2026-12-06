@@ -30,6 +30,7 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     bool EncoderOsdEnabled = true,
     bool TuningSpectrumEnabled = true,
     string? AudioInputDeviceId = null,
+    int AudioChannel = 0,
     int TuningOsdDurationSeconds = 10,
     int TuningResolutionDivider = 100,
     EncoderModifiers TuningOsdShortcutModifiers = EncoderModifiers.Windows | EncoderModifiers.Shift);
@@ -53,6 +54,7 @@ internal sealed class EncoderTuningSettingsStore
         && settings.EncoderOverrideTimeoutSeconds is >= 1 and <= 10
         && settings.CatTuningIntervalMilliseconds is >= 10 and <= 1000
         && settings.TuningOsdDurationSeconds is >= 1 and <= 60
+        && settings.AudioChannel is >= 0 and <= 1
         && settings.ResolutionDivider is >= 1 and <= 1000
         && settings.TuningResolutionDivider is >= 1 and <= 1000
         && (settings.TuningOsdShortcutModifiers

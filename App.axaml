@@ -14,10 +14,12 @@
             <x:String x:Key="HfPowerOverLimit">PONAD LIMIT</x:String>
             <x:String x:Key="CallsignDisplaySettings">Wyświetlacz znaku i częstotliwości</x:String>
             <x:String x:Key="DisableCallsignDisplay">Wyłącz port wyświetlacza</x:String>
+            <x:String x:Key="ExternalSpectrumEnabled">Wyświetlaj widmo audio</x:String>
             <x:String x:Key="EncoderTuningSettings">Precyzja strojenia enkoderem</x:String>
             <x:String x:Key="EncoderOsdEnabled">Pokazuj OSD enkodera</x:String>
             <x:String x:Key="TuningSpectrumEnabled">Pokazuj widmo podczas strojenia</x:String>
             <x:String x:Key="TuningAudioInputDevice">Urządzenie wejściowe audio</x:String>
+            <x:String x:Key="TuningAudioChannel">Kanał audio</x:String>
             <x:String x:Key="TuningOsdDuration">Czas wyświetlania ramki strojenia</x:String>
             <x:String x:Key="EncoderShiftStep">Szybkie (Hz)</x:String>
             <x:String x:Key="EncoderNormalStep">Normalne (Hz)</x:String>

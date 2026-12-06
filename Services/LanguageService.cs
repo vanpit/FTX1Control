@@ -34,6 +34,7 @@ public static class LanguageService
         ("SwrAlarmTimeout", "Czas podtrzymania alarmu (sekundy, 5–30)", "Alarm hold time (seconds, 5–30)"),
         ("CallsignDisplaySettings", "Wyświetlacz znaku i częstotliwości", "Callsign and frequency display"),
         ("DisableCallsignDisplay", "Wyłącz port wyświetlacza", "Disable display port"),
+        ("ExternalSpectrumEnabled", "Wyświetlaj widmo audio", "Show audio spectrum"),
         ("EncoderTuningSettings", "Precyzja strojenia enkoderem", "Encoder tuning precision"),
         ("EncoderResolutionDivider", "Dzielnik enkodera (1–1000)", "Encoder divider (1–1000)"),
         ("TuningEncoderDivider", "Dzielnik strojenia enkodera (1–1000)", "Tuning encoder divider (1–1000)"),

@@ -34,7 +34,13 @@ internal sealed class CallsignSerialConnection : IDisposable
     private bool _alertBlinking;
     private bool _clearAlertRequested;
     private bool _resendRequested;
+    private FpgaSpectrumConfiguration? _spectrumConfiguration;
+    private bool _spectrumTransmitting;
+    private int _spectrumConfigurationVersion;
+    private PendingSpectrumFrame? _pendingSpectrumFrame;
     private bool _disposed;
+
+    private readonly record struct PendingSpectrumFrame(float[] Samples, int SampleRate, long Timestamp, int ConfigurationVersion);
 
     public event Action<string>? ErrorChanged;
     public event Action<bool>? ConnectionStateChanged;
@@ -42,11 +48,19 @@ internal sealed class CallsignSerialConnection : IDisposable
     public CallsignSerialConnection() => _worker = Task.Run(Run);
 
     public void Update(string? portName, int baudRate, string? callsign, int? frequencyHz,
-        CallsignColors? colors = null, FrequencyColor? frequencyColor = null, string? frequencyText = null)
+        CallsignColors? colors = null, FrequencyColor? frequencyColor = null, string? frequencyText = null,
+        FpgaSpectrumConfiguration? spectrumConfiguration = null, bool isTransmitting = false)
     {
         lock (_sync)
         {
             if (_disposed) return;
+            var displayConnectionChanged = !string.Equals(_portName, portName, StringComparison.OrdinalIgnoreCase)
+                || _baudRate != baudRate;
+            if (displayConnectionChanged)
+            {
+                _spectrumConfigurationVersion++;
+                DropPendingSpectrumFrame();
+            }
             _portName = portName;
             _baudRate = baudRate;
             _callsign = string.IsNullOrWhiteSpace(callsign) ? "--" : callsign;
@@ -54,7 +68,51 @@ internal sealed class CallsignSerialConnection : IDisposable
             _frequencyText = frequencyText ?? (frequencyHz is null ? "-- MHz" : null);
             _colors = colors ?? CallsignColors.White;
             _frequencyColor = frequencyColor ?? FrequencyColor.Default;
+            if (spectrumConfiguration is not null && !Equals(_spectrumConfiguration, spectrumConfiguration))
+            {
+                _spectrumConfiguration = spectrumConfiguration;
+                _spectrumConfigurationVersion++;
+                DropPendingSpectrumFrame();
+            }
+            if (_spectrumTransmitting != isTransmitting)
+            {
+                _spectrumTransmitting = isTransmitting;
+                if (isTransmitting)
+                    DropPendingSpectrumFrame();
+            }
             _changed.Set();
+        }
+    }
+
+    public void SubmitSpectrum(float[] samples, int sampleRate, long timestamp)
+    {
+        lock (_sync)
+        {
+            if (_disposed || _spectrumConfiguration?.Enabled != true || _baudRate != 3000000
+                || _spectrumTransmitting || samples.Length == 0)
+                return;
+            if (_pendingSpectrumFrame is not null)
+                Interlocked.Increment(ref _skippedSpectrumFrameCount);
+            _pendingSpectrumFrame = new PendingSpectrumFrame(
+                samples, sampleRate, timestamp, _spectrumConfigurationVersion);
+            _changed.Set();
+        }
+    }
+
+    public void InvalidateSpectrumFrame()
+    {
+        lock (_sync)
+            DropPendingSpectrumFrame();
+    }
+
+    private long _skippedSpectrumFrameCount;
+
+    private void DropPendingSpectrumFrame()
+    {
+        if (_pendingSpectrumFrame is not null)
+        {
+            _pendingSpectrumFrame = null;
+            Interlocked.Increment(ref _skippedSpectrumFrameCount);
         }
     }
 
@@ -166,14 +224,16 @@ internal sealed class CallsignSerialConnection : IDisposable
 
     private static byte[] CreateFrame(byte command, string text) => CreateFrame(command, Encoding.ASCII.GetBytes(text));
 
-    private static byte[] CreateFrame(byte command, byte[] payload)
+    private static byte[] CreateFrame(byte command, byte[] payload) => CreateCommandFrame(command, payload);
+
+    internal static byte[] CreateCommandFrame(byte command, ReadOnlySpan<byte> payload)
     {
         var frame = new byte[payload.Length + 5];
         frame[0] = 0xA5;
         frame[1] = 0x01;
         frame[2] = command;
         frame[3] = (byte)payload.Length;
-        payload.CopyTo(frame, 4);
+        payload.CopyTo(frame.AsSpan(4));
         frame[^1] = CalculateCrc(frame.AsSpan(1, frame.Length - 2));
         return frame;
     }
@@ -269,6 +329,16 @@ internal sealed class CallsignSerialConnection : IDisposable
         bool? lastSentAlertBlinking = null;
         bool clearSent = false;
         string lastError = string.Empty;
+        FpgaSpectrumConfiguration? lastSpectrumConfiguration = null;
+        bool? lastSpectrumEnabledSent = null;
+        bool? lastSpectrumTransmittingState = null;
+        ushort spectrumSequence = 0;
+        long lastSpectrumSentTimestamp = 0;
+        long spectrumFramesGenerated = 0;
+        long spectrumFramesSent = 0;
+        long spectrumBytesSent = 0;
+        long spectrumStatsTimestamp = Stopwatch.GetTimestamp();
+        long spectrumStatsFrameCount = 0;
         try
         {
             while (true)
@@ -286,6 +356,10 @@ internal sealed class CallsignSerialConnection : IDisposable
                 bool clearAlertRequested;
                 bool shuttingDown;
                 bool resendRequested;
+                bool spectrumTransmitting;
+                FpgaSpectrumConfiguration? spectrumConfiguration;
+                PendingSpectrumFrame? pendingSpectrumFrame;
+                int spectrumConfigurationVersion;
                 lock (_sync)
                 {
                     shuttingDown = _disposed;
@@ -302,6 +376,10 @@ internal sealed class CallsignSerialConnection : IDisposable
                     clearAlertRequested = _clearAlertRequested;
                     resendRequested = _resendRequested;
                     _resendRequested = false;
+                    spectrumTransmitting = _spectrumTransmitting;
+                    spectrumConfiguration = shuttingDown ? null : _spectrumConfiguration;
+                    pendingSpectrumFrame = _pendingSpectrumFrame;
+                    spectrumConfigurationVersion = _spectrumConfigurationVersion;
                 }
                 if (shuttingDown) clearSent = false;
                 if (resendRequested)
@@ -313,9 +391,13 @@ internal sealed class CallsignSerialConnection : IDisposable
                     lastSentAlertText = null;
                     lastSentAlertColor = null;
                     lastSentAlertBlinking = null;
+                    lastSpectrumConfiguration = null;
+                    lastSpectrumEnabledSent = null;
+                    lastSpectrumTransmittingState = null;
                 }
 
                 string error = string.Empty;
+                var spectrumWait = TimeSpan.FromSeconds(2);
                 try
                 {
                     if (port is not null && (!port.IsOpen || !string.Equals(portName, port.PortName, StringComparison.OrdinalIgnoreCase) || baudRate != port.BaudRate
@@ -331,6 +413,9 @@ internal sealed class CallsignSerialConnection : IDisposable
                         lastSentAlertText = null;
                         lastSentAlertColor = null;
                         lastSentAlertBlinking = null;
+                        lastSpectrumConfiguration = null;
+                        lastSpectrumEnabledSent = null;
+                        lastSpectrumTransmittingState = null;
                         clearSent = false;
                     }
 
@@ -369,6 +454,9 @@ internal sealed class CallsignSerialConnection : IDisposable
                             lastSentAlertText = null;
                             lastSentAlertColor = null;
                             lastSentAlertBlinking = null;
+                            lastSpectrumConfiguration = null;
+                            lastSpectrumEnabledSent = null;
+                            lastSpectrumTransmittingState = null;
                             clearSent = false;
                         }
                     }
@@ -470,6 +558,121 @@ internal sealed class CallsignSerialConnection : IDisposable
                         lastSentAlertColor = null;
                         lastSentAlertBlinking = null;
                     }
+
+                    if (port is not null && !shuttingDown && spectrumConfiguration is not null)
+                    {
+                        if (!Equals(lastSpectrumConfiguration, spectrumConfiguration))
+                        {
+                            if (spectrumConfiguration.Enabled && baudRate == 3000000)
+                            {
+                                foreach (var frame in FpgaSpectrumProtocol.CreateConfigurationFrames(spectrumConfiguration))
+                                {
+                                    port.Write(frame, 0, frame.Length);
+                                    spectrumBytesSent += frame.Length;
+                                }
+                                Trace.TraceInformation(
+                                    $"FPGA spectrum configuration sent: range={spectrumConfiguration.RangeLowHz}-{spectrumConfiguration.RangeHighHz} Hz; "
+                                    + $"filters refreshed; enabled={spectrumConfiguration.Enabled}.");
+                            }
+                            lastSpectrumConfiguration = spectrumConfiguration;
+                        }
+
+                        if (!spectrumConfiguration.Enabled && lastSpectrumEnabledSent != false)
+                        {
+                            var frame = FpgaSpectrumProtocol.CreateAsciiFrame(0x0A, new byte[] { 0 });
+                            port.Write(frame, 0, frame.Length);
+                            spectrumBytesSent += frame.Length;
+                            Trace.TraceInformation("FPGA spectrum visibility disabled.");
+                        }
+                        else if (spectrumConfiguration.Enabled && lastSpectrumEnabledSent != true
+                            && lastSpectrumConfiguration == spectrumConfiguration)
+                        {
+                            Trace.TraceInformation("FPGA spectrum visibility enabled.");
+                        }
+                        lastSpectrumEnabledSent = spectrumConfiguration.Enabled;
+
+                        if (spectrumConfiguration.Enabled && lastSpectrumTransmittingState != spectrumTransmitting)
+                        {
+                            Trace.TraceInformation(spectrumTransmitting
+                                ? "FPGA spectrum transmission paused: radio is transmitting."
+                                : "FPGA spectrum transmission resumed: radio is receiving.");
+                            lastSpectrumTransmittingState = spectrumTransmitting;
+                        }
+
+                        if (spectrumConfiguration.Enabled && baudRate == 3000000 && !spectrumTransmitting
+                            && pendingSpectrumFrame is { } pending)
+                        {
+                            var now = Stopwatch.GetTimestamp();
+                            if (Stopwatch.GetElapsedTime(pending.Timestamp, now) > TimeSpan.FromMilliseconds(500))
+                            {
+                                lock (_sync)
+                                {
+                                    if (_pendingSpectrumFrame is { } current && current.Timestamp == pending.Timestamp)
+                                        DropPendingSpectrumFrame();
+                                }
+                            }
+                            else
+                            {
+                                var frameInterval = Stopwatch.Frequency / FpgaSpectrumProtocol.DefaultFramesPerSecond;
+                                var elapsedTicks = lastSpectrumSentTimestamp == 0
+                                    ? frameInterval
+                                    : now - lastSpectrumSentTimestamp;
+                                if (elapsedTicks >= frameInterval)
+                                {
+                                    bool currentFrame;
+                                    lock (_sync)
+                                    {
+                                        currentFrame = _spectrumConfigurationVersion == spectrumConfigurationVersion
+                                            && _spectrumConfiguration?.Enabled == true
+                                            && !_spectrumTransmitting
+                                            && _pendingSpectrumFrame is { } current
+                                            && current.Timestamp == pending.Timestamp
+                                            && current.ConfigurationVersion == spectrumConfigurationVersion;
+                                    }
+                                    if (currentFrame)
+                                    {
+                                        var amplitudes = FpgaSpectrumProtocol.ResampleSpectrum(
+                                            pending.Samples, pending.SampleRate,
+                                            spectrumConfiguration.RangeLowHz, spectrumConfiguration.RangeHighHz);
+                                        var packet = FpgaSpectrumProtocol.CreateSpectrumPacket(amplitudes, spectrumSequence);
+                                        spectrumFramesGenerated++;
+                                        port.Write(packet, 0, packet.Length);
+                                        spectrumFramesSent++;
+                                        spectrumBytesSent += packet.Length;
+                                        spectrumSequence++;
+                                        lastSpectrumSentTimestamp = Stopwatch.GetTimestamp();
+                                        lock (_sync)
+                                        {
+                                            if (_pendingSpectrumFrame is { } current
+                                                && current.Timestamp == pending.Timestamp)
+                                                _pendingSpectrumFrame = null;
+                                        }
+                                    }
+                                }
+                                else
+                                {
+                                    spectrumWait = TimeSpan.FromSeconds(
+                                        (frameInterval - elapsedTicks) / (double)Stopwatch.Frequency);
+                                }
+                            }
+                        }
+
+                        if (spectrumConfiguration.Enabled && baudRate == 3000000)
+                        {
+                            var statsNow = Stopwatch.GetTimestamp();
+                            var statsElapsed = Stopwatch.GetElapsedTime(spectrumStatsTimestamp, statsNow);
+                            if (statsElapsed >= TimeSpan.FromSeconds(10))
+                            {
+                                var skipped = Interlocked.Read(ref _skippedSpectrumFrameCount);
+                                Trace.TraceInformation(
+                                    $"FPGA spectrum TX stats: generated={spectrumFramesGenerated}, sent={spectrumFramesSent}, "
+                                    + $"skipped={skipped}, actualFps={(spectrumFramesSent - spectrumStatsFrameCount) / statsElapsed.TotalSeconds:0.0}, "
+                                    + $"bytes={spectrumBytesSent}.");
+                                spectrumStatsTimestamp = statsNow;
+                                spectrumStatsFrameCount = spectrumFramesSent;
+                            }
+                        }
+                    }
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
                     or InvalidOperationException or InvalidDataException or SecurityException or TimeoutException
@@ -486,6 +689,11 @@ internal sealed class CallsignSerialConnection : IDisposable
                     lastSentAlertText = null;
                     lastSentAlertColor = null;
                     lastSentAlertBlinking = null;
+                    lastSpectrumConfiguration = null;
+                    lastSpectrumEnabledSent = null;
+                    lastSpectrumTransmittingState = null;
+                    lock (_sync)
+                        DropPendingSpectrumFrame();
                     clearSent = false;
                 }
 
@@ -496,7 +704,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                     ErrorChanged?.Invoke(error);
                 }
                 if (shuttingDown) break;
-                _changed.WaitOne(TimeSpan.FromSeconds(2));
+                _changed.WaitOne(spectrumWait);
             }
         }
         finally

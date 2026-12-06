@@ -21,13 +21,7 @@ internal sealed class SpectrumControl : Control
 
     internal void UpdateOverlay(char? modeCode, ReceiverFilterOsdState? filters)
     {
-        _modeRangeHz = modeCode switch
-        {
-            '1' or '2' or '8' or '9' or 'C' or 'E' => 4000,
-            '3' or '7' or '6' or 'A' or 'B' or 'D' or 'F' => 6000,
-            '4' or '5' or 'D' => 8000,
-            _ => 4000
-        };
+        _modeRangeHz = SpectrumFilterMapping.GetFrequencyRangeHz(modeCode);
         _filters = filters;
         InvalidateVisual();
     }
@@ -82,23 +76,10 @@ internal sealed class SpectrumControl : Control
             context.DrawLine(gridPen, new Point(left, y), new Point(right, y));
         }
 
-        if (_filters?.WidthHz is int widthHz)
+        if (SpectrumFilterMapping.GetPassband(_filters, _modeRangeHz) is { } passband)
         {
-            var shift = _filters.ShiftHz ?? 0;
-            double filterLeftHz;
-            double filterRightHz;
-            if (_modeRangeHz == 4000)
-            {
-                filterLeftHz = Math.Max(0d, 300d + shift);
-                filterRightHz = Math.Min(_modeRangeHz, widthHz + shift);
-            }
-            else
-            {
-                filterLeftHz = Math.Max(0d, _modeRangeHz / 2d - widthHz / 2d + shift);
-                filterRightHz = Math.Min(_modeRangeHz, _modeRangeHz / 2d + widthHz / 2d + shift);
-            }
-            var passLeft = left + width * filterLeftHz / _modeRangeHz;
-            var passRight = left + width * filterRightHz / _modeRangeHz;
+            var passLeft = left + width * passband.LeftHz / _modeRangeHz;
+            var passRight = left + width * passband.RightHz / _modeRangeHz;
             if (passRight > passLeft)
             {
                 context.DrawRectangle(new SolidColorBrush(Color.FromArgb(38, 72, 220, 126)), null,

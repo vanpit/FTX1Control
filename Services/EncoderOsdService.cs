@@ -34,12 +34,14 @@ internal sealed class EncoderOsdService : IDisposable
         _model.PropertyChanged += OnPropertyChanged;
         _audio.SpectrumUpdated += OnSpectrumUpdated;
         _audio.StateChanged += OnAudioStateChanged;
+        _audio.AvailableChannelsChanged += OnAvailableChannelsChanged;
         EncoderKeyboardStateTracker.EscapePressed += OnEscapePressed;
         EncoderKeyboardStateTracker.TuningOsdShortcutPressed += OnTuningOsdShortcutPressed;
         ConfigureTuningOsdShortcut();
         _idleTimer.Tick += OnIdle;
         _fadeTimer.Tick += OnFadeComplete;
         _audioRefreshTimer.Tick += OnAudioRefresh;
+        UpdateAudioDevice();
     }
 
     private long _lastSequence;
@@ -100,11 +102,12 @@ internal sealed class EncoderOsdService : IDisposable
             _lastTuningContent = content.IsTuning ? content : null;
             if (content.IsTuning)
             {
-                _audio.SetDevice(_model.AudioInputDeviceId);
+                UpdateAudioDevice();
             }
             else
             {
                 _audioRefreshTimer.Stop();
+                UpdateAudioDevice();
             }
             var resizeToContent = !_window.IsVisible;
             _window.SetContent(content, resizeToContent);
@@ -161,6 +164,7 @@ internal sealed class EncoderOsdService : IDisposable
         _fadeTimer.Stop();
         _audioRefreshTimer.Stop();
         _lastTuningContent = null;
+        UpdateAudioDevice();
         lock (_pendingContentGate)
         {
             if (_pendingContent is not null)
@@ -185,6 +189,8 @@ internal sealed class EncoderOsdService : IDisposable
     {
         _fadeTimer.Stop();
         _window?.Hide();
+        _lastTuningContent = null;
+        UpdateAudioDevice();
     }
 
     private void OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -203,17 +209,69 @@ internal sealed class EncoderOsdService : IDisposable
             _audioRefreshTimer.Stop();
             _window?.SetPanelVisible(false);
             _window?.Hide();
-            _audio.SetDevice(null);
+            _lastTuningContent = null;
+            UpdateAudioDevice();
         }
         if (e.PropertyName is nameof(MainViewModel.AudioInputDeviceId)
-            or nameof(MainViewModel.TuningSpectrumEnabled))
+            or nameof(MainViewModel.AudioChannel)
+            or nameof(MainViewModel.TuningSpectrumEnabled)
+            or nameof(MainViewModel.ExternalSpectrumEnabled)
+            or nameof(MainViewModel.SelectedCallsignBaudRate))
         {
-            _audio.SetDevice(_model.TuningSpectrumEnabled ? _model.AudioInputDeviceId : null);
+            if (e.PropertyName is nameof(MainViewModel.ExternalSpectrumEnabled)
+                or nameof(MainViewModel.SelectedCallsignBaudRate))
+            {
+                Trace.TraceInformation(
+                    $"FPGA spectrum requested={_model.ExternalSpectrumEnabled}; baud={_model.SelectedCallsignBaudRate}; "
+                    + $"audioDeviceConfigured={!string.IsNullOrWhiteSpace(_model.AudioInputDeviceId)}.");
+            }
+            if (e.PropertyName == nameof(MainViewModel.TuningSpectrumEnabled)
+                && !_model.TuningSpectrumEnabled)
+            {
+                _lastTuningContent = null;
+                _audioRefreshTimer.Stop();
+                _window?.SetSpectrumOpacity(0);
+                _model.InvalidateExternalSpectrum();
+            }
+            if (e.PropertyName is nameof(MainViewModel.AudioInputDeviceId)
+                or nameof(MainViewModel.AudioChannel))
+            {
+                _model.InvalidateExternalSpectrum();
+                if (e.PropertyName == nameof(MainViewModel.AudioChannel))
+                {
+                    lock (_pendingSpectrumGate)
+                    {
+                        _pendingSpectrum = null;
+                        _spectrumDispatchPending = false;
+                    }
+                }
+            }
+            UpdateAudioDevice();
         }
+    }
+
+    private bool IsOsdSpectrumRequested =>
+        _model.EncoderOsdEnabled && _model.TuningSpectrumEnabled && _lastTuningContent?.IsTuning == true;
+
+    private bool IsExternalSpectrumRequested =>
+        _model.ExternalSpectrumEnabled && _model.CanEnableExternalSpectrum;
+
+    private void UpdateAudioDevice()
+    {
+        _audio.SetChannel(_model.AudioChannel);
+        _audio.SetDevice(IsOsdSpectrumRequested || IsExternalSpectrumRequested
+            ? _model.AudioInputDeviceId
+            : null);
+    }
+
+    private void OnAvailableChannelsChanged(int channels)
+    {
+        Dispatcher.UIThread.Post(() => _model.SetAvailableAudioChannels(channels));
     }
 
     private void OnSpectrumUpdated(float[] samples, int sampleRate)
     {
+        _model.SubmitExternalSpectrum(samples, sampleRate, Stopwatch.GetTimestamp());
         lock (_pendingSpectrumGate)
         {
             _pendingSpectrum = (samples, sampleRate, _audio.GetSnapshot().SessionId);
@@ -243,6 +301,8 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void OnAudioStateChanged(AudioCaptureState state, string detail)
     {
+        if (state != AudioCaptureState.Active)
+            _model.InvalidateExternalSpectrum();
         Dispatcher.UIThread.Post(() =>
         {
             if (_lastTuningContent is not null)
@@ -285,6 +345,7 @@ internal sealed class EncoderOsdService : IDisposable
         _disposed = true;
         _model.EncoderFunctionUsed -= OnEncoderFunctionUsed;
         _model.PropertyChanged -= OnPropertyChanged;
+        _audio.AvailableChannelsChanged -= OnAvailableChannelsChanged;
         EncoderKeyboardStateTracker.EscapePressed -= OnEscapePressed;
         EncoderKeyboardStateTracker.TuningOsdShortcutPressed -= OnTuningOsdShortcutPressed;
         EncoderKeyboardStateTracker.ConfigureTuningOsdShortcut(EncoderModifiers.None);

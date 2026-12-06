@@ -24,6 +24,7 @@ public partial class MainViewModel
     private readonly HashSet<PinnedFrequencyViewModel> _observedPinnedFrequencies = new();
     private string? _selectedCallsignPort;
     private string _selectedCallsignBaudRate = "115200";
+    private bool _externalSpectrumEnabled;
     private string _callsignSerialSettingsError = string.Empty;
     private string _callsignSerialConnectionError = string.Empty;
     private bool _refreshingCallsignPorts;
@@ -124,6 +125,21 @@ public partial class MainViewModel
                 return;
             }
             if (SetProperty(ref _selectedCallsignBaudRate, value))
+            {
+                OnPropertyChanged(nameof(CanEnableExternalSpectrum));
+                SaveAndUpdateCallsignSerial();
+            }
+        }
+    }
+
+    public bool CanEnableExternalSpectrum => SelectedCallsignBaudRate == "3000000";
+
+    public bool ExternalSpectrumEnabled
+    {
+        get => _externalSpectrumEnabled;
+        set
+        {
+            if (SetProperty(ref _externalSpectrumEnabled, value))
                 SaveAndUpdateCallsignSerial();
         }
     }
@@ -172,6 +188,7 @@ public partial class MainViewModel
                 throw new InvalidDataException("Unsupported saved display color.");
             _selectedCallsignPort = settings.PortName;
             _selectedCallsignBaudRate = baud;
+            _externalSpectrumEnabled = settings.ExternalSpectrumEnabled;
             _prefixColor = prefixColor;
             _digitsColor = digitsColor;
             _suffixColor = suffixColor;
@@ -226,7 +243,7 @@ public partial class MainViewModel
             _callsignSerialSettingsStore.Save(new CallsignSerialSettings(
                 SelectedCallsignPort, int.Parse(SelectedCallsignBaudRate, CultureInfo.InvariantCulture),
                 PrefixColor.Value, DigitsColor.Value, SuffixColor.Value, FrequencyColor.Value,
-                TuneColor.Value, TuneFrequencyColor.Value));
+                TuneColor.Value, TuneFrequencyColor.Value, ExternalSpectrumEnabled));
             CallsignSerialSettingsError = string.Empty;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
@@ -268,8 +285,22 @@ public partial class MainViewModel
             frequency, colors,
             new FrequencyColor(frequencyColor.R, frequencyColor.G, frequencyColor.B),
             isBand ? frequency is int currentFrequency ? FormatFrequency(currentFrequency) : "-- MHz"
-                : _log4OmContact?.FrequencyText);
+                : _log4OmContact?.FrequencyText,
+            CreateFpgaSpectrumConfiguration(), IsTransmitting);
     }
+
+    private FpgaSpectrumConfiguration CreateFpgaSpectrumConfiguration()
+    {
+        var vfo = TransmitVfo;
+        var mode = vfo == 0 ? _mainModeCode : vfo == 1 ? _subModeCode : null;
+        return FpgaSpectrumProtocol.CreateConfiguration(
+            ExternalSpectrumEnabled && CanEnableExternalSpectrum, mode, GetReceiverFilterOsdState(vfo, mode), vfo);
+    }
+
+    internal void SubmitExternalSpectrum(float[] samples, int sampleRate, long timestamp) =>
+        _callsignSerial.SubmitSpectrum(samples, sampleRate, timestamp);
+
+    internal void InvalidateExternalSpectrum() => _callsignSerial.InvalidateSpectrumFrame();
 
     private readonly long[] _pinnedFrequencyRevisions = new long[2];
 

@@ -107,6 +107,15 @@ The application works with an HDMI LCD terminal project built around the
 transmit VFO frequency and callsign on the terminal.
 Select 115200 baud (the default for compatibility with existing firmware) or
 3000000 baud for the display.
+At 3000000 baud, **Show audio spectrum** enables the FPGA spectrum section.
+It is off by default and uses the audio input already selected for the encoder
+OSD; both displays share the same audio capture and FFT analysis. The spectrum
+is sent only while receiving. The FPGA firmware must support the COBS/CRC16
+spectrum protocol; passband, notch, contour, and filter labels are synchronized
+from the selected transmit VFO's CAT state. At 115200 baud the option is
+unavailable and no spectrum packets are transmitted. If no audio input is
+configured or available, the callsign, frequency, alerts, and other display
+controls continue to work.
 In the same settings, select separate colors for the initial letters, digits,
 and final letters of the callsign, as well as a color for the frequency text.
 Colors are saved and restored on reconnect.
