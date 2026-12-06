@@ -2457,7 +2457,19 @@ public partial class MainViewModel : ViewModelBase
             return true;
         }, cancellationToken, source: source);
 
-    private async Task<T> RunCatAsync<T>(Func<T> action, CancellationToken cancellationToken = default,
+    private Task<T> RunCatAsync<T>(Func<T> action, CancellationToken cancellationToken = default,
+        Func<bool>? canExecute = null, [CallerMemberName] string source = "") =>
+        RunCatTaskAsync(() => Task.FromResult(action()), cancellationToken, canExecute, source);
+
+    private static async Task DelayFilterActivationAsync(CancellationToken cancellationToken)
+    {
+        var start = Stopwatch.GetTimestamp();
+        await Task.Delay(50, cancellationToken);
+        while (Stopwatch.GetElapsedTime(start) < TimeSpan.FromMilliseconds(50))
+            await Task.Delay(1, cancellationToken);
+    }
+
+    private async Task<T> RunCatTaskAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken = default,
         Func<bool>? canExecute = null, [CallerMemberName] string source = "")
     {
         var cancellation = _catOperationsCancellation
@@ -2521,10 +2533,10 @@ public partial class MainViewModel : ViewModelBase
             {
                 throw new OperationCanceledException("CAT operation became inapplicable before execution.");
             }
-            return await Task.Run(() =>
+            return await Task.Run(async () =>
             {
                 token.ThrowIfCancellationRequested();
-                return action();
+                return await action();
             }, token);
         }
         catch (TimeoutException exception)
@@ -5497,7 +5509,7 @@ public partial class MainViewModel : ViewModelBase
                 adjustment = _pendingReceiverFilterAdjustment;
                 _pendingReceiverFilterAdjustment = null;
                 _sendingReceiverFilterAdjustment = adjustment;
-                await RunCatAsync(() =>
+                await RunCatTaskAsync(async () =>
                 {
                     switch (adjustment.Function)
                     {
@@ -5510,14 +5522,22 @@ public partial class MainViewModel : ViewModelBase
                         case "filter.notch":
                             if (adjustment.Target.NotchEnabled && adjustment.WriteValue
                                 && adjustment.Target.NotchHz is int notchHz)
+                            {
                                 _setManualNotchFrequency(adjustment.Vfo, notchHz);
+                                if (adjustment.NotchEnabledCommand == true)
+                                    await DelayFilterActivationAsync(connection.Token);
+                            }
                             if (adjustment.NotchEnabledCommand is bool notchEnabled)
                                 _setManualNotchEnabled(adjustment.Vfo, notchEnabled);
                             break;
                         case "filter.contour":
                             if (adjustment.Target.ContourEnabled && adjustment.WriteValue
                                 && adjustment.Target.ContourFrequencyHz is int contourHz)
+                            {
                                 _setContourFrequency(adjustment.Vfo, contourHz);
+                                if (adjustment.ContourEnabledCommand == true)
+                                    await DelayFilterActivationAsync(connection.Token);
+                            }
                             if (adjustment.ContourEnabledCommand is bool contourEnabled)
                                 _setContourEnabled(adjustment.Vfo, contourEnabled);
                             break;
@@ -6214,18 +6234,24 @@ public partial class MainViewModel : ViewModelBase
     {
         try
         {
-            await RunCatAsync(() =>
+            await RunCatTaskAsync(async () =>
             {
                 if (adjustment.Function == "filter.notch")
                 {
                     if (adjustment.Target.NotchEnabled && adjustment.Target.NotchHz is int notchHz)
+                    {
                         _setManualNotchFrequency(adjustment.Vfo, notchHz);
+                        await DelayFilterActivationAsync(connection.Token);
+                    }
                     _setManualNotchEnabled(adjustment.Vfo, adjustment.Target.NotchEnabled);
                 }
                 else
                 {
                     if (adjustment.Target.ContourEnabled && adjustment.Target.ContourFrequencyHz is int contourHz)
+                    {
                         _setContourFrequency(adjustment.Vfo, contourHz);
+                        await DelayFilterActivationAsync(connection.Token);
+                    }
                     _setContourEnabled(adjustment.Vfo, adjustment.Target.ContourEnabled);
                 }
 

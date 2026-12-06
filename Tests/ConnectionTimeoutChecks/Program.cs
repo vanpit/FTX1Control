@@ -57,6 +57,130 @@ static object CreateOsdContent(Type assemblyType, string functionName, string va
         })!;
 }
 
+if (args.Contains("--filter-timing-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    using var cancellation = new CancellationTokenSource();
+    var frames = new ConcurrentQueue<(string Name, long Time)>();
+    var positionWritten = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var stateField = type.GetField("_mainFilterState", PrivateInstance)!;
+    var running = type.GetField("_receiverFilterAdjustmentRunning", PrivateInstance)!;
+    var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+    void Record(string frame)
+    {
+        frames.Enqueue((frame, Stopwatch.GetTimestamp()));
+        if (frame.EndsWith("-position", StringComparison.Ordinal))
+            positionWritten.TrySetResult(true);
+    }
+
+    async Task WaitIdle()
+    {
+        for (var i = 0; i < 400 && (bool)running.GetValue(model)!; i++)
+            await Task.Delay(10).ConfigureAwait(false);
+        Assert(!(bool)running.GetValue(model)!, "Filter adjustment did not finish.");
+    }
+
+    async Task CheckActivation(Task completion, string filter)
+    {
+        await positionWritten.Task.WaitAsync(TimeSpan.FromSeconds(4)).ConfigureAwait(false);
+        Assert(gate.CurrentCount == 0 && frames.Count == 1,
+            $"{filter} did not hold the CAT gate after writing its position.");
+        var runCat = type.GetMethods(PrivateInstance)
+            .Single(method => method.Name == "RunCatAsync" && !method.IsGenericMethod);
+        var competingCommand = Task.Run(async () => await (Task)runCat.Invoke(model,
+            new object[] { (Action)(() => Record("other")), CancellationToken.None, "filter-timing-test" })!);
+        await completion.WaitAsync(TimeSpan.FromSeconds(4)).ConfigureAwait(false);
+        await competingCommand.WaitAsync(TimeSpan.FromSeconds(4)).ConfigureAwait(false);
+        var sent = frames.ToArray();
+        Assert(sent.Length == 3 && sent[0].Name == filter + "-position" && sent[1].Name == filter + "-on"
+            && sent[2].Name == "other"
+            && Stopwatch.GetElapsedTime(sent[0].Time, sent[1].Time) >= TimeSpan.FromMilliseconds(50),
+            $"{filter} activation did not wait at least 50 ms between position and ON: "
+            + string.Join(", ", sent.Select(frame => $"{frame.Name}@{frame.Time}"))
+            + (sent.Length >= 2 ? $", elapsed {Stopwatch.GetElapsedTime(sent[0].Time, sent[1].Time).TotalMilliseconds:F3} ms" : ""));
+    }
+
+    try
+    {
+        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+        type.GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        type.GetField("_setManualNotchFrequency", PrivateInstance)!.SetValue(model,
+            new Action<int, int>((_, _) => Record("notch-position")));
+        type.GetField("_setManualNotchEnabled", PrivateInstance)!.SetValue(model,
+            new Action<int, bool>((_, enabled) => Record(enabled ? "notch-on" : "notch-off")));
+        type.GetField("_setContourFrequency", PrivateInstance)!.SetValue(model,
+            new Action<int, int>((_, _) => Record("contour-position")));
+        type.GetField("_setContourEnabled", PrivateInstance)!.SetValue(model,
+            new Action<int, bool>((_, enabled) => Record(enabled ? "contour-on" : "contour-off")));
+        var activate = type.GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
+        var adjust = type.GetMethod("TryHandleEncoderOverride", PrivateInstance)!;
+
+        foreach (var filter in new[] { "notch", "contour" })
+        {
+            foreach (var toggle in new[] { false, true })
+            {
+                stateField.SetValue(model, new ReceiverFilterCatState(1, 0, false, 1950, false, 2450));
+                frames.Clear();
+                positionWritten = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                Task completion;
+                if (toggle)
+                {
+                    var method = type.GetMethod(filter == "notch" ? "StartToggleNotchFromApi" : "StartToggleContourFromApi", PrivateInstance)!;
+                    var start = await Task.Run(() => method.Invoke(model, null)!).ConfigureAwait(false);
+                    completion = (Task)start.GetType().GetProperty("Completion")!.GetValue(start)!;
+                }
+                else
+                {
+                    var start = activate.Invoke(model, new object[] { "filter." + filter })!;
+                    Assert((bool)start.GetType().GetProperty("Success")!.GetValue(start)!, "Filter override unavailable.");
+                    await Task.Run(() => adjust.Invoke(model, new object[] { 1 })).ConfigureAwait(false);
+                    completion = WaitIdle();
+                }
+                await CheckActivation(completion, filter).ConfigureAwait(false);
+
+                if (!toggle)
+                {
+                    frames.Clear();
+                    await Task.Run(() => adjust.Invoke(model, new object[] { 1 })).ConfigureAwait(false);
+                    await WaitIdle().ConfigureAwait(false);
+                    Assert(frames.Select(frame => frame.Name).SequenceEqual(new[] { filter + "-position" }),
+                        $"{filter} active adjustment sent a state command.");
+                    frames.Clear();
+                    await Task.Run(() => adjust.Invoke(model, new object[] { -2 })).ConfigureAwait(false);
+                    await WaitIdle().ConfigureAwait(false);
+                    Assert(frames.Select(frame => frame.Name).SequenceEqual(new[] { filter + "-off" }),
+                        $"{filter} OFF sent a position command.");
+                }
+            }
+        }
+
+        stateField.SetValue(model, new ReceiverFilterCatState(1, 0, false, 1950, false, 2450));
+        frames.Clear();
+        positionWritten = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var toggleNotch = type.GetMethod("StartToggleNotchFromApi", PrivateInstance)!;
+        var cancelledStart = await Task.Run(() => toggleNotch.Invoke(model, null)!).ConfigureAwait(false);
+        var cancelledCompletion = (Task)cancelledStart.GetType().GetProperty("Completion")!.GetValue(cancelledStart)!;
+        await positionWritten.Task.WaitAsync(TimeSpan.FromSeconds(4)).ConfigureAwait(false);
+        cancellation.Cancel();
+        await cancelledCompletion.WaitAsync(TimeSpan.FromSeconds(4)).ConfigureAwait(false);
+        var cancelledOutcome = cancelledCompletion.GetType().GetProperty("Result")!.GetValue(cancelledCompletion)!;
+        Assert(!(bool)cancelledOutcome.GetType().GetProperty("Success")!.GetValue(cancelledOutcome)!
+            && frames.Select(frame => frame.Name).SequenceEqual(new[] { "notch-position" })
+            && gate.CurrentCount == 1, "Cancellation during the delay sent ON or retained the CAT gate.");
+    }
+    finally
+    {
+        cancellation.Cancel();
+        model.Dispose();
+    }
+    Console.WriteLine("Filter CAT activation timing checks passed.");
+    return;
+}
+
 if (args.Contains("--filter-toggle-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
