@@ -1013,6 +1013,99 @@ if (args.Contains("--encoder-osd-only"))
     return;
 }
 
+if (args.Contains("--encoder-osd-race-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The native OSD check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var serviceType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+    var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+    var enqueue = serviceType.GetMethod("OnEncoderFunctionUsed", PrivateInstance)!;
+    var windowField = serviceType.GetField("_window", PrivateInstance)!;
+    var language = LanguageService.IsEnglish ? 1 : 0;
+    try
+    {
+        LanguageService.SetLanguage(0, savePreference: false);
+        model.TuningSpectrumEnabled = true;
+        enqueue.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Strojenie szybkie", "14.074.000", "MHz", 1,
+                true, 14_074_000, '2', encoderAction: "Fast")
+        });
+        enqueue.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.075.000", "MHz", 1,
+                true, 14_075_000, '1', refreshOnly: true, encoderAction: "Normal")
+        });
+        Dispatcher.UIThread.RunJobs();
+        var window = (Window)windowField.GetValue(service)!;
+        var tuning = window.FindControl<Grid>("TuningContent")!;
+        var standard = window.FindControl<Grid>("StandardContent")!;
+        var tuningName = window.FindControl<TextBlock>("TuningFunctionName")!;
+        var tuningFrequency = window.FindControl<TextBlock>("TuningFrequencyText")!;
+        Assert(window.IsVisible && tuning.IsVisible && !standard.IsVisible
+            && tuningName.Text == "Strojenie szybkie" && tuningFrequency.Text == "14.075.000",
+            "A queued radio refresh replaced the initial active tuning function or lost updated data.");
+
+        var updateDial = typeof(MainViewModel).GetMethod("UpdateEncoderDial", PrivateInstance)!;
+        var modifiers = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
+        updateDial.Invoke(model, new[] { Enum.ToObject(modifiers, 2), (object)false });
+        Dispatcher.UIThread.RunJobs();
+        enqueue.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.076.000", "MHz", 1,
+                true, 14_076_000, '2', refreshOnly: true, encoderAction: "Normal")
+        });
+        Dispatcher.UIThread.RunJobs();
+        Assert(tuning.IsVisible && tuningName.Text == "Strojenie wolne"
+            && tuningFrequency.Text == "14.076.000",
+            "A radio refresh lost a modifier change made while the OSD was visible.");
+
+        enqueue.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Głośność MAIN", "30", "%", 2,
+                encoderAction: "MainVolume")
+        });
+        Dispatcher.UIThread.RunJobs();
+        var idleDeadline = (long)serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!.GetValue(service)!;
+        enqueue.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.076.000", "MHz", 2,
+                true, 14_076_000, '2', refreshOnly: true, encoderAction: "Normal")
+        });
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible && standard.IsVisible && !tuning.IsVisible
+            && window.FindControl<TextBlock>("FunctionName")!.Text == "Głośność MAIN"
+            && window.FindControl<TextBlock>("ValueText")!.Text == "30"
+            && (long)serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!.GetValue(service)! == idleDeadline,
+            "An unrelated tuning refresh switched the visible OSD layout or value.");
+
+        enqueue.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Głośność SUB", "40", "%", 3,
+                encoderAction: "SubVolume")
+        });
+        enqueue.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.077.000", "MHz", 3,
+                true, 14_077_000, '2', refreshOnly: true, encoderAction: "Normal")
+        });
+        Dispatcher.UIThread.RunJobs();
+        Assert(standard.IsVisible && !tuning.IsVisible
+            && window.FindControl<TextBlock>("FunctionName")!.Text == "Głośność SUB"
+            && window.FindControl<TextBlock>("ValueText")!.Text == "40",
+            "An unrelated queued refresh replaced the initial encoder action.");
+    }
+    finally
+    {
+        LanguageService.SetLanguage(language, savePreference: false);
+        (service as IDisposable)?.Dispose();
+        model.Dispose();
+    }
+    Console.WriteLine("Encoder OSD refresh race checks passed.");
+    return;
+}
+
 if (args.Contains("--encoder-osd-native-only"))
 {
     Assert(OperatingSystem.IsWindows(), "The native OSD check requires Windows.");

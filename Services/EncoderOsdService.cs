@@ -65,13 +65,36 @@ internal sealed class EncoderOsdService : IDisposable
                 if (_pendingContent.RefreshOnly && !content.RefreshOnly)
                     _pendingContent = content;
                 else if (!_pendingContent.RefreshOnly && content.RefreshOnly)
-                    _pendingContent = content with { RefreshOnly = false };
+                    _pendingContent = MergeRefresh(_pendingContent, content);
             }
             if (_contentDispatchPending)
                 return;
             _contentDispatchPending = true;
         }
         Dispatcher.UIThread.Post(FlushPendingContent);
+    }
+
+    private static EncoderOsdContent MergeRefresh(EncoderOsdContent current, EncoderOsdContent refresh)
+    {
+        var sameFunction = current.EncoderAction == refresh.EncoderAction
+            && current.EncoderOverrideFunction == refresh.EncoderOverrideFunction;
+        var tuningRefresh = refresh.EncoderAction == "Normal"
+            && refresh.EncoderOverrideFunction is null
+            && current.EncoderOverrideFunction is null
+            && current.EncoderAction is "Normal" or "Slow" or "Fine" or "Fast";
+        if (!sameFunction && !tuningRefresh)
+            return current;
+
+        return refresh with
+        {
+            FunctionName = current.FunctionName,
+            RefreshOnly = current.RefreshOnly,
+            IsTuning = current.IsTuning,
+            IsFilterOverride = current.IsFilterOverride,
+            ActiveFilterParameter = current.ActiveFilterParameter,
+            EncoderAction = current.EncoderAction,
+            EncoderOverrideFunction = current.EncoderOverrideFunction
+        };
     }
 
     private void OnEncoderFunctionChanged(string functionName)
@@ -114,14 +137,16 @@ internal sealed class EncoderOsdService : IDisposable
         if (!_model.EncoderOsdEnabled) return;
         if (content.RefreshOnly)
         {
-            if (content.Sequence == _lastSequence && _window?.IsVisible == true)
+            if (content.Sequence == _lastSequence && _window?.IsVisible == true
+                && _lastContent is not null)
             {
-                var functionName = _lastContent?.FunctionName ?? content.FunctionName;
-                content = content with { FunctionName = functionName };
+                content = MergeRefresh(_lastContent, content);
+                if (ReferenceEquals(content, _lastContent))
+                    return;
                 _window.SetContent(content, resizeToContent: false);
                 _lastContent = content;
                 if (_lastTuningContent is not null)
-                    _lastTuningContent = _lastTuningContent with { FunctionName = functionName };
+                    _lastTuningContent = content.IsTuning ? content : null;
             }
             return;
         }
