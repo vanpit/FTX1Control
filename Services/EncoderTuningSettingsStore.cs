@@ -33,7 +33,10 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     int AudioChannel = 0,
     int TuningOsdDurationSeconds = 10,
     int TuningResolutionDivider = 100,
-    EncoderModifiers TuningOsdShortcutModifiers = EncoderModifiers.Windows | EncoderModifiers.Shift);
+    EncoderModifiers TuningOsdShortcutModifiers = EncoderModifiers.Windows | EncoderModifiers.Shift,
+    SpectrumGainMode SpectrumGainMode = SpectrumGainMode.Auto,
+    int ManualSpectrumGainDb = 6,
+    int AutoSpectrumMaxGainDb = 18);
 
 internal sealed class EncoderTuningSettingsStore
 {
@@ -55,6 +58,9 @@ internal sealed class EncoderTuningSettingsStore
         && settings.CatTuningIntervalMilliseconds is >= 10 and <= 1000
         && settings.TuningOsdDurationSeconds is >= 1 and <= 60
         && settings.AudioChannel is >= 0 and <= 1
+        && Enum.IsDefined(settings.SpectrumGainMode)
+        && settings.ManualSpectrumGainDb is >= 0 and <= 30
+        && settings.AutoSpectrumMaxGainDb is >= 0 and <= 30
         && settings.ResolutionDivider is >= 1 and <= 1000
         && settings.TuningResolutionDivider is >= 1 and <= 1000
         && (settings.TuningOsdShortcutModifiers

@@ -150,6 +150,15 @@ public partial class MainViewModel : ViewModelBase
     private int _audioChannel;
 
     [ObservableProperty]
+    private SpectrumGainMode _spectrumGainMode = SpectrumGainMode.Auto;
+
+    [ObservableProperty]
+    private int _manualSpectrumGainDb = 6;
+
+    [ObservableProperty]
+    private int _autoSpectrumMaxGainDb = 18;
+
+    [ObservableProperty]
     private bool _isAudioChannelSelectionEnabled = true;
 
     [ObservableProperty]
@@ -162,6 +171,13 @@ public partial class MainViewModel : ViewModelBase
 
     public IReadOnlyList<int> EncoderOverrideTimeoutOptions { get; } =
         Enumerable.Range(1, 10).ToArray();
+
+    public IReadOnlyList<SpectrumGainMode> SpectrumGainModes { get; } =
+        new[] { SpectrumGainMode.Off, SpectrumGainMode.Auto, SpectrumGainMode.Manual };
+    public bool IsManualSpectrumGainEnabled => SpectrumGainMode == SpectrumGainMode.Manual;
+    public bool IsAutoSpectrumMaxGainEnabled => SpectrumGainMode == SpectrumGainMode.Auto;
+    public string ManualSpectrumGainLabel => $"{ManualSpectrumGainDb} dB";
+    public string AutoSpectrumMaxGainLabel => $"{AutoSpectrumMaxGainDb} dB";
 
     public string EncoderTuningSettingsError
     {
@@ -1150,6 +1166,9 @@ public partial class MainViewModel : ViewModelBase
             _tuningOsdShortcutModifiers = _encoderTuningSettings.TuningOsdShortcutModifiers;
             _audioInputDeviceId = _encoderTuningSettings.AudioInputDeviceId;
             _audioChannel = _encoderTuningSettings.AudioChannel;
+            _spectrumGainMode = _encoderTuningSettings.SpectrumGainMode;
+            _manualSpectrumGainDb = _encoderTuningSettings.ManualSpectrumGainDb;
+            _autoSpectrumMaxGainDb = _encoderTuningSettings.AutoSpectrumMaxGainDb;
             _tuningOsdDurationSeconds = _encoderTuningSettings.TuningOsdDurationSeconds;
             _encoderOverrideTimeoutSeconds = _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
         }
@@ -1416,6 +1435,31 @@ public partial class MainViewModel : ViewModelBase
         SaveTuningSpectrumSettings(settings);
     }
 
+    partial void OnSpectrumGainModeChanged(SpectrumGainMode value)
+    {
+        OnPropertyChanged(nameof(IsManualSpectrumGainEnabled));
+        OnPropertyChanged(nameof(IsAutoSpectrumMaxGainEnabled));
+        var settings = _encoderTuningSettings with { SpectrumGainMode = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnManualSpectrumGainDbChanged(int value)
+    {
+        OnPropertyChanged(nameof(ManualSpectrumGainLabel));
+        var settings = _encoderTuningSettings with { ManualSpectrumGainDb = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnAutoSpectrumMaxGainDbChanged(int value)
+    {
+        OnPropertyChanged(nameof(AutoSpectrumMaxGainLabel));
+        var settings = _encoderTuningSettings with { AutoSpectrumMaxGainDb = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
     partial void OnAudioInputDeviceIdChanged(string? value)
     {
         var settings = _encoderTuningSettings with { AudioInputDeviceId = value };
@@ -1483,8 +1527,14 @@ public partial class MainViewModel : ViewModelBase
             || !int.TryParse(EncoderNormalStepHz, NumberStyles.None, CultureInfo.InvariantCulture, out var normal)
             || !int.TryParse(EncoderAltStepHz, NumberStyles.None, CultureInfo.InvariantCulture, out var alt)
             || !int.TryParse(EncoderControlStepHz, NumberStyles.None, CultureInfo.InvariantCulture, out var control)
-            || !EncoderTuningSettingsStore.IsValid(new EncoderTuningSettings(normal, control, alt, shift,
-                EncoderOverrideTimeoutSeconds: EncoderOverrideTimeoutSeconds)))
+            || !EncoderTuningSettingsStore.IsValid(_encoderTuningSettings with
+            {
+                NormalHz = normal,
+                ControlHz = control,
+                AltHz = alt,
+                ShiftHz = shift,
+                EncoderOverrideTimeoutSeconds = EncoderOverrideTimeoutSeconds
+            }))
         {
             EncoderTuningSettingsError = "Podaj kroki strojenia od 1 do 100000 Hz.";
             return;

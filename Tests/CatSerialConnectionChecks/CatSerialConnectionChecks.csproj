@@ -10,6 +10,8 @@
     <Compile Include="..\..\Services\CallsignSerialConnection.cs" Link="CallsignSerialConnection.cs" />
     <Compile Include="..\..\Services\CallsignSerialSettingsStore.cs" Link="CallsignSerialSettingsStore.cs" />
     <Compile Include="..\..\Services\FpgaSpectrumProtocol.cs" Link="FpgaSpectrumProtocol.cs" />
+    <Compile Include="..\..\Services\SpectrumGainProcessor.cs" Link="SpectrumGainProcessor.cs" />
+    <Compile Include="..\..\Services\EncoderTuningSettingsStore.cs" Link="EncoderTuningSettingsStore.cs" />
     <Compile Include="..\..\Services\Log4OmAdifReceiver.cs" Link="Log4OmAdifReceiver.cs" />
   </ItemGroup>
 </Project>

@@ -47,6 +47,7 @@ internal sealed class EncoderOsdService : IDisposable
         _idleTimer.Tick += OnIdle;
         _fadeTimer.Tick += OnFadeComplete;
         _audioRefreshTimer.Tick += OnAudioRefresh;
+        UpdateSpectrumGain();
         UpdateAudioDevice();
     }
 
@@ -300,6 +301,13 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName is nameof(MainViewModel.SpectrumGainMode)
+            or nameof(MainViewModel.ManualSpectrumGainDb)
+            or nameof(MainViewModel.AutoSpectrumMaxGainDb))
+        {
+            UpdateSpectrumGain();
+        }
+
         if (e.PropertyName is nameof(MainViewModel.EncoderOsdEnabled)
             or nameof(MainViewModel.TuningSpectrumEnabled)
             or nameof(MainViewModel.TuningOsdShortcutModifiers))
@@ -378,6 +386,12 @@ internal sealed class EncoderOsdService : IDisposable
             ? _model.AudioInputDeviceId
             : null);
     }
+
+    private void UpdateSpectrumGain() =>
+        _audio.SetSpectrumGain(
+            _model.SpectrumGainMode,
+            _model.ManualSpectrumGainDb,
+            _model.AutoSpectrumMaxGainDb);
 
     private void OnAvailableChannelsChanged(int channels)
     {

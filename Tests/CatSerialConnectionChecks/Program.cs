@@ -69,6 +69,150 @@ static byte[] DecodeCobs(ReadOnlySpan<byte> encoded)
     return decoded.ToArray();
 }
 
+static void TestSpectrumGain()
+{
+    var offProcessor = new SpectrumGainProcessor();
+    var offSpectrum = Enumerable.Repeat(-42f, 64).ToArray();
+    var originalOffSpectrum = offSpectrum.ToArray();
+    offProcessor.Apply(offSpectrum, new SpectrumGainConfiguration(SpectrumGainMode.Off), Stopwatch.Frequency);
+    Assert(offSpectrum.SequenceEqual(originalOffSpectrum), "OFF mode changed the legacy dB spectrum.");
+
+    var noiseProcessor = new SpectrumGainProcessor();
+    var noise = Enumerable.Range(0, 2048).Select(index => -58f + index % 5).ToArray();
+    for (var frame = 1; frame <= 60; frame++)
+    {
+        var frameSpectrum = noise.ToArray();
+        noiseProcessor.Apply(frameSpectrum, new SpectrumGainConfiguration(), Stopwatch.Frequency + frame * Stopwatch.Frequency / 30);
+        Assert(frameSpectrum.All(value => value <= -54),
+            "AUTO expanded a noise-only spectrum.");
+    }
+
+    var singleBinProcessor = new SpectrumGainProcessor();
+    var singleBin = Enumerable.Repeat(-70f, 2048).ToArray();
+    singleBin[100] = -20f;
+    singleBinProcessor.Apply(singleBin, new SpectrumGainConfiguration(), Stopwatch.Frequency);
+    Assert(singleBin[100] == -20, "A single anomalous FFT bin controlled AUTO gain.");
+
+    var autoProcessor = new SpectrumGainProcessor();
+    var timestamp = Stopwatch.Frequency;
+    var weakSignal = Enumerable.Repeat(-70f, 2048).ToArray();
+    weakSignal[100] = weakSignal[101] = weakSignal[102] = -40;
+    for (var frame = 0; frame < 60; frame++)
+    {
+        autoProcessor.Apply(weakSignal.ToArray(), new SpectrumGainConfiguration(), timestamp);
+        timestamp += Stopwatch.Frequency / 30;
+    }
+    var weakFrame = weakSignal.ToArray();
+    autoProcessor.Apply(weakFrame, new SpectrumGainConfiguration(), timestamp);
+    Assert(weakFrame[101] > -30, "AUTO did not raise gain for sustained weak signal.");
+
+    var strongSignal = Enumerable.Repeat(-70f, 2048).ToArray();
+    strongSignal[100] = strongSignal[101] = strongSignal[102] = -10;
+    float[] strongFrame = Array.Empty<float>();
+    for (var frame = 0; frame < 3; frame++)
+    {
+        strongFrame = strongSignal.ToArray();
+        autoProcessor.Apply(strongFrame, new SpectrumGainConfiguration(), timestamp);
+        timestamp += Stopwatch.Frequency / 30;
+    }
+    var gainAfterStrongSignal = strongFrame[101] + 10;
+    Assert(gainAfterStrongSignal is > 0 and < 8,
+        "AUTO did not reduce gain quickly after a strong signal appeared.");
+
+    weakFrame = weakSignal.ToArray();
+    autoProcessor.Apply(weakFrame, new SpectrumGainConfiguration(), timestamp);
+    var gainAfterWeakSignalReturns = weakFrame[101] + 40;
+    Assert(gainAfterWeakSignalReturns > gainAfterStrongSignal && gainAfterWeakSignalReturns - gainAfterStrongSignal < 2,
+        "AUTO did not increase gain smoothly after signal level fell.");
+    timestamp += Stopwatch.Frequency / 30;
+
+    autoProcessor.Reset();
+    var signalAfterSourceChange = weakSignal.ToArray();
+    autoProcessor.Apply(signalAfterSourceChange, new SpectrumGainConfiguration(), timestamp);
+    Assert(signalAfterSourceChange[101] == -40,
+        "AUTO gain state was not cleared when the audio source or channel changed.");
+
+    var noSignal = Enumerable.Repeat(-100f, 2048).ToArray();
+    for (var frame = 0; frame < 60; frame++)
+    {
+        autoProcessor.Apply(noSignal.ToArray(), new SpectrumGainConfiguration(), timestamp);
+        timestamp += Stopwatch.Frequency / 30;
+    }
+    var signalAfterSilence = weakSignal.ToArray();
+    autoProcessor.Apply(signalAfterSilence, new SpectrumGainConfiguration(), timestamp);
+    Assert(signalAfterSilence[101] < -39,
+        "AUTO did not promptly return to minimum gain after signal loss.");
+
+    var cappedAutoProcessor = new SpectrumGainProcessor();
+    timestamp = Stopwatch.Frequency;
+    float[] cappedFrame = Array.Empty<float>();
+    for (var frame = 0; frame < 300; frame++)
+    {
+        cappedFrame = weakSignal.ToArray();
+        cappedAutoProcessor.Apply(
+            cappedFrame, new SpectrumGainConfiguration(SpectrumGainMode.Auto, 6, 6), timestamp);
+        timestamp += Stopwatch.Frequency / 30;
+    }
+    Assert(cappedFrame[101] > -34.1 && cappedFrame[101] < -33.9,
+        "AUTO did not honor a reduced +6 dB maximum gain.");
+
+    var manualProcessor = new SpectrumGainProcessor();
+    var manual = Enumerable.Repeat(-40f, 32).ToArray();
+    manualProcessor.Apply(manual, new SpectrumGainConfiguration(SpectrumGainMode.Manual, 6), Stopwatch.Frequency);
+    Assert(manual.All(value => value == -34), "MANUAL +6 dB was not applied as a dB offset.");
+    Array.Fill(manual, -40f);
+    manualProcessor.Apply(manual, new SpectrumGainConfiguration(SpectrumGainMode.Manual, 30), Stopwatch.Frequency + 1);
+    Assert(manual.All(value => value == -10), "MANUAL gain did not honor its +30 dB limit.");
+
+    var bounded = new[] { float.NaN, float.PositiveInfinity, float.NegativeInfinity, 5f };
+    manualProcessor.Apply(bounded, new SpectrumGainConfiguration(SpectrumGainMode.Manual, 6), Stopwatch.Frequency + 2);
+    Assert(bounded.SequenceEqual(new[] { -94f, -94f, -94f, 0f }) && bounded.All(float.IsFinite),
+        "Gain processing allowed non-finite or out-of-range values.");
+
+    var sharedSpectrum = Enumerable.Repeat(-30f, 2048).ToArray();
+    new SpectrumGainProcessor().Apply(
+        sharedSpectrum, new SpectrumGainConfiguration(SpectrumGainMode.Manual, 6), Stopwatch.Frequency);
+    var osdHeightFraction = (sharedSpectrum[0] + 100f) / 100f;
+    var fpgaSpectrum = FpgaSpectrumProtocol.ResampleSpectrum(sharedSpectrum, 48000, 0, 4000);
+    Assert(Math.Abs(osdHeightFraction - 0.76f) < 0.001f && fpgaSpectrum[0] == 194,
+        "OSD and FPGA did not receive identical gain-adjusted dB data before FPGA quantization.");
+
+    var settingsDirectory = Path.Combine(Path.GetTempPath(), "FTX1Control-SpectrumGain-" + Guid.NewGuid().ToString("N"));
+    var settingsPath = Path.Combine(settingsDirectory, "settings.json");
+    try
+    {
+        var store = new EncoderTuningSettingsStore(settingsPath);
+        var defaults = store.Load();
+        Assert(defaults.SpectrumGainMode == SpectrumGainMode.Auto
+            && defaults.ManualSpectrumGainDb == 6
+            && defaults.AutoSpectrumMaxGainDb == 18,
+            "New spectrum gain settings do not use the requested defaults.");
+        Directory.CreateDirectory(settingsDirectory);
+        File.WriteAllText(settingsPath, "{}");
+        var existingConfiguration = store.Load();
+        Assert(existingConfiguration.SpectrumGainMode == SpectrumGainMode.Auto
+            && existingConfiguration.ManualSpectrumGainDb == 6
+            && existingConfiguration.AutoSpectrumMaxGainDb == 18,
+            "An older settings file did not acquire the new spectrum gain defaults.");
+        var savedSettings = new EncoderTuningSettings(
+            SpectrumGainMode: SpectrumGainMode.Manual,
+            ManualSpectrumGainDb: 12,
+            AutoSpectrumMaxGainDb: 24);
+        store.Save(savedSettings);
+        Assert(store.Load() == savedSettings, "Spectrum gain settings did not round-trip.");
+        Assert(!EncoderTuningSettingsStore.IsValid(savedSettings with { ManualSpectrumGainDb = 31 })
+            && !EncoderTuningSettingsStore.IsValid(savedSettings with { SpectrumGainMode = (SpectrumGainMode)99 }),
+            "Invalid spectrum gain settings were accepted.");
+    }
+    finally
+    {
+        if (File.Exists(settingsPath))
+            File.Delete(settingsPath);
+        if (Directory.Exists(settingsDirectory))
+            Directory.Delete(settingsDirectory);
+    }
+}
+
 static (CatSerialConnection Connection, SerialPort Port, List<string> Received) Create()
 {
     var connection = new CatSerialConnection(new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path));
@@ -80,6 +224,7 @@ static (CatSerialConnection Connection, SerialPort Port, List<string> Received) 
 }
 
 {
+    TestSpectrumGain();
     Assert(FpgaSpectrumProtocol.CalculateCrc16(Encoding.ASCII.GetBytes("123456789")) == 0x29B1,
         "CRC-16/CCITT-FALSE failed its standard check vector.");
     Assert(FpgaSpectrumProtocol.CobsEncode(new byte[] { 0, 0x11, 0x22, 0, 0x33 })

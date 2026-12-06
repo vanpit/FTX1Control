@@ -50,6 +50,8 @@ internal sealed class AudioSpectrumService : IDisposable
     private readonly float[] _window = new float[FFTSize];
     private readonly float[] _smoothed = new float[FFTSize / 2];
     private readonly RingBuffer<float> _ring = new(FFTSize * 2);
+    private readonly SpectrumGainProcessor _spectrumGainProcessor = new();
+    private SpectrumGainConfiguration _spectrumGainConfiguration = new();
     private WasapiCapture? _capture;
     private string? _deviceId;
     private string _deviceName = string.Empty;
@@ -73,6 +75,10 @@ internal sealed class AudioSpectrumService : IDisposable
     public event Action<float[], int>? SpectrumUpdated;
     public event Action<AudioCaptureState, string>? StateChanged;
     public event Action<int>? AvailableChannelsChanged;
+
+    internal void SetSpectrumGain(SpectrumGainMode mode, int manualGainDb, int autoMaxGainDb) =>
+        Volatile.Write(ref _spectrumGainConfiguration,
+            new SpectrumGainConfiguration(mode, manualGainDb, autoMaxGainDb));
 
     public AudioCaptureSnapshot GetSnapshot() => new(
         _state,
@@ -175,6 +181,7 @@ internal sealed class AudioSpectrumService : IDisposable
             Array.Clear(_fftInput, 0, _fftInput.Length);
             Array.Clear(_fftOutput, 0, _fftOutput.Length);
             Array.Clear(_smoothed, 0, _smoothed.Length);
+            _spectrumGainProcessor.Reset();
             Interlocked.Exchange(ref _lastPcmTimestamp, 0);
             Interlocked.Exchange(ref _lastFftTimestamp, 0);
         }
@@ -415,7 +422,10 @@ internal sealed class AudioSpectrumService : IDisposable
             _smoothed[i] = _smoothed[i] * 0.72f + db * 0.28f;
             spectrum[i] = _smoothed[i];
         }
-        Interlocked.Exchange(ref _lastFftTimestamp, Stopwatch.GetTimestamp());
+        var timestamp = Stopwatch.GetTimestamp();
+        _spectrumGainProcessor.Apply(
+            spectrum, Volatile.Read(ref _spectrumGainConfiguration), timestamp);
+        Interlocked.Exchange(ref _lastFftTimestamp, timestamp);
         SpectrumUpdated?.Invoke(spectrum, _sampleRate);
     }
 
@@ -487,6 +497,7 @@ internal sealed class AudioSpectrumService : IDisposable
             Array.Clear(_fftInput, 0, _fftInput.Length);
             Array.Clear(_fftOutput, 0, _fftOutput.Length);
             Array.Clear(_smoothed, 0, _smoothed.Length);
+            _spectrumGainProcessor.Reset();
         }
         var resetCount = Interlocked.Increment(ref _bufferResetCount);
         if (TryMarkLog(ref _lastBufferResetLogTimestamp, TimeSpan.FromSeconds(5)))
