@@ -40,7 +40,6 @@ public static class LanguageService
         ("DisableEncoderTuningForDataU", "Wyłącz zmianę częstotliwości enkoderem dla DATA-U", "Disable encoder frequency changes for DATA-U"),
         ("EncoderOsdEnabled", "Pokazuj OSD enkodera", "Show encoder OSD"),
         ("TuningSpectrumEnabled", "Pokazuj widmo podczas strojenia", "Show spectrum while tuning"),
-        ("TuningOsdShortcutHint", "Domyślnie Win + Shift. Skrót uruchamia się po zwolnieniu kombinacji; dodatkowy klawisz lub obrót enkodera anuluje wyzwolenie.", "Default: Win + Shift. The shortcut fires when the combination is released; pressing another key or turning the encoder cancels it."),
         ("RestoreDefault", "Domyślne", "Default"),
         ("TuningAudioInputDevice", "Urządzenie wejściowe audio", "Audio input device"),
         ("TuningOsdDuration", "Czas wyświetlania ramki strojenia (1–60 s)", "Tuning frame display time (1–60 s)"),

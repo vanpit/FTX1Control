@@ -35,8 +35,7 @@ internal sealed class CallsignSerialSettingsStore
 
         var settings = JsonSerializer.Deserialize<CallsignSerialSettings>(json);
         if (settings is null || (settings.PortName is not null
-            && !Regex.IsMatch(settings.PortName, @"\ACOM[0-9]+\z", RegexOptions.IgnoreCase))
-            || settings.BaudRate <= 0)
+            && !Regex.IsMatch(settings.PortName, @"\ACOM[0-9]+\z", RegexOptions.IgnoreCase)))
             throw new InvalidDataException("Invalid callsign serial settings.");
         return settings;
     }

@@ -635,7 +635,8 @@
                     </StackPanel>
                     <Button.Flyout>
                         <Flyout Placement="BottomEdgeAlignedRight" FlyoutPresenterClasses="settings-popup">
-                            <ScrollViewer Width="360" MaxHeight="600" VerticalScrollBarVisibility="Auto">
+                            <ScrollViewer x:Name="SettingsScrollViewer" Width="360" MaxHeight="600" VerticalScrollBarVisibility="Auto"
+                                          HorizontalScrollBarVisibility="Disabled">
                             <StackPanel Spacing="10" Margin="0,0,12,0">
                                 <CheckBox Content="{DynamicResource AlwaysOnTop}" IsChecked="{Binding IsAlwaysOnTop, Mode=TwoWay}" />
                                 <CheckBox Content="{DynamicResource CloseAfterPowerOff}" IsChecked="{Binding CloseAfterPowerOff, Mode=TwoWay}" />
@@ -687,7 +688,7 @@
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Spacing="4">
                                         <TextBlock Text="{DynamicResource BaudRateLabel}" FontSize="10" FontWeight="Bold" />
-                                        <ComboBox ItemsSource="{Binding BaudRates}" SelectedItem="{Binding SelectedCallsignBaudRate, Mode=TwoWay}" HorizontalAlignment="Stretch" />
+                                        <ComboBox ItemsSource="{Binding CallsignSerialBaudRates}" SelectedItem="{Binding SelectedCallsignBaudRate, Mode=TwoWay}" HorizontalAlignment="Stretch" />
                                     </StackPanel>
                                 </Grid>
                                 <Button Classes="detector" Content="{DynamicResource DisableCallsignDisplay}" Command="{Binding DisableCallsignSerialCommand}" />
@@ -711,12 +712,14 @@
                                     <ItemsControl.ItemTemplate>
                                         <DataTemplate x:DataType="vm:EncoderModifierAssignmentViewModel">
                                             <StackPanel Spacing="4" Margin="0,0,0,8">
-                                                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
+                                                <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
                                                     <TextBlock Text="{Binding Label}" TextWrapping="Wrap" VerticalAlignment="Center" />
                                                     <Button Grid.Column="1" Classes="detector" Content="{DynamicResource AssignEncoderModifier}"
                                                             Click="OnAssignEncoderModifier" />
                                                     <Button Grid.Column="2" Classes="detector" Content="{DynamicResource ClearEncoderModifier}"
                                                             Click="OnClearEncoderModifier" />
+                                                    <Button Grid.Column="3" Classes="detector" Content="{DynamicResource RestoreDefault}"
+                                                            Click="OnResetEncoderModifier" />
                                                 </Grid>
                                                 <TextBox Text="{Binding ModifierText, Mode=OneWay}" IsReadOnly="True"
                                                          GotFocus="OnEncoderModifierGotFocus" LostFocus="OnEncoderModifierLostFocus" />
@@ -725,18 +728,17 @@
                                     </ItemsControl.ItemTemplate>
                                 </ItemsControl>
                                 <StackPanel Spacing="4" Margin="0,0,0,8" DataContext="{Binding TuningOsdShortcutAssignment}">
-                                    <TextBlock Text="{Binding Label}" TextWrapping="Wrap" />
-                                    <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
-                                        <TextBox x:Name="TuningOsdShortcutField" Text="{Binding ModifierText, Mode=OneWay}" IsReadOnly="True"
-                                                 GotFocus="OnEncoderModifierGotFocus" LostFocus="OnEncoderModifierLostFocus" />
+                                    <Grid x:Name="TuningOsdShortcutActions" ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+                                        <TextBlock x:Name="TuningOsdShortcutLabel" Text="{Binding Label}" TextWrapping="Wrap" VerticalAlignment="Center" />
                                         <Button Grid.Column="1" Classes="detector" Content="{DynamicResource AssignEncoderModifier}"
                                                 x:Name="AssignTuningOsdShortcutButton" Click="OnAssignEncoderModifier" />
                                         <Button Grid.Column="2" Classes="detector" Content="{DynamicResource ClearEncoderModifier}"
                                                 x:Name="ClearTuningOsdShortcutButton" Click="OnClearEncoderModifier" />
                                         <Button Grid.Column="3" Classes="detector" Content="{DynamicResource RestoreDefault}"
-                                                x:Name="ResetTuningOsdShortcutButton" Click="OnResetTuningOsdShortcut" />
+                                                x:Name="ResetTuningOsdShortcutButton" Click="OnResetEncoderModifier" />
                                     </Grid>
-                                    <TextBlock Text="{DynamicResource TuningOsdShortcutHint}" TextWrapping="Wrap" FontSize="11" />
+                                    <TextBox x:Name="TuningOsdShortcutField" Text="{Binding ModifierText, Mode=OneWay}" IsReadOnly="True"
+                                             GotFocus="OnEncoderModifierGotFocus" LostFocus="OnEncoderModifierLostFocus" />
                                 </StackPanel>
                                 <TextBlock Text="{Binding EncoderModifiersError}" IsVisible="{Binding HasEncoderModifiersError}" Foreground="#E74C3C" TextWrapping="Wrap" />
                                 <Border Height="1" Background="#40515D" />

@@ -525,6 +525,35 @@ foreach (var sendDatagram in new[] { false, true })
 }
 
 {
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    SerialPort.RejectedBaudRate = null;
+    using var display = new CallsignSerialConnection();
+    var errors = new ConcurrentQueue<string>();
+    display.ErrorChanged += errors.Enqueue;
+    display.Update("COM12", 3_000_000, "K1ABC", 7_100_000);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length == 4);
+    var highSpeedPort = SerialPort.Last;
+    Assert(highSpeedPort.BaudRate == 3_000_000 && highSpeedPort.Parity == Parity.None
+        && highSpeedPort.DataBits == 8 && highSpeedPort.StopBits == StopBits.One,
+        "The selected 3000000 baud rate was not opened with 8N1.");
+
+    display.Update("COM12", 115200, "K1ABC", 7_100_000);
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, highSpeedPort)
+        && SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length == 4);
+    Assert(SerialPort.Last.BaudRate == 115200,
+        "Changing the display baud rate did not reconnect using 115200.");
+
+    SerialPort.RejectedBaudRate = 3_000_000;
+    display.Update("COM12", 3_000_000, "K1ABC", 7_100_000);
+    await WaitFor(() => errors.Any(error => error.Contains("3000000 baud", StringComparison.Ordinal)));
+    Assert(errors.Any(error => error.Contains("sterownik może nie obsługiwać tej prędkości", StringComparison.Ordinal)),
+        "A driver rejection at 3000000 baud did not produce a readable error.");
+    SerialPort.RejectedBaudRate = null;
+    display.Update(null, 115200, null, null);
+    SerialPort.AvailablePorts = Array.Empty<string>();
+}
+
+{
     var path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "display.json");
     var settings = new CallsignSerialSettingsStore(path);
     Assert(settings.Load() == new CallsignSerialSettings(null, 115200), "Default display settings are incorrect.");

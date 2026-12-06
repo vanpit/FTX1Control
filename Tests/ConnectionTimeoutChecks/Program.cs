@@ -130,6 +130,70 @@ if (args.Contains("--cat-polling-only"))
     return;
 }
 
+if (args.Contains("--callsign-baud-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var storeType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.CallsignSerialSettingsStore")!;
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"));
+    var settingsPath = Path.Combine(directory, "display.json");
+    object CreateStore() => Activator.CreateInstance(storeType, settingsPath)!;
+    int ReadSavedBaud(object store)
+    {
+        var savedSettings = storeType.GetMethod("Load")!.Invoke(store, null)!;
+        return (int)savedSettings.GetType().GetProperty("BaudRate")!.GetValue(savedSettings)!;
+    }
+
+    Directory.CreateDirectory(directory);
+    try
+    {
+        var store = CreateStore();
+        var model = CreateModelWithCallsignStore(store);
+        Assert(model.CallsignSerialBaudRates.SequenceEqual(new[] { "115200", "3000000" })
+            && model.SelectedCallsignBaudRate == "115200",
+            "The display baud-rate choices or default are incorrect.");
+        model.SelectedCallsignBaudRate = "3000000";
+        Assert(ReadSavedBaud(store) == 3000000, "The 3000000 baud setting was not saved.");
+        model.SelectedCallsignBaudRate = "9600";
+        Assert(model.SelectedCallsignBaudRate == "3000000" && model.HasCallsignSerialSettingsError,
+            "An unsupported display baud rate was accepted without an error.");
+        model.SelectedCallsignBaudRate = "115200";
+        Assert(model.SelectedCallsignBaudRate == "115200" && !model.HasCallsignSerialSettingsError
+            && ReadSavedBaud(store) == 115200,
+            "The 115200 baud setting was not saved or did not clear the validation error.");
+        model.SelectedCallsignBaudRate = "3000000";
+        Assert(ReadSavedBaud(store) == 3000000, "The 3000000 baud setting was not saved.");
+        model.Dispose();
+
+        var restoredModel = CreateModelWithCallsignStore(CreateStore());
+        Assert(restoredModel.SelectedCallsignBaudRate == "3000000",
+            "The 3000000 baud setting was not restored.");
+        restoredModel.SelectedCallsignBaudRate = "115200";
+        Assert(ReadSavedBaud(CreateStore()) == 115200,
+            "The 115200 baud setting was not saved from the restored 3000000 baud setting.");
+        restoredModel.Dispose();
+        var restoredDefaultModel = CreateModelWithCallsignStore(CreateStore());
+        Assert(restoredDefaultModel.SelectedCallsignBaudRate == "115200",
+            "The 115200 baud setting was not restored.");
+        restoredDefaultModel.Dispose();
+
+        foreach (var legacyBaudRate in new[] { 9600, 0 })
+        {
+            File.WriteAllText(settingsPath, $"{{\"PortName\":null,\"BaudRate\":{legacyBaudRate}}}");
+            var legacyStore = CreateStore();
+            var legacyModel = CreateModelWithCallsignStore(legacyStore);
+            Assert(legacyModel.SelectedCallsignBaudRate == "115200" && ReadSavedBaud(legacyStore) == 115200,
+                $"Legacy display baud rate {legacyBaudRate} was not migrated to 115200.");
+            legacyModel.Dispose();
+        }
+    }
+    finally
+    {
+        if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+    }
+    Console.WriteLine("Callsign display baud-rate checks passed.");
+    return;
+}
+
 if (args.Contains("--pinned-ui-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -1728,6 +1792,7 @@ if (args.Contains("--encoder-modifiers-only"))
             var actual = (int?)powerTarget.Invoke(null, new object[] { current, maximum, direction });
             Assert(actual == expected, $"Unexpected encoder power target for {current} W, limit {maximum} W, direction {direction}: {actual}.");
         }
+        window.Width = window.MinWidth;
         window.Show();
         var settingsButton = window.FindControl<Button>("SettingsButton")!;
         ((Flyout)settingsButton.Flyout!).ShowAt(settingsButton);
@@ -1742,30 +1807,60 @@ if (args.Contains("--encoder-modifiers-only"))
             && fields[3].Text == "Alt + Shift" && fields[4].Text == "Ctrl + Shift",
             "Default modifier assignments were not displayed.");
         var shortcutField = window.FindControl<TextBox>("TuningOsdShortcutField")!;
+        var shortcutActions = window.FindControl<Grid>("TuningOsdShortcutActions")!;
+        var shortcutLabel = window.FindControl<TextBlock>("TuningOsdShortcutLabel")!;
+        var settingsScrollViewer = window.FindControl<ScrollViewer>("SettingsScrollViewer");
         var shortcutClearButton = window.FindControl<Button>("ClearTuningOsdShortcutButton")!;
         var shortcutResetButton = window.FindControl<Button>("ResetTuningOsdShortcutButton")!;
-        Assert(shortcutField.Text == "Shift + Windows",
+        var shortcutAssignButton = window.FindControl<Button>("AssignTuningOsdShortcutButton")!;
+        var defaultButtons = items.GetVisualDescendants().OfType<Button>()
+            .Where(button => (string?)button.Content == "Domyślne").ToArray();
+        Assert(shortcutField.Text == "Win + Shift",
             "The default tuning OSD shortcut was not Win+Shift.");
+        Assert(defaultButtons.Length == 5 && shortcutResetButton.Content?.ToString() == "Domyślne",
+            "A default button was not displayed for every encoder modifier assignment.");
+        Assert(ReferenceEquals(shortcutLabel.Parent, shortcutActions)
+            && ReferenceEquals(shortcutAssignButton.Parent, shortcutActions)
+            && ReferenceEquals(shortcutClearButton.Parent, shortcutActions)
+            && ReferenceEquals(shortcutResetButton.Parent, shortcutActions)
+            && shortcutLabel.Bounds.Right <= shortcutAssignButton.Bounds.Left
+            && shortcutAssignButton.Bounds.Right <= shortcutClearButton.Bounds.Left
+            && shortcutClearButton.Bounds.Right <= shortcutResetButton.Bounds.Left
+            && shortcutField.Bounds.Y > shortcutActions.Bounds.Y
+            && shortcutField.Bounds.Width >= shortcutActions.Bounds.Width
+            && settingsScrollViewer?.HorizontalScrollBarVisibility == ScrollBarVisibility.Disabled,
+            "The tuning shortcut row was clipped, horizontally arranged, or inconsistent at minimum window width.");
+        var defaultFlags = new[] { 8, 10, 12, 8, 14 };
+        var defaultTexts = new[] { "Alt", "Ctrl", "Ctrl + Alt", "Alt + Shift", "Ctrl + Shift" };
+        for (var index = 0; index < defaultButtons.Length; index++)
+        {
+            Candidate(index, defaultFlags[index]);
+            Assign(index);
+            Assert(!model.HasEncoderModifiersError, $"Custom test modifier {index} could not be assigned.");
+            defaultButtons[index].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(model.EncoderModifierAssignments[index].ModifierText == defaultTexts[index],
+                $"The default button did not restore encoder modifier assignment {index}.");
+        }
         var shortcutAssignment = model.TuningOsdShortcutAssignment;
         updateCandidate.Invoke(shortcutAssignment, new[] { Enum.ToObject(modifierType, 10) });
         assign.Invoke(shortcutAssignment, null);
-        Assert(!model.HasEncoderModifiersError && shortcutField.Text == "Ctrl + Windows",
+        Assert(!model.HasEncoderModifiersError && shortcutField.Text == "Ctrl + Win",
             "A custom tuning OSD shortcut could not be assigned.");
         var shortcutReload = CreateModelWithStores(null, store);
         try
         {
-            Assert(shortcutReload.TuningOsdShortcutAssignment.ModifierText == "Ctrl + Windows",
+            Assert(shortcutReload.TuningOsdShortcutAssignment.ModifierText == "Ctrl + Win",
                 "The custom tuning OSD shortcut was not persisted.");
         }
         finally { shortcutReload.Dispose(); }
         shortcutClearButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Assert(shortcutField.Text == "Brak", "The tuning OSD shortcut could not be disabled.");
         shortcutResetButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Assert(shortcutField.Text == "Shift + Windows",
+        Assert(shortcutField.Text == "Win + Shift",
             "The tuning OSD shortcut could not be restored to Win+Shift.");
         updateCandidate.Invoke(shortcutAssignment, new[] { Enum.ToObject(modifierType, 4) });
         assign.Invoke(shortcutAssignment, null);
-        Assert(model.HasEncoderModifiersError && shortcutField.Text == "Shift + Windows",
+        Assert(model.HasEncoderModifiersError && shortcutField.Text == "Win + Shift",
             "A tuning OSD shortcut conflicting with an encoder function was accepted.");
         shortcutResetButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         shortcutClearButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -1788,7 +1883,7 @@ if (args.Contains("--encoder-modifiers-only"))
         Assert(captureTimer.IsEnabled, "Modifier capture did not start on focus.");
         pressedKeys.UnionWith(new[] { 0x11, 0x5C });
         capture.Invoke(window, null);
-        Assert(fields[0].Text == "Ctrl + Windows", "The focused field did not show the current combination.");
+        Assert(fields[0].Text == "Ctrl + Win", "The focused field did not show the current combination.");
         buttons[0].Focus();
         Assert(!captureTimer.IsEnabled && fields[0].Text == "Alt",
             "Modifier capture did not stop or restore the saved combination on focus loss.");
@@ -1809,14 +1904,14 @@ if (args.Contains("--encoder-modifiers-only"))
         fields[0].Focus();
         pressedKeys.UnionWith(new[] { 0x11, 0x5C });
         capture.Invoke(window, null);
-        Assert(fields[0].Text == "Ctrl + Windows", "Held modifiers were not shown in the field.");
+        Assert(fields[0].Text == "Ctrl + Win", "Held modifiers were not shown in the field.");
         Assert(Step(false, true, false, true) == 0, "A preview changed the active assignment.");
         buttons[0].Focus();
         buttons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         pressedKeys.Clear();
         Assert(!model.HasEncoderModifiersError && File.Exists(settingsPath)
             && Step(false, true, false, true) == 3000 && Step(true, false, false, false) == 0,
-            "Assign did not save and apply Ctrl+Windows to fast tuning.");
+            "Assign did not save and apply Ctrl+Win to fast tuning.");
         Candidate(1, 9); Assign(1);
         Candidate(2, 12); Assign(2);
         Candidate(3, 8); Assign(3);
@@ -1836,7 +1931,7 @@ if (args.Contains("--encoder-modifiers-only"))
         var saved = File.ReadAllText(settingsPath);
         Candidate(3, 10); Assign(3);
         Assert(model.HasEncoderModifiersError && File.ReadAllText(settingsPath) == saved
-            && model.EncoderModifierAssignments[3].ModifierText == "Windows",
+            && model.EncoderModifierAssignments[3].ModifierText == "Win",
             "A duplicate assignment replaced a saved combination.");
         model.EncoderNormalStepHz = "750";
         model.SaveEncoderTuningSettingsCommand.Execute(null);
@@ -1846,7 +1941,7 @@ if (args.Contains("--encoder-modifiers-only"))
         try
         {
             Assert(restored.EncoderModifierAssignments.Select(item => item.ModifierText).SequenceEqual(
-                new[] { "Ctrl + Windows", "Shift + Windows", "Alt + Windows", "Windows", "Ctrl + Alt + Shift + Windows" })
+                new[] { "Ctrl + Win", "Win + Shift", "Alt + Win", "Win", "Ctrl + Alt + Win + Shift" })
                 && restored.TuningOsdShortcutAssignment.ModifierText == "Brak"
                 && (int)step.Invoke(restored, new object[] { false, false, false, false })! == 750,
                 "Saved steps and modifier assignments were not restored.");
@@ -1938,7 +2033,7 @@ if (args.Contains("--encoder-modifiers-only"))
         {
             Assert(!cleared.HasEncoderTuningSettingsError
                 && cleared.EncoderModifierAssignments.Select(item => item.ModifierText).SequenceEqual(
-                    new[] { "Brak", "Brak", "Ctrl + Windows", "Windows", "Ctrl + Alt + Shift + Windows" })
+                    new[] { "Brak", "Brak", "Ctrl + Win", "Win", "Ctrl + Alt + Win + Shift" })
                 && (int)step.Invoke(cleared, new object[] { false, false, false, false })! == 800,
                 "Cleared assignments or remaining settings were not restored.");
         }
@@ -2008,7 +2103,7 @@ if (args.Contains("--encoder-settings-only"))
             Assert(legacy.EncoderShiftStepHz == "3000" && legacy.EncoderNormalStepHz == "250"
                 && legacy.EncoderAltStepHz == "5" && legacy.EncoderControlStepHz == "25"
                 && !legacy.DisableEncoderTuningForDataU && legacy.EncoderOsdEnabled && legacy.EncoderResolutionDivider == 100
-                && legacy.TuningOsdShortcutAssignment.ModifierText == "Shift + Windows"
+                && legacy.TuningOsdShortcutAssignment.ModifierText == "Win + Shift"
                 && Step(legacy, false, true) == 25 && Step(legacy, true, true) == 5,
                 "Existing encoder step values were not retained.");
         }

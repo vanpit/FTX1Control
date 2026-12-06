@@ -342,12 +342,24 @@ internal sealed class CallsignSerialConnection : IDisposable
                         }
                         else
                         {
-                            port = new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One)
+                            try
                             {
-                                ReadTimeout = DeviceIdReadTimeoutMilliseconds,
-                                WriteTimeout = 1000
-                            };
-                            port.Open();
+                                port = new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One)
+                                {
+                                    ReadTimeout = DeviceIdReadTimeoutMilliseconds,
+                                    WriteTimeout = 1000
+                                };
+                                port.Open();
+                            }
+                            catch (Exception exception) when (baudRate == 3000000
+                                && exception is IOException or UnauthorizedAccessException
+                                    or InvalidOperationException or ArgumentException
+                                    or System.ComponentModel.Win32Exception)
+                            {
+                                throw new InvalidOperationException(
+                                    $"Nie można otworzyć portu wyświetlacza przy 3000000 baud; sterownik może nie obsługiwać tej prędkości. {exception.Message}",
+                                    exception);
+                            }
                             VerifyDeviceIdentity(port);
                             SetConnectionState(ref isConnected, true);
                             lastSent = null;

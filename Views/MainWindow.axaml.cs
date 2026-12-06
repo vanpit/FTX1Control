@@ -194,10 +194,10 @@ public partial class MainWindow : Window
             assignment.Clear();
     }
 
-    private void OnResetTuningOsdShortcut(object? sender, RoutedEventArgs e)
+    private void OnResetEncoderModifier(object? sender, RoutedEventArgs e)
     {
         if (sender is Button { DataContext: EncoderModifierAssignmentViewModel assignment })
-            assignment.ResetDefault(EncoderModifiers.Windows | EncoderModifiers.Shift);
+            assignment.ResetDefault();
     }
 
     private void UpdateFrequencyCursors(MainViewModel viewModel)

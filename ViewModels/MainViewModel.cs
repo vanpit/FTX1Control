@@ -1123,21 +1123,27 @@ public partial class MainViewModel : ViewModelBase
             Trace.TraceError($"Unable to read encoder tuning settings: {exception}");
             EncoderTuningSettingsError = $"Nie można odczytać ustawień strojenia enkodera: {exception.Message}";
         }
+        var defaultEncoderTuningSettings = new EncoderTuningSettings();
         EncoderModifierAssignments = new[]
         {
             new EncoderModifierAssignmentViewModel("Strojenie szybkie", "Fast tuning", _encoderTuningSettings.FastModifiers,
+                defaultEncoderTuningSettings.FastModifiers,
                 value => AssignEncoderModifiers(EncoderAction.Fast, value),
                 () => SaveEncoderModifiers(EncoderAction.Fast, EncoderModifiers.None)),
             new EncoderModifierAssignmentViewModel("Strojenie wolne", "Slow tuning", _encoderTuningSettings.SlowModifiers,
+                defaultEncoderTuningSettings.SlowModifiers,
                 value => AssignEncoderModifiers(EncoderAction.Slow, value),
                 () => SaveEncoderModifiers(EncoderAction.Slow, EncoderModifiers.None)),
             new EncoderModifierAssignmentViewModel("Strojenie precyzyjne", "Fine tuning", _encoderTuningSettings.FineModifiers,
+                defaultEncoderTuningSettings.FineModifiers,
                 value => AssignEncoderModifiers(EncoderAction.Fine, value),
                 () => SaveEncoderModifiers(EncoderAction.Fine, EncoderModifiers.None)),
             new EncoderModifierAssignmentViewModel("Głośność MAIN", "MAIN volume", _encoderTuningSettings.MainVolumeModifiers,
+                defaultEncoderTuningSettings.MainVolumeModifiers,
                 value => AssignEncoderModifiers(EncoderAction.MainVolume, value),
                 () => SaveEncoderModifiers(EncoderAction.MainVolume, EncoderModifiers.None)),
             new EncoderModifierAssignmentViewModel("Głośność SUB", "SUB volume", _encoderTuningSettings.SubVolumeModifiers,
+                defaultEncoderTuningSettings.SubVolumeModifiers,
                 value => AssignEncoderModifiers(EncoderAction.SubVolume, value),
                 () => SaveEncoderModifiers(EncoderAction.SubVolume, EncoderModifiers.None))
         };
@@ -1155,6 +1161,7 @@ public partial class MainViewModel : ViewModelBase
             "Skrót wyświetlania ramki strojenia",
             "Show tuning frame shortcut",
             _tuningOsdShortcutModifiers,
+            defaultEncoderTuningSettings.TuningOsdShortcutModifiers,
             AssignTuningOsdShortcut,
             () => AssignTuningOsdShortcut(EncoderModifiers.None));
         try

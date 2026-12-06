@@ -8,6 +8,7 @@ public sealed class EncoderModifierAssignmentViewModel : ViewModelBase
 {
     private readonly string _polishLabel;
     private readonly string _englishLabel;
+    private readonly EncoderModifiers _defaultModifiers;
     private readonly Func<EncoderModifiers, bool> _assign;
     private readonly Func<bool> _clear;
     private EncoderModifiers _saved;
@@ -15,10 +16,12 @@ public sealed class EncoderModifierAssignmentViewModel : ViewModelBase
     private bool _isCapturing;
 
     internal EncoderModifierAssignmentViewModel(string polishLabel, string englishLabel,
-        EncoderModifiers saved, Func<EncoderModifiers, bool> assign, Func<bool> clear)
+        EncoderModifiers saved, EncoderModifiers defaultModifiers,
+        Func<EncoderModifiers, bool> assign, Func<bool> clear)
     {
         _polishLabel = polishLabel;
         _englishLabel = englishLabel;
+        _defaultModifiers = defaultModifiers;
         _assign = assign;
         _clear = clear;
         _saved = _candidate = saved;
@@ -33,8 +36,8 @@ public sealed class EncoderModifierAssignmentViewModel : ViewModelBase
             var names = new List<string>();
             if ((displayed & EncoderModifiers.Control) != 0) names.Add("Ctrl");
             if ((displayed & EncoderModifiers.Alt) != 0) names.Add("Alt");
+            if ((displayed & EncoderModifiers.Windows) != 0) names.Add("Win");
             if ((displayed & EncoderModifiers.Shift) != 0) names.Add("Shift");
-            if ((displayed & EncoderModifiers.Windows) != 0) names.Add("Windows");
             return names.Count == 0 ? (LanguageService.IsEnglish ? "None" : "Brak") : string.Join(" + ", names);
         }
     }
@@ -52,9 +55,9 @@ public sealed class EncoderModifierAssignmentViewModel : ViewModelBase
         OnPropertyChanged(nameof(ModifierText));
     }
 
-    internal void ResetDefault(EncoderModifiers defaultValue)
+    internal void ResetDefault()
     {
-        _candidate = defaultValue;
+        _candidate = _defaultModifiers;
         Assign();
     }
 

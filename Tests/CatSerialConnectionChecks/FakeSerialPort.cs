@@ -23,15 +23,22 @@ public sealed class SerialPort : IDisposable
     {
         PortName = name;
         BaudRate = rate;
+        Parity = parity;
+        DataBits = bits;
+        StopBits = stopBits;
         Last = this;
     }
     public static SerialPort Last { get; private set; } = null!;
     public static string[] AvailablePorts { get; set; } = Array.Empty<string>();
+    public static int? RejectedBaudRate { get; set; }
     public static byte[]? DeviceIdResponse { get; set; } =
         new byte[] { 0xA5, 0x01, 0x84, 0x14, 0x54, 0x41, 0x4E, 0x47, 0x2D, 0x48, 0x44, 0x4D, 0x49, 0x2D, 0x52, 0x41, 0x44, 0x49, 0x4F, 0x2D, 0x54, 0x45, 0x52, 0x4D, 0xD0 };
     public static string[] GetPortNames() => AvailablePorts;
     public string PortName { get; }
     public int BaudRate { get; }
+    public Parity Parity { get; }
+    public int DataBits { get; }
+    public StopBits StopBits { get; }
     public Handshake Handshake { get; set; }
     public bool DtrEnable { get; set; }
     public bool RtsEnable { get; set; }
@@ -44,7 +51,12 @@ public sealed class SerialPort : IDisposable
     public byte[][] ByteWrites { get { lock (_gate) return _byteWrites.ToArray(); } }
     public event SerialDataReceivedEventHandler? DataReceived;
 
-    public void Open() => IsOpen = true;
+    public void Open()
+    {
+        if (BaudRate == RejectedBaudRate)
+            throw new ArgumentOutOfRangeException(nameof(BaudRate), "The driver rejected this baud rate.");
+        IsOpen = true;
+    }
     public void Dispose() => IsOpen = false;
 
     public void Write(string value)

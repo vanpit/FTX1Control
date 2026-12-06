@@ -101,6 +101,7 @@ public partial class MainViewModel
         IsCallsignSerialConnected ? "FTX-1 + TERM" : "FTX-1";
 
     public ObservableCollection<string> CallsignSerialPorts { get; } = new();
+    public IReadOnlyList<string> CallsignSerialBaudRates { get; } = new[] { "115200", "3000000" };
     public string? SelectedCallsignPort
     {
         get => _selectedCallsignPort;
@@ -116,7 +117,13 @@ public partial class MainViewModel
         get => _selectedCallsignBaudRate;
         set
         {
-            if (value is not null && SetProperty(ref _selectedCallsignBaudRate, value))
+            if (value is null) return;
+            if (!CallsignSerialBaudRates.Contains(value))
+            {
+                CallsignSerialSettingsError = "Nieobsługiwana prędkość portu wyświetlacza.";
+                return;
+            }
+            if (SetProperty(ref _selectedCallsignBaudRate, value))
                 SaveAndUpdateCallsignSerial();
         }
     }
@@ -148,11 +155,12 @@ public partial class MainViewModel
         _callsignSerial.ConnectionStateChanged += OnCallsignSerialConnectionStateChanged;
         MainPinnedFrequencies.CollectionChanged += OnMainPinnedFrequenciesChanged;
         SubPinnedFrequencies.CollectionChanged += OnSubPinnedFrequenciesChanged;
+        var migrateBaudRate = false;
         try
         {
             var settings = _callsignSerialSettingsStore.Load();
-            var baud = settings.BaudRate.ToString(CultureInfo.InvariantCulture);
-            if (!BaudRates.Contains(baud)) throw new InvalidDataException("Unsupported saved baud rate.");
+            var savedBaud = settings.BaudRate.ToString(CultureInfo.InvariantCulture);
+            var baud = CallsignSerialBaudRates.Contains(savedBaud) ? savedBaud : "115200";
             var prefixColor = CallsignColors.FirstOrDefault(color => color.Value == settings.PrefixColor);
             var digitsColor = CallsignColors.FirstOrDefault(color => color.Value == settings.DigitsColor);
             var suffixColor = CallsignColors.FirstOrDefault(color => color.Value == settings.SuffixColor);
@@ -170,6 +178,7 @@ public partial class MainViewModel
             _frequencyColor = frequencyColor;
             _tuneColor = tuneColor;
             _tuneFrequencyColor = tuneFrequencyColor;
+            migrateBaudRate = baud != savedBaud;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
             or SecurityException or JsonException)
@@ -179,7 +188,8 @@ public partial class MainViewModel
         }
         _callsignSerialInitialized = true;
         RefreshCallsignSerialPorts();
-        UpdateCallsignSerial();
+        if (migrateBaudRate) SaveAndUpdateCallsignSerial();
+        else UpdateCallsignSerial();
     }
 
     public void RefreshCallsignSerialPorts()
