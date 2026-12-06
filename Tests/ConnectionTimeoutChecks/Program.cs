@@ -626,6 +626,15 @@ if (args.Contains("--encoder-keyboard-native-only"))
     {
         attach.Invoke(null, new object[] { window });
         Assert((bool)isRegistered.GetValue(null)!, "Background keyboard input registration failed.");
+        var escapeEvent = tracker.GetEvent("EscapePressed", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var escapeCount = 0;
+        Action escapeHandler = () => escapeCount++;
+        escapeEvent.GetAddMethod(true)!.Invoke(null, new object[] { escapeHandler });
+        updateKeyState.Invoke(null, new object[] { 0x1B, true });
+        updateKeyState.Invoke(null, new object[] { 0x1B, true });
+        updateKeyState.Invoke(null, new object[] { 0x1B, false });
+        Assert(escapeCount == 1, "Escape did not emit exactly one KeyDown event.");
+        escapeEvent.GetRemoveMethod(true)!.Invoke(null, new object[] { escapeHandler });
         updateKeyState.Invoke(null, new object[] { 0xA2, true });
         Assert((bool)isGlobalKeyPressed.Invoke(null, new object[] { 0x11 })!,
             "The encoder did not read the tracked background Ctrl state.");
@@ -2126,7 +2135,16 @@ if (args.Contains("--encoder-settings-only"))
         var directory = Path.GetDirectoryName(settingsPath)!;
         if (Directory.Exists(directory)) Directory.Delete(directory);
     }
-    Console.WriteLine("Encoder tuning settings checks passed.");
+    var assembly = typeof(MainViewModel).Assembly;
+    var widthMethod = typeof(MainViewModel).GetMethod("GetWidthHz",
+        System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+    Assert((int?)widthMethod.Invoke(null, new object?[] { 20, '2' }) == 3000,
+        "USB WIDTH code 20 did not map to 3000 Hz.");
+    Assert((int?)widthMethod.Invoke(null, new object?[] { 0, '2' }) == 3000,
+        "Unread/default USB WIDTH was not kept distinct from a false zero-width state.");
+    Assert((int?)widthMethod.Invoke(null, new object?[] { 5, '3' }) == 200,
+        "CW WIDTH code mapping changed incorrectly.");
+    Console.WriteLine("Encoder tuning settings and WIDTH mapping checks passed.");
     return;
 }
 

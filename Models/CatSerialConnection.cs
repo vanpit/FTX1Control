@@ -33,6 +33,16 @@ public readonly record struct CatCommunicationSnapshot(
     public double MaximumResponseMilliseconds { get; init; }
 }
 
+public readonly record struct ReceiverFilterCatState(
+    int WidthCode,
+    int ShiftHz,
+    bool NotchEnabled,
+    int? NotchHz,
+    bool ContourEnabled,
+    int? ContourFrequencyHz,
+    decimal? ContourLevelDb = null,
+    int? ContourWidthCode = null);
+
 public sealed class CatSerialConnection : IDisposable
 {
     private readonly CatDiagnosticsService _diagnostics;
@@ -701,6 +711,183 @@ public sealed class CatSerialConnection : IDisposable
             && response.StartsWith($"{command}0", StringComparison.OrdinalIgnoreCase)
             && int.TryParse(response.AsSpan(3, digits), NumberStyles.None, CultureInfo.InvariantCulture, out level)
             && level is >= 0 and <= 10;
+    }
+
+    public ReceiverFilterCatState ReadReceiverFilterState(int vfo)
+    {
+        if (vfo is not (0 or 1))
+            throw new ArgumentOutOfRangeException(nameof(vfo));
+
+        lock (_sync)
+        {
+            var widthResponse = Query($"SH{vfo};");
+            if (!TryParseWidth(widthResponse, vfo, out var widthCode))
+                throw new InvalidDataException($"Unexpected CAT WIDTH response: {widthResponse};");
+
+            var shiftResponse = Query($"IS{vfo};");
+            if (!TryParseIfShift(shiftResponse, vfo, out var shiftHz))
+                throw new InvalidDataException($"Unexpected CAT IF SHIFT response: {shiftResponse};");
+
+            var notchResponse = Query($"BP{vfo}0;");
+            if (!TryParseManualNotch(notchResponse, vfo, out var notchEnabled, out var notchHz))
+                throw new InvalidDataException($"Unexpected CAT NOTCH response: {notchResponse};");
+
+            if (notchEnabled)
+            {
+                notchResponse = Query($"BP{vfo}1;");
+                TryParseManualNotchFrequency(notchResponse, vfo, out notchHz);
+            }
+
+            var contourResponse = Query($"CO{vfo}0;");
+            if (!TryParseContour(contourResponse, vfo, out var contourEnabled, out var contourHz))
+                throw new InvalidDataException($"Unexpected CAT CONTOUR response: {contourResponse};");
+            if (contourEnabled)
+            {
+                contourResponse = Query($"CO{vfo}1;");
+                TryParseContourFrequency(contourResponse, vfo, out contourHz);
+            }
+
+            decimal? contourLevel = null;
+            try
+            {
+                var levelResponse = Query("EX030305;");
+                if (TryParseContourLevel(levelResponse, out var level))
+                    contourLevel = level;
+            }
+            catch (Exception exception) when (exception is InvalidDataException or IOException
+                or TimeoutException or InvalidOperationException)
+            { }
+
+            int? contourWidth = null;
+            try
+            {
+                var menuWidthResponse = Query("EX030306;");
+                if (TryParseContourWidth(menuWidthResponse, out var menuWidthCode))
+                    contourWidth = menuWidthCode;
+            }
+            catch (Exception exception) when (exception is InvalidDataException or IOException
+                or TimeoutException or InvalidOperationException)
+            { }
+
+            return new ReceiverFilterCatState(widthCode, shiftHz, notchEnabled, notchHz,
+                contourEnabled, contourHz, contourLevel, contourWidth);
+        }
+    }
+
+    public static bool TryParseWidth(string response, int vfo, out int widthCode)
+    {
+        widthCode = 0;
+        return response.Length == 6
+            && response.StartsWith("SH", StringComparison.OrdinalIgnoreCase)
+            && response[2] == (char)('0' + vfo)
+            && response[3] == '0'
+            && int.TryParse(response.AsSpan(4, 2), NumberStyles.None, CultureInfo.InvariantCulture, out widthCode)
+            && widthCode is >= 0 and <= 23;
+    }
+
+    public static bool TryParseIfShift(string response, int vfo, out int shiftHz)
+    {
+        shiftHz = 0;
+        if (response.Length != 9
+            || !response.StartsWith("IS", StringComparison.OrdinalIgnoreCase)
+            || response[2] != (char)('0' + vfo)
+            || response[3] != '0'
+            || (response[4] is not '+' and not '-')
+            || !int.TryParse(response.AsSpan(5, 4), NumberStyles.None, CultureInfo.InvariantCulture, out var magnitude)
+            || magnitude is < 0 or > 1200
+            || magnitude % 20 != 0)
+            return false;
+
+        shiftHz = response[4] == '-' ? -magnitude : magnitude;
+        return true;
+    }
+
+    public static bool TryParseManualNotch(string response, int vfo, out bool enabled, out int? frequencyHz)
+    {
+        enabled = false;
+        frequencyHz = null;
+        if (response.Length != 7
+            || !response.StartsWith("BP", StringComparison.OrdinalIgnoreCase)
+            || response[2] != (char)('0' + vfo)
+            || response[3] != '0'
+            || !int.TryParse(response.AsSpan(4, 3), NumberStyles.None, CultureInfo.InvariantCulture, out var state))
+            return false;
+
+        enabled = state == 1;
+        return state is 0 or 1;
+    }
+
+    public static bool TryParseManualNotchFrequency(string response, int vfo, out int? frequencyHz)
+    {
+        frequencyHz = null;
+        if (response.Length != 7
+            || !response.StartsWith("BP", StringComparison.OrdinalIgnoreCase)
+            || response[2] != (char)('0' + vfo)
+            || response[3] != '1'
+            || !int.TryParse(response.AsSpan(4, 3), NumberStyles.None, CultureInfo.InvariantCulture, out var code)
+            || code is < 1 or > 320)
+            return false;
+
+        frequencyHz = code * 10;
+        return true;
+    }
+
+    public static bool TryParseContour(string response, int vfo, out bool enabled, out int? frequencyHz)
+    {
+        enabled = false;
+        frequencyHz = null;
+        if (response.Length != 8
+            || !response.StartsWith("CO", StringComparison.OrdinalIgnoreCase)
+            || response[2] != (char)('0' + vfo)
+            || response[3] != '0'
+            || !int.TryParse(response.AsSpan(4, 4), NumberStyles.None, CultureInfo.InvariantCulture, out var value))
+            return false;
+
+        enabled = value == 1;
+        if (enabled)
+        {
+            frequencyHz = null;
+        }
+        return value is 0 or 1;
+    }
+
+    public static bool TryParseContourFrequency(string response, int vfo, out int? frequencyHz)
+    {
+        frequencyHz = null;
+        if (response.Length != 8
+            || !response.StartsWith("CO", StringComparison.OrdinalIgnoreCase)
+            || response[2] != (char)('0' + vfo)
+            || response[3] != '1'
+            || !int.TryParse(response.AsSpan(4, 4), NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+            || value is < 10 or > 3200)
+            return false;
+
+        frequencyHz = value;
+        return true;
+    }
+
+    public static bool TryParseContourLevel(string response, out decimal level)
+    {
+        level = 0;
+        if (response.Length != 11
+            || !response.StartsWith("EX030305", StringComparison.OrdinalIgnoreCase)
+            || (response[8] is not '+' and not '-')
+            || !decimal.TryParse(response.AsSpan(8, 3),
+                NumberStyles.AllowLeadingSign | NumberStyles.AllowLeadingWhite,
+                CultureInfo.InvariantCulture, out level)
+            || level is < -40 or > 20)
+            return false;
+        return true;
+    }
+
+    public static bool TryParseContourWidth(string response, out int widthCode)
+    {
+        widthCode = 0;
+        return response.Length == 10
+            && response.StartsWith("EX030306", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(response.AsSpan(8, 2), NumberStyles.None,
+                CultureInfo.InvariantCulture, out widthCode)
+            && widthCode is >= 1 and <= 11;
     }
 
     private void SetNoiseControlLevel(string command, int level)

@@ -28,6 +28,9 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     int ResolutionDivider = 100,
     int CatTuningIntervalMilliseconds = 50,
     bool EncoderOsdEnabled = true,
+    bool TuningSpectrumEnabled = true,
+    string? AudioInputDeviceId = null,
+    int TuningOsdDurationSeconds = 10,
     int TuningResolutionDivider = 100);
 
 internal sealed class EncoderTuningSettingsStore
@@ -48,6 +51,7 @@ internal sealed class EncoderTuningSettingsStore
         && settings.ShiftHz is >= 1 and <= MaximumStepHz
         && settings.EncoderOverrideTimeoutSeconds is >= 1 and <= 10
         && settings.CatTuningIntervalMilliseconds is >= 10 and <= 1000
+        && settings.TuningOsdDurationSeconds is >= 1 and <= 60
         && settings.ResolutionDivider is >= 1 and <= 1000
         && settings.TuningResolutionDivider is >= 1 and <= 1000
         && ValidModifiers(settings);

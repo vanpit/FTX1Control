@@ -1513,7 +1513,26 @@ foreach (var isPeak in new[] { false, true })
     connection.Dispose();
 }
 
-Console.WriteLine("CAT command sequencing checks passed.");
+Assert(CatSerialConnection.TryParseWidth("SH010;", 0, out var widthCode) == false,
+    "WIDTH parser incorrectly accepted a semicolon-bearing query response.");
+Assert(CatSerialConnection.TryParseWidth("SH0008", 0, out widthCode) && widthCode == 8,
+    "WIDTH parser did not decode a valid SH MAIN response.");
+Assert(CatSerialConnection.TryParseIfShift("IS00-0400", 0, out var shiftHz) && shiftHz == -400,
+    "IF SHIFT parser did not decode a valid negative shift.");
+Assert(CatSerialConnection.TryParseManualNotch("BP00001", 0, out var notchEnabled, out _) && notchEnabled,
+    "Manual NOTCH parser did not decode ON.");
+Assert(CatSerialConnection.TryParseManualNotchFrequency("BP01195", 0, out var notchHz) && notchHz == 1950,
+    "Manual NOTCH frequency parser did not decode 10 Hz units.");
+Assert(CatSerialConnection.TryParseContour("CO000001", 0, out var contourEnabled, out _) && contourEnabled,
+    "CONTOUR parser did not decode ON.");
+Assert(CatSerialConnection.TryParseContourFrequency("CO010120", 0, out var contourHz) && contourHz == 120,
+    "CONTOUR frequency parser did not decode the frequency.");
+Assert(CatSerialConnection.TryParseContourLevel("EX030305-20", out var contourLevel) && contourLevel == -20,
+    "CONTOUR level parser did not decode a signed menu value.");
+Assert(CatSerialConnection.TryParseContourWidth("EX03030607", out var contourWidth) && contourWidth == 7,
+    "CONTOUR width parser did not decode the menu width.");
+
+Console.WriteLine("CAT command sequencing and receiver-filter parsing checks passed.");
 if (Directory.Exists(TestDiagnosticsRoot.Path))
 {
     Directory.Delete(TestDiagnosticsRoot.Path, recursive: true);

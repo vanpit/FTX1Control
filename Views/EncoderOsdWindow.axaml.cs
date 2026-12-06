@@ -9,6 +9,7 @@ namespace FTX1Control.Views;
 
 internal sealed partial class EncoderOsdWindow : Window
 {
+    private string _spectrumStatus = "Brak urządzenia audio";
     private const double HorizontalChromeWidth = 116;
     private const double InitialValueReserve = 42;
     private const double LayoutRoundingReserve = 4;
@@ -55,6 +56,14 @@ internal sealed partial class EncoderOsdWindow : Window
 
     internal void SetContent(EncoderOsdContent content, bool resizeToContent)
     {
+        if (content.IsTuning)
+        {
+            SetTuningContent(content);
+            return;
+        }
+        StandardContent.IsVisible = true;
+        TuningContent.IsVisible = false;
+        Height = 116;
         resizeToContent |= !string.Equals(FunctionName.Text, content.FunctionName, StringComparison.Ordinal);
         FunctionName.Text = content.FunctionName;
         ValueText.Text = content.Value.Text;
@@ -74,6 +83,86 @@ internal sealed partial class EncoderOsdWindow : Window
         OsdPanel.Measure(new Size(Width, Height));
         PositionOnPrimaryScreen();
     }
+
+    private void SetTuningContent(EncoderOsdContent content)
+    {
+        StandardContent.IsVisible = false;
+        TuningContent.IsVisible = true;
+        Width = 820;
+        Height = 244;
+        TuningFunctionName.Text = content.FunctionName;
+        TuningFrequencyText.Text = content.Value.Text;
+        TuningModeText.Text = content.ModeCode is char mode
+            ? GetModeLabel(mode)
+            : "—";
+
+        var filters = content.Filters;
+        WidthText.Text = filters?.WidthHz is int width
+            ? FormatWidth(width)
+            : "—";
+        ShiftText.Text = filters?.ShiftHz is int shift
+            ? $"{shift:+0;-0;0} Hz"
+            : "—";
+        NotchText.Text = filters?.NotchEnabled == true && filters.NotchHz is int notch
+            ? FormatNotch(notch)
+            : filters?.NotchEnabled == true ? "ON"
+            : filters?.NotchEnabled == false ? "OFF"
+            : "—";
+        ContourText.Text = filters?.ContourEnabled == true
+            ? (filters.ContourHz is int contour ? FormatContour(contour) : "ON")
+                + (filters.ContourLevelDb is decimal level ? $" {level:+0;-0;0} dB" : string.Empty)
+            : filters is null ? "—" : "OFF";
+        if (Spectrum != null)
+            Spectrum.SetData(null, 48000, content.ModeCode, filters, _spectrumStatus);
+        PositionOnPrimaryScreen();
+    }
+
+    internal void SetSpectrum(float[]? samples, int sampleRate, char? modeCode,
+        ReceiverFilterOsdState? filters, string? status = null)
+    {
+        if (TuningContent.IsVisible)
+        {
+            if (status is not null)
+                _spectrumStatus = status;
+            Spectrum.SetData(samples, sampleRate, modeCode, filters, _spectrumStatus);
+        }
+    }
+
+    private static string FormatWidth(int hz) =>
+        hz >= 1000
+            ? $"{hz / 1000d:0.#} kHz"
+            : $"{hz} Hz";
+
+    private static string FormatNotch(int hz) =>
+        hz >= 1000
+            ? $"{hz / 1000d:0.000} kHz"
+            : $"{hz} Hz";
+
+    private static string FormatContour(int hz) =>
+        hz >= 1000
+            ? $"{hz / 1000d:0.###} kHz"
+            : $"{hz} Hz";
+
+    private static string GetModeLabel(char modeCode) =>
+        char.ToUpperInvariant(modeCode) switch
+        {
+            '1' => "LSB",
+            '2' => "USB",
+            '3' => "CW-U",
+            '4' => "FM",
+            '5' => "AM",
+            '6' => "RTTY-L",
+            '7' => "CW-L",
+            '8' => "DATA-L",
+            '9' => "RTTY-U",
+            'A' => "DATA-FM",
+            'B' => "FM-N",
+            'C' => "DATA-U",
+            'D' => "AM-N",
+            'E' => "PSK",
+            'F' => "DATA-FM-N",
+            _ => "—"
+        };
 
     private void ConfigureContentWidths(double panelWidth)
     {

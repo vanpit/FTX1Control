@@ -125,6 +125,15 @@ public partial class MainViewModel : ViewModelBase
     private bool _encoderOsdEnabled = true;
 
     [ObservableProperty]
+    private bool _tuningSpectrumEnabled = true;
+
+    [ObservableProperty]
+    private string? _audioInputDeviceId;
+
+    [ObservableProperty]
+    private int _tuningOsdDurationSeconds = 10;
+
+    [ObservableProperty]
     private int _encoderOverrideTimeoutSeconds = 3;
     private int _encoderCatSendIntervalMilliseconds = 50;
     private long _lastEncoderCatSendTimestamp;
@@ -338,6 +347,8 @@ public partial class MainViewModel : ViewModelBase
     private long _encoderAdjustmentGeneration;
     private char? _mainModeCode;
     private char? _subModeCode;
+    private ReceiverFilterCatState? _mainFilterState;
+    private ReceiverFilterCatState? _subFilterState;
     private (bool Connected, int? Vfo, char? Mode, int? Nb, int? Dnr)? _dismissedNoiseWarning;
     private (bool Active, int? Vfo, int? Watts, int Limit)? _dismissedPowerWarning;
     private bool _mainIsMemoryMode;
@@ -571,6 +582,7 @@ public partial class MainViewModel : ViewModelBase
     public ObservableCollection<ComPortOption> AvailableComPorts { get; } = new();
     public ObservableCollection<MeterOptionViewModel> MainMeters { get; }
     public ObservableCollection<MeterOptionViewModel> SubMeters { get; }
+    public ObservableCollection<AudioInputDeviceOption> AudioInputDevices { get; }
     public ObservableCollection<PinnedFrequencyViewModel> MainPinnedFrequencies { get; } = new();
     public ObservableCollection<PinnedFrequencyViewModel> SubPinnedFrequencies { get; } = new();
     public PinnedFrequencyViewModel? MainSelectedPinnedFrequency =>
@@ -1086,6 +1098,9 @@ public partial class MainViewModel : ViewModelBase
             _encoderControlStepHz = _encoderTuningSettings.ControlHz.ToString(CultureInfo.InvariantCulture);
             _disableEncoderTuningForDataU = _encoderTuningSettings.DisableEncoderTuningForDataU;
             _encoderOsdEnabled = _encoderTuningSettings.EncoderOsdEnabled;
+            _tuningSpectrumEnabled = _encoderTuningSettings.TuningSpectrumEnabled;
+            _audioInputDeviceId = _encoderTuningSettings.AudioInputDeviceId;
+            _tuningOsdDurationSeconds = _encoderTuningSettings.TuningOsdDurationSeconds;
             _encoderOverrideTimeoutSeconds = _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException or JsonException)
@@ -1191,6 +1206,9 @@ public partial class MainViewModel : ViewModelBase
         _cat.Diagnostics.StorageError += OnCatDiagnosticsStorageError;
         MainMeters = CreateMeterOptions(0);
         SubMeters = CreateMeterOptions(1);
+        AudioInputDevices = new ObservableCollection<AudioInputDeviceOption>(
+            new[] { new AudioInputDeviceOption(string.Empty, LanguageService.TranslateStatus("Brak urządzenia")) }
+            .Concat(AudioSpectrumService.EnumerateDevices()));
         SelectedFuncKnobOption = null;
         try
         {
@@ -1314,6 +1332,43 @@ public partial class MainViewModel : ViewModelBase
         {
             Trace.TraceError($"Unable to save encoder OSD setting: {exception}");
             EncoderTuningSettingsError = $"Nie można zapisać ustawienia OSD enkodera: {exception.Message}";
+        }
+    }
+
+    partial void OnTuningSpectrumEnabledChanged(bool value)
+    {
+        var settings = _encoderTuningSettings with { TuningSpectrumEnabled = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnAudioInputDeviceIdChanged(string? value)
+    {
+        var settings = _encoderTuningSettings with { AudioInputDeviceId = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnTuningOsdDurationSecondsChanged(int value)
+    {
+        if (value is < 1 or > 60)
+            throw new ArgumentOutOfRangeException(nameof(value));
+        var settings = _encoderTuningSettings with { TuningOsdDurationSeconds = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
+    private void SaveTuningSpectrumSettings(EncoderTuningSettings settings)
+    {
+        try
+        {
+            _encoderTuningSettingsStore.Save(settings);
+            EncoderTuningSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save tuning spectrum settings: {exception}");
+            EncoderTuningSettingsError = $"Nie można zapisać ustawień widma strojenia: {exception.Message}";
         }
     }
 
@@ -2044,6 +2099,8 @@ public partial class MainViewModel : ViewModelBase
                         string? funcKnobError = null;
                         int? tuningSpeedCode = null;
                         string? tuningSpeedError = null;
+                        ReceiverFilterCatState? mainFilterState = null;
+                        ReceiverFilterCatState? subFilterState = null;
                         try
                         {
                             isPeakMeterDetector = _cat.ReadPeakMeterDetector();
@@ -2080,7 +2137,14 @@ public partial class MainViewModel : ViewModelBase
                             tuningSpeedError = exception.Message;
                         }
 
-                        return (meters, readings, transmitVfo, vfoModes, vfoMemoryModes, audioGains, isPeakMeterDetector, meterDetectorError, rfPowerSettings, rfPowerError, funcKnobCode, funcKnobError, tuningSpeedCode, tuningSpeedError);
+                        try { mainFilterState = _cat.ReadReceiverFilterState(0); }
+                        catch (Exception exception) when (exception is InvalidDataException or IOException or TimeoutException)
+                        { }
+                        try { subFilterState = _cat.ReadReceiverFilterState(1); }
+                        catch (Exception exception) when (exception is InvalidDataException or IOException or TimeoutException)
+                        { }
+
+                        return (meters, readings, transmitVfo, vfoModes, vfoMemoryModes, audioGains, isPeakMeterDetector, meterDetectorError, rfPowerSettings, rfPowerError, funcKnobCode, funcKnobError, tuningSpeedCode, tuningSpeedError, mainFilterState, subFilterState);
                     });
                     _mainMeterCode = connectionReadings.meters.Main;
                     _subMeterCode = connectionReadings.meters.Sub;
@@ -2122,6 +2186,8 @@ public partial class MainViewModel : ViewModelBase
                     {
                         SelectedTuningSpeed = -1;
                     }
+                    _mainFilterState = connectionReadings.mainFilterState;
+                    _subFilterState = connectionReadings.subFilterState;
                     _cat.AutoInformationReceived += OnAutoInformationReceived;
                     _cat.AutoInformationError += OnAutoInformationError;
                     _catOperationsCancellation = new CancellationTokenSource();
@@ -3603,6 +3669,75 @@ public partial class MainViewModel : ViewModelBase
                 return;
             }
 
+            if (message.StartsWith("SH", StringComparison.OrdinalIgnoreCase)
+                && (message.Length == 6))
+            {
+                var vfo = message[2] == '1' ? 1 : 0;
+                if (CatSerialConnection.TryParseWidth(message, vfo, out var widthCode))
+                {
+                    if (vfo == 0)
+                        _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { WidthCode = widthCode };
+                    else
+                        _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { WidthCode = widthCode };
+                }
+                return;
+            }
+
+            if (message.StartsWith("IS", StringComparison.OrdinalIgnoreCase)
+                && CatSerialConnection.TryParseIfShift(message, message[2] == '1' ? 1 : 0, out var shiftHz))
+            {
+                var vfo = message[2] == '1' ? 1 : 0;
+                if (vfo == 0)
+                    _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ShiftHz = shiftHz };
+                else
+                    _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ShiftHz = shiftHz };
+                return;
+            }
+
+            if (message.StartsWith("BP", StringComparison.OrdinalIgnoreCase) && message.Length == 7)
+            {
+                var vfo = message[2] == '1' ? 1 : 0;
+                if (message[3] == '0'
+                    && CatSerialConnection.TryParseManualNotch(message, vfo, out var enabled, out _))
+                {
+                    if (vfo == 0)
+                        _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { NotchEnabled = enabled };
+                    else
+                        _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { NotchEnabled = enabled };
+                }
+                else if (message[3] == '1'
+                    && CatSerialConnection.TryParseManualNotchFrequency(message, vfo, out var notchHz))
+                {
+                    if (vfo == 0)
+                        _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { NotchHz = notchHz };
+                    else
+                        _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { NotchHz = notchHz };
+                }
+                return;
+            }
+
+            if (message.StartsWith("CO", StringComparison.OrdinalIgnoreCase) && message.Length == 8)
+            {
+                var vfo = message[2] == '1' ? 1 : 0;
+                if (message[3] == '0'
+                    && CatSerialConnection.TryParseContour(message, vfo, out var enabled, out _))
+                {
+                    if (vfo == 0)
+                        _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ContourEnabled = enabled };
+                    else
+                        _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ContourEnabled = enabled };
+                }
+                else if (message[3] == '1'
+                    && CatSerialConnection.TryParseContourFrequency(message, vfo, out var contourHz))
+                {
+                    if (vfo == 0)
+                        _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ContourFrequencyHz = contourHz };
+                    else
+                        _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ContourFrequencyHz = contourHz };
+                }
+                return;
+            }
+
             if (message.StartsWith("MD", StringComparison.OrdinalIgnoreCase))
             {
                 if (!TryParseVfoMode(message, out var vfo, out var modeDisplay))
@@ -3933,6 +4068,8 @@ public partial class MainViewModel : ViewModelBase
         DigitalNoiseReductionLevel = null;
         ProcessorLevel = null;
         ProcessorEnabled = null;
+        _mainFilterState = null;
+        _subFilterState = null;
         _pendingProcessorLevel = null;
         _sendingProcessorLevel = null;
         _processorChangeRunning = false;
@@ -4807,7 +4944,64 @@ public partial class MainViewModel : ViewModelBase
             "pinnedFrequency.select" => FormatEncoderPinnedFrequency(),
             _ => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Level, null)
         };
-        return new EncoderOsdContent(functionName, value, sequence, refreshOnly);
+        var isTuning = overrideFunction is null
+            && action is EncoderAction.Normal or EncoderAction.Slow or EncoderAction.Fine or EncoderAction.Fast;
+        var osdVfo = TransmitVfo;
+        var frequency = osdVfo == 0 ? _mainFrequencyHz : osdVfo == 1 ? _subFrequencyHz : null;
+        var mode = osdVfo == 0 ? _mainModeCode : osdVfo == 1 ? _subModeCode : null;
+        var filterState = osdVfo == 0 ? _mainFilterState : osdVfo == 1 ? _subFilterState : null;
+        ReceiverFilterOsdState? filterOsd = null;
+        if (IsConnected && filterState is { } filters)
+        {
+            filterOsd = new ReceiverFilterOsdState(
+                GetWidthHz(filters.WidthCode, mode),
+                filters.ShiftHz,
+                filters.NotchEnabled,
+                filters.NotchHz,
+                filters.ContourEnabled,
+                filters.ContourFrequencyHz,
+                filters.ContourLevelDb,
+                filters.ContourWidthCode);
+        }
+        return new EncoderOsdContent(functionName, value, sequence, refreshOnly,
+            frequency, mode, isTuning && TuningSpectrumEnabled, filterOsd);
+    }
+
+    private static int? GetWidthHz(int widthCode, char? modeCode)
+    {
+        if (widthCode == 0)
+        {
+            if (modeCode is '1' or '2' or '8' or '9' or 'C' or 'E')
+                return 3000;
+            if (modeCode is '3' or '7')
+                return 500;
+            if (modeCode is '4' or '5')
+                return 9000;
+            return null;
+        }
+        if (modeCode is '1' or '2' or '8' or '9' or 'C' or 'E')
+        {
+            var widths = new[] { 0, 300, 400, 600, 850, 1100, 1200, 1500, 1650, 1800,
+                1950, 2100, 2250, 2400, 2450, 2500, 2600, 2700, 2800, 2900, 3000, 3200, 3500, 4000 };
+            return widthCode < widths.Length ? widths[widthCode] : null;
+        }
+        if (modeCode is '3' or '7')
+        {
+            var widths = new[] { 0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 600,
+                800, 1200, 1400, 1700, 2000, 2400, 3000, 3200, 3500, 4000 };
+            return widthCode < widths.Length ? widths[widthCode] : null;
+        }
+        if (modeCode is 'A' or 'B' or 'D' or 'F')
+        {
+            var widths = new[] { 0, 6000 };
+            return widthCode < widths.Length ? widths[widthCode] : null;
+        }
+        if (modeCode is '4' or '5')
+        {
+            var widths = new[] { 0, 6000, 9000, 16000 };
+            return widthCode < widths.Length ? widths[widthCode] : null;
+        }
+        return null;
     }
 
     private static EncoderOsdValue FormatReceiverOsdPercentage(int? level, string function)

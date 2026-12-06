@@ -34,6 +34,8 @@ internal static class EncoderKeyboardStateTracker
 
     private static readonly object Gate = new();
     private static readonly bool[] KeyDownStates = new bool[256];
+    private const int VirtualKeyEscape = 0x1B;
+    internal static event Action? EscapePressed;
     private static TopLevel? _topLevel;
     private static Win32Properties.CustomWndProcHookCallback? _windowProcedureHook;
     private static bool _isRegistered;
@@ -66,8 +68,15 @@ internal static class EncoderKeyboardStateTracker
         if ((uint)virtualKey >= KeyDownStates.Length)
             return;
 
+        var escapePressed = false;
         lock (Gate)
+        {
+            var wasDown = KeyDownStates[virtualKey];
             SetKeyDown(virtualKey, isDown);
+            escapePressed = virtualKey == VirtualKeyEscape && isDown && !wasDown;
+        }
+        if (escapePressed)
+            EscapePressed?.Invoke();
     }
 
     internal static void Resynchronize()
