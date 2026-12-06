@@ -8,6 +8,9 @@ namespace FTX1Control.Views;
 
 internal sealed class SpectrumControl : Control
 {
+    private const double SpectrumFillOpacity = 0.25;
+    private static readonly Color SpectrumColor = Color.FromRgb(74, 174, 255);
+    private static readonly IBrush SpectrumFillBrush = new SolidColorBrush(SpectrumColor, SpectrumFillOpacity);
     private float[]? _samples;
     private int _sampleRate;
     private int _modeRangeHz = 4000;
@@ -66,18 +69,6 @@ internal sealed class SpectrumControl : Control
         context.DrawRectangle(new SolidColorBrush(Color.Parse("#FF10253A")), null,
             new Rect(0, 0, bounds.Width, bounds.Height));
 
-        var gridPen = new Pen(new SolidColorBrush(Color.FromArgb(32, 85, 106, 127)), 1);
-        for (var i = 0; i <= 8; i++)
-        {
-            var x = left + width * i / 8;
-            context.DrawLine(gridPen, new Point(x, top), new Point(x, bottom));
-        }
-        for (var i = 0; i <= 3; i++)
-        {
-            var y = top + height * i / 3;
-            context.DrawLine(gridPen, new Point(left, y), new Point(right, y));
-        }
-
         double? passbandLeft = null;
         double? passbandRight = null;
         if (SpectrumFilterMapping.GetVisiblePassband(_filters, _modeCode) is { } passband)
@@ -115,6 +106,32 @@ internal sealed class SpectrumControl : Control
             context.DrawGeometry(contourFill, null, contourGeometry);
         }
 
+        StreamGeometry? spectrumLine = null;
+        if (_hasAudio && _samples is not null && _spectrumOpacity > 0)
+        {
+            var (fill, line) = CreateSpectrumGeometries(_samples, _sampleRate, _modeRangeHz,
+                left, width, bottom, height);
+            spectrumLine = line;
+            if (right > left && bottom > top)
+            {
+                using (context.PushClip(new Rect(left, top, right - left, bottom - top)))
+                using (context.PushOpacity(_spectrumOpacity))
+                    context.DrawGeometry(SpectrumFillBrush, null, fill);
+            }
+        }
+
+        var gridPen = new Pen(new SolidColorBrush(Color.FromArgb(32, 85, 106, 127)), 1);
+        for (var i = 0; i <= 8; i++)
+        {
+            var x = left + width * i / 8;
+            context.DrawLine(gridPen, new Point(x, top), new Point(x, bottom));
+        }
+        for (var i = 0; i <= 3; i++)
+        {
+            var y = top + height * i / 3;
+            context.DrawLine(gridPen, new Point(left, y), new Point(right, y));
+        }
+
         if (contourGeometry is not null)
         {
             context.DrawGeometry(null,
@@ -126,41 +143,6 @@ internal sealed class SpectrumControl : Control
                     new Point(contourCenterX, Math.Min(y + 4, bottom)));
             context.DrawEllipse(new SolidColorBrush(Color.Parse("#C3B0FF")), null,
                 new Point(contourCenterX, contourPeakY), 3, 3);
-        }
-
-        if (_hasAudio && _samples is not null && _spectrumOpacity > 0)
-        {
-            var points = new StreamGeometry();
-            using (var geometry = points.Open())
-            {
-                var first = true;
-                var binCount = _samples.Length;
-                var binWidth = (double)_sampleRate / (2 * binCount);
-                for (var i = 0; i < binCount; i++)
-                {
-                    var hz = i * binWidth;
-                    if (hz < 0 || hz > _modeRangeHz)
-                        continue;
-                    var x = left + width * hz / _modeRangeHz;
-                    var normalized = (_samples[i] + 100f) / 100f;
-                    var y = bottom - height * Math.Clamp(normalized, 0, 1);
-                    if (first)
-                    {
-                        geometry.BeginFigure(new Point(x, y), false);
-                        first = false;
-                    }
-                    else
-                    {
-                        geometry.LineTo(new Point(x, y));
-                    }
-                }
-
-                geometry.EndFigure(false);
-            }
-            context.DrawGeometry(new SolidColorBrush(Color.FromArgb((byte)(35 * _spectrumOpacity), 74, 174, 255)), null, points);
-            context.DrawGeometry(null,
-                new Pen(new SolidColorBrush(Color.FromArgb((byte)(255 * _spectrumOpacity), 74, 174, 255)), 1.5),
-                points);
         }
 
         if (passbandLeft is double leftEdge && passbandRight is double rightEdge)
@@ -178,6 +160,14 @@ internal sealed class SpectrumControl : Control
                 context.DrawRectangle(new SolidColorBrush(Color.FromArgb(120, 220, 70, 70)), null,
                     new Rect(x - 3, top, 6, height));
             }
+        }
+
+        if (spectrumLine is not null)
+        {
+            context.DrawGeometry(null,
+                new Pen(new SolidColorBrush(Color.FromArgb((byte)(255 * _spectrumOpacity),
+                    SpectrumColor.R, SpectrumColor.G, SpectrumColor.B)), 1.5),
+                spectrumLine);
         }
 
         if (!string.IsNullOrWhiteSpace(_status))
@@ -201,6 +191,52 @@ internal sealed class SpectrumControl : Control
                 FlowDirection.LeftToRight, Typeface.Default, 10, textPen);
             context.DrawText(text, new Point(x - 8, bottom + 5));
         }
+    }
+
+    internal static (StreamGeometry Fill, StreamGeometry Line) CreateSpectrumGeometries(
+        float[] samples, int sampleRate, int modeRangeHz, double left, double width, double bottom, double height)
+    {
+        var fill = new StreamGeometry();
+        var line = new StreamGeometry();
+        using (var fillContext = fill.Open())
+        using (var lineContext = line.Open())
+        {
+            var first = true;
+            var lastX = left;
+            var binCount = samples.Length;
+            var binWidth = (double)sampleRate / (2 * binCount);
+            for (var i = 0; i < binCount; i++)
+            {
+                var hz = i * binWidth;
+                if (hz < 0 || hz > modeRangeHz)
+                    continue;
+                var x = left + width * hz / modeRangeHz;
+                var normalized = (samples[i] + 100f) / 100f;
+                var y = bottom - height * Math.Clamp(normalized, 0, 1);
+                var point = new Point(x, y);
+                if (first)
+                {
+                    fillContext.BeginFigure(new Point(x, bottom), true);
+                    fillContext.LineTo(point);
+                    lineContext.BeginFigure(point, false);
+                    first = false;
+                }
+                else
+                {
+                    fillContext.LineTo(point);
+                    lineContext.LineTo(point);
+                }
+                lastX = x;
+            }
+
+            if (!first)
+            {
+                fillContext.LineTo(new Point(lastX, bottom));
+                fillContext.EndFigure(true);
+                lineContext.EndFigure(false);
+            }
+        }
+        return (fill, line);
     }
 
     internal static StreamGeometry CreateContourGeometry(

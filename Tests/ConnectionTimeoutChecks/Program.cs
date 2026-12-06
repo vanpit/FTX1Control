@@ -1614,6 +1614,34 @@ if (args.Contains("--encoder-audio-health-only"))
     return;
 }
 
+if (args.Contains("--encoder-spectrum-geometry-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseSkia()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+    var spectrumType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Views.SpectrumControl")!;
+    var create = spectrumType.GetMethod("CreateSpectrumGeometries", BindingFlags.Static | BindingFlags.NonPublic)!;
+    (StreamGeometry Fill, StreamGeometry Line) Build(float[] samples) =>
+        ((StreamGeometry Fill, StreamGeometry Line))create.Invoke(null,
+            new object[] { samples, 8000, 3000, 10d, 120d, 110d, 100d })!;
+
+    var (fill, line) = Build(new[] { -50f, -50f, 0f, -50f });
+    var pen = new Pen(Brushes.White, 1.5);
+    Assert(fill.FillContains(new Point(70, 80)) && fill.FillContains(new Point(20, 108))
+        && fill.FillContains(new Point(120, 108))
+        && !fill.FillContains(new Point(70, 30)) && !fill.FillContains(new Point(140, 100)),
+        "Spectrum fill does not follow the curve down to the horizontal baseline.");
+    Assert(line.StrokeContains(pen, new Point(50, 60)) && line.StrokeContains(pen, new Point(90, 10))
+        && !line.StrokeContains(pen, new Point(10, 90)) && !line.StrokeContains(pen, new Point(130, 90))
+        && !line.StrokeContains(pen, new Point(70, 110)),
+        "Spectrum line contains baseline or closing edges, or does not follow the samples.");
+    var (nextFill, nextLine) = Build(new[] { -100f, -100f, -100f, -100f });
+    Assert(!nextFill.FillContains(new Point(70, 80)) && !nextLine.StrokeContains(pen, new Point(90, 10))
+        && nextLine.StrokeContains(pen, new Point(70, 110)),
+        "Spectrum geometry retained points from an earlier frame.");
+    Console.WriteLine("Encoder spectrum geometry checks passed.");
+    return;
+}
+
 if (args.Contains("--encoder-spectrum-preservation-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
