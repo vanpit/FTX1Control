@@ -64,10 +64,11 @@ access to frequently used controls.
   the other settings and leaving Flash unchanged. Changes also apply while connected.
   The centered footer shows `ENCODER:` and the current function while the encoder is
   ready in its CUSTOM profile, updating as modifier keys change.
-  On Windows, encoder turns also show the active function in a non-interactive,
-  topmost overlay above the primary monitor's taskbar for two seconds. The
-  overlay includes temporary assignments from the local API and can be disabled
-  in Settings; it does not display radio values or issue CAT requests.
+  On Windows, encoder turns show the active function in a non-interactive,
+  topmost overlay above the primary monitor's taskbar for two seconds. Modifier
+  changes update the function name while the overlay is visible, without
+  restarting its timeout. The overlay includes temporary assignments from the
+  local API and can be disabled in Settings; it does not issue CAT requests.
   Direction and acceleration settings still apply. Tuning is blocked during transmission,
   in memory mode, and while a TRX warning blocks the VFO. Settings can also disable
   encoder frequency changes for DATA-U modes.

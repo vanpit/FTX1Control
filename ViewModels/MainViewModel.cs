@@ -74,6 +74,7 @@ public partial class MainViewModel : ViewModelBase
     }
 
     internal event Action<EncoderOsdContent>? EncoderFunctionUsed;
+    internal event Action<string>? EncoderFunctionChanged;
     private long _encoderOsdSequence;
 
     internal void RequestTuningOsd()
@@ -5066,7 +5067,10 @@ public partial class MainViewModel : ViewModelBase
         if (steps == 0) return;
         EncoderKeyboardStateTracker.NotifyEncoderActivity();
         var dLevelBeforeInput = DLevel;
-        var action = GetEncoderAction(MakeEncoderModifiers(altPressed, controlPressed, shiftPressed, windowsPressed), otherKeyPressed);
+        UpdateEncoderDial(
+            MakeEncoderModifiers(altPressed, controlPressed, shiftPressed, windowsPressed),
+            otherKeyPressed);
+        var action = _encoderDialAction;
         var overrideFunction = action == EncoderAction.Normal ? GetActiveEncoderOverrideFunction() : null;
         var effectiveSteps = ApplyEncoderDivider(steps, action, overrideFunction);
         Task? valueChange = null;
@@ -5200,12 +5204,14 @@ public partial class MainViewModel : ViewModelBase
 
     internal EncoderOsdContent RefreshEncoderOsdContent(EncoderOsdContent previousContent, long sequence)
     {
-        var action = Enum.TryParse(previousContent.EncoderAction, out EncoderAction parsedAction)
-            ? parsedAction
-            : EncoderAction.Normal;
-        var overrideFunction = IsFilterOverrideFunction(previousContent.EncoderOverrideFunction)
-            ? null
-            : previousContent.EncoderOverrideFunction;
+        RefreshEncoderDial(IsGlobalKeyPressed);
+        var action = _encoderDialAction;
+        var overrideFunction = action == EncoderAction.Normal
+            ? GetActiveEncoderOverrideFunction()
+                ?? (IsFilterOverrideFunction(previousContent.EncoderOverrideFunction)
+                    ? null
+                    : previousContent.EncoderOverrideFunction)
+            : null;
         return CreateEncoderOsdContent(
             action, overrideFunction, 0, DLevel, sequence);
     }
@@ -5354,6 +5360,7 @@ public partial class MainViewModel : ViewModelBase
                 PublishFilterOverrideEnded(endedFunction);
                 _encoderOverrideTimer.Stop();
                 RefreshEncoderDial(IsGlobalKeyPressed);
+                PublishEncoderFunctionChanged();
                 OnPropertyChanged(nameof(EncoderDialText));
                 PublishRadioApiStateChanged();
             }
@@ -5376,6 +5383,17 @@ public partial class MainViewModel : ViewModelBase
         if (_encoderDialAction == action) return;
         _encoderDialAction = action;
         OnPropertyChanged(nameof(EncoderDialText));
+        PublishEncoderFunctionChanged();
+    }
+
+    private string GetActiveEncoderFunctionDisplayName() =>
+        GetEncoderActionDisplayName(_encoderDialAction,
+            _encoderDialAction == EncoderAction.Normal ? GetActiveEncoderOverrideFunction() : null);
+
+    private void PublishEncoderFunctionChanged()
+    {
+        if (!_isDisposed && EncoderOsdEnabled)
+            EncoderFunctionChanged?.Invoke(GetActiveEncoderFunctionDisplayName());
     }
 
     private void AdjustEncoderVolume(int vfo, int steps)
@@ -6758,6 +6776,8 @@ public partial class MainViewModel : ViewModelBase
         if (IsFilterOverrideFunction(function))
             PublishFilterOverrideOsd(function);
         _encoderOverrideTimer.Start();
+        RefreshEncoderDial(IsGlobalKeyPressed);
+        PublishEncoderFunctionChanged();
         OnPropertyChanged(nameof(EncoderDialText));
         PublishRadioApiStateChanged();
         return new RadioApiCommandOutcome(true);
@@ -6775,6 +6795,7 @@ public partial class MainViewModel : ViewModelBase
         PublishFilterOverrideEnded(previousFunction);
         _encoderOverrideTimer.Stop();
         RefreshEncoderDial(IsGlobalKeyPressed);
+        PublishEncoderFunctionChanged();
         OnPropertyChanged(nameof(EncoderDialText));
         PublishRadioApiStateChanged();
         return new RadioApiCommandOutcome(true);
@@ -6823,6 +6844,7 @@ public partial class MainViewModel : ViewModelBase
             PublishFilterOverrideEnded(endedFunction);
             _encoderOverrideTimer.Stop();
             RefreshEncoderDial(IsGlobalKeyPressed);
+            PublishEncoderFunctionChanged();
             OnPropertyChanged(nameof(EncoderDialText));
             PublishRadioApiStateChanged();
         }

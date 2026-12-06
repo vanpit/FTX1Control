@@ -85,6 +85,12 @@ internal sealed partial class EncoderOsdWindow : Window
         PositionOnPrimaryScreen();
     }
 
+    internal void SetFunctionName(string functionName)
+    {
+        FunctionName.Text = functionName;
+        TuningFunctionName.Text = functionName;
+    }
+
     private void SetTuningContent(EncoderOsdContent content)
     {
         StandardContent.IsVisible = false;

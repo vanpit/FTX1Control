@@ -37,6 +37,7 @@ internal sealed class EncoderOsdService : IDisposable
     {
         _model = model;
         _model.EncoderFunctionUsed += OnEncoderFunctionUsed;
+        _model.EncoderFunctionChanged += OnEncoderFunctionChanged;
         _model.PropertyChanged += OnPropertyChanged;
         _audio.SpectrumUpdated += OnSpectrumUpdated;
         _audio.StateChanged += OnAudioStateChanged;
@@ -73,6 +74,22 @@ internal sealed class EncoderOsdService : IDisposable
         Dispatcher.UIThread.Post(FlushPendingContent);
     }
 
+    private void OnEncoderFunctionChanged(string functionName)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed || !_model.EncoderOsdEnabled || _filterOverrideActive
+                || _window?.IsVisible != true)
+                return;
+
+            _window.SetFunctionName(functionName);
+            if (_lastContent is not null)
+                _lastContent = _lastContent with { FunctionName = functionName };
+            if (_lastTuningContent is not null)
+                _lastTuningContent = _lastTuningContent with { FunctionName = functionName };
+        });
+    }
+
     private void FlushPendingContent()
     {
         EncoderOsdContent? content;
@@ -99,8 +116,12 @@ internal sealed class EncoderOsdService : IDisposable
         {
             if (content.Sequence == _lastSequence && _window?.IsVisible == true)
             {
+                var functionName = _lastContent?.FunctionName ?? content.FunctionName;
+                content = content with { FunctionName = functionName };
                 _window.SetContent(content, resizeToContent: false);
                 _lastContent = content;
+                if (_lastTuningContent is not null)
+                    _lastTuningContent = _lastTuningContent with { FunctionName = functionName };
             }
             return;
         }
@@ -473,6 +494,7 @@ internal sealed class EncoderOsdService : IDisposable
     {
         _disposed = true;
         _model.EncoderFunctionUsed -= OnEncoderFunctionUsed;
+        _model.EncoderFunctionChanged -= OnEncoderFunctionChanged;
         _model.PropertyChanged -= OnPropertyChanged;
         _audio.AvailableChannelsChanged -= OnAvailableChannelsChanged;
         EncoderKeyboardStateTracker.EscapePressed -= OnEscapePressed;

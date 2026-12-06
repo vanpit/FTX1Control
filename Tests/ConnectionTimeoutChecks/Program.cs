@@ -714,7 +714,9 @@ if (args.Contains("--encoder-osd-only"))
     var overrideField = typeof(MainViewModel).GetField("_encoderOverrideFunction", PrivateInstance)!;
     var mainFrequencyField = typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!;
     var usedEvent = typeof(MainViewModel).GetEvent("EncoderFunctionUsed", PrivateInstance)!;
+    var functionChangedEvent = typeof(MainViewModel).GetEvent("EncoderFunctionChanged", PrivateInstance)!;
     var names = new List<string>();
+    var changedFunctionNames = new List<string>();
     var values = new List<string>();
     var units = new List<string>();
     var tuningContent = new List<bool>();
@@ -734,6 +736,8 @@ if (args.Contains("--encoder-osd-only"))
     };
     var listener = Delegate.CreateDelegate(usedEvent.EventHandlerType!, capture.Target, capture.Method);
     usedEvent.GetAddMethod(true)!.Invoke(model, new object[] { listener });
+    Action<string> captureFunction = changedFunctionNames.Add;
+    functionChangedEvent.GetAddMethod(true)!.Invoke(model, new object[] { captureFunction });
     var language = LanguageService.IsEnglish ? 1 : 0;
     void Turn(bool alt = false, bool control = false, bool shift = false, bool other = false) =>
         input.Invoke(model, new object[] { 1, alt, control, shift, other, false });
@@ -794,6 +798,24 @@ if (args.Contains("--encoder-osd-only"))
             "The tuning OSD shortcut did not show current tuning state without changing the radio or override.");
 
         typeof(MainViewModel).GetMethod("ClearEncoderOverrideFromApi", PrivateInstance)!.Invoke(model, null);
+        var updateDial = typeof(MainViewModel).GetMethod("UpdateEncoderDial", PrivateInstance)!;
+        var modifierType = assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
+        var rotationCount = names.Count;
+        foreach (var (modifiers, expected) in new[]
+        {
+            (2, "Slow tuning"),
+            (6, "Fine tuning"),
+            (4, "Fast tuning"),
+            (5, "MAIN volume"),
+            (3, "SUB volume"),
+            (1, "Inactive"),
+            (0, "Tuning")
+        })
+        {
+            updateDial.Invoke(model, new[] { Enum.ToObject(modifierType, modifiers), (object)false });
+            Assert(changedFunctionNames[^1] == expected && names.Count == rotationCount,
+                $"The active OSD function did not update to '{expected}' without encoder rotation.");
+        }
         var cancellation = new CancellationTokenSource();
         typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
         typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
@@ -981,6 +1003,7 @@ if (args.Contains("--encoder-osd-only"))
     {
         LanguageService.SetLanguage(language, savePreference: false);
         usedEvent.GetRemoveMethod(true)!.Invoke(model, new object[] { listener });
+        functionChangedEvent.GetRemoveMethod(true)!.Invoke(model, new object[] { captureFunction });
         model.Dispose();
         if (File.Exists(settingsPath)) File.Delete(settingsPath);
         var directory = Path.GetDirectoryName(settingsPath)!;
@@ -1019,6 +1042,23 @@ if (args.Contains("--encoder-osd-native-only"))
                 $"OSD content '{label}' / '{value}' is clipped: label width {functionName.Bounds.Width:F1}, window {window.Width:F1}.");
         }
         CheckLabel("Poziom DNR", "2");
+        var idleDeadline = (long)serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!.GetValue(service)!;
+        serviceType.GetMethod("OnEncoderFunctionChanged", PrivateInstance)!
+            .Invoke(service, new object[] { "Strojenie szybkie" });
+        Dispatcher.UIThread.RunJobs();
+        Assert(functionName.Text == "Strojenie szybkie" && valueText.Text == "2"
+            && (long)serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!.GetValue(service)! == idleDeadline,
+            "A modifier function update changed OSD values or restarted its visibility timeout.");
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Strojenie", "3", string.Empty, 1, refreshOnly: true)
+        });
+        Dispatcher.UIThread.RunJobs();
+        Assert(functionName.Text == "Strojenie szybkie" && valueText.Text == "3",
+            "A parameter-only refresh overwrote the current modifier function.");
+        serviceType.GetMethod("OnEncoderFunctionChanged", PrivateInstance)!
+            .Invoke(service, new object[] { "Poziom DNR" });
+        Dispatcher.UIThread.RunJobs();
         var handle = window.TryGetPlatformHandle()!.Handle;
         var style = OsdNativeChecks.GetWindowLongPtr(handle, -20).ToInt64();
         Assert((style & 0x080800A8) == 0x080800A8 && (style & 0x40000) == 0,
