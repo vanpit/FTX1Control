@@ -132,7 +132,14 @@ The full state message is:
     "pinnedFrequencyRevision": 2,
     "pinnedFrequencyValue": "SP1XYZ",
     "processorLevel": 53,
-    "processorEnabled": true
+    "processorEnabled": true,
+    "filterWidthHz": 3000,
+    "filterShiftHz": 0,
+    "notchPositionHz": 0,
+    "notchEnabled": false,
+    "contourPositionHz": 0,
+    "contourEnabled": false,
+    "contourLevelDb": -15
   }
 }
 ```
@@ -164,6 +171,13 @@ Additional top-level state fields are:
 | `dLevel` | number, −30 to 30, steps of 0.5 | D-LEVEL in dB. |
 | `processorLevel` | integer or `null`, 0–100 | Raw CAT `PL` speech processor level; 0 is OFF, 1–100 are levels. |
 | `processorEnabled` | boolean or `null` | Speech processor switch from CAT `PR0`: `PR00` is OFF, `PR01` is ON; `PR02` is also accepted as ON as specified in the CAT manual. This is separate from the level. |
+| `filterWidthHz` | integer or `null` | Current transmit-VFO filter width in Hz, mapped from the discrete CAT `SH` code for its mode. |
+| `filterShiftHz` | integer or `null` | Current transmit-VFO IF shift in Hz, from −1200 to +1200 in 20 Hz steps. |
+| `notchPositionHz` | integer or `null` | Manual NOTCH position in Hz while enabled; logical `0` while disabled, regardless of a retained radio position. |
+| `notchEnabled` | boolean or `null` | Manual NOTCH CAT on/off state. |
+| `contourPositionHz` | integer or `null` | CONTOUR position in Hz while enabled; logical `0` while disabled, regardless of a retained radio position. |
+| `contourEnabled` | boolean or `null` | CONTOUR CAT on/off state. |
+| `contourLevelDb` | number or `null` | Current CONTOUR level in dB; independent of ON/OFF and position. |
 | `pinnedCallSign` | string or `null` | Callsign of the selected pin for the transmit VFO; `null` if no pin matches or its callsign is empty/whitespace. |
 | `pinnedFrequencyValue` | string or `null` | PINS display value: the selected pin's callsign, or its frequency in MHz as text if the callsign is empty/whitespace; `null` if no pin matches. |
 | `pinnedFrequencySelected` | boolean | Whether a pin matches the current transmit VFO frequency **and mode**; `false` also means not known while disconnected or before synchronization. |
@@ -289,9 +303,10 @@ notification:
 Notifications describe observed, confirmed application/radio state, not a
 client's requested value, except for the model-backed controls and writes
 described above. Changes in those models are broadcast regardless of the
-active encoder override. CAT auto-information frames update NB, DNR and
-D-LEVEL and PROC when the radio reports them; the existing frequency/connection reads
-also refresh them. UI and encoder changes use the same model notifications.
+active encoder override. CAT auto-information frames update NB, DNR, D-LEVEL,
+PROC and receiver-filter state when the radio reports them. Filter state is
+also read during connection initialization. UI and encoder changes use the
+same model notifications.
 No additional periodic CAT polling is performed. Therefore a physical change
 is visible when the radio reports it or an existing refresh reads it, not
 necessarily immediately if the radio sends no applicable frame.
@@ -508,6 +523,21 @@ whenever it differs from the previous confirmed state, including changes made
 directly on the radio. A mismatch between requested and read-back state returns
 `split_not_applied` and includes the actual `data.split`. No operation is queued
 while disconnected.
+
+### 5.4.1 Quick NOTCH and CONTOUR toggles
+
+The filter toggle commands take no value and switch the current filter state:
+
+```json
+{"type":"command","protocolVersion":"1.0","requestId":"notch-toggle-1","command":"filter.notch.toggle"}
+{"type":"command","protocolVersion":"1.0","requestId":"contour-toggle-1","command":"filter.contour.toggle"}
+```
+
+Turning a filter on restores its retained position, or uses the first valid
+position (10 Hz) when no position is known. Turning it off leaves the radio's
+stored position untouched. Both commands use the synchronized active-VFO model,
+the serialized CAT operation path, and publish filter state changes to all
+connected clients.
 
 ### 5.5 Set configured transmit power
 
@@ -738,7 +768,9 @@ Dynamiczne wykrywanie funkcji:
 Odpowiedź zawiera stabilny `id`, nazwę `name`, krótką nazwę `shortName`,
 kategorię `category`, bieżącą dostępność `available`, nazwę pola pełnego
 stanu `parameter`, jednostkę `unit` albo `null`, oraz nazwę pola stanu
-włączenia `enabledParameter` albo `null`. Opcjonalne `presentation` opisuje
+włączenia `enabledParameter` albo `null`. Opcjonalne `secondaryParameter`
+wskazuje drugą wartość modelu do prezentacji. CONTOUR udostępnia w ten sposób
+niezależny poziom w dB, gdy jest znany. Opcjonalne `presentation` opisuje
 prezentację, nie zmieniając surowej wartości stanu. Ścieżki są nazwami pól bezpośrednio
 w `state.data` lub `get.state.data`; w `state.changed.data` pola występują
 tylko po zmianie. Klient może odczytywać wartość dowolnej funkcji według
@@ -762,9 +794,13 @@ zaokrąglij do najbliższego procentu. `null` pozostaje nieznane, nie 0%.
 `unit` na poziomie funkcji nadal jest `null`: surowa wartość nie jest
 procentem, `%` dotyczy tylko przeliczonej prezentacji. PROC używa tych samych
 metadanych prezentacji, ale z zakresem surowym 0–100 (0 oznacza OFF).
-Pozostałe funkcje mają
-obecnie `presentation: null`. `available` dla czterech funkcji RF/SQUELCH jest
-`false`, dopóki właściwy odczyt nie jest znany.
+Pozostałe funkcje mają obecnie `presentation: null`. `available` dla czterech
+funkcji RF/SQUELCH jest `false`, dopóki właściwy odczyt nie jest znany. WIDTH,
+SHIFT, NOTCH i CONTOUR są dostępne tylko wtedy, gdy znane są nadające VFO, tryb
+emisji i zsynchronizowany stan filtrów. WIDTH przechodzi po mapowanych dla trybu
+szerokościach CAT (nie po liniowym zakresie liczbowym); SHIFT zmienia się co
+20 Hz w zakresie ±1200 Hz. NOTCH i CONTOUR używają kroków 10 Hz w zakresie
+10–3200 Hz; `0` i `enabledParameter: false` oznaczają OFF.
 
 Przykładowa pełna odpowiedź podczas połączenia:
 
@@ -787,6 +823,10 @@ Przykładowa pełna odpowiedź podczas połączenia:
       {"id":"dnr.level","name":"Digital noise reduction level","category":"Noise reduction","available":true,"parameter":"digitalNoiseReductionLevel","shortName":"DNR","unit":null,"enabledParameter":"digitalNoiseReductionEnabled","presentation":null},
       {"id":"dLevel","name":"D-LEVEL","category":"Receiver","available":true,"parameter":"dLevel","shortName":"D-LEVEL","unit":"dB","enabledParameter":null,"presentation":null},
       {"id":"proc.level","name":"Speech Processor Level","category":"Encoder Override","available":true,"parameter":"processorLevel","shortName":"PROC","unit":null,"enabledParameter":"processorEnabled","presentation":{"rawMinimum":0,"rawMaximum":100,"format":"percent","unit":"%","direction":"ascending"}},
+      {"id":"filter.width","name":"Filter bandwidth","category":"Encoder Override","available":true,"parameter":"filterWidthHz","shortName":"WIDTH","unit":"Hz","enabledParameter":null,"presentation":null},
+      {"id":"filter.shift","name":"Filter shift","category":"Encoder Override","available":true,"parameter":"filterShiftHz","shortName":"SHIFT","unit":"Hz","enabledParameter":null,"presentation":null},
+      {"id":"filter.notch","name":"Manual NOTCH position","category":"Encoder Override","available":true,"parameter":"notchPositionHz","shortName":"NOTCH","unit":"Hz","enabledParameter":"notchEnabled","presentation":null},
+      {"id":"filter.contour","name":"CONTOUR position","category":"Encoder Override","available":true,"parameter":"contourPositionHz","shortName":"CNTR","unit":"Hz","enabledParameter":"contourEnabled","secondaryParameter":"contourLevelDb","presentation":null},
       {"id":"pinnedFrequency.select","name":"Pinned Frequency Selection","category":"Encoder Override","available":true,"parameter":"pinnedFrequencyValue","shortName":"PINS","unit":null,"enabledParameter":null,"presentation":null}
     ]
   }

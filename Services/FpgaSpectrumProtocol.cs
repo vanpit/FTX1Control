@@ -45,23 +45,31 @@ internal static class SpectrumFilterMapping
     };
 
     internal static (double LeftHz, double RightHz)? GetPassband(
-        ReceiverFilterOsdState? filters, int rangeHz)
+        ReceiverFilterOsdState? filters, char? modeCode)
     {
-        if (filters?.WidthHz is not int widthHz || widthHz < 0 || rangeHz <= 0)
+        if (filters?.WidthHz is not int widthHz || widthHz <= 0)
             return null;
 
-        var shift = filters.ShiftHz ?? 0;
-        var leftHz = rangeHz == 4000
-            ? 300d + shift
-            : rangeHz / 2d - widthHz / 2d + shift;
-        var rightHz = rangeHz == 4000
-            ? widthHz + shift
-            : rangeHz / 2d + widthHz / 2d + shift;
+        var (baseCenterHz, reverseShift) = GetPassbandProfile(modeCode);
+        var shiftHz = (double)(filters.ShiftHz ?? 0);
+        var lowCutWithoutShiftHz = Math.Max(0d, baseCenterHz - widthHz / 2d);
+        var highCutWithoutShiftHz = lowCutWithoutShiftHz + widthHz;
+        var previousGraphicShiftHz = reverseShift ? -shiftHz : shiftHz;
+        var effectiveShiftHz = -previousGraphicShiftHz;
+        return (lowCutWithoutShiftHz + effectiveShiftHz, highCutWithoutShiftHz + effectiveShiftHz);
+    }
 
-        if (rightHz <= leftHz || rightHz <= 0 || leftHz >= rangeHz)
+    internal static (double LeftHz, double RightHz)? GetVisiblePassband(
+        ReceiverFilterOsdState? filters, char? modeCode)
+    {
+        var passband = GetPassband(filters, modeCode);
+        if (passband is not { } actualPassband)
             return null;
 
-        return (Math.Max(0d, leftHz), Math.Min(rangeHz, rightHz));
+        var rangeHz = GetFrequencyRangeHz(modeCode);
+        var leftHz = Math.Max(0d, actualPassband.LeftHz);
+        var rightHz = Math.Min(rangeHz, actualPassband.RightHz);
+        return rightHz > leftHz ? (leftHz, rightHz) : null;
     }
 
     internal static int FrequencyToPoint(double frequencyHz, int lowHz, int highHz)
@@ -72,6 +80,19 @@ internal static class SpectrumFilterMapping
         var normalized = Math.Clamp((frequencyHz - lowHz) / (highHz - lowHz), 0d, 1d);
         return (int)Math.Round(normalized * 1023d, MidpointRounding.AwayFromZero);
     }
+
+    private static (int BaseCenterHz, bool ReverseShift) GetPassbandProfile(char? modeCode) =>
+        modeCode switch
+        {
+            '1' or '8' => (1500, true),
+            '2' or 'C' or 'E' => (1500, false),
+            '3' => (700, false),
+            '7' => (700, true),
+            '6' => (2125, true),
+            '9' => (2125, false),
+            '4' or '5' or 'A' or 'B' or 'D' or 'F' => (0, false),
+            _ => (1500, false)
+        };
 }
 
 internal static class FpgaSpectrumProtocol
@@ -265,7 +286,7 @@ internal static class FpgaSpectrumProtocol
         bool enabled, char? modeCode, ReceiverFilterOsdState? filters, int? sourceVfo = null)
     {
         var rangeHz = SpectrumFilterMapping.GetFrequencyRangeHz(modeCode);
-        var passband = SpectrumFilterMapping.GetPassband(filters, rangeHz);
+        var passband = SpectrumFilterMapping.GetVisiblePassband(filters, modeCode);
         var passbandEnabled = passband.HasValue;
         var passbandLeft = passbandEnabled
             ? SpectrumFilterMapping.FrequencyToPoint(passband!.Value.LeftHz, 0, rangeHz)

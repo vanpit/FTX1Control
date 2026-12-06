@@ -19,7 +19,12 @@ internal sealed record EncoderOsdContent(string FunctionName, EncoderOsdValue Va
     int? FrequencyHz = null,
     char? ModeCode = null,
     bool IsTuning = false,
-    ReceiverFilterOsdState? Filters = null);
+    ReceiverFilterOsdState? Filters = null,
+    bool IsFilterOverride = false,
+    string? ActiveFilterParameter = null,
+    bool FilterOverrideEnded = false,
+    string? EncoderAction = null,
+    string? EncoderOverrideFunction = null);
 
 internal static class EncoderOsdValueFormatter
 {

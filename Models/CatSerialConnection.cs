@@ -774,6 +774,73 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
+    public void SetReceiverFilterWidth(int vfo, int widthCode)
+    {
+        if (vfo is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(vfo));
+        if (widthCode is < 0 or > 23) throw new ArgumentOutOfRangeException(nameof(widthCode));
+        lock (_sync)
+        {
+            var serialPort = GetOpenPort();
+            WriteFrame(serialPort, $"SH{vfo}0{widthCode:D2};");
+        }
+    }
+
+    public void SetIfShift(int vfo, int shiftHz)
+    {
+        if (vfo is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(vfo));
+        if (shiftHz is < -1200 or > 1200 || shiftHz % 20 != 0)
+            throw new ArgumentOutOfRangeException(nameof(shiftHz), "IF SHIFT must be between -1200 and +1200 Hz in 20 Hz steps.");
+        lock (_sync)
+        {
+            var serialPort = GetOpenPort();
+            WriteFrame(serialPort, $"IS{vfo}0{(shiftHz < 0 ? '-' : '+')}{Math.Abs(shiftHz):D4};");
+        }
+    }
+
+    public void SetManualNotchEnabled(int vfo, bool enabled)
+    {
+        if (vfo is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(vfo));
+        lock (_sync)
+        {
+            var serialPort = GetOpenPort();
+            WriteFrame(serialPort, $"BP{vfo}0{(enabled ? 1 : 0):D3};");
+        }
+    }
+
+    public void SetManualNotchFrequency(int vfo, int frequencyHz)
+    {
+        if (vfo is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(vfo));
+        if (frequencyHz is < 10 or > 3200 || frequencyHz % 10 != 0)
+            throw new ArgumentOutOfRangeException(nameof(frequencyHz), "Manual NOTCH frequency must be between 10 and 3200 Hz in 10 Hz steps.");
+        lock (_sync)
+        {
+            var serialPort = GetOpenPort();
+            WriteFrame(serialPort, $"BP{vfo}1{frequencyHz / 10:D3};");
+        }
+    }
+
+    public void SetContourEnabled(int vfo, bool enabled)
+    {
+        if (vfo is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(vfo));
+        lock (_sync)
+        {
+            var serialPort = GetOpenPort();
+            WriteFrame(serialPort, $"CO{vfo}0{(enabled ? 1 : 0):D4};");
+        }
+    }
+
+    public void SetContourFrequency(int vfo, int frequencyHz)
+    {
+        if (vfo is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(vfo));
+        if (frequencyHz is < 10 or > 3200 || frequencyHz % 10 != 0)
+            throw new ArgumentOutOfRangeException(nameof(frequencyHz), "CONTOUR frequency must be between 10 and 3200 Hz in 10 Hz steps.");
+        lock (_sync)
+        {
+            var serialPort = GetOpenPort();
+            WriteFrame(serialPort, $"CO{vfo}1{frequencyHz:D4};");
+        }
+    }
+
     public static bool TryParseWidth(string response, int vfo, out int widthCode)
     {
         widthCode = 0;

@@ -21,6 +21,12 @@ internal sealed class EncoderOsdService : IDisposable
     private (float[] Samples, int SampleRate, long SessionId)? _pendingSpectrum;
     private bool _spectrumDispatchPending;
     private EncoderOsdContent? _lastTuningContent;
+    private EncoderOsdContent? _lastContent;
+    private EncoderOsdContent? _savedContent;
+    private bool _filterOverrideActive;
+    private bool _savedContentWasVisible;
+    private long _savedContentDeadlineTimestamp;
+    private long _idleDeadlineTimestamp;
     private string _audioStatus = "Brak urządzenia audio";
     private string? _lastLoggedAudioStatus;
     private long _lastAudioStatusLogTimestamp;
@@ -81,15 +87,36 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void Show(EncoderOsdContent content)
     {
-        if (_disposed || !_model.EncoderOsdEnabled) return;
+        if (_disposed) return;
+        if (content.FilterOverrideEnded)
+        {
+            CompleteFilterOverride(content);
+            return;
+        }
+        if (!_model.EncoderOsdEnabled) return;
         if (content.RefreshOnly)
         {
             if (content.Sequence == _lastSequence && _window?.IsVisible == true)
+            {
                 _window.SetContent(content, resizeToContent: false);
+                _lastContent = content;
+            }
             return;
         }
+        if (_filterOverrideActive && !content.IsFilterOverride)
+            return;
         if (content.Sequence <= _lastSequence) return;
         _lastSequence = content.Sequence;
+        if (content.IsFilterOverride && !_filterOverrideActive)
+        {
+            _savedContent = _lastContent;
+            _savedContentWasVisible = _window?.IsVisible == true;
+            _savedContentDeadlineTimestamp = _idleTimer.IsEnabled
+                ? _idleDeadlineTimestamp
+                : 0;
+        }
+        if (content.IsFilterOverride)
+            _filterOverrideActive = true;
         try
         {
             if (_window is null)
@@ -97,8 +124,9 @@ internal sealed class EncoderOsdService : IDisposable
                 _window = new EncoderOsdWindow();
                 Trace.TraceInformation("Encoder OSD window and spectrum component created.");
             }
-            if (content.IsTuning && !_model.TuningSpectrumEnabled)
+            if (content.IsTuning && !_model.TuningSpectrumEnabled && !content.IsFilterOverride)
                 content = content with { IsTuning = false };
+            _lastContent = content;
             _lastTuningContent = content.IsTuning ? content : null;
             if (content.IsTuning)
             {
@@ -124,11 +152,22 @@ internal sealed class EncoderOsdService : IDisposable
                 _audioRefreshTimer.Start();
                 UpdateAudioPresentation();
             }
-            _idleTimer.Stop();
-            _idleTimer.Interval = content.IsTuning
-                ? TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds)
-                : TimeSpan.FromSeconds(2);
-            _idleTimer.Start();
+            if (content.IsFilterOverride)
+            {
+                _idleTimer.Stop();
+                _fadeTimer.Stop();
+                _idleDeadlineTimestamp = 0;
+            }
+            else
+            {
+                _idleTimer.Stop();
+                _idleTimer.Interval = content.IsTuning
+                    ? TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds)
+                    : TimeSpan.FromSeconds(2);
+                _idleDeadlineTimestamp = Stopwatch.GetTimestamp()
+                    + (long)(_idleTimer.Interval.TotalSeconds * Stopwatch.Frequency);
+                _idleTimer.Start();
+            }
         }
         catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
         {
@@ -164,6 +203,13 @@ internal sealed class EncoderOsdService : IDisposable
         _fadeTimer.Stop();
         _audioRefreshTimer.Stop();
         _lastTuningContent = null;
+        _idleDeadlineTimestamp = 0;
+        if (_filterOverrideActive)
+        {
+            _savedContent = null;
+            _savedContentWasVisible = false;
+            _savedContentDeadlineTimestamp = 0;
+        }
         UpdateAudioDevice();
         lock (_pendingContentGate)
         {
@@ -180,6 +226,7 @@ internal sealed class EncoderOsdService : IDisposable
     private void OnIdle(object? sender, EventArgs e)
     {
         _idleTimer.Stop();
+        _idleDeadlineTimestamp = 0;
         _audioRefreshTimer.Stop();
         _window?.SetPanelVisible(false);
         _fadeTimer.Start();
@@ -190,7 +237,65 @@ internal sealed class EncoderOsdService : IDisposable
         _fadeTimer.Stop();
         _window?.Hide();
         _lastTuningContent = null;
+        _idleDeadlineTimestamp = 0;
         UpdateAudioDevice();
+    }
+
+    private void CompleteFilterOverride(EncoderOsdContent endContent)
+    {
+        if (!_filterOverrideActive)
+            return;
+
+        _lastSequence = Math.Max(_lastSequence, endContent.Sequence);
+        _filterOverrideActive = false;
+        var savedContent = _savedContent;
+        var savedDeadlineTimestamp = _savedContentDeadlineTimestamp;
+        var remainingTicks = savedDeadlineTimestamp - Stopwatch.GetTimestamp();
+        var restoreVisible = _savedContentWasVisible && savedContent is not null
+            && remainingTicks > 0 && _model.EncoderOsdEnabled;
+        _savedContent = null;
+        _savedContentWasVisible = false;
+        _savedContentDeadlineTimestamp = 0;
+        _idleTimer.Stop();
+        _fadeTimer.Stop();
+        if (!restoreVisible)
+        {
+            _audioRefreshTimer.Stop();
+            _lastTuningContent = null;
+            _lastContent = null;
+            _idleDeadlineTimestamp = 0;
+            UpdateAudioDevice();
+            _window?.SetPanelVisible(false);
+            _window?.Hide();
+            return;
+        }
+
+        var restoredContent = _model.RefreshEncoderOsdContent(savedContent!, endContent.Sequence);
+        _lastContent = restoredContent;
+        _lastTuningContent = restoredContent.IsTuning ? restoredContent : null;
+        _window?.SetContent(restoredContent, resizeToContent: !restoredContent.IsTuning);
+        _window?.SetPanelVisible(true);
+        if (_window?.IsVisible != true)
+        {
+            _window?.PositionOnPrimaryScreen();
+            _window?.Show();
+            _window?.ApplyWindowStyles();
+        }
+        if (restoredContent.IsTuning)
+        {
+            UpdateAudioDevice();
+            _audioRefreshTimer.Start();
+            UpdateAudioPresentation();
+        }
+        else
+        {
+            _audioRefreshTimer.Stop();
+            UpdateAudioDevice();
+        }
+
+        _idleTimer.Interval = TimeSpan.FromSeconds((double)remainingTicks / Stopwatch.Frequency);
+        _idleDeadlineTimestamp = savedDeadlineTimestamp;
+        _idleTimer.Start();
     }
 
     private void OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
@@ -204,12 +309,18 @@ internal sealed class EncoderOsdService : IDisposable
 
         if (e.PropertyName == nameof(MainViewModel.EncoderOsdEnabled) && !_model.EncoderOsdEnabled)
         {
+            _filterOverrideActive = false;
+            _savedContent = null;
+            _savedContentWasVisible = false;
+            _savedContentDeadlineTimestamp = 0;
             _idleTimer.Stop();
             _fadeTimer.Stop();
             _audioRefreshTimer.Stop();
             _window?.SetPanelVisible(false);
             _window?.Hide();
             _lastTuningContent = null;
+            _lastContent = null;
+            _idleDeadlineTimestamp = 0;
             UpdateAudioDevice();
         }
         if (e.PropertyName is nameof(MainViewModel.AudioInputDeviceId)
@@ -228,9 +339,12 @@ internal sealed class EncoderOsdService : IDisposable
             if (e.PropertyName == nameof(MainViewModel.TuningSpectrumEnabled)
                 && !_model.TuningSpectrumEnabled)
             {
-                _lastTuningContent = null;
-                _audioRefreshTimer.Stop();
-                _window?.SetSpectrumOpacity(0);
+                if (!_filterOverrideActive)
+                {
+                    _lastTuningContent = null;
+                    _audioRefreshTimer.Stop();
+                    _window?.SetSpectrumOpacity(0);
+                }
                 _model.InvalidateExternalSpectrum();
             }
             if (e.PropertyName is nameof(MainViewModel.AudioInputDeviceId)
@@ -251,7 +365,8 @@ internal sealed class EncoderOsdService : IDisposable
     }
 
     private bool IsOsdSpectrumRequested =>
-        _model.EncoderOsdEnabled && _model.TuningSpectrumEnabled && _lastTuningContent?.IsTuning == true;
+        _model.EncoderOsdEnabled && (_model.TuningSpectrumEnabled || _filterOverrideActive)
+        && _lastTuningContent?.IsTuning == true;
 
     private bool IsExternalSpectrumRequested =>
         _model.ExternalSpectrumEnabled && _model.CanEnableExternalSpectrum;

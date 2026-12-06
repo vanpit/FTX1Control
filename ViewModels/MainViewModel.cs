@@ -114,6 +114,10 @@ public partial class MainViewModel : ViewModelBase
         "dnr.level" => Localize("Poziom DNR", "DNR level"),
         "dLevel" => "D-LEVEL",
         "proc.level" => Localize("Poziom PROC", "PROC level"),
+        "filter.width" => Localize("Szerokość filtru", "Filter bandwidth"),
+        "filter.shift" => Localize("Przesunięcie filtru", "Filter shift"),
+        "filter.notch" => "NOTCH",
+        "filter.contour" => "CONTOUR",
         "pinnedFrequency.select" => Localize("Przypięte częstotliwości", "Pinned frequencies"),
         _ => Localize("Strojenie", "Tuning")
     };
@@ -289,6 +293,10 @@ public partial class MainViewModel : ViewModelBase
     private readonly Action<int, int> _setEncoderFrequency;
     private readonly Action<int, int> _setAudioGain;
     private readonly Action<int> _setProcessorLevel;
+    private Action<int, int> _setManualNotchFrequency = null!;
+    private Action<int, bool> _setManualNotchEnabled = null!;
+    private Action<int, int> _setContourFrequency = null!;
+    private Action<int, bool> _setContourEnabled = null!;
     private readonly RotaryEncoderConnection _rotaryEncoder;
     private readonly ConnectionSettingsStore _connectionSettingsStore = ConnectionSettingsStore.CreateDefault();
     private readonly CatLogSettingsStore _catLogSettingsStore;
@@ -369,6 +377,12 @@ public partial class MainViewModel : ViewModelBase
     private char? _subModeCode;
     private ReceiverFilterCatState? _mainFilterState;
     private ReceiverFilterCatState? _subFilterState;
+    private ReceiverFilterAdjustment? _pendingReceiverFilterAdjustment;
+    private ReceiverFilterAdjustment? _sendingReceiverFilterAdjustment;
+    private ReceiverFilterAdjustment? _receiverFilterAutoInfoGuard;
+    private bool _receiverFilterAdjustmentRunning;
+    private long _receiverFilterAdjustmentGeneration;
+    private long _receiverFilterAutoInfoGuardUntil;
     private (bool Connected, int? Vfo, char? Mode, int? Nb, int? Dnr)? _dismissedNoiseWarning;
     private (bool Active, int? Vfo, int? Watts, int Limit)? _dismissedPowerWarning;
     private bool _mainIsMemoryMode;
@@ -386,6 +400,16 @@ public partial class MainViewModel : ViewModelBase
     private bool _isApplyingTuningSpeedFromRadio;
     private PendingVfoSwap? _pendingVfoSwap;
     private PendingAudioGainUpdate? _pendingAudioGainUpdate;
+
+    private sealed record ReceiverFilterAdjustment(
+        int Vfo,
+        char ModeCode,
+        string Function,
+        ReceiverFilterCatState Target,
+        bool WriteValue,
+        bool? NotchEnabledCommand,
+        bool? ContourEnabledCommand,
+        long Generation);
 
     private readonly record struct AudioGainState(
         double MainLevel,
@@ -1094,6 +1118,10 @@ public partial class MainViewModel : ViewModelBase
         _setEncoderFrequency = _cat.SetFrequencyNoReadback;
         _setAudioGain = setAudioGain ?? _cat.SetAudioGain;
         _setProcessorLevel = _cat.SetProcessorLevel;
+        _setManualNotchFrequency = _cat.SetManualNotchFrequency;
+        _setManualNotchEnabled = _cat.SetManualNotchEnabled;
+        _setContourFrequency = _cat.SetContourFrequency;
+        _setContourEnabled = _cat.SetContourEnabled;
         _catLogSettingsStore = catLogSettingsStore;
         _hfPowerWarningSettingsStore = hfPowerWarningSettingsStore;
         _log4OmSettingsStore = log4OmSettingsStore;
@@ -2681,6 +2709,14 @@ public partial class MainViewModel : ViewModelBase
         _processorAdjustmentGeneration++;
     }
 
+    private void CancelPendingReceiverFilterAdjustment()
+    {
+        _pendingReceiverFilterAdjustment = null;
+        _receiverFilterAutoInfoGuard = null;
+        _receiverFilterAutoInfoGuardUntil = 0;
+        _receiverFilterAdjustmentGeneration++;
+    }
+
     private async Task SendProcessorLevelChangesAsync()
     {
         _processorChangeRunning = true;
@@ -3790,11 +3826,13 @@ public partial class MainViewModel : ViewModelBase
                 var vfo = message[2] == '1' ? 1 : 0;
                 if (CatSerialConnection.TryParseWidth(message, vfo, out var widthCode))
                 {
-                    if (vfo == 0)
-                        _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { WidthCode = widthCode };
-                    else
-                        _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { WidthCode = widthCode };
-                    UpdateCallsignSerial();
+                    if (!IgnoreStaleReceiverFilterAutoInformation(vfo, "filter.width", widthCode: widthCode))
+                    {
+                        var current = vfo == 0 ? _mainFilterState : _subFilterState;
+                        SetReceiverFilterState(vfo,
+                            (current ?? new ReceiverFilterCatState(0, 0, false, null, false, null))
+                            with { WidthCode = widthCode });
+                    }
                 }
                 return;
             }
@@ -3803,11 +3841,13 @@ public partial class MainViewModel : ViewModelBase
                 && CatSerialConnection.TryParseIfShift(message, message[2] == '1' ? 1 : 0, out var shiftHz))
             {
                 var vfo = message[2] == '1' ? 1 : 0;
-                if (vfo == 0)
-                    _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ShiftHz = shiftHz };
-                else
-                    _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ShiftHz = shiftHz };
-                UpdateCallsignSerial();
+                if (!IgnoreStaleReceiverFilterAutoInformation(vfo, "filter.shift", shiftHz: shiftHz))
+                {
+                    var current = vfo == 0 ? _mainFilterState : _subFilterState;
+                    SetReceiverFilterState(vfo,
+                        (current ?? new ReceiverFilterCatState(0, 0, false, null, false, null))
+                        with { ShiftHz = shiftHz });
+                }
                 return;
             }
 
@@ -3817,20 +3857,24 @@ public partial class MainViewModel : ViewModelBase
                 if (message[3] == '0'
                     && CatSerialConnection.TryParseManualNotch(message, vfo, out var enabled, out _))
                 {
-                    if (vfo == 0)
-                        _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { NotchEnabled = enabled };
-                    else
-                        _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { NotchEnabled = enabled };
-                    UpdateCallsignSerial();
+                    if (!IgnoreStaleReceiverFilterAutoInformation(vfo, "filter.notch", enabled: enabled))
+                    {
+                        var current = vfo == 0 ? _mainFilterState : _subFilterState;
+                        SetReceiverFilterState(vfo,
+                            (current ?? new ReceiverFilterCatState(0, 0, false, null, false, null))
+                            with { NotchEnabled = enabled });
+                    }
                 }
                 else if (message[3] == '1'
                     && CatSerialConnection.TryParseManualNotchFrequency(message, vfo, out var notchHz))
                 {
-                    if (vfo == 0)
-                        _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { NotchHz = notchHz };
-                    else
-                        _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { NotchHz = notchHz };
-                    UpdateCallsignSerial();
+                    if (!IgnoreStaleReceiverFilterAutoInformation(vfo, "filter.notch", frequencyHz: notchHz))
+                    {
+                        var current = vfo == 0 ? _mainFilterState : _subFilterState;
+                        SetReceiverFilterState(vfo,
+                            (current ?? new ReceiverFilterCatState(0, 0, false, null, false, null))
+                            with { NotchHz = notchHz });
+                    }
                 }
                 return;
             }
@@ -3841,20 +3885,24 @@ public partial class MainViewModel : ViewModelBase
                 if (message[3] == '0'
                     && CatSerialConnection.TryParseContour(message, vfo, out var enabled, out _))
                 {
-                    if (vfo == 0)
-                        _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ContourEnabled = enabled };
-                    else
-                        _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ContourEnabled = enabled };
-                    UpdateCallsignSerial();
+                    if (!IgnoreStaleReceiverFilterAutoInformation(vfo, "filter.contour", enabled: enabled))
+                    {
+                        var current = vfo == 0 ? _mainFilterState : _subFilterState;
+                        SetReceiverFilterState(vfo,
+                            (current ?? new ReceiverFilterCatState(0, 0, false, null, false, null))
+                            with { ContourEnabled = enabled });
+                    }
                 }
                 else if (message[3] == '1'
                     && CatSerialConnection.TryParseContourFrequency(message, vfo, out var contourHz))
                 {
-                    if (vfo == 0)
-                        _mainFilterState = (_mainFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ContourFrequencyHz = contourHz };
-                    else
-                        _subFilterState = (_subFilterState ?? new ReceiverFilterCatState(0, 0, false, null, false, null)) with { ContourFrequencyHz = contourHz };
-                    UpdateCallsignSerial();
+                    if (!IgnoreStaleReceiverFilterAutoInformation(vfo, "filter.contour", frequencyHz: contourHz))
+                    {
+                        var current = vfo == 0 ? _mainFilterState : _subFilterState;
+                        SetReceiverFilterState(vfo,
+                            (current ?? new ReceiverFilterCatState(0, 0, false, null, false, null))
+                            with { ContourFrequencyHz = contourHz });
+                    }
                 }
                 return;
             }
@@ -4177,6 +4225,7 @@ public partial class MainViewModel : ViewModelBase
     private void ClearRadioReadings()
     {
         CancelFrequencyRefresh();
+        CancelPendingReceiverFilterAdjustment();
         _meterDetectorReadCompletion?.TrySetCanceled();
         _meterDetectorReadCompletion = null;
         CancelRfPowerChange();
@@ -4276,6 +4325,7 @@ public partial class MainViewModel : ViewModelBase
         }
         UpdateRfPowerContext();
         PublishRadioApiStateChanged();
+        RefreshFilterOverrideOsd();
     }
 
     private void ScheduleFrequencyRefresh(int vfo)
@@ -4374,10 +4424,12 @@ public partial class MainViewModel : ViewModelBase
 
         RefreshNoiseWarnings();
         if (modeChanged && IsConnected) ScheduleFrequencyRefresh(vfo);
+        if (modeChanged && TransmitVfo == vfo) CancelPendingReceiverFilterAdjustment();
         if (!CanAdjustProcessorLevel) CancelPendingProcessorAdjustment();
         CancelEncoderOverrideIfUnavailable();
         UpdateRfPowerContext();
         PublishRadioApiStateChanged();
+        RefreshFilterOverrideOsd();
     }
 
     private void UpdateVfoMemoryMode(int vfo, bool isMemory)
@@ -5037,6 +5089,7 @@ public partial class MainViewModel : ViewModelBase
         int steps, decimal? dLevelBeforeInput, long sequence, bool refreshOnly = false)
     {
         var functionName = GetEncoderActionDisplayName(action, overrideFunction);
+        var isFilterOverride = IsFilterOverrideFunction(overrideFunction);
         var function = overrideFunction ?? action switch
         {
             EncoderAction.MainVolume => "main.volume",
@@ -5047,6 +5100,9 @@ public partial class MainViewModel : ViewModelBase
         {
             "encoder.tuning" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Frequency,
                 TransmitVfo is int vfo ? GetRequestedFrequency(vfo) : null),
+            "filter.width" or "filter.shift" or "filter.notch" or "filter.contour" =>
+                EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Frequency,
+                    TransmitVfo is int filterVfo ? GetRequestedFrequency(filterVfo) : null),
             "tx.power" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Power,
                 _encoderPowerPendingTarget ?? _rfPowerWatts),
             "main.volume" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Percentage, MainVolumeLevel),
@@ -5066,14 +5122,30 @@ public partial class MainViewModel : ViewModelBase
             "pinnedFrequency.select" => FormatEncoderPinnedFrequency(),
             _ => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Level, null)
         };
-        var isTuning = overrideFunction is null
-            && action is EncoderAction.Normal or EncoderAction.Slow or EncoderAction.Fine or EncoderAction.Fast;
+        var isTuning = isFilterOverride || overrideFunction is null
+            && action is EncoderAction.Normal or EncoderAction.Slow or EncoderAction.Fine or EncoderAction.Fast
+            && TuningSpectrumEnabled;
         var osdVfo = TransmitVfo;
         var frequency = osdVfo == 0 ? _mainFrequencyHz : osdVfo == 1 ? _subFrequencyHz : null;
         var mode = osdVfo == 0 ? _mainModeCode : osdVfo == 1 ? _subModeCode : null;
         var filterOsd = GetReceiverFilterOsdState(osdVfo, mode);
         return new EncoderOsdContent(functionName, value, sequence, refreshOnly,
-            frequency, mode, isTuning && TuningSpectrumEnabled, filterOsd);
+            frequency, mode, isTuning, filterOsd,
+            isFilterOverride, isFilterOverride ? overrideFunction : null,
+            EncoderAction: action.ToString(),
+            EncoderOverrideFunction: overrideFunction);
+    }
+
+    internal EncoderOsdContent RefreshEncoderOsdContent(EncoderOsdContent previousContent, long sequence)
+    {
+        var action = Enum.TryParse(previousContent.EncoderAction, out EncoderAction parsedAction)
+            ? parsedAction
+            : EncoderAction.Normal;
+        var overrideFunction = IsFilterOverrideFunction(previousContent.EncoderOverrideFunction)
+            ? null
+            : previousContent.EncoderOverrideFunction;
+        return CreateEncoderOsdContent(
+            action, overrideFunction, 0, DLevel, sequence);
     }
 
     private ReceiverFilterOsdState? GetReceiverFilterOsdState(int? vfo, char? mode)
@@ -5092,6 +5164,33 @@ public partial class MainViewModel : ViewModelBase
             filters.ContourLevelDb,
             filters.ContourWidthCode);
     }
+
+    private bool TryGetActiveReceiverFilterState(
+        out int vfo, out char modeCode, out ReceiverFilterCatState filters)
+    {
+        vfo = TransmitVfo ?? -1;
+        modeCode = default;
+        filters = default;
+        if (!IsConnected || vfo is not (0 or 1))
+            return false;
+
+        var mode = vfo == 0 ? _mainModeCode : _subModeCode;
+        var state = vfo == 0 ? _mainFilterState : _subFilterState;
+        if (mode is not char currentMode || state is not ReceiverFilterCatState currentFilters)
+            return false;
+
+        modeCode = currentMode;
+        filters = currentFilters;
+        return true;
+    }
+
+    private static int[] GetSupportedReceiverFilterWidthCodes(char modeCode) =>
+        Enumerable.Range(0, 24)
+            .Where(code => GetWidthHz(code, modeCode) is not null)
+            .ToArray();
+
+    private static bool IsFilterOverrideFunction(string? function) =>
+        function is "filter.width" or "filter.shift" or "filter.notch" or "filter.contour";
 
     private static int? GetWidthHz(int widthCode, char? modeCode)
     {
@@ -5180,14 +5279,17 @@ public partial class MainViewModel : ViewModelBase
             ResetEncoderMotionAccumulator();
             _encoderDialTimer.Stop();
             var hadOverride = false;
+            string? endedFunction = null;
             lock (_encoderOverrideGate)
             {
                 hadOverride = _encoderOverrideFunction is not null;
+                endedFunction = _encoderOverrideFunction;
                 _encoderOverrideFunction = null;
                 _encoderOverrideDeadlineTimestamp = 0;
             }
             if (hadOverride)
             {
+                PublishFilterOverrideEnded(endedFunction);
                 _encoderOverrideTimer.Stop();
                 RefreshEncoderDial(IsGlobalKeyPressed);
                 OnPropertyChanged(nameof(EncoderDialText));
@@ -5273,11 +5375,265 @@ public partial class MainViewModel : ViewModelBase
             case "proc.level":
                 AdjustProcessorLevel(steps);
                 break;
+            case "filter.width":
+            case "filter.shift":
+            case "filter.notch":
+            case "filter.contour":
+                AdjustReceiverFilter(function, steps);
+                break;
             case "pinnedFrequency.select":
                 SelectNextPinnedFrequency(steps);
                 break;
         }
         return true;
+    }
+
+    private void AdjustReceiverFilter(string function, int steps)
+    {
+        if (steps == 0 || !TryGetActiveReceiverFilterState(out var vfo, out var modeCode, out var filters))
+            return;
+
+        var target = filters;
+        var writeValue = true;
+        bool? notchEnabledCommand = null;
+        bool? contourEnabledCommand = null;
+        switch (function)
+        {
+            case "filter.width":
+            {
+                var codes = GetSupportedReceiverFilterWidthCodes(modeCode);
+                var index = Array.IndexOf(codes, filters.WidthCode);
+                if (index < 0 || codes.Length < 2)
+                    return;
+                var next = (int)Math.Clamp((long)index + steps, 0, codes.Length - 1);
+                if (next == index)
+                    return;
+                target = filters with { WidthCode = codes[next] };
+                break;
+            }
+            case "filter.shift":
+            {
+                var next = (int)Math.Clamp((long)filters.ShiftHz + (long)steps * 20, -1200, 1200);
+                if (next == filters.ShiftHz)
+                    return;
+                target = filters with { ShiftHz = next };
+                break;
+            }
+            case "filter.notch":
+            {
+                var current = filters.NotchEnabled && filters.NotchHz is int notch ? notch : 0;
+                var next = (int)Math.Clamp((long)current + (long)steps * 10, 0, 3200);
+                if (next == current)
+                    return;
+                var enabled = next > 0;
+                notchEnabledCommand = enabled != filters.NotchEnabled ? enabled : null;
+                target = filters with { NotchEnabled = enabled, NotchHz = next > 0 ? next : filters.NotchHz };
+                writeValue = next > 0;
+                break;
+            }
+            case "filter.contour":
+            {
+                var current = filters.ContourEnabled && filters.ContourFrequencyHz is int contour ? contour : 0;
+                var next = (int)Math.Clamp((long)current + (long)steps * 10, 0, 3200);
+                if (next == current)
+                    return;
+                var enabled = next > 0;
+                contourEnabledCommand = enabled != filters.ContourEnabled ? enabled : null;
+                target = filters with
+                {
+                    ContourEnabled = enabled,
+                    ContourFrequencyHz = next > 0 ? next : filters.ContourFrequencyHz
+                };
+                writeValue = next > 0;
+                break;
+            }
+            default:
+                return;
+        }
+
+        QueueReceiverFilterAdjustment(vfo, modeCode, function, target, writeValue,
+            notchEnabledCommand, contourEnabledCommand);
+    }
+
+    private void QueueReceiverFilterAdjustment(int vfo, char modeCode, string function,
+        ReceiverFilterCatState target, bool writeValue, bool? notchEnabledCommand, bool? contourEnabledCommand)
+    {
+        var generation = _receiverFilterAdjustmentGeneration;
+        if (_pendingReceiverFilterAdjustment is { } pending
+            && pending.Generation == generation && pending.Vfo == vfo && pending.Function == function)
+        {
+            notchEnabledCommand ??= pending.NotchEnabledCommand;
+            contourEnabledCommand ??= pending.ContourEnabledCommand;
+            writeValue |= pending.WriteValue;
+        }
+
+        var adjustment = new ReceiverFilterAdjustment(vfo, modeCode, function, target, writeValue,
+            notchEnabledCommand, contourEnabledCommand, generation);
+        _pendingReceiverFilterAdjustment = adjustment;
+        _receiverFilterAutoInfoGuard = adjustment;
+        _receiverFilterAutoInfoGuardUntil = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
+        SetReceiverFilterState(vfo, target);
+        if (!_receiverFilterAdjustmentRunning)
+            _ = SendReceiverFilterAdjustmentsAsync();
+    }
+
+    private async Task SendReceiverFilterAdjustmentsAsync()
+    {
+        if (_receiverFilterAdjustmentRunning)
+            return;
+
+        _receiverFilterAdjustmentRunning = true;
+        var connection = _catOperationsCancellation;
+        try
+        {
+            while (_pendingReceiverFilterAdjustment is { } adjustment && connection is not null)
+            {
+                await Task.Delay(45, connection.Token);
+                if (!ReferenceEquals(connection, _catOperationsCancellation)
+                    || adjustment.Generation != _receiverFilterAdjustmentGeneration
+                    || _pendingReceiverFilterAdjustment is null)
+                    continue;
+
+                adjustment = _pendingReceiverFilterAdjustment;
+                _pendingReceiverFilterAdjustment = null;
+                _sendingReceiverFilterAdjustment = adjustment;
+                await RunCatAsync(() =>
+                {
+                    switch (adjustment.Function)
+                    {
+                        case "filter.width":
+                            _cat.SetReceiverFilterWidth(adjustment.Vfo, adjustment.Target.WidthCode);
+                            break;
+                        case "filter.shift":
+                            _cat.SetIfShift(adjustment.Vfo, adjustment.Target.ShiftHz);
+                            break;
+                        case "filter.notch":
+                            if (adjustment.Target.NotchEnabled && adjustment.WriteValue
+                                && adjustment.Target.NotchHz is int notchHz)
+                                _setManualNotchFrequency(adjustment.Vfo, notchHz);
+                            if (adjustment.NotchEnabledCommand is bool notchEnabled)
+                                _setManualNotchEnabled(adjustment.Vfo, notchEnabled);
+                            break;
+                        case "filter.contour":
+                            if (adjustment.Target.ContourEnabled && adjustment.WriteValue
+                                && adjustment.Target.ContourFrequencyHz is int contourHz)
+                                _setContourFrequency(adjustment.Vfo, contourHz);
+                            if (adjustment.ContourEnabledCommand is bool contourEnabled)
+                                _setContourEnabled(adjustment.Vfo, contourEnabled);
+                            break;
+                    }
+                    return true;
+                }, canExecute: () =>
+                    ReferenceEquals(connection, _catOperationsCancellation)
+                    && adjustment.Generation == _receiverFilterAdjustmentGeneration
+                    && TransmitVfo == adjustment.Vfo
+                    && (adjustment.Vfo == 0 ? _mainModeCode : _subModeCode) == adjustment.ModeCode);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                _receiverFilterAutoInfoGuard = null;
+                SetStatusError(Localize("Nie udało się ustawić filtru: ", "Failed to set filter: ") + exception.Message);
+                await RefreshReceiverFilterStateAfterFailureAsync(connection);
+            }
+        }
+        finally
+        {
+            _sendingReceiverFilterAdjustment = null;
+            _receiverFilterAdjustmentRunning = false;
+            if (_pendingReceiverFilterAdjustment is not null
+                && connection is not null && ReferenceEquals(connection, _catOperationsCancellation))
+                _ = SendReceiverFilterAdjustmentsAsync();
+        }
+    }
+
+    private async Task RefreshReceiverFilterStateAfterFailureAsync(CancellationTokenSource? connection)
+    {
+        if (connection is null || !ReferenceEquals(connection, _catOperationsCancellation)
+            || TransmitVfo is not (0 or 1))
+            return;
+
+        var vfo = TransmitVfo.Value;
+        try
+        {
+            var actual = await RunCatAsync(() => _cat.ReadReceiverFilterState(vfo), canExecute: () =>
+                ReferenceEquals(connection, _catOperationsCancellation) && TransmitVfo == vfo);
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+                SetReceiverFilterState(vfo, actual);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+                SetStatusError(Localize("Nie udało się ponownie odczytać stanu filtru: ",
+                    "Failed to resynchronize filter state: ") + exception.Message);
+        }
+    }
+
+    private void SetReceiverFilterState(int vfo, ReceiverFilterCatState state)
+    {
+        if (vfo == 0)
+            _mainFilterState = state;
+        else
+            _subFilterState = state;
+        UpdateCallsignSerial();
+        PublishRadioApiStateChanged();
+        RefreshFilterOverrideOsd();
+    }
+
+    private bool IgnoreStaleReceiverFilterAutoInformation(
+        int vfo, string function, int? widthCode = null, int? shiftHz = null,
+        bool? enabled = null, int? frequencyHz = null)
+    {
+        var adjustment = _pendingReceiverFilterAdjustment ?? _sendingReceiverFilterAdjustment
+            ?? _receiverFilterAutoInfoGuard;
+        if (adjustment is null || adjustment.Vfo != vfo
+            || Stopwatch.GetTimestamp() > _receiverFilterAutoInfoGuardUntil
+            || adjustment.Function != function)
+            return false;
+
+        return function switch
+        {
+            "filter.width" => widthCode != adjustment.Target.WidthCode,
+            "filter.shift" => shiftHz != adjustment.Target.ShiftHz,
+            "filter.notch" => enabled is bool notchEnabled
+                ? notchEnabled != adjustment.Target.NotchEnabled
+                : frequencyHz != (adjustment.Target.NotchEnabled ? adjustment.Target.NotchHz : 0),
+            "filter.contour" => enabled is bool contourEnabled
+                ? contourEnabled != adjustment.Target.ContourEnabled
+                : frequencyHz != (adjustment.Target.ContourEnabled ? adjustment.Target.ContourFrequencyHz : 0),
+            _ => false
+        };
+    }
+
+    private void RefreshFilterOverrideOsd()
+    {
+        var function = GetActiveEncoderOverrideFunction();
+        if (!EncoderOsdEnabled)
+            return;
+
+        if (IsFilterOverrideFunction(function))
+        {
+            var sequence = ++_encoderOsdSequence;
+            EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(
+                EncoderAction.Normal, function, 0, DLevel, sequence));
+            return;
+        }
+
+        if (function is null && TuningSpectrumEnabled && _encoderOsdSequence > 0)
+        {
+            EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(
+                EncoderAction.Normal, null, 0, DLevel, _encoderOsdSequence, refreshOnly: true));
+        }
     }
 
     private Task? AdjustEncoderTxPower(int steps)
@@ -5790,6 +6146,128 @@ public partial class MainViewModel : ViewModelBase
         return new RadioApiCommandStart(true, Completion: SetSplitFromApiAsync(null));
     }
 
+    private RadioApiCommandStart StartToggleNotchFromApi() =>
+        StartToggleReceiverFilterFromApi("filter.notch");
+
+    private RadioApiCommandStart StartToggleContourFromApi() =>
+        StartToggleReceiverFilterFromApi("filter.contour");
+
+    private RadioApiCommandStart StartToggleReceiverFilterFromApi(string function)
+    {
+        if (_isDisposed || !IsConnected || _catOperationsCancellation is null)
+        {
+            return new RadioApiCommandStart(false, "radio_disconnected",
+                "The radio is not connected; the command was not queued.");
+        }
+
+        if (!TryGetActiveReceiverFilterState(out var vfo, out var modeCode, out var filters))
+        {
+            return new RadioApiCommandStart(false, "function_unavailable",
+                "The active receiver filter state has not been synchronized.");
+        }
+
+        ReceiverFilterCatState target;
+        bool enabled;
+        bool writePosition;
+        switch (function)
+        {
+            case "filter.notch":
+                enabled = !filters.NotchEnabled;
+                writePosition = enabled;
+                var notchHz = GetUsableReceiverFilterPosition(filters.NotchHz);
+                target = filters with
+                {
+                    NotchEnabled = enabled,
+                    NotchHz = enabled ? notchHz : filters.NotchHz
+                };
+                break;
+            case "filter.contour":
+                enabled = !filters.ContourEnabled;
+                writePosition = enabled;
+                var contourHz = GetUsableReceiverFilterPosition(filters.ContourFrequencyHz);
+                target = filters with
+                {
+                    ContourEnabled = enabled,
+                    ContourFrequencyHz = enabled ? contourHz : filters.ContourFrequencyHz
+                };
+                break;
+            default:
+                return new RadioApiCommandStart(false, "invalid_value",
+                    "Only NOTCH and CONTOUR have quick toggle commands.");
+        }
+
+        CancelPendingReceiverFilterAdjustment();
+        var connection = _catOperationsCancellation;
+        var adjustment = new ReceiverFilterAdjustment(vfo, modeCode, function, target, writePosition,
+            function == "filter.notch" ? enabled : null,
+            function == "filter.contour" ? enabled : null,
+            _receiverFilterAdjustmentGeneration);
+        _receiverFilterAutoInfoGuard = adjustment;
+        _receiverFilterAutoInfoGuardUntil = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
+        SetReceiverFilterState(vfo, target);
+        return new RadioApiCommandStart(true,
+            Completion: SetReceiverFilterToggleAsync(adjustment, connection));
+    }
+
+    private async Task<RadioApiCommandOutcome> SetReceiverFilterToggleAsync(
+        ReceiverFilterAdjustment adjustment, CancellationTokenSource connection)
+    {
+        try
+        {
+            await RunCatAsync(() =>
+            {
+                if (adjustment.Function == "filter.notch")
+                {
+                    if (adjustment.Target.NotchEnabled && adjustment.Target.NotchHz is int notchHz)
+                        _setManualNotchFrequency(adjustment.Vfo, notchHz);
+                    _setManualNotchEnabled(adjustment.Vfo, adjustment.Target.NotchEnabled);
+                }
+                else
+                {
+                    if (adjustment.Target.ContourEnabled && adjustment.Target.ContourFrequencyHz is int contourHz)
+                        _setContourFrequency(adjustment.Vfo, contourHz);
+                    _setContourEnabled(adjustment.Vfo, adjustment.Target.ContourEnabled);
+                }
+
+                return true;
+            }, connection.Token, canExecute: () =>
+                ReferenceEquals(connection, _catOperationsCancellation)
+                && adjustment.Generation == _receiverFilterAdjustmentGeneration
+                && TransmitVfo == adjustment.Vfo
+                && (adjustment.Vfo == 0 ? _mainModeCode : _subModeCode) == adjustment.ModeCode);
+            return new RadioApiCommandOutcome(true);
+        }
+        catch (OperationCanceledException)
+        {
+            return new RadioApiCommandOutcome(false,
+                ErrorCode: IsConnected ? "radio_busy" : "radio_disconnected",
+                ErrorMessage: IsConnected
+                    ? "The filter toggle was superseded before its CAT command was sent."
+                    : "The radio disconnected before the filter toggle was sent.");
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                if (ReferenceEquals(_receiverFilterAutoInfoGuard, adjustment))
+                {
+                    _receiverFilterAutoInfoGuard = null;
+                    _receiverFilterAutoInfoGuardUntil = 0;
+                }
+                SetStatusError(Localize("Nie udało się przełączyć filtru: ", "Failed to toggle filter: ")
+                    + exception.Message);
+                if (TransmitVfo == adjustment.Vfo)
+                    await RefreshReceiverFilterStateAfterFailureAsync(connection);
+            }
+            return new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
+                ErrorMessage: $"CAT communication failed: {exception.Message}");
+        }
+    }
+
+    private static int GetUsableReceiverFilterPosition(int? position) =>
+        position is int value && value is >= 10 and <= 3200 && value % 10 == 0 ? value : 10;
+
     private RadioApiCommandStart StartSwapMainSubFromApi()
     {
         if (_isDisposed || !IsConnected)
@@ -6074,32 +6552,54 @@ public partial class MainViewModel : ViewModelBase
         return null;
     }
 
-    private RadioApiState GetRadioApiState() => new(
-        IsConnected,
-        IsConnected ? _rfPowerWatts : null,
-        IsConnected ? GetRadioApiMaximumRfPower() : null,
-        GetEncoderApiState(),
-        _isSplit,
-        new RadioVfoApiState(_mainFrequencyHz, _mainModeCode, IsConnected ? _mainIsMemoryMode : null),
-        new RadioVfoApiState(_subFrequencyHz, _subModeCode, IsConnected ? _subIsMemoryMode : null),
-        MainVolumeLevel: IsConnected && !_isDisconnecting ? MainVolumeLevel : null,
-        SubVolumeLevel: IsConnected && !_isDisconnecting ? SubVolumeLevel : null,
-        MainRfGainLevel: IsConnected ? MainRfGainLevel : null,
-        SubRfGainLevel: IsConnected ? SubRfGainLevel : null,
-        MainSquelchLevel: IsConnected ? MainSquelchLevel : null,
-        SubSquelchLevel: IsConnected ? SubSquelchLevel : null,
-        NoiseBlankerLevel: IsConnected ? NoiseBlankerLevel : null,
-        NoiseBlankerEnabled: IsConnected && NoiseBlankerLevel is int nb ? nb > 0 : null,
-        DigitalNoiseReductionLevel: IsConnected ? DigitalNoiseReductionLevel : null,
-        DigitalNoiseReductionEnabled: IsConnected && DigitalNoiseReductionLevel is int dnr ? dnr > 0 : null,
-        DLevel: IsConnected ? DLevel : null,
-        PinnedCallSign: GetRadioApiPinnedCallSign(),
-        PinnedFrequencySelected: GetRadioApiSelectedPinnedFrequency() is not null,
-        PinnedFrequencyCount: IsConnected && TransmitVfo is 0 or 1 ? GetPinnedFrequencies(TransmitVfo.Value).Count : null,
-        PinnedFrequencyRevision: IsConnected && TransmitVfo is 0 or 1 ? _pinnedFrequencyRevisions[TransmitVfo.Value] : null,
-        PinnedFrequencyValue: GetRadioApiPinnedFrequencyValue(),
-        ProcessorLevel: IsConnected ? ProcessorLevel : null,
-        ProcessorEnabled: IsConnected ? ProcessorEnabled : null);
+    private RadioApiState GetRadioApiState()
+    {
+        var filters = GetRadioApiFilterState();
+        return new RadioApiState(
+            IsConnected,
+            IsConnected ? _rfPowerWatts : null,
+            IsConnected ? GetRadioApiMaximumRfPower() : null,
+            GetEncoderApiState(),
+            _isSplit,
+            new RadioVfoApiState(_mainFrequencyHz, _mainModeCode, IsConnected ? _mainIsMemoryMode : null),
+            new RadioVfoApiState(_subFrequencyHz, _subModeCode, IsConnected ? _subIsMemoryMode : null),
+            MainVolumeLevel: IsConnected && !_isDisconnecting ? MainVolumeLevel : null,
+            SubVolumeLevel: IsConnected && !_isDisconnecting ? SubVolumeLevel : null,
+            MainRfGainLevel: IsConnected ? MainRfGainLevel : null,
+            SubRfGainLevel: IsConnected ? SubRfGainLevel : null,
+            MainSquelchLevel: IsConnected ? MainSquelchLevel : null,
+            SubSquelchLevel: IsConnected ? SubSquelchLevel : null,
+            NoiseBlankerLevel: IsConnected ? NoiseBlankerLevel : null,
+            NoiseBlankerEnabled: IsConnected && NoiseBlankerLevel is int nb ? nb > 0 : null,
+            DigitalNoiseReductionLevel: IsConnected ? DigitalNoiseReductionLevel : null,
+            DigitalNoiseReductionEnabled: IsConnected && DigitalNoiseReductionLevel is int dnr ? dnr > 0 : null,
+            DLevel: IsConnected ? DLevel : null,
+            PinnedCallSign: GetRadioApiPinnedCallSign(),
+            PinnedFrequencySelected: GetRadioApiSelectedPinnedFrequency() is not null,
+            PinnedFrequencyCount: IsConnected && TransmitVfo is 0 or 1 ? GetPinnedFrequencies(TransmitVfo.Value).Count : null,
+            PinnedFrequencyRevision: IsConnected && TransmitVfo is 0 or 1 ? _pinnedFrequencyRevisions[TransmitVfo.Value] : null,
+            PinnedFrequencyValue: GetRadioApiPinnedFrequencyValue(),
+            ProcessorLevel: IsConnected ? ProcessorLevel : null,
+            ProcessorEnabled: IsConnected ? ProcessorEnabled : null,
+            FilterWidthHz: filters.WidthHz,
+            FilterShiftHz: filters.ShiftHz,
+            NotchPositionHz: filters.NotchPositionHz,
+            NotchEnabled: filters.NotchEnabled,
+            ContourPositionHz: filters.ContourPositionHz,
+            ContourEnabled: filters.ContourEnabled,
+            ContourLevelDb: filters.ContourLevelDb);
+    }
+
+    private (int? WidthHz, int? ShiftHz, int? NotchPositionHz, bool? NotchEnabled,
+        int? ContourPositionHz, bool? ContourEnabled, decimal? ContourLevelDb) GetRadioApiFilterState()
+    {
+        if (!TryGetActiveReceiverFilterState(out _, out var modeCode, out var filters))
+            return (null, null, null, null, null, null, null);
+
+        return (GetWidthHz(filters.WidthCode, modeCode), filters.ShiftHz,
+            filters.NotchEnabled ? filters.NotchHz : 0, filters.NotchEnabled,
+            filters.ContourEnabled ? filters.ContourFrequencyHz : 0, filters.ContourEnabled, filters.ContourLevelDb);
+    }
 
     private void PublishRadioApiStateChanged() =>
         _radioApiController?.NotifyStateChanged(GetRadioApiState());
@@ -6146,6 +6646,12 @@ public partial class MainViewModel : ViewModelBase
         "dnr.level" => IsConnected && DigitalNoiseReductionLevel is not null,
         "dLevel" => IsConnected && DLevel is not null,
         "proc.level" => CanAdjustProcessorLevel,
+        "filter.width" => TryGetActiveReceiverFilterState(out _, out var widthMode, out var widthFilters)
+            && GetSupportedReceiverFilterWidthCodes(widthMode).Length > 1
+            && Array.IndexOf(GetSupportedReceiverFilterWidthCodes(widthMode), widthFilters.WidthCode) >= 0,
+        "filter.shift" => TryGetActiveReceiverFilterState(out _, out _, out var shiftFilters)
+            && shiftFilters.ShiftHz is >= -1200 and <= 1200,
+        "filter.notch" or "filter.contour" => TryGetActiveReceiverFilterState(out _, out _, out _),
         "pinnedFrequency.select" => IsConnected && TransmitVfo is 0 or 1,
         _ => false
     };
@@ -6163,12 +6669,18 @@ public partial class MainViewModel : ViewModelBase
                 ErrorMessage: "The requested encoder function is not currently available.");
         }
 
+        string? previousFunction;
         lock (_encoderOverrideGate)
         {
+            previousFunction = _encoderOverrideFunction;
             _encoderOverrideFunction = function;
             _encoderOverrideDeadlineTimestamp = Stopwatch.GetTimestamp()
                 + Stopwatch.Frequency * _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
         }
+        if (IsFilterOverrideFunction(previousFunction) && !IsFilterOverrideFunction(function))
+            PublishFilterOverrideEnded(previousFunction);
+        if (IsFilterOverrideFunction(function))
+            PublishFilterOverrideOsd(function);
         _encoderOverrideTimer.Start();
         OnPropertyChanged(nameof(EncoderDialText));
         PublishRadioApiStateChanged();
@@ -6177,11 +6689,14 @@ public partial class MainViewModel : ViewModelBase
 
     private RadioApiCommandOutcome ClearEncoderOverrideFromApi()
     {
+        string? previousFunction;
         lock (_encoderOverrideGate)
         {
+            previousFunction = _encoderOverrideFunction;
             _encoderOverrideFunction = null;
             _encoderOverrideDeadlineTimestamp = 0;
         }
+        PublishFilterOverrideEnded(previousFunction);
         _encoderOverrideTimer.Stop();
         RefreshEncoderDial(IsGlobalKeyPressed);
         OnPropertyChanged(nameof(EncoderDialText));
@@ -6215,11 +6730,13 @@ public partial class MainViewModel : ViewModelBase
     private void ExpireEncoderOverrideIfNeeded()
     {
         var shouldClear = false;
+        string? endedFunction = null;
         lock (_encoderOverrideGate)
         {
             if (_encoderOverrideFunction is not null
                 && Stopwatch.GetTimestamp() >= _encoderOverrideDeadlineTimestamp)
             {
+                endedFunction = _encoderOverrideFunction;
                 _encoderOverrideFunction = null;
                 _encoderOverrideDeadlineTimestamp = 0;
                 shouldClear = true;
@@ -6227,11 +6744,38 @@ public partial class MainViewModel : ViewModelBase
         }
         if (shouldClear)
         {
+            PublishFilterOverrideEnded(endedFunction);
             _encoderOverrideTimer.Stop();
             RefreshEncoderDial(IsGlobalKeyPressed);
             OnPropertyChanged(nameof(EncoderDialText));
             PublishRadioApiStateChanged();
         }
+    }
+
+    private void PublishFilterOverrideOsd(string function)
+    {
+        if (!EncoderOsdEnabled || !IsFilterOverrideFunction(function))
+            return;
+
+        var sequence = ++_encoderOsdSequence;
+        EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(
+            EncoderAction.Normal, function, 0, DLevel, sequence));
+    }
+
+    private void PublishFilterOverrideEnded(string? function)
+    {
+        if (!EncoderOsdEnabled || !IsFilterOverrideFunction(function))
+            return;
+
+        var sequence = ++_encoderOsdSequence;
+        var content = CreateEncoderOsdContent(EncoderAction.Normal, function, 0, DLevel, sequence);
+        EncoderFunctionUsed?.Invoke(content with
+        {
+            IsTuning = false,
+            IsFilterOverride = false,
+            ActiveFilterParameter = null,
+            FilterOverrideEnded = true
+        });
     }
 
     private IReadOnlyList<RadioEncoderFunction> GetEncoderFunctionsFromApi() =>
@@ -6260,6 +6804,12 @@ public partial class MainViewModel : ViewModelBase
 
         public async Task<RadioApiCommandStart> StartToggleSplitAsync() =>
             await Dispatcher.UIThread.InvokeAsync(owner.StartToggleSplitFromApi);
+
+        public async Task<RadioApiCommandStart> StartToggleNotchAsync() =>
+            await Dispatcher.UIThread.InvokeAsync(owner.StartToggleNotchFromApi);
+
+        public async Task<RadioApiCommandStart> StartToggleContourAsync() =>
+            await Dispatcher.UIThread.InvokeAsync(owner.StartToggleContourFromApi);
 
         public async Task<RadioApiCommandStart> StartSwapMainSubAsync() =>
             await Dispatcher.UIThread.InvokeAsync(owner.StartSwapMainSubFromApi);
@@ -6731,6 +7281,7 @@ public partial class MainViewModel : ViewModelBase
     partial void OnTransmitVfoChanged(int? value)
     {
         InvalidateEncoderMotion();
+        CancelPendingReceiverFilterAdjustment();
         RefreshNoiseWarnings();
         OnPropertyChanged(nameof(MainVfoStateText));
         OnPropertyChanged(nameof(SubVfoStateText));
@@ -6749,6 +7300,7 @@ public partial class MainViewModel : ViewModelBase
         if (!CanAdjustProcessorLevel) CancelPendingProcessorAdjustment();
         CancelEncoderOverrideIfUnavailable();
         PublishRadioApiStateChanged();
+        RefreshFilterOverrideOsd();
         RefreshAntennaTuning();
         UpdateRfPowerContext();
     }

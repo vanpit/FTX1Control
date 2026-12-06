@@ -120,11 +120,96 @@ static (CatSerialConnection Connection, SerialPort Port, List<string> Received) 
     Assert(lowRateSpectrum[100] > 0 && lowRateSpectrum[^1] == 0,
         "Spectrum frequencies above the audio input's Nyquist limit were not treated as silence.");
 
+    var width2400 = SpectrumFilterMapping.GetPassband(new ReceiverFilterOsdState(2400, 0), '2');
+    var width1800 = SpectrumFilterMapping.GetPassband(new ReceiverFilterOsdState(1800, 0), '2');
+    var width1200 = SpectrumFilterMapping.GetPassband(new ReceiverFilterOsdState(1200, 0), '2');
+    var usbPositiveShift = SpectrumFilterMapping.GetPassband(new ReceiverFilterOsdState(1200, 200), '2');
+    var usbNegativeShift = SpectrumFilterMapping.GetPassband(new ReceiverFilterOsdState(1200, -200), '2');
+    var lsbPositiveShift = SpectrumFilterMapping.GetPassband(new ReceiverFilterOsdState(1200, 200), '1');
+    var lsbNegativeShift = SpectrumFilterMapping.GetPassband(new ReceiverFilterOsdState(1200, -200), '1');
+    Assert(width2400 == (300d, 2700d) && width1800 == (600d, 2400d)
+        && width1200 == (900d, 2100d)
+        && usbPositiveShift == (700d, 1900d) && usbNegativeShift == (1100d, 2300d)
+        && lsbPositiveShift == (1100d, 2300d) && lsbNegativeShift == (700d, 1900d)
+        && width1200 is { } baseline1200
+        && usbPositiveShift is { } usbShiftedRight
+        && lsbPositiveShift is { } lsbShiftedRight
+        && usbShiftedRight.LeftHz - baseline1200.LeftHz == -200d
+        && usbShiftedRight.RightHz - baseline1200.RightHz == -200d
+        && lsbShiftedRight.LeftHz - baseline1200.LeftHz == 200d
+        && lsbShiftedRight.RightHz - baseline1200.RightHz == 200d,
+        "Graphical SHIFT was not reversed on both passband edges, or WIDTH changed asymmetrically.");
+
+    var width2800BeforeBoundary = SpectrumFilterMapping.GetPassband(new ReceiverFilterOsdState(2800, 0), '2');
+    var width3000AtBoundary = SpectrumFilterMapping.GetPassband(new ReceiverFilterOsdState(3000, 0), '2');
+    var width3400BeyondBoundary = SpectrumFilterMapping.GetPassband(new ReceiverFilterOsdState(3400, 0), '2');
+    var width3000Returning = SpectrumFilterMapping.GetPassband(new ReceiverFilterOsdState(3000, 0), '2');
+    var width2800Returning = SpectrumFilterMapping.GetPassband(new ReceiverFilterOsdState(2800, 0), '2');
+    Assert(width2800BeforeBoundary == (100d, 2900d)
+        && width3000AtBoundary == (0d, 3000d)
+        && width3400BeyondBoundary == (0d, 3400d)
+        && width3000Returning == (0d, 3000d)
+        && width2800Returning == (100d, 2900d)
+        && width2800BeforeBoundary is { } beforeBoundary
+        && width3000AtBoundary is { } atBoundary
+        && width3400BeyondBoundary is { } beyondBoundary
+        && width3000Returning is { } returningAtBoundary
+        && width2800Returning is { } returningBelowBoundary
+        && atBoundary.LeftHz - beforeBoundary.LeftHz == -100d
+        && beyondBoundary.LeftHz == atBoundary.LeftHz
+        && beyondBoundary.RightHz - atBoundary.RightHz == 400d
+        && returningBelowBoundary.RightHz - returningAtBoundary.RightHz == -100d,
+        "WIDTH did not clamp its unshifted lower edge at 0 Hz consistently while widening and narrowing.");
+
+    var width2400PositiveEffectiveShift = SpectrumFilterMapping.GetPassband(
+        new ReceiverFilterOsdState(2400, -200), '2');
+    var width2800PositiveEffectiveShift = SpectrumFilterMapping.GetPassband(
+        new ReceiverFilterOsdState(2800, -200), '2');
+    var width3000PositiveEffectiveShift = SpectrumFilterMapping.GetPassband(
+        new ReceiverFilterOsdState(3000, -200), '2');
+    var width3400PositiveEffectiveShift = SpectrumFilterMapping.GetPassband(
+        new ReceiverFilterOsdState(3400, -200), '2');
+    var width4000PositiveEffectiveShift = SpectrumFilterMapping.GetPassband(
+        new ReceiverFilterOsdState(4000, -200), '2');
+    var positiveShiftVisible = SpectrumFilterMapping.GetVisiblePassband(
+        new ReceiverFilterOsdState(4000, -200), '2');
+    var width3000NegativeEffectiveShift = SpectrumFilterMapping.GetPassband(
+        new ReceiverFilterOsdState(3000, 200), '2');
+    var negativeShiftVisible = SpectrumFilterMapping.GetVisiblePassband(
+        new ReceiverFilterOsdState(3000, 200), '2');
+    Assert(width2400PositiveEffectiveShift == (500d, 2900d)
+        && width2800PositiveEffectiveShift == (300d, 3100d)
+        && width3000PositiveEffectiveShift == (200d, 3200d)
+        && width3400PositiveEffectiveShift == (200d, 3600d)
+        && width4000PositiveEffectiveShift == (200d, 4200d)
+        && positiveShiftVisible == (200d, 4000d)
+        && width3000NegativeEffectiveShift == (-200d, 2800d)
+        && negativeShiftVisible == (0d, 2800d)
+        && width3000PositiveEffectiveShift is { } positiveShiftedBoundary
+        && width3000NegativeEffectiveShift is { } negativeShiftedBoundary
+        && positiveShiftedBoundary.RightHz - positiveShiftedBoundary.LeftHz == 3000d
+        && negativeShiftedBoundary.RightHz - negativeShiftedBoundary.LeftHz == 3000d,
+        "SHIFT was applied more than once, the lower-width boundary ignored SHIFT, or visible clipping changed actual WIDTH.");
+
+    var cwUpper = SpectrumFilterMapping.GetPassband(new ReceiverFilterOsdState(500, 0), '3');
+    var cwLowerShifted = SpectrumFilterMapping.GetPassband(new ReceiverFilterOsdState(500, 200), '7');
+    var rttyUpper = SpectrumFilterMapping.GetPassband(new ReceiverFilterOsdState(500, 0), '9');
+    var amPassband = SpectrumFilterMapping.GetPassband(new ReceiverFilterOsdState(9000, 0), '5');
+    var amVisible = SpectrumFilterMapping.GetVisiblePassband(new ReceiverFilterOsdState(9000, 0), '5');
+    Assert(cwUpper == (450d, 950d) && cwLowerShifted == (650d, 1150d)
+        && rttyUpper == (1875d, 2375d)
+        && amPassband == (0d, 9000d) && amVisible == (0d, 8000d),
+        "Mode-specific passband centers, reversed graphical SHIFT, or display clipping are incorrect.");
+
     var filters = new ReceiverFilterOsdState(3000, 200, true, 1950, true, 2500, null, 64);
     var spectrumConfiguration = FpgaSpectrumProtocol.CreateConfiguration(true, '2', filters);
+    var visiblePassband = SpectrumFilterMapping.GetVisiblePassband(filters, '2');
     Assert(spectrumConfiguration.RangeLowHz == 0 && spectrumConfiguration.RangeHighHz == 4000
-        && spectrumConfiguration.PassbandEnabled && spectrumConfiguration.PassbandLeft == 128
-        && spectrumConfiguration.PassbandRight == 818
+        && spectrumConfiguration.PassbandEnabled && spectrumConfiguration.PassbandLeft == 0
+        && spectrumConfiguration.PassbandRight == 716
+        && visiblePassband is { } visible
+        && spectrumConfiguration.PassbandLeft == SpectrumFilterMapping.FrequencyToPoint(visible.LeftHz, 0, 4000)
+        && spectrumConfiguration.PassbandRight == SpectrumFilterMapping.FrequencyToPoint(visible.RightHz, 0, 4000)
         && spectrumConfiguration.NotchEnabled && spectrumConfiguration.NotchPosition == 499
         && spectrumConfiguration.NotchRight == 503
         && spectrumConfiguration.ContourEnabled && spectrumConfiguration.ContourPosition == 639
@@ -1706,6 +1791,51 @@ Assert(CatSerialConnection.TryParseContourLevel("EX030305-20", out var contourLe
     "CONTOUR level parser did not decode a signed menu value.");
 Assert(CatSerialConnection.TryParseContourWidth("EX03030607", out var contourWidth) && contourWidth == 7,
     "CONTOUR width parser did not decode the menu width.");
+
+{
+    var (connection, _, _) = Create();
+    try
+    {
+        connection.SetReceiverFilterWidth(0, 23);
+        connection.SetIfShift(1, 1200);
+        connection.SetManualNotchFrequency(0, 1950);
+        connection.SetManualNotchEnabled(0, true);
+        connection.SetManualNotchEnabled(0, false);
+        connection.SetContourFrequency(1, 3200);
+        connection.SetContourEnabled(1, true);
+        connection.SetContourEnabled(1, false);
+        var frames = connection.Diagnostics.GetRecentEvents()
+            .Where(entry => entry.Event == "frame" && entry.Direction == "TX")
+            .Select(entry => entry.Frame)
+            .Where(frame => frame is not null
+                && (frame.StartsWith("SH", StringComparison.Ordinal)
+                    || frame.StartsWith("IS", StringComparison.Ordinal)
+                    || frame.StartsWith("BP", StringComparison.Ordinal)
+                    || frame.StartsWith("CO", StringComparison.Ordinal)))
+            .ToArray();
+        Assert(frames.SequenceEqual(new[]
+        {
+            "SH0023;", "IS10+1200;", "BP01195;", "BP00001;", "BP00000;",
+            "CO113200;", "CO100001;", "CO100000;"
+        }), "Receiver filter setters emitted incorrect CAT frames or ordering.");
+
+        foreach (var invalid in new Action[]
+        {
+            () => connection.SetReceiverFilterWidth(0, 24),
+            () => connection.SetIfShift(0, 1210),
+            () => connection.SetManualNotchFrequency(0, 0),
+            () => connection.SetContourFrequency(1, 3201)
+        })
+        {
+            try { invalid(); throw new InvalidOperationException("An invalid receiver filter value was accepted."); }
+            catch (ArgumentOutOfRangeException) { }
+        }
+    }
+    finally
+    {
+        connection.Dispose();
+    }
+}
 
 Console.WriteLine("CAT command sequencing and receiver-filter parsing checks passed.");
 if (Directory.Exists(TestDiagnosticsRoot.Path))

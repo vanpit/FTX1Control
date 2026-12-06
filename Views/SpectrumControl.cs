@@ -11,6 +11,7 @@ internal sealed class SpectrumControl : Control
     private float[]? _samples;
     private int _sampleRate;
     private int _modeRangeHz = 4000;
+    private char? _modeCode;
     private ReceiverFilterOsdState? _filters;
     private bool _hasAudio;
     private string _status = "Brak urządzenia audio";
@@ -21,6 +22,7 @@ internal sealed class SpectrumControl : Control
 
     internal void UpdateOverlay(char? modeCode, ReceiverFilterOsdState? filters)
     {
+        _modeCode = modeCode;
         _modeRangeHz = SpectrumFilterMapping.GetFrequencyRangeHz(modeCode);
         _filters = filters;
         InvalidateVisual();
@@ -76,45 +78,54 @@ internal sealed class SpectrumControl : Control
             context.DrawLine(gridPen, new Point(left, y), new Point(right, y));
         }
 
-        if (SpectrumFilterMapping.GetPassband(_filters, _modeRangeHz) is { } passband)
+        double? passbandLeft = null;
+        double? passbandRight = null;
+        if (SpectrumFilterMapping.GetVisiblePassband(_filters, _modeCode) is { } passband)
         {
-            var passLeft = left + width * passband.LeftHz / _modeRangeHz;
-            var passRight = left + width * passband.RightHz / _modeRangeHz;
-            if (passRight > passLeft)
+            passbandLeft = left + width * passband.LeftHz / _modeRangeHz;
+            passbandRight = left + width * passband.RightHz / _modeRangeHz;
+            if (passbandRight > passbandLeft)
             {
                 context.DrawRectangle(new SolidColorBrush(Color.FromArgb(38, 72, 220, 126)), null,
-                    new Rect(passLeft, top, passRight - passLeft, height));
-                var passPen = new Pen(new SolidColorBrush(Color.FromArgb(220, 72, 220, 126)), 1);
-                context.DrawLine(passPen, new Point(passLeft, top), new Point(passLeft, bottom));
-                context.DrawLine(passPen, new Point(passRight, top), new Point(passRight, bottom));
+                    new Rect(passbandLeft.Value, top, passbandRight.Value - passbandLeft.Value, height));
             }
         }
 
-        if (_filters?.NotchEnabled == true && _filters.NotchHz is int notchHz)
-        {
-            var x = left + width * notchHz / _modeRangeHz;
-            if (x >= left && x <= right)
-            {
-                context.DrawRectangle(new SolidColorBrush(Color.FromArgb(120, 220, 70, 70)), null,
-                    new Rect(x - 3, top, 6, height));
-            }
-        }
-
+        StreamGeometry? contourGeometry = null;
+        var contourCenterX = 0d;
+        var contourPeakY = 0d;
         if (_filters?.ContourEnabled == true)
         {
-            var contourPen = new Pen(new SolidColorBrush(Color.FromArgb(150, 160, 145, 255)), 1.5);
-            var contourX = left + width * 0.72;
-            var contour = new StreamGeometry();
-            using (var geometry = contour.Open())
+            contourCenterX = _filters.ContourHz is int contourHz
+                ? left + width * contourHz / _modeRangeHz
+                : left + width * 0.72;
+            contourPeakY = top + height * 0.12;
+            contourGeometry = CreateContourGeometry(
+                contourCenterX, width, top, bottom, _filters.ContourWidthCode);
+            var contourFill = new LinearGradientBrush
             {
-                geometry.BeginFigure(new Point(contourX - width * 0.18, bottom), false);
-                geometry.CubicBezierTo(
-                    new Point(contourX - width * 0.08, top + height * 0.55),
-                    new Point(contourX + width * 0.08, top + height * 0.55),
-                    new Point(contourX + width * 0.18, bottom));
-                geometry.EndFigure(false);
-            }
-            context.DrawGeometry(null, contourPen, contour);
+                StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+                EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+                GradientStops = new GradientStops
+                {
+                    new GradientStop(Color.FromArgb(105, 162, 138, 232), 0),
+                    new GradientStop(Color.FromArgb(10, 162, 138, 232), 1)
+                }
+            };
+            context.DrawGeometry(contourFill, null, contourGeometry);
+        }
+
+        if (contourGeometry is not null)
+        {
+            context.DrawGeometry(null,
+                new Pen(new SolidColorBrush(Color.Parse("#B09AEE")), 2),
+                contourGeometry);
+            var centerPen = new Pen(new SolidColorBrush(Color.Parse("#C3B0FF")), 1);
+            for (var y = contourPeakY + 6; y < bottom; y += 7)
+                context.DrawLine(centerPen, new Point(contourCenterX, y),
+                    new Point(contourCenterX, Math.Min(y + 4, bottom)));
+            context.DrawEllipse(new SolidColorBrush(Color.Parse("#C3B0FF")), null,
+                new Point(contourCenterX, contourPeakY), 3, 3);
         }
 
         if (_hasAudio && _samples is not null && _spectrumOpacity > 0)
@@ -143,12 +154,30 @@ internal sealed class SpectrumControl : Control
                         geometry.LineTo(new Point(x, y));
                     }
                 }
+
                 geometry.EndFigure(false);
             }
             context.DrawGeometry(new SolidColorBrush(Color.FromArgb((byte)(35 * _spectrumOpacity), 74, 174, 255)), null, points);
             context.DrawGeometry(null,
                 new Pen(new SolidColorBrush(Color.FromArgb((byte)(255 * _spectrumOpacity), 74, 174, 255)), 1.5),
                 points);
+        }
+
+        if (passbandLeft is double leftEdge && passbandRight is double rightEdge)
+        {
+            var passPen = new Pen(new SolidColorBrush(Color.FromArgb(220, 72, 220, 126)), 1);
+            context.DrawLine(passPen, new Point(leftEdge, top), new Point(leftEdge, bottom));
+            context.DrawLine(passPen, new Point(rightEdge, top), new Point(rightEdge, bottom));
+        }
+
+        if (_filters?.NotchEnabled == true && _filters.NotchHz is int notchHz)
+        {
+            var x = left + width * notchHz / _modeRangeHz;
+            if (x >= left && x <= right)
+            {
+                context.DrawRectangle(new SolidColorBrush(Color.FromArgb(120, 220, 70, 70)), null,
+                    new Rect(x - 3, top, 6, height));
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(_status))
@@ -172,5 +201,31 @@ internal sealed class SpectrumControl : Control
                 FlowDirection.LeftToRight, Typeface.Default, 10, textPen);
             context.DrawText(text, new Point(x - 8, bottom + 5));
         }
+    }
+
+    internal static StreamGeometry CreateContourGeometry(
+        double contourX, double width, double top, double bottom, int? contourWidthCode = null)
+    {
+        var height = Math.Max(1, bottom - top);
+        var halfWidthRatio = contourWidthCode is >= 1 and <= 11
+            ? 0.07 + (contourWidthCode.Value - 1) * 0.0048
+            : 0.10;
+        var halfWidth = width * halfWidthRatio;
+        var peakY = top + height * 0.12;
+        var contour = new StreamGeometry();
+        using (var geometry = contour.Open())
+        {
+            geometry.BeginFigure(new Point(contourX - halfWidth, bottom), true);
+            geometry.CubicBezierTo(
+                new Point(contourX - halfWidth * 0.72, bottom),
+                new Point(contourX - halfWidth * 0.45, peakY),
+                new Point(contourX, peakY));
+            geometry.CubicBezierTo(
+                new Point(contourX + halfWidth * 0.45, peakY),
+                new Point(contourX + halfWidth * 0.72, bottom),
+                new Point(contourX + halfWidth, bottom));
+            geometry.EndFigure(false);
+        }
+        return contour;
     }
 }

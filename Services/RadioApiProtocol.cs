@@ -140,6 +140,13 @@ internal static class RadioApiProtocol
         if (previous.DLevel != current.DLevel) changed.Add("dLevel", current.DLevel);
         if (previous.ProcessorLevel != current.ProcessorLevel) changed.Add("processorLevel", current.ProcessorLevel);
         if (previous.ProcessorEnabled != current.ProcessorEnabled) changed.Add("processorEnabled", current.ProcessorEnabled);
+        if (previous.FilterWidthHz != current.FilterWidthHz) changed.Add("filterWidthHz", current.FilterWidthHz);
+        if (previous.FilterShiftHz != current.FilterShiftHz) changed.Add("filterShiftHz", current.FilterShiftHz);
+        if (previous.NotchPositionHz != current.NotchPositionHz) changed.Add("notchPositionHz", current.NotchPositionHz);
+        if (previous.NotchEnabled != current.NotchEnabled) changed.Add("notchEnabled", current.NotchEnabled);
+        if (previous.ContourPositionHz != current.ContourPositionHz) changed.Add("contourPositionHz", current.ContourPositionHz);
+        if (previous.ContourEnabled != current.ContourEnabled) changed.Add("contourEnabled", current.ContourEnabled);
+        if (previous.ContourLevelDb != current.ContourLevelDb) changed.Add("contourLevelDb", current.ContourLevelDb);
         if (previous.PinnedCallSign != current.PinnedCallSign) changed.Add("pinnedCallSign", current.PinnedCallSign);
         if (previous.PinnedFrequencyValue != current.PinnedFrequencyValue) changed.Add("pinnedFrequencyValue", current.PinnedFrequencyValue);
         if (previous.PinnedFrequencySelected != current.PinnedFrequencySelected) changed.Add("pinnedFrequencySelected", current.PinnedFrequencySelected);
@@ -390,6 +397,16 @@ internal static class RadioApiProtocol
         if (command == "split.toggle")
         {
             return await StartCommandAsync(requestId, command, controller.StartToggleSplitAsync);
+        }
+
+        if (command == "filter.notch.toggle")
+        {
+            return await StartCommandAsync(requestId, command, controller.StartToggleNotchAsync);
+        }
+
+        if (command == "filter.contour.toggle")
+        {
+            return await StartCommandAsync(requestId, command, controller.StartToggleContourAsync);
         }
 
         if (command == "vfo.swap")

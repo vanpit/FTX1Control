@@ -38,6 +38,7 @@ internal static class Program
         await VerifyInitialState(first, 20);
         await VerifyCommandsAndStateChanges(first);
         await VerifySplitAndSwapCommands(first, controller);
+        await VerifyFilterToggleCommands(first, controller);
         await VerifyEncoderOverrideCommands(first, controller);
         await VerifyRadioPowerLimit(first, controller);
 
@@ -339,6 +340,58 @@ internal static class Program
             $"{command} did not report acceptance and broadcast the changed SPLIT state.");
     }
 
+    private static async Task VerifyFilterToggleCommands(ClientWebSocket client, FakeRadioController controller)
+    {
+        foreach (var (function, command, enabledField, positionField, enabled, position) in new[]
+        {
+            ("NOTCH", "filter.notch.toggle", "notchEnabled", "notchPositionHz", true, 10),
+            ("CONTOUR", "filter.contour.toggle", "contourEnabled", "contourPositionHz", true, 10),
+            ("NOTCH", "filter.notch.toggle", "notchEnabled", "notchPositionHz", false, 0),
+            ("CONTOUR", "filter.contour.toggle", "contourEnabled", "contourPositionHz", false, 0)
+        })
+        {
+            var requestId = $"{function}-{enabled}";
+            await SendAsync(client,
+                $"{{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"{requestId}\",\"command\":\"{command}\"}}");
+            var sawState = false;
+            var sawResult = false;
+            while (!sawResult)
+            {
+                using var message = await ReceiveAsync(client);
+                var root = message.RootElement;
+                var type = GetString(root, "type");
+                if (type == "response")
+                {
+                    Assert(root.GetProperty("success").GetBoolean()
+                        && GetString(root.GetProperty("data"), "status") == "accepted",
+                        $"{function} toggle was not accepted.");
+                }
+                else if (type == "state.changed")
+                {
+                    var data = root.GetProperty("data");
+                    Assert(data.GetProperty(enabledField).GetBoolean() == enabled
+                        && GetInt(data, positionField) == position,
+                        $"{function} toggle state/value was not broadcast.");
+                    sawState = true;
+                }
+                else if (type == "command.result")
+                {
+                    Assert(root.GetProperty("success").GetBoolean(),
+                        $"{function} toggle did not complete successfully.");
+                    sawResult = true;
+                }
+            }
+            Assert(sawState, $"{function} toggle did not broadcast a state change.");
+        }
+
+        controller.SetState(controller.State with { ContourLevelDb = -15m });
+        using var levelUpdate = await ReceiveAsync(client);
+        var levelData = levelUpdate.RootElement.GetProperty("data");
+        Assert(GetString(levelUpdate.RootElement, "type") == "state.changed"
+            && levelData.GetProperty("contourLevelDb").GetDecimal() == -15m,
+            "The CONTOUR level was not included in its state-change notification.");
+    }
+
     private static async Task VerifyEncoderOverrideCommands(ClientWebSocket client, FakeRadioController controller)
     {
         await SendAsync(client,
@@ -347,7 +400,7 @@ internal static class Program
         {
             Assert(functions.RootElement.GetProperty("success").GetBoolean(),
                 "Encoder capability discovery failed.");
-            Assert(functions.RootElement.GetProperty("data").GetProperty("functions").GetArrayLength() == 12,
+            Assert(functions.RootElement.GetProperty("data").GetProperty("functions").GetArrayLength() == 16,
                 "Encoder capability discovery did not return all functions.");
             var mappings = new Dictionary<string, string>
             {
@@ -356,7 +409,14 @@ internal static class Program
                 ["sub.rfGain"] = "subRfGainLevel", ["main.squelch"] = "mainSquelchLevel",
                 ["sub.squelch"] = "subSquelchLevel", ["nb.level"] = "noiseBlankerLevel",
                 ["dnr.level"] = "digitalNoiseReductionLevel", ["dLevel"] = "dLevel",
-                ["pinnedFrequency.select"] = "pinnedFrequencyValue", ["proc.level"] = "processorLevel"
+                ["pinnedFrequency.select"] = "pinnedFrequencyValue", ["proc.level"] = "processorLevel",
+                ["filter.width"] = "filterWidthHz", ["filter.shift"] = "filterShiftHz",
+                ["filter.notch"] = "notchPositionHz", ["filter.contour"] = "contourPositionHz"
+            };
+            var filterShortNames = new Dictionary<string, string>
+            {
+                ["filter.width"] = "WIDTH", ["filter.shift"] = "SHIFT",
+                ["filter.notch"] = "NOTCH", ["filter.contour"] = "CNTR"
             };
             foreach (var function in functions.RootElement.GetProperty("data").GetProperty("functions").EnumerateArray())
             {
@@ -366,8 +426,14 @@ internal static class Program
                     && function.GetProperty("available").GetBoolean(), $"Incorrect metadata for {id}.");
                 var unit = function.GetProperty("unit");
                 Assert(id == "tx.power" ? unit.GetString() == "W"
-                    : id == "dLevel" ? unit.GetString() == "dB" : unit.ValueKind == JsonValueKind.Null,
+                    : id == "dLevel" ? unit.GetString() == "dB"
+                    : id.StartsWith("filter.", StringComparison.Ordinal) ? unit.GetString() == "Hz"
+                    : unit.ValueKind == JsonValueKind.Null,
                     $"Incorrect unit for {id}.");
+                if (filterShortNames.TryGetValue(id, out var shortName))
+                    Assert(GetString(function, "shortName") == shortName
+                        && GetString(function, "category") == "Encoder Override",
+                        $"Incorrect Encoder Override metadata for {id}.");
                 if (id == "pinnedFrequency.select")
                 {
                     Assert(GetString(function, "name") == "Pinned Frequency Selection"
@@ -378,6 +444,12 @@ internal static class Program
                 if (id is "nb.level" or "dnr.level")
                     Assert(GetString(function, "enabledParameter") == (id == "nb.level"
                         ? "noiseBlankerEnabled" : "digitalNoiseReductionEnabled"), $"Incorrect enabled parameter for {id}.");
+                if (id is "filter.notch" or "filter.contour")
+                    Assert(GetString(function, "enabledParameter") == (id == "filter.notch"
+                        ? "notchEnabled" : "contourEnabled"), $"Incorrect enabled parameter for {id}.");
+                if (id == "filter.contour")
+                    Assert(GetString(function, "secondaryParameter") == "contourLevelDb",
+                        "CONTOUR's independent level was not exposed as a secondary value.");
                 var presentation = function.GetProperty("presentation");
                 if (id is "main.rfGain" or "sub.rfGain" or "main.squelch" or "sub.squelch" or "proc.level")
                 {
@@ -966,6 +1038,34 @@ internal static class Program
             SetState(State with { Split = !State.Split });
             return Task.FromResult(new RadioApiCommandStart(true,
                 Completion: Task.FromResult(new RadioApiCommandOutcome(true, Split: State.Split))));
+        }
+
+        public Task<RadioApiCommandStart> StartToggleNotchAsync() =>
+            StartToggleFilterAsync(notch: true);
+
+        public Task<RadioApiCommandStart> StartToggleContourAsync() =>
+            StartToggleFilterAsync(notch: false);
+
+        private Task<RadioApiCommandStart> StartToggleFilterAsync(bool notch)
+        {
+            if (!State.RadioConnected)
+            {
+                return Task.FromResult(new RadioApiCommandStart(false, "radio_disconnected", "No radio connection."));
+            }
+
+            var enabled = notch ? State.NotchEnabled != true : State.ContourEnabled != true;
+            if (notch)
+            {
+                var position = enabled ? State.NotchPositionHz is > 0 ? State.NotchPositionHz : 10 : 0;
+                SetState(State with { NotchEnabled = enabled, NotchPositionHz = position });
+            }
+            else
+            {
+                var position = enabled ? State.ContourPositionHz is > 0 ? State.ContourPositionHz : 10 : 0;
+                SetState(State with { ContourEnabled = enabled, ContourPositionHz = position });
+            }
+            return Task.FromResult(new RadioApiCommandStart(true,
+                Completion: Task.FromResult(new RadioApiCommandOutcome(true))));
         }
 
         public Task<RadioApiCommandStart> StartSwapMainSubAsync()

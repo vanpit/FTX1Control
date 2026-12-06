@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Media;
 using FTX1Control.Services;
 
 namespace FTX1Control.Views;
@@ -112,10 +113,17 @@ internal sealed partial class EncoderOsdWindow : Window
             ? (filters.ContourHz is int contour ? FormatContour(contour) : "ON")
                 + (filters.ContourLevelDb is decimal level ? $" {level:+0;-0;0} dB" : string.Empty)
             : filters is null ? "—" : "OFF";
+        WidthText.Foreground = GetFilterValueBrush(content.ActiveFilterParameter == "filter.width");
+        ShiftText.Foreground = GetFilterValueBrush(content.ActiveFilterParameter == "filter.shift");
+        NotchText.Foreground = GetFilterValueBrush(content.ActiveFilterParameter == "filter.notch");
+        ContourText.Foreground = GetFilterValueBrush(content.ActiveFilterParameter == "filter.contour");
         Spectrum.UpdateOverlay(content.ModeCode, filters);
         Spectrum.SetAudioStatus(_spectrumStatus);
         PositionOnPrimaryScreen();
     }
+
+    private static IBrush GetFilterValueBrush(bool active) =>
+        new SolidColorBrush(Color.Parse(active ? "#8ECFF5" : "#F5F8FC"));
 
     internal void SetSpectrum(float[] samples, int sampleRate)
     {

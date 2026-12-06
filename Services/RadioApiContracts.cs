@@ -34,7 +34,14 @@ internal sealed record RadioApiState(
     long? PinnedFrequencyRevision = null,
     string? PinnedFrequencyValue = null,
     int? ProcessorLevel = null,
-    bool? ProcessorEnabled = null);
+    bool? ProcessorEnabled = null,
+    int? FilterWidthHz = null,
+    int? FilterShiftHz = null,
+    int? NotchPositionHz = null,
+    bool? NotchEnabled = null,
+    int? ContourPositionHz = null,
+    bool? ContourEnabled = null,
+    decimal? ContourLevelDb = null);
 
 internal sealed record RadioVfoApiState(
     int? FrequencyHz,
@@ -50,7 +57,8 @@ internal sealed record RadioEncoderFunction(
     string ShortName,
     string? Unit = null,
     string? EnabledParameter = null,
-    RadioValuePresentation? Presentation = null);
+    RadioValuePresentation? Presentation = null,
+    string? SecondaryParameter = null);
 
 internal sealed record RadioValuePresentation(
     int RawMinimum,
@@ -77,6 +85,12 @@ internal static class RadioEncoderFunctions
         new("dLevel", "D-LEVEL", "Receiver", false, "dLevel", "D-LEVEL", "dB"),
         new("proc.level", "Speech Processor Level", "Encoder Override", false, "processorLevel", "PROC",
             EnabledParameter: "processorEnabled", Presentation: new(0, 100, "percent", "%", "ascending")),
+        new("filter.width", "Filter bandwidth", "Encoder Override", false, "filterWidthHz", "WIDTH", "Hz"),
+        new("filter.shift", "Filter shift", "Encoder Override", false, "filterShiftHz", "SHIFT", "Hz"),
+        new("filter.notch", "Manual NOTCH position", "Encoder Override", false, "notchPositionHz", "NOTCH", "Hz",
+            EnabledParameter: "notchEnabled"),
+        new("filter.contour", "CONTOUR position", "Encoder Override", false, "contourPositionHz", "CNTR", "Hz",
+            EnabledParameter: "contourEnabled", SecondaryParameter: "contourLevelDb"),
         new("pinnedFrequency.select", "Pinned Frequency Selection", "Encoder Override", false, "pinnedFrequencyValue", "PINS")
     ];
 }
@@ -108,6 +122,12 @@ internal interface IRadioApiController
 
     Task<RadioApiCommandStart> StartToggleSplitAsync() =>
         Task.FromResult(new RadioApiCommandStart(false, "unsupported_command", "SPLIT control is not supported."));
+
+    Task<RadioApiCommandStart> StartToggleNotchAsync() =>
+        Task.FromResult(new RadioApiCommandStart(false, "unsupported_command", "NOTCH control is not supported."));
+
+    Task<RadioApiCommandStart> StartToggleContourAsync() =>
+        Task.FromResult(new RadioApiCommandStart(false, "unsupported_command", "CONTOUR control is not supported."));
 
     Task<RadioApiCommandStart> StartSwapMainSubAsync() =>
         Task.FromResult(new RadioApiCommandStart(false, "unsupported_command", "MAIN/SUB swap is not supported."));

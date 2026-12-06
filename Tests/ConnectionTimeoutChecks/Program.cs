@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Linq.Expressions;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -37,7 +38,9 @@ static void Assert(bool condition, string message)
 }
 
 static object CreateOsdContent(Type assemblyType, string functionName, string value, string unit, long sequence,
-    bool isTuning = false, int? frequencyHz = null, char? modeCode = null, bool refreshOnly = false)
+    bool isTuning = false, int? frequencyHz = null, char? modeCode = null, bool refreshOnly = false,
+    object? filters = null, bool isFilterOverride = false, string? activeFilterParameter = null,
+    bool filterOverrideEnded = false, string? encoderAction = null, string? encoderOverrideFunction = null)
 {
     var assembly = assemblyType.Assembly;
     var valueType = assembly.GetType("FTX1Control.Services.EncoderOsdValue")!;
@@ -46,7 +49,168 @@ static object CreateOsdContent(Type assemblyType, string functionName, string va
     var valueObject = Activator.CreateInstance(valueType,
         new[] { (object)value, unit, Enum.Parse(kindType, "Level") })!;
     return Activator.CreateInstance(contentType,
-        new object?[] { functionName, valueObject, sequence, refreshOnly, frequencyHz, modeCode, isTuning, null })!;
+        new object?[]
+        {
+            functionName, valueObject, sequence, refreshOnly, frequencyHz, modeCode, isTuning,
+            filters, isFilterOverride, activeFilterParameter, filterOverrideEnded,
+            encoderAction, encoderOverrideFunction
+        })!;
+}
+
+if (args.Contains("--filter-toggle-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var spectrumType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Views.SpectrumControl")!;
+    var createContourGeometry = spectrumType.GetMethod("CreateContourGeometry", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var contourGeometry = (StreamGeometry)createContourGeometry.Invoke(null,
+        new object?[] { 500d, 800d, 10d, 210d, null })!;
+    var narrowContourGeometry = (StreamGeometry)createContourGeometry.Invoke(null,
+        new object?[] { 500d, 800d, 10d, 210d, 1 })!;
+    var wideContourGeometry = (StreamGeometry)createContourGeometry.Invoke(null,
+        new object?[] { 500d, 800d, 10d, 210d, 11 })!;
+    Assert(contourGeometry.Bounds.Width < 800 * 0.24
+        && contourGeometry.Bounds.Height > 200 * 0.60
+        && narrowContourGeometry.Bounds.Width < contourGeometry.Bounds.Width
+        && wideContourGeometry.Bounds.Width > contourGeometry.Bounds.Width
+        && wideContourGeometry.Bounds.Width < 800 * 0.24,
+        "The CONTOUR OSD shape is not bell-shaped, vertically pronounced, or responsive to its width code.");
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    var cancellation = new CancellationTokenSource();
+    var commands = new List<string>();
+    var osdContents = new List<object>();
+    var filterStateField = type.GetField("_mainFilterState", PrivateInstance)!;
+    var apiFilterState = type.GetMethod("GetRadioApiFilterState", PrivateInstance)!;
+    var startNotch = type.GetMethod("StartToggleNotchFromApi", PrivateInstance)!;
+    var startContour = type.GetMethod("StartToggleContourFromApi", PrivateInstance)!;
+    var applyAutoInformation = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
+    var setOverride = type.GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
+    try
+    {
+        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+        type.GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        filterStateField.SetValue(model,
+            new ReceiverFilterCatState(1, 0, false, 1950, false, 2450, -15m, 7));
+        type.GetField("_setManualNotchFrequency", PrivateInstance)!.SetValue(model,
+            new Action<int, int>((vfo, hz) => commands.Add($"notch-position:{vfo}:{hz}")));
+        type.GetField("_setManualNotchEnabled", PrivateInstance)!.SetValue(model,
+            new Action<int, bool>((vfo, enabled) => commands.Add($"notch-enabled:{vfo}:{enabled}")));
+        type.GetField("_setContourFrequency", PrivateInstance)!.SetValue(model,
+            new Action<int, int>((vfo, hz) => commands.Add($"contour-position:{vfo}:{hz}")));
+        type.GetField("_setContourEnabled", PrivateInstance)!.SetValue(model,
+            new Action<int, bool>((vfo, enabled) => commands.Add($"contour-enabled:{vfo}:{enabled}")));
+        var osdEvent = type.GetEvent("EncoderFunctionUsed", PrivateInstance)!;
+        var osdDelegateType = osdEvent.EventHandlerType!;
+        var osdArgument = Expression.Parameter(osdDelegateType.GetMethod("Invoke")!.GetParameters()[0].ParameterType);
+        var addOsd = Expression.Call(Expression.Constant(osdContents),
+            typeof(List<object>).GetMethod(nameof(List<object>.Add))!,
+            Expression.Convert(osdArgument, typeof(object)));
+        osdEvent.GetAddMethod(true)!.Invoke(model,
+            new object[] { Expression.Lambda(osdDelegateType, addOsd, osdArgument).Compile() });
+
+        object GetFilterApiState() => apiFilterState.Invoke(model, null)!;
+        int? GetFilterIntState(int item)
+        {
+            var state = GetFilterApiState();
+            return (int?)state.GetType().GetField($"Item{item}")!.GetValue(state);
+        }
+        bool? GetFilterBoolState(int item)
+        {
+            var state = GetFilterApiState();
+            return (bool?)state.GetType().GetField($"Item{item}")!.GetValue(state);
+        }
+        decimal? GetFilterDecimalState(int item)
+        {
+            var state = GetFilterApiState();
+            return (decimal?)state.GetType().GetField($"Item{item}")!.GetValue(state);
+        }
+
+        async Task Toggle(MethodInfo method)
+        {
+            var start = method.Invoke(model, null)!;
+            var startType = start.GetType();
+            Assert((bool)startType.GetProperty("Accepted")!.GetValue(start)!
+                && startType.GetProperty("Completion")!.GetValue(start) is Task,
+                "A filter toggle was not accepted.");
+            var completion = (Task)startType.GetProperty("Completion")!.GetValue(start)!;
+            await completion;
+            var outcome = completion.GetType().GetProperty("Result")!.GetValue(completion)!;
+            Assert((bool)outcome.GetType().GetProperty("Success")!.GetValue(outcome)!,
+                $"A filter toggle failed: {outcome.GetType().GetProperty("ErrorMessage")!.GetValue(outcome)}");
+        }
+
+        await Task.Run(() => Toggle(startNotch)).ConfigureAwait(false);
+        Assert(commands.SequenceEqual(new[] { "notch-position:0:1950", "notch-enabled:0:True" }),
+            "NOTCH ON did not restore its last position before enabling.");
+        Assert(GetFilterIntState(3) == 1950 && GetFilterBoolState(4) == true,
+            "NOTCH ON was not reflected in the radio API model.");
+
+        commands.Clear();
+        await Task.Run(() => Toggle(startNotch)).ConfigureAwait(false);
+        Assert(commands.SequenceEqual(new[] { "notch-enabled:0:False" }),
+            "NOTCH OFF changed its retained position or sent an unnecessary position command.");
+        Assert(GetFilterIntState(3) == 0 && GetFilterBoolState(4) == false
+            && ((ReceiverFilterCatState)filterStateField.GetValue(model)!).NotchHz == 1950,
+            "NOTCH OFF did not expose logical zero while retaining its working position.");
+
+        commands.Clear();
+        await Task.Run(() => Toggle(startContour)).ConfigureAwait(false);
+        Assert(commands.SequenceEqual(new[] { "contour-position:0:2450", "contour-enabled:0:True" }),
+            "CONTOUR ON did not restore its last position before enabling.");
+        var filters = (ReceiverFilterCatState)filterStateField.GetValue(model)!;
+        Assert(GetFilterIntState(5) == 2450 && GetFilterBoolState(6) == true
+            && GetFilterDecimalState(7) == -15m
+            && filters.ContourLevelDb == -15m && filters.ContourWidthCode == 7,
+            "CONTOUR toggle lost its position or changed the independent level/width.");
+
+        Assert(osdContents.Count == 0 && type.GetField("_encoderOverrideFunction", PrivateInstance)!.GetValue(model) is null,
+            "A quick toggle opened an encoder OSD or activated an override.");
+        var activation = setOverride.Invoke(model, new object[] { "filter.notch" })!;
+        Assert((bool)activation.GetType().GetProperty("Success")!.GetValue(activation)!,
+            "The NOTCH Encoder Override could not be activated after toggling.");
+        var beforeExternalChange = osdContents.Count;
+        type.GetField("_receiverFilterAutoInfoGuard", PrivateInstance)!.SetValue(model, null);
+        type.GetField("_receiverFilterAutoInfoGuardUntil", PrivateInstance)!.SetValue(model, 0L);
+        applyAutoInformation.Invoke(model, new object[] { "BP00001" });
+        applyAutoInformation.Invoke(model, new object[] { "BP01165" });
+        applyAutoInformation.Invoke(model, new object[] { "CO000001" });
+        applyAutoInformation.Invoke(model, new object[] { "CO012350" });
+        Assert(GetFilterIntState(3) == 1650 && GetFilterBoolState(4) == true
+            && GetFilterIntState(5) == 2350 && GetFilterBoolState(6) == true,
+            "Direct radio filter reports did not update API state values.");
+        Assert(osdContents.Count == beforeExternalChange + 4
+            && osdContents.Skip(beforeExternalChange).All(content =>
+                (bool)content.GetType().GetProperty("IsFilterOverride")!.GetValue(content)!
+                && (string?)content.GetType().GetProperty("ActiveFilterParameter")!.GetValue(content) == "filter.notch"),
+            "Radio-reported filter changes did not refresh the existing OSD in place.");
+
+        type.GetField("_encoderOverrideFunction", PrivateInstance)!.SetValue(model, null);
+        type.GetField("_encoderOsdEnabled", PrivateInstance)!.SetValue(model, true);
+        type.GetField("_tuningSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
+        type.GetField("_encoderOsdSequence", PrivateInstance)!.SetValue(model, 77L);
+        var refreshFilterOsd = type.GetMethod("RefreshFilterOverrideOsd", PrivateInstance)!;
+        var beforeTuningRefresh = osdContents.Count;
+        refreshFilterOsd.Invoke(model, null);
+        var tuningRefresh = osdContents.Last();
+        var tuningFilters = tuningRefresh.GetType().GetProperty("Filters")!.GetValue(tuningRefresh)!;
+        Assert(osdContents.Count == beforeTuningRefresh + 1
+            && (bool)tuningRefresh.GetType().GetProperty("RefreshOnly")!.GetValue(tuningRefresh)!
+            && (bool)tuningRefresh.GetType().GetProperty("IsTuning")!.GetValue(tuningRefresh)!
+            && (long)tuningRefresh.GetType().GetProperty("Sequence")!.GetValue(tuningRefresh)! == 77L
+            && (bool)tuningFilters.GetType().GetProperty("ContourEnabled")!.GetValue(tuningFilters)!
+            && (int?)tuningFilters.GetType().GetProperty("ContourHz")!.GetValue(tuningFilters) == 2350,
+            "A visible tuning OSD did not receive an in-place filter-state refresh.");
+        cancellation.Cancel();
+    }
+    finally
+    {
+        model.Dispose();
+        cancellation.Dispose();
+    }
+    Console.WriteLine("NOTCH/CONTOUR toggle and synchronization checks passed.");
+    return;
 }
 
 if (args.Contains("--cat-polling-only"))
@@ -430,6 +594,9 @@ if (args.Contains("--encoder-osd-only"))
     var values = new List<string>();
     var units = new List<string>();
     var tuningContent = new List<bool>();
+    var filterOverrideContent = new List<bool>();
+    var activeFilterParameters = new List<string?>();
+    var filterOverrideEnded = new List<bool>();
     Action<object> capture = content =>
     {
         names.Add((string)content.GetType().GetProperty("FunctionName")!.GetValue(content)!);
@@ -437,6 +604,9 @@ if (args.Contains("--encoder-osd-only"))
         values.Add((string)value.GetType().GetProperty("Text")!.GetValue(value)!);
         units.Add((string)value.GetType().GetProperty("Unit")!.GetValue(value)!);
         tuningContent.Add((bool)content.GetType().GetProperty("IsTuning")!.GetValue(content)!);
+        filterOverrideContent.Add((bool)content.GetType().GetProperty("IsFilterOverride")!.GetValue(content)!);
+        activeFilterParameters.Add((string?)content.GetType().GetProperty("ActiveFilterParameter")!.GetValue(content));
+        filterOverrideEnded.Add((bool)content.GetType().GetProperty("FilterOverrideEnded")!.GetValue(content)!);
     };
     var listener = Delegate.CreateDelegate(usedEvent.EventHandlerType!, capture.Target, capture.Method);
     usedEvent.GetAddMethod(true)!.Invoke(model, new object[] { listener });
@@ -498,6 +668,144 @@ if (args.Contains("--encoder-osd-only"))
             && values[^1] == "14.074.000" && Equals(mainFrequencyField.GetValue(model), frequencyBeforeShortcut)
             && Equals(overrideField.GetValue(model), overrideBeforeShortcut),
             "The tuning OSD shortcut did not show current tuning state without changing the radio or override.");
+
+        typeof(MainViewModel).GetMethod("ClearEncoderOverrideFromApi", PrivateInstance)!.Invoke(model, null);
+        var cancellation = new CancellationTokenSource();
+        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        var filterStateField = typeof(MainViewModel).GetField("_mainFilterState", PrivateInstance)!;
+        var getFunctions = typeof(MainViewModel).GetMethod("GetEncoderFunctionsFromApi", PrivateInstance)!;
+        var unsynchronizedWidth = ((IEnumerable<object>)getFunctions.Invoke(model, null)!)
+            .Single(item => (string)item.GetType().GetProperty("Id")!.GetValue(item)! == "filter.width");
+        Assert(!(bool)unsynchronizedWidth.GetType().GetProperty("Available")!.GetValue(unsynchronizedWidth)!,
+            "WIDTH was available before its CAT filter state was synchronized.");
+        filterStateField.SetValue(model, new ReceiverFilterCatState(1, 0, false, 1950, false, 2500));
+        var filterGate = (SemaphoreSlim)typeof(MainViewModel).GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+        filterGate.Wait();
+        try
+        {
+            var widthFunction = ((IEnumerable<object>)getFunctions.Invoke(model, null)!)
+                .Single(item => (string)item.GetType().GetProperty("Id")!.GetValue(item)! == "filter.width");
+            Assert((bool)widthFunction.GetType().GetProperty("Available")!.GetValue(widthFunction)!,
+                "WIDTH was unavailable for a synchronized USB filter.");
+            var filterActivation = activate.Invoke(model, new object[] { "filter.width" })!;
+            Assert((bool)filterActivation.GetType().GetProperty("Success")!.GetValue(filterActivation)!
+                && names[^1] == "Filter bandwidth" && tuningContent[^1] && filterOverrideContent[^1]
+                && activeFilterParameters[^1] == "filter.width" && values[^1] == "14.074.000",
+                "WIDTH activation did not immediately show the existing spectrum OSD or its active highlight.");
+            var adjust = typeof(MainViewModel).GetMethod("TryHandleEncoderOverride", PrivateInstance)!;
+            void TurnFilter(int steps)
+            {
+                Assert((bool)adjust.Invoke(model, new object[] { steps })!, "A filter override did not consume encoder motion.");
+                Assert(filterOverrideContent[^1]
+                    && activeFilterParameters[^1] == (string?)overrideField.GetValue(model),
+                    "A filter encoder turn showed the standard OSD or lost its active highlight.");
+            }
+            ReceiverFilterCatState FilterState() => (ReceiverFilterCatState)filterStateField.GetValue(model)!;
+
+            TurnFilter(1);
+            Assert(FilterState().WidthCode == 2, "WIDTH did not advance to the next discrete width.");
+            TurnFilter(-1);
+            Assert(FilterState().WidthCode == 1, "WIDTH did not decrease to the previous discrete width.");
+            TurnFilter(-1);
+            Assert(FilterState().WidthCode == 0, "WIDTH did not reach the default-width option.");
+            TurnFilter(-1);
+            Assert(FilterState().WidthCode == 0, "WIDTH wrapped below the default-width option.");
+            TurnFilter(100);
+            Assert(FilterState().WidthCode == 23, "WIDTH did not clamp at the last available width.");
+            TurnFilter(1);
+            Assert(FilterState().WidthCode == 23, "WIDTH wrapped past its maximum.");
+
+            var shiftActivation = activate.Invoke(model, new object[] { "filter.shift" })!;
+            Assert((bool)shiftActivation.GetType().GetProperty("Success")!.GetValue(shiftActivation)!
+                && activeFilterParameters[^1] == "filter.shift",
+                "SHIFT could not replace the active WIDTH highlight.");
+            TurnFilter(1);
+            Assert(FilterState().ShiftHz == 20, "SHIFT did not increase by 20 Hz.");
+            TurnFilter(-3);
+            Assert(FilterState().ShiftHz == -40, "SHIFT did not preserve negative values.");
+            TurnFilter(-100);
+            Assert(FilterState().ShiftHz == -1200, "SHIFT did not clamp at -1200 Hz.");
+            TurnFilter(-1);
+            Assert(FilterState().ShiftHz == -1200, "SHIFT wrapped past its minimum.");
+            TurnFilter(120);
+            Assert(FilterState().ShiftHz == 1200, "SHIFT did not clamp at +1200 Hz.");
+            TurnFilter(1);
+            Assert(FilterState().ShiftHz == 1200, "SHIFT wrapped past its maximum.");
+
+            foreach (var (function, enabled, stateName, frequencyName) in new[]
+            {
+                ("filter.notch", "NotchEnabled", "NOTCH", "NotchHz"),
+                ("filter.contour", "ContourEnabled", "CONTOUR", "ContourFrequencyHz")
+            })
+            {
+                var activation = activate.Invoke(model, new object[] { function })!;
+                Assert((bool)activation.GetType().GetProperty("Success")!.GetValue(activation)!
+                    && activeFilterParameters[^1] == function,
+                    $"{stateName} activation did not set its highlight.");
+                TurnFilter(1);
+                var state = FilterState();
+                Assert((bool)typeof(ReceiverFilterCatState).GetProperty(enabled)!.GetValue(state)!
+                    && (int?)typeof(ReceiverFilterCatState).GetProperty(frequencyName)!.GetValue(state) == 10,
+                    $"{stateName} did not automatically turn on at its first positive position.");
+                TurnFilter(1);
+                state = FilterState();
+                Assert((int?)typeof(ReceiverFilterCatState).GetProperty(frequencyName)!.GetValue(state) == 20,
+                    $"{stateName} did not increase its position.");
+                TurnFilter(400);
+                Assert((int?)typeof(ReceiverFilterCatState).GetProperty(frequencyName)!.GetValue(FilterState()) == 3200,
+                    $"{stateName} did not clamp at its maximum.");
+                TurnFilter(1);
+                Assert((int?)typeof(ReceiverFilterCatState).GetProperty(frequencyName)!.GetValue(FilterState()) == 3200,
+                    $"{stateName} wrapped past its maximum.");
+                TurnFilter(-320);
+                state = FilterState();
+                Assert(!(bool)typeof(ReceiverFilterCatState).GetProperty(enabled)!.GetValue(state)!
+                    && (int?)typeof(ReceiverFilterCatState).GetProperty(frequencyName)!.GetValue(state) == 3200,
+                    $"{stateName} did not switch off at logical zero while retaining the radio's stored position.");
+                TurnFilter(-1);
+                Assert(!((bool)typeof(ReceiverFilterCatState).GetProperty(enabled)!.GetValue(FilterState())!),
+                    $"{stateName} changed below zero.");
+            }
+
+            var apiState = JsonDocument.Parse(JsonSerializer.Serialize(
+                typeof(MainViewModel).GetMethod("GetRadioApiState", PrivateInstance)!.Invoke(model, null),
+                new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+            using (apiState)
+            {
+                Assert(apiState.RootElement.GetProperty("notchPositionHz").GetInt32() == 0
+                    && !apiState.RootElement.GetProperty("notchEnabled").GetBoolean()
+                    && apiState.RootElement.GetProperty("contourPositionHz").GetInt32() == 0
+                    && !apiState.RootElement.GetProperty("contourEnabled").GetBoolean(),
+                    "The dynamic API did not expose disabled NOTCH and CONTOUR as OFF.");
+            }
+            Assert((int)typeof(MainViewModel).GetField("_catOperationWaiterCount", PrivateInstance)!
+                .GetValue(model)! <= 1,
+                "Rapid filter turns queued multiple CAT operations instead of coalescing to the latest state.");
+
+            typeof(MainViewModel).GetField("_encoderOverrideDeadlineTimestamp", PrivateInstance)!.SetValue(model, 1L);
+            typeof(MainViewModel).GetMethod("ExpireEncoderOverrideIfNeeded", PrivateInstance)!.Invoke(model, null);
+            Assert(overrideField.GetValue(model) is null && filterOverrideEnded[^1],
+                "Filter override timeout did not publish the OSD end marker.");
+
+            var filterOsdContent = typeof(MainViewModel).GetMethod("CreateEncoderOsdContent", PrivateInstance)!
+                .Invoke(model, new object?[]
+                {
+                    Enum.Parse(typeof(MainViewModel).GetNestedType("EncoderAction", BindingFlags.NonPublic)!, "Normal"),
+                    "filter.contour", 0, null, 999L, false
+                })!;
+            Assert((bool)filterOsdContent.GetType().GetProperty("IsTuning")!.GetValue(filterOsdContent)!
+                && (bool)filterOsdContent.GetType().GetProperty("IsFilterOverride")!.GetValue(filterOsdContent)!
+                && (string?)filterOsdContent.GetType().GetProperty("ActiveFilterParameter")!.GetValue(filterOsdContent)
+                    == "filter.contour",
+                "Filter OSD content selected the standard function frame or lost the active parameter.");
+            cancellation.Cancel();
+        }
+        finally
+        {
+            filterGate.Release();
+        }
+
         model.TuningSpectrumEnabled = false;
         countBeforeShortcut = names.Count;
         shortcutRequest.Invoke(model, null);
@@ -562,6 +870,7 @@ if (args.Contains("--encoder-osd-native-only"))
 {
     Assert(OperatingSystem.IsWindows(), "The native OSD check requires Windows.");
     AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var assembly = typeof(MainViewModel).Assembly;
     var model = CreateIsolatedModel();
     var serviceType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
     var service = Activator.CreateInstance(serviceType, new object[] { model })!;
@@ -691,6 +1000,19 @@ if (args.Contains("--encoder-osd-native-only"))
                 "The OSD did not resize and recenter without fading when switching to a longer function.");
         }
 
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        model.TuningOsdDurationSeconds = 60;
+        var currentModeField = typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!;
+        var currentFrequencyField = typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!;
+        var currentFilterStateField = typeof(MainViewModel).GetField("_mainFilterState", PrivateInstance)!;
+        var overrideFunctionField = typeof(MainViewModel).GetField("_encoderOverrideFunction", PrivateInstance)!;
+        var publishOverrideEnded = typeof(MainViewModel).GetMethod("PublishFilterOverrideEnded", PrivateInstance)!;
+        currentModeField.SetValue(model, '2');
+        currentFrequencyField.SetValue(model, 14_074_000);
+        currentFilterStateField.SetValue(model,
+            new ReceiverFilterCatState(20, 200, false, 1950, true, 2500, -15m, 7));
+        model.TuningSpectrumEnabled = true;
         var tuningSequence = ++sequence;
         var tuningOsd = CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.074.000", "MHz",
             tuningSequence, true, 14_074_000, '2');
@@ -699,6 +1021,153 @@ if (args.Contains("--encoder-osd-native-only"))
         Assert(window.IsVisible && window.FindControl<Grid>("TuningContent")!.IsVisible
             && window.FindControl<TextBlock>("TuningFrequencyText")!.Text == "14.074.000",
             "The extended tuning frame did not render the requested active frequency.");
+        var idleDeadlineField = serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!;
+        var savedDeadlineField = serviceType.GetField("_savedContentDeadlineTimestamp", PrivateInstance)!;
+        var originalTuningDeadline = (long)idleDeadlineField.GetValue(service)!;
+        var filterStateType = assembly.GetType("FTX1Control.Services.ReceiverFilterOsdState")!;
+        var filterState = Activator.CreateInstance(filterStateType,
+            new object?[] { 3000, 200, true, 1950, true, 2500, null, 7 })!;
+        var filterSequence = tuningSequence + 1;
+        var filterWidthContent = CreateOsdContent(typeof(MainViewModel), "Filter bandwidth", "14.074.000", "MHz",
+            filterSequence, true, 14_074_000, '2', filters: filterState,
+            isFilterOverride: true, activeFilterParameter: "filter.width");
+        show.Invoke(service, new[] { filterWidthContent });
+        Dispatcher.UIThread.RunJobs();
+        var tuningContent = window.FindControl<Grid>("TuningContent")!;
+        var standardContent = window.FindControl<Grid>("StandardContent")!;
+        var widthValue = window.FindControl<TextBlock>("WidthText")!;
+        var shiftValue = window.FindControl<TextBlock>("ShiftText")!;
+        var idleTimer = serviceType.GetField("_idleTimer", PrivateInstance)!.GetValue(service)!;
+        var activeWidthText = window.FindControl<TextBlock>("TuningFunctionName")!.Text;
+        var notchText = window.FindControl<TextBlock>("NotchText")!.Text;
+        var expectedNotchText = "1" + System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator
+            + "950 kHz";
+        var widthColor = ((SolidColorBrush)widthValue.Foreground!).Color;
+        var shiftColor = ((SolidColorBrush)shiftValue.Foreground!).Color;
+        var idleTimerEnabled = (bool)idleTimer.GetType().GetProperty("IsEnabled")!.GetValue(idleTimer)!;
+        Assert(window.IsVisible && tuningContent.IsVisible && !standardContent.IsVisible
+            && activeWidthText == "Filter bandwidth" && notchText == expectedNotchText
+            && widthColor == Color.Parse("#8ECFF5")
+            && !shiftColor.Equals(Color.Parse("#8ECFF5")) && !idleTimerEnabled,
+            $"Filter OSD state was incorrect: visible={window.IsVisible}, tuning={tuningContent.IsVisible}, "
+            + $"standard={standardContent.IsVisible}, active={activeWidthText}, notch={notchText}, "
+            + $"widthColor={widthColor}, shiftColor={shiftColor}, idle={idleTimerEnabled}.");
+        var spectrumRequested = serviceType.GetProperty("IsOsdSpectrumRequested", PrivateInstance)!;
+        Assert((bool)spectrumRequested.GetValue(service)!,
+            "The shared spectrum stream stopped during a filter override.");
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Filter shift", "14.074.000", "MHz", ++filterSequence,
+                true, 14_074_000, '2', filters: filterState, isFilterOverride: true,
+                activeFilterParameter: "filter.shift")
+        });
+        Dispatcher.UIThread.RunJobs();
+        Assert(ReferenceEquals(window, field.GetValue(service))
+            && ((SolidColorBrush)shiftValue.Foreground!).Color == Color.Parse("#8ECFF5")
+            && !((SolidColorBrush)widthValue.Foreground!).Color.Equals(Color.Parse("#8ECFF5")),
+            "Filter rotation recreated the OSD or failed to move the active highlight.");
+
+        currentFrequencyField.SetValue(model, 14_075_000);
+        currentModeField.SetValue(model, '1');
+        currentFilterStateField.SetValue(model,
+            new ReceiverFilterCatState(1, -40, false, 1950, false, 2500, -15m, 7));
+        overrideFunctionField.SetValue(model, "filter.shift");
+        publishOverrideEnded.Invoke(model, new object?[] { "filter.shift" });
+        overrideFunctionField.SetValue(model, null);
+        Dispatcher.UIThread.RunJobs();
+        var restoredSpectrum = window.FindControl<Control>("Spectrum")!;
+        var spectrumType = assembly.GetType("FTX1Control.Views.SpectrumControl")!;
+        var restoredFilters = spectrumType.GetField("_filters", PrivateInstance)!.GetValue(restoredSpectrum)!;
+        Assert(window.IsVisible && tuningContent.IsVisible && !standardContent.IsVisible
+            && window.FindControl<TextBlock>("TuningFunctionName")!.Text == "Strojenie"
+            && window.FindControl<TextBlock>("TuningFrequencyText")!.Text == "14.075.000"
+            && window.FindControl<TextBlock>("TuningModeText")!.Text == "LSB"
+            && widthValue.Text == "300 Hz" && window.FindControl<TextBlock>("ShiftText")!.Text == "-40 Hz"
+            && window.FindControl<TextBlock>("NotchText")!.Text == "OFF"
+            && window.FindControl<TextBlock>("ContourText")!.Text == "OFF"
+            && ((SolidColorBrush)window.FindControl<TextBlock>("ContourText")!.Foreground!).Color
+                == Color.Parse("#F5F8FC")
+            && (char?)spectrumType.GetField("_modeCode", PrivateInstance)!.GetValue(restoredSpectrum) == '1'
+            && !(bool)restoredFilters.GetType().GetProperty("ContourEnabled")!.GetValue(restoredFilters)!
+            && (int?)restoredFilters.GetType().GetProperty("WidthHz")!.GetValue(restoredFilters) == 300
+            && (long)idleDeadlineField.GetValue(service)! == originalTuningDeadline
+            && (bool)spectrumRequested.GetValue(service)!,
+            "Ending Encoder Override restored stale tuning, mode, filter, highlight, geometry, or timeout state.");
+
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Filter bandwidth", "14.075.000", "MHz", ++filterSequence,
+                true, 14_075_000, '1', filters: filterState, isFilterOverride: true,
+                activeFilterParameter: "filter.width")
+        });
+        Dispatcher.UIThread.RunJobs();
+        model.TuningSpectrumEnabled = false;
+        Dispatcher.UIThread.RunJobs();
+        Assert((bool)spectrumRequested.GetValue(service)!,
+            "Disabling tuning spectrum stopped the shared stream during an active filter override.");
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Filter shift", "14.075.000", "MHz", ++filterSequence,
+                true, 14_075_000, '1', filters: filterState, isFilterOverride: true,
+                activeFilterParameter: "filter.shift")
+        });
+        Dispatcher.UIThread.RunJobs();
+        overrideFunctionField.SetValue(model, "filter.shift");
+        publishOverrideEnded.Invoke(model, new object?[] { "filter.shift" });
+        overrideFunctionField.SetValue(model, null);
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible && !tuningContent.IsVisible && standardContent.IsVisible
+            && window.FindControl<TextBlock>("FunctionName")!.Text == "Strojenie"
+            && window.FindControl<TextBlock>("ValueText")!.Text == "14.075.000"
+            && !(bool)spectrumRequested.GetValue(service)!,
+            "Ending an override with tuning spectrum disabled did not restore the current standard OSD.");
+
+        model.DigitalNoiseReductionLevel = 2;
+        var actionType = typeof(MainViewModel).GetNestedType("EncoderAction", BindingFlags.NonPublic)!;
+        var createContent = typeof(MainViewModel).GetMethod("CreateEncoderOsdContent", PrivateInstance)!;
+        var normalAction = Enum.Parse(actionType, "Normal");
+        var dnrContent = createContent.Invoke(model, new object?[]
+        {
+            normalAction, "dnr.level", 0, null, ++filterSequence, false
+        })!;
+        show.Invoke(service, new[] { dnrContent });
+        Dispatcher.UIThread.RunJobs();
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Filter width", "14.075.000", "MHz", ++filterSequence,
+                true, 14_075_000, '1', filters: filterState, isFilterOverride: true,
+                activeFilterParameter: "filter.width")
+        });
+        Dispatcher.UIThread.RunJobs();
+        model.DigitalNoiseReductionLevel = 5;
+        overrideFunctionField.SetValue(model, "filter.width");
+        publishOverrideEnded.Invoke(model, new object?[] { "filter.width" });
+        overrideFunctionField.SetValue(model, null);
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible && standardContent.IsVisible
+            && window.FindControl<TextBlock>("ValueText")!.Text == "5",
+            "Restoring a standard OSD reused a stale encoder value instead of refreshing it from the model.");
+
+        model.TuningSpectrumEnabled = true;
+        var expiredTuning = CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.075.000", "MHz",
+            ++filterSequence, true, 14_075_000, '1');
+        show.Invoke(service, new[] { expiredTuning });
+        Dispatcher.UIThread.RunJobs();
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Filter contour", "14.075.000", "MHz", ++filterSequence,
+                true, 14_075_000, '1', filters: filterState, isFilterOverride: true,
+                activeFilterParameter: "filter.contour")
+        });
+        Dispatcher.UIThread.RunJobs();
+        savedDeadlineField.SetValue(service, Stopwatch.GetTimestamp() - 1);
+        overrideFunctionField.SetValue(model, "filter.contour");
+        publishOverrideEnded.Invoke(model, new object?[] { "filter.contour" });
+        overrideFunctionField.SetValue(model, null);
+        Dispatcher.UIThread.RunJobs();
+        Assert(!window.IsVisible && !(bool)idleTimer.GetType().GetProperty("IsEnabled")!.GetValue(idleTimer)!,
+            "An expired tuning OSD was restarted after Encoder Override ended.");
+
         var tracker = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderKeyboardStateTracker")!;
         var updateKeyState = tracker.GetMethod("UpdateKeyState", BindingFlags.Static | BindingFlags.NonPublic)!;
         updateKeyState.Invoke(null, new object[] { 0x1B, true });
@@ -713,7 +1182,7 @@ if (args.Contains("--encoder-osd-native-only"))
         Assert(!window.IsVisible, "A repeated Escape or stale tuning event reopened the hidden OSD.");
         updateKeyState.Invoke(null, new object[] { 0x1B, false });
         show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Poziom DNR", "2", string.Empty,
-            tuningSequence + 1) });
+            ++filterSequence) });
         updateKeyState.Invoke(null, new object[] { 0x1B, true });
         Dispatcher.UIThread.RunJobs();
         Assert(!window.IsVisible, "Escape did not immediately hide the standard OSD frame.");
