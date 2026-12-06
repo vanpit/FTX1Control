@@ -2905,7 +2905,7 @@ if (args.Contains("--encoder-modifiers-only"))
     return;
 }
 
-if (args.Contains("--encoder-settings-only"))
+if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
     var settingsPath = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "encoder.json");
@@ -3154,21 +3154,88 @@ if (args.Contains("--encoder-settings-only"))
                 "Accelerated reverse motion did not apply two divided fast-tuning steps.");
 
             var applyDivider = typeof(MainViewModel).GetMethod("ApplyEncoderDivider", PrivateInstance)!;
-            var normalAction = Enum.Parse(typeof(MainViewModel).GetNestedType("EncoderAction", BindingFlags.NonPublic)!,
-                "Normal");
+            var actionType = typeof(MainViewModel).GetNestedType("EncoderAction", BindingFlags.NonPublic)!;
+            var normalAction = Enum.Parse(actionType, "Normal");
             int ApplyOverridePulses(int steps, string function) =>
                 (int)applyDivider.Invoke(dividerModel, new[] { (object)steps, normalAction, function })!;
             foreach (var function in new[]
                      {
                          "tx.power", "main.volume", "sub.volume", "main.rfGain", "sub.rfGain",
                          "main.squelch", "sub.squelch", "nb.level", "dnr.level", "dLevel",
-                         "proc.level", "pinnedFrequency.select", "future.function"
+                         "proc.level", "filter.width", "filter.shift", "pinnedFrequency.select", "future.function"
                      })
             {
                 Assert(ApplyOverridePulses(1, function) == 1,
                     $"{function} did not execute after 4 physical encoder pulses.");
                 Assert(ApplyOverridePulses(-1, function) == -1,
                     $"Reverse {function} did not execute after 4 physical encoder pulses.");
+            }
+
+            foreach (var function in new[] { "filter.notch", "filter.contour" })
+            {
+                for (var i = 0; i < 3; i++)
+                    Assert(ApplyOverridePulses(1, function) == 0,
+                        $"{function} executed before 16 physical encoder pulses.");
+                Assert(ApplyOverridePulses(1, function) == 1,
+                    $"{function} did not use the tuning divider.");
+                for (var i = 0; i < 3; i++)
+                    Assert(ApplyOverridePulses(-1, function) == 0,
+                        $"Reverse {function} executed before 16 physical encoder pulses.");
+                Assert(ApplyOverridePulses(-1, function) == -1,
+                    $"Reverse {function} did not use the tuning divider.");
+                Assert(ApplyOverridePulses(1, function) == 0, "No partial filter step was accumulated.");
+            }
+
+            typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(dividerModel, '2');
+            typeof(MainViewModel).GetField("_mainFilterState", PrivateInstance)!.SetValue(dividerModel,
+                new ReceiverFilterCatState(1, 0, true, 1950, true, 2450));
+            var dialActionField = typeof(MainViewModel).GetField("_encoderDialAction", PrivateInstance)!;
+            var getActiveOverride = typeof(MainViewModel).GetMethod("GetActiveEncoderOverrideFunction", PrivateInstance)!;
+            int ApplyActivePulses(int steps)
+            {
+                var action = dialActionField.GetValue(dividerModel)!;
+                var function = action.Equals(normalAction) ? getActiveOverride.Invoke(dividerModel, null) : null;
+                return (int)applyDivider.Invoke(dividerModel, new[] { (object)steps, action, function })!;
+            }
+            foreach (var function in new[] { "filter.notch", "filter.contour" })
+            {
+                var outcome = activateOverride.Invoke(dividerModel, new object[] { function })!;
+                Assert((bool)outcome.GetType().GetProperty("Success")!.GetValue(outcome)!,
+                    $"{function} override could not be activated.");
+                refreshDial.Invoke(dividerModel, new object[] { new Func<int, bool>(_ => false) });
+                Assert(ApplyActivePulses(1) == 0 && ApplyActivePulses(3) == 1,
+                    $"{function} override did not select the tuning divider or retained another function's remainder.");
+
+                dividerModel.TuningEncoderDivider = 8;
+                Assert(ApplyActivePulses(1) == 0 && ApplyActivePulses(1) == 1,
+                    $"Changing the tuning divider did not affect the active {function} override.");
+                Assert(ApplyActivePulses(1) == 0, "No partial override step was accumulated.");
+                refreshDial.Invoke(dividerModel, new object[] { new Func<int, bool>(
+                    key => key is 0x10 or 0x12) });
+                Assert(dialActionField.GetValue(dividerModel)!.Equals(Enum.Parse(actionType, "MainVolume"))
+                    && ApplyActivePulses(1) == 1,
+                    "MAIN volume modifiers did not use the basic divider while a filter override was active.");
+                refreshDial.Invoke(dividerModel, new object[] { new Func<int, bool>(_ => false) });
+                Assert(ApplyActivePulses(1) == 0,
+                    "Returning to a filter override retained pulses from the modifier function.");
+                deadlineField.SetValue(dividerModel, Stopwatch.GetTimestamp() - 1);
+                typeof(MainViewModel).GetMethod("ExpireEncoderOverrideIfNeeded", PrivateInstance)!
+                    .Invoke(dividerModel, null);
+                refreshDial.Invoke(dividerModel, new object[] { new Func<int, bool>(_ => false) });
+                Assert(activeOverrideField.GetValue(dividerModel) is null
+                    && ApplyActivePulses(1) == 0 && ApplyActivePulses(1) == 1,
+                    "Override expiry did not restore normal tuning with a fresh pulse accumulator.");
+                outcome = activateOverride.Invoke(dividerModel, new object[] { function })!;
+                Assert((bool)outcome.GetType().GetProperty("Success")!.GetValue(outcome)!,
+                    $"{function} override could not be reactivated.");
+                deadlineField.SetValue(dividerModel, Stopwatch.GetTimestamp() - 1);
+                typeof(MainViewModel).GetMethod("ExpireEncoderOverrideIfNeeded", PrivateInstance)!
+                    .Invoke(dividerModel, null);
+                refreshDial.Invoke(dividerModel, new object[] { new Func<int, bool>(
+                    key => key is 0x10 or 0x12) });
+                Assert(activeOverrideField.GetValue(dividerModel) is null && ApplyActivePulses(1) == 1,
+                    "Override expiry did not restore the basic divider for MAIN volume.");
+                dividerModel.TuningEncoderDivider = 16;
             }
         }
         finally
@@ -3265,6 +3332,11 @@ if (args.Contains("--encoder-settings-only"))
         if (File.Exists(settingsPath)) File.Delete(settingsPath);
         var directory = Path.GetDirectoryName(settingsPath)!;
         if (Directory.Exists(directory)) Directory.Delete(directory);
+    }
+    if (args.Contains("--encoder-divider-only"))
+    {
+        Console.WriteLine("Encoder divider and tuning settings checks passed.");
+        return;
     }
     var assembly = typeof(MainViewModel).Assembly;
     var widthMethod = typeof(MainViewModel).GetMethod("GetWidthHz",

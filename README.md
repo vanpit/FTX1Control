@@ -59,9 +59,15 @@ access to frequently used controls.
   Changing the step or tuning function alone does not change the frequency. On Windows
   this also works when the application is not focused and does not intercept
   keyboard input. Connect or reconnect it at any time
-  and use its CUSTOM profile. On connection the application sets the CUSTOM resolution divider to
-  the value selected in Settings (10–1,000, default 100) in device RAM, preserving
-  the other settings and leaving Flash unchanged. Changes also apply while connected.
+  and use its CUSTOM profile. Settings provide a basic encoder divider and a tuning
+  encoder divider (1–1,000, default 100). Normal, fast, slow and fine tuning, NOTCH
+  and CONTOUR use the tuning divider; all other encoder functions use the basic
+  divider, including WIDTH and SHIFT. This also applies to temporary encoder
+  assignments. On connection the application sets the CUSTOM resolution divider
+  to the smaller of these values in device RAM and scales pulses for the active
+  function, preserving the other settings and leaving Flash unchanged.
+  Changes also apply while connected; changing the tuning divider also affects
+  NOTCH and CONTOUR.
   The centered footer shows `ENCODER:` and the current function while the encoder is
   ready in its CUSTOM profile, updating as modifier keys change.
   On Windows, encoder turns show the active function in a non-interactive,

@@ -5127,8 +5127,9 @@ public partial class MainViewModel : ViewModelBase
     }
 
     private static bool IsTuningFunction(EncoderAction action, string? overrideFunction) =>
-        overrideFunction is null
-        && action is EncoderAction.Normal or EncoderAction.Slow or EncoderAction.Fine or EncoderAction.Fast;
+        overrideFunction is "filter.notch" or "filter.contour"
+        || (overrideFunction is null
+            && action is EncoderAction.Normal or EncoderAction.Slow or EncoderAction.Fine or EncoderAction.Fast);
 
     private async Task RefreshEncoderOsdAfterActionAsync(Task valueChange, EncoderAction action,
         string? overrideFunction, long sequence)
