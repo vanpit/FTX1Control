@@ -62,6 +62,7 @@ internal sealed partial class EncoderOsdWindow : Window
             SetTuningContent(content);
             return;
         }
+        resizeToContent |= TuningContent.IsVisible;
         StandardContent.IsVisible = true;
         TuningContent.IsVisible = false;
         Height = 116;

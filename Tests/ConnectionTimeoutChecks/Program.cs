@@ -1013,6 +1013,61 @@ if (args.Contains("--encoder-osd-only"))
     return;
 }
 
+if (args.Contains("--encoder-osd-resize-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The native OSD check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var serviceType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+    var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+    var show = serviceType.GetMethod("Show", PrivateInstance)!;
+    var field = serviceType.GetField("_window", PrivateInstance)!;
+    try
+    {
+        model.TuningSpectrumEnabled = true;
+        show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Poziom DNR", "2", "", 1) });
+        Dispatcher.UIThread.RunJobs();
+        var window = (Window)field.GetValue(service)!;
+        var dnrWidth = window.Width;
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.074.000", "MHz", 2,
+                true, 14_074_000, '2')
+        });
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible && window.Width == 820 && window.FindControl<Grid>("TuningContent")!.IsVisible,
+            "The tuning frame did not become visible.");
+        serviceType.GetMethod("OnEncoderFunctionChanged", PrivateInstance)!
+            .Invoke(service, new object[] { "Poziom DNR" });
+        Dispatcher.UIThread.RunJobs();
+        show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Poziom DNR", "2", "", 3) });
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        var functionName = window.FindControl<TextBlock>("FunctionName")!;
+        var valueText = window.FindControl<TextBlock>("ValueText")!;
+        var screen = window.Screens.Primary!;
+        var expected = new PixelPoint(screen.WorkingArea.X + (int)Math.Round((screen.WorkingArea.Width - dnrWidth * screen.Scaling) / 2),
+            screen.WorkingArea.Bottom - (int)Math.Round(128 * screen.Scaling));
+        Assert(window.IsVisible && window.FindControl<Grid>("StandardContent")!.IsVisible
+            && !window.FindControl<Grid>("TuningContent")!.IsVisible
+            && window.Width == dnrWidth && window.Height == 116 && window.Position == expected
+            && functionName.Text == "Poziom DNR" && valueText.Text == "2"
+            && functionName.TextLayout.TextLines.All(line => !line.HasCollapsed)
+            && valueText.TextLayout.TextLines.All(line => !line.HasCollapsed),
+            "Switching from the tuning frame did not resize and recenter the standard OSD.");
+        show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Poziom DNR", "3", "", 4) });
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.Width == dnrWidth, "Changing the standard OSD value resized the frame after a layout switch.");
+    }
+    finally
+    {
+        ((IDisposable)service).Dispose();
+        model.Dispose();
+    }
+    Console.WriteLine("Encoder OSD layout resize checks passed.");
+    return;
+}
+
 if (args.Contains("--encoder-osd-race-only"))
 {
     Assert(OperatingSystem.IsWindows(), "The native OSD check requires Windows.");
