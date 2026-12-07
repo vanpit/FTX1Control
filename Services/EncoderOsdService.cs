@@ -171,8 +171,6 @@ internal sealed class EncoderOsdService : IDisposable
                 _window = new EncoderOsdWindow();
                 Trace.TraceInformation("Encoder OSD window and spectrum component created.");
             }
-            if (content.IsTuning && !_model.TuningSpectrumEnabled && !content.IsFilterOverride)
-                content = content with { IsTuning = false };
             _lastContent = content;
             _lastTuningContent = content.IsTuning ? content : null;
             if (content.IsTuning)
@@ -238,7 +236,7 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void ConfigureTuningOsdShortcut() =>
         EncoderKeyboardStateTracker.ConfigureTuningOsdShortcut(
-            _model.EncoderOsdEnabled && _model.TuningSpectrumEnabled
+            _model.EncoderOsdEnabled
                 ? _model.TuningOsdShortcutModifiers
                 : EncoderModifiers.None);
 
@@ -355,7 +353,6 @@ internal sealed class EncoderOsdService : IDisposable
         }
 
         if (e.PropertyName is nameof(MainViewModel.EncoderOsdEnabled)
-            or nameof(MainViewModel.TuningSpectrumEnabled)
             or nameof(MainViewModel.TuningOsdShortcutModifiers))
         {
             ConfigureTuningOsdShortcut();
@@ -379,7 +376,6 @@ internal sealed class EncoderOsdService : IDisposable
         }
         if (e.PropertyName is nameof(MainViewModel.AudioInputDeviceId)
             or nameof(MainViewModel.AudioChannel)
-            or nameof(MainViewModel.TuningSpectrumEnabled)
             or nameof(MainViewModel.ExternalSpectrumEnabled)
             or nameof(MainViewModel.SelectedCallsignBaudRate))
         {
@@ -389,17 +385,6 @@ internal sealed class EncoderOsdService : IDisposable
                 Trace.TraceInformation(
                     $"FPGA spectrum requested={_model.ExternalSpectrumEnabled}; baud={_model.SelectedCallsignBaudRate}; "
                     + $"audioDeviceConfigured={!string.IsNullOrWhiteSpace(_model.AudioInputDeviceId)}.");
-            }
-            if (e.PropertyName == nameof(MainViewModel.TuningSpectrumEnabled)
-                && !_model.TuningSpectrumEnabled)
-            {
-                if (!_filterOverrideActive)
-                {
-                    _lastTuningContent = null;
-                    _audioRefreshTimer.Stop();
-                    _window?.SetSpectrumOpacity(0);
-                }
-                _model.InvalidateExternalSpectrum();
             }
             if (e.PropertyName is nameof(MainViewModel.AudioInputDeviceId)
                 or nameof(MainViewModel.AudioChannel))
@@ -419,8 +404,7 @@ internal sealed class EncoderOsdService : IDisposable
     }
 
     private bool IsOsdSpectrumRequested =>
-        _model.EncoderOsdEnabled && (_model.TuningSpectrumEnabled || _filterOverrideActive)
-        && _lastTuningContent?.IsTuning == true;
+        _model.EncoderOsdEnabled && _lastTuningContent?.IsTuning == true;
 
     private bool IsExternalSpectrumRequested =>
         _model.ExternalSpectrumEnabled && _model.CanEnableExternalSpectrum;

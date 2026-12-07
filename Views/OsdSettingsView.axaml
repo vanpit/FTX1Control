@@ -8,7 +8,7 @@
             <TextBlock Text="{DynamicResource SettingsCategoryOsd}" Classes="section-title" />
             <CheckBox x:Name="EncoderOsdEnabledCheckBox" Content="{DynamicResource EncoderOsdEnabled}"
                       IsChecked="{Binding EncoderOsdEnabled, Mode=TwoWay}" />
-            <CheckBox Content="{DynamicResource TuningSpectrumEnabled}"
+            <CheckBox x:Name="TuningSpectrumEnabledCheckBox" Content="{DynamicResource TuningSpectrumEnabled}"
                       IsChecked="{Binding TuningSpectrumEnabled, Mode=TwoWay}" />
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                 <TextBlock Text="{DynamicResource TuningOsdDuration}" VerticalAlignment="Center" TextWrapping="Wrap" />
@@ -16,9 +16,6 @@
                                FormatString="0" ShowButtonSpinner="False" AllowSpin="False"
                                Value="{Binding TuningOsdDurationSeconds, Mode=TwoWay}" />
             </Grid>
-            <CheckBox Content="{DynamicResource ExternalSpectrumEnabled}"
-                      IsChecked="{Binding ExternalSpectrumEnabled, Mode=TwoWay}"
-                      IsEnabled="{Binding CanEnableExternalSpectrum}" />
         </StackPanel>
     </Border>
 </UserControl>

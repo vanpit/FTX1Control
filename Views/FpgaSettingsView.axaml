@@ -38,6 +38,9 @@
                 </Grid>
                 <Button Classes="detector" Content="{DynamicResource DisableCallsignDisplay}"
                         Command="{Binding DisableCallsignSerialCommand}" />
+                <CheckBox x:Name="ExternalSpectrumEnabledCheckBox" Content="{DynamicResource ExternalSpectrumEnabled}"
+                          IsChecked="{Binding ExternalSpectrumEnabled, Mode=TwoWay}"
+                          IsEnabled="{Binding CanEnableExternalSpectrum}" />
                 <TextBlock Text="{Binding CallsignSerialSettingsError}"
                            IsVisible="{Binding HasCallsignSerialSettingsError}"
                            Foreground="#E74C3C" TextWrapping="Wrap" />

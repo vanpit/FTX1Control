@@ -1053,19 +1053,75 @@ if (args.Contains("--settings-channel-baud-ui-only"))
         window.Content = fpga;
         Dispatcher.UIThread.RunJobs();
         var baud = fpga.FindControl<ComboBox>("CallsignBaudRateCombo")!;
+        var spectrum = fpga.FindControl<CheckBox>("ExternalSpectrumEnabledCheckBox")!;
+        Assert(!spectrum.IsEffectivelyEnabled && spectrum.IsChecked == false,
+            "The FPGA spectrum checkbox did not preserve its disabled default at 115200 baud.");
+        var language = LanguageService.IsEnglish ? 1 : 0;
+        try
+        {
+            LanguageService.SetLanguage(0, savePreference: false);
+            Dispatcher.UIThread.RunJobs();
+            Assert(Equals(spectrum.Content, "Wyświetlaj widmo audio na LCD"), "The Polish FPGA spectrum label is incorrect.");
+            LanguageService.SetLanguage(1, savePreference: false);
+            Dispatcher.UIThread.RunJobs();
+            Assert(Equals(spectrum.Content, "Show audio spectrum on LCD"), "The English FPGA spectrum label is incorrect.");
+        }
+        finally { LanguageService.SetLanguage(language, savePreference: false); }
         Assert(Equals(baud.SelectedItem, "115200")
             && baud.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "115200"),
             "The standard baud rate was not displayed unchanged.");
         baud.SelectedItem = "3000000";
         Dispatcher.UIThread.RunJobs();
         Assert(model.SelectedCallsignBaudRate == "3000000"
-            && baud.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "3 Mbaud"),
+            && baud.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "3 Mbaud")
+            && spectrum.IsEffectivelyEnabled,
             "The high baud rate label or underlying selected value is incorrect.");
+        spectrum.IsChecked = true;
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.ExternalSpectrumEnabled, "The FPGA spectrum checkbox did not update its setting.");
         baud.SelectedItem = "115200";
         Dispatcher.UIThread.RunJobs();
         Assert(model.SelectedCallsignBaudRate == "115200"
-            && baud.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "115200"),
+            && baud.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "115200")
+            && !spectrum.IsEffectivelyEnabled && spectrum.IsChecked == true,
             "Selecting the standard baud rate did not restore its label and value.");
+        var osd = new OsdSettingsView { DataContext = model };
+        window.Content = osd;
+        Dispatcher.UIThread.RunJobs();
+        Assert(osd.FindControl<CheckBox>("ExternalSpectrumEnabledCheckBox") is null
+            && osd.GetVisualDescendants().OfType<CheckBox>().All(box =>
+                !Equals(box.Content, "Wyświetlaj widmo audio na LCD")
+                && !Equals(box.Content, "Show audio spectrum on LCD")),
+            "The FPGA spectrum checkbox remained in the OSD settings.");
+
+        var settings = new SettingsWindow(model);
+        settings.AttachOwner(window);
+        settings.Show();
+        try
+        {
+            foreach (var languageIndex in new[] { 0, 1 })
+            {
+                LanguageService.SetLanguage(languageIndex, savePreference: false);
+                typeof(SettingsWindow).GetMethod("SelectCategory", PrivateInstance)!
+                    .Invoke(settings, new object[] { "Fpga" });
+                Dispatcher.UIThread.RunJobs();
+                settings.UpdateLayout();
+                var scroll = settings.FindControl<ScrollViewer>("SettingsContentScrollViewer")!;
+                Assert(scroll.Extent.Height <= scroll.Viewport.Height + 0.1,
+                    $"The FPGA settings require vertical scrolling at the default window size: extent={scroll.Extent.Height}, viewport={scroll.Viewport.Height}, language={languageIndex}.");
+            }
+            settings.Height = settings.MinHeight;
+            Dispatcher.UIThread.RunJobs();
+            settings.UpdateLayout();
+            var resizedScroll = settings.FindControl<ScrollViewer>("SettingsContentScrollViewer")!;
+            Assert(resizedScroll.Extent.Height > resizedScroll.Viewport.Height,
+                "The FPGA settings lost scrolling when the window was resized smaller.");
+        }
+        finally
+        {
+            LanguageService.SetLanguage(language, savePreference: false);
+            settings.Close();
+        }
     }
     finally
     {
@@ -1376,6 +1432,7 @@ if (args.Contains("--encoder-osd-only"))
     var changedFunctionNames = new List<string>();
     var values = new List<string>();
     var units = new List<string>();
+    var refreshOnlyContent = new List<bool>();
     var tuningContent = new List<bool>();
     var filterOverrideContent = new List<bool>();
     var activeFilterParameters = new List<string?>();
@@ -1386,6 +1443,7 @@ if (args.Contains("--encoder-osd-only"))
         var value = content.GetType().GetProperty("Value")!.GetValue(content)!;
         values.Add((string)value.GetType().GetProperty("Text")!.GetValue(value)!);
         units.Add((string)value.GetType().GetProperty("Unit")!.GetValue(value)!);
+        refreshOnlyContent.Add((bool)content.GetType().GetProperty("RefreshOnly")!.GetValue(content)!);
         tuningContent.Add((bool)content.GetType().GetProperty("IsTuning")!.GetValue(content)!);
         filterOverrideContent.Add((bool)content.GetType().GetProperty("IsFilterOverride")!.GetValue(content)!);
         activeFilterParameters.Add((string?)content.GetType().GetProperty("ActiveFilterParameter")!.GetValue(content));
@@ -1398,6 +1456,7 @@ if (args.Contains("--encoder-osd-only"))
     var language = LanguageService.IsEnglish ? 1 : 0;
     void Turn(bool alt = false, bool control = false, bool shift = false, bool other = false) =>
         input.Invoke(model, new object[] { 1, alt, control, shift, other, false });
+    int FullOsdCount() => refreshOnlyContent.Count(refreshOnly => !refreshOnly);
     try
     {
         LanguageService.SetLanguage(1, savePreference: false);
@@ -1478,6 +1537,79 @@ if (args.Contains("--encoder-osd-only"))
         typeof(MainViewModel).GetMethod("ClearEncoderOverrideFromApi", PrivateInstance)!.Invoke(model, null);
         var updateDial = typeof(MainViewModel).GetMethod("UpdateEncoderDial", PrivateInstance)!;
         var modifierType = assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
+        var frequencyEventCount = FullOsdCount();
+        applyAutoInformation.Invoke(model, new object[] { "FA014075000" });
+        Assert(FullOsdCount() == frequencyEventCount + 1 && names[^1] == "Tuning" && tuningContent[^1]
+            && values[^1] == "14.075 000",
+            "A real active-VFO frequency change did not publish the standard tuning OSD.");
+        frequencyEventCount = FullOsdCount();
+        applyAutoInformation.Invoke(model, new object[] { "FA014075000" });
+        Assert(FullOsdCount() == frequencyEventCount,
+            "A repeated identical frequency published another tuning OSD update.");
+        applyAutoInformation.Invoke(model, new object[] { "FB145501000" });
+        Assert(FullOsdCount() == frequencyEventCount,
+            "A non-active VFO frequency change published a tuning OSD update.");
+
+        Turn(alt: true);
+        Assert(names[^1] == "Fast tuning",
+            "The fast-tuning encoder label was not active before its radio confirmation.");
+        frequencyEventCount = FullOsdCount();
+        mainFrequencyField.SetValue(model, null);
+        applyAutoInformation.Invoke(model, new object[] { "FA014080000" });
+        Assert(FullOsdCount() == frequencyEventCount,
+            "The initial frequency read after connection displayed the tuning OSD.");
+        var frequencyChangeType = typeof(MainViewModel).GetNestedType("FrequencyChange", PrivateInstance)!;
+        var encoderChange = Activator.CreateInstance(frequencyChangeType,
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
+            new object?[] { 0, 14_081_000, null, true, 0L, null, null }, null)!;
+        typeof(MainViewModel).GetField("_activeFrequencyChange", PrivateInstance)!.SetValue(model, encoderChange);
+        applyAutoInformation.Invoke(model, new object[] { "FA014081000" });
+        Assert(FullOsdCount() == frequencyEventCount && refreshOnlyContent[^1],
+            "An encoder frequency confirmation replaced the current encoder OSD label.");
+        typeof(MainViewModel).GetField("_activeFrequencyChange", PrivateInstance)!.SetValue(model, null);
+
+        overrideField.SetValue(model, "main.rfGain");
+        applyAutoInformation.Invoke(model, new object[] { "FA014082000" });
+        Assert(FullOsdCount() == frequencyEventCount,
+            "An external frequency change interrupted an active encoder override.");
+        overrideField.SetValue(model, null);
+        applyAutoInformation.Invoke(model, new object[] { "FA014083000" });
+        Assert(FullOsdCount() == frequencyEventCount + 1 && names[^1] == "Tuning"
+            && values[^1] == "14.083 000",
+            "A frequency change after initialization did not refresh the active tuning OSD.");
+
+        model.TuningSpectrumEnabled = false;
+        frequencyEventCount = FullOsdCount();
+        applyAutoInformation.Invoke(model, new object[] { "FA014084000" });
+        Assert(FullOsdCount() == frequencyEventCount
+            && Equals(mainFrequencyField.GetValue(model), 14_084_000),
+            "Disabling automatic frequency OSD did not suppress the display or update radio state.");
+        foreach (var (alt, control, label) in new[]
+        {
+            (false, false, "Tuning"),
+            (false, true, "Slow tuning"),
+            (true, true, "Fine tuning"),
+            (true, false, "Fast tuning")
+        })
+        {
+            Turn(alt: alt, control: control);
+            Assert(names[^1] == label && tuningContent[^1],
+                $"Encoder action '{label}' did not show the spectrum when automatic display was disabled.");
+        }
+        Assert(FullOsdCount() == frequencyEventCount + 4,
+            "Disabling automatic frequency OSD also disabled the encoder OSD.");
+        frequencyEventCount = FullOsdCount();
+        shortcutRequest.Invoke(model, null);
+        Assert(FullOsdCount() == frequencyEventCount + 1 && names[^1] == "Tuning"
+            && values[^1] == "14.084 000",
+            "Disabling automatic frequency OSD also disabled the manual shortcut.");
+        model.TuningSpectrumEnabled = true;
+        frequencyEventCount = FullOsdCount();
+        applyAutoInformation.Invoke(model, new object[] { "FA014085000" });
+        Assert(FullOsdCount() == frequencyEventCount + 1 && values[^1] == "14.085 000",
+            "Re-enabling automatic frequency OSD did not restore its behavior.");
+        mainFrequencyField.SetValue(model, 14_074_000);
+
         var rotationCount = names.Count;
         foreach (var (modifiers, expected) in new[]
         {
@@ -1633,16 +1765,21 @@ if (args.Contains("--encoder-osd-only"))
         model.TuningSpectrumEnabled = false;
         countBeforeShortcut = names.Count;
         shortcutRequest.Invoke(model, null);
-        Assert(names.Count == countBeforeShortcut, "The tuning OSD shortcut worked while the extended frame was disabled.");
+        Assert(names.Count == countBeforeShortcut + 1 && tuningContent[^1],
+            "The tuning OSD shortcut did not show the spectrum while automatic display was disabled.");
+        frequencyEventCount = FullOsdCount();
+        applyAutoInformation.Invoke(model, new object[] { "FA014084000" });
+        Assert(FullOsdCount() == frequencyEventCount,
+            "An external frequency change displayed the tuning OSD while its frame was disabled.");
         model.TuningSpectrumEnabled = true;
-        var count = names.Count;
+        var count = FullOsdCount();
         Turn(shift: true);
         Turn(alt: true, other: true);
         model.MainVolumeLevel = 42;
-        Assert(names.Count == count, "Disabled combinations or external changes raised an encoder OSD event.");
+        Assert(FullOsdCount() == count, "Disabled combinations or external changes raised an encoder OSD event.");
         model.EncoderOsdEnabled = false;
         Turn();
-        Assert(names.Count == count, "Disabled OSD still received an encoder event.");
+        Assert(FullOsdCount() == count, "Disabled OSD still received an encoder event.");
         var restored = CreateModelWithStores(null, store);
         try { Assert(!restored.EncoderOsdEnabled, "The OSD setting was not persisted."); }
         finally { restored.Dispose(); }
@@ -1828,6 +1965,89 @@ if (args.Contains("--encoder-osd-race-only"))
             && window.FindControl<TextBlock>("FunctionName")!.Text == "Głośność SUB"
             && window.FindControl<TextBlock>("ValueText")!.Text == "40",
             "An unrelated queued refresh replaced the initial encoder action.");
+
+        typeof(MainViewModel).GetField("_encoderOsdSequence", PrivateInstance)!.SetValue(model, 100L);
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        var updateFrequency = typeof(MainViewModel).GetMethod("UpdateFrequency", PrivateInstance)!;
+        updateFrequency.Invoke(model, new object[] { 0, 14_074_000 });
+        updateFrequency.Invoke(model, new object[] { 0, 14_075_000 });
+        Dispatcher.UIThread.RunJobs();
+        var frequencyWindow = windowField.GetValue(service);
+        var frequencyTuning = window.FindControl<Grid>("TuningContent")!;
+        var frequencyTuningName = window.FindControl<TextBlock>("TuningFunctionName")!;
+        var frequencyTuningValue = window.FindControl<TextBlock>("TuningFrequencyText")!;
+        var deadlineField = serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!;
+        var firstDeadline = (long)deadlineField.GetValue(service)!;
+        var idleTimer = serviceType.GetField("_idleTimer", PrivateInstance)!.GetValue(service)!;
+        var timerInterval = (TimeSpan)idleTimer.GetType().GetProperty("Interval")!.GetValue(idleTimer)!;
+        Assert(ReferenceEquals(frequencyWindow, window) && window.IsVisible && frequencyTuning.IsVisible
+            && frequencyTuningName.Text == "Strojenie" && frequencyTuningValue.Text == "14.075 000"
+            && timerInterval == TimeSpan.FromSeconds(model.TuningOsdDurationSeconds),
+            "An external active-VFO frequency change did not show the existing tuning OSD and configured timeout.");
+
+        Thread.Sleep(10);
+        updateFrequency.Invoke(model, new object[] { 0, 14_075_000 });
+        Dispatcher.UIThread.RunJobs();
+        Assert((long)deadlineField.GetValue(service)! == firstDeadline,
+            "An identical frequency reading reset the OSD timeout.");
+        updateFrequency.Invoke(model, new object[] { 0, 14_076_000 });
+        Dispatcher.UIThread.RunJobs();
+        Assert(ReferenceEquals(frequencyWindow, window) && window.IsVisible && frequencyTuning.IsVisible
+            && frequencyTuningName.Text == "Strojenie" && frequencyTuningValue.Text == "14.076 000"
+            && (long)deadlineField.GetValue(service)! > firstDeadline,
+            "A subsequent frequency change did not update the existing OSD or extend its timeout.");
+
+        var secondDeadline = (long)deadlineField.GetValue(service)!;
+        updateFrequency.Invoke(model, new object[] { 1, 145_500_000 });
+        Dispatcher.UIThread.RunJobs();
+        Assert((long)deadlineField.GetValue(service)! == secondDeadline
+            && frequencyTuningValue.Text == "14.076 000",
+            "Changing the inactive VFO changed the OSD context or its timeout.");
+
+        model.TuningSpectrumEnabled = false;
+        updateFrequency.Invoke(model, new object[] { 0, 14_077_000 });
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible && frequencyTuningValue.Text == "14.077 000"
+            && (long)deadlineField.GetValue(service)! == secondDeadline,
+            "Disabling automatic OSD prevented a visible frame from refreshing or extended its timeout.");
+        serviceType.GetMethod("HideNow", PrivateInstance)!.Invoke(service, null);
+        updateFrequency.Invoke(model, new object[] { 0, 14_078_000 });
+        Dispatcher.UIThread.RunJobs();
+        Assert(!window.IsVisible, "A frequency change reopened OSD while automatic display was disabled.");
+        var encoderInput = typeof(MainViewModel).GetMethod("OnEncoderInput", PrivateInstance)!;
+        encoderInput.Invoke(model, new object[] { 1, true, true, false, false, false });
+        Dispatcher.UIThread.RunJobs();
+        var spectrumRequested = serviceType.GetProperty("IsOsdSpectrumRequested", PrivateInstance)!;
+        Assert(window.IsVisible && frequencyTuning.IsVisible
+            && frequencyTuningName.Text == "Strojenie precyzyjne"
+            && (bool)spectrumRequested.GetValue(service)!
+            && (TimeSpan)idleTimer.GetType().GetProperty("Interval")!.GetValue(idleTimer)!
+                == TimeSpan.FromSeconds(model.TuningOsdDurationSeconds),
+            "Encoder tuning did not display the spectrum with the configured timeout when automatic display was disabled.");
+        serviceType.GetMethod("HideNow", PrivateInstance)!.Invoke(service, null);
+        model.TuningSpectrumEnabled = true;
+        updateFrequency.Invoke(model, new object[] { 0, 14_079_000 });
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible && frequencyTuningValue.Text == "14.079 000",
+            "Re-enabling automatic OSD did not reopen the frame for the next frequency change.");
+        var show = serviceType.GetMethod("Show", PrivateInstance)!;
+        var nextSequence = (long)typeof(MainViewModel).GetField("_encoderOsdSequence", PrivateInstance)!.GetValue(model)! + 1;
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Filter width", "14.079 000", "MHz", nextSequence,
+                true, 14_079_000, '2', isFilterOverride: true, activeFilterParameter: "filter.width")
+        });
+        model.TuningSpectrumEnabled = false;
+        Assert((bool)spectrumRequested.GetValue(service)!,
+            "Disabling automatic display stopped the spectrum during a filter override.");
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "", "", "", nextSequence + 1, filterOverrideEnded: true)
+        });
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible && frequencyTuning.IsVisible && (bool)spectrumRequested.GetValue(service)!,
+            "The tuning spectrum was not restored after a filter override with automatic display disabled.");
     }
     finally
     {
@@ -2110,11 +2330,11 @@ if (args.Contains("--encoder-osd-native-only"))
         publishOverrideEnded.Invoke(model, new object?[] { "filter.shift" });
         overrideFunctionField.SetValue(model, null);
         Dispatcher.UIThread.RunJobs();
-        Assert(window.IsVisible && !tuningContent.IsVisible && standardContent.IsVisible
-            && window.FindControl<TextBlock>("FunctionName")!.Text == "Strojenie"
-            && window.FindControl<TextBlock>("ValueText")!.Text == "14.075 000"
-            && !(bool)spectrumRequested.GetValue(service)!,
-            "Ending an override with tuning spectrum disabled did not restore the current standard OSD.");
+        Assert(window.IsVisible && tuningContent.IsVisible && !standardContent.IsVisible
+            && window.FindControl<TextBlock>("TuningFunctionName")!.Text == "Strojenie"
+            && window.FindControl<TextBlock>("TuningFrequencyText")!.Text == "14.075 000"
+            && (bool)spectrumRequested.GetValue(service)!,
+            "Ending an override with automatic spectrum disabled did not restore the tuning spectrum.");
 
         model.DigitalNoiseReductionLevel = 2;
         var actionType = typeof(MainViewModel).GetNestedType("EncoderAction", BindingFlags.NonPublic)!;
@@ -3694,11 +3914,36 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
             Assert(legacy.EncoderShiftStepHz == "3000" && legacy.EncoderNormalStepHz == "250"
                 && legacy.EncoderAltStepHz == "5" && legacy.EncoderControlStepHz == "25"
                 && !legacy.DisableEncoderTuningForDataU && legacy.EncoderOsdEnabled && legacy.EncoderResolutionDivider == 100
+                && legacy.TuningSpectrumEnabled
                 && legacy.TuningOsdShortcutAssignment.ModifierText == "Win + Shift"
                 && Step(legacy, false, true) == 25 && Step(legacy, true, true) == 5,
                 "Existing encoder step values were not retained.");
         }
         finally { legacy.Dispose(); }
+        foreach (var (spectrum, automatic, expected) in new[]
+        {
+            (true, true, true), (true, false, false), (false, true, false), (false, false, false)
+        })
+        {
+            File.WriteAllText(settingsPath,
+                $"{{\"TuningSpectrumEnabled\":{spectrum.ToString().ToLowerInvariant()},"
+                + $"\"AutomaticFrequencyOsdEnabled\":{automatic.ToString().ToLowerInvariant()}}}");
+            var migrated = CreateModelWithStores(null, store);
+            try
+            {
+                Assert(migrated.TuningSpectrumEnabled == expected,
+                    "The former OSD settings did not preserve the automatic display preference.");
+                migrated.TuningSpectrumEnabled = !expected;
+                var reloaded = CreateModelWithStores(null, store);
+                try
+                {
+                    Assert(reloaded.TuningSpectrumEnabled == !expected,
+                        "A migrated automatic display setting could not be changed persistently.");
+                }
+                finally { reloaded.Dispose(); }
+            }
+            finally { migrated.Dispose(); }
+        }
         File.WriteAllText(settingsPath,
             "{\"FastModifiers\":9,\"SlowModifiers\":1,\"FineModifiers\":2,\"MainVolumeModifiers\":3,\"SubVolumeModifiers\":4}");
         var legacyShortcutConflict = CreateModelWithStores(null, store);
@@ -3764,6 +4009,30 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
             "The OSD settings view was not bound to the active ViewModel.");
         var encoderOsd = osdSettings.FindControl<CheckBox>("EncoderOsdEnabledCheckBox")!;
         Assert(encoderOsd.IsChecked == true, "The encoder OSD checkbox should default to checked.");
+        var automaticFrequencyOsd = osdSettings.FindControl<CheckBox>("TuningSpectrumEnabledCheckBox")!;
+        Assert(automaticFrequencyOsd.IsChecked == true && model.TuningSpectrumEnabled,
+            "Automatic frequency OSD should default to enabled in the UI and model.");
+        automaticFrequencyOsd.IsChecked = false;
+        Dispatcher.UIThread.RunJobs();
+        Assert(!model.TuningSpectrumEnabled, "The automatic frequency OSD checkbox did not update its setting.");
+        var restoredAutomaticOsd = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(!restoredAutomaticOsd.TuningSpectrumEnabled,
+                "The disabled automatic frequency OSD setting was not restored.");
+        }
+        finally { restoredAutomaticOsd.Dispose(); }
+        model.TuningSpectrumEnabled = true;
+        Dispatcher.UIThread.RunJobs();
+        Assert(automaticFrequencyOsd.IsChecked == true,
+            "The automatic frequency OSD checkbox did not reflect the model setting.");
+        restoredAutomaticOsd = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(restoredAutomaticOsd.TuningSpectrumEnabled,
+                "The re-enabled automatic frequency OSD setting was not restored.");
+        }
+        finally { restoredAutomaticOsd.Dispose(); }
         encoderOsd.IsChecked = false;
         Dispatcher.UIThread.RunJobs();
         Assert(!model.EncoderOsdEnabled, "The OSD checkbox did not update its setting.");

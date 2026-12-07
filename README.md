@@ -106,6 +106,11 @@ access to frequently used controls.
   An Elgato Stream Deck can control the application through a compatible
   client that uses this API.
 
+The tuning spectrum always appears when tuning with the encoder. It can also
+appear when the active TRX frequency changes from another source; this behavior
+is enabled by default and can be disabled in **Settings → OSD** without
+disabling the encoder or shortcut OSD.
+
 ## HDMI LCD terminal
 
 The application works with an HDMI LCD terminal project built around the
@@ -114,7 +119,7 @@ The application works with an HDMI LCD terminal project built around the
 transmit VFO frequency and callsign on the terminal.
 Select 115200 baud (the default for compatibility with existing firmware) or
 3000000 baud for the display.
-At 3000000 baud, **Show audio spectrum** enables the FPGA spectrum section.
+At 3000000 baud, **Show audio spectrum on LCD** enables the FPGA spectrum section.
 It is off by default and uses the audio input already selected for the encoder
 OSD; both displays share the same audio capture and FFT analysis. The spectrum
 is sent only while receiving. The FPGA firmware must support the COBS/CRC16

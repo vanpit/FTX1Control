@@ -90,6 +90,13 @@ internal sealed class EncoderTuningSettingsStore
 
         using var document = JsonDocument.Parse(json);
         var settings = document.RootElement.Deserialize<EncoderTuningSettings>();
+        if (settings is not null && document.RootElement.ValueKind == JsonValueKind.Object
+            && document.RootElement.TryGetProperty("AutomaticFrequencyOsdEnabled", out var automaticOsd))
+        {
+            if (automaticOsd.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                throw new InvalidDataException("Invalid automatic frequency OSD setting.");
+            settings = settings with { TuningSpectrumEnabled = settings.TuningSpectrumEnabled && automaticOsd.GetBoolean() };
+        }
         if (settings is not null
             && document.RootElement.ValueKind == JsonValueKind.Object
             && !document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.TuningResolutionDivider), out _))

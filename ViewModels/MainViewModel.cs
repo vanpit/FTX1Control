@@ -79,7 +79,7 @@ public partial class MainViewModel : ViewModelBase
 
     internal void RequestTuningOsd()
     {
-        if (_isDisposed || !EncoderOsdEnabled || !TuningSpectrumEnabled)
+        if (_isDisposed || !EncoderOsdEnabled)
             return;
 
         var sequence = ++_encoderOsdSequence;
@@ -5010,7 +5010,8 @@ public partial class MainViewModel : ViewModelBase
 
     private void UpdateFrequency(int vfo, int frequencyHz)
     {
-        var frequencyChanged = (vfo == 0 ? _mainFrequencyHz : _subFrequencyHz) != frequencyHz;
+        var previousFrequency = vfo == 0 ? _mainFrequencyHz : _subFrequencyHz;
+        var frequencyChanged = previousFrequency != frequencyHz;
         if (frequencyChanged)
         {
             DLevel = null;
@@ -5052,6 +5053,26 @@ public partial class MainViewModel : ViewModelBase
         UpdateRfPowerContext();
         PublishRadioApiStateChanged();
         RefreshFilterOverrideOsd();
+        if (frequencyChanged && previousFrequency.HasValue)
+            PublishFrequencyTuningOsd(vfo, frequencyHz);
+    }
+
+    private void PublishFrequencyTuningOsd(int vfo, int frequencyHz)
+    {
+        if (_isDisposed || !IsConnected || !EncoderOsdEnabled || !TuningSpectrumEnabled || TransmitVfo != vfo
+            || GetActiveEncoderOverrideFunction() is not null
+            || (_activeFrequencyChange is { IsEncoder: true } active && active.Vfo == vfo)
+            || (_pendingFrequencyChanges.TryGetValue(vfo, out var pending) && pending.IsEncoder))
+        {
+            return;
+        }
+
+        var sequence = ++_encoderOsdSequence;
+        var content = CreateEncoderOsdContent(EncoderAction.Normal, null, 0, DLevel, sequence);
+        EncoderFunctionUsed?.Invoke(content with
+        {
+            Value = EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Frequency, frequencyHz)
+        });
     }
 
     private void ScheduleFrequencyRefresh(int vfo)
@@ -5868,8 +5889,7 @@ public partial class MainViewModel : ViewModelBase
             _ => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Level, null)
         };
         var isTuning = isFilterOverride || overrideFunction is null
-            && action is EncoderAction.Normal or EncoderAction.Slow or EncoderAction.Fine or EncoderAction.Fast
-            && TuningSpectrumEnabled;
+            && action is EncoderAction.Normal or EncoderAction.Slow or EncoderAction.Fine or EncoderAction.Fast;
         var osdVfo = TransmitVfo;
         var frequency = osdVfo == 0 ? _mainFrequencyHz : osdVfo == 1 ? _subFrequencyHz : null;
         var mode = osdVfo == 0 ? _mainModeCode : osdVfo == 1 ? _subModeCode : null;
@@ -6416,7 +6436,7 @@ public partial class MainViewModel : ViewModelBase
             return;
         }
 
-        if (function is null && TuningSpectrumEnabled && _encoderOsdSequence > 0)
+        if (function is null && _encoderOsdSequence > 0)
         {
             EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(
                 EncoderAction.Normal, null, 0, DLevel, _encoderOsdSequence, refreshOnly: true));
