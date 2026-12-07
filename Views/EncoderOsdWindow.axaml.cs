@@ -1,5 +1,7 @@
 using System;
 using System.ComponentModel;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -12,6 +14,8 @@ internal sealed partial class EncoderOsdWindow : Window
 {
     private string _spectrumStatus = "Brak urządzenia audio";
     private bool _isTuningLocked;
+    private const double TuningFrameHeight = 244;
+    private const double RfSectionHeight = 140;
     private const double HorizontalChromeWidth = 116;
     private const double InitialValueReserve = 42;
     private const double LayoutRoundingReserve = 4;
@@ -103,8 +107,8 @@ internal sealed partial class EncoderOsdWindow : Window
     {
         StandardContent.IsVisible = false;
         TuningContent.IsVisible = true;
-        Width = 820;
-        Height = 244;
+        if (Width != 820)
+            Width = 820;
         _isTuningLocked = content.IsTuningLocked;
         TuningFunctionName.Text = _isTuningLocked
             ? LanguageService.IsEnglish ? "Tuning locked (DATA-U)" : "Strojenie zablokowane (DATA-U)"
@@ -139,7 +143,31 @@ internal sealed partial class EncoderOsdWindow : Window
         ContourText.Foreground = GetFilterValueBrush(content.ActiveFilterParameter == "filter.contour");
         Spectrum.UpdateOverlay(content.ModeCode, filters);
         Spectrum.SetAudioStatus(_spectrumStatus);
+        Trace.TraceInformation(
+            $"OSD geometry refresh: X={Position.X}; Y={Position.Y}; width={Width}; height={Height}; "
+            + $"rfVisible={RfSpectrumBorder.IsVisible}; audioBounds={Spectrum.Bounds.Width}x{Spectrum.Bounds.Height}");
+    }
+
+    internal void SetRfSpectrumVisible(bool visible)
+    {
+        if (RfSpectrumBorder.IsVisible == visible)
+            return;
+        var beforeHeight = Height;
+        RfSpectrumBorder.IsVisible = visible;
+        TuningContent.RowDefinitions[1].Height = visible
+            ? new GridLength(RfSectionHeight)
+            : new GridLength(0);
+        Height = visible ? TuningFrameHeight + RfSectionHeight : TuningFrameHeight;
+        Trace.TraceInformation(
+            $"OSD RF visibility changed: visible={visible}; height={beforeHeight}->{Height}; "
+            + $"X={Position.X}; Y={Position.Y}; RfBounds={RfSpectrum.Bounds.Width}x{RfSpectrum.Bounds.Height}");
         PositionOnPrimaryScreen();
+    }
+
+    internal void UpdateRfSpectrum(IReadOnlyList<FtxSpectrumFrame> history,
+        long viewportCenterHz, int viewportWidthHz, bool absoluteScale, SdrWaterfallLevels levels)
+    {
+        RfSpectrum.Update(history, viewportCenterHz, viewportWidthHz, absoluteScale, levels);
     }
 
     private static IBrush GetFilterValueBrush(bool active) =>
@@ -230,6 +258,8 @@ internal sealed partial class EncoderOsdWindow : Window
     {
         var screen = Screens.Primary ?? throw new InvalidOperationException("No primary screen is available for the encoder OSD.");
         Position = CalculatePosition(screen.WorkingArea, screen.Scaling, Width, Height);
+        Trace.TraceInformation(
+            $"OSD position updated: X={Position.X}; Y={Position.Y}; width={Width}; height={Height}; clientSize={ClientSize}");
     }
 
     internal static PixelPoint CalculatePosition(PixelRect workingArea, double scale, double width, double height) =>

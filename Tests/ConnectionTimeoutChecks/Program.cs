@@ -59,6 +59,75 @@ static object CreateOsdContent(Type assemblyType, string functionName, string va
         })!;
 }
 
+if (args.Contains("--sdr-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var assembly = typeof(MainViewModel).Assembly;
+    var settingsType = assembly.GetType("FTX1Control.Services.SdrSpectrumSettings")!;
+    var settings = Activator.CreateInstance(settingsType, new object[]
+    {
+        false, "127.0.0.1", 49160, 2000, 10_000, 120, 8, 25,
+        true, 60, 10, -120d, -40d, true, true, false
+    })!;
+    Assert((int)settingsType.GetProperty("DataTimeoutMilliseconds")!.GetValue(settings)! == 2000,
+        "SDR default data timeout is not 2000 ms.");
+    Assert((int)settingsType.GetProperty("DynamicRangeDb")!.GetValue(settings)! == 60,
+        "SDR default dynamic range is not 60 dB.");
+
+    var levelsType = assembly.GetType("FTX1Control.Services.SdrWaterfallLevels")!;
+    var levels = Activator.CreateInstance(levelsType)!;
+    var palette = (uint[])levelsType.GetMethod("CreatePalette", PrivateInstance | BindingFlags.Static)!
+        .Invoke(null, null)!;
+    uint[] expected =
+    [
+        0xff000000, 0xff071337,         0xff174cbb, 0xff00c8dd,
+        0xff4cd95c,         0xffffe431, 0xffff4a20, 0xffffffff
+    ];
+    int[] indices = [0, 46, 92, 135, 173, 209, 240, 255];
+    for (var i = 0; i < indices.Length; i++)
+        Assert(palette[indices[i]] == expected[i],
+            $"SDR palette mismatch at LUT index {indices[i]}: actual=0x{palette[indices[i]]:X8}, expected=0x{expected[i]:X8}.");
+
+    var protocolType = assembly.GetType("FTX1Control.Services.FtxSpectrumProtocol")!;
+    var datagram = new byte[42];
+    datagram[0] = (byte)'F';
+    datagram[1] = (byte)'T';
+    datagram[2] = (byte)'X';
+    datagram[3] = (byte)'S';
+    datagram[4] = 1;
+    datagram[24] = 56;
+    datagram[25] = 49;
+    datagram[26] = 57;
+    datagram[27] = 0;
+    datagram[32] = 85;
+    datagram[33] = 121;
+    datagram[34] = 8;
+    datagram[36] = 0;
+    datagram[37] = 64;
+    datagram[38] = 2;
+    datagram[39] = 0;
+    datagram[40] = 100;
+    datagram[41] = 200;
+    var tryParse = protocolType.GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+        .Single(method => method.Name == "TryParse"
+            && method.GetParameters()[0].ParameterType == typeof(byte[]));
+    var arguments = new object?[] { datagram, null };
+    var parseSucceeded = (bool)tryParse.Invoke(null, arguments)!;
+    Assert(parseSucceeded, "SDR protocol parser rejected a valid FTXS v1 frame.");
+
+    var windowSource = File.ReadAllText(Path.Combine("Views", "EncoderOsdWindow.axaml.cs"));
+    var tuningMethodStart = windowSource.IndexOf("private void SetTuningContent(", StringComparison.Ordinal);
+    var tuningMethodEnd = windowSource.IndexOf("internal void SetRfSpectrumVisible(", tuningMethodStart, StringComparison.Ordinal);
+    var tuningMethod = windowSource.Substring(tuningMethodStart, tuningMethodEnd - tuningMethodStart);
+    Assert(!tuningMethod.Contains("SetRfSpectrumVisible(false)", StringComparison.Ordinal),
+        "SetTuningContent still resets RF visibility on every tuning refresh.");
+    Assert(!tuningMethod.Contains("PositionOnPrimaryScreen()", StringComparison.Ordinal),
+        "SetTuningContent still repositions the OSD on every tuning refresh.");
+
+    Console.WriteLine("SDR waterfall stability and palette checks passed.");
+    return;
+}
+
 if (args.Contains("--clar-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();

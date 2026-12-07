@@ -14,6 +14,7 @@ internal sealed class EncoderOsdService : IDisposable
     private readonly DispatcherTimer _fadeTimer = new() { Interval = TimeSpan.FromMilliseconds(140) };
     private readonly DispatcherTimer _audioRefreshTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly AudioSpectrumService _audio = new();
+    private readonly SdrSpectrumService _sdr = new();
     private readonly object _pendingContentGate = new();
     private EncoderOsdContent? _pendingContent;
     private EncoderOsdContent? _pendingFilterOverrideEnd;
@@ -29,6 +30,9 @@ internal sealed class EncoderOsdService : IDisposable
     private long _savedContentDeadlineTimestamp;
     private long _idleDeadlineTimestamp;
     private string _audioStatus = "Brak urządzenia audio";
+    private bool _rfSpectrumVisible;
+    private int _rfVisibilityChanges;
+    private string _rfLastHideReason = string.Empty;
     private string? _lastLoggedAudioStatus;
     private long _lastAudioStatusLogTimestamp;
     private EncoderOsdWindow? _window;
@@ -43,6 +47,7 @@ internal sealed class EncoderOsdService : IDisposable
         _audio.SpectrumUpdated += OnSpectrumUpdated;
         _audio.StateChanged += OnAudioStateChanged;
         _audio.AvailableChannelsChanged += OnAvailableChannelsChanged;
+        _sdr.StateChanged += OnSdrStateChanged;
         EncoderKeyboardStateTracker.EscapePressed += OnEscapePressed;
         EncoderKeyboardStateTracker.TuningOsdShortcutPressed += OnTuningOsdShortcutPressed;
         ConfigureTuningOsdShortcut();
@@ -51,6 +56,8 @@ internal sealed class EncoderOsdService : IDisposable
         _audioRefreshTimer.Tick += OnAudioRefresh;
         UpdateSpectrumGain();
         UpdateAudioDevice();
+        UpdateSdrConfiguration();
+        _sdr.SetTransmitting(_model.IsTransmitting);
     }
 
     private long _lastSequence;
@@ -211,6 +218,7 @@ internal sealed class EncoderOsdService : IDisposable
             {
                 _audioRefreshTimer.Start();
                 UpdateAudioPresentation();
+                UpdateRfPresentation();
             }
             if (content.IsFilterOverride)
             {
@@ -347,6 +355,7 @@ internal sealed class EncoderOsdService : IDisposable
             UpdateAudioDevice();
             _audioRefreshTimer.Start();
             UpdateAudioPresentation();
+            UpdateRfPresentation();
         }
         else
         {
@@ -361,6 +370,20 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(MainViewModel.IsTransmitting))
+            _sdr.SetTransmitting(_model.IsTransmitting);
+
+        if (e.PropertyName is nameof(MainViewModel.SdrSpectrumEnabled)
+            or nameof(MainViewModel.SdrListenAddress)
+            or nameof(MainViewModel.SdrUdpPort)
+            or nameof(MainViewModel.SdrDataTimeoutMilliseconds)
+            or nameof(MainViewModel.SdrViewWidthHz)
+            or nameof(MainViewModel.SdrAbsoluteFrequencyScale))
+        {
+            UpdateSdrConfiguration();
+            Dispatcher.UIThread.Post(UpdateRfPresentation);
+        }
+
         if (e.PropertyName is nameof(MainViewModel.SpectrumGainMode)
             or nameof(MainViewModel.ManualSpectrumGainDb)
             or nameof(MainViewModel.AutoSpectrumMaxGainDb))
@@ -439,6 +462,119 @@ internal sealed class EncoderOsdService : IDisposable
             _model.ManualSpectrumGainDb,
             _model.AutoSpectrumMaxGainDb);
 
+    private void UpdateSdrConfiguration()
+    {
+        _sdr.Configure(new SdrSpectrumSettings(
+            _model.SdrSpectrumEnabled,
+            _model.SdrListenAddress,
+            _model.SdrUdpPort,
+            _model.SdrDataTimeoutMilliseconds,
+            _model.SdrViewWidthHz,
+            120,
+            8,
+            25,
+            true,
+            60,
+            10,
+            -120,
+            -40,
+            true,
+            true,
+            _model.SdrAbsoluteFrequencyScale));
+    }
+
+    private void OnSdrStateChanged() =>
+        Dispatcher.UIThread.Post(UpdateRfPresentation);
+
+    private void SetRfVisible(bool visible, string? hideReason)
+    {
+        if (_window is not null)
+            _window.SetRfSpectrumVisible(visible);
+        if (_rfSpectrumVisible == visible)
+        {
+            if (!visible && !string.IsNullOrEmpty(hideReason))
+                _rfLastHideReason = hideReason;
+            return;
+        }
+        _rfSpectrumVisible = visible;
+        _rfVisibilityChanges++;
+        if (!visible)
+            _rfLastHideReason = hideReason ?? "nieznana przyczyna";
+        UpdateSdrDiagnostics();
+    }
+
+    private void UpdateSdrDiagnostics()
+    {
+        var age = _sdr.HasCurrentValidData(out var ageMilliseconds)
+            ? ageMilliseconds
+            : _sdr.LastValidFrame is null ? (long?)null : ageMilliseconds;
+        _model.SdrWaterfallVisible = _rfSpectrumVisible;
+        _model.SdrLastValidFrameAgeText = age is long ms
+            ? $"{ms} ms"
+            : "—";
+        var radioFrequencyHz = _model.GetReceiveFrequencyHz();
+        if (_sdr.LastValidFrame is { } frame && radioFrequencyHz is long centerHz)
+        {
+            var binWidth = frame.SampleRateHz / (double)frame.FftSize;
+            var packetMin = frame.CenterFrequencyHz - frame.SpectrumData.Length / 2d * binWidth;
+            var packetMax = frame.CenterFrequencyHz + frame.SpectrumData.Length / 2d * binWidth;
+            var viewportMin = centerHz - _model.SdrViewWidthHz / 2d;
+            var viewportMax = centerHz + _model.SdrViewWidthHz / 2d;
+            _model.SdrViewportCoverageText = packetMax >= viewportMin && packetMin <= viewportMax
+                ? "częściowe/pełne"
+                : "brak";
+        }
+        else
+            _model.SdrViewportCoverageText = "—";
+        _model.SdrNoiseDbText = _sdr.Levels.NoiseDb is double noise
+            ? $"{noise:F1} dBFS"
+            : "—";
+        _model.SdrPaletteMinimumText = $"{_sdr.Levels.MinimumDb:F1} dBFS";
+        _model.SdrPaletteMaximumText = $"{_sdr.Levels.MaximumDb:F1} dBFS";
+        _model.SdrDynamicRangeText = $"{_sdr.Levels.DynamicRangeDb} dB";
+        _model.SdrVisibilityChanges = _rfVisibilityChanges;
+        _model.SdrLastHideReason = string.IsNullOrEmpty(_rfLastHideReason)
+            ? "—"
+            : _rfLastHideReason;
+    }
+
+    private void UpdateRfPresentation()
+    {
+        if (_window?.IsVisible != true || _lastTuningContent is null)
+        {
+            UpdateSdrDiagnostics();
+            return;
+        }
+
+        var radioFrequencyHz = _model.GetReceiveFrequencyHz();
+        if (!_model.SdrSpectrumEnabled)
+        {
+            SetRfVisible(false, "integracja wyłączona");
+            UpdateSdrDiagnostics();
+            return;
+        }
+        if (_model.SdrSpectrumEnabled
+            && radioFrequencyHz is long centerHz
+            && _sdr.HasCurrentValidData(out var ageMilliseconds)
+            && _sdr.LastValidFrame is { } frame)
+        {
+            var viewportMin = centerHz - _model.SdrViewWidthHz / 2d;
+            var viewportMax = centerHz + _model.SdrViewWidthHz / 2d;
+            var binWidth = frame.SampleRateHz / (double)frame.FftSize;
+            var packetMin = frame.CenterFrequencyHz - frame.SpectrumData.Length / 2d * binWidth;
+            var packetMax = frame.CenterFrequencyHz + frame.SpectrumData.Length / 2d * binWidth;
+            var coverage = packetMax >= viewportMin && packetMin <= viewportMax;
+            SetRfVisible(true, null);
+            _window.UpdateRfSpectrum(_sdr.GetHistory(), centerHz,
+                _model.SdrViewWidthHz, _model.SdrAbsoluteFrequencyScale, _sdr.Levels);
+            UpdateSdrDiagnostics();
+            return;
+        }
+
+        SetRfVisible(false, "brak prawidłowych danych");
+        UpdateSdrDiagnostics();
+    }
+
     private void OnAvailableChannelsChanged(int channels)
     {
         Dispatcher.UIThread.Post(() => _model.SetAvailableAudioChannels(channels));
@@ -485,7 +621,11 @@ internal sealed class EncoderOsdService : IDisposable
         });
     }
 
-    private void OnAudioRefresh(object? sender, EventArgs e) => UpdateAudioPresentation();
+    private void OnAudioRefresh(object? sender, EventArgs e)
+    {
+        UpdateAudioPresentation();
+        UpdateRfPresentation();
+    }
 
     private void UpdateAudioPresentation()
     {
@@ -527,6 +667,7 @@ internal sealed class EncoderOsdService : IDisposable
         EncoderKeyboardStateTracker.ConfigureTuningOsdShortcut(EncoderModifiers.None);
         _audio.StateChanged -= OnAudioStateChanged;
         _audio.SpectrumUpdated -= OnSpectrumUpdated;
+        _sdr.StateChanged -= OnSdrStateChanged;
         _idleTimer.Stop();
         _fadeTimer.Stop();
         _audioRefreshTimer.Stop();
@@ -535,5 +676,6 @@ internal sealed class EncoderOsdService : IDisposable
         _window?.Close();
         _window = null;
         _audio.Dispose();
+        _sdr.Dispose();
     }
 }

@@ -38,6 +38,8 @@ public partial class MainViewModel : ViewModelBase
     internal const int VolumeStep = 5;
     internal const double SwrAlarmCriticalThreshold = 2.5;
     private readonly EncoderTuningSettingsStore _encoderTuningSettingsStore;
+    private readonly SdrSpectrumSettingsStore _sdrSpectrumSettingsStore = SdrSpectrumSettingsStore.CreateDefault();
+    private SdrSpectrumSettings _sdrSpectrumSettings = new();
     private EncoderTuningSettings _encoderTuningSettings = new();
     private int _encoderResolutionDivider = 100;
     private int _tuningEncoderDivider = 100;
@@ -169,6 +171,54 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private int _tuningOsdDurationSeconds = 10;
+
+    [ObservableProperty]
+    private bool _sdrSpectrumEnabled;
+
+    [ObservableProperty]
+    private string _sdrListenAddress = "127.0.0.1";
+
+    [ObservableProperty]
+    private int _sdrUdpPort = 49160;
+
+    [ObservableProperty]
+    private int _sdrDataTimeoutMilliseconds = 2000;
+
+    [ObservableProperty]
+    private int _sdrViewWidthHz = 10_000;
+
+    [ObservableProperty]
+    private bool _sdrAbsoluteFrequencyScale;
+
+    [ObservableProperty]
+    private bool _sdrWaterfallVisible;
+
+    [ObservableProperty]
+    private string _sdrLastValidFrameAgeText = "—";
+
+    [ObservableProperty]
+    private string _sdrViewportCoverageText = "—";
+
+    [ObservableProperty]
+    private string _sdrNoiseDbText = "—";
+
+    [ObservableProperty]
+    private string _sdrPaletteMinimumText = "—";
+
+    [ObservableProperty]
+    private string _sdrPaletteMaximumText = "—";
+
+    [ObservableProperty]
+    private string _sdrDynamicRangeText = "60 dB";
+
+    [ObservableProperty]
+    private int _sdrVisibilityChanges;
+
+    [ObservableProperty]
+    private string _sdrLastHideReason = "—";
+
+    public IReadOnlyList<int> SdrViewWidthOptions { get; } =
+        new[] { 6000, 8000, 10_000, 12_000, 16_000, 24_000 };
 
     [ObservableProperty]
     private int _encoderOverrideTimeoutSeconds = 3;
@@ -1228,6 +1278,13 @@ public partial class MainViewModel : ViewModelBase
             _spectrumGainMode = _encoderTuningSettings.SpectrumGainMode;
             _manualSpectrumGainDb = _encoderTuningSettings.ManualSpectrumGainDb;
             _autoSpectrumMaxGainDb = _encoderTuningSettings.AutoSpectrumMaxGainDb;
+            _sdrSpectrumSettings = _sdrSpectrumSettingsStore.Load();
+            _sdrSpectrumEnabled = _sdrSpectrumSettings.Enabled;
+            _sdrListenAddress = _sdrSpectrumSettings.ListenAddress;
+            _sdrUdpPort = _sdrSpectrumSettings.Port;
+            _sdrDataTimeoutMilliseconds = _sdrSpectrumSettings.DataTimeoutMilliseconds;
+            _sdrViewWidthHz = _sdrSpectrumSettings.ViewWidthHz;
+            _sdrAbsoluteFrequencyScale = _sdrSpectrumSettings.AbsoluteFrequencyScale;
             _tuningOsdDurationSeconds = _encoderTuningSettings.TuningOsdDurationSeconds;
             _encoderOverrideTimeoutSeconds = _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
         }
@@ -1493,6 +1550,45 @@ public partial class MainViewModel : ViewModelBase
         var settings = _encoderTuningSettings with { TuningSpectrumEnabled = value };
         _encoderTuningSettings = settings;
         SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnSdrSpectrumEnabledChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrListenAddressChanged(string value) => SaveSdrSpectrumSettings();
+    partial void OnSdrUdpPortChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrDataTimeoutMillisecondsChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrViewWidthHzChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrAbsoluteFrequencyScaleChanged(bool value) => SaveSdrSpectrumSettings();
+
+    private void SaveSdrSpectrumSettings()
+    {
+        var settings = new SdrSpectrumSettings(
+            SdrSpectrumEnabled,
+            SdrListenAddress,
+            SdrUdpPort,
+            SdrDataTimeoutMilliseconds,
+            SdrViewWidthHz,
+            120,
+            8,
+            25,
+            true,
+            60,
+            10,
+            -120,
+            -40,
+            true,
+            true,
+            SdrAbsoluteFrequencyScale);
+        if (!SdrSpectrumSettingsStore.IsValid(settings))
+            return;
+        try
+        {
+            _sdrSpectrumSettingsStore.Save(settings);
+            _sdrSpectrumSettings = settings;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save SDR spectrum settings: {exception}");
+        }
     }
 
     partial void OnSpectrumGainModeChanged(SpectrumGainMode value)
@@ -5008,6 +5104,34 @@ public partial class MainViewModel : ViewModelBase
 
     private static string FormatFrequency(int frequencyHz) =>
         $"{frequencyHz / 1_000_000}.{frequencyHz % 1_000_000 / 1000:000} {frequencyHz % 1000:000} MHz";
+
+    internal long? GetReceiveFrequencyHz()
+    {
+        if (!IsConnected)
+            return null;
+        var receiveVfo = IsSplitActive
+            ? TransmitVfo == 0 ? 1 : TransmitVfo == 1 ? 0 : TransmitVfo
+            : TransmitVfo;
+        return receiveVfo switch
+        {
+            0 => _mainFrequencyHz,
+            1 => _subFrequencyHz,
+            _ => null
+        };
+    }
+
+    internal char? GetReceiveModeCode()
+    {
+        var receiveVfo = IsSplitActive
+            ? TransmitVfo == 0 ? 1 : TransmitVfo == 1 ? 0 : TransmitVfo
+            : TransmitVfo;
+        return receiveVfo switch
+        {
+            0 => _mainModeCode,
+            1 => _subModeCode,
+            _ => null
+        };
+    }
 
     private void UpdateFrequency(int vfo, int frequencyHz)
     {
