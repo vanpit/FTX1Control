@@ -9,6 +9,10 @@ BlackPillEncoder, and Stream Deck plugin projects. The vast majority of its
 functions are accessible through these extensions, complementing the desktop
 control panel.
 
+The application is also designed with an SDRplay receiver and SDRuno in mind.
+It does not integrate with them directly, but parts of the user interface and
+radio control commands are intended to work alongside SDRuno via OmniRig.
+
 > **Work in progress:** This project is under active development. Features and
 > behavior may change.
 
