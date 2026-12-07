@@ -1,5 +1,7 @@
 # FTX-1 CAT Control
 
+[Polski](README.pl.md)
+
 FTX-1 CAT Control is a desktop control panel for the Yaesu FTX-1 transceiver.
 It uses a serial CAT connection to display radio status and provide convenient
 access to frequently used controls.

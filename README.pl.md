@@ -1,0 +1,243 @@
+# FTX-1 CAT Control
+
+[English](README.md)
+
+FTX-1 CAT Control to komputerowy panel sterowania transceiverem Yaesu FTX-1.
+Korzysta z szeregowego połączenia CAT, aby wyświetlać stan radia i zapewniać
+wygodny dostęp do często używanych funkcji.
+
+Projekt jest przeznaczony do współpracy z projektami wyświetlacza FPGA HDMI,
+BlackPillEncoder i wtyczki Stream Deck. Znakomita większość funkcji jest
+dostępna za pomocą tych rozszerzeń, które uzupełniają komputerowy panel
+sterowania.
+
+Aplikacja jest również tworzona z myślą o odbiorniku SDRplay i programie SDRuno.
+Nie integruje się z nimi bezpośrednio, ale część interfejsu użytkownika i
+poleceń sterowania radiem zaprojektowano z myślą o współpracy z SDRuno przez
+OmniRig.
+
+> **Prace w toku:** Projekt jest aktywnie rozwijany. Funkcje i sposób działania
+> mogą się zmieniać.
+
+## Zrzut ekranu
+
+![Panel FTX-1 CAT Control](screenshots/ftx1-control-20261203.png)
+
+## Funkcje
+
+- Połączenie z radiem przez wykryty port szeregowy Silicon Labs, z możliwością
+  wyboru prędkości transmisji i podglądem stanu CAT na żywo. Zapisywanie
+  dziennika do pliku jest opcjonalne; nowy plik powstaje dopiero przy zapisie
+  pierwszej ramki CAT, kiedy sprawdzane są również uprawnienia do zapisu.
+  Zapytania CAT są wykonywane kolejno; po przekroczeniu czasu oczekiwania na
+  zapytanie kolejne żądanie wymagające odpowiedzi najpierw wykonuje zapytanie
+  synchronizacyjne ID. Odpytywanie mierników nadawania w tle ustępuje innym
+  operacjom CAT zamiast oczekiwać za nimi w kolejce. Pojedyncze przekroczenie
+  czasu nie rozłącza radia: po trzech kolejnych próbowane jest diagnostyczne
+  zapytanie ID, a rozłączenie wymaga zamknięcia portu lub powtarzających się
+  przekroczeń czasu przy pięciu sekundach ciszy CAT. Kolejka operacji CAT jest
+  ograniczona do 64 oczekujących żądań; nadmiarowe żądania kończą się błędem.
+  Kliknij czerwony komunikat błędu stanu, aby go zamknąć.
+- Diagnostyka CAT korzysta z asynchronicznego mechanizmu zapisu z ograniczonym
+  buforowaniem, niezależnego od panelu stanu CAT. Ostatnie 60 sekund jest
+  również przechowywane w ograniczonym buforze pamięci, a błędy komunikacji
+  automatycznie tworzą raporty incydentów obejmujące działania naprawcze.
+  Ciągłe dzienniki JSONL są włączane tylko po wybraniu folderu w ustawieniach;
+  rotacja następuje przy 20 MB, a łączny limit danych diagnostycznych wynosi
+  200 MB. Raporty incydentów są zapisywane w folderze `Incidents` w wybranym
+  katalogu lub w `%LOCALAPPDATA%\FTX1Control\Logs\Incidents`, gdy wybrany
+  katalog jest niedostępny. Wpisy JSONL pomijają pola null; wybrany folder
+  dziennika jest zapisany w metadanych sesji, a nie powtarzany przy każdym
+  zdarzeniu.
+- Monitorowanie częstotliwości i trybów VFO MAIN i SUB, siły odbieranego
+  sygnału oraz stanu nadawania i odbioru.
+- Po połączeniu kliknij częstotliwość dowolnego VFO, aby wprowadzić dziewięć
+  cyfr w MHz; Enter uzupełnia pozostałe pozycje zerami, a Escape lub X
+  anuluje zmianę. Aplikacja odczytuje częstotliwość i zgłasza niezgodność lub
+  błąd CAT. Zmiany częstotliwości oczekują na potwierdzenie; w kolejce może
+  znaleźć się najwyżej jedna, ostatnia zmiana. Niezgodność lub błąd CAT
+  powoduje odrzucenie oczekującej zmiany.
+- Uniwersalny kontroler obrotowy zbudowany z STM32 Black Pill i enkodera
+  C38S6G5-600B-G24N (lub kompatybilnego) stroi bieżące VFO TRX. Kontroler musi
+  identyfikować się jako VID `1209`, PID `0002` i używać profilu CUSTOM.
+  Domyślny krok strojenia wynosi 500 Hz na przeskalowany krok enkodera.
+  Przytrzymaj Alt dla 3000 Hz, Ctrl dla 100 Hz lub Ctrl+Alt dla 10 Hz.
+  Shift+Ctrl reguluje głośność SUB, a Shift+Alt głośność MAIN o 5 jednostek
+  na przeskalowany krok (zakres 0–255).
+  W ustawieniach kliknij pole modyfikatora, przytrzymaj wybraną kombinację
+  Shift, Ctrl, Alt i/lub Windows i kliknij **Przypisz**. Każda przypisana
+  funkcja wymaga innej, niepustej kombinacji; **Wyczyść** usuwa przypisanie
+  funkcji. Normalne strojenie zawsze odbywa się bez modyfikatora.
+  Nieprzypisane kombinacje oraz kombinacje z dodatkowym klawiszem innym niż
+  modyfikator nie powodują strojenia ani zmiany głośności.
+  Wszystkie cztery kroki częstotliwości można ustawić w zakresie od 1 do
+  100 000 Hz; zmiany są stosowane po zapisaniu ustawień.
+  Obrót enkodera wyrównuje częstotliwość poza siatką do następnej
+  wielokrotności bieżącego kroku w kierunku obrotu; wyrównanie liczy się jako
+  pierwszy krok. Sama zmiana kroku lub funkcji strojenia nie zmienia
+  częstotliwości. W systemie Windows działa to również, gdy aplikacja nie jest
+  aktywna, i nie przechwytuje wejścia klawiatury. Kontroler można podłączyć lub
+  podłączyć ponownie w dowolnej chwili; należy używać jego profilu CUSTOM.
+  Ustawienia zawierają podstawowy dzielnik enkodera i dzielnik strojenia
+  (1–1000, domyślnie 100). Strojenie normalne, szybkie, wolne i precyzyjne,
+  NOTCH oraz CONTOUR używają dzielnika strojenia; wszystkie pozostałe funkcje
+  enkodera, w tym WIDTH i SHIFT, używają dzielnika podstawowego. Dotyczy to
+  również tymczasowych przypisań enkodera. Po połączeniu aplikacja ustawia
+  dzielnik rozdzielczości CUSTOM w pamięci RAM urządzenia na mniejszą z tych
+  wartości i skaluje impulsy dla aktywnej funkcji, zachowując pozostałe
+  ustawienia i nie zmieniając pamięci Flash. Zmiany są stosowane również podczas
+  połączenia; zmiana dzielnika strojenia wpływa także na NOTCH i CONTOUR.
+  Gdy enkoder jest gotowy w profilu CUSTOM, wyśrodkowana stopka pokazuje
+  `ENCODER:` i bieżącą funkcję, aktualizowaną przy zmianie klawiszy
+  modyfikujących.
+  W systemie Windows obrót enkodera pokazuje aktywną funkcję przez dwie sekundy
+  w nieinteraktywnej nakładce nad paskiem zadań głównego monitora, zawsze na
+  wierzchu. Zmiana modyfikatorów aktualizuje nazwę funkcji, gdy nakładka jest
+  widoczna, bez ponownego uruchamiania czasu wyświetlania. Nakładka uwzględnia
+  tymczasowe przypisania z lokalnego API i można ją wyłączyć w ustawieniach;
+  nie wysyła ona zapytań CAT.
+  Ustawienia kierunku i przyspieszenia nadal obowiązują. Strojenie jest
+  blokowane podczas nadawania, w trybie pamięci oraz gdy ostrzeżenie TRX
+  blokuje VFO. W ustawieniach można również wyłączyć zmianę częstotliwości
+  enkoderem dla trybów DATA-U.
+- Regulacja mocy nadawania, D-LEVEL, ogranicznika zakłóceń impulsowych (NB),
+  cyfrowej redukcji szumów (DNR), funkcji przypisanej do pokrętła FUNC oraz
+  szybkości strojenia radia. VFO TRX jest blokowane i wyświetla ostrzeżenie,
+  gdy wybrano DATA-U i włączono NB lub DNR; ostrzeżenie można zamknąć do czasu
+  zmiany TRX, jego trybu albo poziomów NB/DNR. Jeśli radio odrzuci odczyt FUNC
+  (`SF0;`), bieżąca funkcja jest oznaczona jako nieznana, a odrzucenie
+  zgłaszane w stanie CAT; żadne ustawienie FUNC nie jest wysyłane.
+- Podgląd mierników nadawania: szacowanej mocy wyjściowej, SWR i ALC; wybór
+  pomiaru AVG lub PEAK oraz uruchamianie strojenia anteny na obsługiwanych
+  częstotliwościach.
+- Wybór mierników radia MAIN i SUB, regulacja lub wyciszanie dźwięku każdego
+  VFO oraz przypinanie częstotliwości wraz z trybami do szybkiego przywołania.
+  Każde VFO przechowuje do pięciu przypięć; dodanie kolejnego zastępuje
+  najstarsze. Kliknij przypięcie prawym przyciskiem, aby je usunąć.
+- Powiązanie znaków wywoławczych z przypiętymi częstotliwościami i wysyłanie
+  znaku do Log4OM 2 przez interfejs zdalnego sterowania. Kliknij dolną część
+  przypięcia, aby edytować znak: Enter lub opuszczenie pola zapisuje go,
+  Escape anuluje zmianę, a pusta wartość usuwa znak bez usuwania przypięcia.
+  Znak może zawierać do 16 liter ASCII, cyfr lub `/`; litery są zamieniane na
+  wielkie.
+- Konfiguracja ostrzeżenia o mocy nadawania na HF w trybie DATA-U, przełączanie
+  między językiem angielskim i polskim, utrzymywanie okna na wierzchu i
+  wyłączanie radia z aplikacji. Gdy ustawiona moc na HF przekracza limit
+  ostrzeżenia, VFO TRX jest rozmywane i blokowane przez ostrzeżenie, które
+  można zamknąć; pojawia się ono ponownie po zmianie mocy, limitu, VFO TRX lub
+  warunku ostrzeżenia. Jeśli ostrzeżenie NB/DNR jest również aktywne, jest
+  wyświetlane jako pierwsze.
+- Sterowanie potwierdzonymi ustawieniami mocy nadawania przez lokalne API
+  WebSocket dostępne wyłącznie na interfejsie loopback. Włączenie i port można
+  skonfigurować w **Ustawienia → Lokalne API WebSocket**; domyślny adres to
+  `ws://127.0.0.1:18765/radio`. Elgato Stream Deck może sterować aplikacją za
+  pośrednictwem kompatybilnego klienta korzystającego z tego API.
+
+Widmo strojenia jest zawsze wyświetlane podczas strojenia enkoderem. Może się
+również pojawiać przy zmianie aktywnej częstotliwości TRX z innego źródła;
+ta funkcja jest domyślnie włączona i można ją wyłączyć w **Ustawienia → OSD**
+bez wyłączania OSD enkodera lub skrótów.
+
+## Terminal LCD HDMI
+
+Aplikacja współpracuje z projektem terminala LCD HDMI opartym na płytce FPGA
+**Tang Nano 20K**. Skonfiguruj port szeregowy terminala w **Ustawienia →
+Wyświetlacz znaku i częstotliwości**, aby wyświetlać na nim wybraną przypiętą
+częstotliwość i znak wywoławczy nadawczego VFO.
+Wybierz dla wyświetlacza prędkość 115200 baud (domyślną, dla zgodności z
+istniejącym oprogramowaniem układowym) albo 3000000 baud.
+Przy 3000000 baud opcja **Wyświetlaj widmo audio na LCD** włącza sekcję widma
+FPGA. Jest ona domyślnie wyłączona i używa wejścia audio wybranego dla OSD
+enkodera; oba wyświetlacze współdzielą przechwytywanie dźwięku i analizę FFT.
+Widmo jest wysyłane tylko podczas odbioru. Oprogramowanie FPGA musi obsługiwać
+protokół widma COBS/CRC16; pasmo przenoszenia, notch, contour i etykiety filtrów
+są synchronizowane ze stanem CAT wybranego nadawczego VFO. Przy 115200 baud
+opcja jest niedostępna i pakiety widma nie są wysyłane. Jeśli nie
+skonfigurowano wejścia audio lub jest ono niedostępne, znak, częstotliwość,
+alerty i pozostałe funkcje wyświetlacza nadal działają.
+W tych samych ustawieniach można wybrać osobne kolory początkowych liter,
+cyfr i końcowych liter znaku wywoławczego oraz kolor tekstu częstotliwości.
+Kolory są zapisywane i przywracane po ponownym połączeniu.
+Gdy nie jest wyświetlany znak wywoławczy ani komunikat Log4OM, terminal
+pokazuje bieżące pasmo amatorskie (na przykład `40M` lub `70CM`) i
+częstotliwość TRX (na przykład `7.100 000 MHz`). Poza znanym pasmem pokazuje
+`--`; niedostępna częstotliwość jest wyświetlana jako `-- MHz`. Kolory tekstu
+pasma i częstotliwości konfiguruje się osobno. Oznaczenia pasm korzystają z
+oryginalnego protokołu terminala. Wyświetlacz jest czyszczony przy zamykaniu
+aplikacji.
+Alarmy SWR pokazują na wyświetlaczu `HI-SWR`: ciągły pomarańczowy (`#FFA500`)
+przy `1.5 < SWR <= 2.5` oraz migający jasnoczerwony (`#FF4040`) powyżej
+`2.5`. Po powrocie SWR do `1.5` lub mniej alert pozostaje widoczny przez czas
+ustawiony w ustawieniach (5–30 sekund, domyślnie 15).
+W trybie DATA-U wyświetlany jest również ciągły pomarańczowy komunikat
+`DATA-U TX Power`, gdy moc nadawania przekracza ustawiony limit HF, oraz
+` Digi NB DNR`, gdy włączony jest NB lub DNR. Alerty te znikają natychmiast
+po ustaniu ich przyczyn; migający czerwony `HI-SWR` ma zawsze pierwszeństwo.
+
+## Integracja z Log4OM 2
+
+W **Ustawienia → Integracja Log4OM 2** sekcja wysyłania służy do konfiguracji
+hosta i portu zdalnego sterowania Log4OM. W sekcji odbierania można włączyć
+nasłuchiwanie ADIF UDP na localhost (domyślny port **2242**); skonfiguruj
+Log4OM 2 tak, aby wysyłał komunikaty ADIF UDP na `127.0.0.1` na tym samym
+porcie. Kliknij **Zapisz**, aby zastosować zmiany. Terminal wyświetla pola ADIF
+`CALL` i `BAND MODE` w skonfigurowanych kolorach. Każdy komunikat ADIF jest
+usuwany po ustawionym czasie wyświetlania (domyślnie 10 sekund); nowy
+komunikat rozpoczyna odliczanie od nowa. Wybrany przypięty znak na nadawczym
+VFO ma pierwszeństwo i nie ma limitu czasu; komunikaty ADIF otrzymane podczas
+jego wyświetlania są ignorowane. Zapisanie nowego limitu czasu stosuje go do
+aktualnie wyświetlanego komunikatu, licząc od chwili jego nadejścia.
+Powiadomienie informuje o każdym poprawnym otrzymanym komunikacie, nawet gdy
+przypięty znak uniemożliwia jego wyświetlenie na terminalu.
+
+## Pierwsze kroki
+
+Aplikacja jest zbudowana przy użyciu Avalonia i .NET 10. Wykrywanie portów CAT
+wymaga obecnie systemu Windows.
+
+1. Zainstaluj .NET 10 SDK i odpowiedni sterownik portu szeregowego USB
+   Silicon Labs.
+2. Podłącz FTX-1 do komputera i włącz radio.
+3. W katalogu repozytorium uruchom:
+
+   ```sh
+   dotnet run --project FTX1Control.csproj
+   ```
+
+4. Wybierz wykryty port szeregowy radia i odpowiednią prędkość transmisji, a
+   następnie wybierz **Połącz**. Język można zmienić na angielski na górnym
+   pasku.
+
+Wyświetlane wartości mocy wyjściowej i SWR są szacunkowe; gdy wymagane są
+dokładne pomiary, korzystaj ze wskazań radia i odpowiednich zewnętrznych
+przyrządów.
+
+## Lokalne API WebSocket
+
+Lokalne API uruchamia się domyślnie wraz z aplikacją i nasłuchuje wyłącznie na
+`127.0.0.1`. Nie udostępnia dowolnych poleceń CAT. Klienci wykonują
+wersjonowane uzgodnienie połączenia w JSON, otrzymują bieżący potwierdzony stan
+radia i mogą ustawiać moc nadawania za pomocą `tx.power.set`; zmiany są
+następnie rozsyłane do wszystkich połączonych klientów. Kontrole pasma, trybu,
+konfiguracji i limitu mocy są takie same jak w interfejsie aplikacji. API
+raportuje ustawioną moc nadawania RF oddzielnie od bieżącego wskazania
+miernika wyjściowego PO.
+
+Pełną, normatywną specyfikację protokołu zawiera [docs/protocol.md](docs/protocol.md).
+Niezależne od radia testy integracyjne WebSocket można uruchomić poleceniem:
+
+```sh
+dotnet run --project Tests/LocalApiChecks/LocalApiChecks.csproj
+```
+
+Do ręcznych testów podczas działania FTX1Control można uruchomić dołączonego
+klienta konsolowego:
+
+```sh
+dotnet run --project Tests/LocalApiTestClient/LocalApiTestClient.csproj
+```
+
+Wyświetla on uzgodnienie połączenia i pełny stan, a następnie przyjmuje
+polecenia `power <watts>`, `state`, `ping` i `quit`. Domyślny adres można
+zmienić, przekazując URI jako pierwszy argument. Klient konsolowy automatycznie
+wysyła komunikaty heartbeat.
