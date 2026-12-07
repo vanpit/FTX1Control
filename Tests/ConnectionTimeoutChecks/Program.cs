@@ -3733,15 +3733,24 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
         var settingsWindow = new SettingsWindow(model);
         settingsWindow.AttachOwner(window);
         settingsWindow.Show();
+        EncoderSettingsView GetEncoderSettingsView() =>
+            settingsWindow.FindControl<ContentPresenter>("SettingsCategoryContent")?.Content as EncoderSettingsView
+            ?? throw new InvalidOperationException("The Encoder settings view is missing.");
+        OsdSettingsView GetOsdSettingsView() =>
+            settingsWindow.FindControl<ContentPresenter>("SettingsCategoryContent")?.Content as OsdSettingsView
+            ?? throw new InvalidOperationException("The OSD settings view is missing.");
         typeof(SettingsWindow).GetMethod("SelectCategory", PrivateInstance)!
             .Invoke(settingsWindow, new object[] { "Encoder" });
         Dispatcher.UIThread.RunJobs();
-        var normal = settingsWindow.FindControl<TextBox>("EncoderNormalStepInput")!;
-        var alt = settingsWindow.FindControl<TextBox>("EncoderAltStepInput")!;
-        var control = settingsWindow.FindControl<TextBox>("EncoderControlStepInput")!;
-        var shift = settingsWindow.FindControl<TextBox>("EncoderShiftStepInput")!;
-        var disableDataUEncoderTuning = settingsWindow.FindControl<CheckBox>("DisableEncoderTuningForDataUCheckBox")!;
-        var save = settingsWindow.FindControl<Button>("SaveEncoderTuningButton")!;
+        var encoderSettings = GetEncoderSettingsView();
+        Assert(ReferenceEquals(encoderSettings.DataContext, model),
+            "The Encoder settings view was not bound to the active ViewModel.");
+        var normal = encoderSettings.FindControl<TextBox>("EncoderNormalStepInput")!;
+        var alt = encoderSettings.FindControl<TextBox>("EncoderAltStepInput")!;
+        var control = encoderSettings.FindControl<TextBox>("EncoderControlStepInput")!;
+        var shift = encoderSettings.FindControl<TextBox>("EncoderShiftStepInput")!;
+        var disableDataUEncoderTuning = encoderSettings.FindControl<CheckBox>("DisableEncoderTuningForDataUCheckBox")!;
+        var save = encoderSettings.FindControl<Button>("SaveEncoderTuningButton")!;
         Assert(shift.Text == "3000" && normal.Text == "500" && alt.Text == "10" && control.Text == "100"
             && Grid.GetRow(shift) < Grid.GetRow(normal) && Grid.GetRow(control) < Grid.GetRow(alt),
             "Encoder step inputs did not show their defaults.");
@@ -3750,7 +3759,10 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
         typeof(SettingsWindow).GetMethod("SelectCategory", PrivateInstance)!
             .Invoke(settingsWindow, new object[] { "Osd" });
         Dispatcher.UIThread.RunJobs();
-        var encoderOsd = settingsWindow.FindControl<CheckBox>("EncoderOsdEnabledCheckBox")!;
+        var osdSettings = GetOsdSettingsView();
+        Assert(ReferenceEquals(osdSettings.DataContext, model),
+            "The OSD settings view was not bound to the active ViewModel.");
+        var encoderOsd = osdSettings.FindControl<CheckBox>("EncoderOsdEnabledCheckBox")!;
         Assert(encoderOsd.IsChecked == true, "The encoder OSD checkbox should default to checked.");
         encoderOsd.IsChecked = false;
         Dispatcher.UIThread.RunJobs();
@@ -3759,7 +3771,16 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
         typeof(SettingsWindow).GetMethod("SelectCategory", PrivateInstance)!
             .Invoke(settingsWindow, new object[] { "Encoder" });
         Dispatcher.UIThread.RunJobs();
-        var dividerInput = settingsWindow.FindControl<NumericUpDown>("EncoderResolutionDividerInput")!;
+        encoderSettings = GetEncoderSettingsView();
+        Assert(ReferenceEquals(encoderSettings.DataContext, model),
+            "The Encoder settings view was not bound to the active ViewModel.");
+        normal = encoderSettings.FindControl<TextBox>("EncoderNormalStepInput")!;
+        alt = encoderSettings.FindControl<TextBox>("EncoderAltStepInput")!;
+        control = encoderSettings.FindControl<TextBox>("EncoderControlStepInput")!;
+        shift = encoderSettings.FindControl<TextBox>("EncoderShiftStepInput")!;
+        disableDataUEncoderTuning = encoderSettings.FindControl<CheckBox>("DisableEncoderTuningForDataUCheckBox")!;
+        save = encoderSettings.FindControl<Button>("SaveEncoderTuningButton")!;
+        var dividerInput = encoderSettings.FindControl<NumericUpDown>("EncoderResolutionDividerInput")!;
         Assert(dividerInput.Value == 100 && dividerInput.Minimum == 1 && dividerInput.Maximum == 1000,
             "The encoder divider input has incorrect defaults or bounds.");
         Assert(!dividerInput.ShowButtonSpinner && !dividerInput.AllowSpin,
@@ -3767,7 +3788,7 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
         dividerInput.Value = 1000;
         Dispatcher.UIThread.RunJobs();
         Assert(model.EncoderResolutionDivider == 1000, "The encoder divider input did not update its setting.");
-        var tuningDividerInput = settingsWindow.FindControl<NumericUpDown>("TuningEncoderDividerInput")!;
+        var tuningDividerInput = encoderSettings.FindControl<NumericUpDown>("TuningEncoderDividerInput")!;
         Assert(tuningDividerInput.Value == 100 && tuningDividerInput.Minimum == 1
             && tuningDividerInput.Maximum == 1000 && !tuningDividerInput.ShowButtonSpinner
             && !tuningDividerInput.AllowSpin,
