@@ -11,7 +11,7 @@
         x:DataType="vm:MainViewModel"
         Topmost="{Binding IsAlwaysOnTop}"
         ExtendClientAreaToDecorationsHint="True"
-        Width="1156" Height="1010" MinWidth="1000" MinHeight="1010" WindowStartupLocation="Manual"
+        Width="1156" Height="1010" MinWidth="1156" MinHeight="1010" WindowStartupLocation="Manual"
         RequestedThemeVariant="Dark"
         Icon="/Assets/ftx1-radio.ico"
         Title="{DynamicResource WindowTitle}">
