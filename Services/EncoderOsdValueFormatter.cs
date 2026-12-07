@@ -25,7 +25,8 @@ internal sealed record EncoderOsdContent(string FunctionName, EncoderOsdValue Va
     string? ActiveFilterParameter = null,
     bool FilterOverrideEnded = false,
     string? EncoderAction = null,
-    string? EncoderOverrideFunction = null);
+    string? EncoderOverrideFunction = null,
+    bool IsTuningLocked = false);
 
 internal static class EncoderOsdValueFormatter
 {

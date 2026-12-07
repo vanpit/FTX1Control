@@ -11,6 +11,7 @@ namespace FTX1Control.Views;
 internal sealed partial class EncoderOsdWindow : Window
 {
     private string _spectrumStatus = "Brak urządzenia audio";
+    private bool _isTuningLocked;
     private const double HorizontalChromeWidth = 116;
     private const double InitialValueReserve = 42;
     private const double LayoutRoundingReserve = 4;
@@ -94,7 +95,8 @@ internal sealed partial class EncoderOsdWindow : Window
     internal void SetFunctionName(string functionName)
     {
         FunctionName.Text = functionName;
-        TuningFunctionName.Text = functionName;
+        if (!_isTuningLocked)
+            TuningFunctionName.Text = functionName;
     }
 
     private void SetTuningContent(EncoderOsdContent content)
@@ -103,7 +105,12 @@ internal sealed partial class EncoderOsdWindow : Window
         TuningContent.IsVisible = true;
         Width = 820;
         Height = 244;
-        TuningFunctionName.Text = content.FunctionName;
+        _isTuningLocked = content.IsTuningLocked;
+        TuningFunctionName.Text = _isTuningLocked
+            ? LanguageService.IsEnglish ? "Tuning locked (DATA-U)" : "Strojenie zablokowane (DATA-U)"
+            : content.FunctionName;
+        TuningFunctionName.Foreground = new SolidColorBrush(Color.Parse(
+            _isTuningLocked ? "#E53935" : "#C5D0DC"));
         TuningFrequencyText.Text = content.Value.Text;
         TuningFrequencyUnitText.Text = content.Value.Unit;
         TuningModeText.Text = content.ModeCode is char mode

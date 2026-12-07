@@ -42,7 +42,7 @@ static object CreateOsdContent(Type assemblyType, string functionName, string va
     bool isTuning = false, int? frequencyHz = null, char? modeCode = null, bool refreshOnly = false,
     object? filters = null, bool isFilterOverride = false, string? activeFilterParameter = null,
     bool filterOverrideEnded = false, string? encoderAction = null, string? encoderOverrideFunction = null,
-    string valueKind = "Level")
+    string valueKind = "Level", bool isTuningLocked = false)
 {
     var assembly = assemblyType.Assembly;
     var valueType = assembly.GetType("FTX1Control.Services.EncoderOsdValue")!;
@@ -55,7 +55,7 @@ static object CreateOsdContent(Type assemblyType, string functionName, string va
         {
             functionName, valueObject, sequence, refreshOnly, frequencyHz, modeCode, isTuning,
             filters, isFilterOverride, activeFilterParameter, filterOverrideEnded,
-            encoderAction, encoderOverrideFunction
+            encoderAction, encoderOverrideFunction, isTuningLocked
         })!;
 }
 
@@ -1435,6 +1435,7 @@ if (args.Contains("--encoder-osd-only"))
     var units = new List<string>();
     var refreshOnlyContent = new List<bool>();
     var tuningContent = new List<bool>();
+    var tuningLockedContent = new List<bool>();
     var filterOverrideContent = new List<bool>();
     var activeFilterParameters = new List<string?>();
     var filterOverrideEnded = new List<bool>();
@@ -1446,6 +1447,7 @@ if (args.Contains("--encoder-osd-only"))
         units.Add((string)value.GetType().GetProperty("Unit")!.GetValue(value)!);
         refreshOnlyContent.Add((bool)content.GetType().GetProperty("RefreshOnly")!.GetValue(content)!);
         tuningContent.Add((bool)content.GetType().GetProperty("IsTuning")!.GetValue(content)!);
+        tuningLockedContent.Add((bool)content.GetType().GetProperty("IsTuningLocked")!.GetValue(content)!);
         filterOverrideContent.Add((bool)content.GetType().GetProperty("IsFilterOverride")!.GetValue(content)!);
         activeFilterParameters.Add((string?)content.GetType().GetProperty("ActiveFilterParameter")!.GetValue(content));
         filterOverrideEnded.Add((bool)content.GetType().GetProperty("FilterOverrideEnded")!.GetValue(content)!);
@@ -1610,6 +1612,18 @@ if (args.Contains("--encoder-osd-only"))
         Assert(FullOsdCount() == frequencyEventCount + 1 && values[^1] == "14.085 000",
             "Re-enabling automatic frequency OSD did not restore its behavior.");
         mainFrequencyField.SetValue(model, 14_074_000);
+
+        var updateMode = typeof(MainViewModel).GetMethod("UpdateMode", PrivateInstance)!;
+        model.DisableEncoderTuningForDataU = true;
+        updateMode.Invoke(model, new object[] { 0, 'C', "DATA-U" });
+        shortcutRequest.Invoke(model, null);
+        Assert(tuningContent[^1] && tuningLockedContent[^1]
+            && names[^1] == "Tuning",
+            "The active DATA-U encoder tuning OSD did not report that tuning is locked.");
+        updateMode.Invoke(model, new object[] { 0, '2', "USB" });
+        Assert(refreshOnlyContent[^1] && !tuningLockedContent[^1],
+            "Leaving DATA-U did not refresh the visible tuning OSD to clear its lock.");
+        model.DisableEncoderTuningForDataU = false;
 
         var rotationCount = names.Count;
         foreach (var (modifiers, expected) in new[]
@@ -1997,6 +2011,25 @@ if (args.Contains("--encoder-osd-race-only"))
         Assert(window.IsVisible && tuning.IsVisible && !standard.IsVisible
             && tuningName.Text == "Strojenie szybkie" && tuningFrequency.Text == "14.075 000",
             "A queued radio refresh replaced the initial active tuning function or lost updated data.");
+        enqueue.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.075 000", "MHz", 1,
+                true, 14_075_000, 'C', refreshOnly: true, encoderAction: "Normal",
+                isTuningLocked: true)
+        });
+        Dispatcher.UIThread.RunJobs();
+        Assert(tuningName.Text == "Strojenie zablokowane (DATA-U)"
+            && ((SolidColorBrush)tuningName.Foreground!).Color == Color.Parse("#E53935"),
+            "The locked tuning title was not shown in red.");
+        enqueue.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.075 000", "MHz", 1,
+                true, 14_075_000, '2', refreshOnly: true, encoderAction: "Normal")
+        });
+        Dispatcher.UIThread.RunJobs();
+        Assert(tuningName.Text == "Strojenie szybkie"
+            && ((SolidColorBrush)tuningName.Foreground!).Color == Color.Parse("#C5D0DC"),
+            "Clearing the tuning lock did not restore its regular title and color.");
 
         var updateDial = typeof(MainViewModel).GetMethod("UpdateEncoderDial", PrivateInstance)!;
         var modifiers = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderModifiers")!;

@@ -1469,6 +1469,7 @@ public partial class MainViewModel : ViewModelBase
             Trace.TraceError($"Unable to save DATA-U encoder tuning setting: {exception}");
             EncoderTuningSettingsError = $"Nie można zapisać ustawień strojenia enkodera: {exception.Message}";
         }
+        RefreshFilterOverrideOsd();
     }
 
     partial void OnEncoderOsdEnabledChanged(bool value)
@@ -5893,12 +5894,15 @@ public partial class MainViewModel : ViewModelBase
         var osdVfo = TransmitVfo;
         var frequency = osdVfo == 0 ? _mainFrequencyHz : osdVfo == 1 ? _subFrequencyHz : null;
         var mode = osdVfo == 0 ? _mainModeCode : osdVfo == 1 ? _subModeCode : null;
+        var isTuningLocked = isTuning && !isFilterOverride && DisableEncoderTuningForDataU
+            && mode == 'C';
         var filterOsd = GetReceiverFilterOsdState(osdVfo, mode);
         return new EncoderOsdContent(functionName, value, sequence, refreshOnly,
             frequency, mode, isTuning, filterOsd,
             isFilterOverride, isFilterOverride ? overrideFunction : null,
             EncoderAction: action.ToString(),
-            EncoderOverrideFunction: overrideFunction);
+            EncoderOverrideFunction: overrideFunction,
+            IsTuningLocked: isTuningLocked);
     }
 
     internal EncoderOsdContent RefreshEncoderOsdContent(EncoderOsdContent previousContent, long sequence)
