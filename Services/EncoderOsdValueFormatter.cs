@@ -54,7 +54,7 @@ internal static class EncoderOsdValueFormatter
     }
 
     private static string FormatFrequency(int frequencyHz) =>
-        $"{frequencyHz / 1_000_000}.{frequencyHz % 1_000_000 / 1000:000}.{frequencyHz % 1000:000}";
+        $"{frequencyHz / 1_000_000}.{frequencyHz % 1_000_000 / 1000:000} {frequencyHz % 1000:000}";
 
     private static string FormatPercentage(double raw, RadioValuePresentation? presentation)
     {

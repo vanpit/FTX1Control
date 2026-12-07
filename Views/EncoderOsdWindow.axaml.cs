@@ -100,6 +100,7 @@ internal sealed partial class EncoderOsdWindow : Window
         Height = 244;
         TuningFunctionName.Text = content.FunctionName;
         TuningFrequencyText.Text = content.Value.Text;
+        TuningFrequencyUnitText.Text = content.Value.Unit;
         TuningModeText.Text = content.ModeCode is char mode
             ? GetModeLabel(mode)
             : "—";

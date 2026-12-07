@@ -60,8 +60,13 @@
                     <TextBlock x:Name="TuningFunctionName" FontSize="22" FontWeight="SemiBold"
                                Foreground="#C5D0DC" />
                 </StackPanel>
-                <TextBlock x:Name="TuningFrequencyText" Grid.Column="3" FontSize="32"
-                           FontWeight="Bold" Foreground="#F5F8FC" VerticalAlignment="Center" />
+                <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6"
+                            VerticalAlignment="Center">
+                    <TextBlock x:Name="TuningFrequencyText" FontSize="32" FontWeight="Bold"
+                               Foreground="#F5F8FC" VerticalAlignment="Center" />
+                    <TextBlock x:Name="TuningFrequencyUnitText" FontSize="15" FontWeight="SemiBold"
+                               Foreground="#A1B2C5" VerticalAlignment="Bottom" Margin="0,0,0,5" />
+                </StackPanel>
                 <Border Grid.Column="4" Margin="0,0,0,2" Padding="12,6" CornerRadius="10"
                         BorderBrush="#4A718F" BorderThickness="1" Background="#1B3F61"
                         VerticalAlignment="Center">

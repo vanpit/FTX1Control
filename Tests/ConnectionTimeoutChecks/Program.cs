@@ -830,14 +830,14 @@ if (args.Contains("--encoder-osd-only"))
         model.TransmitVfo = 0;
         mainFrequencyField.SetValue(model, 14074000);
         Turn();
-        Assert(values[^1] == "14.074.000", "OSD did not use the active VFO frequency.");
+        Assert(values[^1] == "14.074 000", "OSD did not use the active VFO frequency.");
         Turn(control: true, alt: true);
-        Assert(names[^1] == "Fine tuning" && values[^1] == "14.074.000" && units[^1] == "MHz",
+        Assert(names[^1] == "Fine tuning" && values[^1] == "14.074 000" && units[^1] == "MHz",
             "Fine tuning did not show the current MAIN frequency.");
         typeof(MainViewModel).GetField("_subFrequencyHz", PrivateInstance)!.SetValue(model, 145500000);
         model.TransmitVfo = 1;
         Turn(control: true, alt: true);
-        Assert(values[^1] == "145.500.000" && units[^1] == "MHz",
+        Assert(values[^1] == "145.500 000" && units[^1] == "MHz",
             "Fine tuning did not show the current SUB frequency.");
         model.TransmitVfo = 0;
         overrideField.SetValue(model, "proc.level");
@@ -868,7 +868,7 @@ if (args.Contains("--encoder-osd-only"))
         var countBeforeShortcut = names.Count;
         shortcutRequest.Invoke(model, null);
         Assert(names.Count == countBeforeShortcut + 1 && names[^1] == "Tuning" && tuningContent[^1]
-            && values[^1] == "14.074.000" && Equals(mainFrequencyField.GetValue(model), frequencyBeforeShortcut)
+            && values[^1] == "14.074 000" && Equals(mainFrequencyField.GetValue(model), frequencyBeforeShortcut)
             && Equals(overrideField.GetValue(model), overrideBeforeShortcut),
             "The tuning OSD shortcut did not show current tuning state without changing the radio or override.");
 
@@ -912,7 +912,7 @@ if (args.Contains("--encoder-osd-only"))
             var filterActivation = activate.Invoke(model, new object[] { "filter.width" })!;
             Assert((bool)filterActivation.GetType().GetProperty("Success")!.GetValue(filterActivation)!
                 && names[^1] == "Filter bandwidth" && tuningContent[^1] && filterOverrideContent[^1]
-                && activeFilterParameters[^1] == "filter.width" && values[^1] == "14.074.000",
+                && activeFilterParameters[^1] == "filter.width" && values[^1] == "14.074 000",
                 "WIDTH activation did not immediately show the existing spectrum OSD or its active highlight.");
             var adjust = typeof(MainViewModel).GetMethod("TryHandleEncoderOverride", PrivateInstance)!;
             void TurnFilter(int steps)
@@ -1060,7 +1060,7 @@ if (args.Contains("--encoder-osd-only"))
         string FormattedUnit(object formatted) =>
             (string)formatted.GetType().GetProperty("Unit")!.GetValue(formatted)!;
         var formattedFrequency = Format("Frequency", 14074000);
-        Assert(FormattedText(formattedFrequency) == "14.074.000"
+        Assert(FormattedText(formattedFrequency) == "14.074 000"
             && FormattedUnit(formattedFrequency) == "MHz",
             "Radio frequency formatting was incorrect.");
         Assert(FormattedText(Format("Percentage", 153)) == "60"
@@ -1106,7 +1106,7 @@ if (args.Contains("--encoder-osd-resize-only"))
         var dnrWidth = window.Width;
         show.Invoke(service, new[]
         {
-            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.074.000", "MHz", 2,
+            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.074 000", "MHz", 2,
                 true, 14_074_000, '2')
         });
         Dispatcher.UIThread.RunJobs();
@@ -1159,12 +1159,12 @@ if (args.Contains("--encoder-osd-race-only"))
         model.TuningSpectrumEnabled = true;
         enqueue.Invoke(service, new[]
         {
-            CreateOsdContent(typeof(MainViewModel), "Strojenie szybkie", "14.074.000", "MHz", 1,
+            CreateOsdContent(typeof(MainViewModel), "Strojenie szybkie", "14.074 000", "MHz", 1,
                 true, 14_074_000, '2', encoderAction: "Fast")
         });
         enqueue.Invoke(service, new[]
         {
-            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.075.000", "MHz", 1,
+            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.075 000", "MHz", 1,
                 true, 14_075_000, '1', refreshOnly: true, encoderAction: "Normal")
         });
         Dispatcher.UIThread.RunJobs();
@@ -1174,7 +1174,7 @@ if (args.Contains("--encoder-osd-race-only"))
         var tuningName = window.FindControl<TextBlock>("TuningFunctionName")!;
         var tuningFrequency = window.FindControl<TextBlock>("TuningFrequencyText")!;
         Assert(window.IsVisible && tuning.IsVisible && !standard.IsVisible
-            && tuningName.Text == "Strojenie szybkie" && tuningFrequency.Text == "14.075.000",
+            && tuningName.Text == "Strojenie szybkie" && tuningFrequency.Text == "14.075 000",
             "A queued radio refresh replaced the initial active tuning function or lost updated data.");
 
         var updateDial = typeof(MainViewModel).GetMethod("UpdateEncoderDial", PrivateInstance)!;
@@ -1183,12 +1183,12 @@ if (args.Contains("--encoder-osd-race-only"))
         Dispatcher.UIThread.RunJobs();
         enqueue.Invoke(service, new[]
         {
-            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.076.000", "MHz", 1,
+            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.076 000", "MHz", 1,
                 true, 14_076_000, '2', refreshOnly: true, encoderAction: "Normal")
         });
         Dispatcher.UIThread.RunJobs();
         Assert(tuning.IsVisible && tuningName.Text == "Strojenie wolne"
-            && tuningFrequency.Text == "14.076.000",
+            && tuningFrequency.Text == "14.076 000",
             "A radio refresh lost a modifier change made while the OSD was visible.");
 
         enqueue.Invoke(service, new[]
@@ -1200,7 +1200,7 @@ if (args.Contains("--encoder-osd-race-only"))
         var idleDeadline = (long)serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!.GetValue(service)!;
         enqueue.Invoke(service, new[]
         {
-            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.076.000", "MHz", 2,
+            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.076 000", "MHz", 2,
                 true, 14_076_000, '2', refreshOnly: true, encoderAction: "Normal")
         });
         Dispatcher.UIThread.RunJobs();
@@ -1217,7 +1217,7 @@ if (args.Contains("--encoder-osd-race-only"))
         });
         enqueue.Invoke(service, new[]
         {
-            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.077.000", "MHz", 3,
+            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.077 000", "MHz", 3,
                 true, 14_077_000, '2', refreshOnly: true, encoderAction: "Normal")
         });
         Dispatcher.UIThread.RunJobs();
@@ -1337,7 +1337,7 @@ if (args.Contains("--encoder-osd-native-only"))
             ("Poziom PROC", "9", ""),
             ("Głośność MAIN", "9", "%"),
             ("Moc nadawcza", "9", "W"),
-            ("Strojenie", "7.174.000", "MHz"),
+            ("Strojenie", "7.174 000", "MHz"),
             ("Przypięte częstotliwości", "3.7395", "")
         };
         foreach (var (label, value, unit) in cases)
@@ -1361,7 +1361,7 @@ if (args.Contains("--encoder-osd-native-only"))
                 }
             }
 
-            const string frequency = "7.174.000";
+            const string frequency = "7.174 000";
             show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Strojenie szybkie", frequency, "MHz", ++sequence) });
             Dispatcher.UIThread.RunJobs();
             Thread.Sleep(250);
@@ -1401,12 +1401,16 @@ if (args.Contains("--encoder-osd-native-only"))
             new ReceiverFilterCatState(20, 200, false, 1950, true, 2500, -15m, 7));
         model.TuningSpectrumEnabled = true;
         var tuningSequence = ++sequence;
-        var tuningOsd = CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.074.000", "MHz",
+        var tuningOsd = CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.074 000", "MHz",
             tuningSequence, true, 14_074_000, '2');
         show.Invoke(service, new[] { tuningOsd });
         Dispatcher.UIThread.RunJobs();
         Assert(window.IsVisible && window.FindControl<Grid>("TuningContent")!.IsVisible
-            && window.FindControl<TextBlock>("TuningFrequencyText")!.Text == "14.074.000",
+            && window.FindControl<TextBlock>("TuningFrequencyText")!.Text == "14.074 000"
+            && window.FindControl<TextBlock>("TuningFrequencyUnitText")!.Text == "MHz"
+            && window.FindControl<TextBlock>("TuningFrequencyUnitText")!.FontSize == 15
+            && ((ISolidColorBrush)window.FindControl<TextBlock>("TuningFrequencyUnitText")!.Foreground!).Color
+                == Color.Parse("#A1B2C5"),
             "The extended tuning frame did not render the requested active frequency.");
         var idleDeadlineField = serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!;
         var savedDeadlineField = serviceType.GetField("_savedContentDeadlineTimestamp", PrivateInstance)!;
@@ -1415,7 +1419,7 @@ if (args.Contains("--encoder-osd-native-only"))
         var filterState = Activator.CreateInstance(filterStateType,
             new object?[] { 3000, 200, true, 1950, true, 2500, null, 7 })!;
         var filterSequence = tuningSequence + 1;
-        var filterWidthContent = CreateOsdContent(typeof(MainViewModel), "Filter bandwidth", "14.074.000", "MHz",
+        var filterWidthContent = CreateOsdContent(typeof(MainViewModel), "Filter bandwidth", "14.074 000", "MHz",
             filterSequence, true, 14_074_000, '2', filters: filterState,
             isFilterOverride: true, activeFilterParameter: "filter.width");
         show.Invoke(service, new[] { filterWidthContent });
@@ -1444,7 +1448,7 @@ if (args.Contains("--encoder-osd-native-only"))
             "The shared spectrum stream stopped during a filter override.");
         show.Invoke(service, new[]
         {
-            CreateOsdContent(typeof(MainViewModel), "Filter shift", "14.074.000", "MHz", ++filterSequence,
+            CreateOsdContent(typeof(MainViewModel), "Filter shift", "14.074 000", "MHz", ++filterSequence,
                 true, 14_074_000, '2', filters: filterState, isFilterOverride: true,
                 activeFilterParameter: "filter.shift")
         });
@@ -1467,7 +1471,7 @@ if (args.Contains("--encoder-osd-native-only"))
         var restoredFilters = spectrumType.GetField("_filters", PrivateInstance)!.GetValue(restoredSpectrum)!;
         Assert(window.IsVisible && tuningContent.IsVisible && !standardContent.IsVisible
             && window.FindControl<TextBlock>("TuningFunctionName")!.Text == "Strojenie"
-            && window.FindControl<TextBlock>("TuningFrequencyText")!.Text == "14.075.000"
+            && window.FindControl<TextBlock>("TuningFrequencyText")!.Text == "14.075 000"
             && window.FindControl<TextBlock>("TuningModeText")!.Text == "LSB"
             && widthValue.Text == "300 Hz" && window.FindControl<TextBlock>("ShiftText")!.Text == "-40 Hz"
             && window.FindControl<TextBlock>("NotchText")!.Text == "OFF"
@@ -1483,7 +1487,7 @@ if (args.Contains("--encoder-osd-native-only"))
 
         show.Invoke(service, new[]
         {
-            CreateOsdContent(typeof(MainViewModel), "Filter bandwidth", "14.075.000", "MHz", ++filterSequence,
+            CreateOsdContent(typeof(MainViewModel), "Filter bandwidth", "14.075 000", "MHz", ++filterSequence,
                 true, 14_075_000, '1', filters: filterState, isFilterOverride: true,
                 activeFilterParameter: "filter.width")
         });
@@ -1494,7 +1498,7 @@ if (args.Contains("--encoder-osd-native-only"))
             "Disabling tuning spectrum stopped the shared stream during an active filter override.");
         show.Invoke(service, new[]
         {
-            CreateOsdContent(typeof(MainViewModel), "Filter shift", "14.075.000", "MHz", ++filterSequence,
+            CreateOsdContent(typeof(MainViewModel), "Filter shift", "14.075 000", "MHz", ++filterSequence,
                 true, 14_075_000, '1', filters: filterState, isFilterOverride: true,
                 activeFilterParameter: "filter.shift")
         });
@@ -1505,7 +1509,7 @@ if (args.Contains("--encoder-osd-native-only"))
         Dispatcher.UIThread.RunJobs();
         Assert(window.IsVisible && !tuningContent.IsVisible && standardContent.IsVisible
             && window.FindControl<TextBlock>("FunctionName")!.Text == "Strojenie"
-            && window.FindControl<TextBlock>("ValueText")!.Text == "14.075.000"
+            && window.FindControl<TextBlock>("ValueText")!.Text == "14.075 000"
             && !(bool)spectrumRequested.GetValue(service)!,
             "Ending an override with tuning spectrum disabled did not restore the current standard OSD.");
 
@@ -1521,7 +1525,7 @@ if (args.Contains("--encoder-osd-native-only"))
         Dispatcher.UIThread.RunJobs();
         show.Invoke(service, new[]
         {
-            CreateOsdContent(typeof(MainViewModel), "Filter width", "14.075.000", "MHz", ++filterSequence,
+            CreateOsdContent(typeof(MainViewModel), "Filter width", "14.075 000", "MHz", ++filterSequence,
                 true, 14_075_000, '1', filters: filterState, isFilterOverride: true,
                 activeFilterParameter: "filter.width")
         });
@@ -1536,13 +1540,13 @@ if (args.Contains("--encoder-osd-native-only"))
             "Restoring a standard OSD reused a stale encoder value instead of refreshing it from the model.");
 
         model.TuningSpectrumEnabled = true;
-        var expiredTuning = CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.075.000", "MHz",
+        var expiredTuning = CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.075 000", "MHz",
             ++filterSequence, true, 14_075_000, '1');
         show.Invoke(service, new[] { expiredTuning });
         Dispatcher.UIThread.RunJobs();
         show.Invoke(service, new[]
         {
-            CreateOsdContent(typeof(MainViewModel), "Filter contour", "14.075.000", "MHz", ++filterSequence,
+            CreateOsdContent(typeof(MainViewModel), "Filter contour", "14.075 000", "MHz", ++filterSequence,
                 true, 14_075_000, '1', filters: filterState, isFilterOverride: true,
                 activeFilterParameter: "filter.contour")
         });
@@ -1561,7 +1565,7 @@ if (args.Contains("--encoder-osd-native-only"))
         Dispatcher.UIThread.RunJobs();
         Assert(!window.IsVisible, "Escape did not immediately hide the extended tuning frame.");
         updateKeyState.Invoke(null, new object[] { 0x1B, true });
-        show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.074.000", "MHz",
+        show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.074 000", "MHz",
             tuningSequence, true, 14_074_000, '2', true) });
         var spectrumUpdated = serviceType.GetMethod("OnSpectrumUpdated", PrivateInstance)!;
         spectrumUpdated.Invoke(service, new object[] { new[] { -75f, -80f }, 48000 });
@@ -3895,7 +3899,7 @@ if (args.Contains("--encoder-only"))
             var content = makeContent.Invoke(model, new object?[]
                 { Enum.Parse(actionType, "Fine"), null, refreshOnly ? 0 : -1, null, 1L, refreshOnly })!;
             var osdValue = content.GetType().GetProperty("Value")!.GetValue(content)!;
-            Assert((string)osdValue.GetType().GetProperty("Text")!.GetValue(osdValue)! == "7.101.000"
+            Assert((string)osdValue.GetType().GetProperty("Text")!.GetValue(osdValue)! == "7.101 000"
                 && (string)osdValue.GetType().GetProperty("Unit")!.GetValue(osdValue)! == "MHz",
                 "Fine tuning OSD did not show the queued frequency during initial or post-action refresh.");
         }
