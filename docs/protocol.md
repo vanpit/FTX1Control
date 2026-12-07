@@ -145,7 +145,9 @@ The full state message is:
     "contourEnabled": false,
     "contourLevelDb": -15,
     "dnfEnabled": false,
-    "agcMode": "AUTO"
+    "agcMode": "AUTO",
+    "clarMode": "RX",
+    "clarOffsetHz": -150
   }
 }
 ```
@@ -250,6 +252,14 @@ follows observed FTX-1 firmware and differs from the 2508-C CAT manual.
 Encoder changes are
 coalesced and bounded. If an expected AI confirmation is missing after a SET,
 the value is invalidated and a diagnostic is reported rather than polling.
+
+CLAR is tracked independently for MAIN and SUB. `clarMode` and `clarOffsetHz`
+expose the radio-confirmed values for `transmitSide`, or `null` when unknown;
+they are published even when no override is active. After each connection the
+application reads `CF000;`, `CF001;`, `CF100;` and `CF101;` once. Thereafter
+CF Auto Information updates the state without periodic reads or readback after
+SET. Missing SET confirmation invalidates only the affected value and records
+a diagnostic. The offset is not a base VFO frequency.
 
 DNF and AGC are initially unknown and are cleared on disconnect. The
 application reads `BC0;`/`BC1;` and the selected receiver's `GT0;` or `GT1;`
@@ -880,6 +890,14 @@ przechodzi kolejno przez OFF, FAST, MID, SLOW i AUTO, zatrzymując się na
 końcach zakresu i używając podstawowego dzielnika enkodera. Stan i zmiany są
 potwierdzane odczytem CAT.
 
+`clar.mode` wybiera OFF, RX, TX i RX/TX bez zawijania. `clar.offset`
+zmienia przesunięcie o 10 Hz na krok i ogranicza regulację do ±9990 Hz.
+Obie funkcje używają podstawowego dzielnika i dotyczą wybranej strony.
+Ustawienie trybu i przesunięcia są niezależne. Według instrukcji CAT 2508-C,
+str. 8, pole CF dopuszcza 0000–9999 Hz; pola informacyjne VFO opisują
+zakres 0000–9990 Hz. Odczyt spoza zakresu regulacji jest pokazywany bez
+zmiany, a kolejne ustawienia są ograniczane do zakresu użytkowego.
+
 Przykładowa pełna odpowiedź podczas połączenia:
 
 ```json
@@ -904,6 +922,8 @@ Przykładowa pełna odpowiedź podczas połączenia:
       {"id":"mic.gain","name":"MIC GAIN","category":"Encoder Override","available":true,"parameter":"microphoneGainLevel","shortName":"MIC GAIN","unit":null,"enabledParameter":null,"presentation":{"rawMinimum":0,"rawMaximum":100,"format":"percent","unit":"%","direction":"ascending"}},
       {"id":"amc.level","name":"AMC LEVEL","category":"Encoder Override","available":true,"parameter":"amcLevel","shortName":"AMC LEVEL","unit":null,"enabledParameter":null,"presentation":null},
       {"id":"agc.mode","name":"AGC","category":"Encoder Override","available":true,"parameter":"agcMode","shortName":"AGC","unit":null,"enabledParameter":null,"presentation":null},
+      {"id":"clar.mode","name":"CLAR MODE","category":"Encoder Override","available":true,"parameter":"clarMode","shortName":"CLAR MODE","unit":null,"enabledParameter":null,"presentation":null},
+      {"id":"clar.offset","name":"CLAR OFFSET","category":"Encoder Override","available":true,"parameter":"clarOffsetHz","shortName":"CLAR OFFSET","unit":"Hz","enabledParameter":null,"presentation":null},
       {"id":"filter.width","name":"Filter bandwidth","category":"Encoder Override","available":true,"parameter":"filterWidthHz","shortName":"WIDTH","unit":"Hz","enabledParameter":null,"presentation":null},
       {"id":"filter.shift","name":"Filter shift","category":"Encoder Override","available":true,"parameter":"filterShiftHz","shortName":"SHIFT","unit":"Hz","enabledParameter":null,"presentation":null},
       {"id":"filter.notch","name":"Manual NOTCH position","category":"Encoder Override","available":true,"parameter":"notchPositionHz","shortName":"NOTCH","unit":"Hz","enabledParameter":"notchEnabled","presentation":null},

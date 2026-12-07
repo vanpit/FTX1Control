@@ -118,6 +118,8 @@ public partial class MainViewModel : ViewModelBase
         "mic.gain" => "MIC GAIN",
         "amc.level" => "AMC LEVEL",
         "agc.mode" => "AGC",
+        "clar.mode" => "CLAR MODE",
+        "clar.offset" => "CLAR OFFSET",
         "filter.width" => Localize("Szerokość filtru", "Filter bandwidth"),
         "filter.shift" => Localize("Przesunięcie filtru", "Filter shift"),
         "filter.notch" => "NOTCH",
@@ -397,6 +399,13 @@ public partial class MainViewModel : ViewModelBase
     private bool? _expectedMicrophoneEqualizer;
     private long _amcConfirmationDeadline;
     private long _microphoneEqualizerConfirmationDeadline;
+    private readonly int?[,] _clarStates = new int?[2, 2];
+    private readonly int?[,] _clarPending = new int?[2, 2];
+    private readonly int?[,] _clarRequested = new int?[2, 2];
+    private readonly bool[,] _clarChangeRunning = new bool[2, 2];
+    private readonly int[,] _clarVersions = new int[2, 2];
+    private readonly long[,] _clarConfirmationDeadlines = new long[2, 2];
+    private Action<int, int, int> _setClarifier = null!;
     private Task<bool>? _disconnectTask;
     private string? _catTimeoutMessage;
     private bool _isDisposed;
@@ -1185,6 +1194,7 @@ public partial class MainViewModel : ViewModelBase
         _readAgcMode = _cat.ReadAgcMode;
         _setDigitalNotchEnabled = _cat.SetDigitalNotchEnabled;
         _setAgcMode = _cat.SetAgcMode;
+        _setClarifier = _cat.SetClarifier;
         _setAmcLevel = _cat.SetAmcLevel;
         _setMicrophoneEqualizerEnabled = _cat.SetMicrophoneEqualizerEnabled;
         _catLogSettingsStore = catLogSettingsStore;
@@ -2489,6 +2499,7 @@ public partial class MainViewModel : ViewModelBase
                     _ = RefreshReceiverLevelsAsync(3);
                     _ = RequestProcessorStateAsync();
                     _ = RequestInitialAmcAndMicrophoneEqualizerAsync();
+                    _ = RequestInitialClarifierAsync();
                     _ = RefreshDspStatesAsync(3);
                     try
                     {
@@ -2836,6 +2847,145 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
+    private async Task RequestInitialClarifierAsync()
+    {
+        var connection = _catOperationsCancellation;
+        if (connection is null) return;
+        for (var vfo = 0; vfo < 2; vfo++)
+        for (var kind = 0; kind < 2; kind++)
+        {
+            var receiver = vfo;
+            var setting = kind;
+            try
+            {
+                await RunCatAsync(() => _cat.RequestClarifier(receiver, setting), connection.Token);
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+                or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+            {
+                if (ReferenceEquals(connection, _catOperationsCancellation))
+                    SetStatusError($"Nie udało się odczytać CLAR {(setting == 0 ? "MODE" : "OFFSET")} {(receiver == 0 ? "MAIN" : "SUB")}: {exception.Message}");
+            }
+        }
+    }
+
+    private string? GetActiveClarMode() =>
+        IsConnected && TransmitVfo is 0 or 1 ? _clarStates[TransmitVfo.Value, 0] switch
+        {
+            0 => "OFF", 1 => "RX", 2 => "TX", 3 => "RX/TX", _ => null
+        } : null;
+
+    private int? GetActiveClarOffset() =>
+        IsConnected && TransmitVfo is 0 or 1 ? _clarStates[TransmitVfo.Value, 1] : null;
+
+    private void ApplyClarifierState(int vfo, int kind, int value)
+    {
+        _clarVersions[vfo, kind]++;
+        _clarStates[vfo, kind] = value;
+        if (_clarRequested[vfo, kind] == value)
+        {
+            _clarRequested[vfo, kind] = null;
+            Volatile.Write(ref _clarConfirmationDeadlines[vfo, kind], 0);
+        }
+        PublishRadioApiStateChanged();
+        if (TransmitVfo == vfo) RefreshClarifierOsd();
+    }
+
+    private void RefreshClarifierOsd()
+    {
+        var function = GetActiveEncoderOverrideFunction();
+        if (EncoderOsdEnabled && function is "clar.mode" or "clar.offset")
+            EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(
+                EncoderAction.Normal, function, 0, DLevel, _encoderOsdSequence, refreshOnly: true));
+    }
+
+    private void AdjustClarifier(int kind, int steps)
+    {
+        if (steps == 0 || !IsConnected || TransmitVfo is not (0 or 1)) return;
+        var vfo = TransmitVfo.Value;
+        if (_clarStates[vfo, kind] is not int confirmed) return;
+        var current = _clarPending[vfo, kind] ?? _clarRequested[vfo, kind] ?? confirmed;
+        if (kind == 1 && (current > 9990 && steps > 0 || current < -9990 && steps < 0)) return;
+        var target = kind == 0
+            ? (int)Math.Clamp((long)current + steps, 0, 3)
+            : (int)Math.Clamp((long)current + (long)steps * 10, -9990, 9990);
+        if (target == current) return;
+        _clarPending[vfo, kind] = target;
+        if (!_clarChangeRunning[vfo, kind]) _ = SendClarifierChangesAsync(vfo, kind);
+    }
+
+    private async Task SendClarifierChangesAsync(int vfo, int kind)
+    {
+        _clarChangeRunning[vfo, kind] = true;
+        var connection = _catOperationsCancellation;
+        int? previousRequested = null;
+        long previousDeadline = 0;
+        try
+        {
+            while (_clarPending[vfo, kind] is not null && connection is not null)
+            {
+                await Task.Yield();
+                connection.Token.ThrowIfCancellationRequested();
+                if (!ReferenceEquals(connection, _catOperationsCancellation) || !IsConnected || TransmitVfo != vfo
+                    || _clarStates[vfo, kind] is null || _clarPending[vfo, kind] is not int target)
+                    break;
+                _clarPending[vfo, kind] = null;
+                if (target == (_clarRequested[vfo, kind] ?? _clarStates[vfo, kind])) continue;
+                var version = _clarVersions[vfo, kind];
+                previousRequested = _clarRequested[vfo, kind];
+                previousDeadline = _clarConfirmationDeadlines[vfo, kind];
+                _clarRequested[vfo, kind] = target;
+                Volatile.Write(ref _clarConfirmationDeadlines[vfo, kind], 0);
+                await RunCatAsync(() =>
+                {
+                    if (!ReferenceEquals(connection, _catOperationsCancellation) || !IsConnected || TransmitVfo != vfo)
+                        throw new OperationCanceledException("Receiver context changed before CLAR SET.");
+                    _setClarifier(vfo, kind, target);
+                    return true;
+                }, connection.Token, canExecute: () =>
+                    ReferenceEquals(connection, _catOperationsCancellation) && IsConnected && TransmitVfo == vfo);
+                if (!ReferenceEquals(connection, _catOperationsCancellation)) return;
+                if (_clarRequested[vfo, kind] == target)
+                {
+                    if (version == _clarVersions[vfo, kind] || _clarStates[vfo, kind] != target)
+                        Volatile.Write(ref _clarConfirmationDeadlines[vfo, kind], Stopwatch.GetTimestamp() + 3 * Stopwatch.Frequency);
+                    else
+                        _clarRequested[vfo, kind] = null;
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                _clarRequested[vfo, kind] = _clarStates[vfo, kind] == previousRequested ? null : previousRequested;
+                Volatile.Write(ref _clarConfirmationDeadlines[vfo, kind],
+                    _clarRequested[vfo, kind] is null ? 0 : previousDeadline);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                _clarStates[vfo, kind] = null;
+                _clarRequested[vfo, kind] = null;
+                Volatile.Write(ref _clarConfirmationDeadlines[vfo, kind], 0);
+                SetStatusError($"Nie udało się ustawić CLAR {(kind == 0 ? "MODE" : "OFFSET")}: {exception.Message}");
+                CancelEncoderOverrideIfUnavailable();
+                PublishRadioApiStateChanged();
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                _clarPending[vfo, kind] = null;
+                _clarChangeRunning[vfo, kind] = false;
+            }
+        }
+    }
     private void AdjustAmcLevel(int steps)
     {
         if (!IsConnected || AmcLevel is not (>= 1 and <= 100) || steps == 0) return;
@@ -2964,6 +3114,21 @@ public partial class MainViewModel : ViewModelBase
     private void CheckNewSettingConfirmations()
     {
         var now = Stopwatch.GetTimestamp();
+        for (var vfo = 0; vfo < 2; vfo++)
+        for (var kind = 0; kind < 2; kind++)
+        {
+            if (_clarConfirmationDeadlines[vfo, kind] == 0 || now < _clarConfirmationDeadlines[vfo, kind]) continue;
+            Volatile.Write(ref _clarConfirmationDeadlines[vfo, kind], 0);
+            _clarPending[vfo, kind] = null;
+            _clarRequested[vfo, kind] = null;
+            _clarStates[vfo, kind] = null;
+            _cat.Diagnostics.Record("autoinformation.missing", frame: $"CF{vfo}0{kind}",
+                reason: "No CLAR AI confirmation after SET.", critical: true);
+            SetStatusError($"Brak potwierdzenia Auto Information CLAR {(kind == 0 ? "MODE" : "OFFSET")} {(vfo == 0 ? "MAIN" : "SUB")} po SET.");
+            CancelEncoderOverrideIfUnavailable();
+            PublishRadioApiStateChanged();
+            if (TransmitVfo == vfo) RefreshClarifierOsd();
+        }
         if (_amcConfirmationDeadline != 0 && now >= _amcConfirmationDeadline)
         {
             Volatile.Write(ref _amcConfirmationDeadline, 0);
@@ -3457,7 +3622,11 @@ public partial class MainViewModel : ViewModelBase
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (Volatile.Read(ref _amcConfirmationDeadline) != 0
-                    || Volatile.Read(ref _microphoneEqualizerConfirmationDeadline) != 0)
+                    || Volatile.Read(ref _microphoneEqualizerConfirmationDeadline) != 0
+                    || Volatile.Read(ref _clarConfirmationDeadlines[0, 0]) != 0
+                    || Volatile.Read(ref _clarConfirmationDeadlines[0, 1]) != 0
+                    || Volatile.Read(ref _clarConfirmationDeadlines[1, 0]) != 0
+                    || Volatile.Read(ref _clarConfirmationDeadlines[1, 1]) != 0)
                     Dispatcher.UIThread.Post(CheckNewSettingConfirmations);
                 if (IsTransmitting)
                 {
@@ -4102,6 +4271,14 @@ public partial class MainViewModel : ViewModelBase
     {
         try
         {
+            if (message.StartsWith("CF", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!CatSerialConnection.TryParseClarifier(message, out var clarVfo, out var clarKind, out var clarValue))
+                    throw new InvalidDataException($"Nieoczekiwana ramka CAT CLAR: {message};");
+                ApplyClarifierState(clarVfo, clarKind, clarValue);
+                return;
+            }
+
             if (message.StartsWith("SF", StringComparison.OrdinalIgnoreCase)
                 && CatSerialConnection.TryParseFuncKnobFunction(message, out var funcKnobCode))
             {
@@ -4773,6 +4950,12 @@ public partial class MainViewModel : ViewModelBase
             _agcModes[vfo] = null;
             for (var kind = 0; kind < 2; kind++)
             {
+                _clarStates[vfo, kind] = null;
+                _clarPending[vfo, kind] = null;
+                _clarRequested[vfo, kind] = null;
+                _clarChangeRunning[vfo, kind] = false;
+                Volatile.Write(ref _clarConfirmationDeadlines[vfo, kind], 0);
+                _clarVersions[vfo, kind]++;
                 _dspUnavailableContexts[vfo, kind] = null;
                 _dspRetryAfter[vfo, kind] = 0;
             }
@@ -5679,6 +5862,8 @@ public partial class MainViewModel : ViewModelBase
             "amc.level" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Level,
                 _pendingAmcLevel ?? _requestedAmcLevel ?? AmcLevel),
             "agc.mode" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Level, GetActiveAgcMode()),
+            "clar.mode" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Level, GetActiveClarMode()),
+            "clar.offset" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Offset, GetActiveClarOffset()),
             "pinnedFrequency.select" => FormatEncoderPinnedFrequency(),
             _ => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Level, null)
         };
@@ -5962,6 +6147,12 @@ public partial class MainViewModel : ViewModelBase
                 break;
             case "agc.mode":
                 valueChange = AdjustAgcAsync(steps);
+                break;
+            case "clar.mode":
+                AdjustClarifier(0, steps);
+                break;
+            case "clar.offset":
+                AdjustClarifier(1, steps);
                 break;
             case "filter.width":
             case "filter.shift":
@@ -7472,7 +7663,9 @@ public partial class MainViewModel : ViewModelBase
             DnfEnabled: IsConnected && TransmitVfo is 0 or 1 ? _dnfStates[TransmitVfo.Value] : null,
             AgcMode: GetActiveAgcMode(),
             AmcLevel: IsConnected ? AmcLevel : null,
-            MicrophoneEqualizerEnabled: IsConnected ? MicrophoneEqualizerEnabled : null);
+            MicrophoneEqualizerEnabled: IsConnected ? MicrophoneEqualizerEnabled : null,
+            ClarMode: GetActiveClarMode(),
+            ClarOffsetHz: GetActiveClarOffset());
     }
 
     private (int? WidthHz, int? ShiftHz, int? NotchPositionHz, bool? NotchEnabled,
@@ -7534,6 +7727,8 @@ public partial class MainViewModel : ViewModelBase
         "mic.gain" => CanAdjustMicrophoneGain,
         "amc.level" => IsConnected && AmcLevel is >= 1 and <= 100,
         "agc.mode" => GetActiveAgcMode() is not null,
+        "clar.mode" => GetActiveClarMode() is not null,
+        "clar.offset" => GetActiveClarOffset() is not null,
         "filter.width" => TryGetActiveReceiverFilterState(out _, out var widthMode, out var widthFilters)
             && GetSupportedReceiverFilterWidthCodes(widthMode).Length > 1
             && Array.IndexOf(GetSupportedReceiverFilterWidthCodes(widthMode), widthFilters.WidthCode) >= 0,
@@ -7579,7 +7774,7 @@ public partial class MainViewModel : ViewModelBase
             PublishMicrophoneGainOsd();
             StartMicrophoneGainRefresh();
         }
-        if (function == "agc.mode" && EncoderOsdEnabled)
+        if (function is "agc.mode" or "clar.mode" or "clar.offset" && EncoderOsdEnabled)
         {
             var sequence = ++_encoderOsdSequence;
             EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(
@@ -7960,6 +8155,14 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsSplitActive));
         if (!value)
         {
+            for (var vfo = 0; vfo < 2; vfo++)
+            for (var kind = 0; kind < 2; kind++)
+            {
+                _clarStates[vfo, kind] = null;
+                _clarPending[vfo, kind] = null;
+                _clarRequested[vfo, kind] = null;
+                Volatile.Write(ref _clarConfirmationDeadlines[vfo, kind], 0);
+            }
             InvalidateEncoderMotion();
             ClearPendingFrequencyChange();
             var hadOverride = false;
@@ -8265,6 +8468,7 @@ public partial class MainViewModel : ViewModelBase
         CancelEncoderOverrideIfUnavailable();
         PublishRadioApiStateChanged();
         RefreshAgcOsd();
+        RefreshClarifierOsd();
         RefreshFilterOverrideOsd();
         RefreshAntennaTuning();
         UpdateRfPowerContext();

@@ -58,6 +58,145 @@ static object CreateOsdContent(Type assemblyType, string functionName, string va
         })!;
 }
 
+if (args.Contains("--clar-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    using var cancellation = new CancellationTokenSource();
+    var writes = new ConcurrentQueue<(int Side, int Kind, int Value)>();
+    type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+    type.GetField("_setClarifier", PrivateInstance)!.SetValue(model,
+        (Action<int, int, int>)((side, kind, value) => writes.Enqueue((side, kind, value))));
+    var apply = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
+    var receive = type.GetMethod("OnAutoInformationReceived", PrivateInstance)!;
+    var activate = type.GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
+    var rotate = type.GetMethod("TryHandleEncoderOverride", PrivateInstance)!;
+    var states = (int?[,])type.GetField("_clarStates", PrivateInstance)!.GetValue(model)!;
+    var running = (bool[,])type.GetField("_clarChangeRunning", PrivateInstance)!.GetValue(model)!;
+    var deadlines = (long[,])type.GetField("_clarConfirmationDeadlines", PrivateInstance)!.GetValue(model)!;
+    var getState = type.GetMethod("GetRadioApiState", PrivateInstance)!;
+    void Receive(string frame) => apply.Invoke(model, new object[] { frame });
+    bool Activate(string function)
+    {
+        var result = activate.Invoke(model, new object[] { function })!;
+        return (bool)result.GetType().GetProperty("Success")!.GetValue(result)!;
+    }
+    void Pump(Func<bool> done)
+    {
+        for (var i = 0; i < 600 && !done(); i++) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(5); }
+        Dispatcher.UIThread.RunJobs();
+        Assert(done(), "CLAR CAT operation did not complete.");
+    }
+    JsonDocument State() => JsonDocument.Parse(JsonSerializer.Serialize(getState.Invoke(model, null),
+        new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase }));
+    try
+    {
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        Assert(!Activate("clar.mode") && !Activate("clar.offset") && writes.IsEmpty,
+            "Unknown CLAR state was treated as OFF or zero.");
+        receive.Invoke(model, new object[] { "CF00010000" });
+        receive.Invoke(model, new object[] { "CF001-0150" });
+        receive.Invoke(model, new object[] { "CF10001000" });
+        receive.Invoke(model, new object[] { "CF101+9990" });
+        Dispatcher.UIThread.RunJobs();
+        using (var state = State())
+            Assert(state.RootElement.GetProperty("clarMode").GetString() == "RX"
+                && state.RootElement.GetProperty("clarOffsetHz").GetInt32() == -150,
+                "Unsolicited CLAR AI did not publish MAIN state.");
+        Assert(states[1, 0] == 2 && states[1, 1] == 9990, "SUB state was not independent.");
+        var osd = type.GetMethod("CreateEncoderOsdContent", PrivateInstance)!;
+        var normalAction = Enum.Parse(type.GetNestedType("EncoderAction", BindingFlags.NonPublic)!, "Normal");
+        var offsetOsd = osd.Invoke(model, new object?[] { normalAction, "clar.offset", 0, null, 1L, false })!;
+        var osdValue = offsetOsd.GetType().GetProperty("Value")!.GetValue(offsetOsd)!;
+        Assert((string)offsetOsd.GetType().GetProperty("FunctionName")!.GetValue(offsetOsd)! == "CLAR OFFSET"
+            && (string)osdValue.GetType().GetProperty("Text")!.GetValue(osdValue)! == "-150"
+            && (string)osdValue.GetType().GetProperty("Unit")!.GetValue(osdValue)! == "Hz",
+            "CLAR OSD offset formatting failed.");
+        Receive("CF00012000");
+        Assert(states[0, 0] == 1, "Invalid CF frame modified state.");
+        model.TransmitVfo = 1;
+        using (var state = State())
+            Assert(state.RootElement.GetProperty("clarMode").GetString() == "TX"
+                && state.RootElement.GetProperty("clarOffsetHz").GetInt32() == 9990,
+                "Selecting SUB did not expose its CLAR values.");
+        Assert(Activate("clar.offset"), "Known CLAR offset unavailable.");
+        rotate.Invoke(model, new object[] { 1 });
+        Assert(!running[1, 1] && writes.IsEmpty, "Offset wrapped at upper boundary.");
+        rotate.Invoke(model, new object[] { -2000 });
+        Pump(() => !running[1, 1]);
+        Assert(writes.TryDequeue(out var first) && first == (1, 1, -9990), "Offset clamp or side failed.");
+        Receive("CF101-9990");
+        rotate.Invoke(model, new object[] { 999 });
+        Pump(() => !running[1, 1]);
+        Assert(writes.TryDequeue(out var second) && second == (1, 1, 0), "Offset did not pass through zero.");
+        Receive("CF101+0000");
+        rotate.Invoke(model, new object[] { 1 });
+        rotate.Invoke(model, new object[] { 2 });
+        Pump(() => !running[1, 1]);
+        Assert(writes.TryDequeue(out var third) && third == (1, 1, 30) && writes.IsEmpty,
+            "Fast turns were not coalesced or a non-CF write was made.");
+        Receive("CF101+0030");
+        Assert(Activate("clar.mode"), "Known CLAR mode unavailable.");
+        rotate.Invoke(model, new object[] { 1 });
+        Pump(() => !running[1, 0]);
+        Assert(writes.TryDequeue(out var fourth) && fourth == (1, 0, 3) && states[1, 1] == 30,
+            "Mode adjustment changed the offset or wrong side.");
+        Receive("CF10011000");
+        rotate.Invoke(model, new object[] { 1 });
+        Assert(!running[1, 0] && writes.IsEmpty, "Mode wrapped at boundary.");
+        rotate.Invoke(model, new object[] { -3 });
+        Pump(() => !running[1, 0]);
+        Assert(writes.TryDequeue(out var fifth) && fifth == (1, 0, 0), "Mode reverse sequence failed.");
+        Receive("CF10000000");
+        foreach (var (value, frame) in new[] { (1, "CF10010000"), (2, "CF10001000"), (3, "CF10011000"),
+                     (2, "CF10001000"), (1, "CF10010000"), (0, "CF10000000") })
+        {
+            rotate.Invoke(model, new object[] { value > states[1, 0] ? 1 : -1 });
+            Pump(() => !running[1, 0]);
+            Assert(writes.TryDequeue(out var next) && next == (1, 0, value), "CLAR mode sequence failed.");
+            Receive(frame);
+        }
+        rotate.Invoke(model, new object[] { 1 });
+        Pump(() => !running[1, 0]);
+        Assert(writes.TryDequeue(out _), "Missing-AI test did not send a command.");
+        deadlines[1, 0] = 1;
+        type.GetMethod("CheckNewSettingConfirmations", PrivateInstance)!.Invoke(model, null);
+        Assert(states[1, 0] is null && states[1, 1] == 30, "Missing AI did not invalidate only the unconfirmed value.");
+        var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+        Assert(cat.Diagnostics.GetRecentEvents().Any(entry => entry.Event == "autoinformation.missing"
+            && entry.Frame == "CF100"), "Missing CLAR AI was not recorded in diagnostics.");
+        model.TransmitVfo = 0;
+        var divider = type.GetMethod("ApplyEncoderDivider", PrivateInstance)!;
+        model.EncoderResolutionDivider = 4;
+        model.TuningEncoderDivider = 16;
+        foreach (var function in new[] { "clar.mode", "clar.offset" })
+            Assert((int)divider.Invoke(model, new object[] { 1, normalAction, function })! == 1,
+                "CLAR used the tuning divider.");
+        Assert((int)divider.Invoke(model, new object?[] { 1, normalAction, null })! == 0,
+            "Tuning stopped using its own divider.");
+        var mainFrequency = type.GetField("_mainFrequencyHz", PrivateInstance)!;
+        var subFrequency = type.GetField("_subFrequencyHz", PrivateInstance)!;
+        mainFrequency.SetValue(model, 3_725_000);
+        subFrequency.SetValue(model, 7_100_000);
+        type.GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '4');
+        Receive("IF00000003725000+015010402002");
+        Receive("CF001+0150");
+        Assert((int?)mainFrequency.GetValue(model) == 3_725_000 && (int?)subFrequency.GetValue(model) == 7_100_000
+            && type.GetField("_pendingFrequencyChange", PrivateInstance)!.GetValue(model) is null
+            && type.GetField("_frequencyRefreshCancellation", PrivateInstance)!.GetValue(model) is null,
+            "CLAR AI changed or scheduled synchronization of a base VFO frequency.");
+        model.IsConnected = false;
+        model.IsConnected = true;
+        Assert(states[0, 0] is null && states[0, 1] is null && states[1, 1] is null,
+            "Reconnect retained stale CLAR state.");
+    }
+    finally { cancellation.Cancel(); model.Dispose(); }
+    Console.WriteLine("CLAR checks passed.");
+    return;
+}
+
 if (args.Contains("--amc-mic-eq-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();

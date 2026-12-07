@@ -155,6 +155,8 @@ internal static class RadioApiProtocol
         if (previous.ContourLevelDb != current.ContourLevelDb) changed.Add("contourLevelDb", current.ContourLevelDb);
         if (previous.DnfEnabled != current.DnfEnabled) changed.Add("dnfEnabled", current.DnfEnabled);
         if (previous.AgcMode != current.AgcMode) changed.Add("agcMode", current.AgcMode);
+        if (previous.ClarMode != current.ClarMode) changed.Add("clarMode", current.ClarMode);
+        if (previous.ClarOffsetHz != current.ClarOffsetHz) changed.Add("clarOffsetHz", current.ClarOffsetHz);
         if (previous.AmcLevel != current.AmcLevel) changed.Add("amcLevel", current.AmcLevel);
         if (previous.MicrophoneEqualizerEnabled != current.MicrophoneEqualizerEnabled)
             changed.Add("microphoneEqualizerEnabled", current.MicrophoneEqualizerEnabled);

@@ -47,7 +47,9 @@ internal sealed record RadioApiState(
     bool? DnfEnabled = null,
     string? AgcMode = null,
     int? AmcLevel = null,
-    bool? MicrophoneEqualizerEnabled = null);
+    bool? MicrophoneEqualizerEnabled = null,
+    string? ClarMode = null,
+    int? ClarOffsetHz = null);
 
 internal sealed record RadioVfoApiState(
     int? FrequencyHz,
@@ -95,6 +97,8 @@ internal static class RadioEncoderFunctions
             Presentation: new(0, 100, "percent", "%", "ascending")),
         new("amc.level", "AMC LEVEL", "Encoder Override", false, "amcLevel", "AMC LEVEL"),
         new("agc.mode", "AGC", "Encoder Override", false, "agcMode", "AGC"),
+        new("clar.mode", "CLAR MODE", "Encoder Override", false, "clarMode", "CLAR MODE"),
+        new("clar.offset", "CLAR OFFSET", "Encoder Override", false, "clarOffsetHz", "CLAR OFFSET", "Hz"),
         new("filter.width", "Filter bandwidth", "Encoder Override", false, "filterWidthHz", "WIDTH", "Hz"),
         new("filter.shift", "Filter shift", "Encoder Override", false, "filterShiftHz", "SHIFT", "Hz"),
         new("filter.notch", "Manual NOTCH position", "Encoder Override", false, "notchPositionHz", "NOTCH", "Hz",

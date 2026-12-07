@@ -848,6 +848,61 @@ public sealed class CatSerialConnection : IDisposable
         return mode;
     }
 
+    public void RequestClarifier(int vfo, int kind)
+    {
+        ValidateReceiver(vfo);
+        if (kind is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(kind));
+        var response = Query($"CF{vfo}0{kind};",
+            dispatchResponse: message => TryParseClarifier(message, out _, out _, out _));
+        if (!TryParseClarifier(response, out var actualVfo, out var actualKind, out _)
+            || actualVfo != vfo || actualKind != kind)
+            throw new InvalidDataException($"Unexpected CAT CLAR response: {response};");
+    }
+
+    public void SetClarifier(int vfo, int kind, int value)
+    {
+        var frame = FormatClarifierSet(vfo, kind, value);
+        lock (_sync)
+            WriteFrame(GetOpenPort(), frame);
+    }
+
+    public static string FormatClarifierSet(int vfo, int kind, int value)
+    {
+        ValidateReceiver(vfo);
+        if (kind == 0)
+        {
+            if (value is < 0 or > 3) throw new ArgumentOutOfRangeException(nameof(value));
+            return $"CF{vfo}00{(value is 1 or 3 ? 1 : 0)}{(value is 2 or 3 ? 1 : 0)}000;";
+        }
+        if (kind != 1) throw new ArgumentOutOfRangeException(nameof(kind));
+        if (value is < -9990 or > 9990) throw new ArgumentOutOfRangeException(nameof(value));
+        return $"CF{vfo}01{(value < 0 ? '-' : '+')}{Math.Abs(value):D4};";
+    }
+
+    public static bool TryParseClarifier(string response, out int vfo, out int kind, out int value)
+    {
+        vfo = kind = value = 0;
+        if (response.Length != 10 || !response.StartsWith("CF", StringComparison.OrdinalIgnoreCase)
+            || response[2] is not ('0' or '1') || response[3] != '0'
+            || response[4] is not ('0' or '1'))
+            return false;
+        vfo = response[2] - '0';
+        kind = response[4] - '0';
+        if (kind == 0)
+        {
+            if (response[5] is not ('0' or '1') || response[6] is not ('0' or '1')
+                || !response.AsSpan(7, 3).SequenceEqual("000"))
+                return false;
+            value = (response[5] == '1' ? 1 : 0) + (response[6] == '1' ? 2 : 0);
+            return true;
+        }
+        if (response[5] is not ('+' or '-')
+            || !int.TryParse(response.AsSpan(6, 4), NumberStyles.None, CultureInfo.InvariantCulture, out value))
+            return false;
+        if (response[5] == '-') value = -value;
+        return true;
+    }
+
     public void SetDigitalNotchEnabled(int vfo, bool enabled)
     {
         ValidateReceiver(vfo);

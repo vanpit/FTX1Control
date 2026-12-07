@@ -2113,6 +2113,66 @@ Assert(CatSerialConnection.TryParseContourWidth("EX03030607", out var contourWid
     "CONTOUR width parser did not decode the menu width.");
 
 {
+    var modeBits = new[] { "00", "10", "01", "11" };
+    for (var vfo = 0; vfo < 2; vfo++)
+    {
+        for (var mode = 0; mode < 4; mode++)
+        {
+            var frame = $"CF{vfo}00{modeBits[mode]}000";
+            Assert(CatSerialConnection.FormatClarifierSet(vfo, 0, mode) == frame + ";"
+                && CatSerialConnection.TryParseClarifier(frame, out var side, out var kind, out var value)
+                && side == vfo && kind == 0 && value == mode, "CLAR mode round-trip failed.");
+        }
+        foreach (var offset in new[] { -9990, -150, 0, 150, 9990 })
+        {
+            var frame = CatSerialConnection.FormatClarifierSet(vfo, 1, offset);
+            Assert(CatSerialConnection.TryParseClarifier(frame.TrimEnd(';'), out var side, out var kind, out var value)
+                && side == vfo && kind == 1 && value == offset, "CLAR offset round-trip failed.");
+        }
+    }
+    Assert(CatSerialConnection.FormatClarifierSet(0, 1, 150) == "CF001+0150;"
+        && CatSerialConnection.TryParseClarifier("CF101-0000", out _, out _, out var zero) && zero == 0
+        && CatSerialConnection.TryParseClarifier("CF001+9999", out _, out _, out var maximum) && maximum == 9999,
+        "CLAR signed offset decoding failed.");
+    foreach (var frame in new[] { "CF000", "CF00010000;", "CF00012000", "CF00010001",
+        "CF001 0150", "CF201+0150", "CF011+0150", "CF001+01X0" })
+        Assert(!CatSerialConnection.TryParseClarifier(frame, out _, out _, out _), $"Invalid CF accepted: {frame}");
+    foreach (var invalid in new Action[] { () => CatSerialConnection.FormatClarifierSet(0, 0, 4),
+        () => CatSerialConnection.FormatClarifierSet(0, 1, 9991), () => CatSerialConnection.FormatClarifierSet(0, 1, -9991),
+        () => CatSerialConnection.FormatClarifierSet(2, 0, 0), () => CatSerialConnection.FormatClarifierSet(0, 2, 0) })
+    {
+        try { invalid(); throw new InvalidOperationException("Invalid CLAR input accepted."); }
+        catch (ArgumentOutOfRangeException) { }
+    }
+    var (connection, port, received) = Create();
+    try
+    {
+        port.AfterWrite = frame =>
+        {
+            if (frame == "CF000;") _ = port.Inject("CF101-0150;CF00010000;");
+            if (frame == "CF001;") _ = port.Inject("CF001+0150;");
+            if (frame == "CF100;") _ = port.Inject("CF10011000;");
+            if (frame == "CF101;") _ = port.Inject("CF101+0000;");
+        };
+        connection.RequestClarifier(0, 0);
+        connection.RequestClarifier(0, 1);
+        connection.RequestClarifier(1, 0);
+        connection.RequestClarifier(1, 1);
+        connection.SetClarifier(0, 1, 150);
+        _ = port.Inject("CF10001000;");
+        Assert(SpinWait.SpinUntil(() => { lock (received) return received.Count >= 6; }, 2000),
+            "CF AI frames were not dispatched.");
+        lock (received)
+            Assert(received.Contains("CF101-0150") && received.Contains("CF00010000")
+                && received.Contains("CF101+0000") && received.Contains("CF10001000"),
+                "CF query selectors or unsolicited dispatch were incorrect.");
+        Assert(port.Writes.TakeLast(5).SequenceEqual(new[] { "CF000;", "CF001;", "CF100;", "CF101;", "CF001+0150;" }),
+            "CLAR read/write commands were encoded incorrectly.");
+    }
+    finally { connection.Dispose(); }
+}
+
+{
     for (var vfo = 0; vfo <= 1; vfo++)
     {
         Assert(CatSerialConnection.TryParseDigitalNotch($"BC{vfo}1", vfo, out var enabled) && enabled

@@ -111,6 +111,11 @@ internal static class Program
             RadioApiProtocol.CreateStateChanged(previous, await controller.GetStateAsync())!));
         Assert(GetString(change.RootElement.GetProperty("data"), "transmitSide") == "SUB",
             "Transmit side was not included in state changes.");
+        using var clarChange = JsonDocument.Parse(RadioApiProtocol.Serialize(
+            RadioApiProtocol.CreateStateChanged(previous, previous with { ClarMode = "RX/TX", ClarOffsetHz = -150 })!));
+        Assert(GetString(clarChange.RootElement.GetProperty("data"), "clarMode") == "RX/TX"
+            && clarChange.RootElement.GetProperty("data").GetProperty("clarOffsetHz").GetInt32() == -150,
+            "CLAR changes were not included in state.changed.");
     }
 
     private static async Task VerifyOccupiedPort()
@@ -469,7 +474,7 @@ internal static class Program
         {
             Assert(functions.RootElement.GetProperty("success").GetBoolean(),
                 "Encoder capability discovery failed.");
-            Assert(functions.RootElement.GetProperty("data").GetProperty("functions").GetArrayLength() == 19,
+            Assert(functions.RootElement.GetProperty("data").GetProperty("functions").GetArrayLength() == 21,
                 "Encoder capability discovery did not return all functions.");
             var mappings = new Dictionary<string, string>
             {
@@ -480,6 +485,7 @@ internal static class Program
                 ["dnr.level"] = "digitalNoiseReductionLevel", ["dLevel"] = "dLevel",
                 ["pinnedFrequency.select"] = "pinnedFrequencyValue", ["proc.level"] = "processorLevel",
                 ["mic.gain"] = "microphoneGainLevel", ["agc.mode"] = "agcMode", ["amc.level"] = "amcLevel",
+                ["clar.mode"] = "clarMode", ["clar.offset"] = "clarOffsetHz",
                 ["filter.width"] = "filterWidthHz", ["filter.shift"] = "filterShiftHz",
                 ["filter.notch"] = "notchPositionHz", ["filter.contour"] = "contourPositionHz"
             };
@@ -497,7 +503,7 @@ internal static class Program
                 var unit = function.GetProperty("unit");
                 Assert(id == "tx.power" ? unit.GetString() == "W"
                     : id == "dLevel" ? unit.GetString() == "dB"
-                    : id.StartsWith("filter.", StringComparison.Ordinal) ? unit.GetString() == "Hz"
+                    : id.StartsWith("filter.", StringComparison.Ordinal) || id == "clar.offset" ? unit.GetString() == "Hz"
                     : unit.ValueKind == JsonValueKind.Null,
                     $"Incorrect unit for {id}.");
                 if (filterShortNames.TryGetValue(id, out var shortName))

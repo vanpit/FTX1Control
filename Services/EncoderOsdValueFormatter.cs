@@ -8,6 +8,7 @@ internal enum EncoderOsdValueKind
     Percentage,
     Power,
     Level,
+    Offset,
     Decibels,
     PinnedFrequency
 }
@@ -43,6 +44,8 @@ internal static class EncoderOsdValueFormatter
                 new(level.ToString(CultureInfo.InvariantCulture), string.Empty, kind),
             EncoderOsdValueKind.Level when value is string levelText && !string.IsNullOrWhiteSpace(levelText) =>
                 new(levelText, string.Empty, kind),
+            EncoderOsdValueKind.Offset when value is int offset =>
+                new(offset.ToString("+0;-0;0", CultureInfo.InvariantCulture), "Hz", kind),
             EncoderOsdValueKind.Decibels when value is decimal decibels =>
                 new(decibels.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture), "dB", kind),
             EncoderOsdValueKind.PinnedFrequency when value is string callSign && !string.IsNullOrWhiteSpace(callSign) =>
