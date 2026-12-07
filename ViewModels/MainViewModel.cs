@@ -6374,6 +6374,61 @@ public partial class MainViewModel : ViewModelBase
         return new RadioApiCommandStart(true, Completion: SwapMainSubFromApiAsync());
     }
 
+    private RadioApiCommandStart StartToggleTransmitSideFromApi()
+    {
+        if (_isDisposed || !IsConnected)
+            return new RadioApiCommandStart(false, "radio_disconnected", "The radio is not connected; the command was not queued.");
+        if (IsTransmitting)
+            return new RadioApiCommandStart(false, "radio_transmitting", "Transmit side cannot be changed while transmitting.");
+
+        return new RadioApiCommandStart(true, Completion: ToggleTransmitSideFromApiAsync());
+    }
+
+    private async Task<RadioApiCommandOutcome> ToggleTransmitSideFromApiAsync()
+    {
+        var connection = _catOperationsCancellation;
+        try
+        {
+            var result = await RunCatAsync(_cat.ToggleTransmitVfo,
+                canExecute: () => ReferenceEquals(connection, _catOperationsCancellation) && !IsTransmitting);
+            if (!ReferenceEquals(connection, _catOperationsCancellation) || !IsConnected)
+                return new RadioApiCommandOutcome(false, ErrorCode: "radio_disconnected",
+                    ErrorMessage: "The radio disconnected before the transmit side was confirmed.");
+            if (result.IsTransmitting)
+            {
+                return new RadioApiCommandOutcome(false, ErrorCode: "radio_transmitting",
+                    ErrorMessage: "Transmit side cannot be changed while transmitting.");
+            }
+            if (result.Confirmed != result.Target)
+            {
+                SetStatusError("Radio nie potwierdziło zmiany strony nadawczej.");
+                return new RadioApiCommandOutcome(false, ErrorCode: "transmit_side_not_applied",
+                    ErrorMessage: "The radio did not confirm the requested transmit side.");
+            }
+            return new RadioApiCommandOutcome(true, TransmitSide: result.Confirmed == 0 ? "MAIN" : "SUB");
+        }
+        catch (OperationCanceledException)
+        {
+            return new RadioApiCommandOutcome(false, ErrorCode: IsConnected ? "radio_busy" : "radio_disconnected",
+                ErrorMessage: "The transmit side change was interrupted.");
+        }
+        catch (TimeoutException exception)
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation)) TransmitVfo = null;
+            SetStatusError($"Nie udało się potwierdzić strony nadawczej: {exception.Message}");
+            return new RadioApiCommandOutcome(false, ErrorCode: "confirmation_timeout",
+                ErrorMessage: "The radio did not confirm the transmit side before the timeout.");
+        }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation)) TransmitVfo = null;
+            SetStatusError($"Nie udało się przełączyć strony nadawczej: {exception.Message}");
+            return new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
+                ErrorMessage: $"CAT communication failed: {exception.Message}");
+        }
+    }
+
     private async Task<RadioApiCommandOutcome> SetSplitFromApiAsync(bool? requestedSplit)
     {
         try
@@ -6682,7 +6737,8 @@ public partial class MainViewModel : ViewModelBase
             NotchEnabled: filters.NotchEnabled,
             ContourPositionHz: filters.ContourPositionHz,
             ContourEnabled: filters.ContourEnabled,
-            ContourLevelDb: filters.ContourLevelDb);
+            ContourLevelDb: filters.ContourLevelDb,
+            TransmitSide: IsConnected ? TransmitVfo switch { 0 => "MAIN", 1 => "SUB", _ => null } : null);
     }
 
     private (int? WidthHz, int? ShiftHz, int? NotchPositionHz, bool? NotchEnabled,
@@ -6912,6 +6968,9 @@ public partial class MainViewModel : ViewModelBase
 
         public async Task<RadioApiCommandStart> StartSwapMainSubAsync() =>
             await Dispatcher.UIThread.InvokeAsync(owner.StartSwapMainSubFromApi);
+
+        public async Task<RadioApiCommandStart> StartToggleTransmitSideAsync() =>
+            await Dispatcher.UIThread.InvokeAsync(owner.StartToggleTransmitSideFromApi);
 
         public async Task<RadioApiCommandOutcome> ReadSplitAsync()
         {

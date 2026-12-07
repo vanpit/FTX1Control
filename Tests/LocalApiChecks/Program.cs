@@ -17,6 +17,7 @@ internal static class Program
     private static async Task<int> Main()
     {
         await VerifyOccupiedPort();
+        await VerifyTransmitSideProtocol();
 
         var controller = new FakeRadioController(new RadioApiState(
             true,
@@ -91,6 +92,25 @@ internal static class Program
 
         Console.WriteLine("Local API checks passed.");
         return 0;
+    }
+
+    private static async Task VerifyTransmitSideProtocol()
+    {
+        var controller = new FakeRadioController(new RadioApiState(true, null, null, TransmitSide: "MAIN"));
+        var previous = await controller.GetStateAsync();
+        var result = await RadioApiProtocol.HandleRequestAsync(
+            "{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"trx\",\"command\":\"trx.side.toggle\"}",
+            controller, _ => false);
+        Assert(result.Completion is not null, "Transmit side command was not dispatched.");
+        var outcome = await result.Completion!;
+        using var response = JsonDocument.Parse(RadioApiProtocol.Serialize(RadioApiProtocol.CreateResponse("trx", outcome)));
+        Assert(response.RootElement.GetProperty("success").GetBoolean()
+            && GetString(response.RootElement.GetProperty("data"), "transmitSide") == "SUB",
+            "Transmit side command result did not include confirmed side.");
+        using var change = JsonDocument.Parse(RadioApiProtocol.Serialize(
+            RadioApiProtocol.CreateStateChanged(previous, await controller.GetStateAsync())!));
+        Assert(GetString(change.RootElement.GetProperty("data"), "transmitSide") == "SUB",
+            "Transmit side was not included in state changes.");
     }
 
     private static async Task VerifyOccupiedPort()
@@ -1078,6 +1098,14 @@ internal static class Program
             SetState(State with { MainVfo = State.SubVfo, SubVfo = State.MainVfo });
             return Task.FromResult(new RadioApiCommandStart(true,
                 Completion: Task.FromResult(new RadioApiCommandOutcome(true, MainSubSwapped: true))));
+        }
+
+        public Task<RadioApiCommandStart> StartToggleTransmitSideAsync()
+        {
+            var side = State.TransmitSide == "MAIN" ? "SUB" : "MAIN";
+            SetState(State with { TransmitSide = side });
+            return Task.FromResult(new RadioApiCommandStart(true,
+                Completion: Task.FromResult(new RadioApiCommandOutcome(true, TransmitSide: side))));
         }
 
         public Task<RadioApiCommandOutcome> ReadSplitAsync() =>

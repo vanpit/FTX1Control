@@ -41,7 +41,8 @@ internal sealed record RadioApiState(
     bool? NotchEnabled = null,
     int? ContourPositionHz = null,
     bool? ContourEnabled = null,
-    decimal? ContourLevelDb = null);
+    decimal? ContourLevelDb = null,
+    string? TransmitSide = null);
 
 internal sealed record RadioVfoApiState(
     int? FrequencyHz,
@@ -101,7 +102,8 @@ internal sealed record RadioApiCommandOutcome(
     string? ErrorCode = null,
     string? ErrorMessage = null,
     bool? Split = null,
-    bool? MainSubSwapped = null);
+    bool? MainSubSwapped = null,
+    string? TransmitSide = null);
 
 internal sealed record RadioApiCommandStart(
     bool Accepted,
@@ -131,6 +133,9 @@ internal interface IRadioApiController
 
     Task<RadioApiCommandStart> StartSwapMainSubAsync() =>
         Task.FromResult(new RadioApiCommandStart(false, "unsupported_command", "MAIN/SUB swap is not supported."));
+
+    Task<RadioApiCommandStart> StartToggleTransmitSideAsync() =>
+        Task.FromResult(new RadioApiCommandStart(false, "unsupported_command", "Transmit side control is not supported."));
 
     Task<RadioApiCommandOutcome> ReadSplitAsync() =>
         Task.FromResult(new RadioApiCommandOutcome(false, ErrorCode: "unsupported_command", ErrorMessage: "SPLIT read is not supported."));

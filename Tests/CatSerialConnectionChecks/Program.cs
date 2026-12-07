@@ -1200,6 +1200,59 @@ foreach (var sendDatagram in new[] { false, true })
 }
 
 {
+    var (connection, port, received) = Create();
+    using (connection)
+    {
+        var side = 0;
+        var transmitting = false;
+        var ignoreWrite = false;
+        var invalidSide = false;
+        port.AfterWrite = frame =>
+        {
+            if (frame == "FT;") _ = port.Inject(invalidSide ? "FT2;" : $"FT{side};");
+            if (frame == "RI0;") _ = port.Inject(transmitting ? "RI00010000;" : "RI00000000;");
+            if (!ignoreWrite && frame == "FT0;") side = 0;
+            if (!ignoreWrite && frame == "FT1;") side = 1;
+        };
+        var start = port.Writes.Length;
+        Assert(connection.ToggleTransmitVfo() == (false, 1, 1)
+            && connection.ToggleTransmitVfo() == (false, 0, 0),
+            "Transmit side did not toggle and confirm in both directions.");
+        side = 1;
+        Assert(connection.ToggleTransmitVfo() == (false, 0, 0),
+            "Toggle ignored a side changed directly on the radio.");
+        transmitting = true;
+        Assert(connection.ToggleTransmitVfo() == (true, 0, 0),
+            "Transmit side toggle was not blocked during transmission.");
+        transmitting = false;
+        ignoreWrite = true;
+        Assert(connection.ToggleTransmitVfo() == (false, 1, 0),
+            "A rejected transmit side write was not detected.");
+        invalidSide = true;
+        try
+        {
+            connection.ToggleTransmitVfo();
+            throw new InvalidOperationException("Invalid transmit side was accepted.");
+        }
+        catch (InvalidDataException) { }
+        Assert(port.Writes.Skip(start).SequenceEqual(new[] {
+            "FT;", "RI0;", "FT1;", "FT;",
+            "FT;", "RI0;", "FT0;", "FT;",
+            "FT;", "RI0;", "FT0;", "FT;",
+            "FT;", "RI0;",
+            "FT;", "RI0;", "FT1;", "FT;",
+            "FT;"
+        }), "Transmit side toggle sent unexpected CAT commands.");
+        lock (received)
+            Assert(received.SequenceEqual(new[] {
+                "FT0", "RI00000000", "FT1", "FT1", "RI00000000", "FT0",
+                "FT1", "RI00000000", "FT0", "FT0", "RI00010000",
+                "FT0", "RI00000000", "FT0"
+            }), "Transmit side and status responses were not dispatched in CAT wire order.");
+    }
+}
+
+{
     var (connection, port, _) = Create();
     using (connection)
     {

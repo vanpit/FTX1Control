@@ -2439,6 +2439,26 @@ if (args.Contains("--radio-api-values-only"))
     try
     {
         model.IsConnected = true;
+        using (var state = ReadState(getState.Invoke(model, null)!))
+            Assert(state.RootElement.GetProperty("transmitSide").ValueKind == JsonValueKind.Null,
+                "Unknown transmit side was exposed as a known value.");
+        snapshots.Clear();
+        apply.Invoke(model, new object[] { "FT1" });
+        using (var state = ReadState(snapshots[^1]))
+            Assert(state.RootElement.GetProperty("transmitSide").GetString() == "SUB",
+                "An unsolicited FT frame did not publish the transmit side.");
+        model.IsTransmitting = true;
+        var startToggle = typeof(MainViewModel).GetMethod("StartToggleTransmitSideFromApi", PrivateInstance)!;
+        var blocked = startToggle.Invoke(model, null)!;
+        Assert(!(bool)blocked.GetType().GetProperty("Accepted")!.GetValue(blocked)!
+            && (string?)blocked.GetType().GetProperty("ErrorCode")!.GetValue(blocked) == "radio_transmitting",
+            "Transmit side command was accepted while transmitting.");
+        model.IsTransmitting = false;
+        model.IsConnected = false;
+        using (var state = ReadState(getState.Invoke(model, null)!))
+            Assert(state.RootElement.GetProperty("transmitSide").ValueKind == JsonValueKind.Null,
+                "Disconnected radio exposed a transmit side.");
+        model.IsConnected = true;
         using (var initial = ReadState(getState.Invoke(model, null)!))
             foreach (var name in new[] { "mainRfGainLevel", "subRfGainLevel", "mainSquelchLevel", "subSquelchLevel" })
                 Assert(initial.RootElement.GetProperty(name).ValueKind == JsonValueKind.Null,

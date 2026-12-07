@@ -117,6 +117,11 @@ internal static class RadioApiProtocol
             changed.Add("split", current.Split);
         }
 
+        if (previous.TransmitSide != current.TransmitSide)
+        {
+            changed.Add("transmitSide", current.TransmitSide);
+        }
+
         if (previous.MainVfo != current.MainVfo)
         {
             changed.Add("mainVfo", current.MainVfo);
@@ -293,6 +298,10 @@ internal static class RadioApiProtocol
             {
                 data["mainSubSwapped"] = swapped;
             }
+            if (outcome.TransmitSide is string transmitSide)
+            {
+                data["transmitSide"] = transmitSide;
+            }
 
             return new
             {
@@ -412,6 +421,11 @@ internal static class RadioApiProtocol
         if (command == "vfo.swap")
         {
             return await StartCommandAsync(requestId, command, controller.StartSwapMainSubAsync);
+        }
+
+        if (command == "trx.side.toggle")
+        {
+            return await StartCommandAsync(requestId, command, controller.StartToggleTransmitSideAsync);
         }
 
         if (command != "tx.power.set")

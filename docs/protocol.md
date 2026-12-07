@@ -100,6 +100,7 @@ The full state message is:
     "txPowerWatts": 25,
     "maxTxPowerWatts": 50,
     "split": false,
+    "transmitSide": "MAIN",
     "mainVfo": {
       "frequencyHz": 7100000,
       "modeCode": "2",
@@ -161,6 +162,7 @@ Additional top-level state fields are:
 
 | Field | JSON type and range | Meaning |
 | --- | --- | --- |
+| `transmitSide` | `"MAIN"`, `"SUB"` or `null` | Radio-confirmed CAT `FT` transmit side; `null` while disconnected or unknown. |
 | `mainVolumeLevel`, `subVolumeLevel` | number, 0–255 | MAIN/SUB AF gain in CAT scale; the UI model may hold fractional values. |
 | `mainRfGainLevel`, `subRfGainLevel` | integer, 0–255 | MAIN/SUB RF gain, raw CAT scale. |
 | `mainSquelchLevel`, `subSquelchLevel` | integer, 0–255 | MAIN/SUB squelch, raw CAT scale. |
@@ -433,6 +435,21 @@ perform their documented CAT reads.
 
 ### 5.3 Swap MAIN and SUB
 
+The separate `trx.side.toggle` command switches only the transmit side:
+
+```json
+{"type":"command","protocolVersion":"1.0","requestId":"trx-1","command":"trx.side.toggle"}
+```
+
+It
+reads `FT;` and the transmit status (`RI0;`) inside the serialized CAT queue,
+rejects changes while transmitting (`radio_transmitting`), writes the opposite
+`FT0;` or `FT1;`, and confirms it with `FT;`. A successful `command.result`
+contains `data.transmitSide`; a mismatched readback fails with
+`transmit_side_not_applied`. Initial and unsolicited CAT `FT` reports update
+`transmitSide` through the usual state snapshots and `state.changed` messages.
+It does not swap frequencies or modify receiver selection or mode.
+
 ```json
 {
   "type": "command",
@@ -629,10 +646,12 @@ Version 1 error codes are:
 | `radio_disconnected` | No radio connection exists; the CAT operation was not queued or read. |
 | `power_limit_exceeded` | Value exceeds the currently applicable radio limit or required limit data is unavailable. |
 | `radio_busy` | The existing application control path cannot safely start the operation now. |
+| `radio_transmitting` | The transmit side cannot be changed while transmitting. |
 | `radio_communication_error` | CAT communication failed while setting or reading radio state. |
 | `confirmation_timeout` | CAT did not return the required command confirmation or VFO refresh in time. |
 | `power_not_applied` | CAT readback succeeded but reported a different configured power. |
 | `split_not_applied` | CAT readback succeeded but reported a different SPLIT state than requested. |
+| `transmit_side_not_applied` | CAT readback reported a different transmit side than requested. |
 
 Malformed messages after synchronization receive `invalid_message` when
 possible. Clients that send an invalid initial handshake, binary messages, or

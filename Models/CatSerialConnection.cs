@@ -228,34 +228,62 @@ public sealed class CatSerialConnection : IDisposable
     {
         lock (_sync)
         {
-            var status = Query("RI0;");
-            if (status.Length != 10 || !status.StartsWith("RI0", StringComparison.OrdinalIgnoreCase)
-                || !int.TryParse(status.AsSpan(3, 7), out _)
-                || status[5] is not ('0' or '1' or '2'))
-            {
-                throw new InvalidDataException($"Unexpected CAT radio status response: {status};");
-            }
-
+            var isTransmitting = ReadTransmitStatus();
             var mainFrequency = ReadFrequency("FA");
             var subFrequency = ReadFrequency("FB");
-            var isTransmitting = status[5] == '1';
             return (mainFrequency, subFrequency, isTransmitting);
         }
     }
 
-    public int ReadTransmitVfo()
+    private bool ReadTransmitStatus(bool dispatchResponse = false)
+    {
+        var status = Query("RI0;", dispatchResponse: dispatchResponse ? IsValidTransmitStatus : null);
+        if (!IsValidTransmitStatus(status))
+            throw new InvalidDataException($"Unexpected CAT radio status response: {status};");
+
+        return status[5] == '1';
+    }
+
+    private static bool IsValidTransmitStatus(string status)
+    {
+        if (status.Length != 10 || !status.StartsWith("RI0", StringComparison.OrdinalIgnoreCase)
+            || !int.TryParse(status.AsSpan(3, 7), out _)
+            || status[5] is not ('0' or '1' or '2'))
+            return false;
+        return true;
+    }
+
+    public int ReadTransmitVfo() => ReadTransmitVfo(false);
+
+    private int ReadTransmitVfo(bool dispatchResponse)
     {
         lock (_sync)
         {
-            var response = Query("FT;");
-            if (response.Length != 3
-                || !response.StartsWith("FT", StringComparison.OrdinalIgnoreCase)
-                || response[2] is not ('0' or '1'))
+            var response = Query("FT;", dispatchResponse: dispatchResponse ? IsValidTransmitVfo : null);
+            if (!IsValidTransmitVfo(response))
             {
                 throw new InvalidDataException($"Unexpected CAT transmit VFO response: {response};");
             }
 
             return response[2] - '0';
+        }
+    }
+
+    private static bool IsValidTransmitVfo(string response) =>
+        response.Length == 3 && response.StartsWith("FT", StringComparison.OrdinalIgnoreCase)
+        && response[2] is '0' or '1';
+
+    public (bool IsTransmitting, int Target, int Confirmed) ToggleTransmitVfo()
+    {
+        lock (_sync)
+        {
+            var current = ReadTransmitVfo(true);
+            if (ReadTransmitStatus(true))
+                return (true, current, current);
+
+            var target = 1 - current;
+            WriteFrame(GetOpenPort(), $"FT{target};");
+            return (false, target, ReadTransmitVfo(true));
         }
     }
 
