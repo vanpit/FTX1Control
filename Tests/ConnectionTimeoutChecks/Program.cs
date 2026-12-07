@@ -4131,8 +4131,10 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
         "USB WIDTH code 20 did not map to 3000 Hz.");
     Assert((int?)widthMethod.Invoke(null, new object?[] { 0, '2' }) == 3000,
         "Unread/default USB WIDTH was not kept distinct from a false zero-width state.");
-    Assert((int?)widthMethod.Invoke(null, new object?[] { 5, '3' }) == 200,
-        "CW WIDTH code mapping changed incorrectly.");
+    Assert((int?)widthMethod.Invoke(null, new object?[] { 4, '3' }) == 200,
+        "CW WIDTH code 04 did not map to 200 Hz.");
+    Assert((int?)widthMethod.Invoke(null, new object?[] { 5, '3' }) == 250,
+        "CW WIDTH code 05 did not map to 250 Hz.");
     Console.WriteLine("Encoder tuning settings and WIDTH mapping checks passed.");
     return;
 }
