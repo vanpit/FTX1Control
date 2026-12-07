@@ -5142,7 +5142,7 @@ if (args.Contains("--encoder-only"))
     return;
 }
 
-if (args.Contains("--noise-warning-only"))
+if (args.Contains("--noise-warning-only") || args.Contains("--detector-buttons-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
     var stores = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore", "CloseAfterPowerOffSettingsStore" }
@@ -5152,6 +5152,28 @@ if (args.Contains("--noise-warning-only"))
     var window = new MainWindow { DataContext = model };
     window.Show();
     Dispatcher.UIThread.RunJobs();
+    if (args.Contains("--detector-buttons-only"))
+    {
+        var detectorButtons = window.GetVisualDescendants().OfType<Button>()
+            .Where(button => button.Classes.Contains("detector")).ToArray();
+        foreach (var (command, symbol) in new[]
+        {
+            (model.DecreaseDLevelCommand, "\u25C0"),
+            (model.IncreaseDLevelCommand, "\u25B6"),
+            (model.DecreaseNoiseBlankerLevelCommand, "\u25C0"),
+            (model.IncreaseNoiseBlankerLevelCommand, "\u25B6"),
+            (model.DecreaseDigitalNoiseReductionLevelCommand, "\u25C0"),
+            (model.IncreaseDigitalNoiseReductionLevelCommand, "\u25B6")
+        })
+        {
+            Assert(detectorButtons.Single(button => ReferenceEquals(button.Command, command)).Content as string == symbol,
+                "A D-LEVEL, NB, or DNR button has an incorrect direction symbol.");
+        }
+        window.Close();
+        model.Dispose();
+        Console.WriteLine("Detector button direction checks passed.");
+        return;
+    }
     var mainFrame = window.FindControl<Border>("MainVfoFrame")!;
     var subFrame = window.FindControl<Border>("SubVfoFrame")!;
     var mainCallSigns = window.FindControl<Control>("MainCallSignDisplays")!;
