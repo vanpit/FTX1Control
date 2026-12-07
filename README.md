@@ -4,6 +4,11 @@ FTX-1 CAT Control is a desktop control panel for the Yaesu FTX-1 transceiver.
 It uses a serial CAT connection to display radio status and provide convenient
 access to frequently used controls.
 
+The project is designed to work together with the FPGA HDMI display,
+BlackPillEncoder, and Stream Deck plugin projects. The vast majority of its
+functions are accessible through these extensions, complementing the desktop
+control panel.
+
 > **Work in progress:** This project is under active development. Features and
 > behavior may change.
 
