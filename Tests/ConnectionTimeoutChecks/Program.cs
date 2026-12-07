@@ -74,6 +74,28 @@ if (args.Contains("--sdr-only"))
     Assert((int)settingsType.GetProperty("DynamicRangeDb")!.GetValue(settings)! == 60,
         "SDR default dynamic range is not 60 dB.");
 
+    var model = CreateIsolatedModel();
+    var options = (IReadOnlyList<int>)model.GetType().GetProperty("SdrViewWidthOptions")!.GetValue(model)!;
+    int[] expectedWidths = [4000, 6000, 8000, 10_000, 12_000, 16_000, 20_000, 24_000, 32_000, 48_000];
+    Assert(options.SequenceEqual(expectedWidths),
+        "SdrViewWidthOptions does not contain the complete requested bandwidth list.");
+    var labels = (IReadOnlyList<string>)model.GetType().GetProperty("SdrViewWidthLabels")!.GetValue(model)!;
+    string[] expectedLabels = ["4 kHz", "6 kHz", "8 kHz", "10 kHz", "12 kHz", "16 kHz", "20 kHz", "24 kHz", "32 kHz", "48 kHz"];
+    Assert(labels.SequenceEqual(expectedLabels),
+        "SdrViewWidthLabels does not contain the complete requested bandwidth labels.");
+    var storeType = assembly.GetType("FTX1Control.Services.SdrSpectrumSettingsStore")!;
+    var isValid = storeType.GetMethod("IsValid", BindingFlags.Static | BindingFlags.Public)!;
+    foreach (var width in expectedWidths)
+    {
+        var widthSettings = Activator.CreateInstance(settingsType, new object[]
+        {
+            false, "127.0.0.1", 49160, 2000, width, 120, 8, 25,
+            true, 60, 10, -120d, -40d, true, true, false
+        })!;
+        Assert((bool)isValid.Invoke(null, new object[] { widthSettings })!,
+            $"Bandwidth {width / 1000} kHz was rejected by settings validation.");
+    }
+
     var levelsType = assembly.GetType("FTX1Control.Services.SdrWaterfallLevels")!;
     var levels = Activator.CreateInstance(levelsType)!;
     var palette = (uint[])levelsType.GetMethod("CreatePalette", PrivateInstance | BindingFlags.Static)!
@@ -123,6 +145,14 @@ if (args.Contains("--sdr-only"))
         "SetTuningContent still resets RF visibility on every tuning refresh.");
     Assert(!tuningMethod.Contains("PositionOnPrimaryScreen()", StringComparison.Ordinal),
         "SetTuningContent still repositions the OSD on every tuning refresh.");
+    var rfSource = File.ReadAllText(Path.Combine("Views", "RfSpectrumControl.cs"));
+    var rfUpdateStart = rfSource.IndexOf("internal void Update(", StringComparison.Ordinal);
+    var rfRenderStart = rfSource.IndexOf("public override void Render(", rfUpdateStart, StringComparison.Ordinal);
+    var rfUpdate = rfSource.Substring(rfUpdateStart, rfRenderStart - rfUpdateStart);
+    Assert(!rfUpdate.Contains("Width =", StringComparison.Ordinal)
+        && !rfUpdate.Contains("Height =", StringComparison.Ordinal)
+        && !rfUpdate.Contains("Position =", StringComparison.Ordinal),
+        "RF viewport updates still mutate OSD or renderer geometry.");
 
     Console.WriteLine("SDR waterfall stability and palette checks passed.");
     return;

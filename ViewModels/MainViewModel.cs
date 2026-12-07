@@ -218,7 +218,25 @@ public partial class MainViewModel : ViewModelBase
     private string _sdrLastHideReason = "—";
 
     public IReadOnlyList<int> SdrViewWidthOptions { get; } =
-        new[] { 6000, 8000, 10_000, 12_000, 16_000, 24_000 };
+        new[] { 4000, 6000, 8000, 10_000, 12_000, 16_000, 20_000, 24_000, 32_000, 48_000 };
+
+    public IReadOnlyList<string> SdrViewWidthLabels { get; } =
+        new[] { "4 kHz", "6 kHz", "8 kHz", "10 kHz", "12 kHz", "16 kHz", "20 kHz", "24 kHz", "32 kHz", "48 kHz" };
+
+    public int SdrViewWidthIndex
+    {
+        get
+        {
+            var index = Array.IndexOf(SdrViewWidthOptions.ToArray(), SdrViewWidthHz);
+            return index >= 0 ? index : 3;
+        }
+        set
+        {
+            if (value is < 0 or >= 10)
+                return;
+            SdrViewWidthHz = SdrViewWidthOptions[value];
+        }
+    }
 
     [ObservableProperty]
     private int _encoderOverrideTimeoutSeconds = 3;
@@ -1556,7 +1574,11 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSdrListenAddressChanged(string value) => SaveSdrSpectrumSettings();
     partial void OnSdrUdpPortChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrDataTimeoutMillisecondsChanged(int value) => SaveSdrSpectrumSettings();
-    partial void OnSdrViewWidthHzChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrViewWidthHzChanged(int value)
+    {
+        OnPropertyChanged(nameof(SdrViewWidthIndex));
+        SaveSdrSpectrumSettings();
+    }
     partial void OnSdrAbsoluteFrequencyScaleChanged(bool value) => SaveSdrSpectrumSettings();
 
     private void SaveSdrSpectrumSettings()

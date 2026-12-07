@@ -67,7 +67,7 @@ internal sealed class SdrSpectrumSettingsStore
     public static bool IsValid(SdrSpectrumSettings settings) =>
         settings.Port is > 0 and <= 65535
         && settings.DataTimeoutMilliseconds is >= 500 and <= 5000
-        && settings.ViewWidthHz is 6000 or 8000 or 10000 or 12000 or 16000 or 24000
+        && settings.ViewWidthHz is 4000 or 6000 or 8000 or 10000 or 12000 or 16000 or 20000 or 24000 or 32000 or 48000
         && settings.WaterfallHeight is >= 60 and <= 240
         && settings.HistorySeconds is >= 2 and <= 20
         && settings.MaxFps is >= 1 and <= 60

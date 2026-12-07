@@ -38,8 +38,8 @@
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                 <TextBlock Text="Szerokość pasma wodospadu" VerticalAlignment="Center" />
                 <ComboBox Grid.Column="1" HorizontalAlignment="Stretch"
-                          ItemsSource="{Binding SdrViewWidthOptions}"
-                          SelectedItem="{Binding SdrViewWidthHz, Mode=TwoWay}" />
+                          ItemsSource="{Binding SdrViewWidthLabels}"
+                          SelectedIndex="{Binding SdrViewWidthIndex, Mode=TwoWay}" />
             </Grid>
             <CheckBox Content="Skala częstotliwości absolutna"
                       IsChecked="{Binding SdrAbsoluteFrequencyScale, Mode=TwoWay}" />
