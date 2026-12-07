@@ -1,0 +1,49 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FTX1Control.ViewModels"
+             x:Class="FTX1Control.Views.RadioSettingsView"
+             x:DataType="vm:MainViewModel">
+    <StackPanel Spacing="16">
+        <Border Classes="settings-section">
+            <StackPanel Spacing="10">
+                <TextBlock Text="{DynamicResource HfPowerWarningLimit}" Classes="section-title" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                    <Slider Minimum="5" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
+                            SmallChange="1" Value="{Binding HfPowerWarningLimit, Mode=TwoWay}" />
+                    <TextBlock Grid.Column="1" Text="{Binding HfPowerWarningLimitReading}" MinWidth="50"
+                               TextAlignment="Right" VerticalAlignment="Center" />
+                </Grid>
+                <TextBlock Text="{Binding HfPowerWarningSettingsError}"
+                           IsVisible="{Binding HasHfPowerWarningSettingsError}"
+                           Foreground="#E74C3C" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+        <Border Classes="settings-section">
+            <StackPanel Spacing="10">
+                <TextBlock Text="{DynamicResource SwrAlarmSettings}" Classes="section-title" />
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SwrAlarmTimeout}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <ComboBox Grid.Column="1" ItemsSource="{Binding SwrAlarmTimeoutOptions}"
+                              SelectedItem="{Binding SwrAlarmTimeoutSeconds, Mode=TwoWay}"
+                              HorizontalAlignment="Stretch" />
+                </Grid>
+                <TextBlock Text="{Binding SwrAlarmSettingsError}"
+                           IsVisible="{Binding HasSwrAlarmSettingsError}"
+                           Foreground="#E74C3C" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+        <Border Classes="settings-section">
+            <StackPanel Spacing="10">
+                <TextBlock Text="{DynamicResource EncoderOverrideTimeoutTitle}" Classes="section-title" />
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource EncoderOverrideTimeoutLabel}" VerticalAlignment="Center"
+                               ToolTip.Tip="{DynamicResource EncoderOverrideTimeoutHint}" TextWrapping="Wrap" />
+                    <ComboBox Grid.Column="1" ItemsSource="{Binding EncoderOverrideTimeoutOptions}"
+                              SelectedItem="{Binding EncoderOverrideTimeoutSeconds, Mode=TwoWay}"
+                              HorizontalAlignment="Stretch"
+                              ToolTip.Tip="{DynamicResource EncoderOverrideTimeoutHint}" />
+                </Grid>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

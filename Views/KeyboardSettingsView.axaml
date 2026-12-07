@@ -1,0 +1,45 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FTX1Control.ViewModels"
+             x:Class="FTX1Control.Views.KeyboardSettingsView"
+             x:DataType="vm:MainViewModel">
+    <Border Classes="settings-section">
+        <StackPanel Spacing="12">
+            <TextBlock Text="{DynamicResource EncoderModifiersTitle}" Classes="section-title" />
+            <TextBlock Text="{DynamicResource EncoderModifiersHint}" TextWrapping="Wrap" Foreground="#A6B4BE" />
+            <ItemsControl x:Name="EncoderModifierAssignments" ItemsSource="{Binding EncoderModifierAssignments}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:EncoderModifierAssignmentViewModel">
+                        <Grid ColumnDefinitions="*,150,Auto,Auto,Auto" ColumnSpacing="8" Margin="0,4">
+                            <TextBlock Text="{Binding Label}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                            <TextBox Grid.Column="1" Text="{Binding ModifierText, Mode=OneWay}" IsReadOnly="True"
+                                     GotFocus="OnModifierGotFocus" LostFocus="OnModifierLostFocus" />
+                            <Button Grid.Column="2" Classes="detector" Content="{DynamicResource AssignEncoderModifier}"
+                                    Click="OnAssign" />
+                            <Button Grid.Column="3" Classes="detector" Content="{DynamicResource ClearEncoderModifier}"
+                                    Click="OnClear" />
+                            <Button Grid.Column="4" Classes="detector" Content="{DynamicResource RestoreDefault}"
+                                    Click="OnReset" />
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Grid x:Name="TuningOsdShortcutActions" DataContext="{Binding TuningOsdShortcutAssignment}"
+                  ColumnDefinitions="*,150,Auto,Auto,Auto" ColumnSpacing="8" Margin="0,4">
+                <TextBlock x:Name="TuningOsdShortcutLabel" Text="{Binding Label}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <TextBox x:Name="TuningOsdShortcutField" Grid.Column="1"
+                         Text="{Binding ModifierText, Mode=OneWay}" IsReadOnly="True"
+                         GotFocus="OnModifierGotFocus" LostFocus="OnModifierLostFocus" />
+                <Button x:Name="AssignTuningOsdShortcutButton" Grid.Column="2" Classes="detector"
+                        Content="{DynamicResource AssignEncoderModifier}" Click="OnAssign" />
+                <Button x:Name="ClearTuningOsdShortcutButton" Grid.Column="3" Classes="detector"
+                        Content="{DynamicResource ClearEncoderModifier}" Click="OnClear" />
+                <Button x:Name="ResetTuningOsdShortcutButton" Grid.Column="4" Classes="detector"
+                        Content="{DynamicResource RestoreDefault}" Click="OnReset" />
+            </Grid>
+            <TextBlock Text="{Binding EncoderModifiersError}"
+                       IsVisible="{Binding HasEncoderModifiersError}"
+                       Foreground="#E74C3C" TextWrapping="Wrap" />
+        </StackPanel>
+    </Border>
+</UserControl>

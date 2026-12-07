@@ -49,6 +49,7 @@ public partial class MainWindow : Window
     private bool _isSendingCallSign;
     private bool _isWindowClosed;
     private bool _apiShutdownStarted;
+    private SettingsWindow? _settingsWindow;
 
     public MainWindow() : this(MainViewModel.IsGlobalKeyPressed)
     {
@@ -158,6 +159,22 @@ public partial class MainWindow : Window
     }
 
     private void UpdateClock() => ClockText.Text = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
+
+    private void OnSettingsButtonClick(object? sender, RoutedEventArgs e)
+    {
+        if (_settingsWindow is { IsVisible: true })
+        {
+            _settingsWindow.Activate();
+            return;
+        }
+
+        if (DataContext is not MainViewModel mainViewModel)
+            return;
+        _settingsWindow = new SettingsWindow(mainViewModel);
+        _settingsWindow.AttachOwner(this);
+        _settingsWindow.Closed += (_, _) => _settingsWindow = null;
+        _settingsWindow.Show();
+    }
 
     private void OnEncoderModifierGotFocus(object? sender, RoutedEventArgs e)
     {
@@ -644,58 +661,6 @@ public partial class MainWindow : Window
         if (DataContext is MainViewModel viewModel)
         {
             viewModel.RefreshComPorts();
-        }
-    }
-
-    private void OnCallsignComPortDropDownOpened(object? sender, EventArgs e)
-    {
-        if (DataContext is MainViewModel viewModel)
-            viewModel.RefreshCallsignSerialPorts();
-    }
-
-    private async void OnChooseCatLogFolder(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
-    {
-        if (DataContext is not MainViewModel viewModel)
-        {
-            return;
-        }
-
-        try
-        {
-            if (!StorageProvider.CanPickFolder)
-            {
-                throw new NotSupportedException("Wybór folderu nie jest obsługiwany.");
-            }
-
-            var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
-            {
-                Title = LanguageService.TranslateStatus("Wybierz folder logów CAT"),
-                AllowMultiple = false
-            });
-            if (folders.Count == 0)
-            {
-                return;
-            }
-
-            var path = folders[0].TryGetLocalPath();
-            if (path is null)
-            {
-                throw new NotSupportedException("Wybrany folder nie ma lokalnej ścieżki.");
-            }
-            viewModel.SetCatLogFolder(path);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Security.SecurityException or InvalidOperationException or NotSupportedException)
-        {
-            Trace.TraceError($"Unable to choose the CAT log folder: {exception}");
-            viewModel.CatLogFileError = $"Nie można wybrać folderu logów CAT: {exception.Message}";
-        }
-    }
-
-    private void OnDisableCatLogFile(object? sender, Avalonia.Interactivity.RoutedEventArgs e)
-    {
-        if (DataContext is MainViewModel viewModel)
-        {
-            viewModel.SetCatLogFolder(null);
         }
     }
 

@@ -16,6 +16,7 @@ using System.Xml.Linq;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
+using Avalonia.Controls.Presenters;
 using Avalonia.Data;
 using Avalonia.Headless;
 using Avalonia.Input;
@@ -416,6 +417,80 @@ if (args.Contains("--cat-polling-only"))
         model.Dispose();
     }
     Console.WriteLine("CAT polling priority checks passed.");
+    return;
+}
+
+if (args.Contains("--settings-channel-baud-ui-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    typeof(MainViewModel).GetMethod("SetAvailableAudioChannels", PrivateInstance)!
+        .Invoke(model, new object[] { 2 });
+    var audio = new AudioSpectrumSettingsView { DataContext = model };
+    var window = new Window { Width = 1000, Height = 750, Content = audio };
+    try
+    {
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        var left = audio.FindControl<Button>("LeftChannelButton")!;
+        var right = audio.FindControl<Button>("RightChannelButton")!;
+        Color Background(Button button) =>
+            ((ISolidColorBrush)button.GetVisualDescendants().OfType<ContentPresenter>()
+                .First(presenter => presenter.Name == "PART_ContentPresenter").Background!).Color;
+        void Click(Button button)
+        {
+            window.UpdateLayout();
+            var point = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), window)!.Value;
+            window.MouseDown(point, MouseButton.Left, RawInputModifiers.None);
+            window.MouseUp(point, MouseButton.Left, RawInputModifiers.None);
+            window.MouseMove(new Point(1, 1));
+            Dispatcher.UIThread.RunJobs();
+        }
+        var selectedColor = Color.Parse("#007BC4");
+
+        Assert(left.Classes.Contains("selected") && !right.Classes.Contains("selected")
+            && Background(left) == selectedColor && Background(right) != selectedColor,
+            "The left audio channel is not visibly selected by default.");
+        Click(right);
+        Assert(model.AudioChannel == 1 && right.Classes.Contains("selected") && !left.Classes.Contains("selected")
+            && Background(right) == selectedColor && Background(left) != selectedColor,
+            "Selecting the right audio channel did not update its visual state.");
+        Click(left);
+        Assert(model.AudioChannel == 0 && left.Classes.Contains("selected")
+            && Background(left) == selectedColor && Background(right) != selectedColor,
+            "Selecting the left audio channel did not restore its visual state.");
+        model.AudioChannel = 1;
+        typeof(MainViewModel).GetMethod("SetAvailableAudioChannels", PrivateInstance)!
+            .Invoke(model, new object[] { 1 });
+        Dispatcher.UIThread.RunJobs();
+        Assert(!right.IsEffectivelyEnabled && right.Classes.Contains("selected")
+            && Background(right) == selectedColor,
+            "The selected channel is not indicated when channel selection is disabled.");
+
+        var fpga = new FpgaSettingsView { DataContext = model };
+        window.Content = fpga;
+        Dispatcher.UIThread.RunJobs();
+        var baud = fpga.FindControl<ComboBox>("CallsignBaudRateCombo")!;
+        Assert(Equals(baud.SelectedItem, "115200")
+            && baud.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "115200"),
+            "The standard baud rate was not displayed unchanged.");
+        baud.SelectedItem = "3000000";
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.SelectedCallsignBaudRate == "3000000"
+            && baud.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "3 Mbaud"),
+            "The high baud rate label or underlying selected value is incorrect.");
+        baud.SelectedItem = "115200";
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.SelectedCallsignBaudRate == "115200"
+            && baud.GetVisualDescendants().OfType<TextBlock>().Any(text => text.Text == "115200"),
+            "Selecting the standard baud rate did not restore its label and value.");
+    }
+    finally
+    {
+        window.Close();
+        model.Dispose();
+    }
+    Console.WriteLine("Settings channel and baud-rate UI checks passed.");
     return;
 }
 
@@ -2599,12 +2674,15 @@ if (args.Contains("--tune-color-ui-only"))
     model.TuneFrequencyColor = model.FrequencyColorOptions.Single(color => color.Value == 0x1C);
     var window = new MainWindow { DataContext = model };
     window.Show();
-    var button = window.FindControl<Button>("SettingsButton") ?? throw new InvalidOperationException("Settings button is missing.");
-    ((Flyout)button.Flyout!).ShowAt(button);
+    var settingsWindow = new SettingsWindow(model);
+    settingsWindow.AttachOwner(window);
+    settingsWindow.Show();
+    typeof(SettingsWindow).GetMethod("SelectCategory", PrivateInstance)!
+        .Invoke(settingsWindow, new object[] { "Fpga" });
     Dispatcher.UIThread.RunJobs();
-    var tuneSelector = window.FindControl<ComboBox>("TuneColorSelector")
+    var tuneSelector = settingsWindow.FindControl<ComboBox>("TuneColorSelector")
         ?? throw new InvalidOperationException("TUNE color selector is missing.");
-    var frequencySelector = window.FindControl<ComboBox>("TuneFrequencyColorSelector")
+    var frequencySelector = settingsWindow.FindControl<ComboBox>("TuneFrequencyColorSelector")
         ?? throw new InvalidOperationException("TUNE frequency color selector is missing.");
     var bandGrid = tuneSelector.Parent as Grid
         ?? throw new InvalidOperationException("Band color grid is missing.");
@@ -2677,10 +2755,13 @@ if (args.Contains("--encoder-modifiers-only"))
         }
         window.Width = window.MinWidth;
         window.Show();
-        var settingsButton = window.FindControl<Button>("SettingsButton")!;
-        ((Flyout)settingsButton.Flyout!).ShowAt(settingsButton);
+        var settingsWindow = new SettingsWindow(model);
+        settingsWindow.AttachOwner(window);
+        settingsWindow.Show();
+        typeof(SettingsWindow).GetMethod("SelectCategory", PrivateInstance)!
+            .Invoke(settingsWindow, new object[] { "Keyboard" });
         Dispatcher.UIThread.RunJobs();
-        var items = window.FindControl<ItemsControl>("EncoderModifierAssignments")!;
+        var items = settingsWindow.FindControl<ItemsControl>("EncoderModifierAssignments")!;
         var fields = items.GetVisualDescendants().OfType<TextBox>().ToArray();
         var buttons = items.GetVisualDescendants().OfType<Button>().Where(button => (string?)button.Content == "Przypisz").ToArray();
         var clearButtons = items.GetVisualDescendants().OfType<Button>().Where(button => (string?)button.Content == "Wyczyść").ToArray();
@@ -2689,13 +2770,13 @@ if (args.Contains("--encoder-modifiers-only"))
         Assert(fields[0].Text == "Alt" && fields[1].Text == "Ctrl" && fields[2].Text == "Ctrl + Alt"
             && fields[3].Text == "Alt + Shift" && fields[4].Text == "Ctrl + Shift",
             "Default modifier assignments were not displayed.");
-        var shortcutField = window.FindControl<TextBox>("TuningOsdShortcutField")!;
-        var shortcutActions = window.FindControl<Grid>("TuningOsdShortcutActions")!;
-        var shortcutLabel = window.FindControl<TextBlock>("TuningOsdShortcutLabel")!;
-        var settingsScrollViewer = window.FindControl<ScrollViewer>("SettingsScrollViewer");
-        var shortcutClearButton = window.FindControl<Button>("ClearTuningOsdShortcutButton")!;
-        var shortcutResetButton = window.FindControl<Button>("ResetTuningOsdShortcutButton")!;
-        var shortcutAssignButton = window.FindControl<Button>("AssignTuningOsdShortcutButton")!;
+        var shortcutField = settingsWindow.FindControl<TextBox>("TuningOsdShortcutField")!;
+        var shortcutActions = settingsWindow.FindControl<Grid>("TuningOsdShortcutActions")!;
+        var shortcutLabel = settingsWindow.FindControl<TextBlock>("TuningOsdShortcutLabel")!;
+        var settingsScrollViewer = settingsWindow.FindControl<ScrollViewer>("SettingsContentScrollViewer");
+        var shortcutClearButton = settingsWindow.FindControl<Button>("ClearTuningOsdShortcutButton")!;
+        var shortcutResetButton = settingsWindow.FindControl<Button>("ResetTuningOsdShortcutButton")!;
+        var shortcutAssignButton = settingsWindow.FindControl<Button>("AssignTuningOsdShortcutButton")!;
         var defaultButtons = items.GetVisualDescendants().OfType<Button>()
             .Where(button => (string?)button.Content == "Domyślne").ToArray();
         Assert(shortcutField.Text == "Win + Shift",
@@ -3022,34 +3103,36 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
         finally { existing.Dispose(); }
         File.Delete(settingsPath);
         window.Show();
-        var settingsButton = window.FindControl<Button>("SettingsButton")!;
-        ((Flyout)settingsButton.Flyout!).ShowAt(settingsButton);
+        var settingsWindow = new SettingsWindow(model);
+        settingsWindow.AttachOwner(window);
+        settingsWindow.Show();
+        typeof(SettingsWindow).GetMethod("SelectCategory", PrivateInstance)!
+            .Invoke(settingsWindow, new object[] { "Encoder" });
         Dispatcher.UIThread.RunJobs();
-        var normal = window.FindControl<TextBox>("EncoderNormalStepInput")!;
-        var alt = window.FindControl<TextBox>("EncoderAltStepInput")!;
-        var control = window.FindControl<TextBox>("EncoderControlStepInput")!;
-        var shift = window.FindControl<TextBox>("EncoderShiftStepInput")!;
-        var disableDataUEncoderTuning = window.FindControl<CheckBox>("DisableEncoderTuningForDataUCheckBox")!;
-        var encoderOsd = window.FindControl<CheckBox>("EncoderOsdEnabledCheckBox")!;
-        var save = window.FindControl<Button>("SaveEncoderTuningButton")!;
-        var colorSelector = window.FindControl<ComboBox>("TuneColorSelector")!;
-        var tuningGrid = (Grid)normal.Parent!;
-        var colorGrid = (Grid)colorSelector.Parent!;
-        var section = (StackPanel)tuningGrid.Parent!;
-        Assert(ReferenceEquals(section, colorGrid.Parent)
-            && section.Children.IndexOf(tuningGrid) < section.Children.IndexOf(colorGrid),
-            "Encoder precision settings are not above display colors.");
+        var normal = settingsWindow.FindControl<TextBox>("EncoderNormalStepInput")!;
+        var alt = settingsWindow.FindControl<TextBox>("EncoderAltStepInput")!;
+        var control = settingsWindow.FindControl<TextBox>("EncoderControlStepInput")!;
+        var shift = settingsWindow.FindControl<TextBox>("EncoderShiftStepInput")!;
+        var disableDataUEncoderTuning = settingsWindow.FindControl<CheckBox>("DisableEncoderTuningForDataUCheckBox")!;
+        var save = settingsWindow.FindControl<Button>("SaveEncoderTuningButton")!;
         Assert(shift.Text == "3000" && normal.Text == "500" && alt.Text == "10" && control.Text == "100"
             && Grid.GetRow(shift) < Grid.GetRow(normal) && Grid.GetRow(control) < Grid.GetRow(alt),
             "Encoder step inputs did not show their defaults.");
         Assert(disableDataUEncoderTuning.IsChecked == false,
             "The DATA-U encoder tuning checkbox should default to unchecked.");
+        typeof(SettingsWindow).GetMethod("SelectCategory", PrivateInstance)!
+            .Invoke(settingsWindow, new object[] { "Osd" });
+        Dispatcher.UIThread.RunJobs();
+        var encoderOsd = settingsWindow.FindControl<CheckBox>("EncoderOsdEnabledCheckBox")!;
         Assert(encoderOsd.IsChecked == true, "The encoder OSD checkbox should default to checked.");
         encoderOsd.IsChecked = false;
         Dispatcher.UIThread.RunJobs();
         Assert(!model.EncoderOsdEnabled, "The OSD checkbox did not update its setting.");
         encoderOsd.IsChecked = true;
-        var dividerInput = window.FindControl<NumericUpDown>("EncoderResolutionDividerInput")!;
+        typeof(SettingsWindow).GetMethod("SelectCategory", PrivateInstance)!
+            .Invoke(settingsWindow, new object[] { "Encoder" });
+        Dispatcher.UIThread.RunJobs();
+        var dividerInput = settingsWindow.FindControl<NumericUpDown>("EncoderResolutionDividerInput")!;
         Assert(dividerInput.Value == 100 && dividerInput.Minimum == 1 && dividerInput.Maximum == 1000,
             "The encoder divider input has incorrect defaults or bounds.");
         Assert(!dividerInput.ShowButtonSpinner && !dividerInput.AllowSpin,
@@ -3057,7 +3140,7 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
         dividerInput.Value = 1000;
         Dispatcher.UIThread.RunJobs();
         Assert(model.EncoderResolutionDivider == 1000, "The encoder divider input did not update its setting.");
-        var tuningDividerInput = window.FindControl<NumericUpDown>("TuningEncoderDividerInput")!;
+        var tuningDividerInput = settingsWindow.FindControl<NumericUpDown>("TuningEncoderDividerInput")!;
         Assert(tuningDividerInput.Value == 100 && tuningDividerInput.Minimum == 1
             && tuningDividerInput.Maximum == 1000 && !tuningDividerInput.ShowButtonSpinner
             && !tuningDividerInput.AllowSpin,

@@ -1,0 +1,79 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FTX1Control.ViewModels"
+             xmlns:views="using:FTX1Control.Views"
+             x:Class="FTX1Control.Views.FpgaSettingsView"
+             x:DataType="vm:MainViewModel">
+    <UserControl.Resources>
+        <DataTemplate x:Key="CallsignColorTemplate" x:DataType="vm:CallsignColorOption">
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Border Width="16" Height="16" Background="{Binding Brush}" BorderBrush="#809099" BorderThickness="1" />
+                <TextBlock Text="{Binding Name}" />
+            </StackPanel>
+        </DataTemplate>
+    </UserControl.Resources>
+    <StackPanel Spacing="16">
+        <Border Classes="settings-section">
+            <StackPanel Spacing="12">
+                <TextBlock Text="{DynamicResource CallsignDisplaySettings}" Classes="section-title" />
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                    <StackPanel Spacing="5">
+                        <TextBlock Text="{DynamicResource SerialPortLabel}" FontWeight="Bold" />
+                        <ComboBox x:Name="CallsignPortCombo" ItemsSource="{Binding CallsignSerialPorts}"
+                                  SelectedItem="{Binding SelectedCallsignPort, Mode=TwoWay}"
+                                  DropDownOpened="OnPortDropDownOpened" HorizontalAlignment="Stretch" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Spacing="5">
+                        <TextBlock Text="{DynamicResource BaudRateLabel}" FontWeight="Bold" />
+                        <ComboBox x:Name="CallsignBaudRateCombo" ItemsSource="{Binding CallsignSerialBaudRates}"
+                                  SelectedItem="{Binding SelectedCallsignBaudRate, Mode=TwoWay}"
+                                  HorizontalAlignment="Stretch">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate x:DataType="x:String">
+                                    <TextBlock Text="{Binding ., Converter={x:Static views:FpgaSettingsView.BaudRateDisplayConverter}}" />
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+                    </StackPanel>
+                </Grid>
+                <Button Classes="detector" Content="{DynamicResource DisableCallsignDisplay}"
+                        Command="{Binding DisableCallsignSerialCommand}" />
+                <TextBlock Text="{Binding CallsignSerialSettingsError}"
+                           IsVisible="{Binding HasCallsignSerialSettingsError}"
+                           Foreground="#E74C3C" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding CallsignSerialConnectionError}"
+                           IsVisible="{Binding HasCallsignSerialConnectionError}"
+                           Foreground="#E74C3C" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+        <Border Classes="settings-section">
+            <StackPanel Spacing="10">
+                <TextBlock Text="{DynamicResource CallsignColors}" Classes="section-title" />
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8">
+                    <TextBlock Text="{DynamicResource CallsignPrefixColor}" VerticalAlignment="Center" />
+                    <ComboBox Grid.Column="1" ItemsSource="{Binding CallsignColors}" SelectedItem="{Binding PrefixColor, Mode=TwoWay}"
+                              ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
+                    <TextBlock Grid.Row="1" Text="{DynamicResource CallsignDigitsColor}" VerticalAlignment="Center" />
+                    <ComboBox Grid.Row="1" Grid.Column="1" ItemsSource="{Binding CallsignColors}" SelectedItem="{Binding DigitsColor, Mode=TwoWay}"
+                              ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
+                    <TextBlock Grid.Row="2" Text="{DynamicResource CallsignSuffixColor}" VerticalAlignment="Center" />
+                    <ComboBox Grid.Row="2" Grid.Column="1" ItemsSource="{Binding CallsignColors}" SelectedItem="{Binding SuffixColor, Mode=TwoWay}"
+                              ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
+                    <TextBlock Grid.Row="3" Text="{DynamicResource FrequencyColor}" VerticalAlignment="Center" />
+                    <ComboBox Grid.Row="3" Grid.Column="1" ItemsSource="{Binding FrequencyColorOptions}" SelectedItem="{Binding FrequencyColor, Mode=TwoWay}"
+                              ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
+                </Grid>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12" RowDefinitions="Auto,Auto" RowSpacing="8">
+                    <TextBlock Text="{DynamicResource TuneColor}" VerticalAlignment="Center" />
+                    <ComboBox x:Name="TuneColorSelector" Grid.Column="1" ItemsSource="{Binding CallsignColors}"
+                              SelectedItem="{Binding TuneColor, Mode=TwoWay}"
+                              ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
+                    <TextBlock Grid.Row="1" Text="{DynamicResource TuneFrequencyColor}" VerticalAlignment="Center" />
+                    <ComboBox x:Name="TuneFrequencyColorSelector" Grid.Row="1" Grid.Column="1"
+                              ItemsSource="{Binding FrequencyColorOptions}" SelectedItem="{Binding TuneFrequencyColor, Mode=TwoWay}"
+                              ItemTemplate="{StaticResource CallsignColorTemplate}" HorizontalAlignment="Stretch" />
+                </Grid>
+            </StackPanel>
+        </Border>
+    </StackPanel>
+</UserControl>

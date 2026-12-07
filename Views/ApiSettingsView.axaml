@@ -1,0 +1,33 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FTX1Control.ViewModels"
+             x:Class="FTX1Control.Views.ApiSettingsView"
+             x:DataType="vm:MainViewModel">
+    <Border Classes="settings-section">
+        <StackPanel Spacing="12">
+            <TextBlock Text="{DynamicResource LocalApiSettings}" Classes="section-title" />
+            <CheckBox Content="{DynamicResource EnableLocalApi}" IsChecked="{Binding IsLocalApiEnabled, Mode=TwoWay}" />
+            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                <TextBlock Text="{DynamicResource LocalApiPort}" VerticalAlignment="Center" />
+                <TextBox Grid.Column="1" Text="{Binding LocalApiPort, Mode=TwoWay}" />
+            </Grid>
+            <Button Classes="detector" Content="{DynamicResource SaveLocalApiSettings}"
+                    Command="{Binding SaveLocalApiConfigurationCommand}" />
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                <TextBlock Text="{DynamicResource LocalApiStatus}" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="1" Text="{Binding LocalApiStatus}" TextWrapping="Wrap" />
+            </Grid>
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                <TextBlock Text="{DynamicResource LocalApiClients}" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="1" Text="{Binding LocalApiClientCount}" />
+            </Grid>
+            <StackPanel Spacing="3">
+                <TextBlock Text="{DynamicResource LocalApiAddress}" FontWeight="SemiBold" />
+                <TextBlock Text="{Binding LocalApiAddress}" TextWrapping="Wrap" />
+            </StackPanel>
+            <TextBlock Text="{Binding LocalApiSettingsError}"
+                       IsVisible="{Binding HasLocalApiSettingsError}"
+                       Foreground="#E74C3C" TextWrapping="Wrap" />
+        </StackPanel>
+    </Border>
+</UserControl>

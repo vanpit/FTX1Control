@@ -1,0 +1,39 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FTX1Control.ViewModels"
+             x:Class="FTX1Control.Views.EncoderSettingsView"
+             x:DataType="vm:MainViewModel">
+    <Border Classes="settings-section">
+        <StackPanel Spacing="12">
+            <TextBlock Text="{DynamicResource EncoderTuningSettings}" Classes="section-title" />
+            <Grid ColumnDefinitions="*,180" ColumnSpacing="12" RowDefinitions="Auto,Auto" RowSpacing="10">
+                <TextBlock Text="{DynamicResource EncoderResolutionDivider}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <NumericUpDown x:Name="EncoderResolutionDividerInput" Grid.Column="1" Minimum="1" Maximum="1000" Increment="1" FormatString="0"
+                               ShowButtonSpinner="False" AllowSpin="False"
+                               Value="{Binding EncoderResolutionDivider, Mode=TwoWay}" />
+                <TextBlock Grid.Row="1" Text="{DynamicResource TuningEncoderDivider}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <NumericUpDown x:Name="TuningEncoderDividerInput" Grid.Row="1" Grid.Column="1" Minimum="1" Maximum="1000" Increment="1" FormatString="0"
+                               ShowButtonSpinner="False" AllowSpin="False"
+                               Value="{Binding TuningEncoderDivider, Mode=TwoWay}" />
+            </Grid>
+            <CheckBox x:Name="DisableEncoderTuningForDataUCheckBox" Content="{DynamicResource DisableEncoderTuningForDataU}"
+                      IsChecked="{Binding DisableEncoderTuningForDataU, Mode=TwoWay}" />
+            <Grid ColumnDefinitions="*,180" ColumnSpacing="12" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8">
+                <TextBlock Text="{DynamicResource EncoderShiftStep}" VerticalAlignment="Center" />
+                <TextBox x:Name="EncoderShiftStepInput" Grid.Column="1" Text="{Binding EncoderShiftStepHz, Mode=TwoWay}" />
+                <TextBlock Grid.Row="1" Text="{DynamicResource EncoderNormalStep}" VerticalAlignment="Center" />
+                <TextBox x:Name="EncoderNormalStepInput" Grid.Row="1" Grid.Column="1" Text="{Binding EncoderNormalStepHz, Mode=TwoWay}" />
+                <TextBlock Grid.Row="2" Text="{DynamicResource EncoderControlStep}" VerticalAlignment="Center" />
+                <TextBox x:Name="EncoderControlStepInput" Grid.Row="2" Grid.Column="1" Text="{Binding EncoderControlStepHz, Mode=TwoWay}" />
+                <TextBlock Grid.Row="3" Text="{DynamicResource EncoderAltStep}" VerticalAlignment="Center" />
+                <TextBox x:Name="EncoderAltStepInput" Grid.Row="3" Grid.Column="1" Text="{Binding EncoderAltStepHz, Mode=TwoWay}" />
+            </Grid>
+            <Button x:Name="SaveEncoderTuningButton" Classes="detector"
+                    Content="{DynamicResource SaveEncoderTuningSettings}"
+                    Command="{Binding SaveEncoderTuningSettingsCommand}" />
+            <TextBlock Text="{Binding EncoderTuningSettingsError}"
+                       IsVisible="{Binding HasEncoderTuningSettingsError}"
+                       Foreground="#E74C3C" TextWrapping="Wrap" />
+        </StackPanel>
+    </Border>
+</UserControl>

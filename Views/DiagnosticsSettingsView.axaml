@@ -1,0 +1,24 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FTX1Control.ViewModels"
+             x:Class="FTX1Control.Views.DiagnosticsSettingsView"
+             x:DataType="vm:MainViewModel">
+    <Border Classes="settings-section">
+        <StackPanel Spacing="12">
+            <TextBlock Text="{DynamicResource CatLogFolder}" Classes="section-title" />
+            <TextBlock Text="{DynamicResource CatLogFolderUnset}"
+                       IsVisible="{Binding IsCatLogFolderUnset}" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding CatLogFolder}"
+                       IsVisible="{Binding HasCatLogFolder}" TextWrapping="Wrap" />
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Classes="detector" Content="{DynamicResource ChooseCatLogFolder}"
+                        Click="OnChooseFolder" />
+                <Button Classes="detector" Content="{DynamicResource DisableCatLogFile}"
+                        IsEnabled="{Binding HasCatLogFolder}" Click="OnDisableFolder" />
+            </StackPanel>
+            <TextBlock Text="{Binding CatLogFileError}"
+                       IsVisible="{Binding HasCatLogFileError}"
+                       Foreground="#E74C3C" TextWrapping="Wrap" />
+        </StackPanel>
+    </Border>
+</UserControl>

@@ -1,0 +1,70 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FTX1Control.ViewModels"
+             x:Class="FTX1Control.Views.AudioSpectrumSettingsView"
+             x:DataType="vm:MainViewModel">
+    <UserControl.Styles>
+        <Style Selector="Button.audio-channel.selected">
+            <Setter Property="Background" Value="#007BC4" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
+            <Setter Property="BorderBrush" Value="#00A9F5" />
+        </Style>
+        <Style Selector="Button.audio-channel.selected /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#007BC4" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
+            <Setter Property="BorderBrush" Value="#00A9F5" />
+        </Style>
+        <Style Selector="Button.audio-channel.selected:pointerover:not(:pressed):not(:disabled) /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#168FE3" />
+            <Setter Property="BorderBrush" Value="#55C7FF" />
+        </Style>
+    </UserControl.Styles>
+    <Border Classes="settings-section">
+        <StackPanel Spacing="14">
+            <TextBlock Text="{DynamicResource SettingsCategoryAudio}" Classes="section-title" />
+            <Grid ColumnDefinitions="*,420" ColumnSpacing="12">
+                <TextBlock Text="{DynamicResource TuningAudioInputDevice}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <ComboBox Grid.Column="1" ItemsSource="{Binding AudioInputDevices}"
+                          SelectedValue="{Binding AudioInputDeviceId, Mode=TwoWay}"
+                          SelectedValueBinding="{Binding Id}" HorizontalAlignment="Stretch">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock Text="{Binding Name}" />
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
+            </Grid>
+            <Grid ColumnDefinitions="*,420" ColumnSpacing="12">
+                <TextBlock Text="{DynamicResource TuningAudioChannel}" VerticalAlignment="Center" />
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6"
+                            IsEnabled="{Binding IsAudioChannelSelectionEnabled}">
+                    <Button x:Name="LeftChannelButton" Classes="detector audio-channel" Classes.selected="{Binding IsLeftAudioChannelSelected}"
+                            Content="{DynamicResource AudioChannelLeft}" Command="{Binding SelectLeftAudioChannelCommand}" />
+                    <Button x:Name="RightChannelButton" Classes="detector audio-channel" Classes.selected="{Binding IsRightAudioChannelSelected}"
+                            Content="{DynamicResource AudioChannelRight}" Command="{Binding SelectRightAudioChannelCommand}" />
+                </StackPanel>
+            </Grid>
+            <Grid ColumnDefinitions="*,420" ColumnSpacing="12">
+                <TextBlock Text="{DynamicResource SpectrumGain}" VerticalAlignment="Center" />
+                <ComboBox Grid.Column="1" ItemsSource="{Binding SpectrumGainModes}"
+                          SelectedItem="{Binding SpectrumGainMode, Mode=TwoWay}" HorizontalAlignment="Stretch" />
+            </Grid>
+            <StackPanel Spacing="3" IsEnabled="{Binding IsManualSpectrumGainEnabled}">
+                <Grid ColumnDefinitions="*,60" ColumnSpacing="8">
+                    <TextBlock Text="{DynamicResource ManualSpectrumGain}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="{Binding ManualSpectrumGainLabel}" TextAlignment="Right" />
+                </Grid>
+                <Slider Minimum="0" Maximum="30" TickFrequency="1" IsSnapToTickEnabled="True"
+                        SmallChange="1" Value="{Binding ManualSpectrumGainDb, Mode=TwoWay}" />
+            </StackPanel>
+            <StackPanel Spacing="3" IsEnabled="{Binding IsAutoSpectrumMaxGainEnabled}">
+                <Grid ColumnDefinitions="*,60" ColumnSpacing="8">
+                    <TextBlock Text="{DynamicResource AutoSpectrumMaxGain}" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1" Text="{Binding AutoSpectrumMaxGainLabel}" TextAlignment="Right" />
+                </Grid>
+                <Slider Minimum="0" Maximum="30" TickFrequency="1" IsSnapToTickEnabled="True"
+                        SmallChange="1" Value="{Binding AutoSpectrumMaxGainDb, Mode=TwoWay}" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</UserControl>

@@ -1,0 +1,108 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:vm="using:FTX1Control.ViewModels"
+        xmlns:views="using:FTX1Control.Views"
+        x:Class="FTX1Control.Views.SettingsWindow"
+        x:DataType="vm:SettingsWindowViewModel"
+        Width="1000" Height="750" MinWidth="800" MinHeight="550"
+        WindowStartupLocation="CenterOwner"
+        RequestedThemeVariant="Dark"
+        Icon="/Assets/ftx1-radio.ico"
+        Title="{DynamicResource SettingsWindowTitle}">
+    <Window.Background>
+        <RadialGradientBrush Center="42%,0%" GradientOrigin="42%,0%" RadiusX="40%" RadiusY="35%">
+            <GradientStop Color="#0C2337" Offset="0" />
+            <GradientStop Color="#08131B" Offset="1" />
+        </RadialGradientBrush>
+    </Window.Background>
+
+    <Window.Styles>
+        <Style Selector="TextBlock.section-title">
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="FontWeight" Value="Bold" />
+            <Setter Property="Foreground" Value="#8ECFF5" />
+        </Style>
+        <Style Selector="Border.settings-section">
+            <Setter Property="Background" Value="#19252E" />
+            <Setter Property="BorderBrush" Value="#40515D" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="18" />
+        </Style>
+        <Style Selector="Button.category">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="Padding" Value="12,9" />
+            <Setter Property="Height" Value="42" />
+        </Style>
+        <Style Selector="Button.category.selected">
+            <Setter Property="Background" Value="#173F63" />
+            <Setter Property="Foreground" Value="#FFFFFF" />
+        </Style>
+    </Window.Styles>
+
+    <Grid RowDefinitions="64,*,64">
+        <Border BorderBrush="#40515D" BorderThickness="0,0,0,1" Padding="20,0">
+            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                <Viewbox Width="22" Height="22">
+                    <Canvas Width="24" Height="24">
+                        <Path Data="M10,1 L14,1 L14.5,3.3 L16.5,4.1 L18.5,2.8 L21.2,5.5 L19.9,7.5 L20.7,9.5 L23,10 L23,14 L20.7,14.5 L19.9,16.5 L21.2,18.5 L18.5,21.2 L16.5,19.9 L14.5,20.7 L14,23 L10,23 L9.5,20.7 L7.5,19.9 L5.5,21.2 L2.8,18.5 L4.1,16.5 L3.3,14.5 L1,14 L1,10 L3.3,9.5 L4.1,7.5 L2.8,5.5 L5.5,2.8 L7.5,4.1 L9.5,3.3 Z"
+                              Stroke="#D5DEDA" StrokeThickness="1.5" StrokeJoin="Round" />
+                        <Ellipse Canvas.Left="8.5" Canvas.Top="8.5" Width="7" Height="7" Stroke="#D5DEDA" StrokeThickness="1.5" />
+                    </Canvas>
+                </Viewbox>
+                <TextBlock Text="{DynamicResource SettingsWindowTitle}" FontSize="18" FontWeight="Bold" Foreground="#D7E1EC" />
+            </StackPanel>
+        </Border>
+
+        <Grid Grid.Row="1" ColumnDefinitions="220,*">
+            <Border BorderBrush="#40515D" BorderThickness="0,0,1,0" Padding="12">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="CategoryList" Spacing="4">
+                        <Button x:Name="GeneralCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.General}}"
+                                Tag="General" Content="{DynamicResource SettingsCategoryGeneral}" Click="OnCategoryClick" />
+                        <Button x:Name="RadioCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Radio}}"
+                                Tag="Radio" Content="{DynamicResource SettingsCategoryRadio}" Click="OnCategoryClick" />
+                        <Button x:Name="EncoderCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Encoder}}"
+                                Tag="Encoder" Content="{DynamicResource SettingsCategoryEncoder}" Click="OnCategoryClick" />
+                        <Button x:Name="KeyboardCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Keyboard}}"
+                                Tag="Keyboard" Content="{DynamicResource SettingsCategoryKeyboard}" Click="OnCategoryClick" />
+                        <Button x:Name="OsdCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Osd}}"
+                                Tag="Osd" Content="{DynamicResource SettingsCategoryOsd}" Click="OnCategoryClick" />
+                        <Button x:Name="AudioCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Audio}}"
+                                Tag="Audio" Content="{DynamicResource SettingsCategoryAudio}" Click="OnCategoryClick" />
+                        <Button x:Name="FpgaCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Fpga}}"
+                                Tag="Fpga" Content="{DynamicResource SettingsCategoryFpga}" Click="OnCategoryClick" />
+                        <Button x:Name="ApiCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Api}}"
+                                Tag="Api" Content="{DynamicResource SettingsCategoryApi}" Click="OnCategoryClick" />
+                        <Button x:Name="Log4OmCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Log4Om}}"
+                                Tag="Log4Om" Content="{DynamicResource SettingsCategoryLog4Om}" Click="OnCategoryClick" />
+                        <Button x:Name="DiagnosticsCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Diagnostics}}"
+                                Tag="Diagnostics" Content="{DynamicResource SettingsCategoryDiagnostics}" Click="OnCategoryClick" />
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+
+            <ScrollViewer Grid.Column="1" x:Name="SettingsContentScrollViewer"
+                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          Padding="24">
+                <StackPanel Spacing="18">
+                    <StackPanel Spacing="4">
+                        <TextBlock x:Name="CategoryTitle" FontSize="24" FontWeight="Bold" Foreground="#D7E1EC" />
+                        <TextBlock x:Name="CategoryDescription" FontSize="13" Foreground="#A6B4BE" TextWrapping="Wrap" />
+                    </StackPanel>
+                    <ContentPresenter x:Name="SettingsCategoryContent" />
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+
+        <Border Grid.Row="2" BorderBrush="#40515D" BorderThickness="0,1,0,0" Padding="20,10"
+                HorizontalAlignment="Stretch">
+            <Button x:Name="CloseSettingsButton" Classes="detector" Content="{DynamicResource CloseSettingsWindow}"
+                    Width="130" Height="36" HorizontalAlignment="Right"
+                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center" Click="OnCloseSettings" />
+        </Border>
+    </Grid>
+</Window>
