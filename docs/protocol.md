@@ -134,6 +134,7 @@ The full state message is:
     "pinnedFrequencyValue": "SP1XYZ",
     "processorLevel": 53,
     "processorEnabled": true,
+    "microphoneGainLevel": 42,
     "filterWidthHz": 3000,
     "filterShiftHz": 0,
     "notchPositionHz": 0,
@@ -173,6 +174,7 @@ Additional top-level state fields are:
 | `dLevel` | number, −30 to 30, steps of 0.5 | D-LEVEL in dB. |
 | `processorLevel` | integer or `null`, 0–100 | Raw CAT `PL` speech processor level; 0 is OFF, 1–100 are levels. |
 | `processorEnabled` | boolean or `null` | Speech processor switch from CAT `PR0`: `PR00` is OFF, `PR01` is ON; `PR02` is also accepted as ON as specified in the CAT manual. This is separate from the level. |
+| `microphoneGainLevel` | integer or `null`, 0–100 | Raw CAT MIC GAIN level, read with `MG;` after connection and on activation of `mic.gain`; Auto Information `MGnnn` frames keep it synchronized with physical-radio changes. |
 | `filterWidthHz` | integer or `null` | Current transmit-VFO filter width in Hz, mapped from the discrete CAT `SH` code for its mode. |
 | `filterShiftHz` | integer or `null` | Current transmit-VFO IF shift in Hz, from −1200 to +1200 in 20 Hz steps. |
 | `notchPositionHz` | integer or `null` | Manual NOTCH position in Hz while enabled; logical `0` while disabled, regardless of a retained radio position. |
@@ -223,6 +225,13 @@ level crossed between OFF and 1; it differs from the cited manual, which
 describes `PR01` as OFF and `PR02` as ON. `PR02` remains accepted as ON.
 `processorLevel: 0` is a real OFF value, not an unknown value. Clients must
 not infer either field from the other or assume a retained level while OFF.
+
+MIC GAIN is initially `null` and is cleared on CAT disconnect. FTX1Control
+reads the actual value with `MG;` at connection and again when Encoder Override
+`mic.gain` is activated. It writes one-step changes as `MGnnn;`, clamped to
+`000`–`100`; valid Auto Information `MGnnn` frames keep the state synchronized
+with changes made on the radio. The value is also exposed while the override is
+inactive so clients can show it in their controls.
 
 For example:
 
@@ -842,6 +851,7 @@ Przykładowa pełna odpowiedź podczas połączenia:
       {"id":"dnr.level","name":"Digital noise reduction level","category":"Noise reduction","available":true,"parameter":"digitalNoiseReductionLevel","shortName":"DNR","unit":null,"enabledParameter":"digitalNoiseReductionEnabled","presentation":null},
       {"id":"dLevel","name":"D-LEVEL","category":"Receiver","available":true,"parameter":"dLevel","shortName":"D-LEVEL","unit":"dB","enabledParameter":null,"presentation":null},
       {"id":"proc.level","name":"Speech Processor Level","category":"Encoder Override","available":true,"parameter":"processorLevel","shortName":"PROC","unit":null,"enabledParameter":"processorEnabled","presentation":{"rawMinimum":0,"rawMaximum":100,"format":"percent","unit":"%","direction":"ascending"}},
+      {"id":"mic.gain","name":"MIC GAIN","category":"Encoder Override","available":true,"parameter":"microphoneGainLevel","shortName":"MIC GAIN","unit":null,"enabledParameter":null,"presentation":{"rawMinimum":0,"rawMaximum":100,"format":"percent","unit":"%","direction":"ascending"}},
       {"id":"filter.width","name":"Filter bandwidth","category":"Encoder Override","available":true,"parameter":"filterWidthHz","shortName":"WIDTH","unit":"Hz","enabledParameter":null,"presentation":null},
       {"id":"filter.shift","name":"Filter shift","category":"Encoder Override","available":true,"parameter":"filterShiftHz","shortName":"SHIFT","unit":"Hz","enabledParameter":null,"presentation":null},
       {"id":"filter.notch","name":"Manual NOTCH position","category":"Encoder Override","available":true,"parameter":"notchPositionHz","shortName":"NOTCH","unit":"Hz","enabledParameter":"notchEnabled","presentation":null},
@@ -900,7 +910,7 @@ Server:
 
 ```json
 {"type":"hello.ack","protocolVersion":"1.0","sessionId":"54ee7faf-3933-45dd-8ac2-cf408464b8ad"}
-{"type":"state","protocolVersion":"1.0","data":{"radioConnected":true,"txPowerWatts":20,"maxTxPowerWatts":50,"encoder":{"overrideActive":false,"overrideFunction":null,"overrideTimeoutSeconds":3},"split":false,"mainVfo":{"frequencyHz":7100000,"modeCode":"2","isMemoryMode":false},"subVfo":{"frequencyHz":145500000,"modeCode":"2","isMemoryMode":false},"mainVolumeLevel":120,"subVolumeLevel":90,"mainRfGainLevel":128,"subRfGainLevel":128,"mainSquelchLevel":128,"subSquelchLevel":128,"noiseBlankerLevel":0,"noiseBlankerEnabled":false,"digitalNoiseReductionLevel":4,"digitalNoiseReductionEnabled":true,"dLevel":-2.5,"pinnedCallSign":null,"pinnedFrequencySelected":false,"pinnedFrequencyCount":0,"pinnedFrequencyRevision":0,"pinnedFrequencyValue":null,"processorLevel":53,"processorEnabled":true}}
+{"type":"state","protocolVersion":"1.0","data":{"radioConnected":true,"txPowerWatts":20,"maxTxPowerWatts":50,"encoder":{"overrideActive":false,"overrideFunction":null,"overrideTimeoutSeconds":3},"split":false,"mainVfo":{"frequencyHz":7100000,"modeCode":"2","isMemoryMode":false},"subVfo":{"frequencyHz":145500000,"modeCode":"2","isMemoryMode":false},"mainVolumeLevel":120,"subVolumeLevel":90,"mainRfGainLevel":128,"subRfGainLevel":128,"mainSquelchLevel":128,"subSquelchLevel":128,"noiseBlankerLevel":0,"noiseBlankerEnabled":false,"digitalNoiseReductionLevel":4,"digitalNoiseReductionEnabled":true,"dLevel":-2.5,"pinnedCallSign":null,"pinnedFrequencySelected":false,"pinnedFrequencyCount":0,"pinnedFrequencyRevision":0,"pinnedFrequencyValue":null,"processorLevel":53,"processorEnabled":true,"microphoneGainLevel":42}}
 ```
 
 Client:

@@ -115,6 +115,7 @@ public partial class MainViewModel : ViewModelBase
         "dnr.level" => Localize("Poziom DNR", "DNR level"),
         "dLevel" => "D-LEVEL",
         "proc.level" => Localize("Poziom PROC", "PROC level"),
+        "mic.gain" => "MIC GAIN",
         "filter.width" => Localize("Szerokość filtru", "Filter bandwidth"),
         "filter.shift" => Localize("Przesunięcie filtru", "Filter shift"),
         "filter.notch" => "NOTCH",
@@ -371,6 +372,14 @@ public partial class MainViewModel : ViewModelBase
     private bool _processorChangeRunning;
     private int _processorLevelVersion;
     private long _processorAdjustmentGeneration;
+    private int? _pendingMicrophoneGain;
+    private int? _sendingMicrophoneGain;
+    private int _microphoneGainVersion;
+    private int _microphoneGainAdjustmentGeneration;
+    private bool _microphoneGainChangeRunning;
+    private int _pendingMicrophoneGainSteps;
+    private bool _microphoneGainRefreshPending;
+    private int _microphoneGainRefreshGeneration;
     private Task<bool>? _disconnectTask;
     private string? _catTimeoutMessage;
     private bool _isDisposed;
@@ -587,6 +596,9 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private int? _processorLevel;
+
+    [ObservableProperty]
+    private int? _microphoneGainLevel;
 
     [ObservableProperty]
     private bool? _processorEnabled;
@@ -2295,6 +2307,8 @@ public partial class MainViewModel : ViewModelBase
                         string? tuningSpeedError = null;
                         ReceiverFilterCatState? mainFilterState = null;
                         ReceiverFilterCatState? subFilterState = null;
+                        int? microphoneGainLevel = null;
+                        string? microphoneGainError = null;
                         try
                         {
                             isPeakMeterDetector = _cat.ReadPeakMeterDetector();
@@ -2337,8 +2351,14 @@ public partial class MainViewModel : ViewModelBase
                         try { subFilterState = _cat.ReadReceiverFilterState(1); }
                         catch (Exception exception) when (exception is InvalidDataException or IOException or TimeoutException)
                         { }
+                        try { microphoneGainLevel = _cat.ReadMicrophoneGain(); }
+                        catch (Exception exception) when (exception is InvalidDataException or IOException or TimeoutException
+                            or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+                        {
+                            microphoneGainError = exception.Message;
+                        }
 
-                        return (meters, readings, transmitVfo, vfoModes, vfoMemoryModes, audioGains, isPeakMeterDetector, meterDetectorError, rfPowerSettings, rfPowerError, funcKnobCode, funcKnobError, tuningSpeedCode, tuningSpeedError, mainFilterState, subFilterState);
+                        return (meters, readings, transmitVfo, vfoModes, vfoMemoryModes, audioGains, isPeakMeterDetector, meterDetectorError, rfPowerSettings, rfPowerError, funcKnobCode, funcKnobError, tuningSpeedCode, tuningSpeedError, mainFilterState, subFilterState, microphoneGainLevel, microphoneGainError);
                     });
                     _mainMeterCode = connectionReadings.meters.Main;
                     _subMeterCode = connectionReadings.meters.Sub;
@@ -2382,6 +2402,7 @@ public partial class MainViewModel : ViewModelBase
                     }
                     _mainFilterState = connectionReadings.mainFilterState;
                     _subFilterState = connectionReadings.subFilterState;
+                    MicrophoneGainLevel = connectionReadings.microphoneGainLevel;
                     _cat.AutoInformationReceived += OnAutoInformationReceived;
                     _cat.AutoInformationError += OnAutoInformationError;
                     _catOperationsCancellation = new CancellationTokenSource();
@@ -2411,6 +2432,10 @@ public partial class MainViewModel : ViewModelBase
                     if (connectionReadings.tuningSpeedError is not null)
                     {
                         connectionErrors.Add($"Nie udało się odczytać szybkości strojenia: {connectionReadings.tuningSpeedError}");
+                    }
+                    if (connectionReadings.microphoneGainError is not null)
+                    {
+                        connectionErrors.Add($"Nie udało się odczytać MIC GAIN: {connectionReadings.microphoneGainError}");
                     }
                     if (connectionReadings.rfPowerSettings?.Warning is string powerWarning)
                     {
@@ -2754,6 +2779,160 @@ public partial class MainViewModel : ViewModelBase
 
     private bool CanAdjustProcessorLevel => IsConnected && ProcessorLevel is >= 0 and <= 100
         && (TransmitVfo == 0 ? _mainModeCode : TransmitVfo == 1 ? _subModeCode : null) is '1' or '2';
+
+    private bool CanAdjustMicrophoneGain => IsConnected && MicrophoneGainLevel is >= 0 and <= 100;
+
+    private void AdjustMicrophoneGain(int steps)
+    {
+        if (!CanAdjustMicrophoneGain || steps == 0) return;
+        if (_microphoneGainRefreshPending)
+        {
+            _pendingMicrophoneGainSteps = (int)Math.Clamp(
+                (long)_pendingMicrophoneGainSteps + Math.Sign(steps), -100L, 100L);
+            return;
+        }
+
+        QueueMicrophoneGainChange(Math.Sign(steps));
+    }
+
+    private void QueueMicrophoneGainChange(int steps)
+    {
+        if (!CanAdjustMicrophoneGain || steps == 0) return;
+        var current = _pendingMicrophoneGain ?? _sendingMicrophoneGain ?? MicrophoneGainLevel!.Value;
+        var target = Math.Clamp(current + steps, 0, 100);
+        if (target == current) return;
+        _pendingMicrophoneGain = target;
+        if (!_microphoneGainChangeRunning) _ = SendMicrophoneGainChangesAsync();
+    }
+
+    private async Task SendMicrophoneGainChangesAsync()
+    {
+        _microphoneGainChangeRunning = true;
+        var connection = _catOperationsCancellation;
+        var lastWriteVersion = _microphoneGainVersion;
+        try
+        {
+            while (_pendingMicrophoneGain is not null && connection is not null)
+            {
+                await Task.Delay(40, connection.Token);
+                if (!ReferenceEquals(connection, _catOperationsCancellation) || !CanAdjustMicrophoneGain
+                    || _pendingMicrophoneGain is null)
+                    break;
+                var target = _pendingMicrophoneGain.Value;
+                _pendingMicrophoneGain = null;
+                _sendingMicrophoneGain = target;
+                var version = _microphoneGainVersion;
+                lastWriteVersion = version;
+                var generation = _microphoneGainAdjustmentGeneration;
+                try
+                {
+                    await RunCatAsync(() =>
+                    {
+                        _cat.SetMicrophoneGain(target);
+                        return true;
+                    }, canExecute: () =>
+                        ReferenceEquals(connection, _catOperationsCancellation)
+                        && generation == _microphoneGainAdjustmentGeneration && CanAdjustMicrophoneGain);
+                }
+                catch (OperationCanceledException) when (ReferenceEquals(connection, _catOperationsCancellation)
+                    && !connection.IsCancellationRequested && generation != _microphoneGainAdjustmentGeneration)
+                {
+                    _sendingMicrophoneGain = null;
+                    continue;
+                }
+                if (!ReferenceEquals(connection, _catOperationsCancellation)) return;
+                if (generation == _microphoneGainAdjustmentGeneration && version == _microphoneGainVersion)
+                    MicrophoneGainLevel = target;
+                _sendingMicrophoneGain = null;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                if (lastWriteVersion == _microphoneGainVersion) MicrophoneGainLevel = null;
+                SetStatusError($"Nie udało się ustawić MIC GAIN: {exception.Message}");
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                CancelPendingMicrophoneGainAdjustment();
+                _sendingMicrophoneGain = null;
+                _microphoneGainChangeRunning = false;
+            }
+        }
+    }
+
+    private void StartMicrophoneGainRefresh()
+    {
+        var connection = _catOperationsCancellation;
+        if (connection is null) return;
+
+        CancelPendingMicrophoneGainAdjustment();
+        _microphoneGainRefreshPending = true;
+        _pendingMicrophoneGainSteps = 0;
+        var generation = ++_microphoneGainRefreshGeneration;
+        _ = RefreshMicrophoneGainAsync(connection, generation);
+    }
+
+    private async Task RefreshMicrophoneGainAsync(CancellationTokenSource connection, int generation)
+    {
+        try
+        {
+            var level = await RunCatAsync(_cat.ReadMicrophoneGain);
+            if (generation != _microphoneGainRefreshGeneration
+                || !ReferenceEquals(connection, _catOperationsCancellation) || !IsConnected)
+                return;
+
+            _microphoneGainVersion++;
+            MicrophoneGainLevel = level;
+            _microphoneGainRefreshPending = false;
+            var pendingSteps = _pendingMicrophoneGainSteps;
+            _pendingMicrophoneGainSteps = 0;
+            if (pendingSteps != 0)
+                QueueMicrophoneGainChange(pendingSteps);
+        }
+        catch (OperationCanceledException)
+        {
+            if (generation == _microphoneGainRefreshGeneration)
+            {
+                _microphoneGainRefreshPending = false;
+                _pendingMicrophoneGainSteps = 0;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            if (generation == _microphoneGainRefreshGeneration
+                && ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                _microphoneGainRefreshPending = false;
+                _pendingMicrophoneGainSteps = 0;
+                MicrophoneGainLevel = null;
+                SetStatusError($"Nie udało się odczytać MIC GAIN: {exception.Message}");
+            }
+        }
+    }
+
+    private void CancelPendingMicrophoneGainRefresh()
+    {
+        _microphoneGainRefreshGeneration++;
+        _microphoneGainRefreshPending = false;
+        _pendingMicrophoneGainSteps = 0;
+    }
+
+    private void CancelPendingMicrophoneGainAdjustment()
+    {
+        _pendingMicrophoneGain = null;
+        _sendingMicrophoneGain = null;
+        _microphoneGainAdjustmentGeneration++;
+    }
 
     private void AdjustProcessorLevel(int steps)
     {
@@ -3619,11 +3798,9 @@ public partial class MainViewModel : ViewModelBase
             return true;
         }
 
-        if (message.StartsWith("MG", StringComparison.OrdinalIgnoreCase)
-            && message.Length == 5
-            && int.TryParse(message.AsSpan(2, 3), NumberStyles.None, CultureInfo.InvariantCulture, out _))
+        if (CatSerialConnection.TryParseMicrophoneGain(message, out var microphoneGain))
         {
-            description = Localize($"wzmocnienie mikrofonu (MG): {message[2..]}", $"microphone gain (MG): {message[2..]}");
+            description = Localize($"wzmocnienie mikrofonu (MG): {microphoneGain}", $"microphone gain (MG): {microphoneGain}");
             return true;
         }
 
@@ -3735,6 +3912,15 @@ public partial class MainViewModel : ViewModelBase
                 }
 
                 DLevel = level;
+                return;
+            }
+
+            if (message.StartsWith("MG", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!CatSerialConnection.TryParseMicrophoneGain(message, out var level))
+                    throw new InvalidDataException($"Nieoczekiwana ramka CAT MIC GAIN: {message};");
+                _microphoneGainVersion++;
+                MicrophoneGainLevel = level;
                 return;
             }
 
@@ -4300,6 +4486,10 @@ public partial class MainViewModel : ViewModelBase
         NoiseBlankerLevel = null;
         DigitalNoiseReductionLevel = null;
         ProcessorLevel = null;
+        CancelPendingMicrophoneGainRefresh();
+        CancelPendingMicrophoneGainAdjustment();
+        _microphoneGainChangeRunning = false;
+        MicrophoneGainLevel = null;
         ProcessorEnabled = null;
         _mainFilterState = null;
         _subFilterState = null;
@@ -5186,6 +5376,9 @@ public partial class MainViewModel : ViewModelBase
                 GetAdjustedDLevel(dLevelBeforeInput, steps)),
             "proc.level" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Level,
                 _pendingProcessorLevel ?? _sendingProcessorLevel ?? ProcessorLevel),
+            "mic.gain" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Percentage,
+                _pendingMicrophoneGain ?? _sendingMicrophoneGain ?? MicrophoneGainLevel,
+                new RadioValuePresentation(0, 100, "percent", "%", "ascending")),
             "pinnedFrequency.select" => FormatEncoderPinnedFrequency(),
             _ => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Level, null)
         };
@@ -5358,6 +5551,11 @@ public partial class MainViewModel : ViewModelBase
             }
             if (hadOverride)
             {
+                if (endedFunction == "mic.gain")
+                {
+                    CancelPendingMicrophoneGainRefresh();
+                    CancelPendingMicrophoneGainAdjustment();
+                }
                 PublishFilterOverrideEnded(endedFunction);
                 _encoderOverrideTimer.Stop();
                 RefreshEncoderDial(IsGlobalKeyPressed);
@@ -5455,6 +5653,9 @@ public partial class MainViewModel : ViewModelBase
                 break;
             case "proc.level":
                 AdjustProcessorLevel(steps);
+                break;
+            case "mic.gain":
+                AdjustMicrophoneGain(steps);
                 break;
             case "filter.width":
             case "filter.shift":
@@ -6738,7 +6939,8 @@ public partial class MainViewModel : ViewModelBase
             ContourPositionHz: filters.ContourPositionHz,
             ContourEnabled: filters.ContourEnabled,
             ContourLevelDb: filters.ContourLevelDb,
-            TransmitSide: IsConnected ? TransmitVfo switch { 0 => "MAIN", 1 => "SUB", _ => null } : null);
+            TransmitSide: IsConnected ? TransmitVfo switch { 0 => "MAIN", 1 => "SUB", _ => null } : null,
+            MicrophoneGainLevel: IsConnected ? MicrophoneGainLevel : null);
     }
 
     private (int? WidthHz, int? ShiftHz, int? NotchPositionHz, bool? NotchEnabled,
@@ -6797,6 +6999,7 @@ public partial class MainViewModel : ViewModelBase
         "dnr.level" => IsConnected && DigitalNoiseReductionLevel is not null,
         "dLevel" => IsConnected && DLevel is not null,
         "proc.level" => CanAdjustProcessorLevel,
+        "mic.gain" => CanAdjustMicrophoneGain,
         "filter.width" => TryGetActiveReceiverFilterState(out _, out var widthMode, out var widthFilters)
             && GetSupportedReceiverFilterWidthCodes(widthMode).Length > 1
             && Array.IndexOf(GetSupportedReceiverFilterWidthCodes(widthMode), widthFilters.WidthCode) >= 0,
@@ -6828,10 +7031,20 @@ public partial class MainViewModel : ViewModelBase
             _encoderOverrideDeadlineTimestamp = Stopwatch.GetTimestamp()
                 + Stopwatch.Frequency * _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
         }
+        if (previousFunction == "mic.gain" && function != "mic.gain")
+        {
+            CancelPendingMicrophoneGainRefresh();
+            CancelPendingMicrophoneGainAdjustment();
+        }
         if (IsFilterOverrideFunction(previousFunction) && !IsFilterOverrideFunction(function))
             PublishFilterOverrideEnded(previousFunction);
         if (IsFilterOverrideFunction(function))
             PublishFilterOverrideOsd(function);
+        if (function == "mic.gain")
+        {
+            PublishMicrophoneGainOsd();
+            StartMicrophoneGainRefresh();
+        }
         _encoderOverrideTimer.Start();
         RefreshEncoderDial(IsGlobalKeyPressed);
         PublishEncoderFunctionChanged();
@@ -6848,6 +7061,11 @@ public partial class MainViewModel : ViewModelBase
             previousFunction = _encoderOverrideFunction;
             _encoderOverrideFunction = null;
             _encoderOverrideDeadlineTimestamp = 0;
+        }
+        if (previousFunction == "mic.gain")
+        {
+            CancelPendingMicrophoneGainRefresh();
+            CancelPendingMicrophoneGainAdjustment();
         }
         PublishFilterOverrideEnded(previousFunction);
         _encoderOverrideTimer.Stop();
@@ -6898,6 +7116,11 @@ public partial class MainViewModel : ViewModelBase
         }
         if (shouldClear)
         {
+            if (endedFunction == "mic.gain")
+            {
+                CancelPendingMicrophoneGainRefresh();
+                CancelPendingMicrophoneGainAdjustment();
+            }
             PublishFilterOverrideEnded(endedFunction);
             _encoderOverrideTimer.Stop();
             RefreshEncoderDial(IsGlobalKeyPressed);
@@ -6915,6 +7138,16 @@ public partial class MainViewModel : ViewModelBase
         var sequence = ++_encoderOsdSequence;
         EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(
             EncoderAction.Normal, function, 0, DLevel, sequence));
+    }
+
+    private void PublishMicrophoneGainOsd()
+    {
+        if (!EncoderOsdEnabled)
+            return;
+
+        var sequence = ++_encoderOsdSequence;
+        EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(
+            EncoderAction.Normal, "mic.gain", 0, DLevel, sequence));
     }
 
     private void PublishFilterOverrideEnded(string? function)
@@ -7260,6 +7493,15 @@ public partial class MainViewModel : ViewModelBase
         if (value is not (>= 0 and <= 100)) CancelPendingProcessorAdjustment();
         CancelEncoderOverrideIfUnavailable();
         PublishRadioApiStateChanged();
+    }
+
+    partial void OnMicrophoneGainLevelChanged(int? value)
+    {
+        if (value is not (>= 0 and <= 100)) CancelPendingMicrophoneGainAdjustment();
+        CancelEncoderOverrideIfUnavailable();
+        PublishRadioApiStateChanged();
+        if (GetActiveEncoderOverrideFunction() == "mic.gain")
+            PublishMicrophoneGainOsd();
     }
 
     partial void OnProcessorEnabledChanged(bool? value)

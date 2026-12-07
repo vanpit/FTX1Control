@@ -144,6 +144,7 @@ internal static class RadioApiProtocol
         if (previous.DigitalNoiseReductionEnabled != current.DigitalNoiseReductionEnabled) changed.Add("digitalNoiseReductionEnabled", current.DigitalNoiseReductionEnabled);
         if (previous.DLevel != current.DLevel) changed.Add("dLevel", current.DLevel);
         if (previous.ProcessorLevel != current.ProcessorLevel) changed.Add("processorLevel", current.ProcessorLevel);
+        if (previous.MicrophoneGainLevel != current.MicrophoneGainLevel) changed.Add("microphoneGainLevel", current.MicrophoneGainLevel);
         if (previous.ProcessorEnabled != current.ProcessorEnabled) changed.Add("processorEnabled", current.ProcessorEnabled);
         if (previous.FilterWidthHz != current.FilterWidthHz) changed.Add("filterWidthHz", current.FilterWidthHz);
         if (previous.FilterShiftHz != current.FilterShiftHz) changed.Add("filterShiftHz", current.FilterShiftHz);

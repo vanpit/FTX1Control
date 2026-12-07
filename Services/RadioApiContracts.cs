@@ -42,7 +42,8 @@ internal sealed record RadioApiState(
     int? ContourPositionHz = null,
     bool? ContourEnabled = null,
     decimal? ContourLevelDb = null,
-    string? TransmitSide = null);
+    string? TransmitSide = null,
+    int? MicrophoneGainLevel = null);
 
 internal sealed record RadioVfoApiState(
     int? FrequencyHz,
@@ -86,6 +87,8 @@ internal static class RadioEncoderFunctions
         new("dLevel", "D-LEVEL", "Receiver", false, "dLevel", "D-LEVEL", "dB"),
         new("proc.level", "Speech Processor Level", "Encoder Override", false, "processorLevel", "PROC",
             EnabledParameter: "processorEnabled", Presentation: new(0, 100, "percent", "%", "ascending")),
+        new("mic.gain", "MIC GAIN", "Encoder Override", false, "microphoneGainLevel", "MIC GAIN",
+            Presentation: new(0, 100, "percent", "%", "ascending")),
         new("filter.width", "Filter bandwidth", "Encoder Override", false, "filterWidthHz", "WIDTH", "Hz"),
         new("filter.shift", "Filter shift", "Encoder Override", false, "filterShiftHz", "SHIFT", "Hz"),
         new("filter.notch", "Manual NOTCH position", "Encoder Override", false, "notchPositionHz", "NOTCH", "Hz",

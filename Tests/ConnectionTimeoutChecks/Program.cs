@@ -857,11 +857,32 @@ if (args.Contains("--encoder-osd-only"))
         overrideField.SetValue(model, null);
         model.IsConnected = true;
         model.TransmitVfo = 0;
+        model.MicrophoneGainLevel = 42;
+        var encoderActionType = typeof(MainViewModel).GetNestedType("EncoderAction", BindingFlags.NonPublic)!;
+        var createContent = typeof(MainViewModel).GetMethod("CreateEncoderOsdContent", PrivateInstance)!;
+        var microphoneGainContent = createContent.Invoke(model, new object?[]
+        {
+            Enum.Parse(encoderActionType, "Normal"), "mic.gain", 0, null, 999L, false
+        })!;
+        var microphoneGainValue = microphoneGainContent.GetType().GetProperty("Value")!.GetValue(microphoneGainContent)!;
+        Assert((string)microphoneGainContent.GetType().GetProperty("FunctionName")!.GetValue(microphoneGainContent)! == "MIC GAIN"
+            && (string)microphoneGainValue.GetType().GetProperty("Text")!.GetValue(microphoneGainValue)! == "42"
+            && (string)microphoneGainValue.GetType().GetProperty("Unit")!.GetValue(microphoneGainValue)! == "%",
+            "MIC GAIN OSD did not show the raw 0-100 value as a percentage.");
         var activate = typeof(MainViewModel).GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
         var outcome = activate.Invoke(model, new object[] { "pinnedFrequency.select" })!;
         Assert((bool)outcome.GetType().GetProperty("Success")!.GetValue(outcome)!, "API override activation failed.");
         Turn();
         Assert(names[^1] == "Pinned frequencies", "The API override was not reflected in the OSD.");
+        var microphoneGainOutcome = activate.Invoke(model, new object[] { "mic.gain" })!;
+        Assert((bool)microphoneGainOutcome.GetType().GetProperty("Success")!.GetValue(microphoneGainOutcome)!,
+            "MIC GAIN API override activation failed.");
+        var applyAutoInformation = typeof(MainViewModel).GetMethod("ApplyAutoInformation", PrivateInstance)!;
+        applyAutoInformation.Invoke(model, new object[] { "MG059" });
+        Assert(model.MicrophoneGainLevel == 59,
+            $"A radio MIC GAIN Auto Information frame did not update the model: {model.MicrophoneGainLevel}.");
+        Assert(names[^1] == "MIC GAIN" && values[^1] == "59" && units[^1] == "%",
+            $"A radio MIC GAIN Auto Information frame did not update the active OSD value: {names[^1]} / {values[^1]} / {units[^1]}.");
         var shortcutRequest = typeof(MainViewModel).GetMethod("RequestTuningOsd", PrivateInstance)!;
         var frequencyBeforeShortcut = mainFrequencyField.GetValue(model);
         var overrideBeforeShortcut = overrideField.GetValue(model);

@@ -552,6 +552,17 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
+    public int ReadMicrophoneGain()
+    {
+        lock (_sync)
+        {
+            var response = Query("MG;", dispatchResponse: message => TryParseMicrophoneGain(message, out _));
+            if (!TryParseMicrophoneGain(response, out var level))
+                throw new InvalidDataException($"Nieoczekiwana odpowiedź CAT wzmocnienia mikrofonu: {response};");
+            return level;
+        }
+    }
+
     public void RequestProcessorEnabled()
     {
         lock (_sync)
@@ -571,6 +582,15 @@ public sealed class CatSerialConnection : IDisposable
             && level is >= 0 and <= 100;
     }
 
+    public static bool TryParseMicrophoneGain(string response, out int level)
+    {
+        level = 0;
+        return response.Length == 5
+            && response.StartsWith("MG", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(response.AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out level)
+            && level is >= 0 and <= 100;
+    }
+
     public static bool TryParseProcessorEnabled(string response, out bool enabled)
     {
         enabled = false;
@@ -579,6 +599,17 @@ public sealed class CatSerialConnection : IDisposable
             return false;
         enabled = response[3] is '1' or '2';
         return true;
+    }
+
+    public void SetMicrophoneGain(int level)
+    {
+        if (level is < 0 or > 100)
+            throw new ArgumentOutOfRangeException(nameof(level), "MIC GAIN must be between 0 and 100.");
+
+        lock (_sync)
+        {
+            WriteFrame(GetOpenPort(), $"MG{level:D3};");
+        }
     }
 
     public void SetProcessorLevel(int level)

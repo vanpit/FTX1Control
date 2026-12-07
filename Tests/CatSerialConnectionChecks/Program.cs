@@ -1034,6 +1034,39 @@ foreach (var sendDatagram in new[] { false, true })
     {
         port.AfterWrite = frame =>
         {
+            if (frame == "MG;") _ = port.Inject("MG042;");
+        };
+        Assert(await Task.Run(connection.ReadMicrophoneGain) == 42,
+            "MIC GAIN readback did not return the radio's current value.");
+        await WaitFor(() => { lock (received) return received.Contains("MG042"); });
+        Assert(CatSerialConnection.TryParseMicrophoneGain("MG000", out var minimum) && minimum == 0
+            && CatSerialConnection.TryParseMicrophoneGain("MG100", out var maximum) && maximum == 100
+            && !CatSerialConnection.TryParseMicrophoneGain("MG101", out _)
+            && !CatSerialConnection.TryParseMicrophoneGain("MG-01", out _)
+            && !CatSerialConnection.TryParseMicrophoneGain("MG42", out _),
+            "MIC GAIN parsing did not validate the documented format and bounds.");
+        connection.SetMicrophoneGain(0);
+        connection.SetMicrophoneGain(43);
+        connection.SetMicrophoneGain(100);
+        Assert(port.Writes.TakeLast(3).SequenceEqual(new[] { "MG000;", "MG043;", "MG100;" })
+            && !port.Writes.Any(frame => frame.StartsWith("MX", StringComparison.Ordinal)),
+            "MIC GAIN writes used incorrect CAT frames or changed transmit state.");
+        var writesBeforeInvalid = port.Writes.Length;
+        foreach (var invalid in new[] { -1, 101 })
+        {
+            try { connection.SetMicrophoneGain(invalid); throw new InvalidOperationException("Invalid MIC GAIN accepted."); }
+            catch (ArgumentOutOfRangeException) { }
+        }
+        Assert(port.Writes.Length == writesBeforeInvalid, "An invalid MIC GAIN setting sent a CAT command.");
+    }
+}
+
+{
+    var (connection, port, received) = Create();
+    using (connection)
+    {
+        port.AfterWrite = frame =>
+        {
             if (frame == "PL;") _ = port.Inject("PL000;PL100;");
             if (frame == "PR0;") _ = port.Inject("PR00;PR01;PR02;");
         };
