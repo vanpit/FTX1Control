@@ -621,6 +621,21 @@ displayed state changes only upon a valid `PR1` Auto Information frame. A
 subsequent toggle is rejected while confirmation is outstanding. This command
 does not change PROC or individual equalizer bands.
 
+### 5.4.3 ANT TUNE
+
+`antenna.tune` takes no value and requests one antenna-tuning operation:
+
+```json
+{"type":"command","protocolVersion":"1.0","requestId":"antenna-tune-1","command":"antenna.tune"}
+```
+
+The command is available only while connected, not transmitting, and with a
+known positive transmit-VFO frequency at or below 30 MHz. It uses the same
+guarded CAT operation path as the application's ANT TUNE button and sends
+CAT `AC103;`.
+Accepted commands receive a `response` with `data.status` equal to `"accepted"`
+and then a terminal `command.result`. There is no tuning-state polling.
+
 ### 5.5 Set configured transmit power
 
 ```json
@@ -712,6 +727,8 @@ Version 1 error codes are:
 | `power_limit_exceeded` | Value exceeds the currently applicable radio limit or required limit data is unavailable. |
 | `radio_busy` | The existing application control path cannot safely start the operation now. |
 | `radio_transmitting` | The transmit side cannot be changed while transmitting. |
+| `function_unavailable` | The requested command is not available for the current radio state. |
+| `antenna_tune_failed` | The antenna-tuning CAT operation failed. |
 | `radio_communication_error` | CAT communication failed while setting or reading radio state. |
 | `confirmation_timeout` | CAT did not return the required command confirmation or VFO refresh in time. |
 | `power_not_applied` | CAT readback succeeded but reported a different configured power. |

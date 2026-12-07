@@ -39,6 +39,7 @@ internal static class Program
         await VerifyInitialState(first, 20);
         await VerifyCommandsAndStateChanges(first);
         await VerifySplitAndSwapCommands(first, controller);
+        await VerifyAntennaTuneCommand(first, controller);
         await VerifyFilterToggleCommands(first, controller);
         await VerifyEncoderOverrideCommands(first, controller);
         await VerifyRadioPowerLimit(first, controller);
@@ -322,6 +323,25 @@ internal static class Program
         using var invalid = await ReceiveAsync(client);
         Assert(GetString(invalid.RootElement, "error", "code") == "invalid_value",
             "split.set accepted a non-boolean value.");
+    }
+
+    private static async Task VerifyAntennaTuneCommand(ClientWebSocket client, FakeRadioController controller)
+    {
+        await SendAsync(client,
+            "{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"antenna-tune\",\"command\":\"antenna.tune\"}");
+        using (var accepted = await ReceiveAsync(client))
+        {
+            Assert(GetString(accepted.RootElement, "type") == "response"
+                && accepted.RootElement.GetProperty("success").GetBoolean(),
+                "ANT TUNE was not accepted.");
+        }
+
+        using var result = await ReceiveAsync(client);
+        Assert(GetString(result.RootElement, "type") == "command.result"
+            && result.RootElement.GetProperty("success").GetBoolean(),
+            "ANT TUNE did not complete successfully.");
+        Assert(controller.AntennaTuneCommandCount == 1,
+            "A single ANT TUNE request did not dispatch exactly one operation.");
     }
 
     private static async Task VerifySplitCommand(
@@ -1074,6 +1094,7 @@ internal static class Program
 
         public RadioApiState State { get; private set; } = initialState;
         public bool IgnoreSplitCommands { get; set; }
+        public int AntennaTuneCommandCount { get; private set; }
 
         public Task<RadioApiState> GetStateAsync() => Task.FromResult(State);
 
@@ -1092,6 +1113,18 @@ internal static class Program
             SetState(State with { TxPowerWatts = watts });
             return Task.FromResult(new RadioApiCommandStart(true,
                 Completion: Task.FromResult(new RadioApiCommandOutcome(true, watts))));
+        }
+
+        public Task<RadioApiCommandStart> StartAntennaTuningAsync()
+        {
+            if (!State.RadioConnected)
+            {
+                return Task.FromResult(new RadioApiCommandStart(false, "radio_disconnected", "No radio connection."));
+            }
+
+            AntennaTuneCommandCount++;
+            return Task.FromResult(new RadioApiCommandStart(true,
+                Completion: Task.FromResult(new RadioApiCommandOutcome(true))));
         }
 
         public Task<RadioApiCommandStart> StartSetSplitAsync(bool isSplit)

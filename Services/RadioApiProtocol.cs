@@ -446,6 +446,11 @@ internal static class RadioApiProtocol
             return await StartCommandAsync(requestId, command, controller.StartToggleTransmitSideAsync);
         }
 
+        if (command == "antenna.tune")
+        {
+            return await StartCommandAsync(requestId, command, controller.StartAntennaTuningAsync);
+        }
+
         if (command != "tx.power.set")
         {
             return Error(requestId, "unsupported_command", $"Command '{command}' is not supported.");

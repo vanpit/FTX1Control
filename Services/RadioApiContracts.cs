@@ -132,6 +132,9 @@ internal interface IRadioApiController
 
     Task<RadioApiCommandStart> StartSetTxPowerAsync(int watts);
 
+    Task<RadioApiCommandStart> StartAntennaTuningAsync() =>
+        Task.FromResult(new RadioApiCommandStart(false, "unsupported_command", "Antenna tuning is not supported."));
+
     Task<RadioApiCommandStart> StartSetSplitAsync(bool isSplit) =>
         Task.FromResult(new RadioApiCommandStart(false, "unsupported_command", "SPLIT control is not supported."));
 

@@ -7945,6 +7945,9 @@ public partial class MainViewModel : ViewModelBase
         public async Task<RadioApiCommandStart> StartSetTxPowerAsync(int watts) =>
             await Dispatcher.UIThread.InvokeAsync(() => owner.StartSetRfPowerFromApi(watts));
 
+        public async Task<RadioApiCommandStart> StartAntennaTuningAsync() =>
+            await Dispatcher.UIThread.InvokeAsync(owner.StartAntennaTuningFromApi);
+
         public async Task<RadioApiCommandStart> StartSetSplitAsync(bool isSplit) =>
             await Dispatcher.UIThread.InvokeAsync(() => owner.StartSetSplitFromApi(isSplit));
 
@@ -8051,17 +8054,44 @@ public partial class MainViewModel : ViewModelBase
     [RelayCommand(CanExecute = nameof(CanTuneAntenna))]
     private async Task StartAntennaTuningAsync()
     {
+        await StartAntennaTuningOperationAsync();
+    }
+
+    private RadioApiCommandStart StartAntennaTuningFromApi()
+    {
+        if (_isDisposed || !IsConnected)
+        {
+            return new RadioApiCommandStart(false, "radio_disconnected",
+                "The radio is not connected; the command was not queued.");
+        }
+
+        if (!CanTuneAntenna)
+        {
+            return new RadioApiCommandStart(false, "function_unavailable",
+                "Antenna tuning is unavailable for the current radio state.");
+        }
+
+        return new RadioApiCommandStart(true, Completion: StartAntennaTuningOperationAsync());
+    }
+
+    private async Task<RadioApiCommandOutcome> StartAntennaTuningOperationAsync()
+    {
         try
         {
             await RunCatAsync(_cat.StartAntennaTuning);
             StatusMessage = string.Empty;
+            return new RadioApiCommandOutcome(true);
         }
         catch (OperationCanceledException)
         {
+            return new RadioApiCommandOutcome(false, ErrorCode: "radio_disconnected",
+                ErrorMessage: "Antenna tuning was cancelled because the radio connection ended.");
         }
         catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException or UnauthorizedAccessException)
         {
-            SetStatusError($"Nie udało się uruchomić strojenia anteny: {exception.Message}");
+            var message = $"Nie udało się uruchomić strojenia anteny: {exception.Message}";
+            SetStatusError(message);
+            return new RadioApiCommandOutcome(false, ErrorCode: "antenna_tune_failed", ErrorMessage: message);
         }
     }
 
