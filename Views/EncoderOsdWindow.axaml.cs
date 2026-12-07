@@ -67,13 +67,18 @@ internal sealed partial class EncoderOsdWindow : Window
         TuningContent.IsVisible = false;
         Height = 116;
         resizeToContent |= !string.Equals(FunctionName.Text, content.FunctionName, StringComparison.Ordinal);
+        resizeToContent |= content.Value.Kind == EncoderOsdValueKind.PinnedFrequency
+            && (!string.Equals(ValueText.Text, content.Value.Text, StringComparison.Ordinal)
+                || !string.Equals(UnitText.Text, content.Value.Unit, StringComparison.Ordinal));
         FunctionName.Text = content.FunctionName;
         ValueText.Text = content.Value.Text;
         UnitText.Text = content.Value.Unit;
         var primaryScreen = Screens.Primary;
         var maximumWidth = primaryScreen is null
             ? 650
-            : Math.Max(280, Math.Min(650, primaryScreen.WorkingArea.Width / primaryScreen.Scaling - 32));
+            : Math.Max(280, content.Value.Kind == EncoderOsdValueKind.PinnedFrequency
+                ? primaryScreen.WorkingArea.Width / primaryScreen.Scaling - 32
+                : Math.Min(650, primaryScreen.WorkingArea.Width / primaryScreen.Scaling - 32));
         if (resizeToContent)
         {
             ConfigureContentWidths(maximumWidth);

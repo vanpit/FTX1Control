@@ -16,6 +16,7 @@ internal sealed class EncoderOsdService : IDisposable
     private readonly AudioSpectrumService _audio = new();
     private readonly object _pendingContentGate = new();
     private EncoderOsdContent? _pendingContent;
+    private EncoderOsdContent? _pendingFilterOverrideEnd;
     private bool _contentDispatchPending;
     private readonly object _pendingSpectrumGate = new();
     private (float[] Samples, int SampleRate, long SessionId)? _pendingSpectrum;
@@ -58,6 +59,9 @@ internal sealed class EncoderOsdService : IDisposable
     {
         lock (_pendingContentGate)
         {
+            if (content.FilterOverrideEnded
+                && (_pendingFilterOverrideEnd is null || content.Sequence > _pendingFilterOverrideEnd.Sequence))
+                _pendingFilterOverrideEnd = content;
             if (_pendingContent is null || content.Sequence > _pendingContent.Sequence)
                 _pendingContent = content;
             else if (_pendingContent.Sequence == content.Sequence)
@@ -97,12 +101,13 @@ internal sealed class EncoderOsdService : IDisposable
         };
     }
 
-    private void OnEncoderFunctionChanged(string functionName)
+    private void OnEncoderFunctionChanged(string functionName, bool isTuning, long sequence)
     {
         Dispatcher.UIThread.Post(() =>
         {
             if (_disposed || !_model.EncoderOsdEnabled || _filterOverrideActive
-                || _window?.IsVisible != true)
+                || _window?.IsVisible != true || !isTuning || sequence != _lastSequence
+                || _lastContent is not { IsTuning: true, EncoderOverrideFunction: null })
                 return;
 
             _window.SetFunctionName(functionName);
@@ -116,12 +121,18 @@ internal sealed class EncoderOsdService : IDisposable
     private void FlushPendingContent()
     {
         EncoderOsdContent? content;
+        EncoderOsdContent? filterOverrideEnd;
         lock (_pendingContentGate)
         {
             content = _pendingContent;
+            filterOverrideEnd = _pendingFilterOverrideEnd;
             _pendingContent = null;
+            _pendingFilterOverrideEnd = null;
             _contentDispatchPending = false;
         }
+        if (filterOverrideEnd is not null && filterOverrideEnd != content
+            && filterOverrideEnd.Sequence > _lastSequence)
+            Show(filterOverrideEnd);
         if (content is not null)
             Show(content);
     }
@@ -171,6 +182,11 @@ internal sealed class EncoderOsdService : IDisposable
                 _window = new EncoderOsdWindow();
                 Trace.TraceInformation("Encoder OSD window and spectrum component created.");
             }
+            var resizeToContent = !_window.IsVisible || _lastContent is null
+                || _lastContent.IsTuning != content.IsTuning
+                || !string.Equals(_lastContent.FunctionName, content.FunctionName, StringComparison.Ordinal)
+                || !string.Equals(_lastContent.EncoderAction, content.EncoderAction, StringComparison.Ordinal)
+                || !string.Equals(_lastContent.EncoderOverrideFunction, content.EncoderOverrideFunction, StringComparison.Ordinal);
             _lastContent = content;
             _lastTuningContent = content.IsTuning ? content : null;
             if (content.IsTuning)
@@ -182,7 +198,6 @@ internal sealed class EncoderOsdService : IDisposable
                 _audioRefreshTimer.Stop();
                 UpdateAudioDevice();
             }
-            var resizeToContent = !_window.IsVisible;
             _window.SetContent(content, resizeToContent);
             _fadeTimer.Stop();
             if (!_window.IsVisible)
@@ -261,6 +276,7 @@ internal sealed class EncoderOsdService : IDisposable
             if (_pendingContent is not null)
                 _lastSequence = Math.Max(_lastSequence, _pendingContent.Sequence);
             _pendingContent = null;
+            _pendingFilterOverrideEnd = null;
             _contentDispatchPending = false;
         }
         _window.SetPanelVisible(false);

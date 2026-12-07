@@ -74,7 +74,7 @@ public partial class MainViewModel : ViewModelBase
     }
 
     internal event Action<EncoderOsdContent>? EncoderFunctionUsed;
-    internal event Action<string>? EncoderFunctionChanged;
+    internal event Action<string, bool, long>? EncoderFunctionChanged;
     private long _encoderOsdSequence;
 
     internal void RequestTuningOsd()
@@ -6090,14 +6090,17 @@ public partial class MainViewModel : ViewModelBase
         PublishEncoderFunctionChanged();
     }
 
-    private string GetActiveEncoderFunctionDisplayName() =>
-        GetEncoderActionDisplayName(_encoderDialAction,
-            _encoderDialAction == EncoderAction.Normal ? GetActiveEncoderOverrideFunction() : null);
-
     private void PublishEncoderFunctionChanged()
     {
         if (!_isDisposed && EncoderOsdEnabled)
-            EncoderFunctionChanged?.Invoke(GetActiveEncoderFunctionDisplayName());
+        {
+            var overrideFunction = _encoderDialAction == EncoderAction.Normal
+                ? GetActiveEncoderOverrideFunction() : null;
+            EncoderFunctionChanged?.Invoke(
+                GetEncoderActionDisplayName(_encoderDialAction, overrideFunction),
+                overrideFunction is null && IsTuningFunction(_encoderDialAction, null),
+                _encoderOsdSequence);
+        }
     }
 
     private void AdjustEncoderVolume(int vfo, int steps)
@@ -7794,13 +7797,7 @@ public partial class MainViewModel : ViewModelBase
             PublishMicrophoneGainOsd();
             StartMicrophoneGainRefresh();
         }
-        if (function is "agc.mode" or "clar.mode" or "clar.offset" && EncoderOsdEnabled)
-        {
-            var sequence = ++_encoderOsdSequence;
-            EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(
-                EncoderAction.Normal, function, 0, DLevel, sequence));
-        }
-        if (function == "amc.level" && EncoderOsdEnabled)
+        if (!IsFilterOverrideFunction(function) && function != "mic.gain" && EncoderOsdEnabled)
         {
             var sequence = ++_encoderOsdSequence;
             EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(

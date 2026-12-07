@@ -41,14 +41,15 @@ static void Assert(bool condition, string message)
 static object CreateOsdContent(Type assemblyType, string functionName, string value, string unit, long sequence,
     bool isTuning = false, int? frequencyHz = null, char? modeCode = null, bool refreshOnly = false,
     object? filters = null, bool isFilterOverride = false, string? activeFilterParameter = null,
-    bool filterOverrideEnded = false, string? encoderAction = null, string? encoderOverrideFunction = null)
+    bool filterOverrideEnded = false, string? encoderAction = null, string? encoderOverrideFunction = null,
+    string valueKind = "Level")
 {
     var assembly = assemblyType.Assembly;
     var valueType = assembly.GetType("FTX1Control.Services.EncoderOsdValue")!;
     var kindType = assembly.GetType("FTX1Control.Services.EncoderOsdValueKind")!;
     var contentType = assembly.GetType("FTX1Control.Services.EncoderOsdContent")!;
     var valueObject = Activator.CreateInstance(valueType,
-        new[] { (object)value, unit, Enum.Parse(kindType, "Level") })!;
+        new[] { (object)value, unit, Enum.Parse(kindType, valueKind) })!;
     return Activator.CreateInstance(contentType,
         new object?[]
         {
@@ -1451,7 +1452,7 @@ if (args.Contains("--encoder-osd-only"))
     };
     var listener = Delegate.CreateDelegate(usedEvent.EventHandlerType!, capture.Target, capture.Method);
     usedEvent.GetAddMethod(true)!.Invoke(model, new object[] { listener });
-    Action<string> captureFunction = changedFunctionNames.Add;
+    Action<string, bool, long> captureFunction = (name, _, _) => changedFunctionNames.Add(name);
     functionChangedEvent.GetAddMethod(true)!.Invoke(model, new object[] { captureFunction });
     var language = LanguageService.IsEnglish ? 1 : 0;
     void Turn(bool alt = false, bool control = false, bool shift = false, bool other = false) =>
@@ -1837,8 +1838,10 @@ if (args.Contains("--encoder-osd-resize-only"))
     var service = Activator.CreateInstance(serviceType, new object[] { model })!;
     var show = serviceType.GetMethod("Show", PrivateInstance)!;
     var field = serviceType.GetField("_window", PrivateInstance)!;
+    var language = LanguageService.IsEnglish ? 1 : 0;
     try
     {
+        LanguageService.SetLanguage(0, savePreference: false);
         model.TuningSpectrumEnabled = true;
         show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Poziom DNR", "2", "", 1) });
         Dispatcher.UIThread.RunJobs();
@@ -1852,10 +1855,14 @@ if (args.Contains("--encoder-osd-resize-only"))
         Dispatcher.UIThread.RunJobs();
         Assert(window.IsVisible && window.Width == 820 && window.FindControl<Grid>("TuningContent")!.IsVisible,
             "The tuning frame did not become visible.");
-        serviceType.GetMethod("OnEncoderFunctionChanged", PrivateInstance)!
-            .Invoke(service, new object[] { "Poziom DNR" });
-        Dispatcher.UIThread.RunJobs();
-        show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Poziom DNR", "2", "", 3) });
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        model.DigitalNoiseReductionLevel = 2;
+        typeof(MainViewModel).GetField("_encoderOsdSequence", PrivateInstance)!.SetValue(model, 2L);
+        var activate = typeof(MainViewModel).GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
+        var result = activate.Invoke(model, new object[] { "dnr.level" })!;
+        Assert((bool)result.GetType().GetProperty("Success")!.GetValue(result)!,
+            "DNR override activation failed.");
         Dispatcher.UIThread.RunJobs();
         window.UpdateLayout();
         var functionName = window.FindControl<TextBlock>("FunctionName")!;
@@ -1870,12 +1877,86 @@ if (args.Contains("--encoder-osd-resize-only"))
             && functionName.TextLayout.TextLines.All(line => !line.HasCollapsed)
             && valueText.TextLayout.TextLines.All(line => !line.HasCollapsed),
             "Switching from the tuning frame did not resize and recenter the standard OSD.");
-        show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Poziom DNR", "3", "", 4) });
+        var deadline = (long)serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!.GetValue(service)!;
+        typeof(MainViewModel).GetField("_encoderOverrideDeadlineTimestamp", PrivateInstance)!.SetValue(model, 0L);
+        typeof(MainViewModel).GetMethod("ExpireEncoderOverrideIfNeeded", PrivateInstance)!.Invoke(model, null);
         Dispatcher.UIThread.RunJobs();
-        Assert(window.Width == dnrWidth, "Changing the standard OSD value resized the frame after a layout switch.");
+        Assert(functionName.Text == "Poziom DNR"
+            && (long)serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!.GetValue(service)! == deadline,
+            "Ending a standard override changed its visible title or timeout.");
+        result = activate.Invoke(model, new object[] { "pinnedFrequency.select" })!;
+        Assert((bool)result.GetType().GetProperty("Success")!.GetValue(result)!,
+            "Pinned frequency override activation failed.");
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        Assert(window.IsVisible && window.Width > dnrWidth && functionName.Text == "Przypięte częstotliwości"
+            && functionName.TextLayout.TextLines.All(line => !line.HasCollapsed)
+            && valueText.TextLayout.TextLines.All(line => !line.HasCollapsed),
+            "Switching directly to pinned frequencies did not resize the standard OSD.");
+
+        var sequenceField = typeof(MainViewModel).GetField("_encoderOsdSequence", PrivateInstance)!;
+        var sequence = (long)sequenceField.GetValue(model)!;
+        object Pin(string value, long seq, bool refreshOnly = false) =>
+            CreateOsdContent(typeof(MainViewModel), "Przypięte częstotliwości", value, "", seq,
+                refreshOnly: refreshOnly, encoderAction: "Normal",
+                encoderOverrideFunction: "pinnedFrequency.select", valueKind: "PinnedFrequency");
+        show.Invoke(service, new[] { Pin("A", ++sequence) });
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        var shortWidth = window.Width;
+        show.Invoke(service, new[] { Pin("SP1234567890ABC", ++sequence) });
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        var longWidth = window.Width;
+        Assert(longWidth > shortWidth && valueText.Text == "SP1234567890ABC"
+            && functionName.TextLayout.TextLines.All(line => !line.HasCollapsed)
+            && valueText.TextLayout.TextLines.All(line => !line.HasCollapsed)
+            && window.Position == new PixelPoint(
+                screen.WorkingArea.X + (int)Math.Round((screen.WorkingArea.Width - longWidth * screen.Scaling) / 2),
+                screen.WorkingArea.Bottom - (int)Math.Round(128 * screen.Scaling)),
+            $"A longer pinned callsign did not resize and recenter without clipping: "
+            + $"short={shortWidth}, long={longWidth}, value={valueText.Text}, "
+            + $"functionCollapsed={functionName.TextLayout.TextLines.Any(line => line.HasCollapsed)}, "
+            + $"valueCollapsed={valueText.TextLayout.TextLines.Any(line => line.HasCollapsed)}, position={window.Position}.");
+        var pinDeadline = (long)serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!.GetValue(service)!;
+        show.Invoke(service, new[] { Pin("A", sequence, refreshOnly: true) });
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        Assert(window.Width == shortWidth && valueText.Text == "A"
+            && (long)serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!.GetValue(service)! == pinDeadline,
+            "A shorter pinned callsign refresh did not resize the OSD or changed its timeout.");
+        show.Invoke(service, new[] { Pin("SP1234567890ABC", sequence, refreshOnly: true) });
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        Assert(window.Width == longWidth && valueText.TextLayout.TextLines.All(line => !line.HasCollapsed)
+            && (long)serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!.GetValue(service)! == pinDeadline,
+            "A longer pinned callsign refresh did not resize the OSD or changed its timeout.");
+        show.Invoke(service, new[] { Pin(new string('W', 500), sequence, refreshOnly: true) });
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.Width <= Math.Max(280, screen.WorkingArea.Width / screen.Scaling - 32),
+            "The pinned frequency OSD grew beyond the available screen width.");
+        sequenceField.SetValue(model, sequence);
+
+        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        typeof(MainViewModel).GetField("_mainFilterState", PrivateInstance)!.SetValue(model,
+            new ReceiverFilterCatState(20, 200, false, 1950, true, 2500, -15m, 7));
+        result = activate.Invoke(model, new object[] { "filter.width" })!;
+        Assert((bool)result.GetType().GetProperty("Success")!.GetValue(result)!,
+            "Filter override activation failed.");
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.FindControl<Grid>("TuningContent")!.IsVisible,
+            "The filter override did not show the tuning layout.");
+        result = activate.Invoke(model, new object[] { "dnr.level" })!;
+        Assert((bool)result.GetType().GetProperty("Success")!.GetValue(result)!,
+            "DNR activation after filter override failed.");
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible && window.FindControl<Grid>("StandardContent")!.IsVisible
+            && functionName.Text == "Poziom DNR" && valueText.Text == "2",
+            "A queued filter override end prevented switching immediately to DNR.");
     }
     finally
     {
+        LanguageService.SetLanguage(language, savePreference: false);
         ((IDisposable)service).Dispose();
         model.Dispose();
     }
@@ -1919,6 +2000,7 @@ if (args.Contains("--encoder-osd-race-only"))
 
         var updateDial = typeof(MainViewModel).GetMethod("UpdateEncoderDial", PrivateInstance)!;
         var modifiers = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
+        typeof(MainViewModel).GetField("_encoderOsdSequence", PrivateInstance)!.SetValue(model, 1L);
         updateDial.Invoke(model, new[] { Enum.ToObject(modifiers, 2), (object)false });
         Dispatcher.UIThread.RunJobs();
         enqueue.Invoke(service, new[]
@@ -2090,21 +2172,18 @@ if (args.Contains("--encoder-osd-native-only"))
         CheckLabel("Poziom DNR", "2");
         var idleDeadline = (long)serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!.GetValue(service)!;
         serviceType.GetMethod("OnEncoderFunctionChanged", PrivateInstance)!
-            .Invoke(service, new object[] { "Strojenie szybkie" });
+            .Invoke(service, new object[] { "Strojenie szybkie", true, 1L });
         Dispatcher.UIThread.RunJobs();
-        Assert(functionName.Text == "Strojenie szybkie" && valueText.Text == "2"
+        Assert(functionName.Text == "Poziom DNR" && valueText.Text == "2"
             && (long)serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!.GetValue(service)! == idleDeadline,
-            "A modifier function update changed OSD values or restarted its visibility timeout.");
+            "A tuning modifier update changed an unrelated standard OSD or restarted its timeout.");
         show.Invoke(service, new[]
         {
             CreateOsdContent(typeof(MainViewModel), "Strojenie", "3", string.Empty, 1, refreshOnly: true)
         });
         Dispatcher.UIThread.RunJobs();
-        Assert(functionName.Text == "Strojenie szybkie" && valueText.Text == "3",
+        Assert(functionName.Text == "Poziom DNR" && valueText.Text == "3",
             "A parameter-only refresh overwrote the current modifier function.");
-        serviceType.GetMethod("OnEncoderFunctionChanged", PrivateInstance)!
-            .Invoke(service, new object[] { "Poziom DNR" });
-        Dispatcher.UIThread.RunJobs();
         var handle = window.TryGetPlatformHandle()!.Handle;
         var style = OsdNativeChecks.GetWindowLongPtr(handle, -20).ToInt64();
         Assert((style & 0x080800A8) == 0x080800A8 && (style & 0x40000) == 0,
