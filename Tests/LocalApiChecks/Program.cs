@@ -410,6 +410,55 @@ internal static class Program
         Assert(GetString(levelUpdate.RootElement, "type") == "state.changed"
             && levelData.GetProperty("contourLevelDb").GetDecimal() == -15m,
             "The CONTOUR level was not included in its state-change notification.");
+
+        controller.SetState(controller.State with { DnfEnabled = false, AgcMode = "AUTO" });
+        using (var update = await ReceiveAsync(client))
+        {
+            var data = update.RootElement.GetProperty("data");
+            Assert(!data.GetProperty("dnfEnabled").GetBoolean() && GetString(data, "agcMode") == "AUTO",
+                "DNF/AGC state was not broadcast.");
+        }
+        await SendAsync(client,
+            "{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"dnf-1\",\"command\":\"filter.dnf.toggle\"}");
+        var dnfChanged = false;
+        var completed = false;
+        while (!completed)
+        {
+            using var message = await ReceiveAsync(client);
+            var root = message.RootElement;
+            if (GetString(root, "type") == "state.changed")
+                dnfChanged = root.GetProperty("data").GetProperty("dnfEnabled").GetBoolean();
+            if (GetString(root, "type") == "command.result")
+            {
+                Assert(root.GetProperty("success").GetBoolean(), "DNF toggle failed.");
+                completed = true;
+            }
+        }
+        Assert(dnfChanged, "DNF toggle did not broadcast the confirmed state.");
+        controller.SetState(controller.State with { AmcLevel = 50, MicrophoneEqualizerEnabled = false });
+        using (var update = await ReceiveAsync(client))
+        {
+            var data = update.RootElement.GetProperty("data");
+            Assert(GetInt(data, "amcLevel") == 50 && !data.GetProperty("microphoneEqualizerEnabled").GetBoolean(),
+                "AMC/MIC EQ state was not broadcast.");
+        }
+        await SendAsync(client,
+            "{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"mic-eq-1\",\"command\":\"mic.eq.toggle\"}");
+        var eqChanged = false;
+        completed = false;
+        while (!completed)
+        {
+            using var message = await ReceiveAsync(client);
+            var root = message.RootElement;
+            if (GetString(root, "type") == "state.changed")
+                eqChanged = root.GetProperty("data").GetProperty("microphoneEqualizerEnabled").GetBoolean();
+            if (GetString(root, "type") == "command.result")
+            {
+                Assert(root.GetProperty("success").GetBoolean(), "MIC EQ toggle failed.");
+                completed = true;
+            }
+        }
+        Assert(eqChanged, "MIC EQ toggle was not routed or broadcast.");
     }
 
     private static async Task VerifyEncoderOverrideCommands(ClientWebSocket client, FakeRadioController controller)
@@ -420,7 +469,7 @@ internal static class Program
         {
             Assert(functions.RootElement.GetProperty("success").GetBoolean(),
                 "Encoder capability discovery failed.");
-            Assert(functions.RootElement.GetProperty("data").GetProperty("functions").GetArrayLength() == 17,
+            Assert(functions.RootElement.GetProperty("data").GetProperty("functions").GetArrayLength() == 19,
                 "Encoder capability discovery did not return all functions.");
             var mappings = new Dictionary<string, string>
             {
@@ -430,7 +479,7 @@ internal static class Program
                 ["sub.squelch"] = "subSquelchLevel", ["nb.level"] = "noiseBlankerLevel",
                 ["dnr.level"] = "digitalNoiseReductionLevel", ["dLevel"] = "dLevel",
                 ["pinnedFrequency.select"] = "pinnedFrequencyValue", ["proc.level"] = "processorLevel",
-                ["mic.gain"] = "microphoneGainLevel",
+                ["mic.gain"] = "microphoneGainLevel", ["agc.mode"] = "agcMode", ["amc.level"] = "amcLevel",
                 ["filter.width"] = "filterWidthHz", ["filter.shift"] = "filterShiftHz",
                 ["filter.notch"] = "notchPositionHz", ["filter.contour"] = "contourPositionHz"
             };
@@ -1077,6 +1126,24 @@ internal static class Program
 
         public Task<RadioApiCommandStart> StartToggleContourAsync() =>
             StartToggleFilterAsync(notch: false);
+
+        public Task<RadioApiCommandStart> StartToggleDnfAsync()
+        {
+            if (!State.RadioConnected || State.DnfEnabled is not bool enabled)
+                return Task.FromResult(new RadioApiCommandStart(false, "function_unavailable", "DNF is unknown."));
+            SetState(State with { DnfEnabled = !enabled });
+            return Task.FromResult(new RadioApiCommandStart(true,
+                Completion: Task.FromResult(new RadioApiCommandOutcome(true))));
+        }
+
+        public Task<RadioApiCommandStart> StartToggleMicrophoneEqualizerAsync()
+        {
+            if (!State.RadioConnected || State.MicrophoneEqualizerEnabled is not bool enabled)
+                return Task.FromResult(new RadioApiCommandStart(false, "function_unavailable", "MIC EQ is unknown."));
+            SetState(State with { MicrophoneEqualizerEnabled = !enabled });
+            return Task.FromResult(new RadioApiCommandStart(true,
+                Completion: Task.FromResult(new RadioApiCommandOutcome(true))));
+        }
 
         private Task<RadioApiCommandStart> StartToggleFilterAsync(bool notch)
         {

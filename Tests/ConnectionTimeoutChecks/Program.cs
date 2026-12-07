@@ -58,6 +58,449 @@ static object CreateOsdContent(Type assemblyType, string functionName, string va
         })!;
 }
 
+if (args.Contains("--amc-mic-eq-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    using var cancellation = new CancellationTokenSource();
+    var writes = new ConcurrentQueue<string>();
+    type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+    type.GetField("_setAmcLevel", PrivateInstance)!.SetValue(model, (Action<int>)(value => writes.Enqueue($"AO{value:D3};")));
+    type.GetField("_setMicrophoneEqualizerEnabled", PrivateInstance)!.SetValue(model, (Action<bool>)(value => writes.Enqueue(value ? "PR11;" : "PR10;")));
+    var apply = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
+    var activate = type.GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
+    var rotate = type.GetMethod("TryHandleEncoderOverride", PrivateInstance)!;
+    var toggle = type.GetMethod("StartToggleMicrophoneEqualizerFromApi", PrivateInstance)!;
+    void Receive(string frame) => apply.Invoke(model, new object[] { frame });
+    bool Accepted(object result) => (bool)result.GetType().GetProperty("Accepted")!.GetValue(result)!;
+    void Pump(Func<bool> done)
+    {
+        for (var i = 0; i < 500 && !done(); i++) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(5); }
+        Dispatcher.UIThread.RunJobs();
+        Assert(done(), "CAT operation did not complete.");
+    }
+    void Turn(int steps)
+    {
+        Assert((bool)rotate.Invoke(model, new object[] { steps })!, "AMC override was not active.");
+        Pump(() => !(bool)type.GetField("_amcChangeRunning", PrivateInstance)!.GetValue(model)!);
+    }
+    void Toggle()
+    {
+        var start = toggle.Invoke(model, null)!;
+        Assert(Accepted(start), "MIC EQ toggle was rejected.");
+        var task = (Task)start.GetType().GetProperty("Completion")!.GetValue(start)!;
+        Pump(() => task.IsCompleted);
+    }
+    try
+    {
+        model.IsConnected = true;
+        Assert(model.AmcLevel is null && model.MicrophoneEqualizerEnabled is null
+            && !Accepted(toggle.Invoke(model, null)!) && writes.IsEmpty, "Unknown state triggered a write.");
+        Receive("PR02");
+        Receive("AO001");
+        Receive("PR10");
+        Assert(model.ProcessorEnabled == true && model.MicrophoneEqualizerEnabled == false && model.AmcLevel == 1,
+            "Initialization or PR selector separation failed.");
+        Receive("PR00");
+        Assert(model.ProcessorEnabled == false && model.MicrophoneEqualizerEnabled == false,
+            "PROC OFF changed MIC EQ state.");
+        Receive("PR01");
+        Assert(model.ProcessorEnabled == true && model.MicrophoneEqualizerEnabled == false,
+            "PROC ON changed MIC EQ state.");
+        Receive("AO000");
+        Receive("PR12");
+        Assert(model.AmcLevel == 1 && model.MicrophoneEqualizerEnabled == false && model.ProcessorEnabled == true,
+            "Invalid AI changed a valid state.");
+        var result = activate.Invoke(model, new object[] { "amc.level" })!;
+        Assert((bool)result.GetType().GetProperty("Success")!.GetValue(result)!, "AMC override unavailable.");
+        model.EncoderResolutionDivider = 4;
+        model.TuningEncoderDivider = 16;
+        var actionType = type.GetNestedType("EncoderAction", BindingFlags.NonPublic)!;
+        var normal = Enum.Parse(actionType, "Normal");
+        var divider = type.GetMethod("ApplyEncoderDivider", PrivateInstance)!;
+        Assert((int)divider.Invoke(model, new[] { (object)1, normal, "amc.level" })! == 1,
+            "AMC did not use the basic encoder divider.");
+        var osd = type.GetMethod("CreateEncoderOsdContent", PrivateInstance)!.Invoke(model,
+            new object?[] { normal, "amc.level", 0, null, 1L, false })!;
+        var osdValue = osd.GetType().GetProperty("Value")!.GetValue(osd)!;
+        Assert(Equals(osd.GetType().GetProperty("FunctionName")!.GetValue(osd), "AMC LEVEL")
+            && Equals(osdValue.GetType().GetProperty("Text")!.GetValue(osdValue), "1"),
+            "AMC OSD did not display the name and current level.");
+        Turn(-1);
+        Assert(writes.IsEmpty, "AMC moved below its minimum.");
+        Turn(1);
+        Assert(writes.Last() == "AO002;" && model.AmcLevel == 1, "AMC SET was not one step or optimistically changed state.");
+        Receive("AO002");
+        Turn(-1);
+        Assert(writes.Last() == "AO001;", "AMC decrement failed.");
+        Receive("AO001");
+        Receive("AO100");
+        var before = writes.Count;
+        Turn(1);
+        Assert(writes.Count == before, "AMC moved above its maximum.");
+        Receive("PR10");
+        Toggle();
+        Assert(writes.Last() == "PR11;" && model.MicrophoneEqualizerEnabled == false
+            && !Accepted(toggle.Invoke(model, null)!), "MIC EQ did not await AI confirmation.");
+        Receive("PR10");
+        Assert(model.MicrophoneEqualizerEnabled == false && !Accepted(toggle.Invoke(model, null)!),
+            "An old MIC EQ AI frame incorrectly confirmed ON.");
+        Receive("PR11");
+        Toggle();
+        Assert(writes.Last() == "PR10;" && model.MicrophoneEqualizerEnabled == true
+            && !Accepted(toggle.Invoke(model, null)!), "MIC EQ did not await OFF confirmation.");
+        Receive("PR11");
+        Assert(model.MicrophoneEqualizerEnabled == true && !Accepted(toggle.Invoke(model, null)!),
+            "An old MIC EQ AI frame incorrectly confirmed OFF.");
+        Receive("PR10");
+        Assert(model.ProcessorEnabled == true, "MIC EQ changed PROC.");
+        var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+        gate.Wait();
+        var queued = toggle.Invoke(model, null)!;
+        var queuedCompletion = (Task)queued.GetType().GetProperty("Completion")!.GetValue(queued)!;
+        var beforeExternalChange = writes.Count;
+        Receive("PR11");
+        gate.Release();
+        Pump(() => queuedCompletion.IsCompleted);
+        Assert(writes.Count == beforeExternalChange, "MIC EQ sent a redundant SET after an external change.");
+        Receive("PR10");
+        Receive("AO050");
+        rotate.Invoke(model, new object[] { 1 });
+        rotate.Invoke(model, new object[] { 1 });
+        rotate.Invoke(model, new object[] { 1 });
+        Pump(() => !(bool)type.GetField("_amcChangeRunning", PrivateInstance)!.GetValue(model)!);
+        Assert(writes.Last() == "AO053;", "Rapid AMC steps were not coalesced.");
+        type.GetField("_amcConfirmationDeadline", PrivateInstance)!.SetValue(model, 1L);
+        type.GetMethod("CheckNewSettingConfirmations", PrivateInstance)!.Invoke(model, null);
+        Assert(model.AmcLevel is null && model.StatusMessage.Contains("Auto Information", StringComparison.Ordinal),
+            "Missing AMC confirmation was not diagnosed.");
+        Toggle();
+        type.GetField("_microphoneEqualizerConfirmationDeadline", PrivateInstance)!.SetValue(model, 1L);
+        type.GetMethod("CheckNewSettingConfirmations", PrivateInstance)!.Invoke(model, null);
+        Assert(model.MicrophoneEqualizerEnabled is null && model.StatusMessage.Contains("MIC EQ", StringComparison.Ordinal),
+            "Missing MIC EQ confirmation was not diagnosed.");
+        type.GetMethod("ClearRadioReadings", PrivateInstance)!.Invoke(model, null);
+        Assert(model.AmcLevel is null && model.MicrophoneEqualizerEnabled is null, "Disconnect retained state.");
+        Receive("AO050");
+        Receive("PR11");
+        Assert(model.AmcLevel == 50 && model.MicrophoneEqualizerEnabled == true, "Reconnect AI did not synchronize.");
+        Console.WriteLine("AMC and MIC EQ checks passed.");
+    }
+    finally
+    {
+        cancellation.Cancel();
+        model.Dispose();
+    }
+    return;
+}
+
+if (args.Contains("--dsp-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    using var cancellation = new CancellationTokenSource();
+    var dnf = new[] { false, true };
+    var agc = new[] { 1, 4 };
+    var writes = new ConcurrentQueue<string>();
+    var agcReads = new ConcurrentQueue<int>();
+    var dnfPollReads = new ConcurrentQueue<int>();
+    type.GetField("_subModeCode", PrivateInstance)!.SetValue(model, 'H');
+    type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+    type.GetField("_readDigitalNotchEnabled", PrivateInstance)!.SetValue(model, (Func<int, bool>)(vfo =>
+    {
+        dnfPollReads.Enqueue(vfo);
+        return dnf[vfo];
+    }));
+    type.GetField("_readAgcMode", PrivateInstance)!.SetValue(model, (Func<int, int>)(vfo =>
+    {
+        agcReads.Enqueue(vfo);
+        return agc[vfo];
+    }));
+    type.GetField("_setDigitalNotchEnabled", PrivateInstance)!.SetValue(model, (Action<int, bool>)((vfo, value) =>
+    {
+        dnf[vfo] = value;
+        writes.Enqueue($"BC{vfo}{(value ? 1 : 0)}");
+    }));
+    type.GetField("_setAgcMode", PrivateInstance)!.SetValue(model, (Action<int, int>)((vfo, value) =>
+    {
+        agc[vfo] = value;
+        writes.Enqueue($"GT{vfo}{value}");
+    }));
+    var refresh = type.GetMethod("RefreshDspStatesAsync", PrivateInstance)!;
+    var state = type.GetMethod("GetRadioApiState", PrivateInstance)!;
+    var activate = type.GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
+    var rotate = type.GetMethods(PrivateInstance).Single(method =>
+        method.Name == "TryHandleEncoderOverrideWithFunction" && method.GetParameters().Length == 3);
+    var osdContents = new List<object>();
+    var osdEvent = type.GetEvent("EncoderFunctionUsed", PrivateInstance)!;
+    var osdDelegateType = osdEvent.EventHandlerType!;
+    var osdArgument = Expression.Parameter(osdDelegateType.GetMethod("Invoke")!.GetParameters()[0].ParameterType);
+    var addOsd = Expression.Call(Expression.Constant(osdContents),
+        typeof(List<object>).GetMethod(nameof(List<object>.Add))!, Expression.Convert(osdArgument, typeof(object)));
+    osdEvent.GetAddMethod(true)!.Invoke(model,
+        new object[] { Expression.Lambda(osdDelegateType, addOsd, osdArgument).Compile() });
+    object Snapshot() => state.Invoke(model, null)!;
+    object? Value(object snapshot, string property) => snapshot.GetType().GetProperty(property)!.GetValue(snapshot);
+    async Task Rotate(int steps)
+    {
+        object?[] parameters = { steps, null, null };
+        await Task.Run(async () =>
+        {
+            Assert((bool)rotate.Invoke(model, parameters)!, "AGC encoder override was not active.");
+            if (parameters[2] is Task task) await task.ConfigureAwait(false);
+        }).ConfigureAwait(false);
+    }
+
+    try
+    {
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        Assert(Value(Snapshot(), "DnfEnabled") is null && Value(Snapshot(), "AgcMode") is null,
+            "Unknown DSP state was interpreted as OFF.");
+        var unknownToggle = type.GetMethod("StartToggleDnfFromApi", PrivateInstance)!.Invoke(model, null)!;
+        Assert(!(bool)unknownToggle.GetType().GetProperty("Accepted")!.GetValue(unknownToggle)! && writes.IsEmpty,
+            "An unknown DNF state was treated as OFF and toggled.");
+        await Task.Run(async () => await (Task)refresh.Invoke(model,
+            new object[] { 3, CancellationToken.None })!).ConfigureAwait(false);
+        Assert(Equals(Value(Snapshot(), "DnfEnabled"), false) && Equals(Value(Snapshot(), "AgcMode"), "FAST"),
+            "Initial MAIN DSP state was not synchronized.");
+        Assert(agcReads.SequenceEqual(new[] { 0 }),
+            "The initial refresh queried AGC on the inactive SUB receiver.");
+        var applyAutoInformation = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
+        applyAutoInformation.Invoke(model, new object[] { "GT03" });
+        Assert(Equals(Value(Snapshot(), "AgcMode"), "SLOW"),
+            "AGC Auto Information did not update the inactive override's displayed value.");
+        applyAutoInformation.Invoke(model, new object[] { "GT06" });
+        Assert(Equals(Value(Snapshot(), "AgcMode"), "AUTO"),
+            "An AUTO-SLOW Auto Information frame was not normalized to AUTO.");
+        applyAutoInformation.Invoke(model, new object[] { "GT01" });
+        Assert(agcReads.Count == 1, "AGC Auto Information caused an extra CAT read.");
+        var dnfReadCount = dnfPollReads.Count;
+        applyAutoInformation.Invoke(model, new object[] { "BC01" });
+        Assert(Equals(Value(Snapshot(), "DnfEnabled"), true), "MAIN DNF Auto Information was not applied.");
+        applyAutoInformation.Invoke(model, new object[] { "BC10" });
+        model.TransmitVfo = 1;
+        Assert(Equals(Value(Snapshot(), "DnfEnabled"), false), "SUB DNF Auto Information was not applied independently.");
+        applyAutoInformation.Invoke(model, new object[] { "BC11" });
+        model.TransmitVfo = 0;
+        applyAutoInformation.Invoke(model, new object[] { "BC00" });
+        Assert(Equals(Value(Snapshot(), "DnfEnabled"), false) && dnfPollReads.Count == dnfReadCount,
+            "DNF Auto Information caused a CAT read or changed the wrong receiver.");
+        agcReads.Clear();
+        dnfPollReads.Clear();
+        using (var pollingCancellation = new CancellationTokenSource())
+        {
+            var polling = Task.Run(async () => await (Task)type.GetMethod("PollTransmitMetersAsync", PrivateInstance)!
+                .Invoke(model, new object[] { pollingCancellation.Token })!);
+            await Task.Delay(2600).ConfigureAwait(false);
+            pollingCancellation.Cancel();
+            await polling.WaitAsync(TimeSpan.FromSeconds(4)).ConfigureAwait(false);
+            Assert(dnfPollReads.IsEmpty && agcReads.IsEmpty,
+                "Idle meter polling queried DNF or AGC.");
+        }
+        type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "GT14" });
+        var activation = activate.Invoke(model, new object[] { "agc.mode" })!;
+        Assert((bool)activation.GetType().GetProperty("Success")!.GetValue(activation)!,
+            "AGC override could not be activated.");
+        var activationOsd = osdContents.Last();
+        await Rotate(1);
+        var refreshedOsd = osdContents.Last();
+        var refreshedValue = refreshedOsd.GetType().GetProperty("Value")!.GetValue(refreshedOsd)!;
+        Assert((bool)refreshedOsd.GetType().GetProperty("RefreshOnly")!.GetValue(refreshedOsd)!
+            && Equals(refreshedOsd.GetType().GetProperty("Sequence")!.GetValue(refreshedOsd),
+                activationOsd.GetType().GetProperty("Sequence")!.GetValue(activationOsd))
+            && Equals(refreshedValue.GetType().GetProperty("Text")!.GetValue(refreshedValue), "MID"),
+            "Confirmed AGC changes did not refresh the visible OSD in place.");
+        await Rotate(1);
+        await Rotate(1);
+        await Rotate(1);
+        Assert(agc[0] == 4 && writes.SequenceEqual(new[] { "GT02", "GT03", "GT04" }),
+            "AGC forward steps or upper boundary failed.");
+        await Rotate(-1);
+        await Rotate(-1);
+        await Rotate(-1);
+        await Rotate(-1);
+        await Rotate(-1);
+        Assert(agc[0] == 0 && writes.TakeLast(4).SequenceEqual(new[] { "GT03", "GT02", "GT01", "GT00" }),
+            "AGC reverse steps or lower boundary failed.");
+        model.TransmitVfo = 1;
+        Assert(Equals(Value(Snapshot(), "DnfEnabled"), true) && Equals(Value(Snapshot(), "AgcMode"), "AUTO"),
+            "Switching receivers did not expose independent DSP state.");
+        var switchedOsdValue = osdContents.Last().GetType().GetProperty("Value")!.GetValue(osdContents.Last())!;
+        Assert(Equals(switchedOsdValue.GetType().GetProperty("Text")!.GetValue(switchedOsdValue), "AUTO"),
+            "The AGC OSD did not refresh after switching receivers.");
+        await Rotate(-1);
+        Assert(agc[1] == 3 && agc[0] == 0, "AGC adjustment affected the wrong receiver.");
+        var start = await Task.Run(() => type.GetMethod("StartToggleDnfFromApi", PrivateInstance)!.Invoke(model, null)!)
+            .ConfigureAwait(false);
+        var completion = (Task)start.GetType().GetProperty("Completion")!.GetValue(start)!;
+        await completion.ConfigureAwait(false);
+        Assert(!dnf[1] && !dnf[0] && writes.Last() == "BC10", "DNF toggle affected the wrong receiver.");
+        agc[0] = 4;
+        dnf[0] = true;
+        model.TransmitVfo = 0;
+        await Task.Run(async () => await (Task)refresh.Invoke(model,
+            new object[] { 1, CancellationToken.None })!).ConfigureAwait(false);
+        Assert(Equals(Value(Snapshot(), "DnfEnabled"), true) && Equals(Value(Snapshot(), "AgcMode"), "AUTO"),
+            "External DSP changes were not refreshed.");
+        var actionType = type.GetNestedType("EncoderAction", BindingFlags.NonPublic)!;
+        model.EncoderResolutionDivider = 4;
+        model.TuningEncoderDivider = 16;
+        var divider = type.GetMethod("ApplyEncoderDivider", PrivateInstance)!;
+        Assert((int)divider.Invoke(model, new[] { (object)1, Enum.Parse(actionType, "Normal"), "agc.mode" })! == 1,
+            "AGC did not use the basic encoder divider.");
+        var osd = type.GetMethod("CreateEncoderOsdContent", PrivateInstance)!.Invoke(model,
+            new object?[] { Enum.Parse(actionType, "Normal"), "agc.mode", 0, null, 1L, false })!;
+        var osdValue = osd.GetType().GetProperty("Value")!.GetValue(osd)!;
+        Assert(Equals(osd.GetType().GetProperty("FunctionName")!.GetValue(osd), "AGC")
+            && Equals(osdValue.GetType().GetProperty("Text")!.GetValue(osdValue), "AUTO"),
+            "AGC OSD did not display the function and radio-confirmed mode.");
+        type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "GT05" });
+        type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "BC00" });
+        Assert(Equals(Value(Snapshot(), "AgcMode"), "AUTO") && Equals(Value(Snapshot(), "DnfEnabled"), false),
+            "DSP Auto Information was not synchronized.");
+        type.GetField("_setAgcMode", PrivateInstance)!.SetValue(model, (Action<int, int>)((_, _) => { }));
+        var failed = await Task.Run(async () =>
+        {
+            var task = (Task)type.GetMethod("ChangeDspStateAsync", PrivateInstance)!
+                .Invoke(model, new object[] { 0, false, -1 })!;
+            await task.ConfigureAwait(false);
+            return task.GetType().GetProperty("Result")!.GetValue(task)!;
+        }).ConfigureAwait(false);
+        Assert(!(bool)failed.GetType().GetProperty("Success")!.GetValue(failed)!
+            && Equals(Value(Snapshot(), "AgcMode"), "AUTO"),
+            "An unconfirmed AGC write was reported as successful or replaced the actual state.");
+        type.GetField("_setAgcMode", PrivateInstance)!.SetValue(model, (Action<int, int>)((vfo, value) =>
+        {
+            agc[vfo] = value;
+            writes.Enqueue($"GT{vfo}{value}");
+        }));
+        var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+        await gate.WaitAsync().ConfigureAwait(false);
+        var queued = Task.Run(async () => await (Task)type.GetMethod("ChangeDspStateAsync", PrivateInstance)!
+            .Invoke(model, new object[] { 0, false, -1 })!);
+        await Task.Delay(50).ConfigureAwait(false);
+        var before = writes.Count;
+        model.TransmitVfo = 1;
+        model.TransmitVfo = 0;
+        gate.Release();
+        await queued.ConfigureAwait(false);
+        Assert(writes.Count == before && agc[0] == 4,
+            "A queued AGC change survived a receiver switch away and back.");
+        agc[0] = 2;
+        type.GetMethod("UpdateMode", PrivateInstance)!.Invoke(model, new object[] { 0, '2', "USB" });
+        for (var i = 0; i < 100 && !Equals(Value(Snapshot(), "AgcMode"), "MID"); i++)
+            await Task.Delay(20).ConfigureAwait(false);
+        Assert(Equals(Value(Snapshot(), "AgcMode"), "MID"),
+            "An externally changed mode did not refresh AGC from the radio.");
+        var frequencyRefresh = type.GetField("_frequencyRefreshCancellation", PrivateInstance)!;
+        for (var i = 0; i < 100 && frequencyRefresh.GetValue(model) is not null; i++)
+            await Task.Delay(20).ConfigureAwait(false);
+        Assert(frequencyRefresh.GetValue(model) is null, "Mode-change refresh did not finish.");
+        model.TransmitVfo = 1;
+        var failedReads = 0;
+        var statusBeforeUnavailable = model.StatusMessage;
+        type.GetField("_readAgcMode", PrivateInstance)!.SetValue(model, (Func<int, int>)(_ =>
+        {
+            Interlocked.Increment(ref failedReads);
+            throw new CatSettingUnavailableException("GT1;");
+        }));
+        await Task.Run(async () => await (Task)refresh.Invoke(model,
+            new object[] { 2, CancellationToken.None })!).ConfigureAwait(false);
+        Assert(failedReads == 1 && Value(Snapshot(), "AgcMode") is null
+            && model.StatusMessage == statusBeforeUnavailable,
+            $"Unavailable AGC did not stay unknown without raising an error: reads={failedReads}, "
+            + $"mode={Value(Snapshot(), "AgcMode")}, before={statusBeforeUnavailable}, after={model.StatusMessage}");
+        await Task.Run(async () => await (Task)refresh.Invoke(model,
+            new object[] { 2, CancellationToken.None })!).ConfigureAwait(false);
+        Assert(failedReads == 1, "The same unavailable AGC context was polled repeatedly.");
+        ((long[,])type.GetField("_dspRetryAfter", PrivateInstance)!.GetValue(model)!)[1, 1] = 0;
+        await Task.Run(async () => await (Task)refresh.Invoke(model,
+            new object[] { 2, CancellationToken.None })!).ConfigureAwait(false);
+        Assert(failedReads == 2, "AGC did not retry after its timeout backoff expired.");
+        type.GetMethod("UpdateMode", PrivateInstance)!.Invoke(model, new object[] { 1, '2', "USB" });
+        type.GetMethod("CancelFrequencyRefresh", PrivateInstance)!.Invoke(model, null);
+        await Task.Run(async () => await (Task)refresh.Invoke(model,
+            new object[] { 2, CancellationToken.None })!).ConfigureAwait(false);
+        Assert(failedReads == 3, "Changing the receiver mode did not permit a new AGC read.");
+        type.GetField("_readAgcMode", PrivateInstance)!.SetValue(model, (Func<int, int>)(vfo => agc[vfo]));
+        model.TransmitVfo = 0;
+        model.TransmitVfo = 1;
+        await Task.Run(async () => await (Task)refresh.Invoke(model,
+            new object[] { 2, CancellationToken.None })!).ConfigureAwait(false);
+        Assert(Equals(Value(Snapshot(), "AgcMode"), "SLOW"),
+            "AGC was not retried after explicitly selecting the receiver again.");
+        var dnfReads = 0;
+        type.GetField("_readDigitalNotchEnabled", PrivateInstance)!.SetValue(model, (Func<int, bool>)(_ =>
+        {
+            Interlocked.Increment(ref dnfReads);
+            throw new CatSettingUnavailableException("BC1;");
+        }));
+        statusBeforeUnavailable = model.StatusMessage;
+        await Task.Run(async () => await (Task)refresh.Invoke(model,
+            new object[] { 2, CancellationToken.None })!).ConfigureAwait(false);
+        Assert(dnfReads == 1 && Value(Snapshot(), "DnfEnabled") is null
+            && model.StatusMessage == statusBeforeUnavailable,
+            "Unavailable DNF did not stay unknown without raising an error.");
+        await Task.Run(async () => await (Task)refresh.Invoke(model,
+            new object[] { 2, CancellationToken.None })!).ConfigureAwait(false);
+        Assert(dnfReads == 1, "Unavailable DNF was polled repeatedly.");
+        ((long[,])type.GetField("_dspRetryAfter", PrivateInstance)!.GetValue(model)!)[1, 0] = 0;
+        type.GetField("_readDigitalNotchEnabled", PrivateInstance)!.SetValue(model, (Func<int, bool>)(vfo => dnf[vfo]));
+        await Task.Run(async () => await (Task)refresh.Invoke(model,
+            new object[] { 2, CancellationToken.None })!).ConfigureAwait(false);
+        Assert(Equals(Value(Snapshot(), "DnfEnabled"), false), "DNF did not recover after the retry delay.");
+        type.GetField("_readDigitalNotchEnabled", PrivateInstance)!.SetValue(model, (Func<int, bool>)(_ =>
+            throw new CatSettingUnavailableException("BC1;")));
+        var previousWrites = writes.Count;
+        var unavailableBeforeWrite = await Task.Run(() =>
+            type.GetMethod("StartToggleDnfFromApi", PrivateInstance)!.Invoke(model, null)!).ConfigureAwait(false);
+        var beforeWriteCompletion = (Task)unavailableBeforeWrite.GetType().GetProperty("Completion")!
+            .GetValue(unavailableBeforeWrite)!;
+        await beforeWriteCompletion.ConfigureAwait(false);
+        var beforeWriteOutcome = beforeWriteCompletion.GetType().GetProperty("Result")!.GetValue(beforeWriteCompletion)!;
+        Assert(Equals(Value(beforeWriteOutcome, "ErrorCode"), "function_unavailable")
+            && writes.Count == previousWrites && Value(Snapshot(), "DnfEnabled") is null
+            && model.StatusMessage == statusBeforeUnavailable,
+            "Unavailable DNF before a toggle emitted a SET or raised a status error.");
+        ((long[,])type.GetField("_dspRetryAfter", PrivateInstance)!.GetValue(model)!)[1, 0] = 0;
+        type.GetField("_readDigitalNotchEnabled", PrivateInstance)!.SetValue(model, (Func<int, bool>)(vfo => dnf[vfo]));
+        await Task.Run(async () => await (Task)refresh.Invoke(model,
+            new object[] { 2, CancellationToken.None })!).ConfigureAwait(false);
+        var readbackCount = 0;
+        type.GetField("_readDigitalNotchEnabled", PrivateInstance)!.SetValue(model, (Func<int, bool>)(vfo =>
+        {
+            if (Interlocked.Increment(ref readbackCount) == 1) return dnf[vfo];
+            throw new CatSettingUnavailableException("BC1;");
+        }));
+        var unavailableCommand = await Task.Run(() =>
+            type.GetMethod("StartToggleDnfFromApi", PrivateInstance)!.Invoke(model, null)!).ConfigureAwait(false);
+        var unavailableCompletion = (Task)unavailableCommand.GetType().GetProperty("Completion")!
+            .GetValue(unavailableCommand)!;
+        await unavailableCompletion.ConfigureAwait(false);
+        var unavailableOutcome = unavailableCompletion.GetType().GetProperty("Result")!.GetValue(unavailableCompletion)!;
+        Assert(Equals(Value(unavailableOutcome, "ErrorCode"), "function_unavailable")
+            && ((string)Value(unavailableOutcome, "ErrorMessage")!).Contains("could not be confirmed")
+            && Value(Snapshot(), "DnfEnabled") is null && model.StatusMessage == statusBeforeUnavailable,
+            "Unavailable DNF readback did not report an unconfirmed change without a status error.");
+        type.GetField("_readAgcMode", PrivateInstance)!.SetValue(model, (Func<int, int>)(_ =>
+            throw new IOException("AGC transport failed")));
+        await Task.Run(async () => await (Task)refresh.Invoke(model,
+            new object[] { 2, CancellationToken.None })!).ConfigureAwait(false);
+        Assert(model.StatusMessage.Contains("AGC transport failed", StringComparison.Ordinal),
+            "A genuine CAT transport error was incorrectly treated as an unavailable setting.");
+        Console.WriteLine("DNF and AGC synchronization and encoder checks passed.");
+    }
+    finally
+    {
+        cancellation.Cancel();
+        model.Dispose();
+    }
+    return;
+}
+
 if (args.Contains("--filter-timing-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -3345,7 +3788,7 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
                      {
                          "tx.power", "main.volume", "sub.volume", "main.rfGain", "sub.rfGain",
                          "main.squelch", "sub.squelch", "nb.level", "dnr.level", "dLevel",
-                         "proc.level", "filter.width", "filter.shift", "pinnedFrequency.select", "future.function"
+                         "proc.level", "agc.mode", "filter.width", "filter.shift", "pinnedFrequency.select", "future.function"
                      })
             {
                 Assert(ApplyOverridePulses(1, function) == 1,
@@ -5887,6 +6330,11 @@ try
     limits[6] = 100;
     typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
         .SetValue(frequencyModel, new CancellationTokenSource());
+    var dspReads = new ConcurrentQueue<string>();
+    typeof(MainViewModel).GetField("_readDigitalNotchEnabled", PrivateInstance)!.SetValue(frequencyModel,
+        (Func<int, bool>)(vfo => { dspReads.Enqueue($"BC{vfo}"); return false; }));
+    typeof(MainViewModel).GetField("_readAgcMode", PrivateInstance)!.SetValue(frequencyModel,
+        (Func<int, int>)(vfo => { dspReads.Enqueue($"GT{vfo}"); return 0; }));
     frequencyModel.IsConnected = true;
 
     var clock = Stopwatch.StartNew();
@@ -5909,7 +6357,7 @@ try
     Assert(readErrors.IsEmpty, "A second frequency change did not reset the debounce delay.");
 
     var deadline = Stopwatch.StartNew();
-    while (readErrors.Count < 8 && deadline.Elapsed < TimeSpan.FromSeconds(3))
+    while ((readErrors.Count < 8 || dspReads.Count < 3) && deadline.Elapsed < TimeSpan.FromSeconds(3))
     {
         await Task.Delay(10);
     }
@@ -5917,6 +6365,8 @@ try
     var errors = readErrors.ToArray();
     Assert(errors.Length == 8 && errors.All(error => error.Time - lastChange >= 195),
         "Debounced frequency reads did not run once after the final change.");
+    Assert(dspReads.OrderBy(command => command).SequenceEqual(new[] { "BC0", "BC1", "GT0" }),
+        "Debounced frequency changes did not refresh DNF and the selected receiver's AGC.");
     Assert(errors.Any(error => error.Message.Contains("D-LEVEL", StringComparison.Ordinal))
         && errors.Any(error => error.Message.Contains("NB", StringComparison.Ordinal))
         && errors.Any(error => error.Message.Contains("DNR", StringComparison.Ordinal))

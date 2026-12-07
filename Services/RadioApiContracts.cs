@@ -43,7 +43,11 @@ internal sealed record RadioApiState(
     bool? ContourEnabled = null,
     decimal? ContourLevelDb = null,
     string? TransmitSide = null,
-    int? MicrophoneGainLevel = null);
+    int? MicrophoneGainLevel = null,
+    bool? DnfEnabled = null,
+    string? AgcMode = null,
+    int? AmcLevel = null,
+    bool? MicrophoneEqualizerEnabled = null);
 
 internal sealed record RadioVfoApiState(
     int? FrequencyHz,
@@ -89,6 +93,8 @@ internal static class RadioEncoderFunctions
             EnabledParameter: "processorEnabled", Presentation: new(0, 100, "percent", "%", "ascending")),
         new("mic.gain", "MIC GAIN", "Encoder Override", false, "microphoneGainLevel", "MIC GAIN",
             Presentation: new(0, 100, "percent", "%", "ascending")),
+        new("amc.level", "AMC LEVEL", "Encoder Override", false, "amcLevel", "AMC LEVEL"),
+        new("agc.mode", "AGC", "Encoder Override", false, "agcMode", "AGC"),
         new("filter.width", "Filter bandwidth", "Encoder Override", false, "filterWidthHz", "WIDTH", "Hz"),
         new("filter.shift", "Filter shift", "Encoder Override", false, "filterShiftHz", "SHIFT", "Hz"),
         new("filter.notch", "Manual NOTCH position", "Encoder Override", false, "notchPositionHz", "NOTCH", "Hz",
@@ -133,6 +139,12 @@ internal interface IRadioApiController
 
     Task<RadioApiCommandStart> StartToggleContourAsync() =>
         Task.FromResult(new RadioApiCommandStart(false, "unsupported_command", "CONTOUR control is not supported."));
+
+    Task<RadioApiCommandStart> StartToggleDnfAsync() =>
+        Task.FromResult(new RadioApiCommandStart(false, "unsupported_command", "DNF control is not supported."));
+
+    Task<RadioApiCommandStart> StartToggleMicrophoneEqualizerAsync() =>
+        Task.FromResult(new RadioApiCommandStart(false, "unsupported_command", "MIC EQ control is not supported."));
 
     Task<RadioApiCommandStart> StartSwapMainSubAsync() =>
         Task.FromResult(new RadioApiCommandStart(false, "unsupported_command", "MAIN/SUB swap is not supported."));

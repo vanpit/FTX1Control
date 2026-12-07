@@ -135,13 +135,17 @@ The full state message is:
     "processorLevel": 53,
     "processorEnabled": true,
     "microphoneGainLevel": 42,
+    "amcLevel": 50,
+    "microphoneEqualizerEnabled": true,
     "filterWidthHz": 3000,
     "filterShiftHz": 0,
     "notchPositionHz": 0,
     "notchEnabled": false,
     "contourPositionHz": 0,
     "contourEnabled": false,
-    "contourLevelDb": -15
+    "contourLevelDb": -15,
+    "dnfEnabled": false,
+    "agcMode": "AUTO"
   }
 }
 ```
@@ -175,6 +179,8 @@ Additional top-level state fields are:
 | `processorLevel` | integer or `null`, 0–100 | Raw CAT `PL` speech processor level; 0 is OFF, 1–100 are levels. |
 | `processorEnabled` | boolean or `null` | Speech processor switch from CAT `PR0`: `PR00` is OFF, `PR01` is ON; `PR02` is also accepted as ON as specified in the CAT manual. This is separate from the level. |
 | `microphoneGainLevel` | integer or `null`, 0–100 | Raw CAT MIC GAIN level, read with `MG;` after connection and on activation of `mic.gain`; Auto Information `MGnnn` frames keep it synchronized with physical-radio changes. |
+| `amcLevel` | integer or `null`, 1–100 | Global AMC output level from CAT `AO`. |
+| `microphoneEqualizerEnabled` | boolean or `null` | Global parametric microphone equalizer switch from CAT `PR1`. |
 | `filterWidthHz` | integer or `null` | Current transmit-VFO filter width in Hz, mapped from the discrete CAT `SH` code for its mode. |
 | `filterShiftHz` | integer or `null` | Current transmit-VFO IF shift in Hz, from −1200 to +1200 in 20 Hz steps. |
 | `notchPositionHz` | integer or `null` | Manual NOTCH position in Hz while enabled; logical `0` while disabled, regardless of a retained radio position. |
@@ -182,6 +188,8 @@ Additional top-level state fields are:
 | `contourPositionHz` | integer or `null` | CONTOUR position in Hz while enabled; logical `0` while disabled, regardless of a retained radio position. |
 | `contourEnabled` | boolean or `null` | CONTOUR CAT on/off state. |
 | `contourLevelDb` | number or `null` | Current CONTOUR level in dB; independent of ON/OFF and position. |
+| `dnfEnabled` | boolean or `null` | Digital notch filter switch for the active transmit VFO, independent of manual NOTCH and CONTOUR. |
+| `agcMode` | `"OFF"`, `"FAST"`, `"MID"`, `"SLOW"`, `"AUTO"` or `null` | Radio-confirmed AGC mode for the active transmit VFO, including when encoder override is inactive. |
 | `pinnedCallSign` | string or `null` | Callsign of the selected pin for the transmit VFO; `null` if no pin matches or its callsign is empty/whitespace. |
 | `pinnedFrequencyValue` | string or `null` | PINS display value: the selected pin's callsign, or its frequency in MHz as text if the callsign is empty/whitespace; `null` if no pin matches. |
 | `pinnedFrequencySelected` | boolean | Whether a pin matches the current transmit VFO frequency **and mode**; `false` also means not known while disconnected or before synchronization. |
@@ -232,6 +240,30 @@ reads the actual value with `MG;` at connection and again when Encoder Override
 `000`–`100`; valid Auto Information `MGnnn` frames keep the state synchronized
 with changes made on the radio. The value is also exposed while the override is
 inactive so clients can show it in their controls.
+
+AMC LEVEL and MIC EQ are initially unknown and are cleared on disconnect.
+After each radio connection the application reads `AO;` and `PR1;` once,
+then tracks `AOnnn;` and `PR1n;` Auto Information without periodic polling or
+readback after SET. AMC is 1–100, never OFF; MIC EQ uses `PR10` for OFF and
+`PR11` for ON, independently of PROC's `PR0` selector. This MIC EQ mapping
+follows observed FTX-1 firmware and differs from the 2508-C CAT manual.
+Encoder changes are
+coalesced and bounded. If an expected AI confirmation is missing after a SET,
+the value is invalidated and a diagnostic is reported rather than polling.
+
+DNF and AGC are initially unknown and are cleared on disconnect. The
+application reads `BC0;`/`BC1;` and the selected receiver's `GT0;` or `GT1;`
+after connection, refreshes affected values after frequency or mode changes,
+and refreshes the selected receiver on a side change. CAT Auto Information
+updates DNF and AGC without periodic `BC` or `GT` polling. AGC is read only on
+the selected receiver: some radio modes do not respond to `GT` on an inactive
+receiver. If a DNF or AGC query receives no response,
+the setting is treated as unavailable in that receiver's current context,
+not as OFF or as a connection error. Further reads in the same context are
+delayed for 30 seconds; a frequency or mode change, or selecting the receiver
+again, permits an earlier attempt. Other communication errors are still reported.
+The three CAT AGC AUTO responses (4, 5 and 6) all become `AUTO`; writes use
+only 0–4. An unavailable or failed read leaves the corresponding value unknown.
 
 For example:
 
@@ -550,13 +582,14 @@ directly on the radio. A mismatch between requested and read-back state returns
 `split_not_applied` and includes the actual `data.split`. No operation is queued
 while disconnected.
 
-### 5.4.1 Quick NOTCH and CONTOUR toggles
+### 5.4.1 Quick NOTCH, CONTOUR and DNF toggles
 
 The filter toggle commands take no value and switch the current filter state:
 
 ```json
 {"type":"command","protocolVersion":"1.0","requestId":"notch-toggle-1","command":"filter.notch.toggle"}
 {"type":"command","protocolVersion":"1.0","requestId":"contour-toggle-1","command":"filter.contour.toggle"}
+{"type":"command","protocolVersion":"1.0","requestId":"dnf-toggle-1","command":"filter.dnf.toggle"}
 ```
 
 Turning a filter on restores its retained position, or uses the first valid
@@ -564,6 +597,19 @@ position (10 Hz) when no position is known. Turning it off leaves the radio's
 stored position untouched. Both commands use the synchronized active-VFO model,
 the serialized CAT operation path, and publish filter state changes to all
 connected clients.
+DNF uses `BC` independently of those filters. It requires a known DNF state,
+reads the active receiver before toggling, and confirms the result by readback.
+If the setting becomes unavailable during a command, the command returns
+`function_unavailable`. If the write was sent but readback was unavailable,
+the response indicates that the change could not be confirmed.
+
+### 5.4.2 MIC EQ toggle
+
+`mic.eq.toggle` takes no value and toggles the global microphone equalizer
+only when its state is known. Completion acknowledges the CAT write; the
+displayed state changes only upon a valid `PR1` Auto Information frame. A
+subsequent toggle is rejected while confirmation is outstanding. This command
+does not change PROC or individual equalizer bands.
 
 ### 5.5 Set configured transmit power
 
@@ -829,6 +875,10 @@ emisji i zsynchronizowany stan filtrów. WIDTH przechodzi po mapowanych dla tryb
 szerokościach CAT (nie po liniowym zakresie liczbowym); SHIFT zmienia się co
 20 Hz w zakresie ±1200 Hz. NOTCH i CONTOUR używają kroków 10 Hz w zakresie
 10–3200 Hz; `0` i `enabledParameter: false` oznaczają OFF.
+`agc.mode` jest dostępne, gdy znany jest stan AGC aktywnego VFO. Enkoder
+przechodzi kolejno przez OFF, FAST, MID, SLOW i AUTO, zatrzymując się na
+końcach zakresu i używając podstawowego dzielnika enkodera. Stan i zmiany są
+potwierdzane odczytem CAT.
 
 Przykładowa pełna odpowiedź podczas połączenia:
 
@@ -852,6 +902,8 @@ Przykładowa pełna odpowiedź podczas połączenia:
       {"id":"dLevel","name":"D-LEVEL","category":"Receiver","available":true,"parameter":"dLevel","shortName":"D-LEVEL","unit":"dB","enabledParameter":null,"presentation":null},
       {"id":"proc.level","name":"Speech Processor Level","category":"Encoder Override","available":true,"parameter":"processorLevel","shortName":"PROC","unit":null,"enabledParameter":"processorEnabled","presentation":{"rawMinimum":0,"rawMaximum":100,"format":"percent","unit":"%","direction":"ascending"}},
       {"id":"mic.gain","name":"MIC GAIN","category":"Encoder Override","available":true,"parameter":"microphoneGainLevel","shortName":"MIC GAIN","unit":null,"enabledParameter":null,"presentation":{"rawMinimum":0,"rawMaximum":100,"format":"percent","unit":"%","direction":"ascending"}},
+      {"id":"amc.level","name":"AMC LEVEL","category":"Encoder Override","available":true,"parameter":"amcLevel","shortName":"AMC LEVEL","unit":null,"enabledParameter":null,"presentation":null},
+      {"id":"agc.mode","name":"AGC","category":"Encoder Override","available":true,"parameter":"agcMode","shortName":"AGC","unit":null,"enabledParameter":null,"presentation":null},
       {"id":"filter.width","name":"Filter bandwidth","category":"Encoder Override","available":true,"parameter":"filterWidthHz","shortName":"WIDTH","unit":"Hz","enabledParameter":null,"presentation":null},
       {"id":"filter.shift","name":"Filter shift","category":"Encoder Override","available":true,"parameter":"filterShiftHz","shortName":"SHIFT","unit":"Hz","enabledParameter":null,"presentation":null},
       {"id":"filter.notch","name":"Manual NOTCH position","category":"Encoder Override","available":true,"parameter":"notchPositionHz","shortName":"NOTCH","unit":"Hz","enabledParameter":"notchEnabled","presentation":null},

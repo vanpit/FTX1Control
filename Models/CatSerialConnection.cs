@@ -18,6 +18,15 @@ public sealed class UnsupportedRadioException : Exception
     }
 }
 
+public sealed class CatSettingUnavailableException : Exception
+{
+    public CatSettingUnavailableException(string command)
+        : base($"The radio did not respond to {command}; the setting is unavailable in the current context.") =>
+        Command = command;
+
+    public string Command { get; }
+}
+
 public readonly record struct CatCommunicationSnapshot(
     DateTimeOffset LastValidMessageUtc,
     DateTimeOffset LastValidQueryResponseUtc,
@@ -59,6 +68,7 @@ public sealed class CatSerialConnection : IDisposable
     private DateTimeOffset _lastValidMessageUtc;
     private DateTimeOffset _lastValidQueryResponseUtc;
     private bool _resynchronizationRequired;
+    private bool _resynchronizationAfterUnavailable;
     private long _nextTransactionId;
     private long _queriesSent;
     private long _framesReceived;
@@ -144,6 +154,7 @@ public sealed class CatSerialConnection : IDisposable
             _lastValidMessageUtc = default;
             _lastValidQueryResponseUtc = default;
             _resynchronizationRequired = false;
+            _resynchronizationAfterUnavailable = false;
             _nextTransactionId = 0;
             _queriesSent = 0;
             _framesReceived = 0;
@@ -573,6 +584,53 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
+    public void RequestAmcLevel()
+    {
+        var response = Query("AO;", dispatchResponse: message => TryParseAmcLevel(message, out _));
+        if (!TryParseAmcLevel(response, out _))
+            throw new InvalidDataException($"Nieoczekiwana odpowiedź CAT AMC LEVEL: {response};");
+    }
+
+    public void RequestMicrophoneEqualizerEnabled()
+    {
+        var response = Query("PR1;", dispatchResponse: message => TryParseMicrophoneEqualizerEnabled(message, out _));
+        if (!TryParseMicrophoneEqualizerEnabled(response, out _))
+            throw new InvalidDataException($"Nieoczekiwana odpowiedź CAT MIC EQ: {response};");
+    }
+
+    public static bool TryParseAmcLevel(string response, out int level)
+    {
+        level = 0;
+        return response.Length == 5 && response.StartsWith("AO", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(response.AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out level)
+            && level is >= 1 and <= 100;
+    }
+
+    public static bool TryParseMicrophoneEqualizerEnabled(string response, out bool enabled)
+    {
+        enabled = false;
+        // The FTX-1 firmware reports PR10/PR11 for OFF/ON, unlike the 2508-C manual.
+        if (response.Length != 4 || !response.StartsWith("PR1", StringComparison.OrdinalIgnoreCase)
+            || response[3] is not ('0' or '1'))
+            return false;
+        enabled = response[3] == '1';
+        return true;
+    }
+
+    public void SetAmcLevel(int level)
+    {
+        if (level is < 1 or > 100)
+            throw new ArgumentOutOfRangeException(nameof(level));
+        lock (_sync)
+            WriteFrame(GetOpenPort(), $"AO{level:D3};");
+    }
+
+    public void SetMicrophoneEqualizerEnabled(bool enabled)
+    {
+        lock (_sync)
+            WriteFrame(GetOpenPort(), enabled ? "PR11;" : "PR10;");
+    }
+
     public static bool TryParseProcessorLevel(string response, out int level)
     {
         level = 0;
@@ -770,6 +828,66 @@ public sealed class CatSerialConnection : IDisposable
             && response.StartsWith($"{command}0", StringComparison.OrdinalIgnoreCase)
             && int.TryParse(response.AsSpan(3, digits), NumberStyles.None, CultureInfo.InvariantCulture, out level)
             && level is >= 0 and <= 10;
+    }
+
+    public bool ReadDigitalNotchEnabled(int vfo)
+    {
+        ValidateReceiver(vfo);
+        var response = Query($"BC{vfo};", timeoutMeansUnavailable: true);
+        if (!TryParseDigitalNotch(response, vfo, out var enabled))
+            throw new InvalidDataException($"Unexpected CAT DNF response: {response};");
+        return enabled;
+    }
+
+    public int ReadAgcMode(int vfo)
+    {
+        ValidateReceiver(vfo);
+        var response = Query($"GT{vfo};", timeoutMeansUnavailable: true);
+        if (!TryParseAgcMode(response, vfo, out var mode))
+            throw new InvalidDataException($"Unexpected CAT AGC response: {response};");
+        return mode;
+    }
+
+    public void SetDigitalNotchEnabled(int vfo, bool enabled)
+    {
+        ValidateReceiver(vfo);
+        lock (_sync)
+            WriteFrame(GetOpenPort(), $"BC{vfo}{(enabled ? 1 : 0)};");
+    }
+
+    public void SetAgcMode(int vfo, int mode)
+    {
+        ValidateReceiver(vfo);
+        if (mode is < 0 or > 4) throw new ArgumentOutOfRangeException(nameof(mode));
+        lock (_sync)
+            WriteFrame(GetOpenPort(), $"GT{vfo}{mode};");
+    }
+
+    private static void ValidateReceiver(int vfo)
+    {
+        if (vfo is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(vfo));
+    }
+
+    public static bool TryParseDigitalNotch(string response, int vfo, out bool enabled)
+    {
+        enabled = false;
+        if (vfo is not (0 or 1) || response.Length != 4
+            || !response.StartsWith("BC", StringComparison.OrdinalIgnoreCase)
+            || response[2] != '0' + vfo || response[3] is not ('0' or '1'))
+            return false;
+        enabled = response[3] == '1';
+        return true;
+    }
+
+    public static bool TryParseAgcMode(string response, int vfo, out int mode)
+    {
+        mode = 0;
+        if (vfo is not (0 or 1) || response.Length != 4
+            || !response.StartsWith("GT", StringComparison.OrdinalIgnoreCase)
+            || response[2] != '0' + vfo || response[3] is < '0' or > '6')
+            return false;
+        mode = Math.Min(response[3] - '0', 4);
+        return true;
     }
 
     public ReceiverFilterCatState ReadReceiverFilterState(int vfo)
@@ -1402,7 +1520,7 @@ public sealed class CatSerialConnection : IDisposable
     }
 
     private string Query(string command, bool allowRejected = false, Func<string, bool>? dispatchResponse = null,
-        bool isResynchronizationQuery = false)
+        bool isResynchronizationQuery = false, bool timeoutMeansUnavailable = false)
     {
         lock (_sync)
         {
@@ -1410,7 +1528,10 @@ public sealed class CatSerialConnection : IDisposable
             if (_resynchronizationRequired && !isResynchronizationQuery)
             {
                 _diagnostics.Record("recovery.started", expectedResponse: "ID0840",
-                    reason: $"Resynchronizing before {command} after a timed out or failed CAT transaction.", critical: true);
+                    reason: _resynchronizationAfterUnavailable
+                        ? $"Resynchronizing before {command} after an unavailable setting."
+                        : $"Resynchronizing before {command} after a timed out or failed CAT transaction.",
+                    critical: !_resynchronizationAfterUnavailable);
                 var synchronizationResponse = Query("ID;", isResynchronizationQuery: true);
                 if (!string.Equals(synchronizationResponse, "ID0840", StringComparison.Ordinal))
                 {
@@ -1421,6 +1542,7 @@ public sealed class CatSerialConnection : IDisposable
                     throw new InvalidDataException($"Nie udało się ponownie zsynchronizować CAT: {synchronizationResponse};");
                 }
                 _resynchronizationRequired = false;
+                _resynchronizationAfterUnavailable = false;
                 _resynchronizations++;
                 _diagnostics.Record("recovery.completed", frame: synchronizationResponse,
                     expectedResponse: "ID0840", matchResult: "matched");
@@ -1454,6 +1576,7 @@ public sealed class CatSerialConnection : IDisposable
             {
                 _activeQuery = null;
                 _resynchronizationRequired = true;
+                _resynchronizationAfterUnavailable = false;
                 Monitor.PulseAll(_sync);
                 throw;
             }
@@ -1467,10 +1590,22 @@ public sealed class CatSerialConnection : IDisposable
                     {
                         _activeQuery = null;
                     }
-                    Interlocked.Increment(ref _consecutiveTimeoutCount);
                     _totalTimeouts++;
                     _resynchronizationRequired = true;
                     Monitor.PulseAll(_sync);
+                    if (timeoutMeansUnavailable)
+                    {
+                        _resynchronizationAfterUnavailable = true;
+                        _diagnostics.Record("query.unavailable", transactionId: pending.TransactionId,
+                            expectedResponse: pending.ExpectedPrefix, sentUtc: pending.SentUtc,
+                            responseWaitMilliseconds: pending.Stopwatch.Elapsed.TotalMilliseconds,
+                            durationMilliseconds: pending.Stopwatch.Elapsed.TotalMilliseconds,
+                            reason: "No response; the setting is unavailable in the current radio context.");
+                        LogUiFrame("RX", $"UNAVAILABLE command={pending.ExpectedPrefix};");
+                        throw new CatSettingUnavailableException(command);
+                    }
+                    _resynchronizationAfterUnavailable = false;
+                    Interlocked.Increment(ref _consecutiveTimeoutCount);
                     var timeoutText = $"TIMEOUT expected={pending.ExpectedPrefix}; elapsed={pending.Stopwatch.ElapsedMilliseconds}ms;";
                     _diagnostics.Record("query.timeout", transactionId: pending.TransactionId,
                         expectedResponse: pending.ExpectedPrefix, sentUtc: pending.SentUtc,
@@ -1502,6 +1637,7 @@ public sealed class CatSerialConnection : IDisposable
             if (isResynchronizationQuery && !string.Equals(pending.Response, "ID0840", StringComparison.Ordinal))
             {
                 _resynchronizationRequired = true;
+                _resynchronizationAfterUnavailable = false;
                 _diagnostics.Record("synchronization.failed", transactionId: pending.TransactionId,
                     frame: pending.Response, expectedResponse: "ID0840", matchResult: "rejected",
                     reason: "The diagnostic ID response did not identify an FTX-1.", critical: true);

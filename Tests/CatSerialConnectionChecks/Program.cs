@@ -1034,6 +1034,95 @@ foreach (var sendDatagram in new[] { false, true })
     {
         port.AfterWrite = frame =>
         {
+            if (frame == "PR1;") _ = port.Inject("PR10;");
+        };
+        var before = port.Writes.Length;
+        await Task.Run(connection.RequestMicrophoneEqualizerEnabled);
+        await WaitFor(() => { lock (received) return received.Count == 1; });
+        lock (received)
+            Assert(received[0] == "PR10"
+                && CatSerialConnection.TryParseMicrophoneEqualizerEnabled(received[0], out var enabled) && !enabled,
+                "Initial PR10 response was not dispatched as MIC EQ OFF.");
+        Assert(port.Writes.Skip(before).SequenceEqual(new[] { "PR1;" }),
+            "Initial MIC EQ read sent an unexpected CAT command.");
+    }
+}
+
+{
+    var (connection, port, received) = Create();
+    using (connection)
+    {
+        port.AfterWrite = frame =>
+        {
+            if (frame == "AO;") _ = port.Inject("PR11;AO050;");
+            if (frame == "PR1;") _ = port.Inject("PR02;PR10;");
+        };
+        await Task.Run(connection.RequestAmcLevel);
+        await Task.Run(connection.RequestMicrophoneEqualizerEnabled);
+        await WaitFor(() => { lock (received) return received.Count >= 4; });
+        lock (received)
+            Assert(received.SequenceEqual(new[] { "PR11", "AO050", "PR02", "PR10" }),
+                "AI frames were not dispatched independently of the active AO/PR1 query.");
+        Assert(port.Writes.TakeLast(2).SequenceEqual(new[] { "AO;", "PR1;" }), "Initialization changed a setting.");
+        foreach (var invalid in new[] { "AO000", "AO101", "AO-01", "AO50", "AO0010" })
+            Assert(!CatSerialConnection.TryParseAmcLevel(invalid, out _), $"Invalid AMC frame {invalid}.");
+        Assert(CatSerialConnection.TryParseAmcLevel("AO001", out var low) && low == 1
+            && CatSerialConnection.TryParseAmcLevel("AO100", out var high) && high == 100
+            && CatSerialConnection.TryParseMicrophoneEqualizerEnabled("PR10", out var off) && !off
+            && CatSerialConnection.TryParseMicrophoneEqualizerEnabled("PR11", out var on) && on
+            && !CatSerialConnection.TryParseMicrophoneEqualizerEnabled("PR12", out _)
+            && !CatSerialConnection.TryParseMicrophoneEqualizerEnabled("PR02", out _)
+            && !CatSerialConnection.TryParseProcessorEnabled("PR11", out _),
+            "AMC bounds or PR selector/state parsing is incorrect.");
+        connection.SetAmcLevel(1);
+        connection.SetAmcLevel(50);
+        connection.SetAmcLevel(100);
+        connection.SetMicrophoneEqualizerEnabled(false);
+        connection.SetMicrophoneEqualizerEnabled(true);
+        Assert(port.Writes.TakeLast(5).SequenceEqual(new[] { "AO001;", "AO050;", "AO100;", "PR10;", "PR11;" }),
+            "AMC/MIC EQ SET encoding is incorrect.");
+        var before = port.Writes.Length;
+        foreach (var invalid in new[] { 0, 101 })
+        {
+            try { connection.SetAmcLevel(invalid); throw new InvalidOperationException("Invalid AMC level accepted."); }
+            catch (ArgumentOutOfRangeException) { }
+        }
+        Assert(port.Writes.Length == before, "Invalid AMC level was written.");
+        port.AfterWrite = frame =>
+        {
+            if (frame == "AO;") _ = port.Inject("AO000;");
+            if (frame == "PR1;") _ = port.Inject("PR12;");
+        };
+        foreach (var read in new Action[] { connection.RequestAmcLevel, connection.RequestMicrophoneEqualizerEnabled })
+        {
+            try { await Task.Run(read); throw new InvalidOperationException("Invalid response accepted."); }
+            catch (InvalidDataException) { }
+        }
+        lock (received) Assert(received.Count == 4, "Invalid query response was published.");
+        connection.Disconnect();
+        connection.Connect("COM1", 4800);
+        connection.EnableAutoInformation();
+        var reconnect = SerialPort.Last;
+        reconnect.AfterWrite = frame =>
+        {
+            if (frame == "AO;") _ = reconnect.Inject("AO099;");
+            if (frame == "PR1;") _ = reconnect.Inject("PR11;");
+        };
+        await Task.Run(connection.RequestAmcLevel);
+        await Task.Run(connection.RequestMicrophoneEqualizerEnabled);
+        await WaitFor(() => { lock (received) return received.Count >= 6; });
+        lock (received) Assert(received.TakeLast(2).SequenceEqual(new[] { "AO099", "PR11" }), "Reconnect did not resynchronize.");
+        Assert(reconnect.Writes.Count(frame => frame == "AO;") == 1 && reconnect.Writes.Count(frame => frame == "PR1;") == 1,
+            "Reconnect issued unexpected queries.");
+    }
+}
+
+{
+    var (connection, port, received) = Create();
+    using (connection)
+    {
+        port.AfterWrite = frame =>
+        {
             if (frame == "MG;") _ = port.Inject("MG042;");
         };
         Assert(await Task.Run(connection.ReadMicrophoneGain) == 42,
@@ -2022,6 +2111,92 @@ Assert(CatSerialConnection.TryParseContourLevel("EX030305-20", out var contourLe
     "CONTOUR level parser did not decode a signed menu value.");
 Assert(CatSerialConnection.TryParseContourWidth("EX03030607", out var contourWidth) && contourWidth == 7,
     "CONTOUR width parser did not decode the menu width.");
+
+{
+    for (var vfo = 0; vfo <= 1; vfo++)
+    {
+        Assert(CatSerialConnection.TryParseDigitalNotch($"BC{vfo}1", vfo, out var enabled) && enabled
+            && CatSerialConnection.TryParseDigitalNotch($"BC{vfo}0", vfo, out enabled) && !enabled,
+            "DNF parser did not decode the receiver switch.");
+        for (var response = 0; response <= 6; response++)
+            Assert(CatSerialConnection.TryParseAgcMode($"GT{vfo}{response}", vfo, out var mode)
+                && mode == Math.Min(response, 4), "AGC response mapping failed.");
+    }
+    Assert(!CatSerialConnection.TryParseDigitalNotch("BC10", 0, out _)
+        && !CatSerialConnection.TryParseDigitalNotch("BC02", 0, out _)
+        && !CatSerialConnection.TryParseAgcMode("GT17", 1, out _)
+        && !CatSerialConnection.TryParseAgcMode("GT00;", 0, out _),
+        "Invalid DNF/AGC frames were accepted.");
+    var (connection, port, _) = Create();
+    try
+    {
+        port.AfterWrite = frame =>
+        {
+            if (frame == "BC0;") _ = port.Inject("BC01;");
+            if (frame == "GT1;") _ = port.Inject("GT16;");
+        };
+        Assert(connection.ReadDigitalNotchEnabled(0) && connection.ReadAgcMode(1) == 4,
+            "DNF/AGC reads did not use the correct receiver or normalize AUTO.");
+        connection.SetDigitalNotchEnabled(1, false);
+        for (var mode = 0; mode <= 4; mode++) connection.SetAgcMode(0, mode);
+        Assert(port.Writes.TakeLast(8).SequenceEqual(new[]
+        {
+            "BC0;", "GT1;", "BC10;", "GT00;", "GT01;", "GT02;", "GT03;", "GT04;"
+        }), "DNF/AGC CAT encoding was incorrect.");
+        foreach (var invalid in new Action[]
+        {
+            () => connection.SetAgcMode(0, 5), () => connection.SetAgcMode(1, 6),
+            () => connection.SetDigitalNotchEnabled(2, true), () => connection.ReadAgcMode(-1)
+        })
+        {
+            try { invalid(); throw new InvalidOperationException("Invalid DNF/AGC input accepted."); }
+            catch (ArgumentOutOfRangeException) { }
+        }
+    }
+    finally { connection.Dispose(); }
+}
+
+{
+    var (connection, port, _) = Create();
+    var log = new ConcurrentQueue<string>();
+    connection.CatFrameLogged += log.Enqueue;
+    port.ReadTimeout = 100;
+    port.AfterWrite = frame =>
+    {
+        if (frame == "ID;") _ = port.Inject("ID0840;");
+        if (frame == "BC0;") _ = port.Inject("BC01;");
+    };
+    try
+    {
+        try { connection.ReadAgcMode(1); throw new InvalidOperationException("GT1 without a response was accepted."); }
+        catch (CatSettingUnavailableException exception)
+        {
+            Assert(exception.Command == "GT1;", "Unavailable AGC did not identify its query.");
+        }
+        Assert(connection.GetCommunicationSnapshot().ConsecutiveTimeoutCount == 0
+            && connection.Diagnostics.GetRecentEvents().Any(entry => entry.Event == "query.unavailable"
+                && entry.ExpectedResponse == "GT1")
+            && log.Any(frame => frame.Contains("UNAVAILABLE command=GT1", StringComparison.Ordinal)),
+            "An unavailable setting was reported as a connection timeout rather than informational state.");
+        Assert(connection.ReadDigitalNotchEnabled(0),
+            "CAT did not resynchronize before the next query after an unavailable setting.");
+        try { connection.ReadDigitalNotchEnabled(1); throw new InvalidOperationException("BC1 without a response was accepted."); }
+        catch (CatSettingUnavailableException exception)
+        {
+            Assert(exception.Command == "BC1;", "Unavailable DNF did not identify its query.");
+        }
+        Assert(connection.GetCommunicationSnapshot().ConsecutiveTimeoutCount == 0,
+            "Unavailable DNF affected the connection timeout count.");
+        port.AfterWrite = null;
+        try { connection.ReadAgcMode(1); throw new InvalidOperationException("Failed resynchronization was accepted."); }
+        catch (TimeoutException) { }
+        Assert(connection.GetCommunicationSnapshot().ConsecutiveTimeoutCount == 1
+            && connection.Diagnostics.GetRecentEvents().Any(entry => entry.Event == "query.timeout"
+                && entry.ExpectedResponse == "ID"),
+            "A real connection failure during resynchronization was treated as an unavailable setting.");
+    }
+    finally { connection.Dispose(); }
+}
 
 {
     var (connection, _, _) = Create();

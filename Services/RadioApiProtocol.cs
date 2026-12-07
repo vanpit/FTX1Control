@@ -153,6 +153,11 @@ internal static class RadioApiProtocol
         if (previous.ContourPositionHz != current.ContourPositionHz) changed.Add("contourPositionHz", current.ContourPositionHz);
         if (previous.ContourEnabled != current.ContourEnabled) changed.Add("contourEnabled", current.ContourEnabled);
         if (previous.ContourLevelDb != current.ContourLevelDb) changed.Add("contourLevelDb", current.ContourLevelDb);
+        if (previous.DnfEnabled != current.DnfEnabled) changed.Add("dnfEnabled", current.DnfEnabled);
+        if (previous.AgcMode != current.AgcMode) changed.Add("agcMode", current.AgcMode);
+        if (previous.AmcLevel != current.AmcLevel) changed.Add("amcLevel", current.AmcLevel);
+        if (previous.MicrophoneEqualizerEnabled != current.MicrophoneEqualizerEnabled)
+            changed.Add("microphoneEqualizerEnabled", current.MicrophoneEqualizerEnabled);
         if (previous.PinnedCallSign != current.PinnedCallSign) changed.Add("pinnedCallSign", current.PinnedCallSign);
         if (previous.PinnedFrequencyValue != current.PinnedFrequencyValue) changed.Add("pinnedFrequencyValue", current.PinnedFrequencyValue);
         if (previous.PinnedFrequencySelected != current.PinnedFrequencySelected) changed.Add("pinnedFrequencySelected", current.PinnedFrequencySelected);
@@ -417,6 +422,16 @@ internal static class RadioApiProtocol
         if (command == "filter.contour.toggle")
         {
             return await StartCommandAsync(requestId, command, controller.StartToggleContourAsync);
+        }
+
+        if (command == "filter.dnf.toggle")
+        {
+            return await StartCommandAsync(requestId, command, controller.StartToggleDnfAsync);
+        }
+
+        if (command == "mic.eq.toggle")
+        {
+            return await StartCommandAsync(requestId, command, controller.StartToggleMicrophoneEqualizerAsync);
         }
 
         if (command == "vfo.swap")

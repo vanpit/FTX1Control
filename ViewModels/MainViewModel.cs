@@ -116,6 +116,8 @@ public partial class MainViewModel : ViewModelBase
         "dLevel" => "D-LEVEL",
         "proc.level" => Localize("Poziom PROC", "PROC level"),
         "mic.gain" => "MIC GAIN",
+        "amc.level" => "AMC LEVEL",
+        "agc.mode" => "AGC",
         "filter.width" => Localize("Szerokość filtru", "Filter bandwidth"),
         "filter.shift" => Localize("Przesunięcie filtru", "Filter shift"),
         "filter.notch" => "NOTCH",
@@ -315,6 +317,12 @@ public partial class MainViewModel : ViewModelBase
     private Action<int, bool> _setManualNotchEnabled = null!;
     private Action<int, int> _setContourFrequency = null!;
     private Action<int, bool> _setContourEnabled = null!;
+    private Func<int, bool> _readDigitalNotchEnabled = null!;
+    private Func<int, int> _readAgcMode = null!;
+    private Action<int, bool> _setDigitalNotchEnabled = null!;
+    private Action<int, int> _setAgcMode = null!;
+    private Action<int> _setAmcLevel = null!;
+    private Action<bool> _setMicrophoneEqualizerEnabled = null!;
     private readonly RotaryEncoderConnection _rotaryEncoder;
     private readonly ConnectionSettingsStore _connectionSettingsStore = ConnectionSettingsStore.CreateDefault();
     private readonly CatLogSettingsStore _catLogSettingsStore;
@@ -380,6 +388,15 @@ public partial class MainViewModel : ViewModelBase
     private int _pendingMicrophoneGainSteps;
     private bool _microphoneGainRefreshPending;
     private int _microphoneGainRefreshGeneration;
+    private int? _pendingAmcLevel;
+    private int? _requestedAmcLevel;
+    private bool _amcChangeRunning;
+    private int _amcVersion;
+    private int _microphoneEqualizerVersion;
+    private bool _microphoneEqualizerChangeRunning;
+    private bool? _expectedMicrophoneEqualizer;
+    private long _amcConfirmationDeadline;
+    private long _microphoneEqualizerConfirmationDeadline;
     private Task<bool>? _disconnectTask;
     private string? _catTimeoutMessage;
     private bool _isDisposed;
@@ -403,6 +420,13 @@ public partial class MainViewModel : ViewModelBase
     private char? _subModeCode;
     private ReceiverFilterCatState? _mainFilterState;
     private ReceiverFilterCatState? _subFilterState;
+    private readonly bool?[] _dnfStates = new bool?[2];
+    private readonly int?[] _agcModes = new int?[2];
+    private readonly int[,] _dspStateVersions = new int[2, 2];
+    private readonly int[] _dspContextVersions = new int[2];
+    private readonly int?[,] _dspUnavailableContexts = new int?[2, 2];
+    private readonly long[,] _dspRetryAfter = new long[2, 2];
+    private int _dspSelectionVersion;
     private ReceiverFilterAdjustment? _pendingReceiverFilterAdjustment;
     private ReceiverFilterAdjustment? _sendingReceiverFilterAdjustment;
     private ReceiverFilterAdjustment? _receiverFilterAutoInfoGuard;
@@ -602,6 +626,12 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool? _processorEnabled;
+
+    [ObservableProperty]
+    private int? _amcLevel;
+
+    [ObservableProperty]
+    private bool? _microphoneEqualizerEnabled;
 
     [ObservableProperty]
     private bool _isDigitalNoiseReductionUpdating;
@@ -1151,6 +1181,12 @@ public partial class MainViewModel : ViewModelBase
         _setManualNotchEnabled = _cat.SetManualNotchEnabled;
         _setContourFrequency = _cat.SetContourFrequency;
         _setContourEnabled = _cat.SetContourEnabled;
+        _readDigitalNotchEnabled = _cat.ReadDigitalNotchEnabled;
+        _readAgcMode = _cat.ReadAgcMode;
+        _setDigitalNotchEnabled = _cat.SetDigitalNotchEnabled;
+        _setAgcMode = _cat.SetAgcMode;
+        _setAmcLevel = _cat.SetAmcLevel;
+        _setMicrophoneEqualizerEnabled = _cat.SetMicrophoneEqualizerEnabled;
         _catLogSettingsStore = catLogSettingsStore;
         _hfPowerWarningSettingsStore = hfPowerWarningSettingsStore;
         _log4OmSettingsStore = log4OmSettingsStore;
@@ -2452,6 +2488,8 @@ public partial class MainViewModel : ViewModelBase
                     _ = RequestNoiseControlLevelsForCurrentFrequencyAsync();
                     _ = RefreshReceiverLevelsAsync(3);
                     _ = RequestProcessorStateAsync();
+                    _ = RequestInitialAmcAndMicrophoneEqualizerAsync();
+                    _ = RefreshDspStatesAsync(3);
                     try
                     {
                         var settings = new ConnectionSettings(portName, baudRate);
@@ -2774,6 +2812,173 @@ public partial class MainViewModel : ViewModelBase
                 if (ReferenceEquals(connection, _catOperationsCancellation))
                     SetStatusError($"Nie udało się odczytać stanu PROC: {exception.Message}");
             }
+        }
+    }
+
+    private async Task RequestInitialAmcAndMicrophoneEqualizerAsync()
+    {
+        var connection = _catOperationsCancellation;
+        if (connection is null) return;
+        foreach (var (request, name) in new (Action Request, string Name)[]
+        {
+            (_cat.RequestAmcLevel, "AMC LEVEL"),
+            (_cat.RequestMicrophoneEqualizerEnabled, "MIC EQ")
+        })
+        {
+            try { await RunCatAsync(request); }
+            catch (OperationCanceledException) { return; }
+            catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+                or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+            {
+                if (ReferenceEquals(connection, _catOperationsCancellation))
+                    SetStatusError($"Nie udało się odczytać {name}: {exception.Message}");
+            }
+        }
+    }
+
+    private void AdjustAmcLevel(int steps)
+    {
+        if (!IsConnected || AmcLevel is not (>= 1 and <= 100) || steps == 0) return;
+        var current = _pendingAmcLevel ?? _requestedAmcLevel ?? AmcLevel.Value;
+        var target = (int)Math.Clamp((long)current + steps, 1, 100);
+        if (target == current) return;
+        _pendingAmcLevel = target;
+        if (!_amcChangeRunning) _ = SendAmcChangesAsync();
+    }
+
+    private async Task SendAmcChangesAsync()
+    {
+        _amcChangeRunning = true;
+        var connection = _catOperationsCancellation;
+        try
+        {
+            while (_pendingAmcLevel is not null && connection is not null)
+            {
+                await Task.Delay(40, connection.Token);
+                if (!ReferenceEquals(connection, _catOperationsCancellation) || !IsConnected
+                    || AmcLevel is not (>= 1 and <= 100) || _pendingAmcLevel is not int target)
+                    break;
+                _pendingAmcLevel = null;
+                if (target == (_requestedAmcLevel ?? AmcLevel)) continue;
+                _requestedAmcLevel = target;
+                var version = _amcVersion;
+                var written = await RunCatAsync(() =>
+                {
+                    if (version != _amcVersion && AmcLevel == target) return false;
+                    _setAmcLevel(target);
+                    return true;
+                }, canExecute: () => ReferenceEquals(connection, _catOperationsCancellation)
+                    && IsConnected && AmcLevel is >= 1 and <= 100);
+                if (!ReferenceEquals(connection, _catOperationsCancellation)) return;
+                if (!written)
+                {
+                    if (_requestedAmcLevel == target) _requestedAmcLevel = null;
+                    continue;
+                }
+                if (version == _amcVersion || AmcLevel != target)
+                    Volatile.Write(ref _amcConfirmationDeadline, Stopwatch.GetTimestamp() + 3 * Stopwatch.Frequency);
+                else
+                    _requestedAmcLevel = null;
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+                _requestedAmcLevel = null;
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                _requestedAmcLevel = null;
+                AmcLevel = null;
+                SetStatusError($"Nie udało się ustawić AMC LEVEL: {exception.Message}");
+            }
+        }
+        finally
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                _pendingAmcLevel = null;
+                _amcChangeRunning = false;
+            }
+        }
+    }
+
+    private RadioApiCommandStart StartToggleMicrophoneEqualizerFromApi()
+    {
+        if (!IsConnected || _catOperationsCancellation is null)
+            return new(false, "radio_disconnected", "The radio is not connected.");
+        if (MicrophoneEqualizerEnabled is not bool enabled)
+            return new(false, "function_unavailable", "MIC EQ state has not been synchronized.");
+        if (_microphoneEqualizerChangeRunning || _expectedMicrophoneEqualizer is not null)
+            return new(false, "radio_busy", "Waiting for MIC EQ Auto Information.");
+        _microphoneEqualizerChangeRunning = true;
+        return new(true, Completion: ToggleMicrophoneEqualizerAsync(!enabled));
+    }
+
+    private async Task<RadioApiCommandOutcome> ToggleMicrophoneEqualizerAsync(bool target)
+    {
+        var connection = _catOperationsCancellation;
+        var version = _microphoneEqualizerVersion;
+        try
+        {
+            await RunCatAsync(() =>
+            {
+                _setMicrophoneEqualizerEnabled(target);
+                return true;
+            }, canExecute: () => ReferenceEquals(connection, _catOperationsCancellation)
+                && IsConnected && _microphoneEqualizerVersion == version
+                && MicrophoneEqualizerEnabled == !target);
+            if (!ReferenceEquals(connection, _catOperationsCancellation))
+                return new(false, ErrorCode: "radio_disconnected", ErrorMessage: "The radio disconnected.");
+            if (version == _microphoneEqualizerVersion || MicrophoneEqualizerEnabled != target)
+            {
+                _expectedMicrophoneEqualizer = target;
+                Volatile.Write(ref _microphoneEqualizerConfirmationDeadline, Stopwatch.GetTimestamp() + 3 * Stopwatch.Frequency);
+            }
+            return new(true);
+        }
+        catch (OperationCanceledException)
+        {
+            return new(false, ErrorCode: IsConnected ? "radio_busy" : "radio_disconnected",
+                ErrorMessage: "MIC EQ state changed before the CAT operation could execute.");
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                MicrophoneEqualizerEnabled = null;
+                SetStatusError($"Nie udało się ustawić MIC EQ: {exception.Message}");
+            }
+            return new(false, ErrorCode: "radio_communication_error", ErrorMessage: exception.Message);
+        }
+        finally
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation)) _microphoneEqualizerChangeRunning = false;
+        }
+    }
+
+    private void CheckNewSettingConfirmations()
+    {
+        var now = Stopwatch.GetTimestamp();
+        if (_amcConfirmationDeadline != 0 && now >= _amcConfirmationDeadline)
+        {
+            Volatile.Write(ref _amcConfirmationDeadline, 0);
+            _requestedAmcLevel = null;
+            AmcLevel = null;
+            _cat.Diagnostics.Record("autoinformation.missing", frame: "AO", reason: "No AMC LEVEL AI confirmation after SET.", critical: true);
+            SetStatusError("Brak potwierdzenia Auto Information AMC LEVEL po SET.");
+        }
+        if (_microphoneEqualizerConfirmationDeadline != 0 && now >= _microphoneEqualizerConfirmationDeadline)
+        {
+            Volatile.Write(ref _microphoneEqualizerConfirmationDeadline, 0);
+            _expectedMicrophoneEqualizer = null;
+            MicrophoneEqualizerEnabled = null;
+            _cat.Diagnostics.Record("autoinformation.missing", frame: "PR1", reason: "No MIC EQ AI confirmation after SET.", critical: true);
+            SetStatusError("Brak potwierdzenia Auto Information MIC EQ po SET.");
         }
     }
 
@@ -3251,6 +3456,9 @@ public partial class MainViewModel : ViewModelBase
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (Volatile.Read(ref _amcConfirmationDeadline) != 0
+                    || Volatile.Read(ref _microphoneEqualizerConfirmationDeadline) != 0)
+                    Dispatcher.UIThread.Post(CheckNewSettingConfirmations);
                 if (IsTransmitting)
                 {
                     using var requestCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -3577,6 +3785,8 @@ public partial class MainViewModel : ViewModelBase
         }
 
         var message = frame.Substring(receivePrefix.Length).TrimEnd(';');
+        if (message.StartsWith("UNAVAILABLE command=", StringComparison.Ordinal))
+            return $"{frame} — {Localize("ustawienie niedostępne w bieżącej konfiguracji", "setting unavailable in the current configuration")}";
         if (message.Equals("TX", StringComparison.OrdinalIgnoreCase))
         {
             return $"{frame} — {Localize("zdarzenie rozpoczęcia nadawania", "transmit start event")}";
@@ -3667,6 +3877,12 @@ public partial class MainViewModel : ViewModelBase
         {
             return $"{frame} — D-LEVEL: {dLevel:+0.0;-0.0;+0.0} dB";
         }
+
+        if (CatSerialConnection.TryParseAmcLevel(message, out var amcLevel))
+            return $"{frame} — AMC LEVEL: {amcLevel}";
+
+        if (CatSerialConnection.TryParseMicrophoneEqualizerEnabled(message, out var microphoneEqualizer))
+            return $"{frame} — MIC EQ: {(microphoneEqualizer ? "ON" : "OFF")}";
 
         if (CatSerialConnection.TryParseProcessorLevel(message, out var processorLevel))
         {
@@ -3893,6 +4109,27 @@ public partial class MainViewModel : ViewModelBase
                 return;
             }
 
+            if (message.StartsWith("BC", StringComparison.OrdinalIgnoreCase)
+                || message.StartsWith("GT", StringComparison.OrdinalIgnoreCase))
+            {
+                if (message.Length != 4 || message[2] is not ('0' or '1'))
+                    throw new InvalidDataException($"Nieoczekiwana ramka CAT: {message};");
+                var vfo = message[2] - '0';
+                if (message.StartsWith("BC", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!CatSerialConnection.TryParseDigitalNotch(message, vfo, out var enabled))
+                        throw new InvalidDataException($"Nieoczekiwana ramka CAT DNF: {message};");
+                    ApplyDnfState(vfo, enabled);
+                }
+                else
+                {
+                    if (!CatSerialConnection.TryParseAgcMode(message, vfo, out var mode))
+                        throw new InvalidDataException($"Nieoczekiwana ramka CAT AGC: {message};");
+                    ApplyAgcState(vfo, mode);
+                }
+                return;
+            }
+
             if (message.StartsWith("FN", StringComparison.OrdinalIgnoreCase))
             {
                 if (!CatSerialConnection.TryParseTuningSpeed(message, out var speedCode))
@@ -3921,6 +4158,34 @@ public partial class MainViewModel : ViewModelBase
                     throw new InvalidDataException($"Nieoczekiwana ramka CAT MIC GAIN: {message};");
                 _microphoneGainVersion++;
                 MicrophoneGainLevel = level;
+                return;
+            }
+
+            if (message.StartsWith("AO", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!CatSerialConnection.TryParseAmcLevel(message, out var level))
+                    throw new InvalidDataException($"Nieoczekiwana ramka CAT AMC LEVEL: {message};");
+                _amcVersion++;
+                if (_requestedAmcLevel == level)
+                {
+                    _requestedAmcLevel = null;
+                    Volatile.Write(ref _amcConfirmationDeadline, 0);
+                }
+                AmcLevel = level;
+                return;
+            }
+
+            if (message.StartsWith("PR1", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!CatSerialConnection.TryParseMicrophoneEqualizerEnabled(message, out var enabled))
+                    throw new InvalidDataException($"Nieoczekiwana ramka CAT MIC EQ: {message};");
+                _microphoneEqualizerVersion++;
+                if (_expectedMicrophoneEqualizer == enabled)
+                {
+                    _expectedMicrophoneEqualizer = null;
+                    Volatile.Write(ref _microphoneEqualizerConfirmationDeadline, 0);
+                }
+                MicrophoneEqualizerEnabled = enabled;
                 return;
             }
 
@@ -4491,8 +4756,30 @@ public partial class MainViewModel : ViewModelBase
         _microphoneGainChangeRunning = false;
         MicrophoneGainLevel = null;
         ProcessorEnabled = null;
+        _pendingAmcLevel = null;
+        _requestedAmcLevel = null;
+        _amcChangeRunning = false;
+        _microphoneEqualizerChangeRunning = false;
+        _expectedMicrophoneEqualizer = null;
+        Volatile.Write(ref _amcConfirmationDeadline, 0);
+        Volatile.Write(ref _microphoneEqualizerConfirmationDeadline, 0);
+        AmcLevel = null;
+        MicrophoneEqualizerEnabled = null;
         _mainFilterState = null;
         _subFilterState = null;
+        for (var vfo = 0; vfo < 2; vfo++)
+        {
+            _dnfStates[vfo] = null;
+            _agcModes[vfo] = null;
+            for (var kind = 0; kind < 2; kind++)
+            {
+                _dspUnavailableContexts[vfo, kind] = null;
+                _dspRetryAfter[vfo, kind] = 0;
+            }
+            Interlocked.Increment(ref _dspContextVersions[vfo]);
+            _dspStateVersions[vfo, 0]++;
+            _dspStateVersions[vfo, 1]++;
+        }
         _pendingProcessorLevel = null;
         _sendingProcessorLevel = null;
         _processorChangeRunning = false;
@@ -4569,6 +4856,9 @@ public partial class MainViewModel : ViewModelBase
 
         if (frequencyChanged && IsConnected)
         {
+            Interlocked.Increment(ref _dspContextVersions[vfo]);
+            if (TransmitVfo != vfo && _agcModes[vfo] is not null)
+                ApplyAgcState(vfo, null);
             ScheduleFrequencyRefresh(vfo);
         }
         if (frequencyChanged && TransmitVfo == vfo)
@@ -4611,6 +4901,7 @@ public partial class MainViewModel : ViewModelBase
             if (_frequencyReceiverLevelRefreshMask != 0)
             {
                 requests.Add(RefreshReceiverLevelsAsync(_frequencyReceiverLevelRefreshMask, cancellation.Token));
+                requests.Add(RefreshDspStatesAsync(_frequencyReceiverLevelRefreshMask, cancellation.Token));
             }
             if (_frequencyNoiseRefreshPending)
             {
@@ -4676,7 +4967,13 @@ public partial class MainViewModel : ViewModelBase
         }
 
         RefreshNoiseWarnings();
-        if (modeChanged && IsConnected) ScheduleFrequencyRefresh(vfo);
+        if (modeChanged && IsConnected)
+        {
+            Interlocked.Increment(ref _dspContextVersions[vfo]);
+            if (TransmitVfo != vfo && _agcModes[vfo] is not null)
+                ApplyAgcState(vfo, null);
+            ScheduleFrequencyRefresh(vfo);
+        }
         if (modeChanged && TransmitVfo == vfo) CancelPendingReceiverFilterAdjustment();
         if (!CanAdjustProcessorLevel) CancelPendingProcessorAdjustment();
         CancelEncoderOverrideIfUnavailable();
@@ -5379,6 +5676,9 @@ public partial class MainViewModel : ViewModelBase
             "mic.gain" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Percentage,
                 _pendingMicrophoneGain ?? _sendingMicrophoneGain ?? MicrophoneGainLevel,
                 new RadioValuePresentation(0, 100, "percent", "%", "ascending")),
+            "amc.level" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Level,
+                _pendingAmcLevel ?? _requestedAmcLevel ?? AmcLevel),
+            "agc.mode" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Level, GetActiveAgcMode()),
             "pinnedFrequency.select" => FormatEncoderPinnedFrequency(),
             _ => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Level, null)
         };
@@ -5656,6 +5956,12 @@ public partial class MainViewModel : ViewModelBase
                 break;
             case "mic.gain":
                 AdjustMicrophoneGain(steps);
+                break;
+            case "amc.level":
+                AdjustAmcLevel(steps);
+                break;
+            case "agc.mode":
+                valueChange = AdjustAgcAsync(steps);
                 break;
             case "filter.width":
             case "filter.shift":
@@ -6442,6 +6748,228 @@ public partial class MainViewModel : ViewModelBase
     private RadioApiCommandStart StartToggleContourFromApi() =>
         StartToggleReceiverFilterFromApi("filter.contour");
 
+    private string? GetActiveAgcMode()
+    {
+        if (!IsConnected || TransmitVfo is not (0 or 1))
+            return null;
+        return _agcModes[TransmitVfo.Value] switch
+        {
+            0 => "OFF", 1 => "FAST", 2 => "MID", 3 => "SLOW", 4 => "AUTO", _ => null
+        };
+    }
+
+    private void ApplyDnfState(int vfo, bool? enabled)
+    {
+        if (enabled is not null)
+        {
+            _dspUnavailableContexts[vfo, 0] = null;
+            _dspRetryAfter[vfo, 0] = 0;
+        }
+        _dspStateVersions[vfo, 0]++;
+        _dnfStates[vfo] = enabled;
+        PublishRadioApiStateChanged();
+    }
+
+    private void ApplyAgcState(int vfo, int? mode)
+    {
+        var changed = _agcModes[vfo] != mode;
+        if (mode is not null)
+        {
+            _dspUnavailableContexts[vfo, 1] = null;
+            _dspRetryAfter[vfo, 1] = 0;
+        }
+        _dspStateVersions[vfo, 1]++;
+        _agcModes[vfo] = mode;
+        CancelEncoderOverrideIfUnavailable();
+        PublishRadioApiStateChanged();
+        if (changed && TransmitVfo == vfo)
+            RefreshAgcOsd();
+    }
+
+    private void RefreshAgcOsd()
+    {
+        if (EncoderOsdEnabled && GetActiveEncoderOverrideFunction() == "agc.mode")
+            EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(
+                EncoderAction.Normal, "agc.mode", 0, DLevel, _encoderOsdSequence, refreshOnly: true));
+    }
+
+    private void MarkDspUnavailable(int vfo, int kind, int context)
+    {
+        _dspUnavailableContexts[vfo, kind] = context;
+        _dspRetryAfter[vfo, kind] = Stopwatch.GetTimestamp() + 30 * Stopwatch.Frequency;
+        if (kind == 0) ApplyDnfState(vfo, null);
+        else ApplyAgcState(vfo, null);
+    }
+
+    private async Task RefreshDspStatesAsync(int mask, CancellationToken cancellationToken = default)
+    {
+        var connection = _catOperationsCancellation;
+        if (connection is null || !IsConnected) return;
+        for (var vfo = 0; vfo < 2; vfo++)
+        {
+            if ((mask & (1 << vfo)) == 0) continue;
+            for (var kind = 0; kind < 2; kind++)
+            {
+                var receiver = vfo;
+                var stateKind = kind;
+                var version = _dspStateVersions[receiver, stateKind];
+                var context = _dspContextVersions[receiver];
+                var selection = _dspSelectionVersion;
+                if ((stateKind == 1 && TransmitVfo != receiver)
+                    || (_dspUnavailableContexts[receiver, stateKind] == context
+                        && Stopwatch.GetTimestamp() < _dspRetryAfter[receiver, stateKind]))
+                    continue;
+                try
+                {
+                    int? result = null;
+                    Action read = () =>
+                    {
+                        if (stateKind == 1 && (TransmitVfo != receiver
+                            || selection != Volatile.Read(ref _dspSelectionVersion)
+                            || context != Volatile.Read(ref _dspContextVersions[receiver])))
+                            throw new OperationCanceledException("Receiver context changed before AGC read.");
+                        try
+                        {
+                            result = stateKind == 0
+                                ? (_readDigitalNotchEnabled(receiver) ? 1 : 0)
+                                : _readAgcMode(receiver);
+                        }
+                        catch (CatSettingUnavailableException exception) when (
+                            exception.Command == $"{(stateKind == 0 ? "BC" : "GT")}{receiver};")
+                        {
+                            result = null;
+                        }
+                    };
+                    await RunCatAsync(read, cancellationToken);
+                    if (ReferenceEquals(connection, _catOperationsCancellation)
+                        && version == _dspStateVersions[receiver, stateKind]
+                        && context == _dspContextVersions[receiver])
+                    {
+                        if (result is not int value) MarkDspUnavailable(receiver, stateKind, context);
+                        else if (stateKind == 0) ApplyDnfState(receiver, value == 1);
+                        else ApplyAgcState(receiver, value);
+                    }
+                }
+                catch (OperationCanceledException) { return; }
+                catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+                    or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+                {
+                    if (ReferenceEquals(connection, _catOperationsCancellation))
+                    {
+                        if (version == _dspStateVersions[receiver, stateKind]
+                            && context == _dspContextVersions[receiver])
+                        {
+                            if (stateKind == 0) ApplyDnfState(receiver, null);
+                            else ApplyAgcState(receiver, null);
+                        }
+                        var feature = stateKind == 0 ? "DNF" : "AGC";
+                        SetStatusError($"Nie udało się odczytać {feature}: {exception.Message}");
+                    }
+                }
+            }
+        }
+    }
+
+    private RadioApiCommandStart StartToggleDnfFromApi()
+    {
+        if (_isDisposed || !IsConnected || _catOperationsCancellation is null)
+            return new(false, "radio_disconnected", "The radio is not connected.");
+        if (TransmitVfo is not (0 or 1) || _dnfStates[TransmitVfo.Value] is null)
+            return new(false, "function_unavailable", "The active receiver DNF state has not been synchronized.");
+        return new(true, Completion: ChangeDspStateAsync(TransmitVfo.Value, dnf: true, steps: 0));
+    }
+
+    private Task? AdjustAgcAsync(int steps)
+    {
+        if (steps == 0 || !IsConnected || TransmitVfo is not (0 or 1)
+            || _agcModes[TransmitVfo.Value] is null)
+            return null;
+        return ChangeDspStateAsync(TransmitVfo.Value, dnf: false, steps);
+    }
+
+    private async Task<RadioApiCommandOutcome> ChangeDspStateAsync(int vfo, bool dnf, int steps)
+    {
+        var connection = _catOperationsCancellation;
+        if (connection is null)
+            return new(false, ErrorCode: "radio_disconnected", ErrorMessage: "The radio is not connected.");
+        var kind = dnf ? 0 : 1;
+        var version = ++_dspStateVersions[vfo, kind];
+        var context = _dspContextVersions[vfo];
+        var selection = _dspSelectionVersion;
+        try
+        {
+            var actual = await RunCatAsync(() =>
+            {
+                var setSent = false;
+                try
+                {
+                    var current = dnf ? (_readDigitalNotchEnabled(vfo) ? 1 : 0) : _readAgcMode(vfo);
+                    if (!ReferenceEquals(connection, _catOperationsCancellation) || TransmitVfo != vfo
+                        || context != Volatile.Read(ref _dspContextVersions[vfo])
+                        || selection != Volatile.Read(ref _dspSelectionVersion))
+                        throw new OperationCanceledException("Receiver context changed.");
+                    var target = dnf ? 1 - current : (int)Math.Clamp((long)current + steps, 0, 4);
+                    if (target != current)
+                    {
+                        if (dnf) _setDigitalNotchEnabled(vfo, target == 1);
+                        else _setAgcMode(vfo, target);
+                        setSent = true;
+                        var confirmed = dnf ? (_readDigitalNotchEnabled(vfo) ? 1 : 0) : _readAgcMode(vfo);
+                        return (Actual: (int?)confirmed, Target: (int?)target, SetSent: setSent);
+                    }
+                    return (Actual: (int?)current, Target: (int?)target, SetSent: setSent);
+                }
+                catch (CatSettingUnavailableException exception) when (
+                    exception.Command == $"{(dnf ? "BC" : "GT")}{vfo};")
+                {
+                    return (Actual: (int?)null, Target: (int?)null, SetSent: setSent);
+                }
+            }, connection.Token, canExecute: () =>
+                ReferenceEquals(connection, _catOperationsCancellation) && TransmitVfo == vfo
+                && context == Volatile.Read(ref _dspContextVersions[vfo])
+                && selection == Volatile.Read(ref _dspSelectionVersion));
+            if (ReferenceEquals(connection, _catOperationsCancellation)
+                && version == _dspStateVersions[vfo, kind] && context == _dspContextVersions[vfo])
+            {
+                if (actual.Actual is not int value) MarkDspUnavailable(vfo, kind, context);
+                else if (dnf) ApplyDnfState(vfo, value == 1);
+                else ApplyAgcState(vfo, value);
+            }
+            if (actual.Actual is null)
+                return new(false, ErrorCode: "function_unavailable",
+                    ErrorMessage: actual.SetSent
+                        ? "The setting is unavailable for readback; the requested change could not be confirmed."
+                        : "The setting is unavailable in the current radio context.");
+            if (actual.Actual != actual.Target)
+            {
+                var message = $"{(dnf ? "DNF" : "AGC")} readback did not match the requested value.";
+                SetStatusError(message);
+                return new(false, ErrorCode: "radio_not_applied", ErrorMessage: message);
+            }
+            return new(true);
+        }
+        catch (OperationCanceledException)
+        {
+            return new(false, ErrorCode: IsConnected ? "radio_busy" : "radio_disconnected",
+                ErrorMessage: "The receiver context changed before the command completed.");
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                if (version == _dspStateVersions[vfo, kind])
+                {
+                    if (dnf) ApplyDnfState(vfo, null);
+                    else ApplyAgcState(vfo, null);
+                }
+                SetStatusError($"Nie udało się ustawić {(dnf ? "DNF" : "AGC")}: {exception.Message}");
+            }
+            return new(false, ErrorCode: "radio_communication_error",
+                ErrorMessage: $"CAT communication failed: {exception.Message}");
+        }
+    }
+
     private RadioApiCommandStart StartToggleReceiverFilterFromApi(string function)
     {
         if (_isDisposed || !IsConnected || _catOperationsCancellation is null)
@@ -6940,7 +7468,11 @@ public partial class MainViewModel : ViewModelBase
             ContourEnabled: filters.ContourEnabled,
             ContourLevelDb: filters.ContourLevelDb,
             TransmitSide: IsConnected ? TransmitVfo switch { 0 => "MAIN", 1 => "SUB", _ => null } : null,
-            MicrophoneGainLevel: IsConnected ? MicrophoneGainLevel : null);
+            MicrophoneGainLevel: IsConnected ? MicrophoneGainLevel : null,
+            DnfEnabled: IsConnected && TransmitVfo is 0 or 1 ? _dnfStates[TransmitVfo.Value] : null,
+            AgcMode: GetActiveAgcMode(),
+            AmcLevel: IsConnected ? AmcLevel : null,
+            MicrophoneEqualizerEnabled: IsConnected ? MicrophoneEqualizerEnabled : null);
     }
 
     private (int? WidthHz, int? ShiftHz, int? NotchPositionHz, bool? NotchEnabled,
@@ -7000,6 +7532,8 @@ public partial class MainViewModel : ViewModelBase
         "dLevel" => IsConnected && DLevel is not null,
         "proc.level" => CanAdjustProcessorLevel,
         "mic.gain" => CanAdjustMicrophoneGain,
+        "amc.level" => IsConnected && AmcLevel is >= 1 and <= 100,
+        "agc.mode" => GetActiveAgcMode() is not null,
         "filter.width" => TryGetActiveReceiverFilterState(out _, out var widthMode, out var widthFilters)
             && GetSupportedReceiverFilterWidthCodes(widthMode).Length > 1
             && Array.IndexOf(GetSupportedReceiverFilterWidthCodes(widthMode), widthFilters.WidthCode) >= 0,
@@ -7044,6 +7578,18 @@ public partial class MainViewModel : ViewModelBase
         {
             PublishMicrophoneGainOsd();
             StartMicrophoneGainRefresh();
+        }
+        if (function == "agc.mode" && EncoderOsdEnabled)
+        {
+            var sequence = ++_encoderOsdSequence;
+            EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(
+                EncoderAction.Normal, function, 0, DLevel, sequence));
+        }
+        if (function == "amc.level" && EncoderOsdEnabled)
+        {
+            var sequence = ++_encoderOsdSequence;
+            EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(
+                EncoderAction.Normal, function, 0, DLevel, sequence));
         }
         _encoderOverrideTimer.Start();
         RefreshEncoderDial(IsGlobalKeyPressed);
@@ -7198,6 +7744,12 @@ public partial class MainViewModel : ViewModelBase
 
         public async Task<RadioApiCommandStart> StartToggleContourAsync() =>
             await Dispatcher.UIThread.InvokeAsync(owner.StartToggleContourFromApi);
+
+        public async Task<RadioApiCommandStart> StartToggleDnfAsync() =>
+            await Dispatcher.UIThread.InvokeAsync(owner.StartToggleDnfFromApi);
+
+        public async Task<RadioApiCommandStart> StartToggleMicrophoneEqualizerAsync() =>
+            await Dispatcher.UIThread.InvokeAsync(owner.StartToggleMicrophoneEqualizerFromApi);
 
         public async Task<RadioApiCommandStart> StartSwapMainSubAsync() =>
             await Dispatcher.UIThread.InvokeAsync(owner.StartSwapMainSubFromApi);
@@ -7510,6 +8062,17 @@ public partial class MainViewModel : ViewModelBase
         PublishRadioApiStateChanged();
     }
 
+    partial void OnAmcLevelChanged(int? value)
+    {
+        CancelEncoderOverrideIfUnavailable();
+        PublishRadioApiStateChanged();
+        if (GetActiveEncoderOverrideFunction() == "amc.level" && EncoderOsdEnabled)
+            EncoderFunctionUsed?.Invoke(CreateEncoderOsdContent(
+                EncoderAction.Normal, "amc.level", 0, DLevel, _encoderOsdSequence, refreshOnly: true));
+    }
+
+    partial void OnMicrophoneEqualizerEnabledChanged(bool? value) => PublishRadioApiStateChanged();
+
     partial void OnIsDigitalNoiseReductionUpdatingChanged(bool value) => RefreshNoiseControlLevels();
 
     private void RefreshNoiseControlLevels()
@@ -7680,6 +8243,7 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnTransmitVfoChanged(int? value)
     {
+        Interlocked.Increment(ref _dspSelectionVersion);
         InvalidateEncoderMotion();
         CancelPendingReceiverFilterAdjustment();
         RefreshNoiseWarnings();
@@ -7700,9 +8264,24 @@ public partial class MainViewModel : ViewModelBase
         if (!CanAdjustProcessorLevel) CancelPendingProcessorAdjustment();
         CancelEncoderOverrideIfUnavailable();
         PublishRadioApiStateChanged();
+        RefreshAgcOsd();
         RefreshFilterOverrideOsd();
         RefreshAntennaTuning();
         UpdateRfPowerContext();
+        var connection = _catOperationsCancellation;
+        if (IsConnected && value is 0 or 1 && connection is not null)
+        {
+            for (var kind = 0; kind < 2; kind++)
+            {
+                _dspUnavailableContexts[value.Value, kind] = null;
+                _dspRetryAfter[value.Value, kind] = 0;
+            }
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (IsConnected && TransmitVfo == value && ReferenceEquals(connection, _catOperationsCancellation))
+                    _ = RefreshDspStatesAsync(1 << value.Value);
+            });
+        }
     }
 
     private void RefreshAntennaTuning()
