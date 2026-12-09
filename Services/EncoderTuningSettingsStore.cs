@@ -38,7 +38,8 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     int ManualSpectrumGainDb = 6,
     int AutoSpectrumMaxGainDb = 18,
     bool EncoderAutoCenterEnabled = true,
-    int EncoderIdleTimeoutMilliseconds = 500);
+    int EncoderIdleTimeoutMilliseconds = 500,
+    int RfPassbandHighlightIntensity = 15);
 
 internal sealed class EncoderTuningSettingsStore
 {
@@ -66,6 +67,8 @@ internal sealed class EncoderTuningSettingsStore
         && settings.ResolutionDivider is >= 1 and <= 1000
         && settings.TuningResolutionDivider is >= 1 and <= 1000
         && settings.EncoderIdleTimeoutMilliseconds is >= 100 and <= 2000
+        && settings.RfPassbandHighlightIntensity is >= 0 and <= 100
+        && settings.RfPassbandHighlightIntensity % 5 == 0
         && (settings.TuningOsdShortcutModifiers
             & ~(EncoderModifiers.Shift | EncoderModifiers.Control | EncoderModifiers.Alt | EncoderModifiers.Windows)) == 0
         && ValidModifiers(settings);

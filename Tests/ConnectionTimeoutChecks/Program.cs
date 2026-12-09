@@ -241,6 +241,34 @@ if (args.Contains("--sdr-passband-only"))
                     captures++;
                 }
             }
+            controlType.GetField("_renderedWidthHz", PrivateInstance)!.SetValue(control, 10_000d);
+            var intensityFilters = Activator.CreateInstance(filterType,
+                new object?[] { 3000, 0, null, null, null, null, null, null });
+            var setIntensity = controlType.GetMethod("SetPassbandHighlightIntensity", PrivateInstance)!;
+            var bitmap = controlType.GetField("_bitmap", PrivateInstance)!.GetValue(control);
+            var originalPixels = (byte[])pixels.Clone();
+            controlType.GetField("_dirty", PrivateInstance)!.SetValue(control, false);
+            var sampleY = (int)(40 * scale);
+            foreach (var mode in new[] { '1', '2' })
+            {
+                updateOverlay.Invoke(control, new object?[] { mode, intensityFilters });
+                var sampleX = (int)((8 + (logicalWidth - 16) * (mode == '1' ? 0.36 : 0.64)) * scale);
+                foreach (var intensity in new[] { 0, 15, 50, 100, 0 })
+                {
+                    setIntensity.Invoke(control, new object[] { intensity });
+                    var frame = Capture();
+                    var offset = sampleY * frame.Stride + sampleX * 4;
+                    var alpha = Math.Round(intensity * 255d / 100) / 255d;
+                    var expected = new[] { 80 + (126 - 80) * alpha, 60 + (220 - 60) * alpha, 40 + (72 - 40) * alpha };
+                    for (var channel = 0; channel < 3; channel++)
+                        Assert(Math.Abs(frame.Pixels[offset + channel] - expected[channel]) <= 2,
+                            $"Incorrect RF passband color at {intensity}%, mode {mode} and DPI {scale}: channel {channel}.");
+                    Assert(ReferenceEquals(bitmap, controlType.GetField("_bitmap", PrivateInstance)!.GetValue(control))
+                        && pixels.SequenceEqual(originalPixels)
+                        && !(bool)controlType.GetField("_dirty", PrivateInstance)!.GetValue(control)!,
+                        "Changing RF passband intensity changed or invalidated the waterfall raster.");
+                }
+            }
             control.IsVisible = false;
             var hidden = Capture();
             updateOverlay.Invoke(control, new object?[] { null, null });
@@ -2589,9 +2617,14 @@ if (args.Contains("--encoder-osd-resize-only"))
     {
         LanguageService.SetLanguage(0, savePreference: false);
         model.TuningSpectrumEnabled = true;
+        model.RfPassbandHighlightIntensity = 35;
         show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Poziom DNR", "2", "", 1) });
         Dispatcher.UIThread.RunJobs();
         var window = (Window)field.GetValue(service)!;
+        var rf = window.FindControl<Control>("RfSpectrum")!;
+        var intensityField = rf.GetType().GetField("_passbandHighlightIntensity", PrivateInstance)!;
+        Assert(window.IsVisible && (int)intensityField.GetValue(rf)! == 35,
+            "The newly opened OSD did not use the configured passband intensity.");
         var dnrWidth = window.Width;
         show.Invoke(service, new[]
         {
@@ -2601,6 +2634,9 @@ if (args.Contains("--encoder-osd-resize-only"))
         Dispatcher.UIThread.RunJobs();
         Assert(window.IsVisible && window.Width == 820 && window.FindControl<Grid>("TuningContent")!.IsVisible,
             "The tuning frame did not become visible.");
+        model.RfPassbandHighlightIntensity = 0;
+        Assert(window.IsVisible && (int)intensityField.GetValue(rf)! == 0,
+            "The open tuning OSD did not immediately receive the new passband intensity.");
         model.IsConnected = true;
         model.TransmitVfo = 0;
         model.DigitalNoiseReductionLevel = 2;
@@ -5177,7 +5213,7 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
             && model.EncoderAltStepHz == "10" && model.EncoderControlStepHz == "100"
             && !model.DisableEncoderTuningForDataU && model.EncoderResolutionDivider == 100
             && model.TuningEncoderDivider == 100 && model.EncoderAutoCenterEnabled
-            && model.EncoderIdleTimeoutMilliseconds == 500,
+            && model.EncoderIdleTimeoutMilliseconds == 500 && model.RfPassbandHighlightIntensity == 15,
             "Default encoder steps were not loaded.");
         Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
         File.WriteAllText(settingsPath, "{\"NormalHz\":250,\"AltHz\":25,\"AltControlHz\":5}");
@@ -5189,6 +5225,7 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
                 && !legacy.DisableEncoderTuningForDataU && legacy.EncoderOsdEnabled && legacy.EncoderResolutionDivider == 100
                 && legacy.TuningSpectrumEnabled && legacy.EncoderAutoCenterEnabled
                 && legacy.EncoderIdleTimeoutMilliseconds == 500
+                && legacy.RfPassbandHighlightIntensity == 15
                 && legacy.TuningOsdShortcutAssignment.ModifierText == "Win + Shift"
                 && Step(legacy, false, true) == 25 && Step(legacy, true, true) == 5,
                 "Existing encoder step values were not retained.");
@@ -5281,6 +5318,26 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
         var osdSettings = GetOsdSettingsView();
         Assert(ReferenceEquals(osdSettings.DataContext, model),
             "The OSD settings view was not bound to the active ViewModel.");
+        var highlight = osdSettings.FindControl<Slider>("RfPassbandHighlightIntensitySlider")!;
+        var highlightValue = osdSettings.FindControl<TextBlock>("RfPassbandHighlightIntensityValue")!;
+        Assert(highlight.Minimum == 0 && highlight.Maximum == 100 && highlight.TickFrequency == 5
+            && highlight.SmallChange == 5 && highlight.LargeChange == 5 && highlight.IsSnapToTickEnabled
+            && highlight.Value == 15 && highlightValue.Text == "15%",
+            "The RF passband intensity slider did not display its expected range and default.");
+        highlight.Value = 35;
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.RfPassbandHighlightIntensity == 35 && highlightValue.Text == "35%",
+            "The RF passband intensity slider did not update its value and label.");
+        var restoredIntensity = CreateModelWithStores(null, store);
+        try { Assert(restoredIntensity.RfPassbandHighlightIntensity == 35, "The RF passband intensity was not restored."); }
+        finally { restoredIntensity.Dispose(); }
+        highlight.Value = 0;
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.RfPassbandHighlightIntensity == 0 && highlightValue.Text == "0%",
+            "The RF passband intensity slider did not accept zero.");
+        restoredIntensity = CreateModelWithStores(null, store);
+        try { Assert(restoredIntensity.RfPassbandHighlightIntensity == 0, "Zero passband intensity was not restored."); }
+        finally { restoredIntensity.Dispose(); }
         var encoderOsd = osdSettings.FindControl<CheckBox>("EncoderOsdEnabledCheckBox")!;
         Assert(encoderOsd.IsChecked == true, "The encoder OSD checkbox should default to checked.");
         var automaticFrequencyOsd = osdSettings.FindControl<CheckBox>("TuningSpectrumEnabledCheckBox")!;

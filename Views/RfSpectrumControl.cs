@@ -28,6 +28,7 @@ internal sealed class RfSpectrumControl : Control
     private bool _hasRenderedBitmap;
     private char? _modeCode;
     private ReceiverFilterOsdState? _filters;
+    private int _passbandHighlightIntensity = 15;
     private SdrWaterfallLevels? _levels;
     private WriteableBitmap? _bitmap;
     private byte[] _frontPixels = [];
@@ -59,6 +60,12 @@ internal sealed class RfSpectrumControl : Control
     {
         _modeCode = modeCode;
         _filters = filters;
+        InvalidateVisual();
+    }
+
+    internal void SetPassbandHighlightIntensity(int intensity)
+    {
+        _passbandHighlightIntensity = intensity;
         InvalidateVisual();
     }
 
@@ -179,7 +186,7 @@ internal sealed class RfSpectrumControl : Control
                 SdrTimingDiagnostics.Draw(raster, left, top, width, height, left + width * 0.5);
         }
 
-        if (_modeCode is '1' or '2'
+        if (_passbandHighlightIntensity > 0 && _modeCode is '1' or '2'
             && SpectrumFilterMapping.GetPassband(_filters, _modeCode) is { } passband)
         {
             var widthHz = _hasRenderedBitmap ? _renderedWidthHz : _viewportWidthHz;
@@ -189,7 +196,8 @@ internal sealed class RfSpectrumControl : Control
             var x1 = left + width * Math.Clamp(0.5 + highHz / widthHz, 0, 1);
             if (x1 > x0)
             {
-                context.DrawRectangle(new SolidColorBrush(Color.FromArgb(38, 72, 220, 126)), null,
+                var alpha = (byte)Math.Round(_passbandHighlightIntensity * 255d / 100);
+                context.DrawRectangle(new SolidColorBrush(Color.FromArgb(alpha, 72, 220, 126)), null,
                     new Rect(x0, top, x1 - x0, height));
             }
         }

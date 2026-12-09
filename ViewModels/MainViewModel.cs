@@ -175,6 +175,9 @@ public partial class MainViewModel : ViewModelBase
     private int _tuningOsdDurationSeconds = 10;
 
     [ObservableProperty]
+    private int _rfPassbandHighlightIntensity = 15;
+
+    [ObservableProperty]
     private bool _sdrSpectrumEnabled;
 
     [ObservableProperty]
@@ -253,6 +256,7 @@ public partial class MainViewModel : ViewModelBase
     public bool IsManualSpectrumGainEnabled => SpectrumGainMode == SpectrumGainMode.Manual;
     public bool IsAutoSpectrumMaxGainEnabled => SpectrumGainMode == SpectrumGainMode.Auto;
     public string ManualSpectrumGainLabel => $"{ManualSpectrumGainDb} dB";
+    public string RfPassbandHighlightIntensityLabel => $"{RfPassbandHighlightIntensity}%";
     public string AutoSpectrumMaxGainLabel => $"{AutoSpectrumMaxGainDb} dB";
 
     public string EncoderTuningSettingsError
@@ -1344,6 +1348,7 @@ public partial class MainViewModel : ViewModelBase
             _sdrViewWidthHz = _sdrSpectrumSettings.ViewWidthHz;
             _sdrAbsoluteFrequencyScale = _sdrSpectrumSettings.AbsoluteFrequencyScale;
             _tuningOsdDurationSeconds = _encoderTuningSettings.TuningOsdDurationSeconds;
+            _rfPassbandHighlightIntensity = _encoderTuningSettings.RfPassbandHighlightIntensity;
             _encoderOverrideTimeoutSeconds = _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException or JsonException)
@@ -1720,6 +1725,20 @@ public partial class MainViewModel : ViewModelBase
         if (value is < 1 or > 60)
             throw new ArgumentOutOfRangeException(nameof(value));
         var settings = _encoderTuningSettings with { TuningOsdDurationSeconds = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnRfPassbandHighlightIntensityChanging(int value)
+    {
+        if (value is < 0 or > 100 || value % 5 != 0)
+            throw new ArgumentOutOfRangeException(nameof(value));
+    }
+
+    partial void OnRfPassbandHighlightIntensityChanged(int value)
+    {
+        OnPropertyChanged(nameof(RfPassbandHighlightIntensityLabel));
+        var settings = _encoderTuningSettings with { RfPassbandHighlightIntensity = value };
         _encoderTuningSettings = settings;
         SaveTuningSpectrumSettings(settings);
     }

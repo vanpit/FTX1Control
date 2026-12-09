@@ -16,6 +16,19 @@
                                FormatString="0" ShowButtonSpinner="False" AllowSpin="False"
                                Value="{Binding TuningOsdDurationSeconds, Mode=TwoWay}" />
             </Grid>
+            <TextBlock Text="{DynamicResource RfWaterfallSettings}" Classes="section-title" />
+            <StackPanel Spacing="3">
+                <Grid ColumnDefinitions="*,60" ColumnSpacing="8">
+                    <TextBlock Text="{DynamicResource RfPassbandHighlightIntensity}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <TextBlock Grid.Column="1" x:Name="RfPassbandHighlightIntensityValue"
+                               Text="{Binding RfPassbandHighlightIntensityLabel}" TextAlignment="Right" />
+                </Grid>
+                <Slider x:Name="RfPassbandHighlightIntensitySlider" Minimum="0" Maximum="100"
+                        TickFrequency="5" IsSnapToTickEnabled="True" SmallChange="5" LargeChange="5"
+                        Value="{Binding RfPassbandHighlightIntensity, Mode=TwoWay}" />
+            </StackPanel>
+            <TextBlock Text="{Binding EncoderTuningSettingsError}"
+                       IsVisible="{Binding HasEncoderTuningSettingsError}" TextWrapping="Wrap" Foreground="#E74C3C" />
         </StackPanel>
     </Border>
 </UserControl>

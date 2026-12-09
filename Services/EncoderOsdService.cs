@@ -194,6 +194,7 @@ internal sealed class EncoderOsdService : IDisposable
             if (_window is null)
             {
                 _window = new EncoderOsdWindow();
+                _window.SetRfPassbandHighlightIntensity(_model.RfPassbandHighlightIntensity);
                 Trace.TraceInformation("Encoder OSD window and spectrum component created.");
             }
             var resizeToContent = !_window.IsVisible || _lastContent is null
@@ -377,6 +378,9 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(MainViewModel.RfPassbandHighlightIntensity))
+            _window?.SetRfPassbandHighlightIntensity(_model.RfPassbandHighlightIntensity);
+
         if (e.PropertyName == nameof(MainViewModel.IsTransmitting))
             _sdr.SetTransmitting(_model.IsTransmitting);
 

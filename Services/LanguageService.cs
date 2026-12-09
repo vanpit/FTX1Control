@@ -49,6 +49,8 @@ public static class LanguageService
         ("RestoreDefault", "Domyślne", "Default"),
         ("TuningAudioInputDevice", "Urządzenie wejściowe audio", "Audio input device"),
         ("TuningOsdDuration", "Czas wyświetlania ramki strojenia (1–60 s)", "Tuning frame display time (1–60 s)"),
+        ("RfWaterfallSettings", "Wodospad RF", "RF waterfall"),
+        ("RfPassbandHighlightIntensity", "Intensywność wyróżnienia pasma demodulacji", "Demodulation passband highlight intensity"),
         ("EncoderOverrideTimeoutTitle", "Czas tymczasowego przypisania enkodera", "Encoder temporary assignment timeout"),
         ("EncoderOverrideTimeoutLabel", "Czas (sekundy)", "Time (seconds)"),
         ("EncoderOverrideTimeoutHint", "Liczone od aktywacji funkcji lub ostatniego obrotu enkodera obsłużonego przez tymczasowe przypisanie.", "Counted from activation or the last encoder turn handled by the temporary assignment."),

@@ -148,6 +148,8 @@ panel with a straight join; audio alone retains all four rounded corners.
 In USB/LSB, a translucent green overlay marks the receive passband relative to
 the center tuning line, using the same WIDTH/SHIFT model as the audio spectrum.
 It follows radio filter updates and is clipped to the visible RF span.
+Its intensity can be adjusted in **Settings → OSD** from 0% (off) to 100%
+in 5% steps; the saved default is 15%.
 Switching back from a parameter OSD restores the tuning frame height (244 DIP,
 or 384 DIP with RF waterfall); SDR updates keep the parameter frame at 116 DIP.
 SDR connection, waterfall and diagnostic options are available separately in

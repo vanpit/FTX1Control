@@ -165,6 +165,8 @@ stykiem; samo widmo audio zachowuje zaokrąglenie wszystkich czterech rogów.
 W USB/LSB półprzezroczysta zielona nakładka wskazuje pasmo odbioru względem
 centralnej linii strojenia, według tego samego modelu WIDTH/SHIFT co widmo audio.
 Śledzi zmiany filtrów w radiu i jest przycinana do widocznego zakresu RF.
+Jej intensywność można zmieniać w **Ustawienia → OSD** od 0% (wyłączona) do
+100%, co 5%; domyślnie wynosi 15% i jest zapamiętywana.
 Powrót z OSD regulacji parametru przywraca wysokość ramki strojenia (244 DIP
 lub 384 DIP z waterfall RF); aktualizacje SDR nie zmieniają wysokości małej ramki (116 DIP).
 Opcje połączenia SDR, wodospadu i diagnostyki znajdują się na osobnej stronie

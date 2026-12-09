@@ -191,6 +191,9 @@ internal sealed partial class EncoderOsdWindow : Window
         RfSpectrum.Update(history, viewportCenterHz, viewportWidthHz, absoluteScale, levels);
     }
 
+    internal void SetRfPassbandHighlightIntensity(int intensity) =>
+        RfSpectrum.SetPassbandHighlightIntensity(intensity);
+
     internal void SetRfDiagnosticContext(SdrOsdDiagnosticContext context, long snapshot, double dispatchDelayMs) =>
         RfSpectrum.SetDiagnosticContext(context, snapshot, dispatchDelayMs);
 
