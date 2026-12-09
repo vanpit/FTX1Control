@@ -141,7 +141,6 @@ internal sealed class RfSpectrumControl : Control
 
         var rows = Math.Min(history.Count, height);
         var start = history.Count - rows;
-        var yOffset = height - rows;
         var viewportMin = centerHz - widthHz / 2;
         var pixelsPerHz = width / widthHz;
         for (var row = 0; row < rows; row++)
@@ -152,7 +151,7 @@ internal sealed class RfSpectrumControl : Control
                 continue;
             var binWidth = frame.SampleRateHz / (double)frame.FftSize;
             var packetMin = (double)frame.CenterFrequencyHz - (binCount / 2d) * binWidth;
-            var y0 = yOffset + row;
+            var y0 = rows - 1 - row;
             var y1 = y0 + 1;
 
             var xStart = (int)Math.Floor((packetMin - viewportMin) * pixelsPerHz);

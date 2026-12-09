@@ -711,7 +711,7 @@ if (args.Contains("--sdr-only"))
         new object[] { deterministicHistory, 14_000_100d, 48_000d, 414, 116, paletteColors })!;
     var strongestX = -1;
     var strongestValue = -1;
-    var newestRowStart = 115;
+    var newestRowStart = 0;
     for (var x = 0; x < 414; x++)
     {
         var offset = (newestRowStart * 414 + x) * 4;
@@ -743,10 +743,36 @@ if (args.Contains("--sdr-only"))
         for (var y = 0; y < height; y++)
         {
             var rows = Math.Min(count, height);
-            var expectedBlue = y < height - rows ? 58 : count - rows + y - (height - rows) + 1;
+            var expectedBlue = y < rows ? count - y : 58;
             Assert(pixels[(y * 8 + 4) * 4] == expectedBlue,
                 $"Waterfall row incorrect for {count} frames at y={y}.");
         }
+    }
+
+    var tuningHistory = Array.CreateInstance(frameType, 2);
+    var olderBins = new byte[2048];
+    var newerBins = new byte[2048];
+    olderBins[1024] = 200;
+    newerBins[1024] = 255;
+    tuningHistory.SetValue(MakeFrame(1, 13_999_000, olderBins), 0);
+    tuningHistory.SetValue(MakeFrame(2, 14_001_000, newerBins), 1);
+    foreach (var center in new[] { 14_000_000d, 14_000_200d, 13_999_800d })
+    {
+        const int pixelWidth = 1000;
+        var pixels = RenderFrames(tuningHistory, center, 10_000, pixelWidth, 3);
+        foreach (var (row, frequency, intensity) in new[]
+        {
+            (0, 14_001_000d, (byte)255),
+            (1, 13_999_000d, (byte)200)
+        })
+        {
+            var expectedX = (int)((frequency - (center - 5000)) / 10);
+            Assert(Enumerable.Range(expectedX - 1, 3)
+                .Any(x => pixels[(row * pixelWidth + x) * 4] == intensity),
+                $"Waterfall row {row} has an incorrectly mapped signal while tuning to {center} Hz.");
+        }
+        Assert(pixels[(2 * pixelWidth + pixelWidth / 2) * 4] == 58,
+            $"Waterfall empty area moved while tuning to {center} Hz.");
     }
 
     var signalBins = new byte[2048];
