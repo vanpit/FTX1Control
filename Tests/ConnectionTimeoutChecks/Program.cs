@@ -3932,6 +3932,72 @@ if (args.Contains("--encoder-osd-native-only"))
         Dispatcher.UIThread.RunJobs();
         Assert(!window.IsVisible, "Escape did not immediately hide the standard OSD frame.");
         updateKeyState.Invoke(null, new object[] { 0x1B, false });
+
+        show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.075 000", "MHz",
+            ++filterSequence, true, 14_075_000, '1') });
+        show.Invoke(service, new[] { CreateOsdContent(typeof(MainViewModel), "Filter bandwidth",
+            "14.075 000", "MHz", ++filterSequence, true, 14_075_000, '1',
+            filters: filterState, isFilterOverride: true, activeFilterParameter: "filter.width",
+            encoderOverrideFunction: "filter.width") });
+        Dispatcher.UIThread.RunJobs();
+        overrideFunctionField.SetValue(model, "filter.width");
+        typeof(MainViewModel).GetField("_encoderOsdSequence", PrivateInstance)!
+            .SetValue(model, filterSequence);
+        publishOverrideEnded.Invoke(model, new object?[] { "filter.width" });
+        var handoffSequence = (long)typeof(MainViewModel)
+            .GetField("_encoderOsdSequence", PrivateInstance)!.GetValue(model)! + 1;
+        overrideFunctionField.SetValue(model, "main.volume");
+        serviceType.GetMethod("OnEncoderFunctionUsed", PrivateInstance)!.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Głośność MAIN", "100", "%",
+                handoffSequence, encoderOverrideFunction: "main.volume")
+        });
+        Dispatcher.UIThread.RunJobs();
+        var lastContent = serviceType.GetField("_lastContent", PrivateInstance)!.GetValue(service)!;
+        Assert(window.IsVisible && ReferenceEquals(window, field.GetValue(service))
+            && !(bool)serviceType.GetField("_filterOverrideActive", PrivateInstance)!.GetValue(service)!
+            && (string?)lastContent.GetType().GetProperty("EncoderOverrideFunction")!.GetValue(lastContent)
+                == "main.volume",
+            "Switching from a filter override to another override interrupted the OSD frame.");
+
+        var savedContentField = serviceType.GetField("_savedContent", PrivateInstance)!;
+        var filterReactivationSequence = handoffSequence + 1;
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Filter bandwidth", "14.075 000", "MHz",
+                filterReactivationSequence, true, 14_075_000, '1', filters: filterState,
+                isFilterOverride: true, activeFilterParameter: "filter.width",
+                encoderOverrideFunction: "filter.width")
+        });
+        Dispatcher.UIThread.RunJobs();
+        var savedBeforeReactivation = savedContentField.GetValue(service);
+        var osdSequenceField = typeof(MainViewModel).GetField("_encoderOsdSequence", PrivateInstance)!;
+        osdSequenceField.SetValue(model, filterReactivationSequence);
+        overrideFunctionField.SetValue(model, "filter.width");
+        publishOverrideEnded.Invoke(model, new object?[] { "filter.width" });
+        var filterShiftSequence = (long)osdSequenceField.GetValue(model)! + 1;
+        overrideFunctionField.SetValue(model, "filter.shift");
+        serviceType.GetMethod("OnEncoderFunctionUsed", PrivateInstance)!.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Filter shift", "14.075 000", "MHz",
+                filterShiftSequence, true, 14_075_000, '1', filters: filterState,
+                isFilterOverride: true, activeFilterParameter: "filter.shift",
+                encoderOverrideFunction: "filter.shift")
+        });
+        Dispatcher.UIThread.RunJobs();
+        Assert((bool)serviceType.GetField("_filterOverrideActive", PrivateInstance)!.GetValue(service)!
+            && ReferenceEquals(savedBeforeReactivation, savedContentField.GetValue(service)),
+            "A rapid filter override reactivation replaced the OSD frame's original saved content.");
+
+        osdSequenceField.SetValue(model, filterShiftSequence);
+        publishOverrideEnded.Invoke(model, new object?[] { "filter.shift" });
+        overrideFunctionField.SetValue(model, null);
+        Dispatcher.UIThread.RunJobs();
+        lastContent = serviceType.GetField("_lastContent", PrivateInstance)!.GetValue(service)!;
+        Assert(!(bool)serviceType.GetField("_filterOverrideActive", PrivateInstance)!.GetValue(service)!
+            && (string?)lastContent.GetType().GetProperty("EncoderOverrideFunction")!.GetValue(lastContent)
+                == "main.volume",
+            "Clearing a rapidly reactivated filter override did not restore the original OSD content.");
     }
     finally
     {
@@ -6015,6 +6081,9 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
         var operationsCancellationField = typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!;
         var activeOverrideField = typeof(MainViewModel).GetField("_encoderOverrideFunction", PrivateInstance)!;
         var deadlineField = typeof(MainViewModel).GetField("_encoderOverrideDeadlineTimestamp", PrivateInstance)!;
+        var overrideGenerationField = typeof(MainViewModel).GetField("_encoderOverrideGeneration", PrivateInstance)!;
+        var overrideTimer = (DispatcherTimer)typeof(MainViewModel)
+            .GetField("_encoderOverrideTimer", PrivateInstance)!.GetValue(dividerModel)!;
         try
         {
             dividerModel.EncoderResolutionDivider = 4;
@@ -6081,6 +6150,55 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
             Turn(1);
             Assert(RequestedFrequency() == beforeOverride + 1,
                 "Tuning did not resume after the override expired.");
+
+            bool IsOverrideActive(object outcome) =>
+                (bool)outcome.GetType().GetProperty("EncoderOverrideActive")!.GetValue(outcome)!;
+            var repeatedOn = activateOverride.Invoke(dividerModel, new object[] { "main.volume" })!;
+            var repeatedOff = activateOverride.Invoke(dividerModel, new object[] { "main.volume" })!;
+            var repeatedOnAgain = activateOverride.Invoke(dividerModel, new object[] { "main.volume" })!;
+            Assert(IsOverrideActive(repeatedOn) && !IsOverrideActive(repeatedOff)
+                && IsOverrideActive(repeatedOnAgain)
+                && (string?)activeOverrideField.GetValue(dividerModel) == "main.volume",
+                "Rapid repeated presses did not toggle the same override on and off.");
+
+            var justBeforeTimeout = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 10;
+            deadlineField.SetValue(dividerModel, justBeforeTimeout);
+            var manuallyCleared = activateOverride.Invoke(dividerModel, new object[] { "main.volume" })!;
+            typeof(MainViewModel).GetMethod("ExpireEncoderOverrideIfNeeded", PrivateInstance)!
+                .Invoke(dividerModel, null);
+            Assert(!IsOverrideActive(manuallyCleared) && activeOverrideField.GetValue(dividerModel) is null
+                && !overrideTimer.IsEnabled,
+                "Manual deactivation immediately before timeout was not preserved.");
+            var refreshAfterToggle = typeof(MainViewModel).GetMethod("RefreshEncoderDial", PrivateInstance)!;
+            refreshAfterToggle.Invoke(dividerModel, new object[]
+            {
+                new Func<int, bool>(key => key is 0x10 or 0x12)
+            });
+            var dialAction = typeof(MainViewModel).GetField("_encoderDialAction", PrivateInstance)!;
+            Assert(dialAction.GetValue(dividerModel)!.ToString() == "MainVolume",
+                "Manual deactivation did not restore the assigned keyboard-modifier function.");
+            refreshAfterToggle.Invoke(dividerModel, new object[] { new Func<int, bool>(_ => false) });
+
+            activateOverride.Invoke(dividerModel, new object[] { "main.volume" });
+            var oldGeneration = (long)overrideGenerationField.GetValue(dividerModel)!;
+            var previousDeadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 10;
+            deadlineField.SetValue(dividerModel, previousDeadline);
+            activateOverride.Invoke(dividerModel, new object[] { "sub.volume" });
+            var nextDeadline = (long)deadlineField.GetValue(dividerModel)!;
+            deadlineField.SetValue(dividerModel, Stopwatch.GetTimestamp() - 1);
+            var staleDeactivation = (bool)typeof(MainViewModel)
+                .GetMethod("DeactivateEncoderOverride", PrivateInstance)!
+                .Invoke(dividerModel, new object?[] { null, oldGeneration, true, false })!;
+            Assert(!staleDeactivation && (string?)activeOverrideField.GetValue(dividerModel) == "sub.volume",
+                "A stale timer generation cleared the newly selected override.");
+            deadlineField.SetValue(dividerModel, nextDeadline);
+            typeof(MainViewModel).GetMethod("ExpireEncoderOverrideIfNeeded", PrivateInstance)!
+                .Invoke(dividerModel, null);
+            Assert((string?)activeOverrideField.GetValue(dividerModel) == "sub.volume"
+                && nextDeadline > previousDeadline && overrideTimer.IsEnabled,
+                "A delayed timeout from the previous function cleared a newly selected override.");
+            typeof(MainViewModel).GetMethod("ClearEncoderOverrideFromApi", PrivateInstance)!
+                .Invoke(dividerModel, null);
 
             var beforeSettingsChange = RequestedFrequency();
             dividerModel.EncoderNormalStepHz = "500";

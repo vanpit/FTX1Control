@@ -372,16 +372,21 @@ internal static class RadioApiProtocol
             }
 
             var outcome = await controller.SetEncoderOverrideAsync(function);
-            return outcome.Success
-                ? new RadioApiRequestResult(new
-                {
-                    type = "response",
-                    protocolVersion = Version,
-                    requestId,
-                    success = true,
-                    data = new { status = "active", function }
-                }, requestId)
-                : Error(requestId, outcome.ErrorCode ?? "radio_busy", outcome.ErrorMessage ?? "The encoder function could not be activated.");
+            if (!outcome.Success)
+                return Error(requestId, outcome.ErrorCode ?? "radio_busy",
+                    outcome.ErrorMessage ?? "The encoder function could not be activated.");
+
+            var data = outcome.EncoderOverrideActive == false
+                ? (object)new { status = "cleared" }
+                : new { status = "active", function };
+            return new RadioApiRequestResult(new
+            {
+                type = "response",
+                protocolVersion = Version,
+                requestId,
+                success = true,
+                data
+            }, requestId);
         }
 
         if (command == "encoder.override.clear")

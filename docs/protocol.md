@@ -758,6 +758,11 @@ application is prepared for the setting to be applied again.
 Polecenie `encoder.override.set` aktywuje jedną funkcję głównego enkodera na
 konfigurowany czas (domyślnie 3 sekundy, zakres 1–10 sekund):
 
+Ponowne wysłanie `encoder.override.set` dla aktualnie aktywnej funkcji wyłącza
+przypisanie. Wysłanie innej funkcji przełącza przypisanie i rozpoczyna jej
+timeout od początku. Odpowiedź po wyłączeniu zawiera `data.status: "cleared"`;
+stan `state.changed` odzwierciedla aktualne przypisanie.
+
 ```json
 {
   "type": "command",
@@ -811,6 +816,12 @@ Przykładowe polecenie i odpowiedź:
 
 ```json
 {"type":"response","protocolVersion":"1.0","requestId":"override-pins","success":true,"data":{"status":"active","function":"pinnedFrequency.select"}}
+```
+
+Ponowne naciśnięcie przycisku dla tej samej funkcji zwraca:
+
+```json
+{"type":"response","protocolVersion":"1.0","requestId":"override-pins","success":true,"data":{"status":"cleared"}}
 ```
 
 Powiadomienie o aktywnym przypisaniu (kolejność odpowiedzi i powiadomienia

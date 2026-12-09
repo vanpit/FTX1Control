@@ -654,6 +654,54 @@ internal static class Program
                 sawChanged = true;
             }
         }
+
+        await SendAsync(client,
+            "{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"override-reactivate\",\"command\":\"encoder.override.set\",\"value\":\"pinnedFrequency.select\"}");
+        sawAccepted = false;
+        sawChanged = false;
+        while (!sawAccepted || !sawChanged)
+        {
+            using var message = await ReceiveAsync(client);
+            var type = GetString(message.RootElement, "type");
+            if (type == "response")
+            {
+                Assert(GetString(message.RootElement.GetProperty("data"), "status") == "active",
+                    "An inactive override did not reactivate.");
+                sawAccepted = true;
+            }
+            else if (type == "state.changed")
+            {
+                var encoder = message.RootElement.GetProperty("data").GetProperty("encoder");
+                Assert(encoder.GetProperty("overrideActive").GetBoolean()
+                    && GetString(encoder, "overrideFunction") == "pinnedFrequency.select",
+                    "Reactivation did not synchronize the active override state.");
+                sawChanged = true;
+            }
+        }
+
+        await SendAsync(client,
+            "{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"override-toggle-off\",\"command\":\"encoder.override.set\",\"value\":\"pinnedFrequency.select\"}");
+        sawAccepted = false;
+        sawChanged = false;
+        while (!sawAccepted || !sawChanged)
+        {
+            using var message = await ReceiveAsync(client);
+            var type = GetString(message.RootElement, "type");
+            if (type == "response")
+            {
+                Assert(GetString(message.RootElement.GetProperty("data"), "status") == "cleared",
+                    "Repeating the active override did not report deactivation.");
+                sawAccepted = true;
+            }
+            else if (type == "state.changed")
+            {
+                var encoder = message.RootElement.GetProperty("data").GetProperty("encoder");
+                Assert(!encoder.GetProperty("overrideActive").GetBoolean()
+                    && encoder.GetProperty("overrideFunction").ValueKind == JsonValueKind.Null,
+                    "Toggle-off did not synchronize the inactive override state.");
+                sawChanged = true;
+            }
+        }
     }
 
     private static async Task VerifyRadioPowerLimit(ClientWebSocket client, FakeRadioController controller)
@@ -1235,11 +1283,21 @@ internal static class Program
         {
             if (!State.RadioConnected)
                 return Task.FromResult(new RadioApiCommandOutcome(false, ErrorCode: "radio_disconnected", ErrorMessage: "No radio connection."));
+            if (State.Encoder is { OverrideActive: true } encoder
+                && encoder.OverrideFunction == function)
+            {
+                SetState(State with
+                {
+                    Encoder = new RadioEncoderApiState(false, null, 3)
+                });
+                return Task.FromResult(new RadioApiCommandOutcome(true, EncoderOverrideActive: false));
+            }
+
             SetState(State with
             {
                 Encoder = new RadioEncoderApiState(true, function, 3)
             });
-            return Task.FromResult(new RadioApiCommandOutcome(true));
+            return Task.FromResult(new RadioApiCommandOutcome(true, EncoderOverrideActive: true));
         }
 
         public Task<RadioApiCommandOutcome> ClearEncoderOverrideAsync()

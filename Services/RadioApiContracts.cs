@@ -116,7 +116,8 @@ internal sealed record RadioApiCommandOutcome(
     string? ErrorMessage = null,
     bool? Split = null,
     bool? MainSubSwapped = null,
-    string? TransmitSide = null);
+    string? TransmitSide = null,
+    bool? EncoderOverrideActive = null);
 
 internal sealed record RadioApiCommandStart(
     bool Accepted,

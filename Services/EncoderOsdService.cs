@@ -153,7 +153,15 @@ internal sealed class EncoderOsdService : IDisposable
         }
         if (filterOverrideEnd is not null && filterOverrideEnd != content
             && filterOverrideEnd.Sequence > _lastSequence)
-            Show(filterOverrideEnd);
+        {
+            var handingOffToAnotherOverride = content is
+                { FilterOverrideEnded: false, EncoderOverrideFunction: not null } nextOverride
+                && nextOverride.Sequence > filterOverrideEnd.Sequence;
+            if (!handingOffToAnotherOverride)
+                Show(filterOverrideEnd);
+            else if (content is { IsFilterOverride: false })
+                CompleteFilterOverride(filterOverrideEnd, restoreSavedContent: false);
+        }
         if (content is not null)
             Show(content);
     }
@@ -379,7 +387,7 @@ internal sealed class EncoderOsdService : IDisposable
         UpdateAudioDevice();
     }
 
-    private void CompleteFilterOverride(EncoderOsdContent endContent)
+    private void CompleteFilterOverride(EncoderOsdContent endContent, bool restoreSavedContent = true)
     {
         if (!_filterOverrideActive)
             return;
@@ -395,6 +403,8 @@ internal sealed class EncoderOsdService : IDisposable
         _savedContentWasVisible = false;
         _savedContentDeadlineTimestamp = 0;
         _idleTimer.Stop();
+        if (!restoreSavedContent)
+            return;
         if (!restoreVisible)
         {
             HideWindow();

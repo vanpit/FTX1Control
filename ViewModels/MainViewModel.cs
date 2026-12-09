@@ -58,6 +58,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly object _encoderOverrideGate = new();
     private string? _encoderOverrideFunction;
     private long _encoderOverrideDeadlineTimestamp;
+    private long _encoderOverrideGeneration;
     private bool _isEncoderAvailable;
     private EncoderAction _encoderDialAction;
 
@@ -6308,6 +6309,7 @@ public partial class MainViewModel : ViewModelBase
                 endedFunction = _encoderOverrideFunction;
                 _encoderOverrideFunction = null;
                 _encoderOverrideDeadlineTimestamp = 0;
+                _encoderOverrideGeneration++;
             }
             if (hadOverride)
             {
@@ -8025,19 +8027,39 @@ public partial class MainViewModel : ViewModelBase
             return new RadioApiCommandOutcome(false, ErrorCode: "invalid_value",
                 ErrorMessage: "The encoder function identifier is not known.");
         }
-        if (!IsEncoderOverrideFunctionAvailable(function))
-        {
-            return new RadioApiCommandOutcome(false, ErrorCode: "function_unavailable",
-                ErrorMessage: "The requested encoder function is not currently available.");
-        }
-
         string? previousFunction;
-        lock (_encoderOverrideGate)
+        while (true)
         {
-            previousFunction = _encoderOverrideFunction;
-            _encoderOverrideFunction = function;
-            _encoderOverrideDeadlineTimestamp = Stopwatch.GetTimestamp()
-                + Stopwatch.Frequency * _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
+            long generation;
+            lock (_encoderOverrideGate)
+            {
+                previousFunction = _encoderOverrideFunction;
+                generation = _encoderOverrideGeneration;
+            }
+
+            if (string.Equals(previousFunction, function, StringComparison.Ordinal))
+            {
+                if (DeactivateEncoderOverride(function, generation))
+                    return new RadioApiCommandOutcome(true, EncoderOverrideActive: false);
+                continue;
+            }
+            if (!IsEncoderOverrideFunctionAvailable(function))
+            {
+                return new RadioApiCommandOutcome(false, ErrorCode: "function_unavailable",
+                    ErrorMessage: "The requested encoder function is not currently available.");
+            }
+
+            lock (_encoderOverrideGate)
+            {
+                if (_encoderOverrideGeneration != generation
+                    || !string.Equals(_encoderOverrideFunction, previousFunction, StringComparison.Ordinal))
+                    continue;
+                _encoderOverrideFunction = function;
+                _encoderOverrideDeadlineTimestamp = Stopwatch.GetTimestamp()
+                    + Stopwatch.Frequency * _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
+                _encoderOverrideGeneration++;
+                break;
+            }
         }
         if (!string.Equals(previousFunction, function, StringComparison.Ordinal))
             ResetEncoderMotionAccumulator();
@@ -8066,18 +8088,46 @@ public partial class MainViewModel : ViewModelBase
         PublishEncoderFunctionChanged();
         OnPropertyChanged(nameof(EncoderDialText));
         PublishRadioApiStateChanged();
-        return new RadioApiCommandOutcome(true);
+        return new RadioApiCommandOutcome(true, EncoderOverrideActive: true);
     }
 
     private RadioApiCommandOutcome ClearEncoderOverrideFromApi()
     {
+        DeactivateEncoderOverride(publishWhenInactive: true);
+        return new RadioApiCommandOutcome(true, EncoderOverrideActive: false);
+    }
+
+    private bool DeactivateEncoderOverride(
+        string? expectedFunction = null,
+        long? expectedGeneration = null,
+        bool onlyIfExpired = false,
+        bool publishWhenInactive = false)
+    {
         string? previousFunction;
         lock (_encoderOverrideGate)
         {
+            if (expectedFunction is not null
+                && !string.Equals(_encoderOverrideFunction, expectedFunction, StringComparison.Ordinal))
+                return false;
+            if (expectedGeneration is not null && _encoderOverrideGeneration != expectedGeneration.Value)
+                return false;
+            if (onlyIfExpired && (_encoderOverrideFunction is null
+                || Stopwatch.GetTimestamp() < _encoderOverrideDeadlineTimestamp))
+                return false;
+
             previousFunction = _encoderOverrideFunction;
+            if (previousFunction is null && !publishWhenInactive)
+                return false;
             _encoderOverrideFunction = null;
             _encoderOverrideDeadlineTimestamp = 0;
+            _encoderOverrideGeneration++;
         }
+        CompleteEncoderOverrideDeactivation(previousFunction);
+        return previousFunction is not null;
+    }
+
+    private void CompleteEncoderOverrideDeactivation(string? previousFunction)
+    {
         if (previousFunction is not null) ResetEncoderMotionAccumulator();
         if (previousFunction == "mic.gain")
         {
@@ -8090,7 +8140,6 @@ public partial class MainViewModel : ViewModelBase
         PublishEncoderFunctionChanged();
         OnPropertyChanged(nameof(EncoderDialText));
         PublishRadioApiStateChanged();
-        return new RadioApiCommandOutcome(true);
     }
 
     private void ResetEncoderOverrideTimer()
@@ -8118,34 +8167,15 @@ public partial class MainViewModel : ViewModelBase
 
     private void ExpireEncoderOverrideIfNeeded()
     {
-        var shouldClear = false;
-        string? endedFunction = null;
+        long generation;
         lock (_encoderOverrideGate)
         {
-            if (_encoderOverrideFunction is not null
-                && Stopwatch.GetTimestamp() >= _encoderOverrideDeadlineTimestamp)
-            {
-                endedFunction = _encoderOverrideFunction;
-                _encoderOverrideFunction = null;
-                _encoderOverrideDeadlineTimestamp = 0;
-                shouldClear = true;
-            }
+            if (_encoderOverrideFunction is null
+                || Stopwatch.GetTimestamp() < _encoderOverrideDeadlineTimestamp)
+                return;
+            generation = _encoderOverrideGeneration;
         }
-        if (shouldClear)
-        {
-            ResetEncoderMotionAccumulator();
-            if (endedFunction == "mic.gain")
-            {
-                CancelPendingMicrophoneGainRefresh();
-                CancelPendingMicrophoneGainAdjustment();
-            }
-            PublishFilterOverrideEnded(endedFunction);
-            _encoderOverrideTimer.Stop();
-            RefreshEncoderDial(IsGlobalKeyPressed);
-            PublishEncoderFunctionChanged();
-            OnPropertyChanged(nameof(EncoderDialText));
-            PublishRadioApiStateChanged();
-        }
+        DeactivateEncoderOverride(expectedGeneration: generation, onlyIfExpired: true);
     }
 
     private void PublishFilterOverrideOsd(string function)
@@ -8478,6 +8508,7 @@ public partial class MainViewModel : ViewModelBase
                 hadOverride = _encoderOverrideFunction is not null;
                 _encoderOverrideFunction = null;
                 _encoderOverrideDeadlineTimestamp = 0;
+                _encoderOverrideGeneration++;
             }
             if (hadOverride)
             {
