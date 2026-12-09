@@ -17,6 +17,7 @@ internal sealed class CallsignSerialConnection : IDisposable
     private const int DeviceIdResponseLength = 25;
     private const int DeviceIdReadTimeoutMilliseconds = 1000;
     private const int DeviceIdAttempts = 3;
+    private const int WaterfallAudioFallbackMilliseconds = 5000;
     private static readonly byte[] ExpectedDeviceIdBytes = Encoding.ASCII.GetBytes(ExpectedDeviceId);
 
     private readonly object _sync = new();
@@ -38,9 +39,14 @@ internal sealed class CallsignSerialConnection : IDisposable
     private bool _spectrumTransmitting;
     private int _spectrumConfigurationVersion;
     private PendingSpectrumFrame? _pendingSpectrumFrame;
+    private HdmiWaterfallConfiguration? _waterfallConfiguration;
+    private PendingWaterfallFrame? _pendingWaterfallFrame;
+    private SdrWaterfallLevels? _waterfallLevels;
     private bool _disposed;
+    private static int _waterfallRangeIdSequence = unchecked((int)Environment.TickCount);
 
     private readonly record struct PendingSpectrumFrame(float[] Samples, int SampleRate, long Timestamp, int ConfigurationVersion);
+    private readonly record struct PendingWaterfallFrame(FtxSpectrumFrame Frame, long Timestamp);
 
     public event Action<string>? ErrorChanged;
     public event Action<bool>? ConnectionStateChanged;
@@ -49,7 +55,8 @@ internal sealed class CallsignSerialConnection : IDisposable
 
     public void Update(string? portName, int baudRate, string? callsign, int? frequencyHz,
         CallsignColors? colors = null, FrequencyColor? frequencyColor = null, string? frequencyText = null,
-        FpgaSpectrumConfiguration? spectrumConfiguration = null, bool isTransmitting = false)
+        FpgaSpectrumConfiguration? spectrumConfiguration = null, bool isTransmitting = false,
+        HdmiWaterfallConfiguration? waterfallConfiguration = null)
     {
         lock (_sync)
         {
@@ -80,6 +87,12 @@ internal sealed class CallsignSerialConnection : IDisposable
                 if (isTransmitting)
                     DropPendingSpectrumFrame();
             }
+            if (waterfallConfiguration is not null)
+            {
+                _waterfallConfiguration = waterfallConfiguration;
+                if (waterfallConfiguration.Mode == HdmiBottomPanelMode.SdrWaterfall)
+                    DropPendingSpectrumFrame();
+            }
             _changed.Set();
         }
     }
@@ -105,7 +118,38 @@ internal sealed class CallsignSerialConnection : IDisposable
             DropPendingSpectrumFrame();
     }
 
+    public void SubmitWaterfallFrame(FtxSpectrumFrame? frame, SdrWaterfallLevels levels,
+        long receivedTimestamp = 0)
+    {
+        if (frame is not { FrequencyTrusted: true } current || current.SpectrumData.Length == 0)
+            return;
+        lock (_sync)
+        {
+            if (_disposed)
+                return;
+            _waterfallLevels = levels;
+            if (_pendingWaterfallFrame is { } previous
+                && previous.Frame.StreamId == current.StreamId
+                && previous.Frame.SequenceNumber == current.SequenceNumber)
+                return;
+            if (_pendingWaterfallFrame is not null)
+                Interlocked.Increment(ref _skippedWaterfallFrameCount);
+            _pendingWaterfallFrame = new PendingWaterfallFrame(
+                current, receivedTimestamp == 0 ? Stopwatch.GetTimestamp() : receivedTimestamp);
+            _changed.Set();
+        }
+    }
+
     private long _skippedSpectrumFrameCount;
+    private long _skippedWaterfallFrameCount;
+
+    private static uint NextWaterfallRangeId()
+    {
+        var value = unchecked((uint)Interlocked.Increment(ref _waterfallRangeIdSequence));
+        if (value != 0)
+            return value;
+        return unchecked((uint)Interlocked.Increment(ref _waterfallRangeIdSequence));
+    }
 
     private void DropPendingSpectrumFrame()
     {
@@ -339,6 +383,42 @@ internal sealed class CallsignSerialConnection : IDisposable
         long spectrumBytesSent = 0;
         long spectrumStatsTimestamp = Stopwatch.GetTimestamp();
         long spectrumStatsFrameCount = 0;
+        var waterfallPresenter = new SdrWaterfallPresenter();
+        var waterfallSamples = new byte[FpgaWaterfallProtocol.SampleCount];
+        SdrWaterfallRange? lastWaterfallRange = null;
+        SdrWaterfallRange? pendingWaterfallRange = null;
+        long pendingWaterfallRangeTimestamp = 0;
+        long waterfallLinesReadyTimestamp = 0;
+        long lastWaterfallSentTimestamp = 0;
+        uint waterfallRangeId = 0;
+        ushort waterfallSequence = 0;
+        byte[]? lastWaterfallOverlay = null;
+        HdmiBottomPanelMode? lastDisplayModeSent = null;
+        bool waterfallLossCleared = false;
+        long waterfallInvalidSince = 0;
+        bool hasSentWaterfallFrame = false;
+        uint lastWaterfallStreamId = 0;
+        uint lastWaterfallSequence = 0;
+
+        void ResetWaterfallState()
+        {
+            waterfallPresenter = new SdrWaterfallPresenter();
+            lastWaterfallRange = null;
+            pendingWaterfallRange = null;
+            pendingWaterfallRangeTimestamp = 0;
+            waterfallLinesReadyTimestamp = 0;
+            lastWaterfallSentTimestamp = 0;
+            waterfallRangeId = 0;
+            waterfallSequence = 0;
+            lastWaterfallOverlay = null;
+            lastDisplayModeSent = null;
+            waterfallLossCleared = false;
+            waterfallInvalidSince = 0;
+            hasSentWaterfallFrame = false;
+            lastWaterfallStreamId = 0;
+            lastWaterfallSequence = 0;
+        }
+
         try
         {
             while (true)
@@ -359,6 +439,9 @@ internal sealed class CallsignSerialConnection : IDisposable
                 bool spectrumTransmitting;
                 FpgaSpectrumConfiguration? spectrumConfiguration;
                 PendingSpectrumFrame? pendingSpectrumFrame;
+                HdmiWaterfallConfiguration? waterfallConfiguration;
+                PendingWaterfallFrame? pendingWaterfallFrame;
+                SdrWaterfallLevels? waterfallLevels;
                 int spectrumConfigurationVersion;
                 lock (_sync)
                 {
@@ -379,6 +462,9 @@ internal sealed class CallsignSerialConnection : IDisposable
                     spectrumTransmitting = _spectrumTransmitting;
                     spectrumConfiguration = shuttingDown ? null : _spectrumConfiguration;
                     pendingSpectrumFrame = _pendingSpectrumFrame;
+                    waterfallConfiguration = shuttingDown ? null : _waterfallConfiguration;
+                    pendingWaterfallFrame = _pendingWaterfallFrame;
+                    waterfallLevels = _waterfallLevels;
                     spectrumConfigurationVersion = _spectrumConfigurationVersion;
                 }
                 if (shuttingDown) clearSent = false;
@@ -394,6 +480,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                     lastSpectrumConfiguration = null;
                     lastSpectrumEnabledSent = null;
                     lastSpectrumTransmittingState = null;
+                    ResetWaterfallState();
                 }
 
                 string error = string.Empty;
@@ -416,6 +503,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                         lastSpectrumConfiguration = null;
                         lastSpectrumEnabledSent = null;
                         lastSpectrumTransmittingState = null;
+                        ResetWaterfallState();
                         clearSent = false;
                     }
 
@@ -457,6 +545,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                             lastSpectrumConfiguration = null;
                             lastSpectrumEnabledSent = null;
                             lastSpectrumTransmittingState = null;
+                            ResetWaterfallState();
                             clearSent = false;
                         }
                     }
@@ -559,39 +648,280 @@ internal sealed class CallsignSerialConnection : IDisposable
                         lastSentAlertBlinking = null;
                     }
 
+                    var effectivePanelMode = HdmiBottomPanelMode.AudioSpectrum;
+                    PendingWaterfallFrame? waterfallFrameToSend = null;
+                    SdrWaterfallRange? waterfallLineRange = null;
+                    uint waterfallLineRangeId = 0;
+                    if (port is not null && !shuttingDown && baudRate == 3000000
+                        && waterfallConfiguration is not null)
+                    {
+                        var now = Stopwatch.GetTimestamp();
+                        var wantsWaterfall = waterfallConfiguration.Mode == HdmiBottomPanelMode.SdrWaterfall;
+                        var inputFrame = pendingWaterfallFrame;
+                        SdrWaterfallRange? candidateRange = null;
+                        var hasFreshSourceFrame = inputFrame is { } sourceFrame
+                            && sourceFrame.Frame.FrequencyTrusted
+                            && Stopwatch.GetElapsedTime(sourceFrame.Timestamp, now)
+                                <= TimeSpan.FromMilliseconds(waterfallConfiguration.DataTimeoutMilliseconds);
+                        if (wantsWaterfall
+                            && hasFreshSourceFrame
+                            && inputFrame is { } candidate
+                            && waterfallConfiguration.ReceiveFrequencyHz is long receiveFrequencyHz
+                            && candidate.Frame.FrequencyTrusted
+                            && waterfallPresenter.TrySelectRange(candidate.Frame, receiveFrequencyHz,
+                                waterfallConfiguration.WidthHz, out var selectedRange))
+                        {
+                            candidateRange = selectedRange;
+                            waterfallInvalidSince = 0;
+                            waterfallLossCleared = false;
+                        }
+                        var rangeTransition = wantsWaterfall && hasFreshSourceFrame
+                            && waterfallConfiguration.ReceiveFrequencyHz is not null
+                            && candidateRange is null;
+                        if (wantsWaterfall && candidateRange is null)
+                        {
+                            if (waterfallInvalidSince == 0)
+                                waterfallInvalidSince = rangeTransition ? now : inputFrame?.Timestamp ?? now;
+                            pendingWaterfallRange = null;
+                            pendingWaterfallRangeTimestamp = 0;
+                        }
+
+                        if (candidateRange is { } desiredRange)
+                        {
+                            if (lastWaterfallRange != desiredRange)
+                            {
+                                if (pendingWaterfallRange != desiredRange)
+                                {
+                                    pendingWaterfallRange = desiredRange;
+                                    pendingWaterfallRangeTimestamp = now;
+                                }
+                                if (Stopwatch.GetElapsedTime(pendingWaterfallRangeTimestamp, now)
+                                    >= TimeSpan.FromMilliseconds(100))
+                                {
+                                    waterfallRangeId = NextWaterfallRangeId();
+                                    var scaleFrame = SdrWaterfallPresenter.CreateScaleFrame(
+                                        waterfallRangeId, desiredRange);
+                                    port.Write(scaleFrame, 0, scaleFrame.Length);
+                                    spectrumBytesSent += scaleFrame.Length;
+                                    lastWaterfallRange = desiredRange;
+                                    pendingWaterfallRange = null;
+                                    waterfallLinesReadyTimestamp = now + Stopwatch.Frequency / 10;
+                                    lastWaterfallOverlay = null;
+                                }
+                            }
+                            else
+                            {
+                                pendingWaterfallRange = null;
+                                pendingWaterfallRangeTimestamp = 0;
+                            }
+
+                            if (lastWaterfallRange == desiredRange
+                                && pendingWaterfallRange is null
+                                && now >= waterfallLinesReadyTimestamp)
+                            {
+                                var overlayFrame = SdrWaterfallPresenter.CreateOverlayFrame(
+                                    waterfallConfiguration, desiredRange);
+                                if (lastWaterfallOverlay is null
+                                    || !lastWaterfallOverlay.AsSpan().SequenceEqual(overlayFrame))
+                                {
+                                    port.Write(overlayFrame, 0, overlayFrame.Length);
+                                    spectrumBytesSent += overlayFrame.Length;
+                                    lastWaterfallOverlay = overlayFrame;
+                                }
+                                effectivePanelMode = HdmiBottomPanelMode.SdrWaterfall;
+                            }
+                            else
+                            {
+                                if (lastDisplayModeSent == HdmiBottomPanelMode.SdrWaterfall)
+                                    effectivePanelMode = HdmiBottomPanelMode.SdrWaterfall;
+                                if (lastWaterfallOverlay is not null)
+                                {
+                                    var disabledOverlay = FpgaWaterfallProtocol.CreateOverlayFrame(0, 0, 0, 0, 0);
+                                    if (!lastWaterfallOverlay.AsSpan().SequenceEqual(disabledOverlay))
+                                    {
+                                        port.Write(disabledOverlay, 0, disabledOverlay.Length);
+                                        spectrumBytesSent += disabledOverlay.Length;
+                                        lastWaterfallOverlay = disabledOverlay;
+                                    }
+                                }
+                            }
+                        }
+                        else if (wantsWaterfall && lastWaterfallOverlay is not null)
+                        {
+                            var disabledOverlay = FpgaWaterfallProtocol.CreateOverlayFrame(0, 0, 0, 0, 0);
+                            if (!lastWaterfallOverlay.AsSpan().SequenceEqual(disabledOverlay))
+                            {
+                                port.Write(disabledOverlay, 0, disabledOverlay.Length);
+                                spectrumBytesSent += disabledOverlay.Length;
+                                lastWaterfallOverlay = disabledOverlay;
+                            }
+                        }
+
+                        if (wantsWaterfall && waterfallInvalidSince != 0)
+                        {
+                            var invalidFor = Stopwatch.GetElapsedTime(waterfallInvalidSince, now);
+                            var timeout = TimeSpan.FromMilliseconds(WaterfallAudioFallbackMilliseconds);
+                            var clearAfter = rangeTransition
+                                ? timeout
+                                : TimeSpan.FromMilliseconds(Math.Min(500,
+                                    waterfallConfiguration.DataTimeoutMilliseconds));
+                            if (!waterfallLossCleared && lastWaterfallRange is not null
+                                && invalidFor >= clearAfter)
+                            {
+                                var noNewWaterfallFrame = false;
+                                lock (_sync)
+                                {
+                                    var currentFrame = _pendingWaterfallFrame;
+                                    noNewWaterfallFrame = Equals(_waterfallConfiguration, waterfallConfiguration)
+                                        && (inputFrame is null
+                                            ? currentFrame is null
+                                            : currentFrame is { } latest
+                                                && latest.Frame.StreamId == inputFrame.Value.Frame.StreamId
+                                                && latest.Frame.SequenceNumber == inputFrame.Value.Frame.SequenceNumber);
+                                }
+                                if (noNewWaterfallFrame)
+                                {
+                                    var clearFrame = FpgaWaterfallProtocol.CreateClearFrame();
+                                    port.Write(clearFrame, 0, clearFrame.Length);
+                                    spectrumBytesSent += clearFrame.Length;
+                                    waterfallLossCleared = true;
+                                }
+                            }
+                            if (lastDisplayModeSent == HdmiBottomPanelMode.SdrWaterfall
+                                && invalidFor < timeout)
+                                effectivePanelMode = HdmiBottomPanelMode.SdrWaterfall;
+                        }
+
+                        if (lastDisplayModeSent != effectivePanelMode)
+                        {
+                            var modeChangeIsCurrent = false;
+                            lock (_sync)
+                            {
+                                modeChangeIsCurrent = Equals(_waterfallConfiguration, waterfallConfiguration);
+                                if (modeChangeIsCurrent && wantsWaterfall
+                                    && effectivePanelMode == HdmiBottomPanelMode.AudioSpectrum)
+                                {
+                                    modeChangeIsCurrent = inputFrame is null
+                                        ? _pendingWaterfallFrame is null
+                                        : _pendingWaterfallFrame is { } latest
+                                            && latest.Frame.StreamId == inputFrame.Value.Frame.StreamId
+                                            && latest.Frame.SequenceNumber == inputFrame.Value.Frame.SequenceNumber;
+                                }
+                            }
+                            if (modeChangeIsCurrent)
+                            {
+                                var modeFrame = FpgaWaterfallProtocol.CreateDisplayModeFrame(effectivePanelMode);
+                                port.Write(modeFrame, 0, modeFrame.Length);
+                                spectrumBytesSent += modeFrame.Length;
+                                lastDisplayModeSent = effectivePanelMode;
+                            }
+                            else
+                            {
+                                effectivePanelMode = lastDisplayModeSent ?? HdmiBottomPanelMode.AudioSpectrum;
+                            }
+                        }
+
+                        if (effectivePanelMode == HdmiBottomPanelMode.SdrWaterfall
+                            && candidateRange is { } currentWaterfallRange
+                            && lastWaterfallRange == currentWaterfallRange
+                            && pendingWaterfallRange is null
+                            && now >= waterfallLinesReadyTimestamp
+                            && inputFrame is { } line
+                            && !spectrumTransmitting
+                            && (!hasSentWaterfallFrame
+                                || line.Frame.StreamId != lastWaterfallStreamId
+                                || line.Frame.SequenceNumber != lastWaterfallSequence))
+                        {
+                            var frameInterval = Stopwatch.Frequency
+                                / waterfallConfiguration.FramesPerSecond;
+                            if (lastWaterfallSentTimestamp == 0
+                                || now - lastWaterfallSentTimestamp >= frameInterval)
+                            {
+                                bool currentWaterfallFrame;
+                                lock (_sync)
+                                {
+                                    currentWaterfallFrame = Equals(_waterfallConfiguration, waterfallConfiguration)
+                                        && !_spectrumTransmitting
+                                        && _pendingWaterfallFrame is { } current
+                                        && current.Frame.StreamId == line.Frame.StreamId
+                                        && current.Frame.SequenceNumber == line.Frame.SequenceNumber;
+                                }
+                                if (currentWaterfallFrame)
+                                {
+                                    waterfallFrameToSend = line;
+                                    waterfallLineRange = currentWaterfallRange;
+                                    waterfallLineRangeId = waterfallRangeId;
+                                }
+                            }
+                            else
+                            {
+                                var wait = TimeSpan.FromSeconds(
+                                    (frameInterval - (now - lastWaterfallSentTimestamp))
+                                    / (double)Stopwatch.Frequency);
+                                if (wait < spectrumWait)
+                                    spectrumWait = wait;
+                            }
+                        }
+
+                        var waterfallTimeoutTicks = Math.Max(1L,
+                            (long)(WaterfallAudioFallbackMilliseconds * Stopwatch.Frequency / 1000d));
+                        var waterfallAgeReference = waterfallInvalidSince != 0
+                            ? waterfallInvalidSince
+                            : inputFrame?.Timestamp ?? now;
+                        if (wantsWaterfall
+                            && (effectivePanelMode == HdmiBottomPanelMode.SdrWaterfall
+                                || pendingWaterfallRange is not null
+                                || waterfallInvalidSince == 0
+                                || now - waterfallAgeReference < waterfallTimeoutTicks))
+                        {
+                            var elapsed = Math.Max(0, now - waterfallAgeReference);
+                            var remaining = Math.Max(1L, waterfallTimeoutTicks - elapsed);
+                            var wait = TimeSpan.FromSeconds(remaining / (double)Stopwatch.Frequency);
+                            if (wait > TimeSpan.FromMilliseconds(50))
+                                wait = TimeSpan.FromMilliseconds(50);
+                            if (wait < spectrumWait)
+                                spectrumWait = wait;
+                        }
+                    }
+
                     if (port is not null && !shuttingDown && spectrumConfiguration is not null)
                     {
-                        if (!Equals(lastSpectrumConfiguration, spectrumConfiguration))
+                        var activeSpectrumConfiguration = spectrumConfiguration with
                         {
-                            if (spectrumConfiguration.Enabled && baudRate == 3000000)
+                            Enabled = spectrumConfiguration.Enabled
+                                && effectivePanelMode == HdmiBottomPanelMode.AudioSpectrum
+                        };
+                        if (!Equals(lastSpectrumConfiguration, activeSpectrumConfiguration))
+                        {
+                            if (activeSpectrumConfiguration.Enabled && baudRate == 3000000)
                             {
-                                foreach (var frame in FpgaSpectrumProtocol.CreateConfigurationFrames(spectrumConfiguration))
+                                foreach (var frame in FpgaSpectrumProtocol.CreateConfigurationFrames(activeSpectrumConfiguration))
                                 {
                                     port.Write(frame, 0, frame.Length);
                                     spectrumBytesSent += frame.Length;
                                 }
                                 Trace.TraceInformation(
-                                    $"FPGA spectrum configuration sent: range={spectrumConfiguration.RangeLowHz}-{spectrumConfiguration.RangeHighHz} Hz; "
-                                    + $"filters refreshed; enabled={spectrumConfiguration.Enabled}.");
+                                    $"FPGA spectrum configuration sent: range={activeSpectrumConfiguration.RangeLowHz}-{activeSpectrumConfiguration.RangeHighHz} Hz; "
+                                    + $"filters refreshed; enabled={activeSpectrumConfiguration.Enabled}.");
                             }
-                            lastSpectrumConfiguration = spectrumConfiguration;
+                            lastSpectrumConfiguration = activeSpectrumConfiguration;
                         }
 
-                        if (!spectrumConfiguration.Enabled && lastSpectrumEnabledSent != false)
+                        if (!activeSpectrumConfiguration.Enabled && lastSpectrumEnabledSent != false)
                         {
                             var frame = FpgaSpectrumProtocol.CreateAsciiFrame(0x0A, new byte[] { 0 });
                             port.Write(frame, 0, frame.Length);
                             spectrumBytesSent += frame.Length;
                             Trace.TraceInformation("FPGA spectrum visibility disabled.");
                         }
-                        else if (spectrumConfiguration.Enabled && lastSpectrumEnabledSent != true
-                            && lastSpectrumConfiguration == spectrumConfiguration)
+                        else if (activeSpectrumConfiguration.Enabled && lastSpectrumEnabledSent != true
+                            && lastSpectrumConfiguration == activeSpectrumConfiguration)
                         {
                             Trace.TraceInformation("FPGA spectrum visibility enabled.");
                         }
-                        lastSpectrumEnabledSent = spectrumConfiguration.Enabled;
+                        lastSpectrumEnabledSent = activeSpectrumConfiguration.Enabled;
 
-                        if (spectrumConfiguration.Enabled && lastSpectrumTransmittingState != spectrumTransmitting)
+                        if (activeSpectrumConfiguration.Enabled && lastSpectrumTransmittingState != spectrumTransmitting)
                         {
                             Trace.TraceInformation(spectrumTransmitting
                                 ? "FPGA spectrum transmission paused: radio is transmitting."
@@ -599,7 +929,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                             lastSpectrumTransmittingState = spectrumTransmitting;
                         }
 
-                        if (spectrumConfiguration.Enabled && baudRate == 3000000 && !spectrumTransmitting
+                        if (activeSpectrumConfiguration.Enabled && baudRate == 3000000 && !spectrumTransmitting
                             && pendingSpectrumFrame is { } pending)
                         {
                             var now = Stopwatch.GetTimestamp();
@@ -633,7 +963,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                                     {
                                         var amplitudes = FpgaSpectrumProtocol.ResampleSpectrum(
                                             pending.Samples, pending.SampleRate,
-                                            spectrumConfiguration.RangeLowHz, spectrumConfiguration.RangeHighHz);
+                                            activeSpectrumConfiguration.RangeLowHz, activeSpectrumConfiguration.RangeHighHz);
                                         var packet = FpgaSpectrumProtocol.CreateSpectrumPacket(amplitudes, spectrumSequence);
                                         spectrumFramesGenerated++;
                                         port.Write(packet, 0, packet.Length);
@@ -648,6 +978,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                                                 _pendingSpectrumFrame = null;
                                         }
                                     }
+
                                 }
                                 else
                                 {
@@ -655,9 +986,10 @@ internal sealed class CallsignSerialConnection : IDisposable
                                         (frameInterval - elapsedTicks) / (double)Stopwatch.Frequency);
                                 }
                             }
+
                         }
 
-                        if (spectrumConfiguration.Enabled && baudRate == 3000000)
+                        if (activeSpectrumConfiguration.Enabled && baudRate == 3000000)
                         {
                             var statsNow = Stopwatch.GetTimestamp();
                             var statsElapsed = Stopwatch.GetElapsedTime(spectrumStatsTimestamp, statsNow);
@@ -671,6 +1003,36 @@ internal sealed class CallsignSerialConnection : IDisposable
                                 spectrumStatsTimestamp = statsNow;
                                 spectrumStatsFrameCount = spectrumFramesSent;
                             }
+                        }
+                    }
+
+                    if (port is not null && waterfallFrameToSend is { } lineToSend
+                        && waterfallLineRange is { } lineRange
+                        && waterfallLevels is not null)
+                    {
+                        bool currentWaterfallFrame;
+                        lock (_sync)
+                        {
+                            currentWaterfallFrame = Equals(_waterfallConfiguration, waterfallConfiguration)
+                                && _waterfallConfiguration?.Mode == HdmiBottomPanelMode.SdrWaterfall
+                                && !_spectrumTransmitting
+                                && _pendingWaterfallFrame is { } current
+                                && current.Frame.StreamId == lineToSend.Frame.StreamId
+                                && current.Frame.SequenceNumber == lineToSend.Frame.SequenceNumber;
+                        }
+                        if (currentWaterfallFrame)
+                        {
+                            SdrWaterfallPresenter.Resample(lineToSend.Frame, lineRange,
+                                waterfallLevels, waterfallSamples);
+                            var packet = FpgaWaterfallProtocol.CreateLineFrame(
+                                waterfallSequence, waterfallLineRangeId, waterfallSamples);
+                            port.Write(packet, 0, packet.Length);
+                            spectrumBytesSent += packet.Length;
+                            waterfallSequence++;
+                            lastWaterfallSentTimestamp = Stopwatch.GetTimestamp();
+                            lastWaterfallStreamId = lineToSend.Frame.StreamId;
+                            lastWaterfallSequence = lineToSend.Frame.SequenceNumber;
+                            hasSentWaterfallFrame = true;
                         }
                     }
                 }
@@ -692,6 +1054,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                     lastSpectrumConfiguration = null;
                     lastSpectrumEnabledSent = null;
                     lastSpectrumTransmittingState = null;
+                    ResetWaterfallState();
                     lock (_sync)
                         DropPendingSpectrumFrame();
                     clearSent = false;

@@ -41,6 +41,40 @@
                 <CheckBox x:Name="ExternalSpectrumEnabledCheckBox" Content="{DynamicResource ExternalSpectrumEnabled}"
                           IsChecked="{Binding ExternalSpectrumEnabled, Mode=TwoWay}"
                           IsEnabled="{Binding CanEnableExternalSpectrum}" />
+                <TextBlock Text="{DynamicResource HdmiBottomPanel}" Classes="section-title" />
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource HdmiBottomPanelMode}" VerticalAlignment="Center"
+                               TextWrapping="Wrap" />
+                    <ComboBox Grid.Column="1" SelectedIndex="{Binding BottomPanelModeIndex, Mode=TwoWay}"
+                              HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="{DynamicResource HdmiModeAudioSpectrum}" />
+                        <ComboBoxItem Content="{DynamicResource HdmiModeSdrWaterfall}" />
+                    </ComboBox>
+                </Grid>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource HdmiWaterfallWidth}" VerticalAlignment="Center"
+                               TextWrapping="Wrap" />
+                    <ComboBox Grid.Column="1" SelectedIndex="{Binding WaterfallWidthIndex, Mode=TwoWay}"
+                              IsEnabled="{Binding IsSdrWaterfallMode}" HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="{DynamicResource HdmiWaterfallFullRange}" />
+                        <ComboBoxItem Content="5 kHz" />
+                        <ComboBoxItem Content="10 kHz" />
+                        <ComboBoxItem Content="20 kHz" />
+                        <ComboBoxItem Content="25 kHz" />
+                        <ComboBoxItem Content="50 kHz" />
+                        <ComboBoxItem Content="100 kHz" />
+                        <ComboBoxItem Content="200 kHz" />
+                        <ComboBoxItem Content="500 kHz" />
+                    </ComboBox>
+                </Grid>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource HdmiWaterfallRate}" VerticalAlignment="Center"
+                               TextWrapping="Wrap" />
+                    <NumericUpDown Grid.Column="1" Minimum="5" Maximum="30" Increment="5"
+                                   FormatString="0" ShowButtonSpinner="True" AllowSpin="True"
+                                   IsEnabled="{Binding IsSdrWaterfallMode}"
+                                   Value="{Binding WaterfallFramesPerSecond, Mode=TwoWay}" />
+                </Grid>
                 <TextBlock Text="{Binding CallsignSerialSettingsError}"
                            IsVisible="{Binding HasCallsignSerialSettingsError}"
                            Foreground="#E74C3C" TextWrapping="Wrap" />

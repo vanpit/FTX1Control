@@ -28,6 +28,10 @@ internal sealed class EncoderOsdService : IDisposable
     private readonly object _pendingRfGate = new();
     private bool _rfDispatchPending;
     private long _rfDispatchQueued;
+    private readonly object _pendingHdmiWaterfallGate = new();
+    private FtxSpectrumFrame? _pendingHdmiWaterfallFrame;
+    private long _pendingHdmiWaterfallTimestamp;
+    private bool _hdmiWaterfallDispatchPending;
     private double _rfDispatcherDelayMs;
     private EncoderOsdContent? _lastTuningContent;
     private EncoderOsdContent? _lastContent;
@@ -545,8 +549,38 @@ internal sealed class EncoderOsdService : IDisposable
             _model.SdrAbsoluteFrequencyScale));
     }
 
-    private void OnSdrStateChanged() =>
+    private void OnSdrStateChanged()
+    {
         EnqueueRfPresentation();
+        var hasCurrentFrame = _sdr.TryGetCurrentPresentation(out var frame, out _, out var receivedTimestamp);
+        lock (_pendingHdmiWaterfallGate)
+        {
+            if (_disposed)
+                return;
+            _pendingHdmiWaterfallFrame = hasCurrentFrame ? frame : null;
+            _pendingHdmiWaterfallTimestamp = hasCurrentFrame ? receivedTimestamp : 0;
+            if (_hdmiWaterfallDispatchPending)
+                return;
+            _hdmiWaterfallDispatchPending = true;
+        }
+        Dispatcher.UIThread.Post(FlushPendingHdmiWaterfallFrame);
+    }
+
+    private void FlushPendingHdmiWaterfallFrame()
+    {
+        FtxSpectrumFrame? frame;
+        long receivedTimestamp;
+        lock (_pendingHdmiWaterfallGate)
+        {
+            _hdmiWaterfallDispatchPending = false;
+            frame = _pendingHdmiWaterfallFrame;
+            receivedTimestamp = _pendingHdmiWaterfallTimestamp;
+            _pendingHdmiWaterfallFrame = null;
+            _pendingHdmiWaterfallTimestamp = 0;
+        }
+        if (!_disposed)
+            _model.SubmitExternalWaterfallFrame(frame, _sdr.Levels, receivedTimestamp);
+    }
 
     private void SetRfVisible(bool visible, string? hideReason, bool prepareGeometry)
     {

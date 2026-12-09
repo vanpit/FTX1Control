@@ -42,6 +42,16 @@ internal sealed class SdrWaterfallLevels
             return _colors[value];
     }
 
+    internal byte NormalizeIntensity(byte value)
+    {
+        lock (_gate)
+        {
+            var normalized = Math.Clamp(
+                (ToDb(value) - MinimumDbCore) / (MaximumDbCore - MinimumDbCore), 0d, 1d);
+            return (byte)Math.Round(normalized * byte.MaxValue, MidpointRounding.AwayFromZero);
+        }
+    }
+
     public PaletteSnapshot GetPaletteSnapshot()
     {
         lock (_gate)

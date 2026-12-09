@@ -3,17 +3,6 @@ using Avalonia.Media;
 
 namespace FTX1Control.Services;
 
-public enum RfPassbandColorScheme
-{
-    Default,
-    Amber,
-    Magenta,
-    Yellow,
-    Orange,
-    Coral,
-    Monochrome
-}
-
 internal readonly record struct RfPassbandPalette(
     Color CentralLine,
     Color BoundaryLine,

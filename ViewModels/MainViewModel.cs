@@ -1629,7 +1629,11 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSdrSpectrumEnabledChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrListenAddressChanged(string value) => SaveSdrSpectrumSettings();
     partial void OnSdrUdpPortChanged(int value) => SaveSdrSpectrumSettings();
-    partial void OnSdrDataTimeoutMillisecondsChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrDataTimeoutMillisecondsChanged(int value)
+    {
+        SaveSdrSpectrumSettings();
+        UpdateCallsignSerial();
+    }
     partial void OnSdrViewWidthHzChanged(int value)
     {
         OnPropertyChanged(nameof(SdrViewWidthIndex));
@@ -1752,6 +1756,7 @@ public partial class MainViewModel : ViewModelBase
         var settings = _encoderTuningSettings with { RfPassbandHighlightIntensity = value };
         _encoderTuningSettings = settings;
         SaveTuningSpectrumSettings(settings);
+        UpdateCallsignSerial();
     }
 
     partial void OnRfPassbandBoundaryLinesEnabledChanged(bool value)
@@ -1759,6 +1764,7 @@ public partial class MainViewModel : ViewModelBase
         var settings = _encoderTuningSettings with { RfPassbandBoundaryLinesEnabled = value };
         _encoderTuningSettings = settings;
         SaveTuningSpectrumSettings(settings);
+        UpdateCallsignSerial();
     }
 
     partial void OnRfPassbandColorSchemeChanged(RfPassbandColorScheme value)
@@ -5215,10 +5221,7 @@ public partial class MainViewModel : ViewModelBase
     {
         if (!IsConnected)
             return null;
-        var receiveVfo = IsSplitActive
-            ? TransmitVfo == 0 ? 1 : TransmitVfo == 1 ? 0 : TransmitVfo
-            : TransmitVfo;
-        return receiveVfo switch
+        return GetReceiveVfo() switch
         {
             0 => _mainFrequencyHz,
             1 => _subFrequencyHz,
@@ -5226,12 +5229,17 @@ public partial class MainViewModel : ViewModelBase
         };
     }
 
-    internal char? GetReceiveModeCode()
+    internal int? GetReceiveVfo()
     {
         var receiveVfo = IsSplitActive
             ? TransmitVfo == 0 ? 1 : TransmitVfo == 1 ? 0 : TransmitVfo
             : TransmitVfo;
-        return receiveVfo switch
+        return receiveVfo is 0 or 1 ? receiveVfo : null;
+    }
+
+    internal char? GetReceiveModeCode()
+    {
+        return GetReceiveVfo() switch
         {
             0 => _mainModeCode,
             1 => _subModeCode,
@@ -7775,6 +7783,7 @@ public partial class MainViewModel : ViewModelBase
 
         _isSplit = split;
         OnPropertyChanged(nameof(IsSplitActive));
+        UpdateCallsignSerial();
         PublishRadioApiStateChanged();
     }
 

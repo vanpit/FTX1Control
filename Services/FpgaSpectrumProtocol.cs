@@ -50,13 +50,31 @@ internal static class SpectrumFilterMapping
         if (filters?.WidthHz is not int widthHz || widthHz <= 0)
             return null;
 
-        var (baseCenterHz, reverseShift) = GetPassbandProfile(modeCode);
+        var profile = GetPassbandProfile(modeCode);
+        var baseCenterHz = profile.BaseCenterHz;
         var shiftHz = (double)(filters.ShiftHz ?? 0);
         var lowCutWithoutShiftHz = Math.Max(0d, baseCenterHz - widthHz / 2d);
         var highCutWithoutShiftHz = lowCutWithoutShiftHz + widthHz;
-        var previousGraphicShiftHz = reverseShift ? -shiftHz : shiftHz;
+        var previousGraphicShiftHz = profile.ReverseShift ? -shiftHz : shiftHz;
         var effectiveShiftHz = -previousGraphicShiftHz;
         return (lowCutWithoutShiftHz + effectiveShiftHz, highCutWithoutShiftHz + effectiveShiftHz);
+    }
+
+    internal static (double LeftHz, double RightHz)? GetRfPassbandOffsets(
+        ReceiverFilterOsdState? filters, char? modeCode)
+    {
+        var passband = GetPassband(filters, modeCode);
+        if (passband is not { } band)
+            return null;
+
+        var profile = GetPassbandProfile(modeCode);
+        if (profile.RfDirection < 0)
+            return (-band.RightHz, -band.LeftHz);
+        if (profile.RfDirection > 0)
+            return band;
+
+        var halfWidthHz = (filters!.WidthHz ?? 0) / 2d;
+        return (band.LeftHz - halfWidthHz, band.RightHz - halfWidthHz);
     }
 
     internal static (double LeftHz, double RightHz)? GetVisiblePassband(
@@ -81,17 +99,17 @@ internal static class SpectrumFilterMapping
         return (int)Math.Round(normalized * 1023d, MidpointRounding.AwayFromZero);
     }
 
-    private static (int BaseCenterHz, bool ReverseShift) GetPassbandProfile(char? modeCode) =>
+    private static (int BaseCenterHz, bool ReverseShift, int RfDirection) GetPassbandProfile(char? modeCode) =>
         modeCode switch
         {
-            '1' or '8' => (1500, true),
-            '2' or 'C' or 'E' => (1500, false),
-            '3' => (700, false),
-            '7' => (700, true),
-            '6' => (2125, true),
-            '9' => (2125, false),
-            '4' or '5' or 'A' or 'B' or 'D' or 'F' => (0, false),
-            _ => (1500, false)
+            '1' or '8' => (1500, true, -1),
+            '2' or 'C' or 'E' => (1500, false, 1),
+            '3' => (700, false, 1),
+            '7' => (700, true, -1),
+            '6' => (2125, true, -1),
+            '9' => (2125, false, 1),
+            '4' or '5' or 'A' or 'B' or 'D' or 'F' => (0, false, 0),
+            _ => (1500, false, 1)
         };
 }
 

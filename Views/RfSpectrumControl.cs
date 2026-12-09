@@ -217,12 +217,11 @@ internal sealed class RfSpectrumControl : Control
                 SdrTimingDiagnostics.Draw(raster, left, top, width, height, left + width * 0.5);
         }
 
-        if (_modeCode is '1' or '2'
-            && SpectrumFilterMapping.GetPassband(_filters, _modeCode) is { } passband)
+        if (SpectrumFilterMapping.GetRfPassbandOffsets(_filters, _modeCode) is { } passband)
         {
             var widthHz = _hasRenderedBitmap ? _renderedWidthHz : _viewportWidthHz;
-            var lowHz = _modeCode == '1' ? -passband.RightHz : passband.LeftHz;
-            var highHz = _modeCode == '1' ? -passband.LeftHz : passband.RightHz;
+            var lowHz = passband.LeftHz;
+            var highHz = passband.RightHz;
             var x0 = left + width * Math.Clamp(0.5 + lowHz / widthHz, 0, 1);
             var x1 = left + width * Math.Clamp(0.5 + highHz / widthHz, 0, 1);
             if (_passbandHighlightIntensity > 0 && x1 > x0)

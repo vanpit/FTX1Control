@@ -1,5 +1,6 @@
 using Avalonia.Threading;
 using Avalonia.Media;
+using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using FTX1Control.Services;
 using System;
@@ -30,6 +31,41 @@ public partial class MainViewModel
     private bool _refreshingCallsignPorts;
     private bool _callsignSerialInitialized;
     private bool _isCallsignSerialConnected;
+
+    [ObservableProperty]
+    private HdmiBottomPanelMode _bottomPanelMode = HdmiBottomPanelMode.AudioSpectrum;
+
+    [ObservableProperty]
+    private int _waterfallFramesPerSecond = 20;
+
+    [ObservableProperty]
+    private int _waterfallWidthHz = 20_000;
+
+    public int BottomPanelModeIndex
+    {
+        get => (int)BottomPanelMode;
+        set
+        {
+            if (Enum.IsDefined(typeof(HdmiBottomPanelMode), value))
+                BottomPanelMode = (HdmiBottomPanelMode)value;
+        }
+    }
+
+    public bool IsSdrWaterfallMode => BottomPanelMode == HdmiBottomPanelMode.SdrWaterfall;
+
+    public int WaterfallWidthIndex
+    {
+        get
+        {
+            var index = Array.IndexOf(FpgaWaterfallProtocol.WidthOptionsHz, WaterfallWidthHz);
+            return index >= 0 ? index : 3;
+        }
+        set
+        {
+            if (value is >= 0 and < 9)
+                WaterfallWidthHz = FpgaWaterfallProtocol.WidthOptionsHz[value];
+        }
+    }
 
     public IReadOnlyList<CallsignColorOption> CallsignColors { get; } = new CallsignColorOption[]
     {
@@ -189,6 +225,9 @@ public partial class MainViewModel
             _selectedCallsignPort = settings.PortName;
             _selectedCallsignBaudRate = baud;
             _externalSpectrumEnabled = settings.ExternalSpectrumEnabled;
+            BottomPanelMode = settings.BottomPanelMode;
+            WaterfallFramesPerSecond = settings.WaterfallFramesPerSecond;
+            WaterfallWidthHz = settings.WaterfallWidthHz;
             _prefixColor = prefixColor;
             _digitsColor = digitsColor;
             _suffixColor = suffixColor;
@@ -243,7 +282,8 @@ public partial class MainViewModel
             _callsignSerialSettingsStore.Save(new CallsignSerialSettings(
                 SelectedCallsignPort, int.Parse(SelectedCallsignBaudRate, CultureInfo.InvariantCulture),
                 PrefixColor.Value, DigitsColor.Value, SuffixColor.Value, FrequencyColor.Value,
-                TuneColor.Value, TuneFrequencyColor.Value, ExternalSpectrumEnabled));
+                TuneColor.Value, TuneFrequencyColor.Value, ExternalSpectrumEnabled,
+                BottomPanelMode, WaterfallFramesPerSecond, WaterfallWidthHz));
             CallsignSerialSettingsError = string.Empty;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
@@ -286,7 +326,18 @@ public partial class MainViewModel
             new FrequencyColor(frequencyColor.R, frequencyColor.G, frequencyColor.B),
             isBand ? frequency is int currentFrequency ? FormatFrequency(currentFrequency) : "-- MHz"
                 : _log4OmContact?.FrequencyText,
-            CreateFpgaSpectrumConfiguration(), IsTransmitting);
+            CreateFpgaSpectrumConfiguration(), IsTransmitting,
+            new HdmiWaterfallConfiguration(
+                BottomPanelMode,
+                WaterfallFramesPerSecond,
+                WaterfallWidthHz,
+                GetReceiveFrequencyHz(),
+                GetReceiveModeCode(),
+                GetReceiverFilterOsdState(GetReceiveVfo(), GetReceiveModeCode()),
+                ShowCenterLine: true,
+                ShowBoundaryLines: RfPassbandBoundaryLinesEnabled,
+                HighlightIntensityPercent: RfPassbandHighlightIntensity,
+                DataTimeoutMilliseconds: SdrDataTimeoutMilliseconds));
     }
 
     private FpgaSpectrumConfiguration CreateFpgaSpectrumConfiguration()
@@ -299,6 +350,10 @@ public partial class MainViewModel
 
     internal void SubmitExternalSpectrum(float[] samples, int sampleRate, long timestamp) =>
         _callsignSerial.SubmitSpectrum(samples, sampleRate, timestamp);
+
+    internal void SubmitExternalWaterfallFrame(FtxSpectrumFrame? frame,
+        SdrWaterfallLevels levels, long receivedTimestamp) =>
+        _callsignSerial.SubmitWaterfallFrame(frame, levels, receivedTimestamp);
 
     internal void InvalidateExternalSpectrum() => _callsignSerial.InvalidateSpectrumFrame();
 
@@ -348,12 +403,40 @@ public partial class MainViewModel
             item.PropertyChanged -= OnPinnedFrequencyChanged;
             _observedPinnedFrequencies.Remove(item);
         }
+
         foreach (var item in pinnedFrequencies)
         {
             if (_observedPinnedFrequencies.Add(item)) item.PropertyChanged += OnPinnedFrequencyChanged;
         }
         UpdateCallsignSerial();
         PublishRadioApiStateChanged();
+    }
+
+    partial void OnBottomPanelModeChanged(HdmiBottomPanelMode value)
+    {
+        OnPropertyChanged(nameof(BottomPanelModeIndex));
+        OnPropertyChanged(nameof(IsSdrWaterfallMode));
+        SaveAndUpdateCallsignSerial();
+    }
+
+    partial void OnWaterfallFramesPerSecondChanged(int value)
+    {
+        if (value is < 5 or > 30)
+            WaterfallFramesPerSecond = Math.Clamp(value, 5, 30);
+        else if (value % 5 != 0)
+            WaterfallFramesPerSecond = Math.Clamp(
+                (int)Math.Round(value / 5d, MidpointRounding.AwayFromZero) * 5, 5, 30);
+        else
+            SaveAndUpdateCallsignSerial();
+    }
+
+    partial void OnWaterfallWidthHzChanged(int value)
+    {
+        OnPropertyChanged(nameof(WaterfallWidthIndex));
+        if (!Array.Exists(FpgaWaterfallProtocol.WidthOptionsHz, width => width == value))
+            WaterfallWidthHz = 20_000;
+        else
+            SaveAndUpdateCallsignSerial();
     }
 
     private void OnPinnedFrequencyChanged(object? sender, PropertyChangedEventArgs e)

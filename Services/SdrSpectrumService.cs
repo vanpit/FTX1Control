@@ -252,11 +252,16 @@ internal sealed class SdrSpectrumService : IDisposable
 
     internal bool TryGetCurrentPresentation(out FtxSpectrumFrame? frame,
         out IReadOnlyList<FtxSpectrumFrame> history)
+        => TryGetCurrentPresentation(out frame, out history, out _);
+
+    internal bool TryGetCurrentPresentation(out FtxSpectrumFrame? frame,
+        out IReadOnlyList<FtxSpectrumFrame> history, out long receivedTimestamp)
     {
         lock (_gate)
         {
             frame = LastValidFrame;
             history = _historySnapshot;
+            receivedTimestamp = _lastValidTimestamp;
             return HasCurrentValidData(out _) && frame is { FrequencyTrusted: true };
         }
     }

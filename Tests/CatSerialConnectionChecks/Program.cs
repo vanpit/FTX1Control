@@ -223,8 +223,418 @@ static (CatSerialConnection Connection, SerialPort Port, List<string> Received) 
     return (connection, SerialPort.Last, received);
 }
 
+static FtxSpectrumFrame CreateSdrFrame(ulong centerHz, int bins, uint binWidthHz, byte[] samples, uint sequence = 1) =>
+    new(1, 1, sequence, 1, sequence, centerHz, (uint)(bins * binWidthHz),
+        (ushort)bins, samples, true);
+
+static void TestWaterfallProtocol()
+{
+    Assert(FpgaWaterfallProtocol.CreateDisplayModeFrame(HdmiBottomPanelMode.AudioSpectrum)
+            .SequenceEqual(Convert.FromHexString("A501100100A1"))
+        && FpgaWaterfallProtocol.CreateDisplayModeFrame(HdmiBottomPanelMode.SdrWaterfall)
+            .SequenceEqual(Convert.FromHexString("A501100101A6"))
+        && FpgaWaterfallProtocol.CreateClearFrame().SequenceEqual(Convert.FromHexString("A501130003")),
+        "Waterfall mode or clear frames differ from the documented vectors.");
+
+    Assert(FpgaWaterfallProtocol.CreateOverlayFrame(0x0F, 0x50, 0x8000, -0x4000, 0x14000)
+            .SequenceEqual(Convert.FromHexString("A501110E0F500080000000C0FFFF0040010043")),
+        "The signed Q16.16 overlay frame differs from the documented vector.");
+    var scale = FpgaWaterfallProtocol.CreateScaleFrame(1, "14.100 MHz", "14.200 MHz", "14.300 MHz");
+    Assert(scale.SequenceEqual(Convert.FromHexString(
+            "A5011237010000000A31342E313030204D487A2020202020200A31342E323030204D487A2020202020200A31342E333030204D487A202020202020C2")),
+        "The scale frame differs from the documented vector.");
+    Assert(SdrWaterfallPresenter.CreateScaleFrame(1, new SdrWaterfallRange(14_100_000, 14_300_000))
+            .SequenceEqual(scale),
+        "Scale labels were not derived from the actual range endpoints.");
+    Assert(FpgaWaterfallProtocol.ToQ16_16(0) == 0
+        && FpgaWaterfallProtocol.ToQ16_16(1) == 65536
+        && FpgaWaterfallProtocol.ToQ16_16(-0.5) == -32768
+        && FpgaWaterfallProtocol.ToQ16_16(1.5) == 98304,
+        "Q16.16 coordinates were clamped to the visible range or encoded incorrectly.");
+
+    Assert(FpgaSpectrumProtocol.CalculateCrc16(Encoding.ASCII.GetBytes("123456789")) == 0x29B1
+        && FpgaSpectrumProtocol.CobsEncode(new byte[] { 0, 0x11, 0x22, 0, 0x33 })
+            .SequenceEqual(new byte[] { 1, 3, 0x11, 0x22, 2, 0x33 }),
+        "CRC-16/CCITT-FALSE or COBS failed its standard check vector.");
+
+    var samples = new byte[FpgaWaterfallProtocol.SampleCount];
+    var line = FpgaWaterfallProtocol.CreateLineFrame(1, 1, samples);
+    var decoded = DecodeCobs(line.AsSpan(1, line.Length - 2));
+    Assert(line.Length == 1169
+        && line.AsSpan(0, 14).SequenceEqual(Convert.FromHexString("0006011186040102010101038004"))
+        && line[0] == 0 && line[^1] == 0
+        && decoded.Length == 1166
+        && decoded[0] == 1 && decoded[1] == 0x11
+        && decoded[2] == 0x86 && decoded[3] == 0x04
+        && decoded[4] == 1 && decoded[6] == 1
+        && decoded[10] == 0x80 && decoded[11] == 0x04
+        && decoded.AsSpan(12, 1152).IndexOfAnyExcept((byte)0) < 0
+        && FpgaSpectrumProtocol.CalculateCrc16(decoded.AsSpan(0, 1164)) == 0xF4BD
+        && decoded[1164] == 0xBD && decoded[1165] == 0xF4,
+        "The complete COBS/CRC-16 waterfall-line frame differs from the documented vector.");
+    try
+    {
+        FpgaWaterfallProtocol.CreateLineFrame(0, 0, samples.AsSpan(1));
+        throw new InvalidOperationException("A short waterfall line was accepted.");
+    }
+    catch (ArgumentException) { }
+}
+
+static void TestWaterfallProcessing()
+{
+    var levels = new SdrWaterfallLevels();
+    var presenter = new SdrWaterfallPresenter();
+    var data = new byte[2304];
+    data[1000] = 255;
+    var frame = CreateSdrFrame(14_200_000, data.Length, 1000, data);
+    Assert(presenter.TrySelectRange(frame, 14_200_000, FpgaWaterfallProtocol.FullSdrRange, out var fullRange)
+        && fullRange == new SdrWaterfallRange(13_048_000, 15_352_000),
+        "Full SDR range did not follow the source data limits.");
+    var output = new byte[FpgaWaterfallProtocol.SampleCount];
+    SdrWaterfallPresenter.Resample(frame, fullRange, levels, output);
+    Assert(output.Length == 1152 && output.Contains(byte.MaxValue),
+        "Maximum aggregation did not retain a narrow signal while reducing bin count.");
+
+    data = new byte[2304];
+    data[1152] = 255;
+    data[1100] = 255;
+    frame = CreateSdrFrame(1_000_000, data.Length, 1000, data);
+    presenter = new SdrWaterfallPresenter();
+    Assert(presenter.TrySelectRange(frame, 1_000_000, 20_000, out var croppedRange)
+        && croppedRange == new SdrWaterfallRange(990_000, 1_010_000),
+        "The selected HDMI width was not centered independently of OSD width.");
+    SdrWaterfallPresenter.Resample(frame, croppedRange, levels, output);
+    Assert(output.Contains(byte.MaxValue), "The selected spectrum crop lost its in-range signal.");
+    data[1152] = 0;
+    SdrWaterfallPresenter.Resample(frame with { SpectrumData = data }, croppedRange, levels, output);
+    Assert(!output.Contains(byte.MaxValue),
+        "A strong signal outside the selected HDMI crop leaked into the transmitted line.");
+
+    var narrowData = Enumerable.Range(0, 576).Select(index => (byte)(100 + index / 6)).ToArray();
+    var narrowFrame = CreateSdrFrame(14_200_000, narrowData.Length, 1000, narrowData);
+    presenter = new SdrWaterfallPresenter();
+    Assert(presenter.TrySelectRange(narrowFrame, 14_200_000, 500_000, out var interpolatedRange)
+        && interpolatedRange.WidthHz == 500_000,
+        "A width narrower than the available source was not applied.");
+    Assert(presenter.TrySelectRange(narrowFrame, 14_200_000, 1_000_000, out var cappedRange)
+        && cappedRange.WidthHz == 576_000,
+        "A requested width larger than the source was not capped to available SDR data.");
+    SdrWaterfallPresenter.Resample(narrowFrame, interpolatedRange, levels, output);
+    Assert(output[100] < output[1000],
+        "Interpolation did not preserve the increasing source signal across the output line.");
+    Assert(!presenter.TrySelectRange(narrowFrame, 14_500_001, 20_000, out _),
+        "An RF range outside the source data was treated as available.");
+
+    presenter = new SdrWaterfallPresenter();
+    Assert(presenter.TrySelectRange(narrowFrame, 14_200_000, 20_000, out var initial)
+        && presenter.TrySelectRange(narrowFrame, 14_202_000, 20_000, out var stable)
+        && stable == initial
+        && presenter.TrySelectRange(narrowFrame, 14_210_000, 20_000, out var moved)
+        && moved != initial,
+        "Range tracking did not preserve a stable scope for small tuning or recenter when needed.");
+
+    var overlayConfiguration = new HdmiWaterfallConfiguration(
+        HdmiBottomPanelMode.SdrWaterfall, 20, 20_000, 150_000, '2',
+        new ReceiverFilterOsdState(1200, -100_000), true, true, 50, 2000);
+    var overlay = SdrWaterfallPresenter.CreateOverlayFrame(
+        overlayConfiguration, new SdrWaterfallRange(100_000, 200_000));
+    Assert(overlay[4] == 0x0F && overlay[5] == 128
+        && BitConverter.ToInt32(overlay, 6) == 32768
+        && BitConverter.ToInt32(overlay, 10) > 65536
+        && BitConverter.ToInt32(overlay, 14) > BitConverter.ToInt32(overlay, 10),
+        "Passband bounds outside the selected range were clipped or overlay flags were incorrect.");
+    overlay = SdrWaterfallPresenter.CreateOverlayFrame(
+        overlayConfiguration with { Filters = new ReceiverFilterOsdState(1200, 100_000) },
+        new SdrWaterfallRange(100_000, 200_000));
+    Assert(BitConverter.ToInt32(overlay, 10) < 0 && BitConverter.ToInt32(overlay, 14) < 0,
+        "Passband bounds below the selected range were clipped.");
+
+    var settingsDirectory = Path.Combine(Path.GetTempPath(), "FTX1Control-Waterfall-" + Guid.NewGuid().ToString("N"));
+    var settingsPath = Path.Combine(settingsDirectory, "display.json");
+    try
+    {
+        var store = new CallsignSerialSettingsStore(settingsPath);
+        var defaults = store.Load();
+        Assert(defaults.BottomPanelMode == HdmiBottomPanelMode.AudioSpectrum
+            && defaults.WaterfallFramesPerSecond == 20
+            && defaults.WaterfallWidthHz == 20_000,
+            "Existing or absent settings did not use backward-compatible audio and default waterfall values.");
+        Directory.CreateDirectory(settingsDirectory);
+        File.WriteAllText(settingsPath, "{}");
+        Assert(store.Load().BottomPanelMode == HdmiBottomPanelMode.AudioSpectrum,
+            "An old display settings file did not acquire the audio default.");
+        var configured = defaults with
+        {
+            BottomPanelMode = HdmiBottomPanelMode.SdrWaterfall,
+            WaterfallFramesPerSecond = 30,
+            WaterfallWidthHz = 500_000
+        };
+        store.Save(configured);
+        Assert(store.Load() == configured
+            && !CallsignSerialSettingsStore.IsValid(configured with { WaterfallFramesPerSecond = 21 })
+            && !CallsignSerialSettingsStore.IsValid(configured with { WaterfallWidthHz = 12_000 }),
+            "Waterfall settings did not persist independently or reject invalid values.");
+    }
+    finally
+    {
+        if (File.Exists(settingsPath))
+            File.Delete(settingsPath);
+        if (Directory.Exists(settingsDirectory))
+            Directory.Delete(settingsDirectory);
+    }
+}
+
+static bool IsAsciiCommand(byte[] frame, byte command, byte? firstPayloadByte = null) =>
+    frame.Length >= 5 && frame[0] == 0xA5 && frame[2] == command
+    && (firstPayloadByte is null || frame[4] == firstPayloadByte);
+
+static bool IsWaterfallLine(byte[] frame) =>
+    frame.Length > 1000 && frame[0] == 0 && frame[^1] == 0;
+
+static async Task TestWaterfallSerialIntegration()
+{
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    using var display = new CallsignSerialConnection();
+    var config = FpgaSpectrumProtocol.CreateConfiguration(true, '2', null);
+    var waterfallConfiguration = new HdmiWaterfallConfiguration(
+        HdmiBottomPanelMode.SdrWaterfall, 20, 20_000, 14_200_000, '2',
+        new ReceiverFilterOsdState(1200, 0), true, true, 15, 500);
+    display.Update("COM12", 3000000, "K1ABC", 14_200_000,
+        spectrumConfiguration: config, waterfallConfiguration: waterfallConfiguration);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true }
+        && SerialPort.Last.ByteWrites.Any(frame => IsAsciiCommand(frame, 0x10, 0)));
+    var port = SerialPort.Last;
+    var levels = new SdrWaterfallLevels();
+    var samples = new byte[2304];
+    var frame = CreateSdrFrame(14_200_000, samples.Length, 1000, samples);
+    display.SubmitWaterfallFrame(frame, levels);
+    await WaitFor(() => port.ByteWrites.Any(IsWaterfallLine));
+    var firstWrites = port.ByteWrites;
+    var scaleIndex = Array.FindIndex(firstWrites, item => IsAsciiCommand(item, 0x12));
+    var overlayIndex = Array.FindIndex(firstWrites, item => IsAsciiCommand(item, 0x11));
+    var waterfallModeIndex = Array.FindIndex(firstWrites, item => IsAsciiCommand(item, 0x10, 1));
+    var lineIndex = Array.FindIndex(firstWrites, IsWaterfallLine);
+    Assert(scaleIndex >= 0 && overlayIndex > scaleIndex && waterfallModeIndex > overlayIndex
+        && lineIndex > waterfallModeIndex,
+        $"Waterfall initialization order was incorrect: scale={scaleIndex}, overlay={overlayIndex}, "
+        + $"mode={waterfallModeIndex}, line={lineIndex}; frames={string.Join("|", firstWrites.Select(item => item.Length > 2 && item[0] == 0xA5 ? item[2].ToString("X2") : item.Length > 1000 ? "LINE" : "other"))}");
+    var unchangedRange = new SdrWaterfallRange(14_190_000, 14_210_000);
+    var clearsBeforeModeChange = port.ByteWrites.Count(item => IsAsciiCommand(item, 0x13));
+    var linesBeforeModeChange = port.ByteWrites.Count(IsWaterfallLine);
+    waterfallConfiguration = waterfallConfiguration with { ModeCode = '1' };
+    var lsbOverlay = SdrWaterfallPresenter.CreateOverlayFrame(waterfallConfiguration, unchangedRange);
+    display.Update("COM12", 3000000, "K1ABC", 14_200_000,
+        spectrumConfiguration: config, waterfallConfiguration: waterfallConfiguration);
+    await WaitFor(() => port.ByteWrites.Any(item => item.SequenceEqual(lsbOverlay)));
+    Assert(port.ByteWrites.Count(item => IsAsciiCommand(item, 0x13)) == clearsBeforeModeChange
+        && port.ByteWrites.Count(IsWaterfallLine) == linesBeforeModeChange,
+        "Changing modulation without new RF data cleared history or required another waterfall line.");
+
+    waterfallConfiguration = waterfallConfiguration with
+    {
+        Filters = new ReceiverFilterOsdState(1200, 200)
+    };
+    var shiftedLsbOverlay = SdrWaterfallPresenter.CreateOverlayFrame(waterfallConfiguration, unchangedRange);
+    display.Update("COM12", 3000000, "K1ABC", 14_200_000,
+        spectrumConfiguration: config, waterfallConfiguration: waterfallConfiguration);
+    await WaitFor(() => port.ByteWrites.Any(item => item.SequenceEqual(shiftedLsbOverlay)));
+    Assert(port.ByteWrites.Count(item => IsAsciiCommand(item, 0x13)) == clearsBeforeModeChange
+        && port.ByteWrites.Count(IsWaterfallLine) == linesBeforeModeChange,
+        "Changing SHIFT without changing the RF scope cleared history or required another waterfall line.");
+
+    var sequence = 2u;
+    var audioModesBeforeGap = port.ByteWrites.Count(item => IsAsciiCommand(item, 0x10, 0));
+    var scalesBeforeGap = port.ByteWrites.Count(item => IsAsciiCommand(item, 0x12));
+    await Task.Delay(750);
+    Assert(port.ByteWrites.Count(item => IsAsciiCommand(item, 0x10, 0)) == audioModesBeforeGap,
+        "A short source-data gap switched the bottom panel to audio.");
+    var linesBeforeGapRecovery = port.ByteWrites.Count(IsWaterfallLine);
+    display.SubmitWaterfallFrame(
+        CreateSdrFrame(14_200_000, samples.Length, 1000, samples, sequence++), levels);
+    await WaitFor(() => port.ByteWrites.Count(IsWaterfallLine) > linesBeforeGapRecovery);
+    var linesAfterGapRecovery = port.ByteWrites.Count(IsWaterfallLine);
+    Assert(port.ByteWrites.Count(item => IsAsciiCommand(item, 0x10, 0)) == audioModesBeforeGap
+        && port.ByteWrites.Count(item => IsAsciiCommand(item, 0x12)) == scalesBeforeGap,
+        "A short data gap caused a mode switch or an unnecessary scale reset.");
+    await Task.Delay(100);
+    Assert(port.ByteWrites.Count(IsWaterfallLine) == linesAfterGapRecovery,
+        "The same SDR frame was retransmitted as multiple waterfall lines.");
+
+    waterfallConfiguration = waterfallConfiguration with { FramesPerSecond = 5 };
+    display.Update("COM12", 3000000, "K1ABC", 14_200_000,
+        spectrumConfiguration: config, waterfallConfiguration: waterfallConfiguration);
+    for (var index = 0; index < 15; index++)
+    {
+        display.SubmitWaterfallFrame(
+            CreateSdrFrame(14_200_000, samples.Length, 1000, samples, sequence++), levels);
+        await Task.Delay(20);
+    }
+    await Task.Delay(300);
+    Assert(port.ByteWrites.Count(IsWaterfallLine) is >= 2 and <= 4,
+        "The configured line rate was not enforced with latest-frame coalescing.");
+
+    var scalesBeforeFastTuning = port.ByteWrites.Count(item => IsAsciiCommand(item, 0x12));
+    var audioModesBeforeFastTuning = port.ByteWrites.Count(item => IsAsciiCommand(item, 0x10, 0));
+    for (var index = 1; index <= 5; index++)
+    {
+        var frequency = 14_200_000L + index * 100_000;
+        waterfallConfiguration = waterfallConfiguration with { ReceiveFrequencyHz = frequency };
+        display.Update("COM12", 3000000, "K1ABC", (int)frequency,
+            spectrumConfiguration: config, waterfallConfiguration: waterfallConfiguration);
+        display.SubmitWaterfallFrame(
+            CreateSdrFrame((ulong)frequency, samples.Length, 1000, samples, sequence++), levels);
+        await Task.Delay(15);
+    }
+    await Task.Delay(300);
+    Assert(port.ByteWrites.Count(item => IsAsciiCommand(item, 0x12)) - scalesBeforeFastTuning <= 1,
+        "Rapid tuning queued multiple outdated RF scale changes.");
+    Assert(port.ByteWrites.Count(item => IsAsciiCommand(item, 0x10, 0)) == audioModesBeforeFastTuning,
+        "Rapid range updates caused unnecessary audio-mode transitions.");
+
+    var scalesBeforeSdrunoRangeChange = port.ByteWrites.Count(item => IsAsciiCommand(item, 0x12));
+    var audioModesBeforeSdrunoRangeChange = port.ByteWrites.Count(item => IsAsciiCommand(item, 0x10, 0));
+    var waterfallModesBeforeSdrunoRangeChange = port.ByteWrites.Count(item => IsAsciiCommand(item, 0x10, 1));
+    waterfallConfiguration = waterfallConfiguration with { ReceiveFrequencyHz = 16_000_000 };
+    display.Update("COM12", 3000000, "K1ABC", 16_000_000,
+        spectrumConfiguration: config, waterfallConfiguration: waterfallConfiguration);
+    var linesDuringInvalidScope = port.ByteWrites.Count(IsWaterfallLine);
+    await Task.Delay(200);
+    Assert(port.ByteWrites.Count(item => IsAsciiCommand(item, 0x10, 0)) == audioModesBeforeSdrunoRangeChange,
+        "A temporary SDRuno scope mismatch switched the HDMI panel to audio.");
+    Assert(port.ByteWrites.Count(IsWaterfallLine) == linesDuringInvalidScope,
+        "Waterfall lines from the previous SDRuno scope were sent during a range transition.");
+    var linesBeforeNewSdrunoRange = port.ByteWrites.Count(IsWaterfallLine);
+    var newSdrunoRangeFrame = CreateSdrFrame(16_000_000, samples.Length, 1000, samples, sequence++);
+    Assert(new SdrWaterfallPresenter().TrySelectRange(
+            newSdrunoRangeFrame, 16_000_000, waterfallConfiguration.WidthHz, out _),
+        "The SDRuno test frame did not cover its selected receive frequency.");
+    display.SubmitWaterfallFrame(newSdrunoRangeFrame, levels);
+    try
+    {
+        await WaitFor(() => port.ByteWrites.Count(item => IsAsciiCommand(item, 0x12))
+            > scalesBeforeSdrunoRangeChange);
+    }
+    catch (TimeoutException exception)
+    {
+        var frames = string.Join("|", port.ByteWrites.Select(item =>
+            item.Length > 2 && item[0] == 0xA5 ? item[2].ToString("X2")
+            : IsWaterfallLine(item) ? "LINE" : "other"));
+        throw new InvalidOperationException(
+            $"SDRuno scope did not update: scale-before={scalesBeforeSdrunoRangeChange}, "
+            + $"scale-now={port.ByteWrites.Count(item => IsAsciiCommand(item, 0x12))}, "
+            + $"audio={port.ByteWrites.Count(item => IsAsciiCommand(item, 0x10, 0))}, frames={frames}",
+            exception);
+    }
+    await WaitFor(() => port.ByteWrites.Count(IsWaterfallLine) > linesBeforeNewSdrunoRange);
+    Assert(port.ByteWrites.Count(item => IsAsciiCommand(item, 0x12))
+        <= scalesBeforeSdrunoRangeChange + 2,
+        "A pending SDRuno range change produced more than one extra scale update.");
+    Assert(port.ByteWrites.Count(item => IsAsciiCommand(item, 0x10, 0)) == audioModesBeforeSdrunoRangeChange
+        && port.ByteWrites.Count(item => IsAsciiCommand(item, 0x10, 1)) == waterfallModesBeforeSdrunoRangeChange,
+        "A recovered SDRuno scope caused redundant display-mode commands.");
+
+    var scalesBeforeWidthChange = port.ByteWrites.Count(item => IsAsciiCommand(item, 0x12));
+    waterfallConfiguration = waterfallConfiguration with
+    {
+        WidthHz = 5_000,
+        ReceiveFrequencyHz = 14_700_000
+    };
+    display.Update("COM12", 3000000, "K1ABC", 14_700_000,
+        spectrumConfiguration: config, waterfallConfiguration: waterfallConfiguration);
+    var linesBeforeWidthChange = port.ByteWrites.Count(IsWaterfallLine);
+    var widthChangeFrame = CreateSdrFrame(14_700_000, samples.Length, 1000, samples, sequence++);
+    display.SubmitWaterfallFrame(widthChangeFrame, levels);
+    await WaitFor(() => port.ByteWrites.Count(item => IsAsciiCommand(item, 0x12)) == scalesBeforeWidthChange + 1
+        && port.ByteWrites.Count(IsWaterfallLine) > linesBeforeWidthChange);
+
+    var clearsBeforeAudio = port.ByteWrites.Count(item => IsAsciiCommand(item, 0x13));
+    waterfallConfiguration = waterfallConfiguration with { Mode = HdmiBottomPanelMode.AudioSpectrum };
+    display.Update("COM12", 3000000, "K1ABC", 14_700_000,
+        spectrumConfiguration: config, waterfallConfiguration: waterfallConfiguration);
+    await WaitFor(() => port.ByteWrites.Any(item => IsAsciiCommand(item, 0x10, 0))
+        && port.ByteWrites.Count(item => IsAsciiCommand(item, 0x13)) == clearsBeforeAudio);
+    var linesBeforeAudioFrame = port.ByteWrites.Count(IsWaterfallLine);
+    display.SubmitWaterfallFrame(
+        CreateSdrFrame(14_700_000, samples.Length, 1000, samples, sequence++), levels);
+    await Task.Delay(100);
+    Assert(port.ByteWrites.Count(IsWaterfallLine) == linesBeforeAudioFrame
+        && port.ByteWrites.Count(item => IsAsciiCommand(item, 0x13)) == clearsBeforeAudio,
+        "Audio mode sent RF lines or cleared the retained waterfall history.");
+
+    waterfallConfiguration = waterfallConfiguration with { Mode = HdmiBottomPanelMode.SdrWaterfall };
+    display.Update("COM12", 3000000, "K1ABC", 14_700_000,
+        spectrumConfiguration: config, waterfallConfiguration: waterfallConfiguration);
+    var linesBeforeResume = port.ByteWrites.Count(IsWaterfallLine);
+    var restoredFrame = CreateSdrFrame(14_700_000, samples.Length, 1000, samples, sequence++);
+    display.SubmitWaterfallFrame(restoredFrame, levels);
+    try
+    {
+        await WaitFor(() => port.ByteWrites.Any(item => IsAsciiCommand(item, 0x10, 1))
+            && port.ByteWrites.Count(IsWaterfallLine) > linesBeforeResume);
+    }
+    catch (TimeoutException exception)
+    {
+        var frames = string.Join("|", port.ByteWrites.Select(item =>
+            item.Length > 2 && item[0] == 0xA5 ? item[2].ToString("X2")
+            : IsWaterfallLine(item) ? "LINE" : "other"));
+        throw new InvalidOperationException(
+            $"Waterfall did not resume; lines-before={linesBeforeResume}, lines-now={port.ByteWrites.Count(IsWaterfallLine)}, "
+            + $"frames={frames}", exception);
+    }
+    var lineCountBeforeLoss = port.ByteWrites.Count(IsWaterfallLine);
+    var audioModesBeforeLoss = port.ByteWrites.Count(item => IsAsciiCommand(item, 0x10, 0));
+    var clearsBeforeLoss = port.ByteWrites.Count(item => IsAsciiCommand(item, 0x13));
+    var duplicateFrame = restoredFrame;
+    for (var index = 0; index < 6
+        && port.ByteWrites.Count(item => IsAsciiCommand(item, 0x13)) == clearsBeforeLoss; index++)
+    {
+        await Task.Delay(100);
+        display.SubmitWaterfallFrame(duplicateFrame, levels);
+    }
+    await Task.Delay(4100);
+    Assert(port.ByteWrites.Count(item => IsAsciiCommand(item, 0x10, 0)) == audioModesBeforeLoss,
+        "A real SDR loss fell back to audio before five seconds.");
+    await Task.Delay(600);
+    Assert(port.ByteWrites.Any(item => IsAsciiCommand(item, 0x13))
+        && port.ByteWrites.Count(item => IsAsciiCommand(item, 0x10, 0)) > audioModesBeforeLoss,
+        "A sustained SDR loss did not fall back to audio after five seconds.");
+    Assert(port.ByteWrites.Count(IsWaterfallLine) == lineCountBeforeLoss,
+        "The transmitter repeated the last RF line while the SDRuno stream was lost.");
+
+    display.SubmitWaterfallFrame(
+        CreateSdrFrame(14_700_000, samples.Length, 1000, samples, sequence++), levels);
+    await WaitFor(() => port.ByteWrites.Any(item => IsAsciiCommand(item, 0x10, 1))
+        && port.ByteWrites.Count(IsWaterfallLine) > lineCountBeforeLoss);
+
+    SerialPort.AvailablePorts = Array.Empty<string>();
+    await WaitFor(() => !port.IsOpen);
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    display.Update("COM12", 3000000, "K1ABC", 14_700_000,
+        spectrumConfiguration: config, waterfallConfiguration: waterfallConfiguration);
+    display.SubmitWaterfallFrame(
+        CreateSdrFrame(14_700_000, samples.Length, 1000, samples, sequence++), levels);
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, port)
+        && SerialPort.Last.ByteWrites.Any(item => IsAsciiCommand(item, 0x12))
+        && SerialPort.Last.ByteWrites.Any(IsWaterfallLine));
+    var reconnectedPort = SerialPort.Last;
+    var reconnectScale = Array.FindIndex(reconnectedPort.ByteWrites, item => IsAsciiCommand(item, 0x12));
+    var reconnectOverlay = Array.FindIndex(reconnectedPort.ByteWrites, item => IsAsciiCommand(item, 0x11));
+    var reconnectMode = Array.FindIndex(reconnectedPort.ByteWrites, item => IsAsciiCommand(item, 0x10, 1));
+    var reconnectLine = Array.FindIndex(reconnectedPort.ByteWrites, IsWaterfallLine);
+    Assert(reconnectScale >= 0 && reconnectOverlay > reconnectScale
+        && reconnectMode > reconnectOverlay && reconnectLine > reconnectMode,
+        "Reinitialization did not resend a complete ordered waterfall configuration.");
+    display.Update(null, 3000000, null, null, spectrumConfiguration: config,
+        waterfallConfiguration: waterfallConfiguration);
+    await WaitFor(() => !reconnectedPort.IsOpen);
+    SerialPort.AvailablePorts = Array.Empty<string>();
+}
+
 {
     TestSpectrumGain();
+    TestWaterfallProtocol();
+    TestWaterfallProcessing();
+    await TestWaterfallSerialIntegration();
     Assert(FpgaSpectrumProtocol.CalculateCrc16(Encoding.ASCII.GetBytes("123456789")) == 0x29B1,
         "CRC-16/CCITT-FALSE failed its standard check vector.");
     Assert(FpgaSpectrumProtocol.CobsEncode(new byte[] { 0, 0x11, 0x22, 0, 0x33 })
@@ -345,6 +755,44 @@ static (CatSerialConnection Connection, SerialPort Port, List<string> Received) 
         && rttyUpper == (1875d, 2375d)
         && amPassband == (0d, 9000d) && amVisible == (0d, 8000d),
         "Mode-specific passband centers, reversed graphical SHIFT, or display clipping are incorrect.");
+    var usbRf = SpectrumFilterMapping.GetRfPassbandOffsets(new ReceiverFilterOsdState(1200, 0), '2');
+    var lsbRf = SpectrumFilterMapping.GetRfPassbandOffsets(new ReceiverFilterOsdState(1200, 0), '1');
+    var shiftedUsbRf = SpectrumFilterMapping.GetRfPassbandOffsets(new ReceiverFilterOsdState(1200, 200), '2');
+    var shiftedLsbRf = SpectrumFilterMapping.GetRfPassbandOffsets(new ReceiverFilterOsdState(1200, 200), '1');
+    var cwRf = SpectrumFilterMapping.GetRfPassbandOffsets(new ReceiverFilterOsdState(500, 0), '3');
+    var cwReverseRf = SpectrumFilterMapping.GetRfPassbandOffsets(new ReceiverFilterOsdState(500, 0), '7');
+    var rttyLowerRf = SpectrumFilterMapping.GetRfPassbandOffsets(new ReceiverFilterOsdState(500, 0), '6');
+    var rttyUpperRf = SpectrumFilterMapping.GetRfPassbandOffsets(new ReceiverFilterOsdState(500, 0), '9');
+    var amRf = SpectrumFilterMapping.GetRfPassbandOffsets(new ReceiverFilterOsdState(9000, 0), '5');
+    var fmRf = SpectrumFilterMapping.GetRfPassbandOffsets(new ReceiverFilterOsdState(9000, 0), '4');
+    var dataLowerRf = SpectrumFilterMapping.GetRfPassbandOffsets(new ReceiverFilterOsdState(1200, 0), '8');
+    var dataUpperRf = SpectrumFilterMapping.GetRfPassbandOffsets(new ReceiverFilterOsdState(1200, 0), 'C');
+    Assert(usbRf == (900d, 2100d) && lsbRf == (-2100d, -900d)
+        && shiftedUsbRf == (700d, 1900d) && shiftedLsbRf == (-2300d, -1100d)
+        && cwRf == (450d, 950d) && cwReverseRf == (-950d, -450d)
+        && rttyLowerRf == (-2375d, -1875d) && rttyUpperRf == (1875d, 2375d)
+        && amRf == (-4500d, 4500d) && fmRf == (-4500d, 4500d)
+        && dataLowerRf == (-2100d, -900d) && dataUpperRf == (900d, 2100d),
+        "RF passband offsets do not follow sideband orientation, symmetric modes, or WIDTH/SHIFT.");
+
+    var geometricConfiguration = new HdmiWaterfallConfiguration(
+        HdmiBottomPanelMode.SdrWaterfall, 20, 20_000, 14_200_000, '2',
+        new ReceiverFilterOsdState(1200, 0), true, true, 15, 500);
+    var wideHdmiRange = new SdrWaterfallRange(14_190_000, 14_210_000);
+    var narrowHdmiRange = new SdrWaterfallRange(14_199_000, 14_201_000);
+    var usbOverlay = SdrWaterfallPresenter.CreateOverlayFrame(geometricConfiguration, wideHdmiRange);
+    var lsbOverlay = SdrWaterfallPresenter.CreateOverlayFrame(
+        geometricConfiguration with { ModeCode = '1' }, wideHdmiRange);
+    var narrowUsbOverlay = SdrWaterfallPresenter.CreateOverlayFrame(
+        geometricConfiguration, narrowHdmiRange);
+    Assert(BitConverter.ToInt32(usbOverlay, 6) == 32768
+        && BitConverter.ToInt32(usbOverlay, 10) > 32768
+        && BitConverter.ToInt32(lsbOverlay, 14) < 32768
+        && BitConverter.ToInt32(lsbOverlay, 6) == BitConverter.ToInt32(usbOverlay, 6)
+        && !usbOverlay.SequenceEqual(lsbOverlay)
+        && BitConverter.ToInt32(narrowUsbOverlay, 10) == FpgaWaterfallProtocol.ToQ16_16(0.95)
+        && BitConverter.ToInt32(narrowUsbOverlay, 14) == FpgaWaterfallProtocol.ToQ16_16(1.55),
+        "HDMI passband Q16.16 coordinates ignored the mode or its independent display range.");
 
     var filters = new ReceiverFilterOsdState(3000, 200, true, 1950, true, 2500, null, 64);
     var spectrumConfiguration = FpgaSpectrumProtocol.CreateConfiguration(true, '2', filters);
