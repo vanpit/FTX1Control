@@ -1313,6 +1313,24 @@ public sealed class CatSerialConnection : IDisposable
         return true;
     }
 
+    public static bool TryParseMeterReading(
+        string response,
+        out int meterCode,
+        out int value,
+        out int additionalValue)
+    {
+        meterCode = 0;
+        value = 0;
+        additionalValue = 0;
+        return response.Length == 9
+            && response.StartsWith("RM", StringComparison.OrdinalIgnoreCase)
+            && int.TryParse(response.AsSpan(2, 1), out meterCode)
+            && int.TryParse(response.AsSpan(3, 3), out value)
+            && int.TryParse(response.AsSpan(6, 3), out additionalValue)
+            && value is >= 0 and <= 255
+            && additionalValue is >= 0 and <= 999;
+    }
+
     public void EnableAutoInformation()
     {
         lock (_sync)
@@ -1828,12 +1846,8 @@ public sealed class CatSerialConnection : IDisposable
     private static bool TryGetTransmitMeterCode(string message, out int meterCode)
     {
         meterCode = 0;
-        if (message.Length != 9
-            || !message.StartsWith("RM", StringComparison.OrdinalIgnoreCase)
-            || !int.TryParse(message.AsSpan(2, 1), out meterCode)
+        if (!TryParseMeterReading(message, out meterCode, out var value, out _)
             || meterCode is not (4 or 5 or 6)
-            || !int.TryParse(message.AsSpan(3, 3), out var value)
-            || !int.TryParse(message.AsSpan(6, 3), out _)
             || value is < 0 or > 255)
         {
             return false;

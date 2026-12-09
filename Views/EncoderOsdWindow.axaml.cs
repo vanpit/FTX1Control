@@ -194,6 +194,12 @@ internal sealed partial class EncoderOsdWindow : Window
     internal void SetRfPassbandHighlightIntensity(int intensity) =>
         RfSpectrum.SetPassbandHighlightIntensity(intensity);
 
+    internal void SetRfPassbandBoundaryLinesEnabled(bool enabled) =>
+        RfSpectrum.SetPassbandBoundaryLinesEnabled(enabled);
+
+    internal void SetRfPassbandColorScheme(RfPassbandColorScheme scheme) =>
+        RfSpectrum.SetPassbandColorScheme(scheme);
+
     internal void SetRfDiagnosticContext(SdrOsdDiagnosticContext context, long snapshot, double dispatchDelayMs) =>
         RfSpectrum.SetDiagnosticContext(context, snapshot, dispatchDelayMs);
 

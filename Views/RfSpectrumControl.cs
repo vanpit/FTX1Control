@@ -29,6 +29,11 @@ internal sealed class RfSpectrumControl : Control
     private char? _modeCode;
     private ReceiverFilterOsdState? _filters;
     private int _passbandHighlightIntensity = 15;
+    private bool _passbandBoundaryLinesEnabled = true;
+    private RfPassbandColorScheme _passbandColorScheme = RfPassbandColorScheme.Default;
+    private IBrush _passbandFillBrush = Brushes.Transparent;
+    private Pen _passbandBoundaryPen = null!;
+    private Pen _tuningPen = null!;
     private SdrWaterfallLevels? _levels;
     private WriteableBitmap? _bitmap;
     private byte[] _frontPixels = [];
@@ -54,6 +59,7 @@ internal sealed class RfSpectrumControl : Control
     public RfSpectrumControl()
     {
         _renderTimer.Tick += OnRenderTimerTick;
+        RefreshPassbandPalette();
     }
 
     internal void UpdateOverlay(char? modeCode, ReceiverFilterOsdState? filters)
@@ -66,7 +72,33 @@ internal sealed class RfSpectrumControl : Control
     internal void SetPassbandHighlightIntensity(int intensity)
     {
         _passbandHighlightIntensity = intensity;
+        RefreshPassbandPalette();
         InvalidateVisual();
+    }
+
+    internal void SetPassbandBoundaryLinesEnabled(bool enabled)
+    {
+        _passbandBoundaryLinesEnabled = enabled;
+        InvalidateVisual();
+    }
+
+    internal void SetPassbandColorScheme(RfPassbandColorScheme scheme)
+    {
+        _passbandColorScheme = scheme;
+        RefreshPassbandPalette();
+        InvalidateVisual();
+    }
+
+    private void RefreshPassbandPalette()
+    {
+        var palette = RfPassbandColorSchemes.Get(_passbandColorScheme);
+        var fillAlpha = (byte)Math.Round(_passbandHighlightIntensity * 255d / 100);
+        _passbandFillBrush = new SolidColorBrush(Color.FromArgb(
+            fillAlpha, palette.Fill.R, palette.Fill.G, palette.Fill.B));
+        _passbandBoundaryPen = new Pen(new SolidColorBrush(Color.FromArgb(
+            palette.BoundaryAlpha, palette.BoundaryLine.R,
+            palette.BoundaryLine.G, palette.BoundaryLine.B)), 1);
+        _tuningPen = new Pen(new SolidColorBrush(palette.CentralLine), 1.25);
     }
 
     internal void Update(IReadOnlyList<FtxSpectrumFrame> history, double viewportCenterHz,
@@ -186,7 +218,7 @@ internal sealed class RfSpectrumControl : Control
                 SdrTimingDiagnostics.Draw(raster, left, top, width, height, left + width * 0.5);
         }
 
-        if (_passbandHighlightIntensity > 0 && _modeCode is '1' or '2'
+        if (_modeCode is '1' or '2'
             && SpectrumFilterMapping.GetPassband(_filters, _modeCode) is { } passband)
         {
             var widthHz = _hasRenderedBitmap ? _renderedWidthHz : _viewportWidthHz;
@@ -194,11 +226,19 @@ internal sealed class RfSpectrumControl : Control
             var highHz = _modeCode == '1' ? -passband.LeftHz : passband.RightHz;
             var x0 = left + width * Math.Clamp(0.5 + lowHz / widthHz, 0, 1);
             var x1 = left + width * Math.Clamp(0.5 + highHz / widthHz, 0, 1);
-            if (x1 > x0)
+            if (_passbandHighlightIntensity > 0 && x1 > x0)
             {
-                var alpha = (byte)Math.Round(_passbandHighlightIntensity * 255d / 100);
-                context.DrawRectangle(new SolidColorBrush(Color.FromArgb(alpha, 72, 220, 126)), null,
+                context.DrawRectangle(_passbandFillBrush, null,
                     new Rect(x0, top, x1 - x0, height));
+            }
+
+            if (_passbandBoundaryLinesEnabled)
+            {
+                var boundaryTuningX = left + width * 0.5;
+                DrawBoundaryLine(context, _passbandBoundaryPen, lowHz, x0, boundaryTuningX,
+                    widthHz, left, right, top, bottom);
+                DrawBoundaryLine(context, _passbandBoundaryPen, highHz, x1, boundaryTuningX,
+                    widthHz, left, right, top, bottom);
             }
         }
 
@@ -210,8 +250,7 @@ internal sealed class RfSpectrumControl : Control
         }
 
         var tuningX = left + width * 0.5;
-        context.DrawLine(new Pen(new SolidColorBrush(Color.Parse("#FF9A45")), 1.25),
-            new Point(tuningX, top), new Point(tuningX, bottom));
+        context.DrawLine(_tuningPen, new Point(tuningX, top), new Point(tuningX, bottom));
 
         var textBrush = Brushes.White;
         for (var i = 0; i <= 4; i++)
@@ -230,6 +269,20 @@ internal sealed class RfSpectrumControl : Control
             var textX = i == 0 ? left : i == 4 ? right - formatted.Width : x - formatted.Width / 2;
             context.DrawText(formatted, new Point(textX, bottom + 4));
         }
+    }
+
+    private static void DrawBoundaryLine(DrawingContext context, Pen pen, double boundaryHz,
+        double boundaryX, double tuningX, double widthHz, double left, double right,
+        double top, double bottom)
+    {
+        if (boundaryHz < -widthHz / 2 || boundaryHz > widthHz / 2)
+            return;
+        if (boundaryX < left || boundaryX > right)
+            return;
+        if (Math.Abs(boundaryX - tuningX) <= 1.5)
+            return;
+
+        context.DrawLine(pen, new Point(boundaryX, top), new Point(boundaryX, bottom));
     }
 
     private void EnsureBitmap()

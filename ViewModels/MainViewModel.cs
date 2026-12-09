@@ -178,6 +178,12 @@ public partial class MainViewModel : ViewModelBase
     private int _rfPassbandHighlightIntensity = 15;
 
     [ObservableProperty]
+    private bool _rfPassbandBoundaryLinesEnabled = true;
+
+    [ObservableProperty]
+    private RfPassbandColorScheme _rfPassbandColorScheme = RfPassbandColorScheme.Default;
+
+    [ObservableProperty]
     private bool _sdrSpectrumEnabled;
 
     [ObservableProperty]
@@ -257,6 +263,8 @@ public partial class MainViewModel : ViewModelBase
     public bool IsAutoSpectrumMaxGainEnabled => SpectrumGainMode == SpectrumGainMode.Auto;
     public string ManualSpectrumGainLabel => $"{ManualSpectrumGainDb} dB";
     public string RfPassbandHighlightIntensityLabel => $"{RfPassbandHighlightIntensity}%";
+    public static IReadOnlyList<RfPassbandColorScheme> RfPassbandColorSchemes { get; } =
+        Array.AsReadOnly(Enum.GetValues<RfPassbandColorScheme>());
     public string AutoSpectrumMaxGainLabel => $"{AutoSpectrumMaxGainDb} dB";
 
     public string EncoderTuningSettingsError
@@ -1349,6 +1357,8 @@ public partial class MainViewModel : ViewModelBase
             _sdrAbsoluteFrequencyScale = _sdrSpectrumSettings.AbsoluteFrequencyScale;
             _tuningOsdDurationSeconds = _encoderTuningSettings.TuningOsdDurationSeconds;
             _rfPassbandHighlightIntensity = _encoderTuningSettings.RfPassbandHighlightIntensity;
+            _rfPassbandBoundaryLinesEnabled = _encoderTuningSettings.RfPassbandBoundaryLinesEnabled;
+            _rfPassbandColorScheme = _encoderTuningSettings.RfPassbandColorScheme;
             _encoderOverrideTimeoutSeconds = _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException or JsonException)
@@ -1739,6 +1749,20 @@ public partial class MainViewModel : ViewModelBase
     {
         OnPropertyChanged(nameof(RfPassbandHighlightIntensityLabel));
         var settings = _encoderTuningSettings with { RfPassbandHighlightIntensity = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnRfPassbandBoundaryLinesEnabledChanged(bool value)
+    {
+        var settings = _encoderTuningSettings with { RfPassbandBoundaryLinesEnabled = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnRfPassbandColorSchemeChanged(RfPassbandColorScheme value)
+    {
+        var settings = _encoderTuningSettings with { RfPassbandColorScheme = value };
         _encoderTuningSettings = settings;
         SaveTuningSpectrumSettings(settings);
     }
@@ -4261,11 +4285,11 @@ public partial class MainViewModel : ViewModelBase
             return $"{frame} — {Localize("częstotliwość VFO", "VFO frequency")} {vfo}: {FormatFrequency(frequency)}";
         }
 
-        if (message.StartsWith("RM", StringComparison.OrdinalIgnoreCase)
-            && message.Length == 9
-            && int.TryParse(message.AsSpan(2, 1), out var meterCode)
-            && int.TryParse(message.AsSpan(3, 3), out var value)
-            && int.TryParse(message.AsSpan(6, 3), out var additionalValue))
+        if (CatSerialConnection.TryParseMeterReading(
+            message,
+            out var meterCode,
+            out var value,
+            out var additionalValue))
         {
             return meterCode switch
             {
@@ -4885,11 +4909,11 @@ public partial class MainViewModel : ViewModelBase
 
             if (message.StartsWith("RM", StringComparison.OrdinalIgnoreCase))
             {
-                if (message.Length != 9
-                    || !int.TryParse(message.AsSpan(2, 1), out var meterCode)
-                    || !int.TryParse(message.AsSpan(3, 3), out var value)
-                    || !int.TryParse(message.AsSpan(6, 3), out _)
-                    || value is < 0 or > 255)
+                if (!CatSerialConnection.TryParseMeterReading(
+                    message,
+                    out var meterCode,
+                    out var value,
+                    out _))
                 {
                     throw new InvalidDataException($"Nieoczekiwana ramka CAT miernika: {message};");
                 }

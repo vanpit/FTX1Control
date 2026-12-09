@@ -39,7 +39,9 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     int AutoSpectrumMaxGainDb = 18,
     bool EncoderAutoCenterEnabled = true,
     int EncoderIdleTimeoutMilliseconds = 500,
-    int RfPassbandHighlightIntensity = 15);
+    int RfPassbandHighlightIntensity = 15,
+    bool RfPassbandBoundaryLinesEnabled = true,
+    RfPassbandColorScheme RfPassbandColorScheme = RfPassbandColorScheme.Default);
 
 internal sealed class EncoderTuningSettingsStore
 {
@@ -69,6 +71,7 @@ internal sealed class EncoderTuningSettingsStore
         && settings.EncoderIdleTimeoutMilliseconds is >= 100 and <= 2000
         && settings.RfPassbandHighlightIntensity is >= 0 and <= 100
         && settings.RfPassbandHighlightIntensity % 5 == 0
+        && Enum.IsDefined(settings.RfPassbandColorScheme)
         && (settings.TuningOsdShortcutModifiers
             & ~(EncoderModifiers.Shift | EncoderModifiers.Control | EncoderModifiers.Alt | EncoderModifiers.Windows)) == 0
         && ValidModifiers(settings);

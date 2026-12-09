@@ -11,6 +11,7 @@ internal sealed class EncoderOsdService : IDisposable
 {
     private readonly MainViewModel _model;
     private readonly DispatcherTimer _idleTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private readonly DispatcherTimer _shortcutHoldTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private readonly DispatcherTimer _fadeTimer = new() { Interval = TimeSpan.FromMilliseconds(140) };
     private readonly DispatcherTimer _audioRefreshTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly AudioSpectrumService _audio = new();
@@ -30,6 +31,7 @@ internal sealed class EncoderOsdService : IDisposable
     private EncoderOsdContent? _lastContent;
     private EncoderOsdContent? _savedContent;
     private bool _filterOverrideActive;
+    private bool _shortcutHoldActive;
     private bool _savedContentWasVisible;
     private long _savedContentDeadlineTimestamp;
     private long _idleDeadlineTimestamp;
@@ -55,8 +57,10 @@ internal sealed class EncoderOsdService : IDisposable
         _sdr.StateChanged += OnSdrStateChanged;
         EncoderKeyboardStateTracker.EscapePressed += OnEscapePressed;
         EncoderKeyboardStateTracker.TuningOsdShortcutPressed += OnTuningOsdShortcutPressed;
+        EncoderKeyboardStateTracker.TuningOsdShortcutHoldChanged += OnTuningOsdShortcutHoldChanged;
         ConfigureTuningOsdShortcut();
         _idleTimer.Tick += OnIdle;
+        _shortcutHoldTimer.Tick += OnShortcutHold;
         _fadeTimer.Tick += OnFadeComplete;
         _audioRefreshTimer.Tick += OnAudioRefresh;
         UpdateSpectrumGain();
@@ -195,6 +199,8 @@ internal sealed class EncoderOsdService : IDisposable
             {
                 _window = new EncoderOsdWindow();
                 _window.SetRfPassbandHighlightIntensity(_model.RfPassbandHighlightIntensity);
+                _window.SetRfPassbandBoundaryLinesEnabled(_model.RfPassbandBoundaryLinesEnabled);
+                _window.SetRfPassbandColorScheme(_model.RfPassbandColorScheme);
                 Trace.TraceInformation("Encoder OSD window and spectrum component created.");
             }
             var resizeToContent = !_window.IsVisible || _lastContent is null
@@ -228,7 +234,7 @@ internal sealed class EncoderOsdService : IDisposable
                 UpdateAudioPresentation();
                 EnqueueRfPresentation();
             }
-            if (content.IsFilterOverride)
+            if (content.IsFilterOverride || (content.IsTuning && _shortcutHoldActive))
             {
                 _idleTimer.Stop();
                 _fadeTimer.Stop();
@@ -263,6 +269,39 @@ internal sealed class EncoderOsdService : IDisposable
     {
         Trace.TraceInformation("Encoder OSD requested by the configured modifier shortcut.");
         Dispatcher.UIThread.Post(_model.RequestTuningOsd);
+    }
+
+    private void OnTuningOsdShortcutHoldChanged(bool held)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed)
+                return;
+            _shortcutHoldTimer.Stop();
+            if (held)
+            {
+                _shortcutHoldTimer.Start();
+                return;
+            }
+
+            var wasActive = _shortcutHoldActive;
+            _shortcutHoldActive = false;
+            if (wasActive && _window?.IsVisible == true && _lastContent?.IsTuning == true
+                && !_filterOverrideActive && !_idleTimer.IsEnabled)
+            {
+                _idleTimer.Interval = TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds);
+                _idleDeadlineTimestamp = Stopwatch.GetTimestamp()
+                    + (long)(_idleTimer.Interval.TotalSeconds * Stopwatch.Frequency);
+                _idleTimer.Start();
+            }
+        });
+    }
+
+    private void OnShortcutHold(object? sender, EventArgs e)
+    {
+        _shortcutHoldTimer.Stop();
+        _shortcutHoldActive = true;
+        _model.RequestTuningOsd();
     }
 
     private void ConfigureTuningOsdShortcut() =>
@@ -380,6 +419,12 @@ internal sealed class EncoderOsdService : IDisposable
     {
         if (e.PropertyName == nameof(MainViewModel.RfPassbandHighlightIntensity))
             _window?.SetRfPassbandHighlightIntensity(_model.RfPassbandHighlightIntensity);
+
+        if (e.PropertyName == nameof(MainViewModel.RfPassbandBoundaryLinesEnabled))
+            _window?.SetRfPassbandBoundaryLinesEnabled(_model.RfPassbandBoundaryLinesEnabled);
+
+        if (e.PropertyName == nameof(MainViewModel.RfPassbandColorScheme))
+            _window?.SetRfPassbandColorScheme(_model.RfPassbandColorScheme);
 
         if (e.PropertyName == nameof(MainViewModel.IsTransmitting))
             _sdr.SetTransmitting(_model.IsTransmitting);
@@ -724,11 +769,13 @@ internal sealed class EncoderOsdService : IDisposable
         _audio.AvailableChannelsChanged -= OnAvailableChannelsChanged;
         EncoderKeyboardStateTracker.EscapePressed -= OnEscapePressed;
         EncoderKeyboardStateTracker.TuningOsdShortcutPressed -= OnTuningOsdShortcutPressed;
+        EncoderKeyboardStateTracker.TuningOsdShortcutHoldChanged -= OnTuningOsdShortcutHoldChanged;
         EncoderKeyboardStateTracker.ConfigureTuningOsdShortcut(EncoderModifiers.None);
         _audio.StateChanged -= OnAudioStateChanged;
         _audio.SpectrumUpdated -= OnSpectrumUpdated;
         _sdr.StateChanged -= OnSdrStateChanged;
         _idleTimer.Stop();
+        _shortcutHoldTimer.Stop();
         _fadeTimer.Stop();
         _audioRefreshTimer.Stop();
         if (_window is not null)

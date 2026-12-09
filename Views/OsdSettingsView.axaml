@@ -18,6 +18,16 @@
             </Grid>
             <TextBlock Text="{DynamicResource RfWaterfallSettings}" Classes="section-title" />
             <StackPanel Spacing="3">
+                <CheckBox x:Name="RfPassbandBoundaryLinesEnabledCheckBox"
+                          Content="{DynamicResource RfPassbandBoundaryLines}"
+                          IsChecked="{Binding RfPassbandBoundaryLinesEnabled, Mode=TwoWay}" />
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="8">
+                    <TextBlock Text="{DynamicResource RfPassbandColorScheme}"
+                               VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <ComboBox x:Name="RfPassbandColorSchemeComboBox" Grid.Column="1"
+                              ItemsSource="{Binding RfPassbandColorSchemes}"
+                              SelectedItem="{Binding RfPassbandColorScheme, Mode=TwoWay}" />
+                </Grid>
                 <Grid ColumnDefinitions="*,60" ColumnSpacing="8">
                     <TextBlock Text="{DynamicResource RfPassbandHighlightIntensity}" VerticalAlignment="Center" TextWrapping="Wrap" />
                     <TextBlock Grid.Column="1" x:Name="RfPassbandHighlightIntensityValue"

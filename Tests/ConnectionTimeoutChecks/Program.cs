@@ -146,6 +146,31 @@ if (args.Contains("--sdr-passband-only"))
     var controlType = assembly.GetType("FTX1Control.Views.RfSpectrumControl")!;
     var filterType = assembly.GetType("FTX1Control.Services.ReceiverFilterOsdState")!;
     var updateOverlay = controlType.GetMethod("UpdateOverlay", PrivateInstance)!;
+    var setBoundaryLines = controlType.GetMethod("SetPassbandBoundaryLinesEnabled", PrivateInstance)!;
+    var setColorScheme = controlType.GetMethod("SetPassbandColorScheme", PrivateInstance)!;
+    var colorSchemeType = assembly.GetType("FTX1Control.Services.RfPassbandColorScheme")!;
+    var paletteType = assembly.GetType("FTX1Control.Services.RfPassbandColorSchemes")!;
+    var getPalette = paletteType.GetMethod("Get", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var schemeControl = (Control)Activator.CreateInstance(controlType, nonPublic: true)!;
+    foreach (var scheme in Enum.GetValues(colorSchemeType))
+    {
+        setColorScheme.Invoke(schemeControl, new object[] { scheme });
+        var palette = getPalette.Invoke(null, new object[] { scheme })!;
+        var central = (Color)palette.GetType().GetProperty("CentralLine")!.GetValue(palette)!;
+        var boundary = (Color)palette.GetType().GetProperty("BoundaryLine")!.GetValue(palette)!;
+        var boundaryAlpha = (byte)palette.GetType().GetProperty("BoundaryAlpha")!.GetValue(palette)!;
+        var fill = (Color)palette.GetType().GetProperty("Fill")!.GetValue(palette)!;
+        var tuningPen = (Pen)controlType.GetField("_tuningPen", PrivateInstance)!.GetValue(schemeControl)!;
+        var boundaryPen = (Pen)controlType.GetField("_passbandBoundaryPen", PrivateInstance)!.GetValue(schemeControl)!;
+        var fillBrush = (SolidColorBrush)controlType.GetField("_passbandFillBrush", PrivateInstance)!.GetValue(schemeControl)!;
+        Assert(tuningPen.Brush is SolidColorBrush tuningBrush
+                && tuningBrush.Color == central
+                && boundaryPen.Brush is SolidColorBrush boundaryBrush
+                && boundaryBrush.Color == Color.FromArgb(boundaryAlpha, boundary.R, boundary.G, boundary.B)
+                && fillBrush.Color.R == fill.R && fillBrush.Color.G == fill.G
+                && fillBrush.Color.B == fill.B,
+            $"RF passband color scheme {scheme} did not update its cached palette.");
+    }
     var cases = new (char? Mode, int? Width, int Shift, double? Low, double? High)[]
     {
         ('2', 3000, 0, 0, 3000), ('1', 3000, 0, -3000, 0),
@@ -208,6 +233,29 @@ if (args.Contains("--sdr-passband-only"))
                 var plotWidth = (logicalWidth - 16) * scale;
                 var center = plotLeft + plotWidth / 2;
                 var row = (int)(40 * scale);
+                if (span == 10_000d)
+                {
+                    var usbFilters = Activator.CreateInstance(filterType,
+                        new object?[] { 3000, 0, null, null, null, null, null, null });
+                    updateOverlay.Invoke(control, new object?[] { '2', usbFilters });
+                    setBoundaryLines.Invoke(control, new object[] { false });
+                    var linesOff = Capture();
+                    setBoundaryLines.Invoke(control, new object[] { true });
+                    var linesOn = Capture();
+                    var boundaryX = (int)(plotLeft + plotWidth * 0.80);
+                    var offGreen = Enumerable.Range(boundaryX - 2, 5).Max(x =>
+                        linesOff.Pixels[row * linesOff.Stride + x * 4 + 1]);
+                    var onGreen = Enumerable.Range(boundaryX - 2, 5).Max(x =>
+                        linesOn.Pixels[row * linesOn.Stride + x * 4 + 1]);
+                    Assert(onGreen > offGreen + 2,
+                        $"RF passband boundary line did not render in the USB range: "
+                        + $"span={span}, width={logicalWidth}, DPI={scale}.");
+                    var centerOffset = row * linesOn.Stride + (int)center * 4;
+                    Assert(linesOn.Pixels[centerOffset + 2] >= linesOff.Pixels[centerOffset + 2]
+                            && linesOn.Pixels[centerOffset + 2] > linesOn.Pixels[centerOffset + 1] + 40,
+                        $"The central tuning line lost priority over a USB boundary: "
+                        + $"span={span}, width={logicalWidth}, DPI={scale}.");
+                }
                 foreach (var test in cases)
                 {
                     var filters = test.Width.HasValue
@@ -3522,6 +3570,112 @@ if (args.Contains("--encoder-osd-native-only"))
     return;
 }
 
+if (args.Contains("--encoder-shortcut-hold-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The native OSD check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    model.TuningOsdDurationSeconds = 1;
+    var assembly = typeof(MainViewModel).Assembly;
+    var serviceType = assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+    var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+    var tracker = assembly.GetType("FTX1Control.Services.EncoderKeyboardStateTracker")!;
+    var update = tracker.GetMethod("UpdateKeyState", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var notifyEncoder = tracker.GetMethod("NotifyEncoderActivity", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var windowField = serviceType.GetField("_window", PrivateInstance)!;
+    var idleTimer = (DispatcherTimer)serviceType.GetField("_idleTimer", PrivateInstance)!.GetValue(service)!;
+    void Key(int key, bool down) => update.Invoke(null, new object[] { key, down });
+    void Wait(int milliseconds)
+    {
+        Thread.Sleep(milliseconds);
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    try
+    {
+        Key(0x5B, true);
+        Key(0xA0, true);
+        Dispatcher.UIThread.RunJobs();
+        Wait(400);
+        var window = (Window?)windowField.GetValue(service);
+        Assert(window?.IsVisible == true && !idleTimer.IsEnabled,
+            $"Holding the shortcut did not open the tuning OSD without an idle timeout: "
+            + $"window={window is not null}, visible={window?.IsVisible}, idle={idleTimer.IsEnabled}, "
+            + $"hold={serviceType.GetField("_shortcutHoldActive", PrivateInstance)!.GetValue(service)}, "
+            + $"timer={((DispatcherTimer)serviceType.GetField("_shortcutHoldTimer", PrivateInstance)!.GetValue(service)!).IsEnabled}.");
+        Wait(1500);
+        Assert(window!.IsVisible && !idleTimer.IsEnabled,
+            "The tuning OSD disappeared while the shortcut remained held.");
+        Key(0xA0, false);
+        Key(0x5B, false);
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible && idleTimer.IsEnabled,
+            "Releasing the shortcut did not start the normal OSD timeout.");
+        Wait(1200);
+        Wait(200);
+        Assert(!window.IsVisible, "The OSD did not close after the shortcut was released.");
+
+        Key(0x5B, true);
+        Key(0xA0, true);
+        Key(0x53, true);
+        Key(0x53, false);
+        Dispatcher.UIThread.RunJobs();
+        Wait(400);
+        Assert(!window.IsVisible, "Another shortcut incorrectly opened the tuning OSD.");
+        Key(0xA0, false);
+        Key(0x5B, false);
+        Dispatcher.UIThread.RunJobs();
+        Assert(!window.IsVisible, "A cancelled shortcut opened the tuning OSD on release.");
+
+        Key(0x5B, true);
+        Key(0xA0, true);
+        Key(0xA0, false);
+        Key(0x5B, false);
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible && idleTimer.IsEnabled,
+            "A short shortcut press did not open the tuning OSD on release.");
+        Key(0x1B, true);
+        Dispatcher.UIThread.RunJobs();
+        Key(0x1B, false);
+
+        Key(0x5B, true);
+        Key(0xA0, true);
+        Dispatcher.UIThread.RunJobs();
+        Wait(400);
+        Assert(window.IsVisible, "A second hold did not open the OSD.");
+        notifyEncoder.Invoke(null, null);
+        Dispatcher.UIThread.RunJobs();
+        Assert(idleTimer.IsEnabled, "Encoder activity did not end the shortcut hold.");
+        Key(0xA0, false);
+        Key(0x5B, false);
+        Dispatcher.UIThread.RunJobs();
+
+        Key(0x1B, true);
+        Dispatcher.UIThread.RunJobs();
+        Key(0x1B, false);
+        Assert(!window.IsVisible, "Escape did not close the OSD after a cancelled hold.");
+        Key(0x5B, true);
+        Key(0xA0, true);
+        Dispatcher.UIThread.RunJobs();
+        Wait(400);
+        Key(0x1B, true);
+        Dispatcher.UIThread.RunJobs();
+        Assert(!window.IsVisible, "Escape did not close the OSD during a hold.");
+        Key(0x1B, false);
+        Key(0xA0, false);
+        Key(0x5B, false);
+        Dispatcher.UIThread.RunJobs();
+        Assert(!window.IsVisible, "Releasing a cancelled hold reopened the OSD.");
+    }
+    finally
+    {
+        ((IDisposable)service).Dispose();
+        model.Dispose();
+    }
+    Console.WriteLine("Encoder shortcut hold checks passed.");
+    return;
+}
+
 if (args.Contains("--encoder-shortcut-only"))
 {
     var tracker = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderKeyboardStateTracker")!;
@@ -5340,6 +5494,37 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
         finally { restoredIntensity.Dispose(); }
         var encoderOsd = osdSettings.FindControl<CheckBox>("EncoderOsdEnabledCheckBox")!;
         Assert(encoderOsd.IsChecked == true, "The encoder OSD checkbox should default to checked.");
+        var boundaryLines = osdSettings.FindControl<CheckBox>("RfPassbandBoundaryLinesEnabledCheckBox")!;
+        Assert(boundaryLines.IsChecked == true && model.RfPassbandBoundaryLinesEnabled,
+            "RF passband boundary lines should default to enabled in the UI and model.");
+        boundaryLines.IsChecked = false;
+        Dispatcher.UIThread.RunJobs();
+        Assert(!model.RfPassbandBoundaryLinesEnabled,
+            "The RF passband boundary lines checkbox did not update its setting.");
+        var restoredBoundaryLines = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(!restoredBoundaryLines.RfPassbandBoundaryLinesEnabled,
+                "The disabled RF passband boundary lines setting was not restored.");
+        }
+        finally { restoredBoundaryLines.Dispose(); }
+        var colorSchemeCombo = osdSettings.FindControl<ComboBox>("RfPassbandColorSchemeComboBox")!;
+        var colorSchemeType = typeof(MainViewModel).Assembly.GetType(
+            "FTX1Control.Services.RfPassbandColorScheme")!;
+        Assert(colorSchemeCombo.SelectedItem?.Equals(Enum.Parse(colorSchemeType, "Default")) == true
+                && model.RfPassbandColorScheme.ToString() == "Default",
+            "The RF passband color scheme should default to Default.");
+        colorSchemeCombo.SelectedItem = Enum.Parse(colorSchemeType, "Amber");
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.RfPassbandColorScheme.ToString() == "Amber",
+            "The RF passband color scheme ComboBox did not update immediately.");
+        var restoredColorScheme = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(restoredColorScheme.RfPassbandColorScheme.ToString() == "Amber",
+                "The selected RF passband color scheme was not restored.");
+        }
+        finally { restoredColorScheme.Dispose(); }
         var automaticFrequencyOsd = osdSettings.FindControl<CheckBox>("TuningSpectrumEnabledCheckBox")!;
         Assert(automaticFrequencyOsd.IsChecked == true && model.TuningSpectrumEnabled,
             "Automatic frequency OSD should default to enabled in the UI and model.");
@@ -6712,6 +6897,18 @@ if (args.Contains("--cat-status-only"))
     var describeCatFrame = typeof(MainViewModel).GetMethod(
         "DescribeCatFrame",
         BindingFlags.Static | BindingFlags.NonPublic)!;
+    var mainMeterDescription = (string)describeCatFrame.Invoke(null, new object[] { "[RX] RM1132000;" })!;
+    var subMeterDescription = (string)describeCatFrame.Invoke(null, new object[] { "[RX] RM2001000;" })!;
+    Assert(mainMeterDescription.Contains("S-metr", StringComparison.Ordinal)
+            && mainMeterDescription.Contains("MAIN", StringComparison.Ordinal)
+            && !mainMeterDescription.Contains("nierozpoznana ramka CAT", StringComparison.Ordinal)
+            && !mainMeterDescription.Contains("unrecognized CAT frame", StringComparison.Ordinal),
+        "An RM1 MAIN S-meter frame was still described as unrecognized.");
+    Assert(subMeterDescription.Contains("S-metr", StringComparison.Ordinal)
+            && subMeterDescription.Contains("SUB", StringComparison.Ordinal)
+            && !subMeterDescription.Contains("nierozpoznana ramka CAT", StringComparison.Ordinal)
+            && !subMeterDescription.Contains("unrecognized CAT frame", StringComparison.Ordinal),
+        "An RM2 SUB S-meter frame was still described as unrecognized.");
     var splitVfoDescription = (string)describeCatFrame.Invoke(null, new object[] { $"[RX] {splitVfoInformation};" })!;
     Assert(splitVfoDescription.Contains("3.710 000", StringComparison.Ordinal)
         && splitVfoDescription.Contains("CAT P", StringComparison.Ordinal)

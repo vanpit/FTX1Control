@@ -160,6 +160,9 @@ Widmo strojenia jest zawsze wyświetlane podczas strojenia enkoderem. Może się
 również pojawiać przy zmianie aktywnej częstotliwości TRX z innego źródła;
 ta funkcja jest domyślnie włączona i można ją wyłączyć w **Ustawienia → OSD**
 bez wyłączania OSD enkodera lub skrótów.
+Krótkie naciśnięcie skonfigurowanego skrótu otwiera OSD strojenia po jego
+zwolnieniu; przytrzymanie otwiera je po krótkiej chwili i utrzymuje widoczne
+do zwolnienia skrótu, po którym obowiązuje normalny czas wyświetlania.
 Widoczny waterfall RF i widmo audio tworzą jeden zaokrąglony panel z prostym
 stykiem; samo widmo audio zachowuje zaokrąglenie wszystkich czterech rogów.
 W USB/LSB półprzezroczysta zielona nakładka wskazuje pasmo odbioru względem

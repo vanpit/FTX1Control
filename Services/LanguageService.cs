@@ -51,6 +51,8 @@ public static class LanguageService
         ("TuningOsdDuration", "Czas wyświetlania ramki strojenia (1–60 s)", "Tuning frame display time (1–60 s)"),
         ("RfWaterfallSettings", "Wodospad RF", "RF waterfall"),
         ("RfPassbandHighlightIntensity", "Intensywność wyróżnienia pasma demodulacji", "Demodulation passband highlight intensity"),
+        ("RfPassbandBoundaryLines", "Pokazuj linie graniczne pasma demodulacji", "Show demodulation passband boundary lines"),
+        ("RfPassbandColorScheme", "Schemat kolorystyczny pola demodulowanego", "Demodulation passband color scheme"),
         ("EncoderOverrideTimeoutTitle", "Czas tymczasowego przypisania enkodera", "Encoder temporary assignment timeout"),
         ("EncoderOverrideTimeoutLabel", "Czas (sekundy)", "Time (seconds)"),
         ("EncoderOverrideTimeoutHint", "Liczone od aktywacji funkcji lub ostatniego obrotu enkodera obsłużonego przez tymczasowe przypisanie.", "Counted from activation or the last encoder turn handled by the temporary assignment."),

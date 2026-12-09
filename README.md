@@ -143,6 +143,9 @@ The tuning spectrum always appears when tuning with the encoder. It can also
 appear when the active TRX frequency changes from another source; this behavior
 is enabled by default and can be disabled in **Settings → OSD** without
 disabling the encoder or shortcut OSD.
+A short press of the configured shortcut opens the tuning OSD on release;
+holding it opens the OSD after a brief delay and keeps it visible until release,
+after which the normal display timeout applies.
 With the RF waterfall visible, it and the audio spectrum form a single rounded
 panel with a straight join; audio alone retains all four rounded corners.
 In USB/LSB, a translucent green overlay marks the receive passband relative to

@@ -37,6 +37,7 @@ internal static class EncoderKeyboardStateTracker
     private const int VirtualKeyEscape = 0x1B;
     internal static event Action? EscapePressed;
     internal static event Action? TuningOsdShortcutPressed;
+    internal static event Action<bool>? TuningOsdShortcutHoldChanged;
     private static EncoderModifiers _tuningOsdShortcutModifiers = EncoderModifiers.Windows | EncoderModifiers.Shift;
     private static bool _shortcutGestureActive;
     private static bool _shortcutGestureCancelled;
@@ -74,13 +75,19 @@ internal static class EncoderKeyboardStateTracker
 
         var escapePressed = false;
         var shortcutPressed = false;
+        bool wasHeld;
+        bool isHeld;
         lock (Gate)
         {
+            wasHeld = _shortcutGestureActive && !_shortcutGestureCancelled;
             var wasDown = KeyDownStates[virtualKey];
             SetKeyDown(virtualKey, isDown);
             escapePressed = virtualKey == VirtualKeyEscape && isDown && !wasDown;
             shortcutPressed = UpdateShortcutGesture(virtualKey, isDown, wasDown);
+            isHeld = _shortcutGestureActive && !_shortcutGestureCancelled;
         }
+        if (wasHeld != isHeld)
+            TuningOsdShortcutHoldChanged?.Invoke(isHeld);
         if (escapePressed)
             EscapePressed?.Invoke();
         if (shortcutPressed)
@@ -89,21 +96,29 @@ internal static class EncoderKeyboardStateTracker
 
     internal static void ConfigureTuningOsdShortcut(EncoderModifiers modifiers)
     {
+        bool wasHeld;
         lock (Gate)
         {
+            wasHeld = _shortcutGestureActive && !_shortcutGestureCancelled;
             _tuningOsdShortcutModifiers = modifiers;
             _shortcutGestureActive = false;
             _shortcutGestureCancelled = false;
         }
+        if (wasHeld)
+            TuningOsdShortcutHoldChanged?.Invoke(false);
     }
 
     internal static void NotifyEncoderActivity()
     {
+        bool wasHeld;
         lock (Gate)
         {
+            wasHeld = _shortcutGestureActive && !_shortcutGestureCancelled;
             if (_shortcutGestureActive)
                 _shortcutGestureCancelled = true;
         }
+        if (wasHeld)
+            TuningOsdShortcutHoldChanged?.Invoke(false);
     }
 
     private static bool UpdateShortcutGesture(int virtualKey, bool isDown, bool wasDown)
@@ -176,11 +191,22 @@ internal static class EncoderKeyboardStateTracker
 
     internal static void Resynchronize()
     {
+        var ended = false;
         lock (Gate)
         {
             if (_isRegistered)
+            {
                 ReadInitialState();
+                if (_shortcutGestureActive && ReadCurrentModifiers() != _tuningOsdShortcutModifiers)
+                {
+                    ended = !_shortcutGestureCancelled;
+                    _shortcutGestureActive = false;
+                    _shortcutGestureCancelled = false;
+                }
+            }
         }
+        if (ended)
+            TuningOsdShortcutHoldChanged?.Invoke(false);
     }
 
     internal static void Attach(TopLevel topLevel)
@@ -228,11 +254,17 @@ internal static class EncoderKeyboardStateTracker
 
     internal static void Detach(TopLevel topLevel)
     {
+        var ended = false;
         lock (Gate)
         {
             if (ReferenceEquals(_topLevel, topLevel))
+            {
+                ended = _shortcutGestureActive && !_shortcutGestureCancelled;
                 DetachLocked();
+            }
         }
+        if (ended)
+            TuningOsdShortcutHoldChanged?.Invoke(false);
     }
 
     private static void DetachLocked()
