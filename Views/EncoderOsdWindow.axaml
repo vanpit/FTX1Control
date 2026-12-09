@@ -26,7 +26,7 @@
                          Fill="#8ECFF5" />
             </Canvas>
             <StackPanel x:Name="FunctionContent" Grid.Column="1" VerticalAlignment="Center" Spacing="5">
-                <TextBlock x:Name="EncoderLabel" Text="ENCODER" FontSize="10" FontWeight="Bold"
+                <TextBlock x:Name="EncoderLabel" Text="FTX-1 CONTROL" FontSize="10" FontWeight="Bold"
                            Foreground="#8ECFF5" />
                 <TextBlock x:Name="FunctionName" FontSize="22.5" FontWeight="SemiBold"
                            Foreground="#C5D0DC" TextTrimming="CharacterEllipsis" />
@@ -51,7 +51,7 @@
                              Fill="#8ECFF5" />
                 </Canvas>
                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
-                    <TextBlock Text="ENCODER" FontSize="10" FontWeight="Bold" Foreground="#8ECFF5" />
+                    <TextBlock Text="FTX-1 CONTROL" FontSize="10" FontWeight="Bold" Foreground="#8ECFF5" />
                     <TextBlock x:Name="TuningFunctionName" FontSize="22" FontWeight="SemiBold"
                                Foreground="#C5D0DC" />
                 </StackPanel>
