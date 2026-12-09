@@ -138,6 +138,123 @@ if (args.Contains("--sdr-dpi-only"))
     return;
 }
 
+if (args.Contains("--sdr-passband-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseSkia()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+    var assembly = typeof(MainViewModel).Assembly;
+    var controlType = assembly.GetType("FTX1Control.Views.RfSpectrumControl")!;
+    var filterType = assembly.GetType("FTX1Control.Services.ReceiverFilterOsdState")!;
+    var updateOverlay = controlType.GetMethod("UpdateOverlay", PrivateInstance)!;
+    var cases = new (char? Mode, int? Width, int Shift, double? Low, double? High)[]
+    {
+        ('2', 3000, 0, 0, 3000), ('1', 3000, 0, -3000, 0),
+        ('2', 2400, 0, 300, 2700), ('1', 2400, 0, -2700, -300),
+        ('2', 1200, 0, 900, 2100), ('1', 1200, 0, -2100, -900),
+        ('2', 4000, 0, 0, 4000), ('1', 4000, 0, -4000, 0),
+        ('2', 1200, 200, 700, 1900), ('2', 1200, -200, 1100, 2300),
+        ('1', 1200, 200, -2300, -1100), ('1', 1200, -200, -1900, -700),
+        ('2', 3000, 200, -200, 2800), ('1', 3000, -200, -2800, 200),
+        ('2', 1200, -4000, 4900, 6100), ('1', 1200, 4000, -6100, -4900),
+        ('5', 3000, 0, null, null), (null, 3000, 0, null, null),
+        ('2', null, 0, null, null), ('1', 0, 0, null, null)
+    };
+    var captures = 0;
+    foreach (var logicalWidth in new[] { 216, 816 })
+    foreach (var scale in new[] { 1d, 1.25d, 1.5d, 2d })
+    {
+        var control = (Control)Activator.CreateInstance(controlType, nonPublic: true)!;
+        var window = new Window { Width = logicalWidth, Height = 124, Content = control };
+        try
+        {
+            window.Show();
+            window.SetRenderScaling(scale);
+            window.UpdateLayout();
+            controlType.GetMethod("EnsureBitmap", PrivateInstance)!.Invoke(control, null);
+            var pixels = (byte[])controlType.GetField("_frontPixels", PrivateInstance)!.GetValue(control)!;
+            for (var offset = 0; offset < pixels.Length; offset += 4)
+            {
+                pixels[offset] = 80;
+                pixels[offset + 1] = 60;
+                pixels[offset + 2] = 40;
+                pixels[offset + 3] = 255;
+            }
+            Assert((bool)controlType.GetMethod("CopyPixelsToBitmap", PrivateInstance)!.Invoke(control, null)!,
+                "Could not copy the RF passband test bitmap.");
+            controlType.GetField("_hasRenderedBitmap", PrivateInstance)!.SetValue(control, true);
+
+            (byte[] Pixels, int Stride) Capture()
+            {
+                control.InvalidateVisual();
+                using var displayed = window.CaptureRenderedFrame()
+                    ?? throw new InvalidOperationException("The RF passband test did not present a frame.");
+                using var copy = new WriteableBitmap(displayed.PixelSize, new Vector(96, 96),
+                    PixelFormat.Bgra8888, AlphaFormat.Premul);
+                using var framebuffer = copy.Lock();
+                displayed.CopyPixels(framebuffer);
+                var image = new byte[framebuffer.RowBytes * displayed.PixelSize.Height];
+                Marshal.Copy(framebuffer.Address, image, 0, image.Length);
+                return (image, framebuffer.RowBytes);
+            }
+
+            foreach (var span in new[] { 1000d, 4000d, 10_000d, 48_000d })
+            {
+                controlType.GetField("_renderedWidthHz", PrivateInstance)!.SetValue(control, span);
+                // A pending viewport change must not move the overlay off the displayed raster's scale.
+                controlType.GetField("_viewportWidthHz", PrivateInstance)!.SetValue(control, span * 2);
+                updateOverlay.Invoke(control, new object?[] { null, null });
+                var baseline = Capture();
+                var plotLeft = 8 * scale;
+                var plotWidth = (logicalWidth - 16) * scale;
+                var center = plotLeft + plotWidth / 2;
+                var row = (int)(40 * scale);
+                foreach (var test in cases)
+                {
+                    var filters = test.Width.HasValue
+                        ? Activator.CreateInstance(filterType,
+                            new object?[] { test.Width, test.Shift, null, null, null, null, null, null })
+                        : null;
+                    updateOverlay.Invoke(control, new object?[] { test.Mode, filters });
+                    var actual = Capture();
+                    var lowX = plotLeft + plotWidth * Math.Clamp(0.5 + (test.Low ?? 0) / span, 0, 1);
+                    var highX = plotLeft + plotWidth * Math.Clamp(0.5 + (test.High ?? 0) / span, 0, 1);
+                    for (var x = 0; x < (int)(logicalWidth * scale); x++)
+                    {
+                        if (Math.Abs(x + 0.5 - lowX) < 2 || Math.Abs(x + 0.5 - highX) < 2
+                            || Math.Abs(x + 0.5 - center) < 2)
+                            continue;
+                        var offset = row * actual.Stride + x * 4;
+                        var inside = test.Low.HasValue && x + 0.5 > lowX && x + 0.5 < highX;
+                        Assert(inside
+                                ? actual.Pixels[offset + 1] > baseline.Pixels[offset + 1] + 8
+                                : actual.Pixels.AsSpan(offset, 4).SequenceEqual(baseline.Pixels.AsSpan(offset, 4)),
+                            $"RF passband mismatch: mode={test.Mode}, WIDTH={test.Width}, SHIFT={test.Shift}, "
+                            + $"span={span}, width={logicalWidth}, DPI={scale}, x={x}, inside={inside}.");
+                    }
+                    var centerOffset = row * actual.Stride + (int)center * 4;
+                    Assert(actual.Pixels[centerOffset + 2] >= baseline.Pixels[centerOffset + 2]
+                        && actual.Pixels[centerOffset + 2] > actual.Pixels[centerOffset + 1] + 40,
+                        "The tuning line is no longer visible above the passband.");
+                    var scaleOffset = (int)(105 * scale) * actual.Stride;
+                    Assert(actual.Pixels.AsSpan(scaleOffset).SequenceEqual(baseline.Pixels.AsSpan(scaleOffset)),
+                        "The RF passband leaked into the frequency scale.");
+                    captures++;
+                }
+            }
+            control.IsVisible = false;
+            var hidden = Capture();
+            updateOverlay.Invoke(control, new object?[] { null, null });
+            Assert(Capture().Pixels.SequenceEqual(hidden.Pixels), "The hidden RF control still draws its passband.");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+    Console.WriteLine($"RF passband rendering passed: {captures} mode/WIDTH/SHIFT/span/size/DPI combinations.");
+    return;
+}
+
 if (args.Contains("--sdr-timing-only"))
 {
     var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-sdr-timing-" + Guid.NewGuid().ToString("N"));
@@ -2861,6 +2978,20 @@ if (args.Contains("--encoder-osd-geometry-only"))
 
         SetContent(tuningContent);
         window.Show();
+        var rfControl = window.FindControl<Control>("RfSpectrum")!;
+        var audioControl = window.FindControl<Control>("Spectrum")!;
+        var filterType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.ReceiverFilterOsdState")!;
+        foreach (var state in new[] { (Mode: '2', Width: 3000, Shift: 200), (Mode: '1', Width: 1200, Shift: -200) })
+        {
+            var filters = Activator.CreateInstance(filterType,
+                new object?[] { state.Width, state.Shift, null, null, null, null, null, null })!;
+            SetContent(CreateOsdContent(typeof(MainViewModel), "Tuning", "14.074 000", "MHz", 1,
+                isTuning: true, frequencyHz: 14_074_000, modeCode: state.Mode, filters: filters, refreshOnly: true));
+            Assert(ReferenceEquals(rfControl.GetType().GetField("_filters", PrivateInstance)!.GetValue(rfControl), filters)
+                && ReferenceEquals(audioControl.GetType().GetField("_filters", PrivateInstance)!.GetValue(audioControl), filters)
+                && (char?)rfControl.GetType().GetField("_modeCode", PrivateInstance)!.GetValue(rfControl) == state.Mode,
+                "The RF overlay did not follow the tuning OSD's mode/WIDTH/SHIFT refresh alongside the audio spectrum.");
+        }
         foreach (var visible in new[] { false, true })
         {
             SetContent(tuningContent);

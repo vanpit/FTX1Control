@@ -155,6 +155,9 @@ ta funkcja jest domyślnie włączona i można ją wyłączyć w **Ustawienia �
 bez wyłączania OSD enkodera lub skrótów.
 Widoczny waterfall RF i widmo audio tworzą jeden zaokrąglony panel z prostym
 stykiem; samo widmo audio zachowuje zaokrąglenie wszystkich czterech rogów.
+W USB/LSB półprzezroczysta zielona nakładka wskazuje pasmo odbioru względem
+centralnej linii strojenia, według tego samego modelu WIDTH/SHIFT co widmo audio.
+Śledzi zmiany filtrów w radiu i jest przycinana do widocznego zakresu RF.
 Powrót z OSD regulacji parametru przywraca wysokość ramki strojenia (244 DIP
 lub 384 DIP z waterfall RF); aktualizacje SDR nie zmieniają wysokości małej ramki (116 DIP).
 Opcje połączenia SDR, wodospadu i diagnostyki znajdują się na osobnej stronie

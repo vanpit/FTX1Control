@@ -26,6 +26,8 @@ internal sealed class RfSpectrumControl : Control
     private double _renderedWidthHz = 10_000;
     private bool _renderedAbsoluteScale;
     private bool _hasRenderedBitmap;
+    private char? _modeCode;
+    private ReceiverFilterOsdState? _filters;
     private SdrWaterfallLevels? _levels;
     private WriteableBitmap? _bitmap;
     private byte[] _frontPixels = [];
@@ -51,6 +53,13 @@ internal sealed class RfSpectrumControl : Control
     public RfSpectrumControl()
     {
         _renderTimer.Tick += OnRenderTimerTick;
+    }
+
+    internal void UpdateOverlay(char? modeCode, ReceiverFilterOsdState? filters)
+    {
+        _modeCode = modeCode;
+        _filters = filters;
+        InvalidateVisual();
     }
 
     internal void Update(IReadOnlyList<FtxSpectrumFrame> history, double viewportCenterHz,
@@ -168,6 +177,21 @@ internal sealed class RfSpectrumControl : Control
                 new Rect(left, top, width, height));
             if (SdrTimingDiagnostics.Enabled && _diagnosticRaster is { } raster)
                 SdrTimingDiagnostics.Draw(raster, left, top, width, height, left + width * 0.5);
+        }
+
+        if (_modeCode is '1' or '2'
+            && SpectrumFilterMapping.GetPassband(_filters, _modeCode) is { } passband)
+        {
+            var widthHz = _hasRenderedBitmap ? _renderedWidthHz : _viewportWidthHz;
+            var lowHz = _modeCode == '1' ? -passband.RightHz : passband.LeftHz;
+            var highHz = _modeCode == '1' ? -passband.LeftHz : passband.RightHz;
+            var x0 = left + width * Math.Clamp(0.5 + lowHz / widthHz, 0, 1);
+            var x1 = left + width * Math.Clamp(0.5 + highHz / widthHz, 0, 1);
+            if (x1 > x0)
+            {
+                context.DrawRectangle(new SolidColorBrush(Color.FromArgb(38, 72, 220, 126)), null,
+                    new Rect(x0, top, x1 - x0, height));
+            }
         }
 
         var gridPen = new Pen(new SolidColorBrush(Color.FromArgb(32, 85, 106, 127)), 1);

@@ -146,6 +146,7 @@ internal sealed partial class EncoderOsdWindow : Window
         NotchText.Foreground = GetFilterValueBrush(content.ActiveFilterParameter == "filter.notch");
         ContourText.Foreground = GetFilterValueBrush(content.ActiveFilterParameter == "filter.contour");
         Spectrum.UpdateOverlay(content.ModeCode, filters);
+        RfSpectrum.UpdateOverlay(content.ModeCode, filters);
         Spectrum.SetAudioStatus(_spectrumStatus);
     }
 
