@@ -136,6 +136,10 @@ The tuning spectrum always appears when tuning with the encoder. It can also
 appear when the active TRX frequency changes from another source; this behavior
 is enabled by default and can be disabled in **Settings → OSD** without
 disabling the encoder or shortcut OSD.
+With the RF waterfall visible, it and the audio spectrum form a single rounded
+panel with a straight join; audio alone retains all four rounded corners.
+Switching back from a parameter OSD restores the tuning frame height (244 DIP,
+or 384 DIP with RF waterfall); SDR updates keep the parameter frame at 116 DIP.
 
 ## HDMI LCD terminal
 

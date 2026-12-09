@@ -153,6 +153,10 @@ Widmo strojenia jest zawsze wyświetlane podczas strojenia enkoderem. Może się
 również pojawiać przy zmianie aktywnej częstotliwości TRX z innego źródła;
 ta funkcja jest domyślnie włączona i można ją wyłączyć w **Ustawienia → OSD**
 bez wyłączania OSD enkodera lub skrótów.
+Widoczny waterfall RF i widmo audio tworzą jeden zaokrąglony panel z prostym
+stykiem; samo widmo audio zachowuje zaokrąglenie wszystkich czterech rogów.
+Powrót z OSD regulacji parametru przywraca wysokość ramki strojenia (244 DIP
+lub 384 DIP z waterfall RF); aktualizacje SDR nie zmieniają wysokości małej ramki (116 DIP).
 
 ## Terminal LCD HDMI
 

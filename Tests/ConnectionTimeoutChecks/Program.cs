@@ -2573,7 +2573,9 @@ if (args.Contains("--encoder-osd-resize-only"))
         Assert((bool)result.GetType().GetProperty("Success")!.GetValue(result)!,
             "Filter override activation failed.");
         Dispatcher.UIThread.RunJobs();
-        Assert(window.FindControl<Grid>("TuningContent")!.IsVisible,
+        var rfVisible = window.FindControl<Border>("RfSpectrumBorder")!.IsVisible;
+        Assert(window.FindControl<Grid>("TuningContent")!.IsVisible && window.Height == (rfVisible ? 384 : 244)
+            && window.FindControl<Grid>("TuningContent")!.RowDefinitions[1].Height == new GridLength(rfVisible ? 140 : 0),
             "The filter override did not show the tuning layout.");
         result = activate.Invoke(model, new object[] { "dnr.level" })!;
         Assert((bool)result.GetType().GetProperty("Success")!.GetValue(result)!,
@@ -2815,6 +2817,185 @@ if (args.Contains("--encoder-osd-race-only"))
     return;
 }
 
+if (args.Contains("--encoder-osd-geometry-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The OSD geometry check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var windowType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!;
+    var window = (Window)Activator.CreateInstance(windowType, nonPublic: true)!;
+    var setContent = windowType.GetMethod("SetContent", PrivateInstance)!;
+    var setRfVisible = windowType.GetMethod("SetRfSpectrumVisible", PrivateInstance)!;
+    var tuning = window.FindControl<Grid>("TuningContent")!;
+    var rf = window.FindControl<Border>("RfSpectrumBorder")!;
+    var audio = window.FindControl<Border>("AudioSpectrumBorder")!;
+    var tuningContent = CreateOsdContent(typeof(MainViewModel), "Tuning", "14.074 000", "MHz", 1,
+        isTuning: true, frequencyHz: 14_074_000, modeCode: '2');
+    var volumeContent = CreateOsdContent(typeof(MainViewModel), "MAIN volume", "30", "%", 2);
+    using var trace = new StringWriter();
+    using var listener = new TextWriterTraceListener(trace);
+    Trace.Listeners.Add(listener);
+    try
+    {
+        window.UseLayoutRounding = false;
+        void SetContent(object content) => setContent.Invoke(window, new[] { content, (object)false });
+        void SetRfVisible(bool visible) => setRfVisible.Invoke(window, new object[] { visible });
+        void CheckGeometry(bool isTuning, bool rfVisible)
+        {
+            window.UpdateLayout();
+            var height = isTuning ? (rfVisible ? 384 : 244) : 116;
+            Assert(window.Height == height && (!isTuning || window.Width == 820)
+                && tuning.IsVisible == isTuning && rf.IsVisible == rfVisible
+                && tuning.RowDefinitions[1].Height == new GridLength(rfVisible ? 140 : 0),
+                $"Incorrect OSD geometry: tuning={isTuning}, RF={rfVisible}, "
+                + $"size={window.Width}x{window.Height}, RF row={tuning.RowDefinitions[1].Height}.");
+            var screen = window.Screens.Primary!;
+            var expected = new PixelPoint(
+                screen.WorkingArea.X + (int)Math.Round((screen.WorkingArea.Width - window.Width * screen.Scaling) / 2),
+                screen.WorkingArea.Bottom - (int)Math.Round((height + 12) * screen.Scaling));
+            Assert(window.Position == expected, "The resized OSD lost its bottom-screen anchoring.");
+            if (isTuning)
+                Assert(audio.Bounds.Height == 110 && audio.Bounds.Bottom <= tuning.Bounds.Height
+                    && (!rfVisible || rf.Bounds.Height == 140 && rf.Bounds.Bottom == audio.Bounds.Top),
+                    $"The tuning spectra are clipped or separated: RF={rf.Bounds}, audio={audio.Bounds}.");
+        }
+
+        SetContent(tuningContent);
+        window.Show();
+        foreach (var visible in new[] { false, true })
+        {
+            SetContent(tuningContent);
+            SetRfVisible(visible);
+            CheckGeometry(true, visible);
+            for (var i = 0; i < 12; i++)
+            {
+                SetContent(volumeContent);
+                CheckGeometry(false, visible);
+                SetContent(tuningContent);
+                CheckGeometry(true, visible);
+            }
+
+            window.Height = 116;
+            tuning.RowDefinitions[1].Height = new GridLength(visible ? 0 : 140);
+            SetRfVisible(visible);
+            CheckGeometry(true, visible);
+
+            SetContent(volumeContent);
+            foreach (var available in new[] { !visible, visible, visible })
+            {
+                Dispatcher.UIThread.Post(() => SetRfVisible(available));
+                Dispatcher.UIThread.RunJobs();
+                CheckGeometry(false, available);
+            }
+            SetContent(tuningContent);
+            CheckGeometry(true, visible);
+
+            windowType.GetMethod("SetPanelVisible", PrivateInstance)!.Invoke(window, new object[] { false });
+            window.Hide();
+            SetContent(volumeContent);
+            SetRfVisible(!visible);
+            SetContent(tuningContent);
+            window.Show();
+            windowType.GetMethod("SetPanelVisible", PrivateInstance)!.Invoke(window, new object[] { true });
+            CheckGeometry(true, !visible);
+
+            trace.GetStringBuilder().Clear();
+            for (var i = 0; i < 12; i++)
+            {
+                SetContent(tuningContent);
+                SetRfVisible(!visible);
+            }
+            Trace.Flush();
+            Assert(!trace.ToString().Contains("OSD position updated:"),
+                "Unchanged tuning/RF refreshes unnecessarily repositioned the OSD.");
+            SetContent(volumeContent);
+            trace.GetStringBuilder().Clear();
+            for (var i = 0; i < 12; i++)
+            {
+                SetContent(volumeContent);
+                SetRfVisible(i % 2 == 0);
+            }
+            Trace.Flush();
+            Assert(window.Height == 116 && !trace.ToString().Contains("OSD position updated:"),
+                "Standard content refreshes or asynchronous SDR updates resized/repositioned the small OSD.");
+        }
+        Console.WriteLine("OSD geometry, rapid modifier transitions, asynchronous SDR and hide/show checks passed.");
+    }
+    finally
+    {
+        Trace.Listeners.Remove(listener);
+        window.Close();
+    }
+    return;
+}
+
+if (args.Contains("--encoder-osd-corners-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The OSD corner check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var windowType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!;
+    var window = (Window)Activator.CreateInstance(windowType, nonPublic: true)!;
+    try
+    {
+        window.UseLayoutRounding = false;
+        windowType.GetMethod("SetContent", PrivateInstance)!.Invoke(window, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Tuning", "14.074 000", "MHz", 1,
+                isTuning: true, frequencyHz: 14_074_000, modeCode: '2'),
+            (object)true
+        });
+        window.Show();
+        var tuning = window.FindControl<Grid>("TuningContent")!;
+        var rf = window.FindControl<Border>("RfSpectrumBorder")!;
+        var audio = window.FindControl<Border>("AudioSpectrumBorder")!;
+        foreach (var visible in new[] { false, true, false, true })
+        {
+            windowType.GetMethod("SetRfSpectrumVisible", PrivateInstance)!.Invoke(window, new object[] { visible });
+            window.UpdateLayout();
+            Assert(rf.IsVisible == visible && rf.ClipToBounds && audio.ClipToBounds,
+                "The spectrum panels lost their visibility or clipping.");
+            Assert(audio.Bounds.Height == 110 && (!visible || rf.Bounds.Height == 140),
+                $"Changing spectrum corners changed the panel dimensions: RF={rf.Bounds}, audio={audio.Bounds}.");
+            if (visible)
+                Assert(rf.Bounds.Bottom == audio.Bounds.Top && rf.Bounds.Left == audio.Bounds.Left
+                    && rf.Bounds.Width == audio.Bounds.Width,
+                    "The RF and audio panels do not meet without a gap.");
+
+            using var bitmap = new RenderTargetBitmap(new PixelSize(
+                (int)Math.Ceiling(tuning.Bounds.Width),
+                (int)Math.Ceiling(Math.Max(tuning.Bounds.Height, audio.Bounds.Bottom))));
+            bitmap.Render(tuning);
+            using var copy = new WriteableBitmap(bitmap.PixelSize, new Vector(96, 96),
+                PixelFormat.Bgra8888, AlphaFormat.Premul);
+            using var framebuffer = copy.Lock();
+            bitmap.CopyPixels(framebuffer);
+            var pixels = new byte[framebuffer.RowBytes * bitmap.PixelSize.Height];
+            Marshal.Copy(framebuffer.Address, pixels, 0, pixels.Length);
+            void CheckCorners(Border panel, bool roundTop, bool roundBottom)
+            {
+                var origin = panel.TranslatePoint(default, tuning)!.Value;
+                foreach (var right in new[] { false, true })
+                foreach (var bottom in new[] { false, true })
+                {
+                    var x = (int)origin.X + (right ? (int)panel.Bounds.Width - 1 : 0);
+                    var y = (int)origin.Y + (bottom ? (int)panel.Bounds.Height - 1 : 0);
+                    var alpha = pixels[y * framebuffer.RowBytes + x * 4 + 3];
+                    Assert((bottom ? roundBottom : roundTop) ? alpha == 0 : alpha == 255,
+                        $"Incorrect rendered spectrum corner: RF={visible}, panel={panel.Name}, right={right}, bottom={bottom}, alpha={alpha}.");
+                }
+            }
+            CheckCorners(audio, !visible, true);
+            if (visible)
+                CheckCorners(rf, true, false);
+        }
+        Console.WriteLine("OSD spectrum clipping and seamless join checks passed.");
+    }
+    finally
+    {
+        window.Close();
+    }
+    return;
+}
+
 if (args.Contains("--encoder-osd-native-only"))
 {
     Assert(OperatingSystem.IsWindows(), "The native OSD check requires Windows.");
@@ -3002,6 +3183,14 @@ if (args.Contains("--encoder-osd-native-only"))
         Dispatcher.UIThread.RunJobs();
         var tuningContent = window.FindControl<Grid>("TuningContent")!;
         var standardContent = window.FindControl<Grid>("StandardContent")!;
+        void CheckRestoredTuningGeometry()
+        {
+            var rfVisible = window.FindControl<Border>("RfSpectrumBorder")!.IsVisible;
+            Assert(window.Width == 820 && window.Height == (rfVisible ? 384 : 244)
+                && tuningContent.RowDefinitions[1].Height == new GridLength(rfVisible ? 140 : 0),
+                $"Ending Encoder Override restored incorrect geometry: size={window.Width}x{window.Height}, "
+                + $"RF visible={rfVisible}, RF row={tuningContent.RowDefinitions[1].Height}.");
+        }
         var widthValue = window.FindControl<TextBlock>("WidthText")!;
         var shiftValue = window.FindControl<TextBlock>("ShiftText")!;
         var idleTimer = serviceType.GetField("_idleTimer", PrivateInstance)!.GetValue(service)!;
@@ -3045,6 +3234,7 @@ if (args.Contains("--encoder-osd-native-only"))
         var restoredSpectrum = window.FindControl<Control>("Spectrum")!;
         var spectrumType = assembly.GetType("FTX1Control.Views.SpectrumControl")!;
         var restoredFilters = spectrumType.GetField("_filters", PrivateInstance)!.GetValue(restoredSpectrum)!;
+        CheckRestoredTuningGeometry();
         Assert(window.IsVisible && tuningContent.IsVisible && !standardContent.IsVisible
             && window.FindControl<TextBlock>("TuningFunctionName")!.Text == "Strojenie"
             && window.FindControl<TextBlock>("TuningFrequencyText")!.Text == "14.075 000"
@@ -3083,6 +3273,7 @@ if (args.Contains("--encoder-osd-native-only"))
         publishOverrideEnded.Invoke(model, new object?[] { "filter.shift" });
         overrideFunctionField.SetValue(model, null);
         Dispatcher.UIThread.RunJobs();
+        CheckRestoredTuningGeometry();
         Assert(window.IsVisible && tuningContent.IsVisible && !standardContent.IsVisible
             && window.FindControl<TextBlock>("TuningFunctionName")!.Text == "Strojenie"
             && window.FindControl<TextBlock>("TuningFrequencyText")!.Text == "14.075 000"

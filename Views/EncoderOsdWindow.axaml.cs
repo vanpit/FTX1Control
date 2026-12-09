@@ -67,10 +67,12 @@ internal sealed partial class EncoderOsdWindow : Window
             SetTuningContent(content);
             return;
         }
+        var previousSize = new Size(Width, Height);
         resizeToContent |= TuningContent.IsVisible;
         StandardContent.IsVisible = true;
         TuningContent.IsVisible = false;
-        Height = 116;
+        if (Height != 116)
+            Height = 116;
         resizeToContent |= !string.Equals(FunctionName.Text, content.FunctionName, StringComparison.Ordinal);
         resizeToContent |= content.Value.Kind == EncoderOsdValueKind.PinnedFrequency
             && (!string.Equals(ValueText.Text, content.Value.Text, StringComparison.Ordinal)
@@ -88,12 +90,15 @@ internal sealed partial class EncoderOsdWindow : Window
         {
             ConfigureContentWidths(maximumWidth);
             OsdPanel.Measure(new Size(double.PositiveInfinity, Height));
-            Width = Math.Clamp(OsdPanel.DesiredSize.Width + InitialValueReserve + LayoutRoundingReserve, 280, maximumWidth);
+            var width = Math.Clamp(OsdPanel.DesiredSize.Width + InitialValueReserve + LayoutRoundingReserve, 280, maximumWidth);
+            if (Width != width)
+                Width = width;
         }
 
         ConfigureContentWidths(Width);
         OsdPanel.Measure(new Size(Width, Height));
-        PositionOnPrimaryScreen();
+        if (previousSize != new Size(Width, Height))
+            PositionOnPrimaryScreen();
     }
 
     internal void SetFunctionName(string functionName)
@@ -107,8 +112,7 @@ internal sealed partial class EncoderOsdWindow : Window
     {
         StandardContent.IsVisible = false;
         TuningContent.IsVisible = true;
-        if (Width != 820)
-            Width = 820;
+        UpdateTuningGeometry();
         _isTuningLocked = content.IsTuningLocked;
         TuningFunctionName.Text = _isTuningLocked
             ? LanguageService.IsEnglish ? "Tuning locked (DATA-U)" : "Strojenie zablokowane (DATA-U)"
@@ -147,17 +151,36 @@ internal sealed partial class EncoderOsdWindow : Window
 
     internal void SetRfSpectrumVisible(bool visible)
     {
-        if (RfSpectrumBorder.IsVisible == visible)
-            return;
+        var visibilityChanged = RfSpectrumBorder.IsVisible != visible;
         var beforeHeight = Height;
-        RfSpectrumBorder.IsVisible = visible;
-        TuningContent.RowDefinitions[1].Height = visible
-            ? new GridLength(RfSectionHeight)
-            : new GridLength(0);
-        Height = visible ? TuningFrameHeight + RfSectionHeight : TuningFrameHeight;
-        Trace.TraceInformation(
-            $"OSD RF visibility changed: visible={visible}; height={beforeHeight}->{Height}; "
-            + $"X={Position.X}; Y={Position.Y}; RfBounds={RfSpectrum.Bounds.Width}x{RfSpectrum.Bounds.Height}");
+        if (visibilityChanged)
+        {
+            RfSpectrumBorder.IsVisible = visible;
+            AudioSpectrumBorder.CornerRadius = visible ? new CornerRadius(0, 0, 8, 8) : new CornerRadius(8);
+        }
+        UpdateTuningGeometry();
+        if (visibilityChanged)
+            Trace.TraceInformation(
+                $"OSD RF visibility changed: visible={visible}; height={beforeHeight}->{Height}; "
+                + $"X={Position.X}; Y={Position.Y}; RfBounds={RfSpectrum.Bounds.Width}x{RfSpectrum.Bounds.Height}");
+    }
+
+    private void UpdateTuningGeometry()
+    {
+        var rfHeight = RfSpectrumBorder.IsVisible ? RfSectionHeight : 0;
+        var rowHeight = new GridLength(rfHeight);
+        if (TuningContent.RowDefinitions[1].Height != rowHeight)
+            TuningContent.RowDefinitions[1].Height = rowHeight;
+        if (!TuningContent.IsVisible)
+            return;
+
+        var height = TuningFrameHeight + rfHeight;
+        if (Width == 820 && Height == height)
+            return;
+        if (Width != 820)
+            Width = 820;
+        if (Height != height)
+            Height = height;
         PositionOnPrimaryScreen();
     }
 
