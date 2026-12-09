@@ -2822,6 +2822,206 @@ if (args.Contains("--encoder-osd-resize-only"))
     return;
 }
 
+if (args.Contains("--encoder-osd-lifecycle-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The OSD lifecycle check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var assembly = typeof(MainViewModel).Assembly;
+    var serviceType = assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+    var windowType = assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!;
+    var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+    var window = (Window)Activator.CreateInstance(windowType, nonPublic: true)!;
+    var windowField = serviceType.GetField("_window", PrivateInstance)!;
+    windowField.SetValue(service, window);
+    var show = serviceType.GetMethod("Show", PrivateInstance)!;
+    var enqueue = serviceType.GetMethod("OnEncoderFunctionUsed", PrivateInstance)!;
+    var deadline = serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!;
+    var idle = serviceType.GetMethod("OnIdle", PrivateInstance)!;
+    var timer = (DispatcherTimer)serviceType.GetField("_idleTimer", PrivateInstance)!.GetValue(service)!;
+    var rfTimer = (DispatcherTimer)serviceType.GetField("_rfCoverageTimer", PrivateInstance)!.GetValue(service)!;
+    var panel = window.FindControl<Border>("OsdPanel")!;
+    var rf = window.FindControl<Border>("RfSpectrumBorder")!;
+    var tuning = window.FindControl<Grid>("TuningContent")!;
+    var shows = 0;
+    var hides = 0;
+    var positions = 0;
+    var styleWrites = 0;
+    var firstFrames = new List<(bool Tuning, bool Rf, double Height, string? Value, double Opacity, long Styles)>();
+    var foreground = OsdNativeChecks.GetForegroundWindow();
+    Win32Properties.AddWndProcHookCallback(window,
+        (IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam, ref bool handled) =>
+        {
+            if (message == 0x007D && wParam.ToInt64() == -20) // WM_STYLECHANGED / GWL_EXSTYLE
+                styleWrites++;
+            if (message == 0x0018) // WM_SHOWWINDOW observes actual native visibility operations.
+            {
+                if (wParam != IntPtr.Zero)
+                {
+                    shows++;
+                    firstFrames.Add((tuning.IsVisible, rf.IsVisible, window.Height,
+                        window.FindControl<TextBlock>(tuning.IsVisible ? "TuningFrequencyText" : "ValueText")!.Text,
+                        panel.Opacity, OsdNativeChecks.GetWindowLongPtr(hwnd, -20).ToInt64()));
+                }
+                else
+                    hides++;
+            }
+            return IntPtr.Zero;
+        });
+    window.PositionChanged += (_, _) => positions++;
+    object Content(long sequence, bool isTuning = false, bool refresh = false, string value = "30") =>
+        CreateOsdContent(typeof(MainViewModel), isTuning ? "Tuning" : "Volume", value,
+            isTuning ? "MHz" : "%", sequence, isTuning: isTuning,
+            frequencyHz: isTuning ? 14_074_000 : null, modeCode: isTuning ? '2' : null,
+            refreshOnly: refresh);
+    void Show(object content) => show.Invoke(service, new[] { content });
+    void Tick() => idle.Invoke(service, new object?[] { null, EventArgs.Empty });
+    void Expire() => deadline.SetValue(service, Stopwatch.GetTimestamp() - Stopwatch.Frequency);
+    var sdr = serviceType.GetField("_sdr", PrivateInstance)!.GetValue(service)!;
+    var sdrType = sdr.GetType();
+    var frameType = assembly.GetType("FTX1Control.Services.FtxSpectrumFrame")!;
+    void Data(ulong center = 14_074_000, bool stale = false, bool trusted = true)
+    {
+        var frame = Activator.CreateInstance(frameType, new object[] { (ushort)1, (ushort)1,
+            1u, 1u, 1ul, center, 20_000u, (ushort)20, new byte[20], trusted })!;
+        var history = Array.CreateInstance(frameType, 1);
+        history.SetValue(frame, 0);
+        sdrType.GetProperty("LastValidFrame")!.SetValue(sdr, frame);
+        sdrType.GetField("_historySnapshot", PrivateInstance)!.SetValue(sdr, history);
+        sdrType.GetField("_lastValidTimestamp", PrivateInstance)!.SetValue(sdr,
+            Stopwatch.GetTimestamp() - (stale ? 10 * Stopwatch.Frequency : 0));
+    }
+    try
+    {
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_074_000);
+        typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
+        typeof(MainViewModel).GetField("_sdrViewWidthHz", PrivateInstance)!.SetValue(model, 10_000);
+        typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, false);
+        Show(Content(1, refresh: true));
+        Assert(shows == 0 && !window.IsVisible && !timer.IsEnabled,
+            "RefreshOnly opened a hidden OSD.");
+        Show(Content(1));
+        Assert(shows == 1 && hides == 0 && firstFrames[0].Value == "30"
+            && firstFrames[0].Height == 116 && firstFrames[0].Opacity == 1,
+            "The first native show did not contain complete, immediately visible content.");
+        var initialPositions = positions;
+        var initialStyleWrites = styleWrites;
+        windowType.GetMethod("ApplyWindowStyles", PrivateInstance)!.Invoke(window, null);
+        windowType.GetMethod("ApplyWindowStyles", PrivateInstance)!.Invoke(window, null);
+        Assert(styleWrites == initialStyleWrites, "Idempotent style checks rewrote unchanged native styles.");
+        var firstDeadline = (long)deadline.GetValue(service)!;
+        Show(Content(1, refresh: true, value: "31"));
+        Assert((long)deadline.GetValue(service)! == firstDeadline
+            && window.FindControl<TextBlock>("ValueText")!.Text == "31",
+            "RefreshOnly failed to update content without extending visibility.");
+        for (var i = 2L; i <= 50; i++)
+            Show(Content(i, value: i.ToString()));
+        Assert(shows == 1 && hides == 0 && positions == initialPositions && styleWrites == initialStyleWrites,
+            "Rapid value updates repeated native show/hide, style writes or positioning.");
+        Show(Content(51, isTuning: true));
+        Assert(shows == 1 && hides == 0 && window.Height == 244 && !rf.IsVisible,
+            "Switching to tuning reopened the window or displayed unavailable RF data.");
+        Data();
+        serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
+        Assert(!rf.IsVisible && rfTimer.IsEnabled,
+            $"Live RF availability bypassed stabilization: visible={rf.IsVisible}, timer={rfTimer.IsEnabled}, "
+            + $"span={model.SdrViewWidthHz}, receive={typeof(MainViewModel).GetMethod("GetReceiveFrequencyHz", PrivateInstance)!.Invoke(model, null)}.");
+        serviceType.GetField("_rfCoverageChangeTimestamp", PrivateInstance)!.SetValue(service,
+            Stopwatch.GetTimestamp() - Stopwatch.Frequency);
+        serviceType.GetMethod("OnRfCoverageTimer", PrivateInstance)!
+            .Invoke(service, new object?[] { null, EventArgs.Empty });
+        Assert(rf.IsVisible && window.Height == 384 && shows == 1 && hides == 0,
+            "Stabilized RF availability did not resize in place.");
+        Data(stale: true);
+        serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
+        Assert(!rf.IsVisible && window.Height == 244 && shows == 1 && hides == 0,
+            "Stale live RF data remained visible or caused a hide/show cycle.");
+
+        Expire();
+        enqueue.Invoke(service, new[] { Content(52) });
+        Tick();
+        Assert(window.IsVisible && shows == 1 && hides == 0 && (long)deadline.GetValue(service)! > Stopwatch.GetTimestamp(),
+            "An expired timeout beat a pending new event.");
+        Tick();
+        Assert(window.IsVisible, "A delayed timeout hid newly updated content.");
+        Expire();
+        Tick();
+        Assert(!window.IsVisible && hides == 1 && !timer.IsEnabled && panel.Opacity == 1,
+            "Timeout did not hide the native window immediately.");
+        Show(Content(52, refresh: true));
+        Assert(!window.IsVisible && hides == 1 && !timer.IsEnabled,
+            "A late refresh reopened the expired frame.");
+        Data();
+        Show(Content(53, isTuning: true, value: "14.074 000"));
+        var prepared = firstFrames[^1];
+        Assert(shows == 2 && prepared.Tuning && prepared.Rf && prepared.Height == 384
+            && prepared.Value == "14.074 000" && prepared.Opacity == 1 && !rfTimer.IsEnabled,
+            "Available RF data was not prepared before native Show or was delayed by debounce.");
+        var screen = window.Screens.Primary!;
+        Assert(window.Position == new PixelPoint(
+            screen.WorkingArea.X + (int)Math.Round((screen.WorkingArea.Width - 820 * screen.Scaling) / 2),
+            screen.WorkingArea.Bottom - (int)Math.Round(396 * screen.Scaling)),
+            "Initial RF geometry was positioned incorrectly.");
+        foreach (var state in new[] { (Stale: true, Trusted: true, Center: 14_074_000ul),
+            (Stale: false, Trusted: false, Center: 14_074_000ul),
+            (Stale: false, Trusted: true, Center: 7_074_000ul) })
+        {
+            Expire();
+            Tick();
+            Data(state.Center, state.Stale, state.Trusted);
+            Show(Content(54 + shows, isTuning: true));
+            Assert(!firstFrames[^1].Rf && firstFrames[^1].Height == 244 && !rfTimer.IsEnabled,
+                "Stale, untrusted or mismatched RF data appeared on the first frame.");
+        }
+        var sequence = (long)serviceType.GetField("_lastSequence", PrivateInstance)!.GetValue(service)!;
+        serviceType.GetField("_shortcutHoldActive", PrivateInstance)!.SetValue(service, true);
+        Show(Content(++sequence, isTuning: true));
+        Tick();
+        Assert(window.IsVisible && !timer.IsEnabled && (long)deadline.GetValue(service)! == 0,
+            "A late timeout hid tuning OSD while its modifier was held.");
+        serviceType.GetMethod("OnTuningOsdShortcutHoldChanged", PrivateInstance)!
+            .Invoke(service, new object[] { false });
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible && timer.IsEnabled && (long)deadline.GetValue(service)! > Stopwatch.GetTimestamp(),
+            "Releasing the modifier failed to restore the configured timeout.");
+        var preservedDeadline = (long)deadline.GetValue(service)!;
+        enqueue.Invoke(service, new[] { Content(sequence - 1, refresh: true, value: "old") });
+        serviceType.GetMethod("OnEncoderFunctionChanged", PrivateInstance)!
+            .Invoke(service, new object[] { "Old function", true, sequence - 1 });
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible && window.FindControl<TextBlock>("TuningFrequencyText")!.Text != "old"
+            && (long)deadline.GetValue(service)! == preservedDeadline,
+            "Delayed content or modifier callbacks changed the new frame.");
+        serviceType.GetMethod("OnSdrStateChanged", PrivateInstance)!.Invoke(service, null);
+        serviceType.GetMethod("OnEscapePressed", PrivateInstance)!.Invoke(service, null);
+        Show(Content(sequence + 1));
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible && window.Height == 116 && !rfTimer.IsEnabled,
+            "An old Escape or queued RF callback changed the new standard frame.");
+        Show(CreateOsdContent(typeof(MainViewModel), "Filter", "14.074 000", "MHz", sequence + 2,
+            isTuning: true, frequencyHz: 14_074_000, isFilterOverride: true));
+        Show(CreateOsdContent(typeof(MainViewModel), "", "", "", sequence,
+            filterOverrideEnded: true));
+        Assert(window.IsVisible && !timer.IsEnabled
+            && (bool)serviceType.GetField("_filterOverrideActive", PrivateInstance)!.GetValue(service)!,
+            "A stale override completion interrupted the current override.");
+        Assert(ReferenceEquals(window, windowField.GetValue(service))
+            && firstFrames.All(frame => (frame.Styles & 0x080800A8) == 0x080800A8
+                && (frame.Styles & 0x40000) == 0)
+            && OsdNativeChecks.GetForegroundWindow() == foreground,
+            "Window reuse or pre-show non-activating/click-through styles regressed.");
+        Console.WriteLine("OSD native lifecycle, first-frame RF, refresh, timeout and stale callback checks passed.");
+    }
+    finally
+    {
+        ((IDisposable)service).Dispose();
+        model.Dispose();
+    }
+    return;
+}
+
 if (args.Contains("--encoder-osd-race-only"))
 {
     Assert(OperatingSystem.IsWindows(), "The native OSD check requires Windows.");
@@ -3277,13 +3477,11 @@ if (args.Contains("--encoder-osd-geometry-only"))
             SetContent(tuningContent);
             CheckGeometry(true, visible);
 
-            windowType.GetMethod("SetPanelVisible", PrivateInstance)!.Invoke(window, new object[] { false });
             window.Hide();
             SetContent(volumeContent);
             SetRfVisible(!visible);
             SetContent(tuningContent);
             window.Show();
-            windowType.GetMethod("SetPanelVisible", PrivateInstance)!.Invoke(window, new object[] { true });
             CheckGeometry(true, !visible);
 
             trace.GetStringBuilder().Clear();
@@ -3564,6 +3762,15 @@ if (args.Contains("--encoder-osd-native-only"))
         var filterState = Activator.CreateInstance(filterStateType,
             new object?[] { 3000, 200, true, 1950, true, 2500, null, 7 })!;
         var filterSequence = tuningSequence + 1;
+        void EndOverride(string function)
+        {
+            var sequenceField = typeof(MainViewModel).GetField("_encoderOsdSequence", PrivateInstance)!;
+            sequenceField.SetValue(model, filterSequence);
+            overrideFunctionField.SetValue(model, function);
+            publishOverrideEnded.Invoke(model, new object?[] { function });
+            filterSequence = (long)sequenceField.GetValue(model)!;
+            overrideFunctionField.SetValue(model, null);
+        }
         var filterWidthContent = CreateOsdContent(typeof(MainViewModel), "Filter bandwidth", "14.074 000", "MHz",
             filterSequence, true, 14_074_000, '2', filters: filterState,
             isFilterOverride: true, activeFilterParameter: "filter.width");
@@ -3615,9 +3822,7 @@ if (args.Contains("--encoder-osd-native-only"))
         currentModeField.SetValue(model, '1');
         currentFilterStateField.SetValue(model,
             new ReceiverFilterCatState(1, -40, false, 1950, false, 2500, -15m, 7));
-        overrideFunctionField.SetValue(model, "filter.shift");
-        publishOverrideEnded.Invoke(model, new object?[] { "filter.shift" });
-        overrideFunctionField.SetValue(model, null);
+        EndOverride("filter.shift");
         Dispatcher.UIThread.RunJobs();
         var restoredSpectrum = window.FindControl<Control>("Spectrum")!;
         var spectrumType = assembly.GetType("FTX1Control.Views.SpectrumControl")!;
@@ -3657,9 +3862,7 @@ if (args.Contains("--encoder-osd-native-only"))
                 activeFilterParameter: "filter.shift")
         });
         Dispatcher.UIThread.RunJobs();
-        overrideFunctionField.SetValue(model, "filter.shift");
-        publishOverrideEnded.Invoke(model, new object?[] { "filter.shift" });
-        overrideFunctionField.SetValue(model, null);
+        EndOverride("filter.shift");
         Dispatcher.UIThread.RunJobs();
         CheckRestoredTuningGeometry();
         Assert(window.IsVisible && tuningContent.IsVisible && !standardContent.IsVisible
@@ -3686,9 +3889,7 @@ if (args.Contains("--encoder-osd-native-only"))
         });
         Dispatcher.UIThread.RunJobs();
         model.DigitalNoiseReductionLevel = 5;
-        overrideFunctionField.SetValue(model, "filter.width");
-        publishOverrideEnded.Invoke(model, new object?[] { "filter.width" });
-        overrideFunctionField.SetValue(model, null);
+        EndOverride("filter.width");
         Dispatcher.UIThread.RunJobs();
         Assert(window.IsVisible && standardContent.IsVisible
             && window.FindControl<TextBlock>("ValueText")!.Text == "5",
@@ -3707,9 +3908,7 @@ if (args.Contains("--encoder-osd-native-only"))
         });
         Dispatcher.UIThread.RunJobs();
         savedDeadlineField.SetValue(service, Stopwatch.GetTimestamp() - 1);
-        overrideFunctionField.SetValue(model, "filter.contour");
-        publishOverrideEnded.Invoke(model, new object?[] { "filter.contour" });
-        overrideFunctionField.SetValue(model, null);
+        EndOverride("filter.contour");
         Dispatcher.UIThread.RunJobs();
         Assert(!window.IsVisible && !(bool)idleTimer.GetType().GetProperty("IsEnabled")!.GetValue(idleTimer)!,
             "An expired tuning OSD was restarted after Encoder Override ended.");

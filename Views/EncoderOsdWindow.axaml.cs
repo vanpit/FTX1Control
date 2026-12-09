@@ -27,9 +27,13 @@ internal sealed partial class EncoderOsdWindow : Window
     private const long WsExAppWindow = 0x40000;
     private const long WsExLayered = 0x80000;
     private const long WsExNoActivate = 0x08000000;
+    private IntPtr _styledHandle;
 
     public EncoderOsdWindow()
     {
+        // Avalonia recomputes extended styles when showing the native window.
+        Win32Properties.AddWindowStylesCallback(this,
+            (style, exStyle) => (style, (uint)GetOsdExtendedStyle(exStyle)));
         InitializeComponent();
         try
         {
@@ -42,7 +46,22 @@ internal sealed partial class EncoderOsdWindow : Window
         }
     }
 
-    internal void ApplyWindowStyles()
+    private static long GetOsdExtendedStyle(long style) =>
+        (style | WsExTransparent | WsExToolWindow | WsExLayered | WsExNoActivate) & ~WsExAppWindow;
+
+    internal void ShowPrepared()
+    {
+        if (IsVisible)
+            return;
+        if (TryGetPlatformHandle()?.Handle != _styledHandle)
+            ApplyWindowStyles();
+        PositionOnPrimaryScreen();
+        UpdateLayout();
+        Trace.WriteLine($"OSD Show: size={Width}x{Height}; position={Position}", "Debug");
+        Show();
+    }
+
+    private void ApplyWindowStyles()
     {
         var handle = TryGetPlatformHandle();
         if (handle is null || handle.HandleDescriptor != "HWND")
@@ -52,12 +71,16 @@ internal sealed partial class EncoderOsdWindow : Window
         var style = GetWindowLongPtr(handle.Handle, GwlExStyle);
         if (style == IntPtr.Zero && Marshal.GetLastPInvokeError() != 0)
             throw new Win32Exception(Marshal.GetLastPInvokeError());
-        var updated = (style.ToInt64() | WsExTransparent | WsExToolWindow | WsExLayered | WsExNoActivate)
-            & ~WsExAppWindow;
-        Marshal.SetLastPInvokeError(0);
-        if (SetWindowLongPtr(handle.Handle, GwlExStyle, new IntPtr(updated)) == IntPtr.Zero
-            && Marshal.GetLastPInvokeError() != 0)
-            throw new Win32Exception(Marshal.GetLastPInvokeError());
+        var updated = GetOsdExtendedStyle(style.ToInt64());
+        if (updated != style.ToInt64())
+        {
+            Marshal.SetLastPInvokeError(0);
+            if (SetWindowLongPtr(handle.Handle, GwlExStyle, new IntPtr(updated)) == IntPtr.Zero
+                && Marshal.GetLastPInvokeError() != 0)
+                throw new Win32Exception(Marshal.GetLastPInvokeError());
+            Trace.WriteLine($"OSD styles applied: HWND={handle.Handle}; exStyle=0x{updated:X}", "Debug");
+        }
+        _styledHandle = handle.Handle;
     }
 
     internal void SetContent(EncoderOsdContent content, bool resizeToContent)
@@ -69,8 +92,8 @@ internal sealed partial class EncoderOsdWindow : Window
         }
         var previousSize = new Size(Width, Height);
         resizeToContent |= TuningContent.IsVisible;
-        StandardContent.IsVisible = true;
-        TuningContent.IsVisible = false;
+        SetSectionVisible(StandardContent, true);
+        SetSectionVisible(TuningContent, false);
         if (Height != 116)
             Height = 116;
         resizeToContent |= !string.Equals(FunctionName.Text, content.FunctionName, StringComparison.Ordinal);
@@ -110,9 +133,8 @@ internal sealed partial class EncoderOsdWindow : Window
 
     private void SetTuningContent(EncoderOsdContent content)
     {
-        StandardContent.IsVisible = false;
-        TuningContent.IsVisible = true;
-        UpdateTuningGeometry();
+        SetSectionVisible(StandardContent, false);
+        SetSectionVisible(TuningContent, true);
         _isTuningLocked = content.IsTuningLocked;
         TuningFunctionName.Text = _isTuningLocked
             ? LanguageService.IsEnglish ? "Tuning locked (DATA-U)" : "Strojenie zablokowane (DATA-U)"
@@ -148,9 +170,20 @@ internal sealed partial class EncoderOsdWindow : Window
         Spectrum.UpdateOverlay(content.ModeCode, filters);
         RfSpectrum.UpdateOverlay(content.ModeCode, filters);
         Spectrum.SetAudioStatus(_spectrumStatus);
+        UpdateTuningGeometry();
     }
 
-    internal void SetRfSpectrumVisible(bool visible)
+    private static void SetSectionVisible(Control section, bool visible)
+    {
+        if (section.IsVisible != visible)
+            section.IsVisible = visible;
+    }
+
+    internal void SetRfSpectrumVisible(bool visible) => SetRfSpectrumVisibility(visible, updateGeometry: true);
+
+    internal void PrepareRfSpectrumVisible(bool visible) => SetRfSpectrumVisibility(visible, updateGeometry: false);
+
+    private void SetRfSpectrumVisibility(bool visible, bool updateGeometry)
     {
         var visibilityChanged = RfSpectrumBorder.IsVisible != visible;
         var beforeHeight = Height;
@@ -159,11 +192,12 @@ internal sealed partial class EncoderOsdWindow : Window
             RfSpectrumBorder.IsVisible = visible;
             AudioSpectrumBorder.CornerRadius = visible ? new CornerRadius(0, 0, 8, 8) : new CornerRadius(8);
         }
-        UpdateTuningGeometry();
+        if (updateGeometry)
+            UpdateTuningGeometry();
         if (visibilityChanged)
-            Trace.TraceInformation(
+            Trace.WriteLine(
                 $"OSD RF visibility changed: visible={visible}; height={beforeHeight}->{Height}; "
-                + $"X={Position.X}; Y={Position.Y}; RfBounds={RfSpectrum.Bounds.Width}x{RfSpectrum.Bounds.Height}");
+                + $"X={Position.X}; Y={Position.Y}; RfBounds={RfSpectrum.Bounds.Width}x{RfSpectrum.Bounds.Height}", "Debug");
     }
 
     private void UpdateTuningGeometry()
@@ -285,14 +319,15 @@ internal sealed partial class EncoderOsdWindow : Window
         }
     }
 
-    internal void SetPanelVisible(bool visible) => OsdPanel.Opacity = visible ? 1 : 0;
-
     internal void PositionOnPrimaryScreen()
     {
         var screen = Screens.Primary ?? throw new InvalidOperationException("No primary screen is available for the encoder OSD.");
-        Position = CalculatePosition(screen.WorkingArea, screen.Scaling, Width, Height);
-        Trace.TraceInformation(
-            $"OSD position updated: X={Position.X}; Y={Position.Y}; width={Width}; height={Height}; clientSize={ClientSize}");
+        var position = CalculatePosition(screen.WorkingArea, screen.Scaling, Width, Height);
+        if (Position == position)
+            return;
+        Position = position;
+        Trace.WriteLine(
+            $"OSD position updated: X={Position.X}; Y={Position.Y}; width={Width}; height={Height}; clientSize={ClientSize}", "Debug");
     }
 
     internal static PixelPoint CalculatePosition(PixelRect workingArea, double scale, double width, double height) =>

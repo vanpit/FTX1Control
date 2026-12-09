@@ -146,11 +146,17 @@ disabling the encoder or shortcut OSD.
 A short press of the configured shortcut opens the tuning OSD on release;
 holding it opens the OSD after a brief delay and keeps it visible until release,
 after which the normal display timeout applies.
+OSD frames appear and disappear immediately, without fade animations; the
+background transparency is unchanged. Content refreshes do not reopen the
+window or extend its timeout. The initial tuning frame includes the RF
+waterfall only when fresh, trusted SDR data already covers the selected span,
+without waiting for new data or the live coverage debounce.
 With the RF waterfall visible, it and the audio spectrum form a single rounded
 panel with a straight join; audio alone retains all four rounded corners.
 The waterfall hides automatically when the current SDR spectrum does not cover
 the entire selected RF span and returns when coverage is restored. A delay of
-about 200 ms filters brief tuning mismatches; SDR data continues to be buffered.
+about 200 ms filters brief tuning mismatches while the frame is visible;
+SDR data continues to be buffered.
 In USB/LSB, a translucent green overlay marks the receive passband relative to
 the center tuning line, using the same WIDTH/SHIFT model as the audio spectrum.
 It follows radio filter updates and is clipped to the visible RF span.

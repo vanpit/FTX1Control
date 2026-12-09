@@ -8,12 +8,7 @@
         Background="Transparent" TransparencyLevelHint="Transparent"
         WindowStartupLocation="Manual" IsHitTestVisible="False">
     <Border x:Name="OsdPanel" Background="#F2161D25" BorderBrush="#73879B"
-            BorderThickness="1" CornerRadius="16" Opacity="0">
-        <Border.Transitions>
-            <Transitions>
-                <DoubleTransition Property="Opacity" Duration="0:0:0.14" />
-            </Transitions>
-        </Border.Transitions>
+            BorderThickness="1" CornerRadius="16">
         <Grid>
         <Grid x:Name="StandardContent" ColumnSpacing="12" Margin="18,12">
             <Grid.ColumnDefinitions>

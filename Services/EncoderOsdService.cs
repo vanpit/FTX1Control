@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Threading;
 using Avalonia.Threading;
 using FTX1Control.ViewModels;
 using FTX1Control.Views;
@@ -13,7 +14,6 @@ internal sealed class EncoderOsdService : IDisposable
     private readonly MainViewModel _model;
     private readonly DispatcherTimer _idleTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer _shortcutHoldTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
-    private readonly DispatcherTimer _fadeTimer = new() { Interval = TimeSpan.FromMilliseconds(140) };
     private readonly DispatcherTimer _audioRefreshTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer _rfCoverageTimer = new() { Interval = RfCoverageDebounce };
     private readonly AudioSpectrumService _audio = new();
@@ -23,7 +23,7 @@ internal sealed class EncoderOsdService : IDisposable
     private EncoderOsdContent? _pendingFilterOverrideEnd;
     private bool _contentDispatchPending;
     private readonly object _pendingSpectrumGate = new();
-    private (float[] Samples, int SampleRate, long SessionId)? _pendingSpectrum;
+    private (float[] Samples, int SampleRate, long SessionId, long Generation)? _pendingSpectrum;
     private bool _spectrumDispatchPending;
     private readonly object _pendingRfGate = new();
     private bool _rfDispatchPending;
@@ -46,10 +46,12 @@ internal sealed class EncoderOsdService : IDisposable
     private long _lastAudioStatusLogTimestamp;
     private long _lastSdrDiagnosticsTimestamp;
     private EncoderOsdWindow? _window;
+    private long _presentationGeneration;
     private bool _disposed;
 
     public EncoderOsdService(MainViewModel model)
     {
+        Dispatcher.UIThread.VerifyAccess();
         _model = model;
         _model.EncoderFunctionUsed += OnEncoderFunctionUsed;
         _model.EncoderFunctionChanged += OnEncoderFunctionChanged;
@@ -64,7 +66,6 @@ internal sealed class EncoderOsdService : IDisposable
         ConfigureTuningOsdShortcut();
         _idleTimer.Tick += OnIdle;
         _shortcutHoldTimer.Tick += OnShortcutHold;
-        _fadeTimer.Tick += OnFadeComplete;
         _audioRefreshTimer.Tick += OnAudioRefresh;
         _rfCoverageTimer.Tick += OnRfCoverageTimer;
         UpdateSpectrumGain();
@@ -159,10 +160,12 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void Show(EncoderOsdContent content)
     {
+        Dispatcher.UIThread.VerifyAccess();
         if (_disposed) return;
         if (content.FilterOverrideEnded)
         {
-            CompleteFilterOverride(content);
+            if (content.Sequence > _lastSequence)
+                CompleteFilterOverride(content);
             return;
         }
         if (!_model.EncoderOsdEnabled) return;
@@ -171,8 +174,6 @@ internal sealed class EncoderOsdService : IDisposable
             if (content.Sequence == _lastSequence && _window?.IsVisible == true
                 && _lastContent is not null)
             {
-                _fadeTimer.Stop();
-                _window.SetPanelVisible(true);
                 content = MergeRefresh(_lastContent, content);
                 if (ReferenceEquals(content, _lastContent))
                     return;
@@ -214,67 +215,75 @@ internal sealed class EncoderOsdService : IDisposable
                 || !string.Equals(_lastContent.FunctionName, content.FunctionName, StringComparison.Ordinal)
                 || !string.Equals(_lastContent.EncoderAction, content.EncoderAction, StringComparison.Ordinal)
                 || !string.Equals(_lastContent.EncoderOverrideFunction, content.EncoderOverrideFunction, StringComparison.Ordinal);
-            _lastContent = content;
-            _lastTuningContent = content.IsTuning ? content : null;
-            if (content.IsTuning)
-            {
-                UpdateAudioDevice();
-            }
-            else
-            {
-                _audioRefreshTimer.Stop();
-                UpdateAudioDevice();
-            }
-            _window.SetContent(content, resizeToContent);
-            _fadeTimer.Stop();
-            if (!_window.IsVisible)
-            {
-                _window.PositionOnPrimaryScreen();
-                _window.Show();
-                _window.ApplyWindowStyles();
-            }
-            _window.SetPanelVisible(true);
-            if (content.IsTuning)
-            {
-                _audioRefreshTimer.Start();
-                UpdateAudioPresentation();
-                EnqueueRfPresentation();
-            }
+            PrepareContent(content, resizeToContent);
+            _window.ShowPrepared();
             if (content.IsFilterOverride || (content.IsTuning && _shortcutHoldActive))
             {
                 _idleTimer.Stop();
-                _fadeTimer.Stop();
                 _idleDeadlineTimestamp = 0;
             }
             else
-            {
-                _idleTimer.Stop();
-                _idleTimer.Interval = content.IsTuning
+                ExtendVisibility(content.IsTuning
                     ? TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds)
-                    : TimeSpan.FromSeconds(2);
-                _idleDeadlineTimestamp = Stopwatch.GetTimestamp()
-                    + (long)(_idleTimer.Interval.TotalSeconds * Stopwatch.Frequency);
-                _idleTimer.Start();
-            }
+                    : TimeSpan.FromSeconds(2));
         }
         catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
         {
-            _idleTimer.Stop();
-            _fadeTimer.Stop();
-            _window?.Hide();
+            HideWindow();
             Trace.TraceError($"Unable to show encoder OSD: {exception}");
         }
     }
 
+    private void PrepareContent(EncoderOsdContent content, bool resizeToContent)
+    {
+        var initializeRf = _window?.IsVisible != true || _lastContent?.IsTuning != true;
+        if (initializeRf || !content.IsTuning)
+        {
+            Interlocked.Increment(ref _presentationGeneration);
+            _rfCoverageTimer.Stop();
+        }
+        _lastContent = content;
+        _lastTuningContent = content.IsTuning ? content : null;
+        UpdateAudioDevice();
+        if (content.IsTuning)
+            PresentRf(initializeRf, prepareGeometry: true);
+        _window!.SetContent(content, resizeToContent);
+        if (content.IsTuning)
+        {
+            UpdateAudioPresentation();
+            _audioRefreshTimer.Start();
+        }
+        else
+            _audioRefreshTimer.Stop();
+    }
+
+    private void ExtendVisibility(TimeSpan duration)
+    {
+        _idleTimer.Stop();
+        _idleDeadlineTimestamp = Stopwatch.GetTimestamp()
+            + (long)(duration.TotalSeconds * Stopwatch.Frequency);
+        _idleTimer.Interval = duration;
+        _idleTimer.Start();
+    }
+
     private void OnEscapePressed()
     {
-        Dispatcher.UIThread.Post(HideNow);
+        var sequence = Volatile.Read(ref _lastSequence);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (sequence == _lastSequence)
+                HideNow();
+        });
     }
 
     private void OnTuningOsdShortcutPressed()
     {
         Trace.TraceInformation("Encoder OSD requested by the configured modifier shortcut.");
-        Dispatcher.UIThread.Post(_model.RequestTuningOsd);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+                _model.RequestTuningOsd();
+        });
     }
 
     private void OnTuningOsdShortcutHoldChanged(bool held)
@@ -295,16 +304,15 @@ internal sealed class EncoderOsdService : IDisposable
             if (wasActive && _window?.IsVisible == true && _lastContent?.IsTuning == true
                 && !_filterOverrideActive && !_idleTimer.IsEnabled)
             {
-                _idleTimer.Interval = TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds);
-                _idleDeadlineTimestamp = Stopwatch.GetTimestamp()
-                    + (long)(_idleTimer.Interval.TotalSeconds * Stopwatch.Frequency);
-                _idleTimer.Start();
+                ExtendVisibility(TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds));
             }
         });
     }
 
     private void OnShortcutHold(object? sender, EventArgs e)
     {
+        if (_disposed || !_shortcutHoldTimer.IsEnabled)
+            return;
         _shortcutHoldTimer.Stop();
         _shortcutHoldActive = true;
         EncoderKeyboardStateTracker.SuppressNextTuningOsdShortcutPress();
@@ -321,44 +329,51 @@ internal sealed class EncoderOsdService : IDisposable
     {
         if (_disposed || _window?.IsVisible != true)
             return;
-        _idleTimer.Stop();
-        _fadeTimer.Stop();
-        _audioRefreshTimer.Stop();
-        _lastTuningContent = null;
-        _idleDeadlineTimestamp = 0;
         if (_filterOverrideActive)
         {
             _savedContent = null;
             _savedContentWasVisible = false;
             _savedContentDeadlineTimestamp = 0;
         }
-        UpdateAudioDevice();
         lock (_pendingContentGate)
         {
             if (_pendingContent is not null)
                 _lastSequence = Math.Max(_lastSequence, _pendingContent.Sequence);
             _pendingContent = null;
             _pendingFilterOverrideEnd = null;
-            _contentDispatchPending = false;
         }
-        _window.SetPanelVisible(false);
-        _window.Hide();
+        HideWindow();
         Trace.TraceInformation("Encoder OSD hidden by Escape.");
     }
 
     private void OnIdle(object? sender, EventArgs e)
     {
-        _idleTimer.Stop();
-        _idleDeadlineTimestamp = 0;
-        _audioRefreshTimer.Stop();
-        _window?.SetPanelVisible(false);
-        _fadeTimer.Start();
+        if (_disposed || !_idleTimer.IsEnabled || _idleDeadlineTimestamp == 0)
+            return;
+        FlushPendingContent();
+        if (!_idleTimer.IsEnabled || _idleDeadlineTimestamp == 0)
+            return;
+        var remaining = _idleDeadlineTimestamp - Stopwatch.GetTimestamp();
+        if (remaining > 0)
+        {
+            _idleTimer.Interval = TimeSpan.FromSeconds((double)remaining / Stopwatch.Frequency);
+            return;
+        }
+        HideWindow();
     }
 
-    private void OnFadeComplete(object? sender, EventArgs e)
+    private void HideWindow()
     {
-        _fadeTimer.Stop();
-        _window?.Hide();
+        Dispatcher.UIThread.VerifyAccess();
+        _idleTimer.Stop();
+        _audioRefreshTimer.Stop();
+        _rfCoverageTimer.Stop();
+        Interlocked.Increment(ref _presentationGeneration);
+        if (_window?.IsVisible == true)
+        {
+            Trace.WriteLine($"OSD Hide: sequence={_lastSequence}", "Debug");
+            _window.Hide();
+        }
         _lastTuningContent = null;
         _idleDeadlineTimestamp = 0;
         UpdateAudioDevice();
@@ -380,42 +395,16 @@ internal sealed class EncoderOsdService : IDisposable
         _savedContentWasVisible = false;
         _savedContentDeadlineTimestamp = 0;
         _idleTimer.Stop();
-        _fadeTimer.Stop();
         if (!restoreVisible)
         {
-            _audioRefreshTimer.Stop();
-            _lastTuningContent = null;
+            HideWindow();
             _lastContent = null;
-            _idleDeadlineTimestamp = 0;
-            UpdateAudioDevice();
-            _window?.SetPanelVisible(false);
-            _window?.Hide();
             return;
         }
 
         var restoredContent = _model.RefreshEncoderOsdContent(savedContent!, endContent.Sequence);
-        _lastContent = restoredContent;
-        _lastTuningContent = restoredContent.IsTuning ? restoredContent : null;
-        _window?.SetContent(restoredContent, resizeToContent: !restoredContent.IsTuning);
-        _window?.SetPanelVisible(true);
-        if (_window?.IsVisible != true)
-        {
-            _window?.PositionOnPrimaryScreen();
-            _window?.Show();
-            _window?.ApplyWindowStyles();
-        }
-        if (restoredContent.IsTuning)
-        {
-            UpdateAudioDevice();
-            _audioRefreshTimer.Start();
-            UpdateAudioPresentation();
-            EnqueueRfPresentation();
-        }
-        else
-        {
-            _audioRefreshTimer.Stop();
-            UpdateAudioDevice();
-        }
+        PrepareContent(restoredContent, resizeToContent: !restoredContent.IsTuning);
+        _window!.ShowPrepared();
 
         _idleTimer.Interval = TimeSpan.FromSeconds((double)remainingTicks / Stopwatch.Frequency);
         _idleDeadlineTimestamp = savedDeadlineTimestamp;
@@ -424,6 +413,13 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => OnPropertyChanged(sender, e));
+            return;
+        }
+        if (_disposed)
+            return;
         if (e.PropertyName == nameof(MainViewModel.RfPassbandHighlightIntensity))
             _window?.SetRfPassbandHighlightIntensity(_model.RfPassbandHighlightIntensity);
 
@@ -466,15 +462,8 @@ internal sealed class EncoderOsdService : IDisposable
             _savedContent = null;
             _savedContentWasVisible = false;
             _savedContentDeadlineTimestamp = 0;
-            _idleTimer.Stop();
-            _fadeTimer.Stop();
-            _audioRefreshTimer.Stop();
-            _window?.SetPanelVisible(false);
-            _window?.Hide();
-            _lastTuningContent = null;
+            HideWindow();
             _lastContent = null;
-            _idleDeadlineTimestamp = 0;
-            UpdateAudioDevice();
         }
         if (e.PropertyName is nameof(MainViewModel.AudioInputDeviceId)
             or nameof(MainViewModel.AudioChannel)
@@ -549,10 +538,15 @@ internal sealed class EncoderOsdService : IDisposable
     private void OnSdrStateChanged() =>
         EnqueueRfPresentation();
 
-    private void SetRfVisible(bool visible, string? hideReason)
+    private void SetRfVisible(bool visible, string? hideReason, bool prepareGeometry)
     {
         if (_window is not null)
-            _window.SetRfSpectrumVisible(visible);
+        {
+            if (prepareGeometry)
+                _window.PrepareRfSpectrumVisible(visible);
+            else
+                _window.SetRfSpectrumVisible(visible);
+        }
         if (_rfSpectrumVisible == visible)
         {
             if (!visible && !string.IsNullOrEmpty(hideReason))
@@ -613,7 +607,7 @@ internal sealed class EncoderOsdService : IDisposable
     {
         lock (_pendingRfGate)
         {
-            if (_rfDispatchPending)
+            if (_disposed || _rfDispatchPending)
                 return;
             _rfDispatchPending = true;
             if (SdrTimingDiagnostics.Enabled)
@@ -641,6 +635,8 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void UpdateRfPresentation()
     {
+        if (_disposed)
+            return;
         if (_window?.IsVisible != true || _lastTuningContent is null)
         {
             _rfCoverageTimer.Stop();
@@ -648,20 +644,27 @@ internal sealed class EncoderOsdService : IDisposable
             return;
         }
 
+        PresentRf(initializeVisibility: false, prepareGeometry: false);
+    }
+
+    private void PresentRf(bool initializeVisibility, bool prepareGeometry)
+    {
+        if (_window is null || _lastTuningContent is null)
+            return;
         var radioFrequencyHz = _model.GetReceiveFrequencyHz() is not null
             ? _lastTuningContent.FrequencyHz
             : null;
         if (!_model.SdrSpectrumEnabled)
         {
             _rfCoverageTimer.Stop();
-            SetRfVisible(false, "integracja wyłączona");
+            SetRfVisible(false, "integracja wyłączona", prepareGeometry);
             UpdateSdrDiagnostics();
             return;
         }
         if (_model.SdrSpectrumEnabled
             && radioFrequencyHz is int centerHz
-            && _sdr.HasCurrentValidData(out var ageMilliseconds)
-            && _sdr.LastValidFrame is { FrequencyTrusted: true } frame)
+            && _sdr.TryGetCurrentPresentation(out var currentFrame, out var history)
+            && currentFrame is { } frame)
         {
             var viewportMin = centerHz - _model.SdrViewWidthHz / 2d;
             var viewportMax = centerHz + _model.SdrViewWidthHz / 2d;
@@ -669,20 +672,6 @@ internal sealed class EncoderOsdService : IDisposable
             var packetMin = frame.CenterFrequencyHz - frame.SpectrumData.Length / 2d * binWidth;
             var packetMax = frame.CenterFrequencyHz + frame.SpectrumData.Length / 2d * binWidth;
             var coverage = packetMin <= viewportMin && packetMax >= viewportMax;
-            if (coverage == _rfSpectrumVisible)
-                _rfCoverageTimer.Stop();
-            else if (!_rfCoverageTimer.IsEnabled)
-            {
-                _rfCoverageChangeTimestamp = Stopwatch.GetTimestamp();
-                _rfCoverageTimer.Interval = RfCoverageDebounce;
-                _rfCoverageTimer.Start();
-            }
-            else if (Stopwatch.GetElapsedTime(_rfCoverageChangeTimestamp) >= RfCoverageDebounce)
-            {
-                _rfCoverageTimer.Stop();
-                SetRfVisible(coverage, coverage ? null : "niepełne pokrycie zakresu");
-            }
-            var history = _sdr.GetHistory();
             if (SdrTimingDiagnostics.Enabled)
             {
                 var snapshot = Stopwatch.GetTimestamp();
@@ -693,17 +682,37 @@ internal sealed class EncoderOsdService : IDisposable
             }
             _window.UpdateRfSpectrum(history, centerHz,
                 _model.SdrViewWidthHz, _model.SdrAbsoluteFrequencyScale, _sdr.Levels);
+            if (initializeVisibility)
+            {
+                _rfCoverageTimer.Stop();
+                SetRfVisible(coverage, coverage ? null : "niepełne pokrycie zakresu", prepareGeometry);
+            }
+            else if (coverage == _rfSpectrumVisible)
+                _rfCoverageTimer.Stop();
+            else if (!_rfCoverageTimer.IsEnabled)
+            {
+                _rfCoverageChangeTimestamp = Stopwatch.GetTimestamp();
+                _rfCoverageTimer.Interval = RfCoverageDebounce;
+                _rfCoverageTimer.Start();
+            }
+            else if (Stopwatch.GetElapsedTime(_rfCoverageChangeTimestamp) >= RfCoverageDebounce)
+            {
+                _rfCoverageTimer.Stop();
+                SetRfVisible(coverage, coverage ? null : "niepełne pokrycie zakresu", prepareGeometry);
+            }
             UpdateSdrDiagnostics();
             return;
         }
 
         _rfCoverageTimer.Stop();
-        SetRfVisible(false, "brak prawidłowych danych");
+        SetRfVisible(false, "brak prawidłowych danych", prepareGeometry);
         UpdateSdrDiagnostics();
     }
 
     private void OnRfCoverageTimer(object? sender, EventArgs e)
     {
+        if (_disposed || !_rfCoverageTimer.IsEnabled)
+            return;
         var remaining = RfCoverageDebounce - Stopwatch.GetElapsedTime(_rfCoverageChangeTimestamp);
         if (remaining > TimeSpan.Zero)
             _rfCoverageTimer.Interval = remaining;
@@ -712,7 +721,11 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void OnAvailableChannelsChanged(int channels)
     {
-        Dispatcher.UIThread.Post(() => _model.SetAvailableAudioChannels(channels));
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+                _model.SetAvailableAudioChannels(channels);
+        });
     }
 
     private void OnSpectrumUpdated(float[] samples, int sampleRate)
@@ -720,7 +733,8 @@ internal sealed class EncoderOsdService : IDisposable
         _model.SubmitExternalSpectrum(samples, sampleRate, Stopwatch.GetTimestamp());
         lock (_pendingSpectrumGate)
         {
-            _pendingSpectrum = (samples, sampleRate, _audio.GetSnapshot().SessionId);
+            _pendingSpectrum = (samples, sampleRate, _audio.GetSnapshot().SessionId,
+                Volatile.Read(ref _presentationGeneration));
             if (_spectrumDispatchPending)
                 return;
             _spectrumDispatchPending = true;
@@ -730,14 +744,15 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void FlushPendingSpectrum()
     {
-        (float[] Samples, int SampleRate, long SessionId)? spectrum;
+        (float[] Samples, int SampleRate, long SessionId, long Generation)? spectrum;
         lock (_pendingSpectrumGate)
         {
             spectrum = _pendingSpectrum;
             _pendingSpectrum = null;
             _spectrumDispatchPending = false;
         }
-        if (spectrum is { } latest && _window?.IsVisible == true && _lastTuningContent is not null)
+        if (!_disposed && spectrum is { } latest && latest.Generation == _presentationGeneration
+            && _window?.IsVisible == true && _lastTuningContent is not null)
         {
             var snapshot = _audio.GetSnapshot();
             if (snapshot.State == AudioCaptureState.Active && snapshot.SessionId == latest.SessionId)
@@ -751,7 +766,7 @@ internal sealed class EncoderOsdService : IDisposable
             _model.InvalidateExternalSpectrum();
         Dispatcher.UIThread.Post(() =>
         {
-            if (_lastTuningContent is not null)
+            if (!_disposed && _lastTuningContent is not null)
                 UpdateAudioPresentation();
         });
     }
@@ -764,7 +779,7 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void UpdateAudioPresentation()
     {
-        if (_window?.IsVisible != true || _lastTuningContent is null)
+        if (_disposed || _window is null || _lastTuningContent is null)
             return;
 
         var snapshot = _audio.GetSnapshot();
@@ -792,6 +807,9 @@ internal sealed class EncoderOsdService : IDisposable
 
     public void Dispose()
     {
+        Dispatcher.UIThread.VerifyAccess();
+        if (_disposed)
+            return;
         _disposed = true;
         _model.EncoderFunctionUsed -= OnEncoderFunctionUsed;
         _model.EncoderFunctionChanged -= OnEncoderFunctionChanged;
@@ -806,7 +824,6 @@ internal sealed class EncoderOsdService : IDisposable
         _sdr.StateChanged -= OnSdrStateChanged;
         _idleTimer.Stop();
         _shortcutHoldTimer.Stop();
-        _fadeTimer.Stop();
         _audioRefreshTimer.Stop();
         _rfCoverageTimer.Stop();
         if (_window is not null)
