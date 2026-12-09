@@ -41,6 +41,7 @@ internal static class EncoderKeyboardStateTracker
     private static EncoderModifiers _tuningOsdShortcutModifiers = EncoderModifiers.Windows | EncoderModifiers.Shift;
     private static bool _shortcutGestureActive;
     private static bool _shortcutGestureCancelled;
+    private static bool _suppressNextShortcutPress;
     private static TopLevel? _topLevel;
     private static Win32Properties.CustomWndProcHookCallback? _windowProcedureHook;
     private static bool _isRegistered;
@@ -103,9 +104,16 @@ internal static class EncoderKeyboardStateTracker
             _tuningOsdShortcutModifiers = modifiers;
             _shortcutGestureActive = false;
             _shortcutGestureCancelled = false;
+            _suppressNextShortcutPress = false;
         }
         if (wasHeld)
             TuningOsdShortcutHoldChanged?.Invoke(false);
+    }
+
+    internal static void SuppressNextTuningOsdShortcutPress()
+    {
+        lock (Gate)
+            _suppressNextShortcutPress = true;
     }
 
     internal static void NotifyEncoderActivity()
@@ -116,6 +124,7 @@ internal static class EncoderKeyboardStateTracker
             wasHeld = _shortcutGestureActive && !_shortcutGestureCancelled;
             if (_shortcutGestureActive)
                 _shortcutGestureCancelled = true;
+            _suppressNextShortcutPress = false;
         }
         if (wasHeld)
             TuningOsdShortcutHoldChanged?.Invoke(false);
@@ -155,6 +164,11 @@ internal static class EncoderKeyboardStateTracker
             var fire = !_shortcutGestureCancelled;
             _shortcutGestureActive = false;
             _shortcutGestureCancelled = false;
+            if (fire && _suppressNextShortcutPress)
+            {
+                fire = false;
+                _suppressNextShortcutPress = false;
+            }
             return fire;
         }
         return false;
@@ -202,6 +216,7 @@ internal static class EncoderKeyboardStateTracker
                     ended = !_shortcutGestureCancelled;
                     _shortcutGestureActive = false;
                     _shortcutGestureCancelled = false;
+                    _suppressNextShortcutPress = false;
                 }
             }
         }

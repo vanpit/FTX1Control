@@ -3018,6 +3018,153 @@ if (args.Contains("--encoder-osd-race-only"))
     return;
 }
 
+if (args.Contains("--encoder-osd-rf-coverage-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The OSD RF coverage check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var serviceType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+    using var reservation = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    var port = ((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
+    reservation.Close();
+    model.IsConnected = true;
+    model.TransmitVfo = 0;
+    model.TuningOsdDurationSeconds = 60;
+    typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_074_000);
+    typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, false);
+    typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
+    typeof(MainViewModel).GetField("_sdrUdpPort", PrivateInstance)!.SetValue(model, port);
+    typeof(MainViewModel).GetField("_sdrDataTimeoutMilliseconds", PrivateInstance)!.SetValue(model, 5000);
+    typeof(MainViewModel).GetField("_sdrViewWidthHz", PrivateInstance)!.SetValue(model, 10_000);
+    var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+    var sdr = serviceType.GetField("_sdr", PrivateInstance)!.GetValue(service)!;
+    var sdrType = sdr.GetType();
+    var getHistory = sdrType.GetMethod("GetHistory")!;
+    using var sender = new UdpClient();
+    try
+    {
+        for (var i = 0; i < 100 && !(bool)sdrType.GetProperty("IsListening")!.GetValue(sdr)!; i++)
+            Thread.Sleep(10);
+        Assert((bool)sdrType.GetProperty("IsListening")!.GetValue(sdr)!, "SDR listener did not start.");
+        serviceType.GetMethod("Show", PrivateInstance)!.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Tuning", "14.074 000", "MHz", 1,
+                isTuning: true, frequencyHz: 14_074_000, modeCode: '2')
+        });
+        Dispatcher.UIThread.RunJobs();
+        var window = (Window)serviceType.GetField("_window", PrivateInstance)!.GetValue(service)!;
+        var rf = window.FindControl<Border>("RfSpectrumBorder")!;
+        var audio = window.FindControl<Border>("AudioSpectrumBorder")!;
+        var tuning = window.FindControl<Grid>("TuningContent")!;
+        void Pump(int milliseconds)
+        {
+            using var cancellation = new CancellationTokenSource(milliseconds);
+            Dispatcher.UIThread.MainLoop(cancellation.Token);
+            Dispatcher.UIThread.RunJobs();
+        }
+        void Send(uint sequence, ulong center, ushort bins = 20, bool trusted = true)
+        {
+            var packet = new byte[40 + bins];
+            "FTXS"u8.CopyTo(packet);
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(4), 1);
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(6), trusted ? (ushort)1 : (ushort)0);
+            BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(8), sequence);
+            BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(12), 1);
+            BinaryPrimitives.WriteUInt64LittleEndian(packet.AsSpan(24), center);
+            BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(32), 20_000);
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(36), 20);
+            BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(38), bins);
+            sender.Send(packet, packet.Length, new IPEndPoint(IPAddress.Loopback, port));
+            if (!trusted)
+                return;
+            for (var i = 0; i < 100; i++)
+            {
+                var history = (Array)getHistory.Invoke(sdr, null)!;
+                if (history.Length > 0
+                    && (uint)history.GetValue(history.Length - 1)!.GetType()
+                        .GetProperty("SequenceNumber")!.GetValue(history.GetValue(history.Length - 1)!)! == sequence)
+                    return;
+                Thread.Sleep(10);
+            }
+            throw new InvalidOperationException("The SDR frame was not buffered.");
+        }
+        void CheckGeometry(bool visible)
+        {
+            Assert(rf.IsVisible == visible && window.Height == (visible ? 384 : 244)
+                && tuning.RowDefinitions[1].Height == new GridLength(visible ? 140 : 0)
+                && audio.CornerRadius == (visible ? new CornerRadius(0, 0, 8, 8) : new CornerRadius(8)),
+                $"RF coverage visibility did not update OSD geometry and corners: expected={visible}, "
+                + $"visible={rf.IsVisible}, height={window.Height}, row={tuning.RowDefinitions[1].Height}, "
+                + $"corners={audio.CornerRadius}, receive={typeof(MainViewModel).GetMethod("GetReceiveFrequencyHz", PrivateInstance)!.Invoke(model, null)}, "
+                + $"timer={((DispatcherTimer)serviceType.GetField("_rfCoverageTimer", PrivateInstance)!.GetValue(service)!).IsEnabled}.");
+        }
+
+        Send(1, 14_079_000); // Offset center, with the viewport exactly touching the lower edge.
+        Pump(100);
+        CheckGeometry(false);
+        Pump(160);
+        CheckGeometry(true);
+        Send(2, 14_067_000); // Partial overlap.
+        Pump(100);
+        CheckGeometry(true);
+        Send(3, 14_079_000);
+        Pump(160);
+        CheckGeometry(true);
+        Send(4, 14_067_000);
+        Pump(260);
+        CheckGeometry(false);
+        Send(5, 14_074_000, bins: 8); // Sample rate alone would cover the viewport, but BinCount does not.
+        Pump(260);
+        CheckGeometry(false);
+        Assert(((Array)getHistory.Invoke(sdr, null)!).Length == 5,
+            "SDR frames stopped buffering while the waterfall was hidden.");
+        Send(6, 14_079_000, trusted: false);
+        Pump(260);
+        CheckGeometry(false);
+        Send(7, 14_079_000);
+        Pump(100);
+        CheckGeometry(false);
+        Send(8, 14_067_000);
+        Pump(160);
+        CheckGeometry(false);
+        Send(9, 14_079_000);
+        Pump(260);
+        CheckGeometry(true);
+        serviceType.GetMethod("Show", PrivateInstance)!.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Tuning", "14.073 000", "MHz", 1,
+                isTuning: true, frequencyHz: 14_073_000, modeCode: '2', refreshOnly: true)
+        });
+        Pump(260);
+        CheckGeometry(false);
+        serviceType.GetMethod("Show", PrivateInstance)!.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Tuning", "14.074 000", "MHz", 1,
+                isTuning: true, frequencyHz: 14_074_000, modeCode: '2', refreshOnly: true)
+        });
+        Pump(260);
+        CheckGeometry(true);
+        sdrType.GetField("_lastValidTimestamp", PrivateInstance)!
+            .SetValue(sdr, Stopwatch.GetTimestamp() - 6 * Stopwatch.Frequency);
+        serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
+        CheckGeometry(false);
+        Send(10, 14_079_000);
+        Pump(260);
+        CheckGeometry(true);
+        typeof(MainViewModel).GetField("_sdrViewWidthHz", PrivateInstance)!.SetValue(model, 24_000);
+        serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
+        Pump(260);
+        CheckGeometry(false);
+        Console.WriteLine("OSD RF coverage, debounce, buffering and geometry checks passed.");
+    }
+    finally
+    {
+        ((IDisposable)service).Dispose();
+        model.Dispose();
+    }
+    return;
+}
+
 if (args.Contains("--encoder-osd-geometry-only"))
 {
     Assert(OperatingSystem.IsWindows(), "The OSD geometry check requires Windows.");
@@ -3682,6 +3829,7 @@ if (args.Contains("--encoder-shortcut-only"))
     var configure = tracker.GetMethod("ConfigureTuningOsdShortcut", BindingFlags.Static | BindingFlags.NonPublic)!;
     var update = tracker.GetMethod("UpdateKeyState", BindingFlags.Static | BindingFlags.NonPublic)!;
     var notifyEncoder = tracker.GetMethod("NotifyEncoderActivity", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var suppressShortcut = tracker.GetMethod("SuppressNextTuningOsdShortcutPress", BindingFlags.Static | BindingFlags.NonPublic)!;
     var shortcutEvent = tracker.GetEvent("TuningOsdShortcutPressed", BindingFlags.Static | BindingFlags.NonPublic)!;
     var modifiersType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
     var shortcutCount = 0;
@@ -3720,6 +3868,13 @@ if (args.Contains("--encoder-shortcut-only"))
         Key(0x5B, false);
         Key(0xA0, false);
         Assert(shortcutCount == 2, "Encoder use did not cancel the modifier shortcut.");
+
+        Key(0x5B, true);
+        Key(0xA0, true);
+        suppressShortcut.Invoke(null, null);
+        Key(0xA0, false);
+        Key(0x5B, false);
+        Assert(shortcutCount == 2, "Releasing a held tuning OSD shortcut triggered the press again.");
 
         configure.Invoke(null, new[] { Enum.Parse(modifiersType, "None") });
         Key(0x5B, true);

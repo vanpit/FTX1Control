@@ -165,6 +165,9 @@ zwolnieniu; przytrzymanie otwiera je po krótkiej chwili i utrzymuje widoczne
 do zwolnienia skrótu, po którym obowiązuje normalny czas wyświetlania.
 Widoczny waterfall RF i widmo audio tworzą jeden zaokrąglony panel z prostym
 stykiem; samo widmo audio zachowuje zaokrąglenie wszystkich czterech rogów.
+Waterfall ukrywa się automatycznie, gdy aktualne widmo SDR nie obejmuje całego
+wybranego zakresu RF, i wraca po odzyskaniu zgodności; krótkie rozbieżności
+strojenia są ignorowane przez opóźnienie około 200 ms. Dane SDR nadal są buforowane.
 W USB/LSB półprzezroczysta zielona nakładka wskazuje pasmo odbioru względem
 centralnej linii strojenia, według tego samego modelu WIDTH/SHIFT co widmo audio.
 Śledzi zmiany filtrów w radiu i jest przycinana do widocznego zakresu RF.

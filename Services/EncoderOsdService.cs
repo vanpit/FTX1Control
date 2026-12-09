@@ -9,11 +9,13 @@ namespace FTX1Control.Services;
 
 internal sealed class EncoderOsdService : IDisposable
 {
+    private static readonly TimeSpan RfCoverageDebounce = TimeSpan.FromMilliseconds(200);
     private readonly MainViewModel _model;
     private readonly DispatcherTimer _idleTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer _shortcutHoldTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private readonly DispatcherTimer _fadeTimer = new() { Interval = TimeSpan.FromMilliseconds(140) };
     private readonly DispatcherTimer _audioRefreshTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private readonly DispatcherTimer _rfCoverageTimer = new() { Interval = RfCoverageDebounce };
     private readonly AudioSpectrumService _audio = new();
     private readonly SdrSpectrumService _sdr = new();
     private readonly object _pendingContentGate = new();
@@ -37,6 +39,7 @@ internal sealed class EncoderOsdService : IDisposable
     private long _idleDeadlineTimestamp;
     private string _audioStatus = "Brak urządzenia audio";
     private bool _rfSpectrumVisible;
+    private long _rfCoverageChangeTimestamp;
     private int _rfVisibilityChanges;
     private string _rfLastHideReason = string.Empty;
     private string? _lastLoggedAudioStatus;
@@ -63,6 +66,7 @@ internal sealed class EncoderOsdService : IDisposable
         _shortcutHoldTimer.Tick += OnShortcutHold;
         _fadeTimer.Tick += OnFadeComplete;
         _audioRefreshTimer.Tick += OnAudioRefresh;
+        _rfCoverageTimer.Tick += OnRfCoverageTimer;
         UpdateSpectrumGain();
         UpdateAudioDevice();
         UpdateSdrConfiguration();
@@ -167,6 +171,8 @@ internal sealed class EncoderOsdService : IDisposable
             if (content.Sequence == _lastSequence && _window?.IsVisible == true
                 && _lastContent is not null)
             {
+                _fadeTimer.Stop();
+                _window.SetPanelVisible(true);
                 content = MergeRefresh(_lastContent, content);
                 if (ReferenceEquals(content, _lastContent))
                     return;
@@ -301,6 +307,7 @@ internal sealed class EncoderOsdService : IDisposable
     {
         _shortcutHoldTimer.Stop();
         _shortcutHoldActive = true;
+        EncoderKeyboardStateTracker.SuppressNextTuningOsdShortcutPress();
         _model.RequestTuningOsd();
     }
 
@@ -636,6 +643,7 @@ internal sealed class EncoderOsdService : IDisposable
     {
         if (_window?.IsVisible != true || _lastTuningContent is null)
         {
+            _rfCoverageTimer.Stop();
             UpdateSdrDiagnostics();
             return;
         }
@@ -645,6 +653,7 @@ internal sealed class EncoderOsdService : IDisposable
             : null;
         if (!_model.SdrSpectrumEnabled)
         {
+            _rfCoverageTimer.Stop();
             SetRfVisible(false, "integracja wyłączona");
             UpdateSdrDiagnostics();
             return;
@@ -652,15 +661,27 @@ internal sealed class EncoderOsdService : IDisposable
         if (_model.SdrSpectrumEnabled
             && radioFrequencyHz is int centerHz
             && _sdr.HasCurrentValidData(out var ageMilliseconds)
-            && _sdr.LastValidFrame is { } frame)
+            && _sdr.LastValidFrame is { FrequencyTrusted: true } frame)
         {
             var viewportMin = centerHz - _model.SdrViewWidthHz / 2d;
             var viewportMax = centerHz + _model.SdrViewWidthHz / 2d;
             var binWidth = frame.SampleRateHz / (double)frame.FftSize;
             var packetMin = frame.CenterFrequencyHz - frame.SpectrumData.Length / 2d * binWidth;
             var packetMax = frame.CenterFrequencyHz + frame.SpectrumData.Length / 2d * binWidth;
-            var coverage = packetMax >= viewportMin && packetMin <= viewportMax;
-            SetRfVisible(true, null);
+            var coverage = packetMin <= viewportMin && packetMax >= viewportMax;
+            if (coverage == _rfSpectrumVisible)
+                _rfCoverageTimer.Stop();
+            else if (!_rfCoverageTimer.IsEnabled)
+            {
+                _rfCoverageChangeTimestamp = Stopwatch.GetTimestamp();
+                _rfCoverageTimer.Interval = RfCoverageDebounce;
+                _rfCoverageTimer.Start();
+            }
+            else if (Stopwatch.GetElapsedTime(_rfCoverageChangeTimestamp) >= RfCoverageDebounce)
+            {
+                _rfCoverageTimer.Stop();
+                SetRfVisible(coverage, coverage ? null : "niepełne pokrycie zakresu");
+            }
             var history = _sdr.GetHistory();
             if (SdrTimingDiagnostics.Enabled)
             {
@@ -676,8 +697,17 @@ internal sealed class EncoderOsdService : IDisposable
             return;
         }
 
+        _rfCoverageTimer.Stop();
         SetRfVisible(false, "brak prawidłowych danych");
         UpdateSdrDiagnostics();
+    }
+
+    private void OnRfCoverageTimer(object? sender, EventArgs e)
+    {
+        var remaining = RfCoverageDebounce - Stopwatch.GetElapsedTime(_rfCoverageChangeTimestamp);
+        if (remaining > TimeSpan.Zero)
+            _rfCoverageTimer.Interval = remaining;
+        UpdateRfPresentation();
     }
 
     private void OnAvailableChannelsChanged(int channels)
@@ -778,6 +808,7 @@ internal sealed class EncoderOsdService : IDisposable
         _shortcutHoldTimer.Stop();
         _fadeTimer.Stop();
         _audioRefreshTimer.Stop();
+        _rfCoverageTimer.Stop();
         if (_window is not null)
             Trace.TraceInformation("Encoder OSD window and spectrum component disposed.");
         _window?.Close();
