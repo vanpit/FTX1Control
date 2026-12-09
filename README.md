@@ -140,6 +140,8 @@ With the RF waterfall visible, it and the audio spectrum form a single rounded
 panel with a straight join; audio alone retains all four rounded corners.
 Switching back from a parameter OSD restores the tuning frame height (244 DIP,
 or 384 DIP with RF waterfall); SDR updates keep the parameter frame at 116 DIP.
+SDR connection, waterfall and diagnostic options are available separately in
+**Settings → SDR integration → SDRUno FTX1SpectrumBridge**.
 
 ## HDMI LCD terminal
 

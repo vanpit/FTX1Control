@@ -157,6 +157,8 @@ Widoczny waterfall RF i widmo audio tworzą jeden zaokrąglony panel z prostym
 stykiem; samo widmo audio zachowuje zaokrąglenie wszystkich czterech rogów.
 Powrót z OSD regulacji parametru przywraca wysokość ramki strojenia (244 DIP
 lub 384 DIP z waterfall RF); aktualizacje SDR nie zmieniają wysokości małej ramki (116 DIP).
+Opcje połączenia SDR, wodospadu i diagnostyki znajdują się na osobnej stronie
+**Ustawienia → Integracja z SDR → SDRUno FTX1SpectrumBridge**.
 
 ## Terminal LCD HDMI
 

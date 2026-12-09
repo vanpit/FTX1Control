@@ -93,6 +93,8 @@ public static class LanguageService
         ("SettingsCategoryKeyboardDescription", "Przypisania modyfikatorów i skrótów sterujących.", "Modifier and control shortcut assignments."),
         ("SettingsCategoryOsd", "OSD", "OSD"),
         ("SettingsCategoryOsdDescription", "Ramki i informacje wyświetlane na pulpicie.", "On-screen frames and information."),
+        ("SettingsCategorySdr", "Integracja z SDR", "SDR integration"),
+        ("SettingsCategorySdrDescription", "Konfiguracja mostka SDR i diagnostyka wodospadu RF.", "SDR bridge configuration and RF waterfall diagnostics."),
         ("SettingsCategoryAudio", "Widmo audio", "Audio spectrum"),
         ("SettingsCategoryAudioDescription", "Urządzenie wejściowe, kanał i skalowanie widma FFT.", "Input device, channel and FFT spectrum scaling."),
         ("SettingsCategoryFpga", "Wyświetlacz FPGA", "FPGA display"),

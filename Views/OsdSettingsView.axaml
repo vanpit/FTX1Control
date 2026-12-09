@@ -16,48 +16,6 @@
                                FormatString="0" ShowButtonSpinner="False" AllowSpin="False"
                                Value="{Binding TuningOsdDurationSeconds, Mode=TwoWay}" />
             </Grid>
-            <TextBlock Text="Integracja z SDR" Classes="section-title" />
-            <CheckBox Content="Włącz integrację z SDR"
-                      IsChecked="{Binding SdrSpectrumEnabled, Mode=TwoWay}" />
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="Adres lokalnego nasłuchiwania" VerticalAlignment="Center" />
-                <TextBox Grid.Column="1" Text="{Binding SdrListenAddress, Mode=TwoWay}" />
-            </Grid>
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="Port UDP" VerticalAlignment="Center" />
-                <NumericUpDown Grid.Column="1" Minimum="1" Maximum="65535" Increment="1"
-                               FormatString="0" ShowButtonSpinner="False" AllowSpin="False"
-                               Value="{Binding SdrUdpPort, Mode=TwoWay}" />
-            </Grid>
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="Limit czasu danych (ms)" VerticalAlignment="Center" />
-                <NumericUpDown Grid.Column="1" Minimum="500" Maximum="5000" Increment="100"
-                               FormatString="0" ShowButtonSpinner="False" AllowSpin="False"
-                               Value="{Binding SdrDataTimeoutMilliseconds, Mode=TwoWay}" />
-            </Grid>
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="Szerokość pasma wodospadu" VerticalAlignment="Center" />
-                <ComboBox Grid.Column="1" HorizontalAlignment="Stretch"
-                          ItemsSource="{Binding SdrViewWidthLabels}"
-                          SelectedIndex="{Binding SdrViewWidthIndex, Mode=TwoWay}" />
-            </Grid>
-            <CheckBox Content="Skala częstotliwości absolutna"
-                      IsChecked="{Binding SdrAbsoluteFrequencyScale, Mode=TwoWay}" />
-            <Border Background="#101923" BorderBrush="#40515D" BorderThickness="1"
-                    CornerRadius="6" Padding="12">
-                <StackPanel Spacing="4">
-                    <TextBlock Text="Diagnostyka wodospadu" Classes="section-title" />
-                    <TextBlock Text="{Binding SdrWaterfallVisible, StringFormat='Widoczność: {0}'}" />
-                    <TextBlock Text="{Binding SdrLastValidFrameAgeText, StringFormat='Czas od ostatniej prawidłowej ramki: {0}'}" />
-                    <TextBlock Text="{Binding SdrViewportCoverageText, StringFormat='Pokrycie viewportu: {0}'}" />
-                    <TextBlock Text="{Binding SdrNoiseDbText, StringFormat='Szacowany poziom szumu: {0}'}" />
-                    <TextBlock Text="{Binding SdrPaletteMinimumText, StringFormat='Minimum palety: {0}'}" />
-                    <TextBlock Text="{Binding SdrPaletteMaximumText, StringFormat='Maksimum palety: {0}'}" />
-                    <TextBlock Text="{Binding SdrDynamicRangeText, StringFormat='Zakres dynamiczny: {0}'}" />
-                    <TextBlock Text="{Binding SdrVisibilityChanges, StringFormat='Zmiany widoczności: {0}'}" />
-                    <TextBlock Text="{Binding SdrLastHideReason, StringFormat='Ostatnia przyczyna ukrycia: {0}'}" />
-                </StackPanel>
-            </Border>
         </StackPanel>
     </Border>
 </UserControl>

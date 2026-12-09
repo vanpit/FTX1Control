@@ -4832,6 +4832,94 @@ if (args.Contains("--encoder-modifiers-only"))
     return;
 }
 
+if (args.Contains("--sdr-settings-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-sdr-settings-" + Guid.NewGuid().ToString("N"));
+    var settingsPath = Path.Combine(directory, "sdr.json");
+    var storeType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.SdrSpectrumSettingsStore")!;
+    typeof(MainViewModel).GetField("_sdrSpectrumSettingsStore", PrivateInstance)!
+        .SetValue(model, Activator.CreateInstance(storeType, settingsPath));
+    var window = new SettingsWindow(model);
+    var language = LanguageService.IsEnglish ? 1 : 0;
+    try
+    {
+        window.Show();
+        void Select(string category)
+        {
+            window.FindControl<Button>(category + "Category")!
+                .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+        }
+        SdrSettingsView GetSdrView() =>
+            window.FindControl<ContentPresenter>("SettingsCategoryContent")!.Content as SdrSettingsView
+            ?? throw new InvalidOperationException("The SDR settings page is missing.");
+
+        foreach (var languageIndex in new[] { 0, 1 })
+        {
+            LanguageService.SetLanguage(languageIndex, savePreference: false);
+            Select("Sdr");
+            var title = languageIndex == 0 ? "Integracja z SDR" : "SDR integration";
+            Assert(Equals(window.FindControl<Button>("SdrCategory")!.Content, title)
+                && window.FindControl<Button>("SdrCategory")!.Classes.Contains("selected")
+                && window.FindControl<TextBlock>("CategoryTitle")!.Text == title
+                && ReferenceEquals(GetSdrView().DataContext, model)
+                && GetSdrView().GetVisualDescendants().OfType<TextBlock>()
+                    .Any(text => text.Text == "SDRUno FTX1SpectrumBridge"),
+                "The SDR category did not navigate to the correctly titled and bound bridge page.");
+        }
+
+        var sdr = GetSdrView();
+        var enabled = sdr.FindControl<CheckBox>("SdrSpectrumEnabledCheckBox")!;
+        var absoluteScale = sdr.FindControl<CheckBox>("SdrAbsoluteFrequencyScaleCheckBox")!;
+        enabled.IsChecked = !model.SdrSpectrumEnabled;
+        absoluteScale.IsChecked = !model.SdrAbsoluteFrequencyScale;
+        sdr.FindControl<TextBox>("SdrListenAddressInput")!.Text = "127.0.0.2";
+        sdr.FindControl<NumericUpDown>("SdrUdpPortInput")!.Value = 49234;
+        sdr.FindControl<NumericUpDown>("SdrDataTimeoutInput")!.Value = 1700;
+        sdr.FindControl<ComboBox>("SdrViewWidthComboBox")!.SelectedIndex = 7;
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.SdrSpectrumEnabled == enabled.IsChecked
+            && model.SdrAbsoluteFrequencyScale == absoluteScale.IsChecked
+            && model.SdrListenAddress == "127.0.0.2" && model.SdrUdpPort == 49234
+            && model.SdrDataTimeoutMilliseconds == 1700 && model.SdrViewWidthHz == 24_000,
+            "The moved SDR controls lost their two-way settings bindings.");
+        model.SdrLastHideReason = "SDR settings regression";
+        Dispatcher.UIThread.RunJobs();
+        Assert(sdr.GetVisualDescendants().OfType<TextBlock>()
+            .Any(text => text.Text == "Ostatnia przyczyna ukrycia: SDR settings regression"),
+            "The moved waterfall diagnostics no longer update.");
+
+        Select("Osd");
+        var osd = (OsdSettingsView)window.FindControl<ContentPresenter>("SettingsCategoryContent")!.Content!;
+        Assert(osd.FindControl<CheckBox>("EncoderOsdEnabledCheckBox") is not null
+            && osd.FindControl<CheckBox>("TuningSpectrumEnabledCheckBox") is not null
+            && !osd.GetVisualDescendants().OfType<TextBlock>()
+                .Any(text => text.Text is "Integracja z SDR" or "SDRUno FTX1SpectrumBridge" or "Diagnostyka wodospadu")
+            && !osd.GetVisualDescendants().OfType<CheckBox>()
+                .Any(box => Equals(box.Content, "Włącz integrację z SDRUno")),
+            "The OSD page lost its own controls or retained the moved SDR section.");
+        Select("Sdr");
+        Assert(GetSdrView().FindControl<NumericUpDown>("SdrUdpPortInput")!.Value == 49234
+            && GetSdrView().FindControl<ComboBox>("SdrViewWidthComboBox")!.SelectedIndex == 7,
+            "Switching settings pages reset SDR configuration.");
+        Console.WriteLine("SDR settings navigation, bindings and diagnostics checks passed.");
+    }
+    finally
+    {
+        window.Close();
+        model.Dispose();
+        LanguageService.SetLanguage(language, savePreference: false);
+        if (File.Exists(settingsPath))
+            File.Delete(settingsPath);
+        if (Directory.Exists(directory))
+            Directory.Delete(directory);
+    }
+    return;
+}
+
 if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();

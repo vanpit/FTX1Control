@@ -71,6 +71,8 @@
                                 Tag="Keyboard" Content="{DynamicResource SettingsCategoryKeyboard}" Click="OnCategoryClick" />
                         <Button x:Name="OsdCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Osd}}"
                                 Tag="Osd" Content="{DynamicResource SettingsCategoryOsd}" Click="OnCategoryClick" />
+                        <Button x:Name="SdrCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Sdr}}"
+                                Tag="Sdr" Content="{DynamicResource SettingsCategorySdr}" Click="OnCategoryClick" />
                         <Button x:Name="AudioCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Audio}}"
                                 Tag="Audio" Content="{DynamicResource SettingsCategoryAudio}" Click="OnCategoryClick" />
                         <Button x:Name="FpgaCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Fpga}}"

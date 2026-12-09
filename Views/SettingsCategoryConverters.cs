@@ -20,6 +20,7 @@ public static class SettingsCategoryConverters
     public static SettingsCategoryConverter Encoder { get; } = new("Encoder");
     public static SettingsCategoryConverter Keyboard { get; } = new("Keyboard");
     public static SettingsCategoryConverter Osd { get; } = new("Osd");
+    public static SettingsCategoryConverter Sdr { get; } = new("Sdr");
     public static SettingsCategoryConverter Audio { get; } = new("Audio");
     public static SettingsCategoryConverter Fpga { get; } = new("Fpga");
     public static SettingsCategoryConverter Api { get; } = new("Api");
