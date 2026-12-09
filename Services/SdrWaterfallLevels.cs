@@ -4,10 +4,13 @@ namespace FTX1Control.Services;
 
 internal sealed class SdrWaterfallLevels
 {
+    internal readonly record struct PaletteSnapshot(long Revision, uint[] Colors);
+
     private readonly object _gate = new();
     private readonly int[] _histogram = new int[256];
     private readonly uint[] _palette = CreatePalette();
-    private readonly uint[] _colors = new uint[256];
+    private uint[] _colors = new uint[256];
+    private long _revision;
     private double? _noiseDb;
 
     public bool AutoLevels { get; private set; } = true;
@@ -37,6 +40,12 @@ internal sealed class SdrWaterfallLevels
     {
         lock (_gate)
             return _colors[value];
+    }
+
+    public PaletteSnapshot GetPaletteSnapshot()
+    {
+        lock (_gate)
+            return new PaletteSnapshot(_revision, _colors);
     }
 
     public void Observe(FtxSpectrumFrame frame)
@@ -105,11 +114,14 @@ internal sealed class SdrWaterfallLevels
 
     private void RebuildColors()
     {
+        var colors = new uint[_colors.Length];
         for (var i = 0; i < _colors.Length; i++)
         {
             var normalized = Math.Clamp((ToDb(i) - MinimumDbCore) / (MaximumDbCore - MinimumDbCore), 0, 1);
-            _colors[i] = _palette[(int)Math.Round(normalized * 255)];
+            colors[i] = _palette[(int)Math.Round(normalized * 255)];
         }
+        _colors = colors;
+        _revision++;
     }
 
     private static double ToDb(int value) => -160.0 + value * 128.0 / 255.0;

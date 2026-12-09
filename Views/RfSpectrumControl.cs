@@ -1,29 +1,146 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using Avalonia.Threading;
 using FTX1Control.Services;
 
 namespace FTX1Control.Views;
 
 internal sealed class RfSpectrumControl : Control
 {
+    private readonly DispatcherTimer _renderTimer = new()
+    {
+        Interval = TimeSpan.FromMilliseconds(40)
+    };
     private IReadOnlyList<FtxSpectrumFrame> _history = [];
     private double _viewportCenterHz;
     private double _viewportWidthHz = 10_000;
     private bool _absoluteScale;
+    private double _renderedCenterHz;
+    private double _renderedWidthHz = 10_000;
+    private bool _renderedAbsoluteScale;
+    private bool _hasRenderedBitmap;
     private SdrWaterfallLevels? _levels;
+    private WriteableBitmap? _bitmap;
+    private byte[] _frontPixels = [];
+    private byte[] _rgbaRow = [];
+    private int _pixelWidth;
+    private int _pixelHeight;
+    private bool _dirty;
+    private uint[] _palette = [];
+    private SdrOsdDiagnosticContext? _diagnosticContext;
+    private SdrRasterDiagnostic? _diagnosticRaster;
+    private long _diagnosticSnapshot;
+    private long _diagnosticUpdated;
+    private long _lastRasterStarted;
+    private double _diagnosticDispatchDelayMs;
+
+    internal void SetDiagnosticContext(SdrOsdDiagnosticContext context, long snapshot, double dispatchDelayMs)
+    {
+        _diagnosticContext = context;
+        _diagnosticSnapshot = snapshot;
+        _diagnosticDispatchDelayMs = dispatchDelayMs;
+    }
+
+    public RfSpectrumControl()
+    {
+        _renderTimer.Tick += OnRenderTimerTick;
+    }
 
     internal void Update(IReadOnlyList<FtxSpectrumFrame> history, double viewportCenterHz,
         double viewportWidthHz, bool absoluteScale, SdrWaterfallLevels levels)
     {
         _history = history;
+        if (SdrTimingDiagnostics.Enabled)
+            _diagnosticUpdated = Stopwatch.GetTimestamp();
         _viewportCenterHz = viewportCenterHz;
         _viewportWidthHz = Math.Max(1, viewportWidthHz);
         _absoluteScale = absoluteScale;
         _levels = levels;
+        _palette = levels.GetPaletteSnapshot().Colors;
+        _dirty = true;
+        _renderTimer.Start();
         InvalidateVisual();
+    }
+
+    private static byte[] GeneratePixels(IReadOnlyList<FtxSpectrumFrame> history, double centerHz,
+        double widthHz, int width, int height, uint[] palette)
+    {
+        var pixels = new byte[width * height * 4];
+        GeneratePixelsInPlace(history, centerHz, widthHz, width, height, palette, pixels);
+        return pixels;
+    }
+
+    private static void GeneratePixelsInPlace(IReadOnlyList<FtxSpectrumFrame> history, double centerHz,
+        double widthHz, int width, int height, uint[] palette, byte[] pixels)
+    {
+        for (var offset = 0; offset < pixels.Length; offset += 4)
+        {
+            pixels[offset] = 58;
+            pixels[offset + 1] = 37;
+            pixels[offset + 2] = 16;
+            pixels[offset + 3] = 255;
+        }
+
+        if (history.Count == 0 || palette.Length == 0)
+            return;
+
+        var rows = Math.Min(history.Count, height);
+        var start = history.Count - rows;
+        var yOffset = height - rows;
+        var viewportMin = centerHz - widthHz / 2;
+        var pixelsPerHz = width / widthHz;
+        for (var row = 0; row < rows; row++)
+        {
+            var frame = history[start + row];
+            var binCount = frame.SpectrumData.Length;
+            if (binCount == 0)
+                continue;
+            var binWidth = frame.SampleRateHz / (double)frame.FftSize;
+            var packetMin = (double)frame.CenterFrequencyHz - (binCount / 2d) * binWidth;
+            var y0 = yOffset + row;
+            var y1 = y0 + 1;
+
+            var xStart = (int)Math.Floor((packetMin - viewportMin) * pixelsPerHz);
+            var xEnd = (int)Math.Ceiling(((double)frame.CenterFrequencyHz + (binCount / 2d) * binWidth - viewportMin) * pixelsPerHz);
+            xStart = Math.Clamp(xStart, 0, width);
+            xEnd = Math.Clamp(xEnd, 0, width);
+
+            for (var x = xStart; x < xEnd; x++)
+            {
+                var pixelFrequency0 = viewportMin + x / pixelsPerHz;
+                var pixelFrequency1 = viewportMin + (x + 1) / pixelsPerHz;
+                var binStart = (int)Math.Floor((pixelFrequency0 - packetMin) / binWidth);
+                var binEnd = (int)Math.Ceiling((pixelFrequency1 - packetMin) / binWidth);
+                binStart = Math.Clamp(binStart, 0, binCount);
+                binEnd = Math.Clamp(binEnd, 0, binCount);
+                if (binStart >= binEnd)
+                    continue;
+
+                byte maximum = frame.SpectrumData[binStart];
+                for (var b = binStart + 1; b < binEnd; b++)
+                    if (frame.SpectrumData[b] > maximum)
+                        maximum = frame.SpectrumData[b];
+                var packed = palette[maximum];
+                var blue = (byte)(packed & 0xff);
+                var green = (byte)((packed >> 8) & 0xff);
+                var red = (byte)((packed >> 16) & 0xff);
+                for (var py = y0; py < y1 && py < height; py++)
+                {
+                    var offset = (py * width + x) * 4;
+                    pixels[offset] = blue;
+                    pixels[offset + 1] = green;
+                    pixels[offset + 2] = red;
+                    pixels[offset + 3] = 255;
+                }
+            }
+        }
     }
 
     public override void Render(DrawingContext context)
@@ -39,46 +156,18 @@ internal sealed class RfSpectrumControl : Control
         var bottom = bounds.Height - scaleHeight;
         var width = Math.Max(1, right - left);
         var height = Math.Max(1, bottom - top);
-        var viewportMin = _viewportCenterHz - _viewportWidthHz / 2;
-        var viewportMax = _viewportCenterHz + _viewportWidthHz / 2;
 
         context.DrawRectangle(new SolidColorBrush(Color.Parse("#FF10253A")), null,
             new Rect(0, 0, bounds.Width, bounds.Height));
 
-        if (_history.Count > 0)
+        EnsureBitmap();
+        if (_bitmap is not null && _hasRenderedBitmap)
         {
-            var rows = (int)Math.Min(_history.Count, Math.Max(1, Math.Ceiling(height)));
-            var start = Math.Max(0, _history.Count - rows);
-            for (var row = 0; row < rows; row++)
-            {
-                var frame = _history[start + row];
-                var binCount = frame.SpectrumData.Length;
-                if (binCount == 0)
-                    continue;
-                var binWidth = frame.SampleRateHz / (double)frame.FftSize;
-                var packetMin = frame.CenterFrequencyHz - (binCount / 2d) * binWidth;
-                var packetMax = packetMin + binCount * binWidth;
-                if (packetMax < viewportMin || packetMin > viewportMax)
-                    continue;
-
-                var y = top + height * row / Math.Max(1, rows - 1);
-                var rowHeight = Math.Max(1, height / rows);
-                for (var i = 0; i < binCount; i++)
-                {
-                    var binFrequency = packetMin + i * binWidth;
-                    if (binFrequency < viewportMin || binFrequency > viewportMax)
-                        continue;
-                    var x = left + width * (binFrequency - viewportMin) / _viewportWidthHz;
-                    var nextX = left + width * (binFrequency + binWidth - viewportMin) / _viewportWidthHz;
-                    var packed = _levels?.ColorFor(frame.SpectrumData[i]) ?? 0xff000000u;
-                    var color = Color.FromRgb(
-                        (byte)((packed >> 16) & 0xff),
-                        (byte)((packed >> 8) & 0xff),
-                        (byte)(packed & 0xff));
-                    context.DrawRectangle(new SolidColorBrush(color), null,
-                        new Rect(x, y, Math.Max(1, nextX - x), rowHeight));
-                }
-            }
+            context.DrawImage(_bitmap,
+                new Rect(0, 0, _bitmap.PixelSize.Width, _bitmap.PixelSize.Height),
+                new Rect(left, top, width, height));
+            if (SdrTimingDiagnostics.Enabled && _diagnosticRaster is { } raster)
+                SdrTimingDiagnostics.Draw(raster, left, top, width, height, left + width * 0.5);
         }
 
         var gridPen = new Pen(new SolidColorBrush(Color.FromArgb(32, 85, 106, 127)), 1);
@@ -97,9 +186,12 @@ internal sealed class RfSpectrumControl : Control
         {
             var ratio = i / 4d;
             var x = left + width * ratio;
-            var text = _absoluteScale
-                ? ((_viewportCenterHz - _viewportWidthHz / 2 + _viewportWidthHz * ratio) / 1_000_000d).ToString("0.000")
-                : ((-0.5d + ratio) * _viewportWidthHz / 1000d).ToString("+0.##;-0.##;0") + " kHz";
+            var centerHz = _hasRenderedBitmap ? _renderedCenterHz : _viewportCenterHz;
+            var widthHz = _hasRenderedBitmap ? _renderedWidthHz : _viewportWidthHz;
+            var absoluteScale = _hasRenderedBitmap ? _renderedAbsoluteScale : _absoluteScale;
+            var text = absoluteScale
+                ? ((centerHz - widthHz / 2 + widthHz * ratio) / 1_000_000d).ToString("0.000")
+                : ((-0.5d + ratio) * widthHz / 1000d).ToString("+0.##;-0.##;0") + " kHz";
             var formatted = new FormattedText(text,
                 System.Globalization.CultureInfo.CurrentCulture,
                 FlowDirection.LeftToRight, Typeface.Default, 10, textBrush);
@@ -108,33 +200,117 @@ internal sealed class RfSpectrumControl : Control
         }
     }
 
-    private static Color GetPaletteColor(double intensity)
+    private void EnsureBitmap()
     {
-        intensity = Math.Clamp(intensity, 0, 1);
-        var stops = new[]
+        var scaling = Math.Max(1, TopLevel.GetTopLevel(this)?.RenderScaling ?? 1);
+        var pixelWidth = Math.Max(1, (int)Math.Ceiling((Bounds.Width - 16) * scaling));
+        var pixelHeight = Math.Max(1, (int)Math.Ceiling((Bounds.Height - 24) * scaling));
+        if (_bitmap is not null && _pixelWidth == pixelWidth && _pixelHeight == pixelHeight)
+            return;
+        _bitmap?.Dispose();
+        _hasRenderedBitmap = false;
+        _pixelWidth = pixelWidth;
+        _pixelHeight = pixelHeight;
+        _frontPixels = new byte[pixelWidth * pixelHeight * 4];
+        _bitmap = new WriteableBitmap(
+            new PixelSize(pixelWidth, pixelHeight),
+            new Vector(96 * scaling, 96 * scaling),
+            PixelFormat.Bgra8888,
+            AlphaFormat.Opaque);
+        _dirty = true;
+    }
+
+    private void OnRenderTimerTick(object? sender, EventArgs e)
+    {
+        if (!IsVisible)
         {
-            (0.00, Color.FromRgb(0, 0, 0)),
-            (0.18, Color.FromRgb(7, 19, 55)),
-            (0.36, Color.FromRgb(23, 75, 187)),
-            (0.53, Color.FromRgb(0, 200, 221)),
-            (0.68, Color.FromRgb(77, 217, 91)),
-            (0.82, Color.FromRgb(255, 228, 49)),
-            (0.94, Color.FromRgb(255, 70, 28)),
-            (1.00, Color.FromRgb(255, 255, 255))
-        };
-        for (var i = 1; i < stops.Length; i++)
+            _renderTimer.Stop();
+            return;
+        }
+        if (!_dirty)
+            return;
+
+        EnsureBitmap();
+        if (_levels is not null)
+            _palette = _levels.GetPaletteSnapshot().Colors;
+        var rasterStarted = SdrTimingDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
+        GeneratePixelsInPlace(_history, _viewportCenterHz, _viewportWidthHz,
+            _pixelWidth, _pixelHeight, _palette, _frontPixels);
+        var rasterFinished = SdrTimingDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
+        if (CopyPixelsToBitmap())
         {
-            if (intensity <= stops[i].Item1)
+            if (SdrTimingDiagnostics.Enabled && _history.Count > 0
+                && _history[^1].DiagnosticTiming is not null)
             {
-                var (startValue, startColor) = stops[i - 1];
-                var (endValue, endColor) = stops[i];
-                var t = (intensity - startValue) / (endValue - startValue);
-                return Color.FromRgb(
-                    (byte)Math.Round(startColor.R + (endColor.R - startColor.R) * t),
-                    (byte)Math.Round(startColor.G + (endColor.G - startColor.G) * t),
-                    (byte)Math.Round(startColor.B + (endColor.B - startColor.B) * t));
+                var copied = Stopwatch.GetTimestamp();
+                var interval = _lastRasterStarted == 0 ? double.NaN
+                    : Stopwatch.GetElapsedTime(_lastRasterStarted, rasterStarted).TotalMilliseconds;
+                _diagnosticRaster = new SdrRasterDiagnostic(_history[^1], _diagnosticContext,
+                    _viewportCenterHz, _viewportCenterHz, _viewportWidthHz, _pixelWidth, _pixelHeight,
+                    _history.Count, Math.Max(0, _history.Count - _pixelHeight),
+                    _diagnosticSnapshot, _diagnosticUpdated, rasterStarted, rasterFinished, copied,
+                    _diagnosticDispatchDelayMs, interval);
+                SdrTimingDiagnostics.Rasterized(_diagnosticRaster);
+                _lastRasterStarted = rasterStarted;
+            }
+            else
+                _diagnosticRaster = null;
+            _renderedCenterHz = _viewportCenterHz;
+            _renderedWidthHz = _viewportWidthHz;
+            _renderedAbsoluteScale = _absoluteScale;
+            _hasRenderedBitmap = true;
+            _dirty = false;
+        }
+        InvalidateVisual();
+    }
+
+    private bool CopyPixelsToBitmap()
+    {
+        if (_bitmap is null || _frontPixels.Length == 0)
+            return false;
+        using var framebuffer = _bitmap.Lock();
+
+        var bytesPerPixel = _pixelWidth * 4;
+        if (framebuffer.Size != new PixelSize(_pixelWidth, _pixelHeight)
+            || framebuffer.RowBytes < bytesPerPixel
+            || (framebuffer.AlphaFormat != AlphaFormat.Opaque
+                && framebuffer.AlphaFormat != AlphaFormat.Premul)
+            || (framebuffer.Format != PixelFormat.Bgra8888
+                && framebuffer.Format != PixelFormat.Rgba8888))
+        {
+            Trace.TraceWarning(
+                $"RF raster framebuffer mismatch: requested={_pixelWidth}x{_pixelHeight}, "
+                + $"size={framebuffer.Size}, rowBytes={framebuffer.RowBytes}, "
+                + $"expectedRowBytes={bytesPerPixel}, format={framebuffer.Format}, "
+                + $"alpha={framebuffer.AlphaFormat}");
+            return false;
+        }
+
+        var rgbaSource = framebuffer.Format == PixelFormat.Rgba8888;
+        if (rgbaSource && _rgbaRow.Length != bytesPerPixel)
+            _rgbaRow = new byte[bytesPerPixel];
+        for (var y = 0; y < _pixelHeight; y++)
+        {
+            var source = y * _pixelWidth * 4;
+            var destination = framebuffer.Address + y * framebuffer.RowBytes;
+            if (!rgbaSource)
+            {
+                Marshal.Copy(_frontPixels, source, destination, bytesPerPixel);
+            }
+            else
+            {
+                for (var i = 0; i < bytesPerPixel; i += 4)
+                {
+                    var sourceOffset = source + i;
+                    _rgbaRow[i] = _frontPixels[sourceOffset + 2];
+                    _rgbaRow[i + 1] = _frontPixels[sourceOffset + 1];
+                    _rgbaRow[i + 2] = _frontPixels[sourceOffset];
+                    _rgbaRow[i + 3] = _frontPixels[sourceOffset + 3];
+                }
+                Marshal.Copy(_rgbaRow, 0, destination, bytesPerPixel);
             }
         }
-        return stops[^1].Item2;
+        return true;
     }
+
 }

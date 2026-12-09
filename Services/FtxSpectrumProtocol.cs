@@ -13,7 +13,10 @@ internal readonly record struct FtxSpectrumFrame(
     uint SampleRateHz,
     ushort FftSize,
     byte[] SpectrumData,
-    bool FrequencyTrusted);
+    bool FrequencyTrusted)
+{
+    internal SdrFrameTiming? DiagnosticTiming { get; init; }
+}
 
 internal static class FtxSpectrumProtocol
 {

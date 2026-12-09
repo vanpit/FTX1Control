@@ -143,9 +143,6 @@ internal sealed partial class EncoderOsdWindow : Window
         ContourText.Foreground = GetFilterValueBrush(content.ActiveFilterParameter == "filter.contour");
         Spectrum.UpdateOverlay(content.ModeCode, filters);
         Spectrum.SetAudioStatus(_spectrumStatus);
-        Trace.TraceInformation(
-            $"OSD geometry refresh: X={Position.X}; Y={Position.Y}; width={Width}; height={Height}; "
-            + $"rfVisible={RfSpectrumBorder.IsVisible}; audioBounds={Spectrum.Bounds.Width}x{Spectrum.Bounds.Height}");
     }
 
     internal void SetRfSpectrumVisible(bool visible)
@@ -169,6 +166,9 @@ internal sealed partial class EncoderOsdWindow : Window
     {
         RfSpectrum.Update(history, viewportCenterHz, viewportWidthHz, absoluteScale, levels);
     }
+
+    internal void SetRfDiagnosticContext(SdrOsdDiagnosticContext context, long snapshot, double dispatchDelayMs) =>
+        RfSpectrum.SetDiagnosticContext(context, snapshot, dispatchDelayMs);
 
     private static IBrush GetFilterValueBrush(bool active) =>
         new SolidColorBrush(Color.Parse(active ? "#8ECFF5" : "#F5F8FC"));

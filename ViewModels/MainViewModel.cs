@@ -5802,6 +5802,13 @@ public partial class MainViewModel : ViewModelBase
             && ReferenceEquals(active.Connection, _catOperationsCancellation) ? active.FrequencyHz
         : vfo == 0 ? _mainFrequencyHz : _subFrequencyHz;
 
+    internal (int? Vfo, int? ConfirmedHz, int? RequestedHz) GetSdrDiagnosticFrequency()
+    {
+        var vfo = TransmitVfo;
+        return (vfo, vfo == 0 ? _mainFrequencyHz : vfo == 1 ? _subFrequencyHz : null,
+            vfo is 0 or 1 ? GetRequestedFrequency(vfo.Value) : null);
+    }
+
     private bool IsActiveEncoderFrequencyChange(int vfo, int receivedFrequency)
     {
         if (_pendingFrequencyChange is { IsEncoder: true, Vfo: var pendingVfo, FrequencyHz: var pendingFrequency }
@@ -6038,7 +6045,7 @@ public partial class MainViewModel : ViewModelBase
         var isTuning = isFilterOverride || overrideFunction is null
             && action is EncoderAction.Normal or EncoderAction.Slow or EncoderAction.Fine or EncoderAction.Fast;
         var osdVfo = TransmitVfo;
-        var frequency = osdVfo == 0 ? _mainFrequencyHz : osdVfo == 1 ? _subFrequencyHz : null;
+        var frequency = osdVfo is 0 or 1 ? GetRequestedFrequency(osdVfo.Value) : null;
         var mode = osdVfo == 0 ? _mainModeCode : osdVfo == 1 ? _subModeCode : null;
         var isTuningLocked = isTuning && !isFilterOverride && DisableEncoderTuningForDataU
             && mode == 'C';

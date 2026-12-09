@@ -19,6 +19,22 @@ OmniRig.
 > **Prace w toku:** Projekt jest aktywnie rozwijany. Funkcje i sposób działania
 > mogą się zmieniać.
 
+## Tymczasowa diagnostyka SDR
+
+Aby zbadać czas przetwarzania RF, uruchom aplikację z PowerShella ze zmienną
+`FTX1_SDR_DIAGNOSTICS` wskazującą nowy katalog z prawem zapisu. Przy włączonej
+integracji SDR pierwsza narysowana bitmapa RF zapisuje `frame.ftxs`,
+`history-spectrum.bin` i `snapshot.json`; `timing.log` jest aktualizowany raz
+na sekundę, także podczas zatrzymania renderowania. Ustaw częstotliwość radia
+przed otwarciem OSD strojenia, aby zapisać właściwą ramkę. Pliki zawierają
+odebrane widmo i częstotliwości.
+
+Sekwencja wyświetlona oznacza ramkę przekazaną do `DrawImage`, a nie moment
+fizycznego wyświetlenia na ekranie. Plugin tworzy `TimestampUs` na podstawie
+zegara systemowego i okna FFT; nie jest to czas wysłania datagramu i nie można
+go bezpośrednio porównywać z licznikami Stopwatch. Usuń zmienną środowiskową,
+aby wyłączyć tę tymczasową diagnostykę przy następnym uruchomieniu.
+
 ## Zrzut ekranu
 
 ![Panel FTX-1 CAT Control](screenshots/ftx1-control-20261203.png)

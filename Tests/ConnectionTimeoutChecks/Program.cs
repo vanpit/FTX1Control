@@ -1,4 +1,5 @@
 using System;
+using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -8,6 +9,7 @@ using System.Linq.Expressions;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -23,6 +25,8 @@ using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using NAudio.Wave;
@@ -57,6 +61,269 @@ static object CreateOsdContent(Type assemblyType, string functionName, string va
             filters, isFilterOverride, activeFilterParameter, filterOverrideEnded,
             encoderAction, encoderOverrideFunction, isTuningLocked
         })!;
+}
+
+if (args.Contains("--sdr-dpi-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseSkia()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+    var controlType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Views.RfSpectrumControl")!;
+    var presentationErrors = new List<string>();
+    foreach (var scale in new[] { 1d, 1.25d, 1.5d, 2d })
+    {
+        var control = (Control)Activator.CreateInstance(controlType, nonPublic: true)!;
+        var window = new Window { Width = 216, Height = 124, Content = control };
+        try
+        {
+            window.Show();
+            window.SetRenderScaling(scale);
+            window.UpdateLayout();
+            Assert(window.RenderScaling == scale && control.Bounds.Width == 216 && control.Bounds.Height == 124,
+                $"Headless RF test window has incorrect geometry at {scale:P0}.");
+            controlType.GetMethod("EnsureBitmap", PrivateInstance)!.Invoke(control, null);
+            var pixelWidth = (int)controlType.GetField("_pixelWidth", PrivateInstance)!.GetValue(control)!;
+            var pixelHeight = (int)controlType.GetField("_pixelHeight", PrivateInstance)!.GetValue(control)!;
+            Assert(pixelWidth == 200 * scale && pixelHeight == 100 * scale,
+                $"RF bitmap dimensions are incorrect at {scale:P0}.");
+            var pixels = (byte[])controlType.GetField("_frontPixels", PrivateInstance)!.GetValue(control)!;
+            var center = pixelWidth / 2;
+            var radius = (int)(4 * scale);
+            for (var y = 0; y < pixelHeight; y++)
+            for (var x = 0; x < pixelWidth; x++)
+            {
+                var offset = (y * pixelWidth + x) * 4;
+                pixels[offset + 1] = y < pixelHeight - 1 && Math.Abs(x - center) <= radius ? (byte)255 : (byte)0;
+                pixels[offset + 2] = y == pixelHeight - 1 ? (byte)255 : (byte)0;
+                pixels[offset + 3] = 255;
+            }
+            Assert((bool)controlType.GetMethod("CopyPixelsToBitmap", PrivateInstance)!.Invoke(control, null)!,
+                "Could not copy the synthetic RF test bitmap.");
+            controlType.GetField("_hasRenderedBitmap", PrivateInstance)!.SetValue(control, true);
+            var size = new PixelSize((int)(216 * scale), (int)(124 * scale));
+            control.InvalidateVisual();
+            using var displayed = window.CaptureRenderedFrame()
+                ?? throw new InvalidOperationException("The headless window did not present an RF frame.");
+            Assert(displayed.PixelSize == size, $"Incorrect presented window dimensions at {scale:P0}.");
+            using var copy = new WriteableBitmap(size, new Vector(96, 96),
+                PixelFormat.Bgra8888, AlphaFormat.Premul);
+            using var framebuffer = copy.Lock();
+            displayed.CopyPixels(framebuffer);
+            var image = new byte[framebuffer.RowBytes * size.Height];
+            Marshal.Copy(framebuffer.Address, image, 0, image.Length);
+            var left = (int)(8 * scale);
+            var row = (int)(40 * scale);
+            var greenPositions = Enumerable.Range(0, pixelWidth).Where(x =>
+            {
+                var offset = row * framebuffer.RowBytes + (left + x) * 4;
+                return image[offset + 1] > 200 && image[offset + 2] < 60 && image[offset] < 60;
+            }).ToArray();
+            if (!(greenPositions.Length >= 2
+                && Math.Abs((greenPositions[0] + greenPositions[^1]) / 2d - center) <= 1.5 * scale
+                && greenPositions[0] >= center - 6 * scale && greenPositions[^1] <= center + 6 * scale))
+                presentationErrors.Add($"Rendered RF center marker moved at {scale:P0}: expected {center}, "
+                    + $"green range {string.Join(",", greenPositions)}.");
+            var bottomOffset = (pixelHeight - 1) * framebuffer.RowBytes
+                + (left + (int)(pixelWidth * 0.36)) * 4;
+            if (!(image[bottomOffset + 2] > 180 && image[bottomOffset + 1] < 80 && image[bottomOffset] < 80))
+                presentationErrors.Add($"The last physical bitmap row was not presented at {scale:P0}: "
+                    + $"BGRA={image[bottomOffset]},{image[bottomOffset + 1]},{image[bottomOffset + 2]},{image[bottomOffset + 3]}.");
+            Console.WriteLine($"RF DrawImage checked at {scale:P0}.");
+        }
+        finally
+        {
+            window.Close();
+        }
+    }
+    Assert(presentationErrors.Count == 0, string.Join(Environment.NewLine, presentationErrors));
+    return;
+}
+
+if (args.Contains("--sdr-timing-only"))
+{
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-sdr-timing-" + Guid.NewGuid().ToString("N"));
+    Environment.SetEnvironmentVariable("FTX1_SDR_DIAGNOSTICS", directory);
+    AppBuilder.Configure<FTX1Control.App>().UseSkia()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+    var assembly = typeof(MainViewModel).Assembly;
+    var serviceType = assembly.GetType("FTX1Control.Services.SdrSpectrumService")!;
+    var settingsType = assembly.GetType("FTX1Control.Services.SdrSpectrumSettings")!;
+    using var reservation = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    var port = ((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
+    reservation.Close();
+    var service = Activator.CreateInstance(serviceType)!;
+    try
+    {
+        var settings = Activator.CreateInstance(settingsType, new object[]
+        {
+            true, "127.0.0.1", port, 2000, 10_000, 120, 8, 25,
+            true, 60, 10, -120d, -40d, true, true, false
+        })!;
+        serviceType.GetMethod("Configure")!.Invoke(service, new[] { settings });
+        for (var i = 0; i < 100 && !(bool)serviceType.GetProperty("IsListening")!.GetValue(service)!; i++)
+            Thread.Sleep(10);
+        Assert((bool)serviceType.GetProperty("IsListening")!.GetValue(service)!, "Diagnostic UDP listener failed.");
+        var datagram = new byte[40 + 2048];
+        "FTXS"u8.CopyTo(datagram);
+        BinaryPrimitives.WriteUInt16LittleEndian(datagram.AsSpan(4), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(datagram.AsSpan(6), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(datagram.AsSpan(8), 42);
+        BinaryPrimitives.WriteUInt32LittleEndian(datagram.AsSpan(12), 7);
+        BinaryPrimitives.WriteUInt64LittleEndian(datagram.AsSpan(16), 123456);
+        BinaryPrimitives.WriteUInt64LittleEndian(datagram.AsSpan(24), 14_151_500);
+        BinaryPrimitives.WriteUInt32LittleEndian(datagram.AsSpan(32), 388888);
+        BinaryPrimitives.WriteUInt16LittleEndian(datagram.AsSpan(36), 16384);
+        BinaryPrimitives.WriteUInt16LittleEndian(datagram.AsSpan(38), 2048);
+        datagram[40 + 1066] = 255;
+        using var sender = new UdpClient();
+        sender.Send(datagram, datagram.Length, new IPEndPoint(IPAddress.Loopback, port));
+        var getHistory = serviceType.GetMethod("GetHistory")!;
+        Array history = Array.Empty<object>();
+        for (var i = 0; i < 100; i++)
+        {
+            history = (Array)getHistory.Invoke(service, null)!;
+            if (history.Length != 0) break;
+            Thread.Sleep(10);
+        }
+        Assert(history.Length == 1, "Diagnostic frame was not stored in history.");
+        var snapshotTime = Stopwatch.GetTimestamp();
+        var controlType = assembly.GetType("FTX1Control.Views.RfSpectrumControl")!;
+        var control = (Control)Activator.CreateInstance(controlType, nonPublic: true)!;
+        control.Measure(new Size(1016, 200));
+        control.Arrange(new Rect(0, 0, 1016, 200));
+        var contextType = assembly.GetType("FTX1Control.Services.SdrOsdDiagnosticContext")!;
+        var context = Activator.CreateInstance(contextType, new object?[] { "14.151 500 MHz", 0, 14_151_500, 14_151_500 })!;
+        controlType.GetMethod("SetDiagnosticContext", PrivateInstance)!
+            .Invoke(control, new object[] { context, snapshotTime, 2d });
+        controlType.GetMethod("Update", PrivateInstance)!.Invoke(control, new object[]
+        {
+            history, 14_151_500d, 10_000d, false, serviceType.GetProperty("Levels")!.GetValue(service)!
+        });
+        controlType.GetMethod("OnRenderTimerTick", PrivateInstance)!.Invoke(control, new object?[] { null, EventArgs.Empty });
+        using var image = new RenderTargetBitmap(new PixelSize(1016, 200));
+        image.Render(control);
+        for (var i = 0; i < 300 && !File.Exists(Path.Combine(directory, "timing.log")); i++)
+            Thread.Sleep(10);
+        Assert(File.ReadAllBytes(Path.Combine(directory, "frame.ftxs")).SequenceEqual(datagram)
+            && File.ReadAllBytes(Path.Combine(directory, "history-spectrum.bin")).SequenceEqual(datagram.AsSpan(40).ToArray()),
+            "Diagnostic datagram and stored spectrum do not describe the same frame.");
+        using var json = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "snapshot.json")));
+        var root = json.RootElement;
+        Assert(root.GetProperty("SequenceNumber").GetUInt32() == 42
+            && root.GetProperty("PeakBin").GetInt32() == 1066
+            && root.GetProperty("RasterCenterHz").GetDouble() == 14_151_500
+            && root.GetProperty("Osd").GetProperty("ConfirmedHz").GetInt32() == 14_151_500
+            && root.GetProperty("Received").GetInt64() <= root.GetProperty("Parsed").GetInt64()
+            && root.GetProperty("Parsed").GetInt64() <= root.GetProperty("Stored").GetInt64()
+            && root.GetProperty("Stored").GetInt64() <= root.GetProperty("Snapshot").GetInt64()
+            && root.GetProperty("Started").GetInt64() <= root.GetProperty("Finished").GetInt64()
+            && root.GetProperty("Copied").GetInt64() <= root.GetProperty("DrawImageTimestamp").GetInt64(),
+            "Diagnostic snapshot did not preserve the frame, viewport, or stage ordering.");
+        var log = File.ReadAllText(Path.Combine(directory, "timing.log"));
+        Assert(log.Contains("LatestReceivedSequence=42") && log.Contains("LatestDisplayedSequence=42")
+            && log.Contains("DispatcherDelayMs=") && log.Contains("PendingRfUpdates="),
+            "Diagnostic timing log lacks matching sequence or timing fields.");
+        var rasterField = controlType.GetField("_diagnosticRaster", PrivateInstance)!;
+        var pixelsField = controlType.GetField("_frontPixels", PrivateInstance)!;
+        var levels = serviceType.GetProperty("Levels")!.GetValue(service)!;
+        var colorFor = levels.GetType().GetMethod("ColorFor")!;
+        using var loopCancellation = new CancellationTokenSource();
+        var streamTest = Task.Run(async () =>
+        {
+            try
+            {
+                uint sequence = 42;
+                foreach (var width in new[] { 4000, 10_000, 24_000, 48_000 })
+                {
+                    var observed = new HashSet<uint>();
+                    double center = 14_151_500;
+                    for (var n = 0; n < 24; n++)
+                    {
+                        sequence++;
+                        BinaryPrimitives.WriteUInt32LittleEndian(datagram.AsSpan(8), sequence);
+                        datagram.AsSpan(40).Clear();
+                        if (n % 3 != 0)
+                            datagram[40 + (n % 2 == 0 ? 986 : 1066)] = 255;
+                        sender.Send(datagram, datagram.Length, new IPEndPoint(IPAddress.Loopback, port));
+                        for (var attempt = 0; attempt < 100; attempt++)
+                        {
+                            history = (Array)getHistory.Invoke(service, null)!;
+                            var latest = history.GetValue(history.Length - 1)!;
+                            var latestSequence = (uint)latest.GetType().GetProperty("SequenceNumber")!.GetValue(latest)!;
+                            if (latestSequence == sequence) break;
+                            await Task.Delay(1);
+                            Assert(attempt < 99, "Test UDP stream was not received in time.");
+                        }
+                        center = 14_151_500 + (n % 2 == 0 ? -200 : 200);
+                        await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            controlType.GetMethod("SetDiagnosticContext", PrivateInstance)!
+                                .Invoke(control, new object[] { context, Stopwatch.GetTimestamp(), 0d });
+                            controlType.GetMethod("Update", PrivateInstance)!.Invoke(control, new object[]
+                                { history, center, (double)width, false, levels });
+                            if (rasterField.GetValue(control) is { } raster)
+                            {
+                                var frame = raster.GetType().GetProperty("Frame")!.GetValue(raster)!;
+                                observed.Add((uint)frame.GetType().GetProperty("SequenceNumber")!.GetValue(frame)!);
+                            }
+                        });
+                        await Task.Delay(20);
+                    }
+                    await Task.Delay(150);
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        var finalRaster = rasterField.GetValue(control)!;
+                        var frame = finalRaster.GetType().GetProperty("Frame")!.GetValue(finalRaster)!;
+                        Assert(observed.Count >= 3
+                            && (uint)frame.GetType().GetProperty("SequenceNumber")!.GetValue(frame)! == sequence
+                            && (double)finalRaster.GetType().GetProperty("CenterHz")!.GetValue(finalRaster)! == center,
+                            $"Raster timer did not keep up with the latest frame and viewport at {width} Hz.");
+                        var timing = frame.GetType().GetProperty("DiagnosticTiming", PrivateInstance)!.GetValue(frame)!;
+                        var received = (long)timing.GetType().GetProperty("Received", PrivateInstance)!.GetValue(timing)!;
+                        var finished = (long)finalRaster.GetType().GetProperty("Finished")!.GetValue(finalRaster)!;
+                        Console.WriteLine($"Synthetic UDP receive-to-raster latency at {width} Hz: "
+                            + $"{Stopwatch.GetElapsedTime(received, finished).TotalMilliseconds:F2} ms.");
+                        var pixelWidth = (int)finalRaster.GetType().GetProperty("PixelWidth")!.GetValue(finalRaster)!;
+                        var pixelHeight = (int)finalRaster.GetType().GetProperty("PixelHeight")!.GetValue(finalRaster)!;
+                        var pixels = (byte[])pixelsField.GetValue(control)!;
+                        var peakHz = 14_151_500 + 42 * 388888d / 16384;
+                        var expectedX = (int)((peakHz - (center - width / 2d)) / width * pixelWidth);
+                        var peakColor = (uint)colorFor.Invoke(levels, new object[] { (byte)255 })!;
+                        Assert(Enumerable.Range(Math.Max(0, expectedX - 2), 5).Any(x =>
+                            x < pixelWidth && BitConverter.ToUInt32(pixels, ((pixelHeight - 1) * pixelWidth + x) * 4) == peakColor),
+                            $"The latest signal was not present at the expected bottom-row pixel for {width} Hz.");
+                    });
+                }
+            }
+            finally
+            {
+                loopCancellation.Cancel();
+            }
+        });
+        Dispatcher.UIThread.MainLoop(loopCancellation.Token);
+        streamTest.GetAwaiter().GetResult();
+        Thread.Sleep(1200);
+        var watchdogLog = File.ReadLines(Path.Combine(directory, "timing.log")).Last();
+        Assert(watchdogLog.Contains("LatestReceivedSequence=138")
+            && watchdogLog.Contains("LatestRasterizedSequence=138")
+            && watchdogLog.Contains("LatestDisplayedSequence=42"),
+            "The diagnostic watchdog did not distinguish a new raster from a stalled DrawImage.");
+        Console.WriteLine("SDR UDP-to-DrawImage diagnostic snapshot check passed.");
+    }
+    finally
+    {
+        ((IDisposable)service).Dispose();
+        Environment.SetEnvironmentVariable("FTX1_SDR_DIAGNOSTICS", null);
+        if (Directory.Exists(directory))
+        {
+            foreach (var name in new[] { "frame.ftxs", "history-spectrum.bin", "snapshot.json", "timing.log" })
+            {
+                var path = Path.Combine(directory, name);
+                if (File.Exists(path)) File.Delete(path);
+            }
+            Directory.Delete(directory);
+        }
+    }
+    return;
 }
 
 if (args.Contains("--sdr-only"))
@@ -110,6 +377,48 @@ if (args.Contains("--sdr-only"))
         Assert(palette[indices[i]] == expected[i],
             $"SDR palette mismatch at LUT index {indices[i]}: actual=0x{palette[indices[i]]:X8}, expected=0x{expected[i]:X8}.");
 
+    using (var bitmap = new WriteableBitmap(
+        new PixelSize(6, 1), new Vector(96, 96),
+        PixelFormat.Bgra8888, AlphaFormat.Opaque))
+    {
+        var known = new byte[]
+        {
+            0, 0, 0, 255,
+            55, 19, 7, 255,
+            221, 200, 0, 255,
+            32, 70, 255, 255,
+            91, 217, 77, 255,
+            255, 255, 255, 255
+        };
+        using (var framebuffer = bitmap.Lock())
+        {
+            var pixels = new byte[framebuffer.RowBytes];
+            known.CopyTo(pixels, 0);
+            if (framebuffer.Format == PixelFormat.Rgba8888)
+            {
+                for (var i = 0; i < 24; i += 4)
+                {
+                    (pixels[i], pixels[i + 2]) = (pixels[i + 2], pixels[i]);
+                }
+            }
+            Marshal.Copy(pixels, 0, framebuffer.Address, Math.Min(pixels.Length, framebuffer.RowBytes));
+        }
+        using (var framebuffer = bitmap.Lock())
+        {
+            var pixels = new byte[framebuffer.RowBytes];
+            Marshal.Copy(framebuffer.Address, pixels, 0, Math.Min(pixels.Length, framebuffer.RowBytes));
+            Assert(pixels.Length >= 24, "WriteableBitmap known-color test buffer was too small.");
+            if (framebuffer.Format == PixelFormat.Bgra8888)
+            {
+                Assert(pixels[4] == 55 && pixels[5] == 19 && pixels[6] == 7,
+                    "BGRA8888 presentation changed the known navy-blue channel order.");
+                Assert(pixels[20] == 255 && pixels[21] == 255 && pixels[22] == 255,
+                    "BGRA8888 presentation changed known white pixels.");
+            }
+        }
+        Console.WriteLine("WriteableBitmap known-color presentation check passed.");
+    }
+
     var protocolType = assembly.GetType("FTX1Control.Services.FtxSpectrumProtocol")!;
     var datagram = new byte[42];
     datagram[0] = (byte)'F';
@@ -149,10 +458,217 @@ if (args.Contains("--sdr-only"))
     var rfUpdateStart = rfSource.IndexOf("internal void Update(", StringComparison.Ordinal);
     var rfRenderStart = rfSource.IndexOf("public override void Render(", rfUpdateStart, StringComparison.Ordinal);
     var rfUpdate = rfSource.Substring(rfUpdateStart, rfRenderStart - rfUpdateStart);
-    Assert(!rfUpdate.Contains("Width =", StringComparison.Ordinal)
-        && !rfUpdate.Contains("Height =", StringComparison.Ordinal)
+    Assert(!rfUpdate.Contains("Bounds.Width =", StringComparison.Ordinal)
+        && !rfUpdate.Contains("Bounds.Height =", StringComparison.Ordinal)
+        && !rfUpdate.Contains("Width = viewport", StringComparison.Ordinal)
         && !rfUpdate.Contains("Position =", StringComparison.Ordinal),
         "RF viewport updates still mutate OSD or renderer geometry.");
+    Assert(rfSource.Contains("WriteableBitmap", StringComparison.Ordinal)
+        && rfSource.Contains("DrawImage", StringComparison.Ordinal),
+        "RF waterfall is not implemented with a persistent raster bitmap.");
+    Assert(!rfSource.Contains("DrawRectangle(new SolidColorBrush(color)", StringComparison.Ordinal),
+        "RF waterfall still creates per-bin brushes or rectangles.");
+    Assert(rfSource.Contains("GeneratePixels", StringComparison.Ordinal)
+        && rfSource.Contains("PaletteSnapshot", StringComparison.Ordinal),
+        "RF raster generation or palette snapshot support is missing.");
+
+    var frameType = assembly.GetType("FTX1Control.Services.FtxSpectrumFrame")!;
+    var frameArray = Array.CreateInstance(frameType, 116);
+    for (var row = 0; row < frameArray.Length; row++)
+    {
+        var spectrum = new byte[2048];
+        for (var i = 0; i < spectrum.Length; i++)
+            spectrum[i] = (byte)((i * 37 + row * 11) & 255);
+        spectrum[1024] = 255;
+        var frame = Activator.CreateInstance(frameType,
+            new object[] { (ushort)1, (ushort)1, (uint)row, (uint)1, (ulong)row,
+                (ulong)14_000_000, (uint)555555, (ushort)16384, spectrum, true })!;
+        frameArray.SetValue(frame, row);
+    }
+    var rasterType = assembly.GetType("FTX1Control.Views.RfSpectrumControl")!;
+    var generatePixels = rasterType.GetMethod("GeneratePixels", PrivateInstance | BindingFlags.Static)!;
+    var snapshotMethod = levelsType.GetMethod("GetPaletteSnapshot", BindingFlags.Instance | BindingFlags.Public)!;
+    var snapshot = snapshotMethod.Invoke(levels, null)!;
+    var paletteColors = (uint[])snapshot.GetType().GetProperty("Colors")!.GetValue(snapshot)!;
+    Assert(paletteColors.Length == 256,
+        "SdrWaterfallLevels palette snapshot does not contain exactly 256 colors.");
+    var colorFor = levelsType.GetMethod("ColorFor", BindingFlags.Instance | BindingFlags.Public)!;
+    for (var value = 0; value < 256; value++)
+    {
+        var oldResult = (uint)colorFor.Invoke(levels, new object[] { (byte)value })!;
+        Assert(oldResult == paletteColors[value],
+            $"Palette snapshot differs from ColorFor at intensity {value}: "
+            + $"snapshot=0x{paletteColors[value]:X8}, ColorFor=0x{oldResult:X8}.");
+    }
+
+    var deterministicHistory = Array.CreateInstance(frameType, 3);
+    for (var row = 0; row < 3; row++)
+    {
+        var spectrum = Enumerable.Repeat((byte)40, 2048).ToArray();
+        spectrum[1024] = 255;
+        for (var i = 1000; i <= 1048; i++)
+            spectrum[i] = spectrum[i] > 180 ? spectrum[i] : (byte)180;
+        var center = (ulong)(14_000_000 + row * 100);
+        var deterministicFrame = Activator.CreateInstance(frameType,
+            new object[] { (ushort)1, (ushort)1, (uint)row, (uint)1, (ulong)row,
+                center, (uint)555555, (ushort)16384, spectrum, true })!;
+        deterministicHistory.SetValue(deterministicFrame, row);
+    }
+    var deterministicPixels = (byte[])generatePixels.Invoke(null,
+        new object[] { deterministicHistory, 14_000_100d, 48_000d, 414, 116, paletteColors })!;
+    var strongestX = -1;
+    var strongestValue = -1;
+    var newestRowStart = 115;
+    for (var x = 0; x < 414; x++)
+    {
+        var offset = (newestRowStart * 414 + x) * 4;
+        var value = deterministicPixels[offset] + deterministicPixels[offset + 1] + deterministicPixels[offset + 2];
+        if (value > strongestValue)
+        {
+            strongestValue = value;
+            strongestX = x;
+        }
+    }
+    Assert(Math.Abs(strongestX - 207) <= 12,
+        $"Deterministic RF signal raster position moved: strongestX={strongestX}, expected near 207.");
+
+    var testPalette = Enumerable.Range(0, 256).Select(i => 0xff000000u | (uint)i).ToArray();
+    object MakeFrame(int sequence, ulong center, byte[] bins) =>
+        Activator.CreateInstance(frameType, new object[] { (ushort)1, (ushort)1, (uint)sequence,
+            (uint)1, (ulong)sequence, center, (uint)163840, (ushort)16384, bins, true })!;
+    byte[] RenderFrames(Array frames, double center, double width, int pixelWidth, int pixelHeight) =>
+        (byte[])generatePixels.Invoke(null, new object[]
+            { frames, center, width, pixelWidth, pixelHeight, testPalette })!;
+
+    foreach (var count in new[] { 0, 1, 5, 10, 50, 51 })
+    {
+        const int height = 50;
+        var frames = Array.CreateInstance(frameType, count);
+        for (var i = 0; i < count; i++)
+            frames.SetValue(MakeFrame(i, 14_000_000, Enumerable.Repeat((byte)(i + 1), 2048).ToArray()), i);
+        var pixels = RenderFrames(frames, 14_000_000, 10_000, 8, height);
+        for (var y = 0; y < height; y++)
+        {
+            var rows = Math.Min(count, height);
+            var expectedBlue = y < height - rows ? 58 : count - rows + y - (height - rows) + 1;
+            Assert(pixels[(y * 8 + 4) * 4] == expectedBlue,
+                $"Waterfall row incorrect for {count} frames at y={y}.");
+        }
+    }
+
+    var signalBins = new byte[2048];
+    foreach (var bin in new[] { 924, 1024, 1124 })
+        signalBins[bin] = 255;
+    var signals = Array.CreateInstance(frameType, 1);
+    signals.SetValue(MakeFrame(1, 14_000_000, signalBins), 0);
+    foreach (var center in new[] { 14_000_000d, 14_000_200d, 13_999_800d, 14_000_000d })
+    {
+        const int pixelWidth = 1000;
+        var pixels = RenderFrames(signals, center, 10_000, pixelWidth, 1);
+        foreach (var frequency in new[] { 13_999_000d, 14_000_000d, 14_001_000d })
+        {
+            var expectedX = (int)((frequency - (center - 5000)) / 10);
+            Assert(Enumerable.Range(Math.Max(0, expectedX - 1), 3)
+                .Any(x => x < pixelWidth && pixels[x * 4] == 255),
+                $"Signal at {frequency} Hz incorrectly mapped for viewport center {center} Hz.");
+        }
+    }
+
+    foreach (uint sampleRate in new uint[] { 388888, 555555 })
+    foreach (var packetOffset in new[] { -1800, 0, 9, 1700 })
+    foreach (var signalOffset in new[] { -4000, -2500, -1000, 0, 1000, 2500, 4000 })
+    {
+        const int center = 14_218_000;
+        const int pixelWidth = 1000;
+        var packetCenter = center + packetOffset;
+        var binWidth = sampleRate / 16384d;
+        var bin = (int)Math.Round(1024 + (center + signalOffset - packetCenter) / binWidth);
+        var bins = new byte[2048];
+        bins[bin] = 255;
+        var frames = Array.CreateInstance(frameType, 1);
+        frames.SetValue(Activator.CreateInstance(frameType, new object[] { (ushort)1, (ushort)1,
+            1u, 1u, 1ul, (ulong)packetCenter, sampleRate, (ushort)16384, bins, true }), 0);
+        var pixels = RenderFrames(frames, center, 10_000, pixelWidth, 1);
+        var referenceX = (packetCenter + (bin - 1024) * binWidth - (center - 5000)) / 10;
+        var peakPixels = Enumerable.Range(0, pixelWidth).Where(x => pixels[x * 4] == 255).ToArray();
+        Assert(peakPixels.Length > 0 && peakPixels.All(x => Math.Abs(x - referenceX) <= 4),
+            $"RF peak mismatch: sample rate {sampleRate}, packet offset {packetOffset}, "
+            + $"signal offset {signalOffset}, expected x={referenceX:F2}, actual={string.Join(",", peakPixels)}.");
+    }
+
+    var control = (Control)Activator.CreateInstance(rasterType, nonPublic: true)!;
+    control.Measure(new Size(430, 140));
+    control.Arrange(new Rect(0, 0, 430, 140));
+    var updateRf = rasterType.GetMethod("Update", PrivateInstance)!;
+    var tickRf = rasterType.GetMethod("OnRenderTimerTick", PrivateInstance)!;
+    var renderedCenterField = rasterType.GetField("_renderedCenterHz", PrivateInstance)!;
+    var renderedWidthField = rasterType.GetField("_renderedWidthHz", PrivateInstance)!;
+    void UpdateViewport(double center, double width) =>
+        updateRf.Invoke(control, new object[] { signals, center, width, true, levels });
+    void TickViewport() => tickRf.Invoke(control, new object?[] { null, EventArgs.Empty });
+    UpdateViewport(14_000_000, 10_000);
+    TickViewport();
+    Assert((double)renderedCenterField.GetValue(control)! == 14_000_000, "Initial raster viewport was not published.");
+    UpdateViewport(14_000_200, 24_000);
+    Assert((double)renderedCenterField.GetValue(control)! == 14_000_000
+        && (double)renderedWidthField.GetValue(control)! == 10_000,
+        "Displayed viewport changed before its raster was ready.");
+    TickViewport();
+    Assert((double)renderedCenterField.GetValue(control)! == 14_000_200
+        && (double)renderedWidthField.GetValue(control)! == 24_000,
+        "Rendered viewport was not published with the new raster.");
+    UpdateViewport(13_999_800, 4_000);
+    TickViewport();
+    Assert((double)renderedCenterField.GetValue(control)! == 13_999_800,
+        "Viewport was not updated when tuning in the opposite direction.");
+
+    static (double NewMs, double OldMs) BenchmarkRaster(
+        Array history, Type frameType, double centerHz, int widthHz, uint[] palette,
+        MethodInfo generatePixels)
+    {
+        var newStopwatch = Stopwatch.StartNew();
+        for (var iteration = 0; iteration < 20; iteration++)
+            generatePixels.Invoke(null, new object[] { history, centerHz, (double)widthHz, 414, 116, palette });
+        newStopwatch.Stop();
+
+        var oldStopwatch = Stopwatch.StartNew();
+        for (var iteration = 0; iteration < 10; iteration++)
+        {
+            var operationCount = 0;
+            for (var row = 0; row < history.Length; row++)
+            {
+                var frame = history.GetValue(row)!;
+                var spectrum = (byte[])frameType.GetProperty("SpectrumData")!.GetValue(frame)!;
+                var binCount = spectrum.Length;
+                var sampleRate = (uint)frameType.GetProperty("SampleRateHz")!.GetValue(frame)!;
+                var fftSize = (ushort)frameType.GetProperty("FftSize")!.GetValue(frame)!;
+                var center = (ulong)frameType.GetProperty("CenterFrequencyHz")!.GetValue(frame)!;
+                var binWidth = sampleRate / (double)fftSize;
+                var packetMin = (double)center - (binCount / 2d) * binWidth;
+                var packetMax = packetMin + binCount * binWidth;
+                var viewportMin = centerHz - widthHz / 2d;
+                var viewportMax = centerHz + widthHz / 2d;
+                if (packetMax < viewportMin || packetMin > viewportMax)
+                    continue;
+                for (var i = 0; i < binCount; i++)
+                {
+                    var frequency = packetMin + i * binWidth;
+                    if (frequency >= viewportMin && frequency <= viewportMax)
+                        operationCount += 8;
+                }
+            }
+            GC.KeepAlive(operationCount);
+        }
+        oldStopwatch.Stop();
+        return (newStopwatch.Elapsed.TotalMilliseconds / 20, oldStopwatch.Elapsed.TotalMilliseconds / 10);
+    }
+
+    foreach (var widthHz in new[] { 4000, 10_000, 24_000, 48_000 })
+    {
+        var result = BenchmarkRaster(frameArray, frameType, 14_000_000d, widthHz, paletteColors, generatePixels);
+        Console.WriteLine($"SDR raster benchmark: bandwidth={widthHz / 1000} kHz; "
+            + $"newRasterMs={result.NewMs:F3}; legacyPerFrameMs={result.OldMs:F3}");
+    }
 
     Console.WriteLine("SDR waterfall stability and palette checks passed.");
     return;
@@ -2091,6 +2607,22 @@ if (args.Contains("--encoder-osd-race-only"))
     {
         LanguageService.SetLanguage(0, savePreference: false);
         model.TuningSpectrumEnabled = true;
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_070_000);
+        typeof(MainViewModel).GetField("_subFrequencyHz", PrivateInstance)!.SetValue(model, 14_072_000);
+        typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, true);
+        typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
+        var sdr = serviceType.GetField("_sdr", PrivateInstance)!.GetValue(service)!;
+        var sdrType = sdr.GetType();
+        var frameType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.FtxSpectrumFrame")!;
+        var frame = Activator.CreateInstance(frameType, new object[] { (ushort)1, (ushort)1,
+            1u, 1u, 1ul, 14_075_000ul, 388888u, (ushort)16384, new byte[2048], true })!;
+        var history = Array.CreateInstance(frameType, 1);
+        history.SetValue(frame, 0);
+        sdrType.GetProperty("LastValidFrame")!.SetValue(sdr, frame);
+        sdrType.GetField("_historySnapshot", PrivateInstance)!.SetValue(sdr, history);
+        sdrType.GetField("_lastValidTimestamp", PrivateInstance)!.SetValue(sdr, Stopwatch.GetTimestamp());
         enqueue.Invoke(service, new[]
         {
             CreateOsdContent(typeof(MainViewModel), "Strojenie szybkie", "14.074 000", "MHz", 1,
@@ -2110,6 +2642,10 @@ if (args.Contains("--encoder-osd-race-only"))
         Assert(window.IsVisible && tuning.IsVisible && !standard.IsVisible
             && tuningName.Text == "Strojenie szybkie" && tuningFrequency.Text == "14.075 000",
             "A queued radio refresh replaced the initial active tuning function or lost updated data.");
+        var rfControl = window.FindControl<Control>("RfSpectrum")!;
+        var viewportField = rfControl.GetType().GetField("_viewportCenterHz", PrivateInstance)!;
+        Assert((double)viewportField.GetValue(rfControl)! == 14_075_000,
+            "RF viewport used the confirmed receive VFO instead of the tuning header frequency.");
         enqueue.Invoke(service, new[]
         {
             CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.075 000", "MHz", 1,
@@ -2144,6 +2680,12 @@ if (args.Contains("--encoder-osd-race-only"))
         Assert(tuning.IsVisible && tuningName.Text == "Strojenie wolne"
             && tuningFrequency.Text == "14.076 000",
             "A radio refresh lost a modifier change made while the OSD was visible.");
+        Assert((double)viewportField.GetValue(rfControl)! == 14_076_000,
+            "A tuning refresh did not update the RF viewport to match the header.");
+        typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, false);
+        typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, false);
+        model.IsConnected = false;
+        serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
 
         enqueue.Invoke(service, new[]
         {
@@ -5028,7 +5570,15 @@ if (args.Contains("--encoder-only"))
             Assert((string)osdValue.GetType().GetProperty("Text")!.GetValue(osdValue)! == "7.101 000"
                 && (string)osdValue.GetType().GetProperty("Unit")!.GetValue(osdValue)! == "MHz",
                 "Fine tuning OSD did not show the queued frequency during initial or post-action refresh.");
+            Assert((int?)content.GetType().GetProperty("FrequencyHz")!.GetValue(content) == 7_101_000,
+                "The RF viewport frequency did not match the queued frequency shown in the tuning header.");
         }
+        typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, true);
+        var splitContent = makeContent.Invoke(model, new object?[]
+            { Enum.Parse(actionType, "Fine"), null, -1, null, 2L, false })!;
+        Assert((int?)splitContent.GetType().GetProperty("FrequencyHz")!.GetValue(splitContent) == 7_101_000,
+            "The tuning header and RF viewport did not use the same VFO in SPLIT mode.");
+        typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, false);
         model.DisableEncoderTuningForDataU = true;
         Assert(Pending(model) is null,
             "Enabling the DATA-U setting did not discard queued encoder tuning.");
@@ -5042,6 +5592,10 @@ if (args.Contains("--encoder-only"))
         Move(model, -4, true);
         Assert(Pending(model) == (1, 145_499_960),
             "Changing TRX VFO did not discard stale pending motion.");
+        var subContent = makeContent.Invoke(model, new object?[]
+            { Enum.Parse(actionType, "Fine"), null, -1, null, 3L, false })!;
+        Assert((int?)subContent.GetType().GetProperty("FrequencyHz")!.GetValue(subContent) == 145_499_960,
+            "The RF viewport frequency did not follow the queued SUB VFO frequency.");
         var statusMessageBeforeInvalidation = typeof(MainViewModel)
             .GetField("_statusMessage", PrivateInstance)!.GetValue(model);
         var canDismissStatusBeforeInvalidation = model.CanDismissStatusError;

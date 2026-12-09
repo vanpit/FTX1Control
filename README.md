@@ -18,6 +18,21 @@ radio control commands are intended to work alongside SDRuno via OmniRig.
 > **Work in progress:** This project is under active development. Features and
 > behavior may change.
 
+## Temporary SDR diagnostics
+
+To investigate RF timing, start the application from PowerShell with
+`FTX1_SDR_DIAGNOSTICS` set to a writable, new directory. With SDR integration
+enabled, the first RF bitmap drawn produces `frame.ftxs`, `history-spectrum.bin`
+and `snapshot.json`; `timing.log` is updated once per second, including when
+rendering stalls. Tune the radio before opening the tuning OSD to capture the
+desired frequency. The files contain received spectrum and frequency data.
+
+The displayed sequence denotes the frame passed to `DrawImage`, not physical
+screen presentation. Plugin `TimestampUs` is an estimate based on wall-clock
+callback time and the FFT window, not a packet-send timestamp; it is not
+directly comparable with Stopwatch ticks. Unset the variable to disable this
+temporary diagnostic on the next launch.
+
 ## Screenshot
 
 ![FTX-1 CAT Control panel](screenshots/ftx1-control-20261203.png)
