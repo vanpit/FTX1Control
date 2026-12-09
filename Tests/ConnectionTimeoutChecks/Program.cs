@@ -905,7 +905,7 @@ if (args.Contains("--clar-only"))
         model.EncoderResolutionDivider = 4;
         model.TuningEncoderDivider = 16;
         foreach (var function in new[] { "clar.mode", "clar.offset" })
-            Assert((int)divider.Invoke(model, new object[] { 1, normalAction, function })! == 1,
+            Assert((int)divider.Invoke(model, new object[] { 4, normalAction, function })! == 1,
                 "CLAR used the tuning divider.");
         Assert((int)divider.Invoke(model, new object?[] { 1, normalAction, null })! == 0,
             "Tuning stopped using its own divider.");
@@ -991,7 +991,7 @@ if (args.Contains("--amc-mic-eq-only"))
         var actionType = type.GetNestedType("EncoderAction", BindingFlags.NonPublic)!;
         var normal = Enum.Parse(actionType, "Normal");
         var divider = type.GetMethod("ApplyEncoderDivider", PrivateInstance)!;
-        Assert((int)divider.Invoke(model, new[] { (object)1, normal, "amc.level" })! == 1,
+        Assert((int)divider.Invoke(model, new[] { (object)4, normal, "amc.level" })! == 1,
             "AMC did not use the basic encoder divider.");
         var osd = type.GetMethod("CreateEncoderOsdContent", PrivateInstance)!.Invoke(model,
             new object?[] { normal, "amc.level", 0, null, 1L, false })!;
@@ -1221,7 +1221,7 @@ if (args.Contains("--dsp-only"))
         model.EncoderResolutionDivider = 4;
         model.TuningEncoderDivider = 16;
         var divider = type.GetMethod("ApplyEncoderDivider", PrivateInstance)!;
-        Assert((int)divider.Invoke(model, new[] { (object)1, Enum.Parse(actionType, "Normal"), "agc.mode" })! == 1,
+        Assert((int)divider.Invoke(model, new[] { (object)4, Enum.Parse(actionType, "Normal"), "agc.mode" })! == 1,
             "AGC did not use the basic encoder divider.");
         var osd = type.GetMethod("CreateEncoderOsdContent", PrivateInstance)!.Invoke(model,
             new object?[] { Enum.Parse(actionType, "Normal"), "agc.mode", 0, null, 1L, false })!;
@@ -2190,7 +2190,7 @@ if (args.Contains("--encoder-osd-only"))
     functionChangedEvent.GetAddMethod(true)!.Invoke(model, new object[] { captureFunction });
     var language = LanguageService.IsEnglish ? 1 : 0;
     void Turn(bool alt = false, bool control = false, bool shift = false, bool other = false) =>
-        input.Invoke(model, new object[] { 1, alt, control, shift, other, false });
+        input.Invoke(model, new object[] { 100, alt, control, shift, other, false });
     int FullOsdCount() => refreshOnlyContent.Count(refreshOnly => !refreshOnly);
     try
     {
@@ -2891,7 +2891,7 @@ if (args.Contains("--encoder-osd-race-only"))
         Dispatcher.UIThread.RunJobs();
         Assert(!window.IsVisible, "A frequency change reopened OSD while automatic display was disabled.");
         var encoderInput = typeof(MainViewModel).GetMethod("OnEncoderInput", PrivateInstance)!;
-        encoderInput.Invoke(model, new object[] { 1, true, true, false, false, false });
+        encoderInput.Invoke(model, new object[] { 100, true, true, false, false, false });
         Dispatcher.UIThread.RunJobs();
         var spectrumRequested = serviceType.GetProperty("IsOsdSpectrumRequested", PrivateInstance)!;
         Assert(window.IsVisible && frequencyTuning.IsVisible
@@ -4873,13 +4873,13 @@ if (args.Contains("--encoder-modifiers-only"))
                 "Clearing the temporary function did not restore the default DIAL footer text.");
             volumeModel.MainVolumeLevel = 100;
             volumeModel.SubVolumeLevel = 100;
-            encoderInput.Invoke(volumeModel, new object[] { 1, false, false, false, false, true });
-            encoderInput.Invoke(volumeModel, new object[] { 1, true, true, true, false, true });
+            encoderInput.Invoke(volumeModel, new object[] { 100, false, false, false, false, true });
+            encoderInput.Invoke(volumeModel, new object[] { 100, true, true, true, false, true });
             Assert(volumeModel.MainVolumeLevel == 105 && volumeModel.SubVolumeLevel == 105,
                 "Reassigned Windows combinations did not control MAIN and SUB volume.");
             encoderInput.Invoke(volumeModel, new object[] { 1, false, false, false, true, true });
             Assert(volumeModel.MainVolumeLevel == 105, "Another pressed key did not block volume adjustment.");
-            encoderInput.Invoke(volumeModel, new object[] { 2, false, true, false, false, true });
+            encoderInput.Invoke(volumeModel, new object[] { 200, false, true, false, false, true });
             encoderInput.Invoke(volumeModel, new object[] { 2, false, true, false, true, true });
             for (var i = 0; i < 300 && volumeWrites.Count < 2; i++)
             {
@@ -5051,6 +5051,115 @@ if (args.Contains("--sdr-settings-only"))
     return;
 }
 
+if (args.Contains("--encoder-raw-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var path = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "encoder.json");
+    var storeType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!;
+    var model = CreateModelWithStores(null, Activator.CreateInstance(storeType, path)!);
+    var type = typeof(MainViewModel);
+    var actionType = type.GetNestedType("EncoderAction", BindingFlags.NonPublic)!;
+    var normal = Enum.Parse(actionType, "Normal");
+    var slow = Enum.Parse(actionType, "Slow");
+    var apply = type.GetMethod("ApplyEncoderDividerAtTimestamp", PrivateInstance)!;
+    var reset = type.GetMethod("ResetEncoderMotionAccumulator", PrivateInstance)!;
+    var availability = type.GetMethod("SetEncoderAvailability", PrivateInstance)!;
+    var input = type.GetMethod("OnEncoderInputAtTimestamp", PrivateInstance)!;
+    var usedEvent = type.GetEvent("EncoderFunctionUsed", PrivateInstance)!;
+    var catGate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+    var osdCount = 0;
+    Action<object> capture = _ => osdCount++;
+    var listener = Delegate.CreateDelegate(usedEvent.EventHandlerType!, capture.Target, capture.Method);
+    usedEvent.GetAddMethod(true)!.Invoke(model, new object[] { listener });
+    long time = Stopwatch.Frequency * 10;
+    int Pulse(int raw, long delayMs = 0, object? action = null, string? function = null)
+    {
+        time += Stopwatch.Frequency * delayMs / 1000;
+        return (int)apply.Invoke(model, new[] { (object)raw, 1, action ?? normal, function, time })!;
+    }
+    void Reset() => reset.Invoke(model, null);
+    try
+    {
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        type.GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
+        catGate.Wait();
+        model.EncoderResolutionDivider = 4;
+        model.TuningEncoderDivider = 4;
+        Assert((int)apply.Invoke(model, new object?[] { 2, 3, normal, null, time })! == 1
+            && Pulse(2) == 1, "Acceleration was not applied to raw counts before division.");
+        Reset();
+        Assert(Pulse(3) == 0 && Pulse(1, 500) == 1, "Continuous positive pulses or timeout boundary failed.");
+        Assert(Pulse(-3, 10) == 0 && Pulse(-1, 10) == -1, "Continuous negative pulses failed.");
+        Assert(Pulse(3) == 0 && Pulse(-2) == 0 && Pulse(-4) == 0 && Pulse(-1) == -1,
+            "Direction reversal did not retain the signed remainder.");
+        foreach (var direction in new[] { 1, -1 })
+        {
+            Reset();
+            Assert(Pulse(3 * direction) == 0 && Pulse(direction, 501) == 0
+                && Pulse(2 * direction, 100) == 0 && Pulse(direction, 100) == direction,
+                "Idle centering was not symmetric or produced an extra step.");
+        }
+        Reset();
+        for (var i = 0; i < 10; i++)
+            Assert(Pulse(1, 501) == 0, "Slow isolated pulses accumulated despite centering.");
+        model.EncoderAutoCenterEnabled = false;
+        Reset();
+        Assert(Pulse(3) == 0 && Pulse(1, 1000) == 1, "Disabling centering lost the remainder.");
+        model.EncoderAutoCenterEnabled = true;
+        model.EncoderIdleTimeoutMilliseconds = 100;
+        Reset();
+        Assert(Pulse(3) == 0 && Pulse(1, 101) == 0 && Pulse(3, 10) == 1,
+            "A changed timeout did not apply immediately.");
+        model.EncoderIdleTimeoutMilliseconds = 500;
+        Reset();
+        Assert(Pulse(3) == 0 && Pulse(1, 10, slow) == 0 && Pulse(3, 10, slow) == 1,
+            "Changing modifier action retained the remainder.");
+        Reset();
+        Assert(Pulse(3) == 0, "Partial motion was not accumulated before modifier changes.");
+        var setAction = type.GetMethod("SetEncoderDialAction", PrivateInstance)!;
+        setAction.Invoke(model, new[] { slow });
+        setAction.Invoke(model, new[] { normal });
+        Assert(Pulse(1) == 0 && Pulse(3) == 1, "A modifier round-trip retained the remainder.");
+        Assert(Pulse(3, 10, normal) == 0 && Pulse(1, 10, normal, "main.volume") == 0
+            && Pulse(3, 10, normal, "main.volume") == 1, "Changing override retained the remainder.");
+        Assert(Pulse(3, 10) == 0, "Partial pulse was not accumulated.");
+        model.TuningEncoderDivider = 8;
+        Assert(Pulse(1, 10) == 0 && Pulse(7, 10) == 1, "Changing divider retained the remainder.");
+        Assert(Pulse(7, 10) == 0, "Partial motion was not accumulated before disconnect.");
+        availability.Invoke(model, new object[] { false });
+        availability.Invoke(model, new object[] { true });
+        Assert(Pulse(1, 10) == 0 && Pulse(7, 10) == 1, "Reconnect retained stale motion.");
+        Reset();
+        input.Invoke(model, new object[] { 3, 1, time, false, false, false, false, false });
+        input.Invoke(model, new object[] { 1, 1, time + Stopwatch.Frequency, false, false, false, false, false });
+        Assert(osdCount == 0 && type.GetField("_pendingFrequencyChange", PrivateInstance)!.GetValue(model) is null,
+            "Partial raw movement or centering opened the OSD or queued a CAT adjustment.");
+        input.Invoke(model, new object[] { 7, 1, time + Stopwatch.Frequency + 1, false, false, false, false, false });
+        Assert(osdCount == 1, "A complete logical step did not open the OSD.");
+        model.TuningEncoderDivider = 4;
+        Reset();
+        Assert(Pulse(3) == 0, "Partial motion was not accumulated before override changes.");
+        var setOverride = type.GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
+        var clearOverride = type.GetMethod("ClearEncoderOverrideFromApi", PrivateInstance)!;
+        var outcome = setOverride.Invoke(model, new object[] { "main.volume" })!;
+        Assert((bool)outcome.GetType().GetProperty("Success")!.GetValue(outcome)!, "Override activation failed.");
+        clearOverride.Invoke(model, null);
+        Assert(Pulse(1) == 0 && Pulse(3) == 1, "An override round-trip retained the remainder.");
+    }
+    finally
+    {
+        catGate.Release();
+        model.Dispose();
+        if (File.Exists(path)) File.Delete(path);
+        var directory = Path.GetDirectoryName(path)!;
+        if (Directory.Exists(directory)) Directory.Delete(directory);
+    }
+    Console.WriteLine("Raw encoder motion and centering checks passed.");
+    return;
+}
+
 if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -5067,7 +5176,8 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
         Assert(model.EncoderShiftStepHz == "3000" && model.EncoderNormalStepHz == "500"
             && model.EncoderAltStepHz == "10" && model.EncoderControlStepHz == "100"
             && !model.DisableEncoderTuningForDataU && model.EncoderResolutionDivider == 100
-            && model.TuningEncoderDivider == 100,
+            && model.TuningEncoderDivider == 100 && model.EncoderAutoCenterEnabled
+            && model.EncoderIdleTimeoutMilliseconds == 500,
             "Default encoder steps were not loaded.");
         Directory.CreateDirectory(Path.GetDirectoryName(settingsPath)!);
         File.WriteAllText(settingsPath, "{\"NormalHz\":250,\"AltHz\":25,\"AltControlHz\":5}");
@@ -5077,7 +5187,8 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
             Assert(legacy.EncoderShiftStepHz == "3000" && legacy.EncoderNormalStepHz == "250"
                 && legacy.EncoderAltStepHz == "5" && legacy.EncoderControlStepHz == "25"
                 && !legacy.DisableEncoderTuningForDataU && legacy.EncoderOsdEnabled && legacy.EncoderResolutionDivider == 100
-                && legacy.TuningSpectrumEnabled
+                && legacy.TuningSpectrumEnabled && legacy.EncoderAutoCenterEnabled
+                && legacy.EncoderIdleTimeoutMilliseconds == 500
                 && legacy.TuningOsdShortcutAssignment.ModifierText == "Win + Shift"
                 && Step(legacy, false, true) == 25 && Step(legacy, true, true) == 5,
                 "Existing encoder step values were not retained.");
@@ -5213,6 +5324,26 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
         disableDataUEncoderTuning = encoderSettings.FindControl<CheckBox>("DisableEncoderTuningForDataUCheckBox")!;
         save = encoderSettings.FindControl<Button>("SaveEncoderTuningButton")!;
         var dividerInput = encoderSettings.FindControl<NumericUpDown>("EncoderResolutionDividerInput")!;
+        var centerCheck = encoderSettings.FindControl<CheckBox>("EncoderAutoCenterCheckBox")!;
+        var idleInput = encoderSettings.FindControl<NumericUpDown>("EncoderIdleTimeoutInput")!;
+        Assert(centerCheck.IsChecked == true && idleInput.IsEnabled && idleInput.Value == 500
+            && idleInput.Minimum == 100 && idleInput.Maximum == 2000 && idleInput.Increment == 100,
+            "Encoder centering controls have incorrect defaults or bounds.");
+        centerCheck.IsChecked = false;
+        Dispatcher.UIThread.RunJobs();
+        Assert(!model.EncoderAutoCenterEnabled && !idleInput.IsEnabled, "Disabling centering did not disable timeout.");
+        model.EncoderIdleTimeoutMilliseconds = 900;
+        var restoredCenter = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(!restoredCenter.EncoderAutoCenterEnabled && restoredCenter.EncoderIdleTimeoutMilliseconds == 900,
+                "Encoder centering settings were not persisted.");
+        }
+        finally { restoredCenter.Dispose(); }
+        centerCheck.IsChecked = true;
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.EncoderAutoCenterEnabled && idleInput.IsEnabled, "Re-enabling centering did not enable timeout.");
+        model.EncoderIdleTimeoutMilliseconds = 500;
         Assert(dividerInput.Value == 100 && dividerInput.Minimum == 1 && dividerInput.Maximum == 1000,
             "The encoder divider input has incorrect defaults or bounds.");
         Assert(!dividerInput.ShowButtonSpinner && !dividerInput.AllowSpin,
@@ -5278,7 +5409,7 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
             dividerSemaphore.Wait();
             int RequestedFrequency() => (int)requestedFrequency.Invoke(dividerModel, new object[] { 0 })!;
             void Turn(int steps, bool alt = false, bool control = false) =>
-                encoderInput.Invoke(dividerModel, new object[] { steps, alt, control, false, false, false });
+                encoderInput.Invoke(dividerModel, new object[] { steps * 4, alt, control, false, false, false });
             foreach (var modifiers in new[] { (Alt: false, Control: false), (Alt: false, Control: true),
                          (Alt: true, Control: true), (Alt: true, Control: false) })
             {
@@ -5375,7 +5506,7 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
             var actionType = typeof(MainViewModel).GetNestedType("EncoderAction", BindingFlags.NonPublic)!;
             var normalAction = Enum.Parse(actionType, "Normal");
             int ApplyOverridePulses(int steps, string function) =>
-                (int)applyDivider.Invoke(dividerModel, new[] { (object)steps, normalAction, function })!;
+                (int)applyDivider.Invoke(dividerModel, new[] { (object)(steps * 4), normalAction, function })!;
             foreach (var function in new[]
                      {
                          "tx.power", "main.volume", "sub.volume", "main.rfGain", "sub.rfGain",
@@ -5413,7 +5544,7 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
             {
                 var action = dialActionField.GetValue(dividerModel)!;
                 var function = action.Equals(normalAction) ? getActiveOverride.Invoke(dividerModel, null) : null;
-                return (int)applyDivider.Invoke(dividerModel, new[] { (object)steps, action, function })!;
+                return (int)applyDivider.Invoke(dividerModel, new[] { (object)(steps * 4), action, function })!;
             }
             foreach (var function in new[] { "filter.notch", "filter.contour" })
             {
@@ -5677,33 +5808,19 @@ if (args.Contains("--encoder-only"))
         return result;
     }
 
-    var configureDivider = encoderType.GetMethod("ConfigureDivider", BindingFlags.Static | BindingFlags.NonPublic)!;
-    void Configure(FakeEncoderStream stream, int divider = 100) =>
-        configureDivider.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None, divider });
+    var readConfiguration = encoderType.GetMethod("ReadConfiguration", BindingFlags.Static | BindingFlags.NonPublic)!;
+    object ReadConfiguration(FakeEncoderStream stream) =>
+        readConfiguration.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None })!;
     var initialConfig = Convert.FromHexString("01006009010064000105000103010401");
     using (var stream = new FakeEncoderStream(initialConfig))
     {
-        Configure(stream);
-        Assert(stream.Commands.Select(command => command[3]).SequenceEqual(new byte[] { 2, 3, 2 }),
-            "Divider setup did not read, update, and verify the configuration.");
-        var set = stream.Commands[1];
-        Assert(set.Length == 64 && set[0] == 4 && set[1] == 1 && set[2] == 0 && set[6] == 12
-            && set[7] == 100 && set[8] == 0 && set.AsSpan(9, 10).SequenceEqual(initialConfig.AsSpan(6, 10))
-            && set[63] == FakeEncoderStream.Crc8(set.AsSpan(1, 62)),
-            "SET_CONFIG did not preserve the writable settings or encode the HID request correctly.");
-        Assert(stream.Config[4] == 100 && stream.Config[5] == 0
-            && stream.Config.AsSpan(6).SequenceEqual(initialConfig.AsSpan(6)),
-            "Divider setup changed other encoder settings.");
-        Configure(stream);
-        Assert(stream.Commands.Count == 4 && stream.Commands[3][3] == 2,
-            "An already configured divider was unnecessarily rewritten.");
-        foreach (var divider in new[] { 10, 1000 })
-        {
-            Configure(stream, divider);
-            Assert((stream.Config[4] | stream.Config[5] << 8) == divider
-                && stream.Config.AsSpan(6).SequenceEqual(initialConfig.AsSpan(6)),
-                "The requested divider was not encoded or other configuration bytes changed.");
-        }
+        var config = ReadConfiguration(stream);
+        Assert((byte)config.GetType().GetField("Item1")!.GetValue(config)! == 1
+            && (bool)config.GetType().GetField("Item2")!.GetValue(config)!
+            && (int)config.GetType().GetField("Item3")!.GetValue(config)! == 3,
+            "CUSTOM profile or acceleration configuration was not decoded.");
+        Assert(stream.Commands.Select(command => command[3]).SequenceEqual(new byte[] { 2 })
+            && stream.Config.SequenceEqual(initialConfig), "Reading configuration modified the device.");
     }
 
     var readProfile = encoderType.GetMethod("TryReadProfile", BindingFlags.Static | BindingFlags.NonPublic)!;
@@ -5730,12 +5847,15 @@ if (args.Contains("--encoder-only"))
     catch (TargetInvocationException exception) when (exception.InnerException is InvalidDataException)
     {
     }
-    using (var stream = new FakeEncoderStream(initialConfig))
-    {
-        Assert((byte)configureDivider.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None, 100 })! == 1,
-            "The configured profile was not returned after initialization.");
-    }
     var processStream = encoderType.GetMethod("ProcessStream", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var motionType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderMotion")!;
+    var motions = new List<(int Raw, int Multiplier)>();
+    Action<object> captureMotion = motion => motions.Add((
+        (int)motionType.GetProperty("RawDelta")!.GetValue(motion)!,
+        (int)motionType.GetProperty("Multiplier")!.GetValue(motion)!));
+    var parameter = Expression.Parameter(motionType);
+    var onMotion = Expression.Lambda(typeof(Action<>).MakeGenericType(motionType),
+        Expression.Invoke(Expression.Constant(captureMotion), Expression.Convert(parameter, typeof(object))), parameter).Compile();
     var readyConfig = (byte[])initialConfig.Clone();
     readyConfig[4] = 100;
     readyConfig[15] = 0;
@@ -5754,20 +5874,37 @@ if (args.Contains("--encoder-only"))
     {
         stream.InputAfterFirstResponse.Add(ProfileNotification(1));
         stream.InputAfterFirstResponse.Add(ProfileNotification(0));
-        stream.InputAfterFirstResponse.Add(Convert.FromHexString("0101006400000001000000640000000000000019000000"));
+        stream.InputAfterFirstResponse.Add(Convert.FromHexString("0101006400000000000000640000000000000019000000"));
+        stream.InputAfterFirstResponse.Add(Convert.FromHexString("010200FEFFFFFF00000000620000000000000058020000"));
         var availabilityChanges = new List<bool>();
-        var motions = new List<int>();
         try
         {
             processStream.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None,
-                new Action<int>(motions.Add), new Action<bool>(availabilityChanges.Add), new Func<int>(() => 100) });
+                onMotion, new Action<bool>(availabilityChanges.Add) });
             throw new InvalidOperationException("The simulated HID stream did not disconnect.");
         }
         catch (TargetInvocationException exception) when (exception.InnerException is IOException)
         {
         }
-        Assert(availabilityChanges.SequenceEqual(new[] { true, false, true, false }) && motions.SequenceEqual(new[] { 1 }),
-            "Encoder readiness did not follow configuration, profile switches, and disconnection.");
+        Assert(availabilityChanges.SequenceEqual(new[] { true, false, true, false })
+            && motions.SequenceEqual(new[] { (100, 1), (-2, 3) })
+            && stream.Commands.Select(command => command[3]).SequenceEqual(new byte[] { 2 }),
+            "Raw motion, acceleration, profile switches, or disconnection were handled incorrectly.");
+    }
+    motions.Clear();
+    var noAcceleration = (byte[])readyConfig.Clone();
+    noAcceleration[11] = 0;
+    using (var stream = new FakeEncoderStream(noAcceleration) { DisconnectWhenEmpty = true })
+    {
+        stream.InputAfterFirstResponse.Add(Convert.FromHexString("0101000100000000000000010000000000000058020000"));
+        try
+        {
+            processStream.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None,
+                onMotion, new Action<bool>(_ => { }) });
+            throw new InvalidOperationException("The simulated HID stream did not disconnect.");
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException is IOException) { }
+        Assert(motions.SequenceEqual(new[] { (1, 1) }), "Disabled acceleration multiplied raw motion.");
     }
     using (var stream = new FakeEncoderStream(readyConfig) { CorruptResponse = true })
     {
@@ -5775,7 +5912,7 @@ if (args.Contains("--encoder-only"))
         try
         {
             processStream.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None,
-                new Action<int>(_ => { }), new Action<bool>(availabilityChanges.Add), new Func<int>(() => 100) });
+                onMotion, new Action<bool>(availabilityChanges.Add) });
             throw new InvalidOperationException("A corrupt setup response was accepted.");
         }
         catch (TargetInvocationException exception) when (exception.InnerException is InvalidDataException)
@@ -5783,38 +5920,17 @@ if (args.Contains("--encoder-only"))
         }
         Assert(availabilityChanges.Count == 0, "Encoder readiness was announced before configuration succeeded.");
     }
-    using (var stream = new FakeEncoderStream(readyConfig) { DisconnectWhenEmpty = true })
-    {
-        var divider = 100;
-        var availabilityChanges = new List<bool>();
-        try
-        {
-            processStream.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None,
-                new Action<int>(_ => { }), new Action<bool>(available =>
-                {
-                    availabilityChanges.Add(available);
-                    if (available) divider = 1000;
-                }), new Func<int>(() => divider) });
-            throw new InvalidOperationException("The simulated HID stream did not disconnect.");
-        }
-        catch (TargetInvocationException exception) when (exception.InnerException is IOException) { }
-        Assert((stream.Config[4] | stream.Config[5] << 8) == 1000
-            && availabilityChanges.SequenceEqual(new[] { true, false, true, false }),
-            "Changing the divider while connected did not reconfigure and verify the encoder.");
-    }
-
     foreach (var faultyStream in new[]
     {
         new FakeEncoderStream(initialConfig) { CorruptResponse = true },
-        new FakeEncoderStream(initialConfig) { Status = 5 },
-        new FakeEncoderStream(initialConfig) { IgnoreSetConfig = true }
+        new FakeEncoderStream(initialConfig) { Status = 5 }
     })
     {
         using (faultyStream)
         {
             try
             {
-                Configure(faultyStream);
+                ReadConfiguration(faultyStream);
                 throw new InvalidOperationException("Invalid encoder setup was accepted.");
             }
             catch (TargetInvocationException exception) when (exception.InnerException is InvalidDataException or InvalidOperationException)
@@ -5823,13 +5939,14 @@ if (args.Contains("--encoder-only"))
         }
     }
 
-    Assert(Read(report, report.Length, out var steps) && steps == 100, "Scaled encoder delta was not decoded.");
+    Assert(Read(report, report.Length, out var steps) && steps == 100, "Raw encoder delta was not decoded.");
     var paddedReport = new byte[64];
     report.CopyTo(paddedReport, 0);
     Assert(Read(paddedReport, paddedReport.Length, out steps) && steps == 100,
         "A padded HID input report was not decoded.");
-    report[7] = 0xFE;
-    report[8] = report[9] = report[10] = 0xFF;
+    report[3] = 0xFE;
+    report[4] = report[5] = report[6] = 0xFF;
+    report[7] = report[8] = report[9] = report[10] = 0;
     Assert(Read(report, report.Length, out steps) && steps == -2, "Negative encoder delta was not decoded.");
     Assert(!Read(report, 22, out _) && !Read(report, 64, out _), "Invalid report lengths were accepted.");
     report[0] = 3;
@@ -5838,8 +5955,9 @@ if (args.Contains("--encoder-only"))
     report[22] = 1;
     Assert(!Read(report, report.Length, out _), "A MEDIA profile report was treated as CUSTOM motion.");
     report[22] = 0;
-    report[7] = report[8] = report[9] = report[10] = 0;
-    Assert(!Read(report, report.Length, out _), "A zero scaled delta was treated as motion.");
+    report[3] = report[4] = report[5] = report[6] = 0;
+    report[7] = 1;
+    Assert(!Read(report, report.Length, out _), "A zero raw delta was treated as motion.");
 
     var keyboardTracker = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderKeyboardStateTracker")!;
     var updateKeyState = keyboardTracker.GetMethod("UpdateKeyState", BindingFlags.Static | BindingFlags.NonPublic)!;
@@ -6148,7 +6266,7 @@ if (args.Contains("--encoder-only"))
         .SetValue(volumeModel, new Action<int, int>((vfo, frequency) => fakeWrite(vfo, frequency)));
     var encoderInput = typeof(MainViewModel).GetMethod("OnEncoderInput", PrivateInstance)!;
     void Input(int delta, bool alt, bool control, bool shift, bool other) =>
-        encoderInput.Invoke(volumeModel, new object[] { delta, alt, control, shift, other, false });
+        encoderInput.Invoke(volumeModel, new object[] { delta * 100, alt, control, shift, other, false });
     try
     {
         typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!

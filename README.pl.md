@@ -98,11 +98,13 @@ aby wyłączyć tę tymczasową diagnostykę przy następnym uruchomieniu.
   (1–1000, domyślnie 100). Strojenie normalne, szybkie, wolne i precyzyjne,
   NOTCH oraz CONTOUR używają dzielnika strojenia; wszystkie pozostałe funkcje
   enkodera, w tym WIDTH i SHIFT, używają dzielnika podstawowego. Dotyczy to
-  również tymczasowych przypisań enkodera. Po połączeniu aplikacja ustawia
-  dzielnik rozdzielczości CUSTOM w pamięci RAM urządzenia na mniejszą z tych
-  wartości i skaluje impulsy dla aktywnej funkcji, zachowując pozostałe
-  ustawienia i nie zmieniając pamięci Flash. Zmiany są stosowane również podczas
-  połączenia; zmiana dzielnika strojenia wpływa także na NOTCH i CONTOUR.
+  również tymczasowych przypisań enkodera. Aplikacja jednorazowo skaluje surowe
+  impulsy dla aktywnej funkcji, nie zmieniając konfiguracji urządzenia. Zmiany
+  działają natychmiast; zmiana dzielnika strojenia wpływa także na NOTCH i CONTOUR.
+  Opcjonalne centrowanie po bezczynności (domyślnie włączone, 500 ms;
+  zakres 100–2000 ms) odrzuca niedokończony krok bez zmiany wartości radia.
+  Przy włączonym centrowaniu pojedyncze impulsy oddzielone przerwami dłuższymi
+  od timeoutu nie sumują się do kroku.
   Gdy enkoder jest gotowy w profilu CUSTOM, wyśrodkowana stopka pokazuje
   `ENCODER:` i bieżącą funkcję, aktualizowaną przy zmianie klawiszy
   modyfikujących.
@@ -112,7 +114,12 @@ aby wyłączyć tę tymczasową diagnostykę przy następnym uruchomieniu.
   widoczna, bez ponownego uruchamiania czasu wyświetlania. Nakładka uwzględnia
   tymczasowe przypisania z lokalnego API i można ją wyłączyć w ustawieniach;
   nie wysyła ona zapytań CAT.
-  Ustawienia kierunku i przyspieszenia nadal obowiązują. Strojenie jest
+  Kierunek ustala firmware. Aplikacja odczytuje przy połączeniu ustawienia
+  przyspieszenia CUSTOM i stosuje jego mnożnik od 600 RPM według prędkości
+  raportu. Raport może łączyć wiele próbek firmware, dlatego w pobliżu progu
+  przyspieszenie może różnić się od przeliczania każdej próbki w urządzeniu;
+  po zmianie ustawień przyspieszenia należy ponownie podłączyć enkoder. Profil
+  MEDIA pozostaje bez zmian. Strojenie jest
   blokowane podczas nadawania, w trybie pamięci oraz gdy ostrzeżenie TRX
   blokuje VFO. W ustawieniach można również wyłączyć zmianę częstotliwości
   enkoderem dla trybów DATA-U.

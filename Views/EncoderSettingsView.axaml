@@ -16,6 +16,14 @@
                                ShowButtonSpinner="False" AllowSpin="False"
                                Value="{Binding TuningEncoderDivider, Mode=TwoWay}" />
             </Grid>
+            <CheckBox x:Name="EncoderAutoCenterCheckBox" Content="{DynamicResource EncoderAutoCenter}"
+                      IsChecked="{Binding EncoderAutoCenterEnabled, Mode=TwoWay}" />
+            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                <TextBlock Text="{DynamicResource EncoderIdleTimeout}" VerticalAlignment="Center" />
+                <NumericUpDown x:Name="EncoderIdleTimeoutInput" Grid.Column="1" Minimum="100" Maximum="2000"
+                               Increment="100" FormatString="0" IsEnabled="{Binding EncoderAutoCenterEnabled}"
+                               Value="{Binding EncoderIdleTimeoutMilliseconds, Mode=TwoWay}" />
+            </Grid>
             <CheckBox x:Name="DisableEncoderTuningForDataUCheckBox" Content="{DynamicResource DisableEncoderTuningForDataU}"
                       IsChecked="{Binding DisableEncoderTuningForDataU, Mode=TwoWay}" />
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12" RowDefinitions="Auto,Auto,Auto,Auto" RowSpacing="8">

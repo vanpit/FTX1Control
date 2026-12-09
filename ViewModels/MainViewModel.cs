@@ -45,7 +45,9 @@ public partial class MainViewModel : ViewModelBase
     private int _tuningEncoderDivider = 100;
     private EncoderModifiers _tuningOsdShortcutModifiers =
         EncoderModifiers.Windows | EncoderModifiers.Shift;
+    // Motion, availability, settings and override updates are serialized on the UI dispatcher.
     private long _encoderMotionRemainder;
+    private long? _lastEncoderMotionTimestamp;
     private EncoderAction? _encoderMotionAction;
     private string? _encoderMotionOverrideFunction;
     private string _encoderTuningSettingsError = string.Empty;
@@ -263,6 +265,44 @@ public partial class MainViewModel : ViewModelBase
         }
     }
     public bool HasEncoderTuningSettingsError => _encoderTuningSettingsError.Length > 0;
+    public bool EncoderAutoCenterEnabled
+    {
+        get => _encoderTuningSettings.EncoderAutoCenterEnabled;
+        set
+        {
+            if (value == EncoderAutoCenterEnabled) return;
+            SaveEncoderCenteringSettings(_encoderTuningSettings with { EncoderAutoCenterEnabled = value });
+        }
+    }
+
+    public int EncoderIdleTimeoutMilliseconds
+    {
+        get => _encoderTuningSettings.EncoderIdleTimeoutMilliseconds;
+        set
+        {
+            if (value is < 100 or > 2000) throw new ArgumentOutOfRangeException(nameof(value));
+            if (value == EncoderIdleTimeoutMilliseconds) return;
+            SaveEncoderCenteringSettings(_encoderTuningSettings with { EncoderIdleTimeoutMilliseconds = value });
+        }
+    }
+
+    private void SaveEncoderCenteringSettings(EncoderTuningSettings settings)
+    {
+        try
+        {
+            _encoderTuningSettingsStore.Save(settings);
+            _encoderTuningSettings = settings;
+            OnPropertyChanged(nameof(EncoderAutoCenterEnabled));
+            OnPropertyChanged(nameof(EncoderIdleTimeoutMilliseconds));
+            EncoderTuningSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save encoder centering settings: {exception}");
+            EncoderTuningSettingsError = $"Nie można zapisać ustawień strojenia enkodera: {exception.Message}";
+        }
+    }
+
     public int EncoderResolutionDivider
     {
         get => _encoderResolutionDivider;
@@ -1455,7 +1495,7 @@ public partial class MainViewModel : ViewModelBase
         ApplyLog4OmReceiver();
         _encoderDialTimer.Tick += (_, _) => RefreshEncoderDial(IsGlobalKeyPressed);
         _encoderOverrideTimer.Tick += (_, _) => ExpireEncoderOverrideIfNeeded();
-        _rotaryEncoder = new RotaryEncoderConnection(steps =>
+        _rotaryEncoder = new RotaryEncoderConnection(motion =>
         {
             var altPressed = IsGlobalKeyPressed(AltVirtualKey);
             var controlPressed = IsGlobalKeyPressed(ControlVirtualKey);
@@ -1466,10 +1506,10 @@ public partial class MainViewModel : ViewModelBase
             Dispatcher.UIThread.Post(() =>
             {
                 if (!_isDisposed)
-                    OnEncoderInput(steps, altPressed, controlPressed, shiftPressed, otherKeyPressed, windowsPressed);
+                    OnEncoderInputAtTimestamp(motion.RawDelta, motion.Multiplier, motion.Timestamp,
+                        altPressed, controlPressed, shiftPressed, otherKeyPressed, windowsPressed);
             });
-        }, available => Dispatcher.UIThread.Post(() => SetEncoderAvailability(available)),
-            GetEncoderHardwareResolutionDivider);
+        }, available => Dispatcher.UIThread.Post(() => SetEncoderAvailability(available)));
         if (startLocalApiServer && _localApiSettings.Enabled)
         {
             _ = ReconfigureLocalApiAsync();
@@ -5842,13 +5882,10 @@ public partial class MainViewModel : ViewModelBase
     private void ResetEncoderMotionAccumulator()
     {
         _encoderMotionRemainder = 0;
+        _lastEncoderMotionTimestamp = null;
         _encoderMotionAction = null;
         _encoderMotionOverrideFunction = null;
     }
-
-    // Keep HID reports at the finer resolution; ApplyEncoderDivider applies the active function's setting.
-    private int GetEncoderHardwareResolutionDivider() =>
-        Math.Min(Volatile.Read(ref _encoderResolutionDivider), Volatile.Read(ref _tuningEncoderDivider));
 
     internal static bool IsGlobalKeyPressed(int virtualKey) =>
         EncoderKeyboardStateTracker.IsPressed(virtualKey);
@@ -5908,8 +5945,12 @@ public partial class MainViewModel : ViewModelBase
         };
 
     private void OnEncoderInput(int steps, bool altPressed, bool controlPressed, bool shiftPressed, bool otherKeyPressed, bool windowsPressed)
+        => OnEncoderInputAtTimestamp(steps, 1, Stopwatch.GetTimestamp(), altPressed, controlPressed, shiftPressed, otherKeyPressed, windowsPressed);
+
+    private void OnEncoderInputAtTimestamp(int rawDelta, int multiplier, long timestamp, bool altPressed, bool controlPressed,
+        bool shiftPressed, bool otherKeyPressed, bool windowsPressed)
     {
-        if (steps == 0) return;
+        if (rawDelta == 0) return;
         EncoderKeyboardStateTracker.NotifyEncoderActivity();
         var dLevelBeforeInput = DLevel;
         UpdateEncoderDial(
@@ -5917,7 +5958,12 @@ public partial class MainViewModel : ViewModelBase
             otherKeyPressed);
         var action = _encoderDialAction;
         var overrideFunction = action == EncoderAction.Normal ? GetActiveEncoderOverrideFunction() : null;
-        var effectiveSteps = ApplyEncoderDivider(steps, action, overrideFunction);
+        var effectiveSteps = ApplyEncoderDividerAtTimestamp(rawDelta, multiplier, action, overrideFunction, timestamp);
+        if (effectiveSteps == 0)
+        {
+            if (overrideFunction is not null) ResetEncoderOverrideTimer();
+            return;
+        }
         Task? valueChange = null;
         if (action == EncoderAction.MainVolume)
             AdjustEncoderVolume(0, effectiveSteps);
@@ -5946,12 +5992,22 @@ public partial class MainViewModel : ViewModelBase
     }
 
     private int ApplyEncoderDivider(int steps, EncoderAction action, string? overrideFunction)
+        => ApplyEncoderDividerAtTimestamp(steps, 1, action, overrideFunction, Stopwatch.GetTimestamp());
+
+    private int ApplyEncoderDividerAtTimestamp(int rawDelta, int multiplier, EncoderAction action, string? overrideFunction, long timestamp)
     {
+        if (rawDelta == 0) return 0;
         if (action == EncoderAction.Disabled)
         {
             ResetEncoderMotionAccumulator();
             return 0;
         }
+
+        if (_encoderTuningSettings.EncoderAutoCenterEnabled && _lastEncoderMotionTimestamp is long last
+            && timestamp > last
+            && (timestamp - last) / (double)Stopwatch.Frequency * 1000 > _encoderTuningSettings.EncoderIdleTimeoutMilliseconds)
+            _encoderMotionRemainder = 0;
+        _lastEncoderMotionTimestamp = timestamp;
 
         if (_encoderMotionAction != action
             || !string.Equals(_encoderMotionOverrideFunction, overrideFunction, StringComparison.Ordinal))
@@ -5961,11 +6017,10 @@ public partial class MainViewModel : ViewModelBase
             _encoderMotionOverrideFunction = overrideFunction;
         }
 
-        var inputPulseResolution = GetEncoderHardwareResolutionDivider();
         var divider = IsTuningFunction(action, overrideFunction)
             ? TuningEncoderDivider
             : EncoderResolutionDivider;
-        var accumulatedPulses = _encoderMotionRemainder + (long)steps * inputPulseResolution;
+        var accumulatedPulses = _encoderMotionRemainder + (long)rawDelta * multiplier;
         var effectiveSteps = accumulatedPulses / divider;
         _encoderMotionRemainder = accumulatedPulses % divider;
         return (int)Math.Clamp(effectiveSteps, int.MinValue, int.MaxValue);
@@ -6242,6 +6297,7 @@ public partial class MainViewModel : ViewModelBase
     private void SetEncoderDialAction(EncoderAction action)
     {
         if (_encoderDialAction == action) return;
+        ResetEncoderMotionAccumulator();
         _encoderDialAction = action;
         OnPropertyChanged(nameof(EncoderDialText));
         PublishEncoderFunctionChanged();
@@ -7940,6 +7996,8 @@ public partial class MainViewModel : ViewModelBase
             _encoderOverrideDeadlineTimestamp = Stopwatch.GetTimestamp()
                 + Stopwatch.Frequency * _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
         }
+        if (!string.Equals(previousFunction, function, StringComparison.Ordinal))
+            ResetEncoderMotionAccumulator();
         if (previousFunction == "mic.gain" && function != "mic.gain")
         {
             CancelPendingMicrophoneGainRefresh();
@@ -7977,6 +8035,7 @@ public partial class MainViewModel : ViewModelBase
             _encoderOverrideFunction = null;
             _encoderOverrideDeadlineTimestamp = 0;
         }
+        if (previousFunction is not null) ResetEncoderMotionAccumulator();
         if (previousFunction == "mic.gain")
         {
             CancelPendingMicrophoneGainRefresh();
@@ -8031,6 +8090,7 @@ public partial class MainViewModel : ViewModelBase
         }
         if (shouldClear)
         {
+            ResetEncoderMotionAccumulator();
             if (endedFunction == "mic.gain")
             {
                 CancelPendingMicrophoneGainRefresh();

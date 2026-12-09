@@ -89,11 +89,13 @@ temporary diagnostic on the next launch.
   encoder divider (1–1,000, default 100). Normal, fast, slow and fine tuning, NOTCH
   and CONTOUR use the tuning divider; all other encoder functions use the basic
   divider, including WIDTH and SHIFT. This also applies to temporary encoder
-  assignments. On connection the application sets the CUSTOM resolution divider
-  to the smaller of these values in device RAM and scales pulses for the active
-  function, preserving the other settings and leaving Flash unchanged.
-  Changes also apply while connected; changing the tuning divider also affects
-  NOTCH and CONTOUR.
+  assignments. The application scales raw counts once using the active function's
+  divider without changing the device configuration. Changes apply immediately;
+  changing the tuning divider also affects NOTCH and CONTOUR. Optional idle
+  centering (enabled by default, 500 ms; configurable from 100 to 2,000 ms)
+  discards an unfinished step after inactivity without changing any radio value.
+  With centering enabled, isolated movements separated by longer than the timeout
+  cannot accumulate into a step.
   The centered footer shows `ENCODER:` and the current function while the encoder is
   ready in its CUSTOM profile, updating as modifier keys change.
   On Windows, encoder turns show the active function in a non-interactive,
@@ -101,7 +103,12 @@ temporary diagnostic on the next launch.
   changes update the function name while the overlay is visible, without
   restarting its timeout. The overlay includes temporary assignments from the
   local API and can be disabled in Settings; it does not issue CAT requests.
-  Direction and acceleration settings still apply. Tuning is blocked during transmission,
+  Direction is applied by the firmware. The application reads CUSTOM acceleration
+  settings when connecting and applies the configured factor at 600 RPM using
+  each report's speed. Since a report can combine multiple firmware samples,
+  acceleration near the threshold may differ from firmware's per-sample behavior;
+  reconnect after changing device acceleration settings. MEDIA is unaffected.
+  Tuning is blocked during transmission,
   in memory mode, and while a TRX warning blocks the VFO. Settings can also disable
   encoder frequency changes for DATA-U modes.
 - Adjust transmit power, D-LEVEL, noise blanker (NB), digital noise reduction

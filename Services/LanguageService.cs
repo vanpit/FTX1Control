@@ -38,6 +38,8 @@ public static class LanguageService
         ("EncoderTuningSettings", "Precyzja strojenia enkoderem", "Encoder tuning precision"),
         ("EncoderResolutionDivider", "Dzielnik enkodera (1–1000)", "Encoder divider (1–1000)"),
         ("TuningEncoderDivider", "Dzielnik strojenia enkodera (1–1000)", "Tuning encoder divider (1–1000)"),
+        ("EncoderAutoCenter", "Centrowanie enkodera po bezczynności", "Center encoder after inactivity"),
+        ("EncoderIdleTimeout", "Czas bezczynności (ms)", "Idle time (ms)"),
         ("DisableEncoderTuningForDataU", "Wyłącz zmianę częstotliwości enkoderem dla DATA-U", "Disable encoder frequency changes for DATA-U"),
         ("EncoderOsdEnabled", "Pokazuj OSD enkodera", "Show encoder OSD"),
         ("TuningSpectrumEnabled", "Pokazuj widmo zawsze podczas zmiany częstotliwości", "Always show spectrum when frequency changes"),

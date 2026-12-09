@@ -36,7 +36,9 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     EncoderModifiers TuningOsdShortcutModifiers = EncoderModifiers.Windows | EncoderModifiers.Shift,
     SpectrumGainMode SpectrumGainMode = SpectrumGainMode.Auto,
     int ManualSpectrumGainDb = 6,
-    int AutoSpectrumMaxGainDb = 18);
+    int AutoSpectrumMaxGainDb = 18,
+    bool EncoderAutoCenterEnabled = true,
+    int EncoderIdleTimeoutMilliseconds = 500);
 
 internal sealed class EncoderTuningSettingsStore
 {
@@ -63,6 +65,7 @@ internal sealed class EncoderTuningSettingsStore
         && settings.AutoSpectrumMaxGainDb is >= 0 and <= 30
         && settings.ResolutionDivider is >= 1 and <= 1000
         && settings.TuningResolutionDivider is >= 1 and <= 1000
+        && settings.EncoderIdleTimeoutMilliseconds is >= 100 and <= 2000
         && (settings.TuningOsdShortcutModifiers
             & ~(EncoderModifiers.Shift | EncoderModifiers.Control | EncoderModifiers.Alt | EncoderModifiers.Windows)) == 0
         && ValidModifiers(settings);
