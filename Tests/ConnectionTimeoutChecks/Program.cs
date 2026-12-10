@@ -1382,13 +1382,13 @@ if (args.Contains("--dsp-only"))
         dnfPollReads.Clear();
         using (var pollingCancellation = new CancellationTokenSource())
         {
-            var polling = Task.Run(async () => await (Task)type.GetMethod("PollTransmitMetersAsync", PrivateInstance)!
+            var polling = Task.Run(async () => await (Task)type.GetMethod("MonitorSettingConfirmationsAsync", PrivateInstance)!
                 .Invoke(model, new object[] { pollingCancellation.Token })!);
             await Task.Delay(2600).ConfigureAwait(false);
             pollingCancellation.Cancel();
             await polling.WaitAsync(TimeSpan.FromSeconds(4)).ConfigureAwait(false);
             Assert(dnfPollReads.IsEmpty && agcReads.IsEmpty,
-                "Idle meter polling queried DNF or AGC.");
+                "The confirmation monitor queried DNF or AGC.");
         }
         type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "GT14" });
         var activation = activate.Invoke(model, new object[] { "agc.mode" })!;
@@ -2800,6 +2800,77 @@ if (args.Contains("--encoder-osd-only"))
     return;
 }
 
+if (args.Contains("--transmit-meter-ai-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+    var receive = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), model,
+        type.GetMethod("OnAutoInformationReceived", PrivateInstance)!);
+    var dispatch = typeof(CatSerialConnection).GetMethod("DispatchReceivedFrame", PrivateInstance)!;
+    cat.AutoInformationReceived += receive;
+    var writes = new List<string>();
+    cat.CatFrameLogged += frame => { if (frame.StartsWith("[TX]", StringComparison.Ordinal)) writes.Add(frame); };
+    void Frame(string value)
+    {
+        dispatch.Invoke(cat, new object[] { value });
+        Dispatcher.UIThread.RunJobs();
+    }
+    try
+    {
+        model.IsConnected = true;
+        Frame("TX");
+        Frame("RM5097000");
+        Frame("RM6065000");
+        Frame("RM4128000");
+        Assert(model.PowerOutputReading == "20 W" && model.SwrMeterValue == 1.5
+            && model.AlcReading == "50%", "Transmit meter AI did not update the model.");
+        var power = model.PowerOutputMeterValue;
+        var swr = model.SwrMeterValue;
+        var alc = model.AlcMeterValue;
+        foreach (var invalid in new[] { "RM5097", "RM6256000", "RM4+01000" })
+        {
+            model.DismissStatusError();
+            Frame(invalid);
+            Assert(model.CanDismissStatusError && model.PowerOutputMeterValue == power
+                && model.SwrMeterValue == swr && model.AlcMeterValue == alc,
+                $"Invalid meter AI {invalid} changed readings or was not reported.");
+        }
+        Frame("RX");
+        Assert(model.PowerOutputMeterValue is null && model.SwrMeterValue is null && model.AlcMeterValue is null,
+            "RX did not clear the transmit meters.");
+        Frame("RM5097000");
+        Assert(model.PowerOutputMeterValue is null, "A transmit meter AI frame changed RX readings.");
+
+        Frame("TX");
+        model.DismissStatusError();
+        type.GetField("_amcConfirmationDeadline", PrivateInstance)!.SetValue(model, 1L);
+        using var cancellation = new CancellationTokenSource();
+        var monitor = Task.Run(async () => await (Task)type.GetMethod("MonitorSettingConfirmationsAsync", PrivateInstance)!
+            .Invoke(model, new object[] { cancellation.Token })!);
+        var clock = Stopwatch.StartNew();
+        while (clock.Elapsed < TimeSpan.FromMilliseconds(1100))
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        cancellation.Cancel();
+        monitor.GetAwaiter().GetResult();
+        Assert(model.StatusMessage.Contains("Auto Information", StringComparison.Ordinal),
+            "The confirmation monitor did not report a missing setting confirmation.");
+        Assert(writes.Count == 0 && typeof(CatSerialConnection).GetMethod("RequestTransmitMeterReading") is null,
+            "The confirmation monitor sent a transmit meter request.");
+    }
+    finally
+    {
+        cat.AutoInformationReceived -= receive;
+        model.Dispose();
+    }
+    Console.WriteLine("Transmit meter Auto Information model checks passed.");
+    return;
+}
+
 if (args.Contains("--transmit-osd-only"))
 {
     Assert(OperatingSystem.IsWindows(), "The native transmit OSD check requires Windows.");
@@ -2814,12 +2885,12 @@ if (args.Contains("--transmit-osd-only"))
     var receive = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), model,
         modelType.GetMethod("OnAutoInformationReceived", PrivateInstance)!);
     cat.AutoInformationReceived += receive;
-    var eventField = typeof(CatSerialConnection).GetField("AutoInformationReceived", PrivateInstance)!;
+    var dispatch = typeof(CatSerialConnection).GetMethod("DispatchReceivedFrame", PrivateInstance)!;
     var txFrames = 0;
     cat.CatFrameLogged += frame => { if (frame.StartsWith("[TX]", StringComparison.Ordinal)) txFrames++; };
     void Frame(string value)
     {
-        ((Action<string>)eventField.GetValue(cat)!).Invoke(value);
+        dispatch.Invoke(cat, new object[] { value });
         Dispatcher.UIThread.RunJobs();
     }
 
@@ -5125,7 +5196,7 @@ if (args.Contains("--split-auto-only"))
         model.DismissStatusError();
         var status = model.StatusMessage;
         using var pollingCancellation = new CancellationTokenSource();
-        var polling = (Task)type.GetMethod("PollTransmitMetersAsync", PrivateInstance)!
+        var polling = (Task)type.GetMethod("MonitorSettingConfirmationsAsync", PrivateInstance)!
             .Invoke(model, new object[] { pollingCancellation.Token })!;
         var clock = Stopwatch.StartNew();
         while (clock.Elapsed < TimeSpan.FromMilliseconds(1600))
@@ -5140,7 +5211,7 @@ if (args.Contains("--split-auto-only"))
             Thread.Sleep(5);
         }
         Assert(polling.IsCompletedSuccessfully && model.StatusMessage == status,
-            $"Idle meter polling did not stop cleanly or attempted a SPLIT CAT query: task={polling.Status}, before={status}, after={model.StatusMessage}");
+            $"The confirmation monitor did not stop cleanly or attempted a SPLIT CAT query: task={polling.Status}, before={status}, after={model.StatusMessage}");
         model.IsConnected = false;
         Receive("ST1");
         Assert(!indicator.IsVisible && !model.IsSplitActive, "An offline ST frame changed the visible SPLIT state.");
@@ -8169,15 +8240,13 @@ static MainViewModel CreateModelWithStores(object? callsignStore, object? encode
 {
     var assembly = typeof(MainViewModel).Assembly;
     var names = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore", "CloseAfterPowerOffSettingsStore" };
-    var args = new object?[11];
+    var args = new object?[14];
     for (var i = 0; i < names.Length; i++)
     {
         var type = assembly.GetType("FTX1Control.Services." + names[i])!;
         var supplied = stores.FirstOrDefault(store => type.IsInstanceOfType(store));
-        args[i] = supplied ?? (i == 0
-            ? Activator.CreateInstance(type, Path.Combine(Path.GetTempPath(), "FTX1Control-tests",
-                Guid.NewGuid().ToString("N"), "cat-log-folder.txt"))!
-            : type.GetMethod("CreateDefault")!.Invoke(null, null)!);
+        args[i] = supplied ?? Activator.CreateInstance(type, Path.Combine(Path.GetTempPath(), "FTX1Control-tests",
+            Guid.NewGuid().ToString("N"), names[i] + ".json"))!;
     }
     args[4] = callsignStore ?? Activator.CreateInstance(assembly.GetType("FTX1Control.Services.CallsignSerialSettingsStore")!,
         Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "display.json"))!;
@@ -8192,6 +8261,11 @@ static MainViewModel CreateModelWithStores(object? callsignStore, object? encode
     args[10] = stores.FirstOrDefault(store => alarmStoreType.IsInstanceOfType(store))
         ?? Activator.CreateInstance(alarmStoreType,
             Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "swr-alarm.txt"))!;
+    args[11] = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.SdrSpectrumSettingsStore")!,
+        Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "sdr.json"))!;
+    args[12] = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.ConnectionSettingsStore")!,
+        Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "connection.json"))!;
+    args[13] = false;
     return (MainViewModel)Activator.CreateInstance(
         typeof(MainViewModel), PrivateInstance, null, args, null)!;
 }
@@ -8786,7 +8860,7 @@ try
     typeof(MainViewModel).GetField("_disconnectTask", PrivateInstance)!.SetValue(viewModel, null);
     typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
         .SetValue(viewModel, new CancellationTokenSource());
-    typeof(MainViewModel).GetField("_transmitMeterPollingCancellation", PrivateInstance)!
+    typeof(MainViewModel).GetField("_confirmationMonitorCancellation", PrivateInstance)!
         .SetValue(viewModel, new CancellationTokenSource());
     viewModel.IsConnected = true;
     var startPolling = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -8804,7 +8878,7 @@ try
     }
 
     var polling = PollWithTimeout();
-    typeof(MainViewModel).GetField("_transmitMeterPollingTask", PrivateInstance)!.SetValue(viewModel, polling);
+    typeof(MainViewModel).GetField("_confirmationMonitorTask", PrivateInstance)!.SetValue(viewModel, polling);
     startPolling.SetResult(true);
     await polling.WaitAsync(TimeSpan.FromSeconds(3));
     var pollingDisconnect = (Task?)typeof(MainViewModel).GetField("_disconnectTask", PrivateInstance)!.GetValue(viewModel);

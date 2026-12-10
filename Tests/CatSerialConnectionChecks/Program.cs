@@ -19,6 +19,14 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+await VerifyTransmitMeterAutoInformation();
+if (args.Contains("--transmit-meter-ai-only"))
+{
+    Console.WriteLine("CAT transmit meter Auto Information checks passed.");
+    return;
+}
+if (args.Contains("--cat-only")) goto CatChecks;
+
 {
     var snapshot = new HdmiStatusPanelSnapshot(
         "50 W", "USB", true, 8, true, 25, 45, 0.5m, 0,
@@ -336,6 +344,48 @@ static (CatSerialConnection Connection, SerialPort Port, List<string> Received) 
     connection.Connect("COM1", 4800);
     connection.EnableAutoInformation();
     return (connection, SerialPort.Last, received);
+}
+
+static async Task VerifyTransmitMeterAutoInformation()
+{
+    var (connection, port, received) = Create();
+    using (connection)
+    {
+        foreach (var (frame, code, value, additional) in new[]
+        {
+            ("RM4128000", 4, 128, 0), ("RM5097999", 5, 97, 999), ("RM6065001", 6, 65, 1)
+        })
+        {
+            Assert(CatSerialConnection.TryParseMeterReading(frame, out var actualCode, out var actualValue, out var actualAdditional)
+                && actualCode == code && actualValue == value && actualAdditional == additional,
+                $"Valid meter frame {frame} was not parsed.");
+        }
+        foreach (var frame in new[] { "RM4128", "RM4256000", "RM4+01000", "RM5 97000", "RM6065x00", "RM60650000" })
+            Assert(!CatSerialConnection.TryParseMeterReading(frame, out _, out _, out _),
+                $"Invalid meter frame {frame} was accepted.");
+
+        await port.Inject("RM4128");
+        lock (received) Assert(received.Count == 0, "An incomplete CAT frame was dispatched.");
+        await port.Inject("000;RM5097999;RM6065001;");
+        lock (received)
+            Assert(received.SequenceEqual(new[] { "RM4128000", "RM5097999", "RM6065001" }),
+                "Unsolicited transmit meter frames were not dispatched in order.");
+        Assert(port.Writes.SequenceEqual(new[] { "AI1;" }), "Receiving AI sent a meter request.");
+    }
+
+    (connection, port, received) = Create();
+    using (connection)
+    {
+        var function = Task.Run(connection.ReadFuncKnobFunction);
+        await WaitFor(() => port.Writes.Contains("SF0;"));
+        await port.Inject("RM4001000;RM5002000;RM6003000;");
+        Assert(!function.IsCompleted, "Unsolicited meters completed an unrelated CAT query.");
+        await port.Inject("SF01;");
+        Assert(await function == 1, "The FUNC query did not receive its response.");
+        lock (received)
+            Assert(received.SequenceEqual(new[] { "RM4001000", "RM5002000", "RM6003000" }),
+                "Meter AI was lost during an unrelated CAT query or the query response was dispatched.");
+    }
 }
 
 static FtxSpectrumFrame CreateSdrFrame(ulong centerHz, int bins, uint binWidthHz, byte[] samples, uint sequence = 1) =>
@@ -1612,6 +1662,7 @@ foreach (var sendDatagram in new[] { false, true })
     SerialPort.AvailablePorts = Array.Empty<string>();
 }
 
+CatChecks:
 {
     var (connection, port, _) = Create();
     var frames = new List<string>();
@@ -2243,23 +2294,6 @@ foreach (var isPeak in new[] { false, true })
 }
 
 {
-    var (connection, port, _) = Create();
-    using (connection)
-    using (var cancellation = new CancellationTokenSource())
-    {
-        var meter = Task.Run(() => connection.RequestTransmitMeterReading(4, cancellation.Token));
-        await WaitFor(() => port.Writes.Contains("RM4;"));
-        cancellation.Cancel();
-        var next = Task.Run(() => connection.SetAudioGain(0, 42));
-        await Task.Delay(50);
-        Assert(!port.Writes.Contains("AG0042;"), "Cancellation released an unanswered request.");
-        _ = port.Inject("RM4001000;");
-        await Task.WhenAll(meter, next);
-        Assert(port.Writes.Contains("AG0042;"), "A command did not continue after the meter response.");
-    }
-}
-
-{
     var (connection, port, received) = Create();
     using (connection)
     {
@@ -2332,28 +2366,6 @@ foreach (var isPeak in new[] { false, true })
 
         await port.Inject("SF0D;");
         await WaitFor(() => { lock (received) return received.Contains("SF0D"); });
-    }
-}
-
-{
-    var (connection, port, received) = Create();
-    using (connection)
-    {
-        var meter = Task.Run(() => connection.RequestTransmitMeterReading(4, CancellationToken.None));
-        await WaitFor(() => port.Writes.Contains("RM4;"));
-        var function = Task.Run(connection.ReadFuncKnobFunction);
-        _ = port.Inject("RM5002000;");
-        await Task.Delay(50);
-        Assert(!port.Writes.Contains("SF0;") && !meter.IsCompleted, "An unrelated meter response released the query.");
-        _ = port.Inject("RM4001000;");
-        await meter;
-        await WaitFor(() => port.Writes.Contains("SF0;"));
-        _ = port.Inject("SF01;");
-        Assert(await function == 1, "The FUNC query did not receive its response.");
-        lock (received)
-        {
-            Assert(received.Contains("RM4001000") && !received.Contains("RM5002000"), "Unexpected meter dispatch.");
-        }
     }
 }
 

@@ -43,8 +43,8 @@ temporary diagnostic on the next launch.
   baud rate and a live CAT status log. File logging is optional; a new log file
   is created only when the first CAT frame is recorded, when write permissions
   are also checked. CAT queries are serialized; after a query timeout, the next
-  response-bearing request first performs an ID synchronization query. Background
-  transmit-meter polling yields instead of queueing behind another CAT operation.
+  response-bearing request first performs an ID synchronization query. PO, SWR
+  and ALC readings are updated from CAT Auto Information without meter polling.
   A single query timeout does not disconnect the radio: after three consecutive
   timeouts, a diagnostic ID query is attempted, and disconnection requires a
   closed port or repeated timeouts with five seconds of CAT silence. The CAT

@@ -262,7 +262,7 @@ public static class LanguageService
         ("Nie udało się ustawić poziomu DNR: ", "Failed to set DNR level: "),
         ("Nie udało się odczytać poziomu NB: ", "Failed to read NB level: "),
         ("Nie udało się odczytać poziomu DNR: ", "Failed to read DNR level: "),
-        ("Błąd odczytu mierników CAT: ", "Error reading CAT meters: "),
+        ("Błąd monitorowania potwierdzeń CAT: ", "Error monitoring CAT confirmations: "),
         ("Błąd odbioru Auto Information CAT: ", "Error receiving CAT Auto Information: "),
         ("Błąd danych Auto Information CAT: ", "Invalid CAT Auto Information data: "),
         ("Nieobsługiwany kod CAT MD0: ", "Unsupported CAT MD0 code: "),

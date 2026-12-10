@@ -38,7 +38,7 @@ public partial class MainViewModel : ViewModelBase
     internal const int VolumeStep = 5;
     internal const double SwrAlarmCriticalThreshold = 2.5;
     private readonly EncoderTuningSettingsStore _encoderTuningSettingsStore;
-    private readonly SdrSpectrumSettingsStore _sdrSpectrumSettingsStore = SdrSpectrumSettingsStore.CreateDefault();
+    private readonly SdrSpectrumSettingsStore _sdrSpectrumSettingsStore;
     private SdrSpectrumSettings _sdrSpectrumSettings = new();
     private EncoderTuningSettings _encoderTuningSettings = new();
     private int _encoderResolutionDivider = 100;
@@ -461,8 +461,8 @@ public partial class MainViewModel : ViewModelBase
     private Action<int, int> _setAgcMode = null!;
     private Action<int> _setAmcLevel = null!;
     private Action<bool> _setMicrophoneEqualizerEnabled = null!;
-    private readonly RotaryEncoderConnection _rotaryEncoder;
-    private readonly ConnectionSettingsStore _connectionSettingsStore = ConnectionSettingsStore.CreateDefault();
+    private readonly RotaryEncoderConnection? _rotaryEncoder;
+    private readonly ConnectionSettingsStore _connectionSettingsStore;
     private readonly CatLogSettingsStore _catLogSettingsStore;
     private readonly HfPowerWarningSettingsStore _hfPowerWarningSettingsStore;
     private readonly SwrAlarmSettingsStore _swrAlarmSettingsStore;
@@ -495,9 +495,8 @@ public partial class MainViewModel : ViewModelBase
     private ConnectionSettings? _savedConnectionSettings;
     private readonly Queue<string> _catLogLines = new();
     private string? _catLogFolder;
-    private CancellationTokenSource? _transmitMeterPollingCancellation;
-    private CancellationTokenSource? _transmitMeterRequestCancellation;
-    private Task? _transmitMeterPollingTask;
+    private CancellationTokenSource? _confirmationMonitorCancellation;
+    private Task? _confirmationMonitorTask;
     private readonly SemaphoreSlim _dLevelOperation = new(1, 1);
     private readonly SemaphoreSlim _catOperation = new(1, 1);
     private int _catOperationWaiterCount;
@@ -1323,7 +1322,22 @@ public partial class MainViewModel : ViewModelBase
         EncoderTuningSettingsStore encoderTuningSettingsStore, Action<int, int>? setAudioGain,
         LocalApiSettingsStore localApiSettingsStore, bool startLocalApiServer,
         SwrAlarmSettingsStore? swrAlarmSettingsStore = null)
+        : this(catLogSettingsStore, hfPowerWarningSettingsStore, log4OmSettingsStore, closeAfterPowerOffSettingsStore,
+            callsignSerialSettingsStore, setAndReadFrequency, encoderTuningSettingsStore, setAudioGain,
+            localApiSettingsStore, startLocalApiServer, swrAlarmSettingsStore, null, null, true)
     {
+    }
+
+    internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore,
+        Log4OmSettingsStore log4OmSettingsStore, CloseAfterPowerOffSettingsStore closeAfterPowerOffSettingsStore,
+        CallsignSerialSettingsStore callsignSerialSettingsStore, Func<int, int, int>? setAndReadFrequency,
+        EncoderTuningSettingsStore encoderTuningSettingsStore, Action<int, int>? setAudioGain,
+        LocalApiSettingsStore localApiSettingsStore, bool startLocalApiServer,
+        SwrAlarmSettingsStore? swrAlarmSettingsStore, SdrSpectrumSettingsStore? sdrSpectrumSettingsStore,
+        ConnectionSettingsStore? connectionSettingsStore, bool startEncoderMonitor)
+    {
+        _sdrSpectrumSettingsStore = sdrSpectrumSettingsStore ?? SdrSpectrumSettingsStore.CreateDefault();
+        _connectionSettingsStore = connectionSettingsStore ?? ConnectionSettingsStore.CreateDefault();
         _setAndReadFrequency = setAndReadFrequency ?? _cat.SetAndReadFrequency;
         _setAndReadFrequencyAndMode = _cat.SetAndReadFrequencyAndMode;
         _setEncoderFrequency = _cat.SetFrequencyNoReadback;
@@ -1539,21 +1553,24 @@ public partial class MainViewModel : ViewModelBase
         ApplyLog4OmReceiver();
         _encoderDialTimer.Tick += (_, _) => RefreshEncoderDial(IsGlobalKeyPressed);
         _encoderOverrideTimer.Tick += (_, _) => ExpireEncoderOverrideIfNeeded();
-        _rotaryEncoder = new RotaryEncoderConnection(motion =>
+        if (startEncoderMonitor)
         {
-            var altPressed = IsGlobalKeyPressed(AltVirtualKey);
-            var controlPressed = IsGlobalKeyPressed(ControlVirtualKey);
-            var shiftPressed = IsGlobalKeyPressed(ShiftVirtualKey);
-            var windowsPressed = IsGlobalKeyPressed(LeftWindowsVirtualKey) || IsGlobalKeyPressed(RightWindowsVirtualKey);
-            var otherKeyPressed = (altPressed || controlPressed || shiftPressed || windowsPressed)
-                && HasOtherEncoderKeysPressed(IsGlobalKeyPressed);
-            Dispatcher.UIThread.Post(() =>
+            _rotaryEncoder = new RotaryEncoderConnection(motion =>
             {
-                if (!_isDisposed)
-                    OnEncoderInputAtTimestamp(motion.RawDelta, motion.Multiplier, motion.Timestamp,
-                        altPressed, controlPressed, shiftPressed, otherKeyPressed, windowsPressed);
-            });
-        }, available => Dispatcher.UIThread.Post(() => SetEncoderAvailability(available)));
+                var altPressed = IsGlobalKeyPressed(AltVirtualKey);
+                var controlPressed = IsGlobalKeyPressed(ControlVirtualKey);
+                var shiftPressed = IsGlobalKeyPressed(ShiftVirtualKey);
+                var windowsPressed = IsGlobalKeyPressed(LeftWindowsVirtualKey) || IsGlobalKeyPressed(RightWindowsVirtualKey);
+                var otherKeyPressed = (altPressed || controlPressed || shiftPressed || windowsPressed)
+                    && HasOtherEncoderKeysPressed(IsGlobalKeyPressed);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (!_isDisposed)
+                        OnEncoderInputAtTimestamp(motion.RawDelta, motion.Multiplier, motion.Timestamp,
+                            altPressed, controlPressed, shiftPressed, otherKeyPressed, windowsPressed);
+                });
+            }, available => Dispatcher.UIThread.Post(() => SetEncoderAvailability(available)));
+        }
         if (startLocalApiServer && _localApiSettings.Enabled)
         {
             _ = ReconfigureLocalApiAsync();
@@ -2330,7 +2347,7 @@ public partial class MainViewModel : ViewModelBase
             {
                 CancelFrequencyRefresh();
                 _catOperationsCancellation?.Cancel();
-                await StopTransmitMeterPollingAsync();
+                await StopConfirmationMonitorAsync();
                 await _catOperation.WaitAsync();
                 _catOperation.Release();
             }
@@ -2769,7 +2786,7 @@ public partial class MainViewModel : ViewModelBase
                         connectionErrors.Add("Radio odrzuciło odczyt CAT SF0; bieżąca funkcja FUNC jest nieznana.");
                     }
                     SetStatusMessage(string.Join(" ", connectionErrors), isError: hasConnectionErrors);
-                    StartTransmitMeterPolling();
+                    StartConfirmationMonitor();
                     _ = RequestDLevelForCurrentFrequencyAsync();
                     _ = RequestNoiseControlLevelsForCurrentFrequencyAsync();
                     _ = RefreshReceiverLevelsAsync(3);
@@ -3070,10 +3087,10 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    private void StartTransmitMeterPolling()
+    private void StartConfirmationMonitor()
     {
-        _transmitMeterPollingCancellation = new CancellationTokenSource();
-        _transmitMeterPollingTask = PollTransmitMetersAsync(_transmitMeterPollingCancellation.Token);
+        _confirmationMonitorCancellation = new CancellationTokenSource();
+        _confirmationMonitorTask = MonitorSettingConfirmationsAsync(_confirmationMonitorCancellation.Token);
     }
 
     [RelayCommand]
@@ -3890,7 +3907,7 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    private async Task PollTransmitMetersAsync(CancellationToken cancellationToken)
+    private async Task MonitorSettingConfirmationsAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -3904,50 +3921,6 @@ public partial class MainViewModel : ViewModelBase
                     || Volatile.Read(ref _clarConfirmationDeadlines[1, 0]) != 0
                     || Volatile.Read(ref _clarConfirmationDeadlines[1, 1]) != 0)
                     Dispatcher.UIThread.Post(CheckNewSettingConfirmations);
-                if (IsTransmitting)
-                {
-                    using var requestCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    _transmitMeterRequestCancellation = requestCancellation;
-                    try
-                    {
-                        foreach (var meterCode in new[] { 4, 5, 6 })
-                        {
-                            if (!IsTransmitting)
-                            {
-                                break;
-                            }
-
-                            try
-                            {
-                                if (!await TryRunCatAsync(
-                                    () => _cat.RequestTransmitMeterReading(meterCode, requestCancellation.Token),
-                                    requestCancellation.Token))
-                                {
-                                    break;
-                                }
-                            }
-                            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                            {
-                                break;
-                            }
-                            catch (Exception exception) when (exception is IOException or TimeoutException
-                                or InvalidOperationException or UnauthorizedAccessException or InvalidDataException)
-                            {
-                                _cat.Diagnostics.Record("poll.failed", source: nameof(PollTransmitMetersAsync),
-                                    reason: $"Transmit meter {meterCode} poll failed: {exception.Message}", critical: true);
-                                break;
-                            }
-                        }
-                    }
-                    catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
-                    {
-                    }
-                    finally
-                    {
-                        _transmitMeterRequestCancellation = null;
-                    }
-                }
-
                 await Task.Delay(500, cancellationToken);
             }
         }
@@ -3964,29 +3937,29 @@ public partial class MainViewModel : ViewModelBase
             {
                 if (IsConnected)
                 {
-                    SetStatusError($"Błąd odczytu mierników CAT: {exception.Message}");
+                    SetStatusError($"Błąd monitorowania potwierdzeń CAT: {exception.Message}");
                 }
             });
         }
     }
 
-    private async Task StopTransmitMeterPollingAsync()
+    private async Task StopConfirmationMonitorAsync()
     {
-        var cancellation = _transmitMeterPollingCancellation;
+        var cancellation = _confirmationMonitorCancellation;
         if (cancellation is null)
         {
             return;
         }
 
-        _transmitMeterPollingCancellation = null;
+        _confirmationMonitorCancellation = null;
         cancellation.Cancel();
-        if (_transmitMeterPollingTask is not null)
+        if (_confirmationMonitorTask is not null)
         {
-            await _transmitMeterPollingTask;
+            await _confirmationMonitorTask;
         }
 
         cancellation.Dispose();
-        _transmitMeterPollingTask = null;
+        _confirmationMonitorTask = null;
     }
 
     private static string? GetFuncKnobOptionName(int functionCode) => functionCode switch
@@ -8830,11 +8803,6 @@ public partial class MainViewModel : ViewModelBase
             ClearStatusPanelSMeter();
             InvalidateEncoderMotion();
         }
-        if (!value)
-        {
-            _transmitMeterRequestCancellation?.Cancel();
-        }
-
         OnPropertyChanged(nameof(TransmitStatusText));
         OnPropertyChanged(nameof(TransmitStatusBrush));
         OnPropertyChanged(nameof(IsMainVfoTransmitting));
@@ -8970,14 +8938,14 @@ public partial class MainViewModel : ViewModelBase
         _statusPanelSMeterTimer.Stop();
         IsEncoderAvailable = false;
         ClearPendingFrequencyChange();
-        _rotaryEncoder.Dispose();
+        _rotaryEncoder?.Dispose();
         DisposeLog4OmReceiver();
         DisposeCallsignSerial();
         CancelFrequencyRefresh();
         CancelRfPowerChange();
         _meterDetectorReadCompletion?.TrySetCanceled();
         _meterDetectorReadCompletion = null;
-        _transmitMeterPollingCancellation?.Cancel();
+        _confirmationMonitorCancellation?.Cancel();
         _catOperationsCancellation?.Cancel();
         _cat.AutoInformationReceived -= OnAutoInformationReceived;
         _cat.AutoInformationError -= OnAutoInformationError;

@@ -47,8 +47,8 @@ aby wyłączyć tę tymczasową diagnostykę przy następnym uruchomieniu.
   pierwszej ramki CAT, kiedy sprawdzane są również uprawnienia do zapisu.
   Zapytania CAT są wykonywane kolejno; po przekroczeniu czasu oczekiwania na
   zapytanie kolejne żądanie wymagające odpowiedzi najpierw wykonuje zapytanie
-  synchronizacyjne ID. Odpytywanie mierników nadawania w tle ustępuje innym
-  operacjom CAT zamiast oczekiwać za nimi w kolejce. Pojedyncze przekroczenie
+  synchronizacyjne ID. Odczyty PO, SWR i ALC są aktualizowane przez CAT Auto
+  Information bez odpytywania mierników. Pojedyncze przekroczenie
   czasu nie rozłącza radia: po trzech kolejnych próbowane jest diagnostyczne
   zapytanie ID, a rozłączenie wymaga zamknięcia portu lub powtarzających się
   przekroczeń czasu przy pięciu sekundach ciszy CAT. Kolejka operacji CAT jest

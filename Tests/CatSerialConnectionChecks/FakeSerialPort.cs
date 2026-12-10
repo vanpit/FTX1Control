@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -44,6 +45,7 @@ public sealed class SerialPort : IDisposable
     public bool RtsEnable { get; set; }
     public int ReadTimeout { get; set; }
     public int WriteTimeout { get; set; }
+    public Stream BaseStream { get; } = new MemoryStream();
     public bool IsOpen { get; private set; }
     public Action<string>? AfterWrite { get; set; }
     public Action<byte[]>? BeforeByteWrite { get; set; }
@@ -57,7 +59,11 @@ public sealed class SerialPort : IDisposable
             throw new ArgumentOutOfRangeException(nameof(BaudRate), "The driver rejected this baud rate.");
         IsOpen = true;
     }
-    public void Dispose() => IsOpen = false;
+    public void Dispose()
+    {
+        IsOpen = false;
+        BaseStream.Dispose();
+    }
 
     public void Write(string value)
     {

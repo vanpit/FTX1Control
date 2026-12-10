@@ -1324,9 +1324,9 @@ public sealed class CatSerialConnection : IDisposable
         additionalValue = 0;
         return response.Length == 9
             && response.StartsWith("RM", StringComparison.OrdinalIgnoreCase)
-            && int.TryParse(response.AsSpan(2, 1), out meterCode)
-            && int.TryParse(response.AsSpan(3, 3), out value)
-            && int.TryParse(response.AsSpan(6, 3), out additionalValue)
+            && int.TryParse(response.AsSpan(2, 1), NumberStyles.None, CultureInfo.InvariantCulture, out meterCode)
+            && int.TryParse(response.AsSpan(3, 3), NumberStyles.None, CultureInfo.InvariantCulture, out value)
+            && int.TryParse(response.AsSpan(6, 3), NumberStyles.None, CultureInfo.InvariantCulture, out additionalValue)
             && value is >= 0 and <= 255
             && additionalValue is >= 0 and <= 999;
     }
@@ -1338,26 +1338,6 @@ public sealed class CatSerialConnection : IDisposable
             var serialPort = GetOpenPort();
             _autoInformationEnabled = true;
             WriteFrame(serialPort, "AI1;");
-        }
-    }
-
-    public void RequestTransmitMeterReading(int meterCode, CancellationToken cancellationToken)
-    {
-        if (meterCode is not (4 or 5 or 6))
-        {
-            throw new ArgumentOutOfRangeException(nameof(meterCode));
-        }
-
-        lock (_sync)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var response = Query($"RM{meterCode};");
-            if (!TryGetTransmitMeterCode(response, out var responseCode) || responseCode != meterCode)
-            {
-                throw new InvalidDataException($"Unexpected CAT meter response: {response};");
-            }
-
-            AutoInformationReceived?.Invoke(response);
         }
     }
 
@@ -1835,26 +1815,7 @@ public sealed class CatSerialConnection : IDisposable
         DispatchAutoInformation(message);
     }
 
-    private void DispatchAutoInformation(string message)
-    {
-        if (!TryGetTransmitMeterCode(message, out _))
-        {
-            AutoInformationReceived?.Invoke(message);
-        }
-    }
-
-    private static bool TryGetTransmitMeterCode(string message, out int meterCode)
-    {
-        meterCode = 0;
-        if (!TryParseMeterReading(message, out meterCode, out var value, out _)
-            || meterCode is not (4 or 5 or 6)
-            || value is < 0 or > 255)
-        {
-            return false;
-        }
-
-        return true;
-    }
+    private void DispatchAutoInformation(string message) => AutoInformationReceived?.Invoke(message);
 
     private SerialPort GetOpenPort()
     {
