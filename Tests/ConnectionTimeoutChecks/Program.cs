@@ -181,7 +181,8 @@ if (args.Contains("--sdr-passband-only"))
         ('1', 1200, 200, -2300, -1100), ('1', 1200, -200, -1900, -700),
         ('2', 3000, 200, -200, 2800), ('1', 3000, -200, -2800, 200),
         ('2', 1200, -4000, 4900, 6100), ('1', 1200, 4000, -6100, -4900),
-        ('5', 3000, 0, null, null), (null, 3000, 0, null, null),
+        ('5', 3000, 0, -1500, 1500), ('5', 3000, 200, -1700, 1300),
+        ('5', 3000, -200, -1300, 1700), (null, 3000, 0, 0, 3000),
         ('2', null, 0, null, null), ('1', 0, 0, null, null)
     };
     var captures = 0;
@@ -7181,6 +7182,10 @@ if (args.Contains("--noise-warning-only") || args.Contains("--detector-buttons-o
         Console.WriteLine("Detector button direction checks passed.");
         return;
     }
+    using var simulatedCatCancellation = new CancellationTokenSource();
+    simulatedCatCancellation.Cancel();
+    typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+        .SetValue(model, simulatedCatCancellation);
     var mainFrame = window.FindControl<Border>("MainVfoFrame")!;
     var subFrame = window.FindControl<Border>("SubVfoFrame")!;
     var mainCallSigns = window.FindControl<Control>("MainCallSignDisplays")!;
@@ -7372,6 +7377,7 @@ if (args.Contains("--noise-warning-only") || args.Contains("--detector-buttons-o
     model.IsConnected = false;
     Assert(!subWarning.IsVisible && subFrame.Effect is null, "Disconnecting did not clear the power overlay.");
     window.Close();
+    model.Dispose();
     Console.WriteLine("Noise warning checks passed.");
     return;
 }
