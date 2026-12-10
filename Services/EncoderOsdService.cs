@@ -302,6 +302,7 @@ internal sealed class EncoderOsdService : IDisposable
         _window!.SetContent(content, resizeToContent);
         if (content.IsTuning)
         {
+            _window.UpdateTuningSMeter(_model);
             UpdateAudioPresentation();
             _audioRefreshTimer.Start();
         }
@@ -603,6 +604,16 @@ internal sealed class EncoderOsdService : IDisposable
         }
         if (_disposed)
             return;
+        if (_window?.IsVisible == true && _lastContent?.IsTuning == true
+            && e.PropertyName is nameof(MainViewModel.SMeterRaw)
+                or nameof(MainViewModel.SMeterReading)
+                or nameof(MainViewModel.SubSMeterRaw)
+                or nameof(MainViewModel.SubSMeterReading)
+                or nameof(MainViewModel.TransmitVfo)
+                or nameof(MainViewModel.IsConnected)
+                or nameof(MainViewModel.IsTransmitting))
+            _window.UpdateTuningSMeter(_model);
+
         if (e.PropertyName == nameof(MainViewModel.RfPassbandHighlightIntensity))
             _window?.SetRfPassbandHighlightIntensity(_model.RfPassbandHighlightIntensity);
 

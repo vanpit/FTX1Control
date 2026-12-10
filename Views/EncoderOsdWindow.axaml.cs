@@ -265,11 +265,25 @@ internal sealed partial class EncoderOsdWindow : Window
             TuningFunctionName.Text = functionName;
     }
 
+    internal void UpdateTuningSMeter(MainViewModel model)
+    {
+        var (raw, reading) = model.TransmitVfo switch
+        {
+            0 => (model.SMeterRaw, model.SMeterReading),
+            1 => (model.SubSMeterRaw, model.SubSMeterReading),
+            _ => (0, "--")
+        };
+        var valid = model.IsConnected && !model.IsTransmitting && reading != "--";
+        TuningSMeterText.Text = valid ? MainViewModel.FormatSMeterValue(raw) : "—";
+        TuningSMeterBar.Value = valid ? raw : null;
+    }
+
     private void SetTuningContent(EncoderOsdContent content)
     {
         SetSectionVisible(StandardContent, false);
         SetSectionVisible(TuningContent, true);
         _isTuningLocked = content.IsTuningLocked;
+        TuningFunctionName.FontSize = _isTuningLocked ? 14 : 22;
         TuningFunctionName.Text = _isTuningLocked
             ? LanguageService.IsEnglish ? "Tuning locked (DATA-U)" : "Strojenie zablokowane (DATA-U)"
             : content.FunctionName;

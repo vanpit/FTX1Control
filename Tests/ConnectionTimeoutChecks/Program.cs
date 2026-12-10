@@ -63,6 +63,122 @@ static object CreateOsdContent(Type assemblyType, string functionName, string va
         })!;
 }
 
+if (args.Contains("--encoder-osd-smeter-render-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The OSD S-meter rendering check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var windowType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!;
+    var window = (Window)Activator.CreateInstance(windowType, nonPublic: true)!;
+    var model = CreateIsolatedModel();
+    var setContent = windowType.GetMethod("SetContent", PrivateInstance)!;
+    var updateMeter = windowType.GetMethod("UpdateTuningSMeter", PrivateInstance)!;
+    var updateReading = typeof(MainViewModel).GetMethod("UpdateSMeterReading", PrivateInstance)!;
+    var meter = window.FindControl<Grid>("TuningSMeter")!;
+    var bar = window.FindControl<SMeterBar>("TuningSMeterBar")!;
+    var s9 = window.FindControl<TextBlock>("TuningSMeterS9")!;
+    var frequencyText = window.FindControl<TextBlock>("TuningFrequencyText")!;
+    var frequency = window.FindControl<StackPanel>("TuningFrequency")!;
+    var title = window.FindControl<StackPanel>("TuningTitle")!;
+    var mode = window.FindControl<Border>("TuningMode")!;
+    var panel = window.FindControl<Border>("OsdPanel")!;
+    try
+    {
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        window.Show();
+        Rect? initialMeter = null;
+        Rect? initialTitle = null;
+        Rect? initialMode = null;
+        foreach (var frequencyValue in new[] { "7.144 000", "14.144 000", "144.144 000", "999.999 999" })
+        foreach (var raw in new[] { 25, 125, 172, 255 })
+        {
+            var content = CreateOsdContent(typeof(MainViewModel), "Strojenie", frequencyValue, "MHz", 1,
+                isTuning: true, modeCode: 'A');
+            setContent.Invoke(window, new[] { content, (object)false });
+            updateReading.Invoke(model, new object[] { raw });
+            updateMeter.Invoke(window, new object[] { model });
+            window.UpdateLayout();
+            initialMeter ??= meter.Bounds;
+            initialTitle ??= title.Bounds;
+            initialMode ??= mode.Bounds;
+            Assert(meter.Bounds == initialMeter && bar.Bounds.Width == meter.Bounds.Width
+                && bar.Bounds.Height == 6 && bar.Value == raw
+                && title.Bounds == initialTitle && mode.Bounds == initialMode,
+                $"The S-meter moved, clipped or lost its value: frequency={frequencyValue}, raw={raw}, meter={meter.Bounds}, bar={bar.Bounds}.");
+            Assert(frequencyText.DesiredSize.Width <= frequencyText.Bounds.Width
+                && frequency.Bounds.Width <= 255 && frequency.Bounds.Right <= mode.Bounds.Left,
+                $"Frequency or mode clipped or overlapped at {frequencyValue}.");
+            var s9Right = s9.TranslatePoint(new Point(s9.Bounds.Width, 0), bar)!.Value.X;
+            Assert(Math.Abs(s9Right - bar.Bounds.Width * 125 / 255) <= 1,
+                $"The S9 label and bar use different geometry: label={s9Right}, width={bar.Bounds.Width}.");
+            using (var trackImage = new RenderTargetBitmap(new PixelSize((int)bar.Bounds.Width, (int)bar.Bounds.Height)))
+            {
+                trackImage.Render(bar);
+                using var copy = new WriteableBitmap(trackImage.PixelSize, new Vector(96, 96),
+                    PixelFormat.Bgra8888, AlphaFormat.Premul);
+                using var framebuffer = copy.Lock();
+                trackImage.CopyPixels(framebuffer);
+                var pixels = new byte[framebuffer.RowBytes * trackImage.PixelSize.Height];
+                Marshal.Copy(framebuffer.Address, pixels, 0, pixels.Length);
+                foreach (var sample in new[] { 10, 80, 120, 130, 150, 240 })
+                {
+                    var x = (int)Math.Floor(bar.Bounds.Width * sample / 255);
+                    var offset = 3 * framebuffer.RowBytes + x * 4;
+                    var expected = sample < raw
+                        ? sample < 125 ? (R: 0x67, G: 0xB7, B: 0xE4) : (R: 0xD7, G: 0xA7, B: 0x65)
+                        : (R: 0x2A, G: 0x3D, B: 0x47);
+                    Assert(Math.Abs(pixels[offset + 2] - expected.R) <= 5
+                        && Math.Abs(pixels[offset + 1] - expected.G) <= 5
+                        && Math.Abs(pixels[offset] - expected.B) <= 5,
+                        $"Incorrect rendered S-meter pixel: raw={raw}, sample={sample}, RGB={pixels[offset + 2]},{pixels[offset + 1]},{pixels[offset]}.");
+                }
+                if (raw == 125)
+                {
+                    var boundary = bar.Bounds.Width * 125 / 255;
+                    var lastFilled = 3 * framebuffer.RowBytes + ((int)Math.Floor(boundary) - 1) * 4;
+                    var firstEmpty = 3 * framebuffer.RowBytes + ((int)Math.Ceiling(boundary) + 1) * 4;
+                    Assert(pixels[lastFilled + 2] == 0x67 && pixels[lastFilled + 1] == 0xB7
+                        && pixels[firstEmpty + 2] == 0x2A && pixels[firstEmpty + 1] == 0x3D,
+                        "The S9 fill does not reach the scale boundary.");
+                }
+            }
+            using var panelImage = new RenderTargetBitmap(new PixelSize(
+                (int)Math.Ceiling(panel.Bounds.Width), (int)Math.Ceiling(panel.Bounds.Height)));
+            panelImage.Render(panel);
+            using (var copy = new WriteableBitmap(panelImage.PixelSize, new Vector(96, 96),
+                PixelFormat.Bgra8888, AlphaFormat.Premul))
+            using (var framebuffer = copy.Lock())
+            {
+                panelImage.CopyPixels(framebuffer);
+                var pixels = new byte[framebuffer.RowBytes * panelImage.PixelSize.Height];
+                Marshal.Copy(framebuffer.Address, pixels, 0, pixels.Length);
+                var origin = bar.TranslatePoint(new Point(0, 0), panel)!.Value;
+                var x = (int)Math.Floor(origin.X + bar.Bounds.Width * 10 / 255);
+                var y = (int)Math.Floor(origin.Y + bar.Bounds.Height / 2);
+                var offset = y * framebuffer.RowBytes + x * 4;
+                Assert(Math.Abs(pixels[offset + 2] - 0x67) <= 5 && Math.Abs(pixels[offset + 1] - 0xB7) <= 5
+                    && Math.Abs(pixels[offset] - 0xE4) <= 5,
+                    $"The S-meter fill was clipped in the OSD panel: raw={raw}, RGB={pixels[offset + 2]},{pixels[offset + 1]},{pixels[offset]}.");
+            }
+            var outputDirectory = Environment.GetEnvironmentVariable("FTX1_OSD_RENDER_DIR");
+            if (!string.IsNullOrEmpty(outputDirectory)
+                && ((frequencyValue == "7.144 000" && raw == 25)
+                    || (frequencyValue == "14.144 000" && raw == 125)
+                    || (frequencyValue == "144.144 000" && raw == 172)))
+            {
+                panelImage.Save(System.IO.Path.Combine(outputDirectory, $"smeter-fixed-{raw}.png"), PngBitmapEncoderOptions.Default);
+            }
+        }
+        Console.WriteLine("OSD S-meter pixel rendering, scale alignment and stable header checks passed.");
+    }
+    finally
+    {
+        window.Close();
+        model.Dispose();
+    }
+    return;
+}
+
 if (args.Contains("--sdr-dpi-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseSkia()
@@ -3088,6 +3204,10 @@ if (args.Contains("--encoder-osd-lifecycle-only"))
     var panel = window.FindControl<Border>("OsdPanel")!;
     var rf = window.FindControl<Border>("RfSpectrumBorder")!;
     var tuning = window.FindControl<Grid>("TuningContent")!;
+    var meterText = window.FindControl<TextBlock>("TuningSMeterText")!;
+    var meterBar = window.FindControl<SMeterBar>("TuningSMeterBar")!;
+    var applyRadio = typeof(MainViewModel).GetMethod("ApplyAutoInformation", PrivateInstance)!;
+    void Radio(string frame) => applyRadio.Invoke(model, new object[] { frame });
     var shows = 0;
     var hides = 0;
     var positions = 0;
@@ -3140,6 +3260,7 @@ if (args.Contains("--encoder-osd-lifecycle-only"))
     {
         model.IsConnected = true;
         model.TransmitVfo = 0;
+        model.TransmitOsdEnabled = false;
         typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_074_000);
         typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
         typeof(MainViewModel).GetField("_sdrViewWidthHz", PrivateInstance)!.SetValue(model, 10_000);
@@ -3147,6 +3268,10 @@ if (args.Contains("--encoder-osd-lifecycle-only"))
         Show(Content(1, refresh: true));
         Assert(shows == 0 && !window.IsVisible && !timer.IsEnabled,
             "RefreshOnly opened a hidden OSD.");
+        Radio("RM1125000");
+        Assert(shows == 0 && !window.IsVisible && !timer.IsEnabled,
+            "An S-meter update opened a hidden OSD.");
+        Radio("RM1220000");
         Show(Content(1));
         Assert(shows == 1 && hides == 0 && firstFrames[0].Value == "30"
             && firstFrames[0].Height == 116 && firstFrames[0].Opacity == 1,
@@ -3168,6 +3293,47 @@ if (args.Contains("--encoder-osd-lifecycle-only"))
         Show(Content(51, isTuning: true));
         Assert(shows == 1 && hides == 0 && window.Height == 244 && !rf.IsVisible,
             $"Switching to tuning reopened the window or displayed unavailable RF data: shows={shows}, hides={hides}, height={window.Height}, rf={rf.IsVisible}.");
+        Assert(meterText.Text == "S9+40 dB" && meterBar.Value == 220,
+            "The tuning S-meter did not initialize from MAIN with the existing calibration.");
+        var meterDeadline = (long)deadline.GetValue(service)!;
+        var meterPosition = window.Position;
+        Radio("RM1255000");
+        Assert(meterText.Text == "S9+60 dB" && meterBar.Value == 255,
+            "The tuning S-meter did not reach the +60 dB endpoint.");
+        Radio("RM1149000");
+        Assert(meterText.Text == "S9+10 dB" && meterBar.Value == 149,
+            "The S-meter lost the non-linear +10 dB mapping.");
+        Radio("RM1148000");
+        Assert(meterText.Text == "S9+10 dB" && meterBar.Value == 148,
+            "The S-meter did not follow a raw-only change.");
+        model.TransmitVfo = 1;
+        Assert(meterText.Text == "—" && meterBar.Value is null,
+            "Switching to a receiver without data displayed the previous receiver's signal.");
+        Radio("RM2172000");
+        Assert(meterText.Text == "S9+20 dB" && meterBar.Value == 172,
+            "Switching the tuning VFO did not immediately select the SUB reading.");
+        typeof(MainViewModel).GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { true });
+        Assert(meterText.Text == "S9+20 dB",
+            "SPLIT incorrectly selected the other receiver instead of the tuning frame's VFO.");
+        model.TransmitVfo = null;
+        Assert(meterText.Text == "—" && meterBar.Value is null,
+            "An unknown tuning VFO displayed a stale reading.");
+        model.TransmitVfo = 0;
+        typeof(MainViewModel).GetMethod("SetTransmitState", PrivateInstance)!.Invoke(model, new object[] { true });
+        Assert(meterText.Text == "—" && meterBar.Value is null,
+            "The tuning S-meter retained an RX reading during transmit.");
+        typeof(MainViewModel).GetMethod("SetTransmitState", PrivateInstance)!.Invoke(model, new object[] { false });
+        Assert(meterText.Text == "—", "The tuning S-meter showed a stale reading after transmit.");
+        Radio("RM1000000");
+        Assert(meterText.Text == "S0", "A valid zero reading was mistaken for missing data.");
+        model.IsConnected = false;
+        Assert(meterText.Text == "—" && meterBar.Value is null,
+            "Disconnect did not clear the tuning S-meter.");
+        model.IsConnected = true;
+        Assert((long)deadline.GetValue(service)! == meterDeadline && shows == 1 && hides == 0
+            && window.Height == 244 && window.Position == meterPosition,
+            "S-meter updates reopened, resized, moved or extended the tuning OSD.");
+        typeof(MainViewModel).GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { false });
         Data();
         serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
         Assert(!rf.IsVisible && rfTimer.IsEnabled,
@@ -3195,6 +3361,11 @@ if (args.Contains("--encoder-osd-lifecycle-only"))
         Tick();
         Assert(!window.IsVisible && hides == 1 && !timer.IsEnabled && panel.Opacity == 1,
             "Timeout did not hide the native window immediately.");
+        var expiredDeadline = (long)deadline.GetValue(service)!;
+        Radio("RM1172000");
+        Assert(!window.IsVisible && shows == 1 && !timer.IsEnabled
+            && (long)deadline.GetValue(service)! == expiredDeadline,
+            "An S-meter update reopened or extended an expired tuning OSD.");
         Show(Content(52, refresh: true));
         Assert(!window.IsVisible && hides == 1 && !timer.IsEnabled,
             "A late refresh reopened the expired frame.");
@@ -3647,6 +3818,10 @@ if (args.Contains("--encoder-osd-geometry-only"))
     var tuning = window.FindControl<Grid>("TuningContent")!;
     var rf = window.FindControl<Border>("RfSpectrumBorder")!;
     var audio = window.FindControl<Border>("AudioSpectrumBorder")!;
+    var header = window.FindControl<Grid>("TuningHeader")!;
+    var meter = window.FindControl<Grid>("TuningSMeter")!;
+    var title = window.FindControl<StackPanel>("TuningTitle")!;
+    var frequency = window.FindControl<StackPanel>("TuningFrequency")!;
     var tuningContent = CreateOsdContent(typeof(MainViewModel), "Tuning", "14.074 000", "MHz", 1,
         isTuning: true, frequencyHz: 14_074_000, modeCode: '2');
     var volumeContent = CreateOsdContent(typeof(MainViewModel), "MAIN volume", "30", "%", 2);
@@ -3673,13 +3848,33 @@ if (args.Contains("--encoder-osd-geometry-only"))
                 screen.WorkingArea.Bottom - (int)Math.Round((height + 12) * screen.Scaling));
             Assert(window.Position == expected, "The resized OSD lost its bottom-screen anchoring.");
             if (isTuning)
-                Assert(audio.Bounds.Height == 110 && audio.Bounds.Bottom <= tuning.Bounds.Height
+                Assert(meter.Parent == header && meter.Bounds.Width >= 170 && meter.Bounds.Width <= 200
+                    && title.Bounds.Right <= meter.Bounds.Left && meter.Bounds.Right <= frequency.Bounds.Left
+                    && meter.Bounds.Bottom <= header.Bounds.Height
+                    && header.Bounds.Bottom <= (rfVisible ? rf.Bounds.Top : audio.Bounds.Top)
+                    && audio.Bounds.Height == 110 && audio.Bounds.Bottom <= tuning.Bounds.Height
                     && (!rfVisible || rf.Bounds.Height == 140 && rf.Bounds.Bottom == audio.Bounds.Top),
                     $"The tuning spectra are clipped or separated: RF={rf.Bounds}, audio={audio.Bounds}.");
         }
 
         SetContent(tuningContent);
         window.Show();
+        foreach (var state in new[]
+        {
+            (Name: "Strojenie precyzyjne", Locked: false, Mode: 'A'),
+            (Name: "Tuning", Locked: true, Mode: 'C')
+        })
+        {
+            SetContent(CreateOsdContent(typeof(MainViewModel), state.Name, "144.999 999", "MHz", 1,
+                isTuning: true, frequencyHz: 144_999_999, modeCode: state.Mode, isTuningLocked: state.Locked));
+            window.UpdateLayout();
+            var titleText = window.FindControl<TextBlock>("TuningFunctionName")!;
+            Assert(title.Bounds.Right <= meter.Bounds.Left && meter.Bounds.Right <= frequency.Bounds.Left
+                && meter.Bounds.Width >= 170 && title.Bounds.Height <= header.Bounds.Height
+                && titleText.DesiredSize.Height <= titleText.Bounds.Height,
+                $"Long tuning header overlaps or clips: title={title.Bounds}, meter={meter.Bounds}, frequency={frequency.Bounds}.");
+        }
+        SetContent(tuningContent);
         var rfControl = window.FindControl<Control>("RfSpectrum")!;
         var audioControl = window.FindControl<Control>("Spectrum")!;
         var filterType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.ReceiverFilterOsdState")!;

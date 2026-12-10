@@ -7009,7 +7009,7 @@ public partial class MainViewModel : ViewModelBase
         return QueueFrequencyChange(vfo, frequencyHz, modeCode, pinnedFrequency: pinnedFrequency);
     }
 
-    private static string FormatSMeterValue(int raw)
+    internal static string FormatSMeterValue(int raw)
     {
         if (raw <= 125)
         {

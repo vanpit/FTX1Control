@@ -146,6 +146,9 @@ disabling the encoder or shortcut OSD.
 A short press of the configured shortcut opens the tuning OSD on release;
 holding it opens the OSD after a brief delay and keeps it visible until release,
 after which the normal display timeout applies.
+The tuning frame shows the S-meter for its displayed TRX VFO, using the main
+window's readings. It shows — while transmitting or when no reading is available;
+meter updates do not open the frame or extend its timeout.
 During transmission, a compact OSD shows the transmit VFO, PO, peak hold,
 configured power, SWR and ALC using the same readings as the main window.
 It sends no additional CAT requests. The last readings remain visible after TX

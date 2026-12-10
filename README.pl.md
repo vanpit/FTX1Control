@@ -163,6 +163,9 @@ bez wyłączania OSD enkodera lub skrótów.
 Krótkie naciśnięcie skonfigurowanego skrótu otwiera OSD strojenia po jego
 zwolnieniu; przytrzymanie otwiera je po krótkiej chwili i utrzymuje widoczne
 do zwolnienia skrótu, po którym obowiązuje normalny czas wyświetlania.
+Ramka strojenia pokazuje S-metr wyświetlanego VFO TRX na podstawie odczytów
+okna głównego. Podczas nadawania lub przy braku danych wskazuje —; aktualizacje
+miernika nie otwierają ramki ani nie przedłużają czasu jej wyświetlania.
 Podczas nadawania kompaktowa ramka OSD pokazuje nadawcze VFO, PO, peak hold,
 ustawioną moc, SWR i ALC na podstawie tych samych odczytów co okno główne.
 Nie wysyła dodatkowych zapytań CAT. Ostatnie odczyty pozostają widoczne po TX
