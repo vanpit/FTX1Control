@@ -244,6 +244,8 @@ internal sealed class CallsignSerialConnection : IDisposable
 
     internal static byte[] CreateClearAlertFrame() => CreateFrame(0x09, string.Empty);
 
+    internal static byte[] CreateClearAllFrame() => CreateFrame(0x14, string.Empty);
+
     internal static byte[] CreateDeviceIdRequestFrame() => CreateFrame(0x04, string.Empty);
     internal static byte[] CreateFrequencyColorFrame(FrequencyColor color) =>
         CreateFrame(0x06, new byte[] { color.Red, color.Green, color.Blue });
@@ -381,7 +383,6 @@ internal sealed class CallsignSerialConnection : IDisposable
         string? lastSentAlertText = null;
         FrequencyColor? lastSentAlertColor = null;
         bool? lastSentAlertBlinking = null;
-        bool clearSent = false;
         string lastError = string.Empty;
         FpgaSpectrumConfiguration? lastSpectrumConfiguration = null;
         bool? lastSpectrumEnabledSent = null;
@@ -484,7 +485,6 @@ internal sealed class CallsignSerialConnection : IDisposable
                     statusPanelSettings = shuttingDown ? null : _statusPanelSettings;
                     statusPanelSnapshot = shuttingDown ? null : _statusPanelSnapshot;
                 }
-                if (shuttingDown) clearSent = false;
                 if (resendRequested)
                 {
                     lastSent = null;
@@ -506,7 +506,8 @@ internal sealed class CallsignSerialConnection : IDisposable
                 var spectrumWait = TimeSpan.FromSeconds(2);
                 try
                 {
-                    if (port is not null && (!port.IsOpen || !string.Equals(portName, port.PortName, StringComparison.OrdinalIgnoreCase) || baudRate != port.BaudRate
+                    if (port is not null && (!port.IsOpen || (!shuttingDown
+                        && (!string.Equals(portName, port.PortName, StringComparison.OrdinalIgnoreCase) || baudRate != port.BaudRate))
                         || !SerialPort.GetPortNames().Contains(port.PortName, StringComparer.OrdinalIgnoreCase)))
                     {
                         port.Dispose();
@@ -525,10 +526,9 @@ internal sealed class CallsignSerialConnection : IDisposable
                         lastStatusFrameSent = null;
                         lastStatusSentTimestamp = 0;
                         ResetWaterfallState();
-                        clearSent = false;
                     }
 
-                    if (portName is not null && port is null)
+                    if (!shuttingDown && portName is not null && port is null)
                     {
                         if (!SerialPort.GetPortNames().Contains(portName, StringComparer.OrdinalIgnoreCase))
                         {
@@ -569,40 +569,20 @@ internal sealed class CallsignSerialConnection : IDisposable
                             lastStatusFrameSent = null;
                             lastStatusSentTimestamp = 0;
                             ResetWaterfallState();
-                            clearSent = false;
                         }
                     }
 
                     if (port is not null && shuttingDown)
                     {
-                        if (!clearSent)
-                        {
-                            var frame = CreateFrame(0x03, string.Empty);
-                            port.Write(frame, 0, frame.Length);
-                            if (baudRate == 3000000)
-                            {
-                                frame = FpgaSpectrumProtocol.CreateAsciiFrame(0x0A, new byte[] { 0 });
-                                port.Write(frame, 0, frame.Length);
-                                frame = FpgaWaterfallProtocol.CreateOverlayFrame(0, 0, 0, 0, 0);
-                                port.Write(frame, 0, frame.Length);
-                                frame = FpgaWaterfallProtocol.CreateScaleFrame(waterfallRangeId, "", "", "");
-                                port.Write(frame, 0, frame.Length);
-                                frame = FpgaWaterfallProtocol.CreateClearFrame();
-                                port.Write(frame, 0, frame.Length);
-                                frame = HdmiStatusPanelProtocol.CreateFrame(
-                                    Array.Empty<HdmiStatusTextObject>(), false, statusSequence);
-                                port.Write(frame, 0, frame.Length);
-                            }
-                            clearSent = true;
-                            lastSentFrequencyColor = FrequencyColor.Default;
-                        }
-                        lastSent = null;
-                        lastSentFrequencyText = null;
-                        lastSentColors = null;
+                        var frame = port.BaudRate == 3000000
+                            ? CreateClearAllFrame()
+                            : CreateFrame(0x03, string.Empty);
+                        port.Write(frame, 0, frame.Length);
+                        port.BaseStream.Flush();
+                        break;
                     }
                     else if (port is not null && callsign is not null)
                     {
-                        clearSent = false;
                         byte[]? frame;
                         var normalized = string.Empty;
                         try
@@ -1138,7 +1118,6 @@ internal sealed class CallsignSerialConnection : IDisposable
                     ResetWaterfallState();
                     lock (_sync)
                         DropPendingSpectrumFrame();
-                    clearSent = false;
                 }
 
                 if (error != lastError)

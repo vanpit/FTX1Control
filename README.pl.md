@@ -219,6 +219,9 @@ pasma i częstotliwości konfiguruje się osobno. Oznaczenia pasm korzystają z
 oryginalnego protokołu terminala. Przy zamykaniu aplikacji wyświetlacz jest
 czyszczony, a logo i tło pozostają widoczne. Przy 3000000 baud czyszczone są
 także panel statusu, widmo audio oraz wodospad RF ze skalą i markerami.
+W tym trybie używane jest polecenie `CLEAR_ALL`. Wersja firmware nie jest
+wykrywana, dlatego 3000000 baud wymaga firmware obsługującego `CLEAR_ALL`;
+przy 115200 baud zachowane jest dotychczasowe polecenie kasowania.
 Alarmy SWR pokazują na wyświetlaczu `HI-SWR`: ciągły pomarańczowy (`#FFA500`)
 przy `1.5 < SWR <= 2.5` oraz migający jasnoczerwony (`#FF4040`) powyżej
 `2.5`. Po powrocie SWR do `1.5` lub mniej alert pozostaje widoczny przez czas

@@ -200,7 +200,9 @@ frequency is shown as `-- MHz`. Band text and frequency colors are configured
 separately. The band labels use the original terminal protocol.
 On exit, the display is cleared while the logo and background remain visible.
 At 3000000 baud, this also clears the status panel, audio spectrum, and RF
-waterfall with its scale and markers.
+waterfall with its scale and markers using `CLEAR_ALL`. Firmware version is not
+detected, so 3000000 baud requires firmware supporting `CLEAR_ALL`; 115200 baud
+retains the original clearing command.
 SWR alarms show `HI-SWR` on the display: steady orange (`#FFA500`) when
 `1.5 < SWR <= 2.5`, and blinking light red (`#FF4040`) above `2.5`.
 After SWR returns to `1.5` or lower, the alert remains for the configured
