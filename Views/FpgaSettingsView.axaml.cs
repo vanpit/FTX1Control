@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using Avalonia.Controls;
 using Avalonia.Data.Converters;
 using FTX1Control.ViewModels;
@@ -9,13 +10,49 @@ namespace FTX1Control.Views;
 
 public partial class FpgaSettingsView : UserControl
 {
+    private MainViewModel? _observedViewModel;
+    private bool _isAttached;
+    private bool _isUpdatingStatusParameterSelectors;
+
     public static FuncValueConverter<string, string?> BaudRateDisplayConverter { get; } =
         new(value => value == "3000000" ? "3 Mbaud" : value);
 
     public FpgaSettingsView()
     {
         InitializeComponent();
-        DataContextChanged += (_, _) => InitializeStatusParameterSelectors();
+        DataContextChanged += (_, _) =>
+        {
+            if (_isAttached)
+                ObserveViewModel(DataContext as MainViewModel);
+            InitializeStatusParameterSelectors();
+        };
+        AttachedToVisualTree += (_, _) =>
+        {
+            _isAttached = true;
+            ObserveViewModel(DataContext as MainViewModel);
+            InitializeStatusParameterSelectors();
+        };
+        DetachedFromVisualTree += (_, _) =>
+        {
+            _isAttached = false;
+            ObserveViewModel(null);
+        };
+    }
+
+    private void ObserveViewModel(MainViewModel? viewModel)
+    {
+        if (_observedViewModel is not null)
+            _observedViewModel.PropertyChanged -= OnViewModelPropertyChanged;
+        _observedViewModel = viewModel;
+        if (_observedViewModel is not null)
+            _observedViewModel.PropertyChanged += OnViewModelPropertyChanged;
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(MainViewModel.StatusPanelFieldCount)
+            or nameof(MainViewModel.StatusPanelParameterIds) or null or "")
+            InitializeStatusParameterSelectors();
     }
 
     private void InitializeStatusParameterSelectors()
@@ -25,18 +62,27 @@ public partial class FpgaSettingsView : UserControl
             StatusParameter0, StatusParameter1, StatusParameter2, StatusParameter3,
             StatusParameter4, StatusParameter5, StatusParameter6, StatusParameter7
         };
-        for (var i = 0; i < selectors.Length; i++)
+        _isUpdatingStatusParameterSelectors = true;
+        try
         {
-            var id = vm.StatusPanelParameterIds.ElementAtOrDefault(i);
-            var parameter = HdmiStatusPanelCatalog.Find(id ?? string.Empty);
-            selectors[i].IsVisible = i < vm.StatusPanelFieldCount;
-            selectors[i].SelectedItem = parameter;
+            var ids = vm.StatusPanelParameterIds;
+            for (var i = 0; i < selectors.Length; i++)
+            {
+                var id = ids.ElementAtOrDefault(i);
+                var parameter = HdmiStatusPanelCatalog.Find(id ?? string.Empty);
+                selectors[i].IsVisible = i < vm.StatusPanelFieldCount;
+                selectors[i].SelectedItem = parameter;
+            }
+        }
+        finally
+        {
+            _isUpdatingStatusParameterSelectors = false;
         }
     }
 
     private void OnStatusParameterChanged(object? sender, SelectionChangedEventArgs e)
     {
-        if (DataContext is not MainViewModel vm || sender is not ComboBox combo
+        if (_isUpdatingStatusParameterSelectors || DataContext is not MainViewModel vm || sender is not ComboBox combo
             || combo.SelectedItem is not HdmiStatusParameter parameter)
             return;
         var index = combo.Name switch
