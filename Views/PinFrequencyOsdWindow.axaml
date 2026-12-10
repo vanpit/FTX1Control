@@ -17,10 +17,16 @@
                     <TextBlock x:Name="TitleText" FontSize="22" FontWeight="SemiBold" Foreground="#C5D0DC" />
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                    <TextBlock x:Name="FrequencyText" FontFamily="Consolas" FontSize="27" FontWeight="Bold" Foreground="#F5F8FC" />
+                    <TextBlock x:Name="FrequencyText" FontFamily="Consolas" FontSize="32" FontWeight="Bold"
+                               Foreground="#F5F8FC" VerticalAlignment="Center">
+                        <!-- Compensate for the different digit and mode font metrics. -->
+                        <TextBlock.RenderTransform>
+                            <TranslateTransform Y="2.5" />
+                        </TextBlock.RenderTransform>
+                    </TextBlock>
                     <TextBlock Text="MHz" FontSize="15" FontWeight="SemiBold" Foreground="#A1B2C5" VerticalAlignment="Bottom" Margin="0,0,0,5" />
                 </StackPanel>
-                <Border Grid.Column="3" Padding="12,6" CornerRadius="10" BorderBrush="#4A718F"
+                <Border x:Name="ModeBadge" Grid.Column="3" Padding="12,6" CornerRadius="10" BorderBrush="#4A718F"
                         BorderThickness="1" Background="#1B3F61" VerticalAlignment="Center">
                     <TextBlock x:Name="ModeText" FontSize="20" FontWeight="Bold" Foreground="#8ECFF5" />
                 </Border>

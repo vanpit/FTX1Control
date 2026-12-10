@@ -19,6 +19,8 @@ internal sealed partial class PinFrequencyOsdWindow : Window
     private readonly MainViewModel.PinOsdSnapshot? _snapshot;
     private readonly CancellationTokenSource _activationCancellation = new();
     private static int _foregroundActivationPending;
+    private IDisposable? _activationCheck;
+    private int _activationRequest;
     private bool _activationError;
 
     internal PinFrequencyOsdWindow(MainViewModel model)
@@ -40,6 +42,7 @@ internal sealed partial class PinFrequencyOsdWindow : Window
         AddHandler(KeyDownEvent, OnKeyDown, RoutingStrategies.Tunnel);
         Closed += (_, _) =>
         {
+            _activationCheck?.Dispose();
             _activationCancellation.Cancel();
             _activationCancellation.Dispose();
         };
@@ -61,27 +64,54 @@ internal sealed partial class PinFrequencyOsdWindow : Window
 
     internal void ActivateForInput()
     {
+        var request = ++_activationRequest;
+        _activationCheck?.Dispose();
+        _activationCheck = null;
         Activate();
         var handle = TryGetPlatformHandle();
         if (OperatingSystem.IsWindows() && handle?.HandleDescriptor == "HWND")
         {
             var window = handle.Handle;
-            if (GetForegroundWindow() == window || SetForegroundWindow(window))
-                return;
-            _activationError = true;
-            ErrorText.Text = LanguageService.IsEnglish
-                ? "Windows could not activate the frame. Click it to enter a callsign."
-                : "Windows nie aktywował ramki. Kliknij ją, aby wpisać znak.";
-            if (Interlocked.CompareExchange(ref _foregroundActivationPending, 1, 0) == 0)
+            var foreground = GetForegroundWindow();
+            if (foreground == window)
             {
-                var foreground = GetForegroundWindow();
-                var cancellation = _activationCancellation.Token;
+                ClearActivationError();
+                CallSignInput.Focus();
+                return;
+            }
+            var cancellation = _activationCancellation.Token;
+            if (!SetForegroundWindow(window) && Interlocked.CompareExchange(ref _foregroundActivationPending, 1, 0) == 0)
+            {
                 Dispatcher.UIThread.Post(() =>
                 {
                     try { TryActivateForeground(window, foreground, cancellation); }
                     finally { Interlocked.Exchange(ref _foregroundActivationPending, 0); }
                 });
             }
+            _activationCheck = DispatcherTimer.RunOnce(() =>
+            {
+                if (!cancellation.IsCancellationRequested && IsVisible && request == _activationRequest)
+                {
+                    _activationCheck = null;
+                    CompleteActivationCheck(window, foreground, GetForegroundWindow());
+                }
+            }, TimeSpan.FromMilliseconds(250));
+        }
+    }
+
+    private void CompleteActivationCheck(IntPtr window, IntPtr previousForeground, IntPtr currentForeground)
+    {
+        if (currentForeground == window)
+        {
+            ClearActivationError();
+            CallSignInput.Focus();
+        }
+        else if (currentForeground == previousForeground)
+        {
+            _activationError = true;
+            ErrorText.Text = LanguageService.IsEnglish
+                ? "Windows could not activate the frame. Click it to enter a callsign."
+                : "Windows nie aktywował ramki. Kliknij ją, aby wpisać znak.";
         }
     }
 

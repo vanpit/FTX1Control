@@ -200,12 +200,28 @@ if (args.Contains("--pin-osd-only"))
         var input = window.FindControl<TextBox>("CallSignInput")!;
         var error = window.FindControl<TextBlock>("ErrorText")!;
         Assert(input.IsFocused, "The callsign field was not focused.");
+        var completeActivation = pinType.GetMethod("CompleteActivationCheck", PrivateInstance)!;
+        var target = new IntPtr(1);
+        var previous = new IntPtr(2);
+        void CompleteActivation(IntPtr current) =>
+            completeActivation.Invoke(window, new object[] { target, previous, current });
+        CompleteActivation(target);
+        Assert(string.IsNullOrEmpty(error.Text), "A focused OSD showed a false activation warning.");
+        CompleteActivation(previous);
+        Assert(error.Text?.Contains("Windows") == true, "A genuine activation failure was not reported.");
+        CompleteActivation(target);
+        Assert(string.IsNullOrEmpty(error.Text), "The activation warning remained after the OSD received focus.");
+        CompleteActivation(new IntPtr(3));
+        Assert(string.IsNullOrEmpty(error.Text), "Changing focus to a different window showed a stale warning.");
         void Enter() => input.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Enter });
         window.KeyTextInput(" ");
         Dispatcher.UIThread.RunJobs();
         Enter();
         Assert(window.IsVisible && !string.IsNullOrEmpty(error.Text) && model.MainPinnedFrequencies.Count == 0,
             "An empty callsign was accepted.");
+        var validationError = error.Text;
+        CompleteActivation(target);
+        Assert(error.Text == validationError, "Successful activation cleared an unrelated validation error.");
         window.KeyTextInput("a$żb/9-ø");
         Dispatcher.UIThread.RunJobs();
         Assert(input.Text == "AB/9" && !string.IsNullOrEmpty(error.Text),
@@ -245,8 +261,20 @@ if (args.Contains("--pin-osd-only"))
         duplicate.UpdateLayout();
         var title = duplicate.FindControl<TextBlock>("TitleText")!;
         var frequencyLabel = duplicate.FindControl<TextBlock>("FrequencyText")!;
-        Assert(title.DesiredSize.Width <= title.Bounds.Width && frequencyLabel.DesiredSize.Width <= frequencyLabel.Bounds.Width,
-            "The pin OSD title or frequency was clipped.");
+        var modeBadge = duplicate.FindControl<Border>("ModeBadge")!;
+        var modeLabel = duplicate.FindControl<TextBlock>("ModeText")!;
+        foreach (var (displayFrequency, displayMode) in new[] { ("7.172 500", "LSB"), ("144.174 000", "DATA-FM-N") })
+        {
+            frequencyLabel.Text = displayFrequency;
+            modeLabel.Text = displayMode;
+            duplicate.UpdateLayout();
+            Assert(title.DesiredSize.Width <= title.Bounds.Width && frequencyLabel.DesiredSize.Width <= frequencyLabel.Bounds.Width,
+                "The pin OSD title or frequency was clipped.");
+            var frequencyRight = frequencyLabel.TranslatePoint(new Point(frequencyLabel.Bounds.Width, 0), duplicate)!.Value.X;
+            var modeLeft = modeBadge.TranslatePoint(new Point(0, 0), duplicate)!.Value.X;
+            Assert(frequencyLabel.FontSize == 32 && frequencyRight <= modeLeft,
+                "The pin OSD frequency does not match the tuning font size or overlaps the mode badge.");
+        }
         var duplicateInput = duplicate.FindControl<TextBox>("CallSignInput")!;
         duplicateInput.Text = "sp1xyz";
         duplicateInput.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Enter });
@@ -303,7 +331,86 @@ if (args.Contains("--pin-osd-only"))
     return;
 }
 
-if (args.Contains("--pin-osd-native-focus-only") || args.Contains("--pin-osd-native-foreground-fallback-only"))
+if (args.Contains("--pin-osd-text-render-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The pin OSD font rendering check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UseSkia().WithInterFont()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var pinType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Views.PinFrequencyOsdWindow")!;
+    var window = (Window)Activator.CreateInstance(pinType, BindingFlags.Instance | BindingFlags.NonPublic,
+        null, new object[] { model }, null)!;
+    try
+    {
+        window.Show();
+        var frequencyLabel = window.FindControl<TextBlock>("FrequencyText")!;
+        var modeLabel = window.FindControl<TextBlock>("ModeText")!;
+        foreach (var scale in new[] { 1d, 1.25, 1.5, 1.75, 2d })
+        foreach (var (frequencyText, modeText) in new[]
+        {
+            ("7.172 500", "LSB"), ("7.035 000", "CW-L"),
+            ("144.390 000", "C4FM-DN"), ("144.174 000", "DATA-FM-N")
+        })
+        {
+            window.SetRenderScaling(scale);
+            frequencyLabel.Text = frequencyText;
+            modeLabel.Text = modeText;
+            window.UpdateLayout();
+            using var displayed = window.CaptureRenderedFrame()
+                ?? throw new InvalidOperationException("The pin OSD did not present a frame.");
+            using var copy = new WriteableBitmap(displayed.PixelSize, new Vector(96, 96),
+                PixelFormat.Bgra8888, AlphaFormat.Premul);
+            using var framebuffer = copy.Lock();
+            displayed.CopyPixels(framebuffer);
+            var pixels = new byte[framebuffer.RowBytes * displayed.PixelSize.Height];
+            Marshal.Copy(framebuffer.Address, pixels, 0, pixels.Length);
+
+            (int Min, int Max) TextBounds(TextBlock label, bool frequency)
+            {
+                var origin = label.TranslatePoint(new Point(0, 0), window)!.Value;
+                var left = Math.Max(0, (int)Math.Floor(origin.X * scale));
+                var top = Math.Max(0, (int)Math.Floor(origin.Y * scale));
+                var right = Math.Min(displayed.PixelSize.Width, (int)Math.Ceiling((origin.X + label.Bounds.Width) * scale));
+                var bottom = Math.Min(displayed.PixelSize.Height, (int)Math.Ceiling((origin.Y + label.Bounds.Height) * scale));
+                var min = int.MaxValue;
+                var max = -1;
+                for (var y = top; y < bottom; y++)
+                for (var x = left; x < right; x++)
+                {
+                    var offset = y * framebuffer.RowBytes + x * 4;
+                    var blue = pixels[offset];
+                    var green = pixels[offset + 1];
+                    var red = pixels[offset + 2];
+                    if (frequency ? red > 190 && green > 190 && blue > 190 : red > 100 && green > 160 && blue > 190)
+                    {
+                        min = Math.Min(min, y);
+                        max = Math.Max(max, y);
+                    }
+                }
+                Assert(max >= 0, $"No rendered text found for {label.Text}.");
+                return (min, max);
+            }
+
+            var frequencyBounds = TextBounds(frequencyLabel, true);
+            var modeBounds = TextBounds(modeLabel, false);
+            var frequencyCenter = (frequencyBounds.Min + frequencyBounds.Max) / 2d;
+            var modeCenter = (modeBounds.Min + modeBounds.Max) / 2d;
+            Assert(Math.Abs(frequencyCenter - modeCenter) <= 1,
+                $"Rendered text centers differ at {scale:P0}, {frequencyText} / {modeText}: " +
+                $"frequency={frequencyCenter}, mode={modeCenter}.");
+        }
+    }
+    finally
+    {
+        window.Close();
+        model.Dispose();
+    }
+    Console.WriteLine("Pin OSD text alignment checks passed.");
+    return;
+}
+
+if (args.Contains("--pin-osd-native-focus-only") || args.Contains("--pin-osd-native-foreground-fallback-only")
+    || args.Contains("--pin-osd-native-activation-flow-only"))
 {
     Assert(OperatingSystem.IsWindows(), "The native pin OSD focus check requires Windows.");
     AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
@@ -316,6 +423,13 @@ if (args.Contains("--pin-osd-native-focus-only") || args.Contains("--pin-osd-nat
     Exception? failure = null;
     var checkedFocus = false;
     Task? fallback = null;
+    var activationWarnings = 0;
+    var errorText = window.FindControl<TextBlock>("ErrorText")!;
+    errorText.PropertyChanged += (_, e) =>
+    {
+        if (e.Property == TextBlock.TextProperty && errorText.Text?.Contains("Windows") == true)
+            activationWarnings++;
+    };
     timer.Tick += (_, _) =>
     {
         timer.Stop();
@@ -330,6 +444,7 @@ if (args.Contains("--pin-osd-native-focus-only") || args.Contains("--pin-osd-nat
                 $"handle={handle}, foreground={OsdNativeChecks.GetForegroundWindow()}, nativeFocus={OsdNativeChecks.GetFocus()}, active={window.IsActive}, " +
                 $"focused={window.FindControl<TextBox>("CallSignInput")!.IsFocused}, " +
                 $"error={window.FindControl<TextBlock>("ErrorText")!.Text}.");
+            Assert(activationWarnings == 0, "A false focus warning was shown while opening the pin OSD.");
             checkedFocus = true;
         }
         catch (Exception exception) { failure = exception; }
@@ -339,7 +454,7 @@ if (args.Contains("--pin-osd-native-focus-only") || args.Contains("--pin-osd-nat
     {
         Dispatcher.UIThread.Post(() =>
         {
-            if (args.Contains("--pin-osd-native-foreground-fallback-only"))
+            if (args.Contains("--pin-osd-native-foreground-fallback-only") || args.Contains("--pin-osd-native-activation-flow-only"))
             {
                 window.ShowActivated = false;
                 window.Show();
@@ -353,8 +468,11 @@ if (args.Contains("--pin-osd-native-focus-only") || args.Contains("--pin-osd-nat
                     cancellation.Cancel();
                     return;
                 }
-                fallback = Dispatcher.UIThread.InvokeAsync(() => pinType.GetMethod("TryActivateForeground", PrivateInstance)!
-                    .Invoke(window, new object[] { handle, foreground, cancellation.Token })).GetTask();
+                if (args.Contains("--pin-osd-native-activation-flow-only"))
+                    pinType.GetMethod("ActivateForInput", PrivateInstance)!.Invoke(window, null);
+                else
+                    fallback = Dispatcher.UIThread.InvokeAsync(() => pinType.GetMethod("TryActivateForeground", PrivateInstance)!
+                        .Invoke(window, new object[] { handle, foreground, cancellation.Token })).GetTask();
             }
             else
                 pinType.GetMethod("ShowPrepared", PrivateInstance)!.Invoke(window, null);
