@@ -55,6 +55,8 @@ public readonly record struct ReceiverFilterCatState(
 public sealed class CatSerialConnection : IDisposable
 {
     private readonly CatDiagnosticsService _diagnostics;
+    private readonly bool _meterDiagnosticsEnabled =
+        Environment.GetEnvironmentVariable("FTX1_CAT_METER_DIAGNOSTICS") == "1";
     private SerialPort? _serialPort;
     private Guid? _sessionId;
 
@@ -101,6 +103,7 @@ public sealed class CatSerialConnection : IDisposable
     public CatDiagnosticsService Diagnostics => _diagnostics;
 
     public event Action<string>? AutoInformationReceived;
+    public event Action<string, CancellationToken>? TransmitMeterReceived;
     public event Action<Exception>? AutoInformationError;
     public event Action<string>? CatFrameLogged;
 
@@ -1341,6 +1344,27 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
+    public void RequestTransmitMeterReading(int meterCode, CancellationToken cancellationToken)
+    {
+        if (meterCode is not (4 or 5 or 6))
+            throw new ArgumentOutOfRangeException(nameof(meterCode));
+
+        lock (_sync)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var response = Query($"RM{meterCode};", dispatchResponse: message =>
+            {
+                if (!cancellationToken.IsCancellationRequested
+                    && TryParseMeterReading(message, out var code, out _, out _) && code == meterCode)
+                    TransmitMeterReceived?.Invoke(message, cancellationToken);
+                return false;
+            });
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!TryParseMeterReading(response, out var responseCode, out _, out _) || responseCode != meterCode)
+                throw new InvalidDataException($"Unexpected CAT meter response: {response};");
+        }
+    }
+
     public void SetMeters(int mainMeter, int subMeter)
     {
         if (mainMeter is < 0 or > 5 || subMeter is < 0 or > 5)
@@ -1520,6 +1544,10 @@ public sealed class CatSerialConnection : IDisposable
                 {
                     return;
                 }
+
+                if (_meterDiagnosticsEnabled)
+                    _diagnostics.Record("meter.rx_chunk", direction: "RX", frame: data,
+                        source: "radio", inheritOperationContext: false);
 
                 List<string> messages = new();
                 lock (_receiveSync)
@@ -1815,7 +1843,18 @@ public sealed class CatSerialConnection : IDisposable
         DispatchAutoInformation(message);
     }
 
-    private void DispatchAutoInformation(string message) => AutoInformationReceived?.Invoke(message);
+    private void DispatchAutoInformation(string message)
+    {
+        if (message.Length >= 3 && message.StartsWith("RM", StringComparison.OrdinalIgnoreCase)
+            && message[2] is '4' or '5' or '6')
+        {
+            if (_meterDiagnosticsEnabled)
+                _diagnostics.Record("meter.ignored", frame: $"{message};", source: "radio",
+                    reason: "Unsolicited transmit meter frame; polling has priority.", inheritOperationContext: false);
+            return;
+        }
+        AutoInformationReceived?.Invoke(message);
+    }
 
     private SerialPort GetOpenPort()
     {

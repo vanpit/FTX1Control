@@ -47,8 +47,9 @@ aby wyłączyć tę tymczasową diagnostykę przy następnym uruchomieniu.
   pierwszej ramki CAT, kiedy sprawdzane są również uprawnienia do zapisu.
   Zapytania CAT są wykonywane kolejno; po przekroczeniu czasu oczekiwania na
   zapytanie kolejne żądanie wymagające odpowiedzi najpierw wykonuje zapytanie
-  synchronizacyjne ID. Odczyty PO, SWR i ALC są aktualizowane przez CAT Auto
-  Information bez odpytywania mierników. Pojedyncze przekroczenie
+  synchronizacyjne ID. Podczas TX ALC, PO i SWR są odpytywane kolejno
+  RM4/RM5/RM6, z przerwą 500 ms po każdym cyklu; niezamówione odczyty tych
+  mierników są pomijane. Pojedyncze przekroczenie
   czasu nie rozłącza radia: po trzech kolejnych próbowane jest diagnostyczne
   zapytanie ID, a rozłączenie wymaga zamknięcia portu lub powtarzających się
   przekroczeń czasu przy pięciu sekundach ciszy CAT. Kolejka operacji CAT jest
@@ -65,6 +66,13 @@ aby wyłączyć tę tymczasową diagnostykę przy następnym uruchomieniu.
   katalog jest niedostępny. Wpisy JSONL pomijają pola null; wybrany folder
   dziennika jest zapisany w metadanych sesji, a nie powtarzany przy każdym
   zdarzeniu.
+- Tymczasową diagnostykę mierników można włączyć przed uruchomieniem
+  aplikacji, ustawiając zmienną środowiskową `FTX1_CAT_METER_DIAGNOSTICS=1`.
+  Po wybraniu folderu logów CAT dziennik JSONL zawiera ramki z czasem,
+  niezmienione fragmenty tekstu odebrane z portu (`meter.rx_chunk`)
+  oraz pozostałe zdarzenia `meter.*`: stan RX/TX, wynik parsowania, przyczynę
+  pominięcia i wartości przekazane do modelu. Bez tej zmiennej dodatkowe
+  zdarzenia mierników nie są zapisywane. Diagnostyka nie wysyła żądań CAT.
 - Monitorowanie częstotliwości i trybów VFO MAIN i SUB, siły odbieranego
   sygnału oraz stanu nadawania i odbioru.
 - Po połączeniu kliknij częstotliwość dowolnego VFO, aby wprowadzić dziewięć

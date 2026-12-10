@@ -43,8 +43,9 @@ temporary diagnostic on the next launch.
   baud rate and a live CAT status log. File logging is optional; a new log file
   is created only when the first CAT frame is recorded, when write permissions
   are also checked. CAT queries are serialized; after a query timeout, the next
-  response-bearing request first performs an ID synchronization query. PO, SWR
-  and ALC readings are updated from CAT Auto Information without meter polling.
+  response-bearing request first performs an ID synchronization query. During
+  TX, ALC, PO and SWR are read in RM4/RM5/RM6 order every 500 ms after each
+  completed polling cycle; unsolicited readings for these meters are ignored.
   A single query timeout does not disconnect the radio: after three consecutive
   timeouts, a diagnostic ID query is attempted, and disconnection requires a
   closed port or repeated timeouts with five seconds of CAT silence. The CAT
@@ -59,6 +60,13 @@ temporary diagnostic on the next launch.
   folder, or under `%LOCALAPPDATA%\FTX1Control\Logs\Incidents` when no selected
   folder is available. JSONL entries omit null fields; the selected log folder
   is stored in session metadata rather than repeated on every event.
+- Temporary meter diagnostics can be enabled before starting the application
+  by setting `FTX1_CAT_METER_DIAGNOSTICS=1`. With a CAT log folder selected,
+  the JSONL log includes timestamped frames, unmodified serial text chunks
+  (`meter.rx_chunk`) and other `meter.*` events recording RX/TX state, parsing
+  results, reasons for ignored frames, and values applied to the model. The
+  extra meter events are disabled without that variable.
+  Diagnostics do not send CAT requests.
 - Monitor the MAIN and SUB VFO frequencies, modes, receive signal strength,
   and transmit/receive status.
 - While connected, click either VFO frequency to enter nine digits in MHz; Enter

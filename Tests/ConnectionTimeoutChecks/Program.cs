@@ -3272,6 +3272,212 @@ if (args.Contains("--encoder-osd-only"))
     return;
 }
 
+if (args.Contains("--meter-diagnostics-only"))
+{
+    var previousDiagnosticSetting = Environment.GetEnvironmentVariable("FTX1_CAT_METER_DIAGNOSTICS");
+    Environment.SetEnvironmentVariable("FTX1_CAT_METER_DIAGNOSTICS", "1");
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+    var receive = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), model,
+        type.GetMethod("OnAutoInformationReceived", PrivateInstance)!);
+    var dispatch = typeof(CatSerialConnection).GetMethod("DispatchReceivedFrame", PrivateInstance)!;
+    cat.AutoInformationReceived += receive;
+    void Frame(string value)
+    {
+        if (value.StartsWith("RM", StringComparison.OrdinalIgnoreCase) && value.Length > 2
+            && value[2] is '4' or '5' or '6')
+            receive(value);
+        else
+            dispatch.Invoke(cat, new object[] { value });
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    try
+    {
+        Frame("RM4128000");
+        model.IsConnected = true;
+        Frame("TX");
+        Frame("RM5097000");
+        Frame("RM6065000");
+        Frame("RM4128000");
+        Frame("RM0097128");
+        Frame("RM6256000");
+        Frame("RX");
+        Frame("RM4128000");
+        Frame("RM1128000");
+        Frame("TX");
+        Frame("RM4001000");
+        Frame("RX");
+        using var oldConnection = new CancellationTokenSource();
+        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, oldConnection);
+        receive("RM4128000");
+        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, null);
+        Dispatcher.UIThread.RunJobs();
+        var events = cat.Diagnostics.GetRecentEvents().Where(e => e.Event.StartsWith("meter.", StringComparison.Ordinal)).ToArray();
+        Assert(events.Any(e => e.Event == "meter.applied" && e.Frame == "RM5097000;" && e.Reason!.Contains("state=TX code=5 value=97")
+                && e.Reason.Contains("20 W"))
+            && events.Any(e => e.Event == "meter.applied" && e.Frame == "RM6065000;" && e.Reason!.Contains("state=TX code=6 value=65")
+                && e.Reason.Contains($"{1.5:0.0}:1"))
+            && events.Any(e => e.Event == "meter.applied" && e.Frame == "RM4128000;" && e.Reason!.Contains("state=TX code=4 value=128")
+                && e.Reason.Contains("50%")),
+            "Meter diagnostics omitted applied TX readings: " + string.Join(" | ", events.Select(e => $"{e.Event} {e.Frame} {e.Reason}")));
+        Assert(events.Any(e => e.Event == "meter.ignored" && e.Frame == "RM0097128;" && e.Reason!.Contains("code=0")
+                && e.Reason.Contains("unhandled"))
+            && events.Any(e => e.Event == "meter.invalid" && e.Frame == "RM6256000;" && e.Reason!.Contains("state=TX"))
+            && events.Any(e => e.Event == "meter.ignored" && e.Frame == "RM4128000;" && e.Reason!.Contains("state=RX"))
+            && events.Any(e => e.Event == "meter.applied" && e.Frame == "RM1128000;" && e.Reason!.Contains("state=RX")),
+            "Meter diagnostics omitted an ignored, invalid, or RX reading.");
+        Assert(events.Any(e => e.Event == "meter.dropped" && e.Reason!.Contains("not connected"))
+            && events.Any(e => e.Event == "meter.dropped" && e.Reason!.Contains("connection changed"))
+            && events.Any(e => e.Event == "meter.applied" && e.Frame == "RM4001000;" && e.Reason!.Contains("state=TX")),
+            "Meter diagnostics omitted a dropped frame or a later TX reading.");
+        Assert(events.Any(e => e.Event == "meter.tx_state" && e.Reason!.Contains("state=TX"))
+            && events.Any(e => e.Event == "meter.tx_state" && e.Reason!.Contains("state=RX")),
+            "Meter diagnostics omitted RX/TX transitions.");
+    }
+    finally
+    {
+        cat.AutoInformationReceived -= receive;
+        model.Dispose();
+        Environment.SetEnvironmentVariable("FTX1_CAT_METER_DIAGNOSTICS", previousDiagnosticSetting);
+    }
+    Environment.SetEnvironmentVariable("FTX1_CAT_METER_DIAGNOSTICS", null);
+    var disabledModel = CreateIsolatedModel();
+    var disabledCat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(disabledModel)!;
+    var disabledReceive = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), disabledModel,
+        type.GetMethod("OnAutoInformationReceived", PrivateInstance)!);
+    disabledCat.AutoInformationReceived += disabledReceive;
+    try
+    {
+        disabledModel.IsConnected = true;
+        dispatch.Invoke(disabledCat, new object[] { "TX" });
+        disabledReceive("RM4128000");
+        Dispatcher.UIThread.RunJobs();
+        Assert(disabledModel.AlcReading == "50%" && !disabledCat.Diagnostics.GetRecentEvents()
+            .Any(e => e.Event.StartsWith("meter.", StringComparison.Ordinal)),
+            "Meter diagnostics were recorded while disabled or changed normal meter processing.");
+    }
+    finally
+    {
+        disabledCat.AutoInformationReceived -= disabledReceive;
+        disabledModel.Dispose();
+        Environment.SetEnvironmentVariable("FTX1_CAT_METER_DIAGNOSTICS", previousDiagnosticSetting);
+    }
+    Console.WriteLine("Meter diagnostics checks passed.");
+    return;
+}
+
+if (args.Contains("--transmit-meter-poll-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+    var receive = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), model,
+        type.GetMethod("OnAutoInformationReceived", PrivateInstance)!);
+    var pollReceive = type.GetMethod("OnTransmitMeterReceived", PrivateInstance)!;
+    var dispatch = typeof(CatSerialConnection).GetMethod("DispatchReceivedFrame", PrivateInstance)!;
+    using var connection = new CancellationTokenSource();
+    using var stop = new CancellationTokenSource();
+    using var entered = new ManualResetEventSlim();
+    using var release = new ManualResetEventSlim();
+    var requests = new ConcurrentQueue<int>();
+    var requestTimes = new ConcurrentQueue<long>();
+    var block = 0;
+    type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
+    type.GetField("_requestTransmitMeterReading", PrivateInstance)!.SetValue(model, (Action<int, CancellationToken>)((code, token) =>
+    {
+        requests.Enqueue(code);
+        requestTimes.Enqueue(Stopwatch.GetTimestamp());
+        if (code == 4 && Volatile.Read(ref block) == 1)
+        {
+            entered.Set();
+            if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Test did not release the meter request.");
+        }
+        var frame = code switch { 4 => "RM4128000", 5 => "RM5097000", 6 => "RM6065000", _ => throw new InvalidOperationException() };
+        pollReceive.Invoke(model, new object[] { frame, token });
+        token.ThrowIfCancellationRequested();
+    }));
+    cat.AutoInformationReceived += receive;
+    void Frame(string value)
+    {
+        dispatch.Invoke(cat, new object[] { value });
+        Dispatcher.UIThread.RunJobs();
+    }
+    void WaitUntil(Func<bool> predicate, string error)
+    {
+        var clock = Stopwatch.StartNew();
+        while (!predicate() && clock.Elapsed < TimeSpan.FromSeconds(4))
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(5);
+        }
+        Dispatcher.UIThread.RunJobs();
+        Assert(predicate(), error);
+    }
+    model.IsConnected = true;
+    var monitor = Task.Run(async () => await (Task)type.GetMethod("MonitorSettingConfirmationsAsync", PrivateInstance)!
+        .Invoke(model, new object[] { stop.Token })!);
+    try
+    {
+        Frame("TX");
+        WaitUntil(() => model.PowerOutputReading == "20 W" && model.SwrMeterValue == 1.5 && model.AlcReading == "50%",
+            "Polling did not update all three meters without unsolicited AI.");
+        Assert(requests.Take(3).SequenceEqual(new[] { 4, 5, 6 }), "Polling order was not RM4, RM5, RM6.");
+        Frame("RM4000000");
+        Frame("RM5000000");
+        Frame("RM6000000");
+        Assert(model.PowerOutputReading == "20 W" && model.SwrMeterValue == 1.5 && model.AlcReading == "50%",
+            "Unsolicited TX meter AI overwrote polling results.");
+        WaitUntil(() => requestTimes.Count >= 6, "The next transmit polling cycle did not start.");
+        Assert(requests.Take(6).SequenceEqual(new[] { 4, 5, 6, 4, 5, 6 })
+            && Stopwatch.GetElapsedTime(requestTimes.ElementAt(2), requestTimes.ElementAt(3)) >= TimeSpan.FromMilliseconds(480),
+            "The next polling cycle did not preserve the meter order and 500 ms interval.");
+        Frame("RX");
+        var count = requests.Count;
+        Thread.Sleep(700);
+        Dispatcher.UIThread.RunJobs();
+        Assert(requests.Count == count && model.AlcMeterValue is null && model.SwrMeterValue is null
+            && model.PowerOutputMeterValue is null, "Polling continued or values remained after RX.");
+
+        Volatile.Write(ref block, 1);
+        Frame("TX");
+        WaitUntil(() => entered.IsSet, "Second TX did not start polling.");
+        Frame("RX");
+        Frame("TX");
+        release.Set();
+        Volatile.Write(ref block, 0);
+        WaitUntil(() => model.PowerOutputReading == "20 W" && model.SwrMeterValue == 1.5 && model.AlcReading == "50%",
+            "Polling did not recover after rapid RX/TX transitions.");
+        Frame("RX");
+        count = requests.Count;
+        Thread.Sleep(700);
+        Dispatcher.UIThread.RunJobs();
+        Assert(requests.Count == count && model.AlcMeterValue is null && model.SwrMeterValue is null,
+            "Polling did not stop after the final RX.");
+        stop.Cancel();
+        monitor.GetAwaiter().GetResult();
+        Frame("TX");
+        dispatch.Invoke(cat, new object[] { "RX" });
+        dispatch.Invoke(cat, new object[] { "TX" });
+        pollReceive.Invoke(model, new object[] { "RM4128000", CancellationToken.None });
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.AlcMeterValue is null, "A queued result from an earlier TX session was applied.");
+    }
+    finally
+    {
+        release.Set();
+        stop.Cancel();
+        monitor.GetAwaiter().GetResult();
+        cat.AutoInformationReceived -= receive;
+        model.Dispose();
+    }
+    Console.WriteLine("Transmit meter polling checks passed.");
+    return;
+}
+
 if (args.Contains("--transmit-meter-ai-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -3281,12 +3487,19 @@ if (args.Contains("--transmit-meter-ai-only"))
     var receive = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), model,
         type.GetMethod("OnAutoInformationReceived", PrivateInstance)!);
     var dispatch = typeof(CatSerialConnection).GetMethod("DispatchReceivedFrame", PrivateInstance)!;
+    var pollReceive = type.GetMethod("OnTransmitMeterReceived", PrivateInstance)!;
     cat.AutoInformationReceived += receive;
     var writes = new List<string>();
     cat.CatFrameLogged += frame => { if (frame.StartsWith("[TX]", StringComparison.Ordinal)) writes.Add(frame); };
     void Frame(string value)
     {
-        dispatch.Invoke(cat, new object[] { value });
+        if (CatSerialConnection.TryParseMeterReading(value, out var code, out _, out _) && code is 4 or 5 or 6)
+            pollReceive.Invoke(model, new object[] { value, CancellationToken.None });
+        else if (value.StartsWith("RM", StringComparison.OrdinalIgnoreCase) && value.Length > 2
+            && value[2] is '4' or '5' or '6')
+            receive(value);
+        else
+            dispatch.Invoke(cat, new object[] { value });
         Dispatcher.UIThread.RunJobs();
     }
     try
@@ -3314,8 +3527,11 @@ if (args.Contains("--transmit-meter-ai-only"))
             "RX did not clear the transmit meters.");
         Frame("RM5097000");
         Assert(model.PowerOutputMeterValue is null, "A transmit meter AI frame changed RX readings.");
+        Frame("RM1128000");
+        Frame("RM2065000");
+        Assert(model.SMeterRaw == 128 && model.SubSMeterRaw == 65,
+            "MAIN or SUB S-meter AI stopped updating during RX.");
 
-        Frame("TX");
         model.DismissStatusError();
         type.GetField("_amcConfirmationDeadline", PrivateInstance)!.SetValue(model, 1L);
         using var cancellation = new CancellationTokenSource();
@@ -3331,8 +3547,37 @@ if (args.Contains("--transmit-meter-ai-only"))
         monitor.GetAwaiter().GetResult();
         Assert(model.StatusMessage.Contains("Auto Information", StringComparison.Ordinal),
             "The confirmation monitor did not report a missing setting confirmation.");
-        Assert(writes.Count == 0 && typeof(CatSerialConnection).GetMethod("RequestTransmitMeterReading") is null,
-            "The confirmation monitor sent a transmit meter request.");
+        Assert(writes.Count == 0, "The confirmation monitor sent a transmit meter request during RX.");
+
+        var window = new MainWindow();
+        window.DataContext = model;
+        window.Measure(new Size(1400, 900));
+        window.Arrange(new Rect(0, 0, 1400, 900));
+        Dispatcher.UIThread.RunJobs();
+        foreach (var frames in new[]
+        {
+            new[] { "RM4128000", "BC01", "RM6065000", "RM5097000" },
+            new[] { "RM6065000", "RM5097000", "RM4128000" }
+        })
+        {
+            Frame("RX");
+            Assert(model.PowerOutputMeterValue is null && model.SwrMeterValue is null && model.AlcMeterValue is null,
+                "A later RX transition retained transmit meter values.");
+            Frame("TX");
+            foreach (var frame in frames) Frame(frame);
+            Assert(model.PowerOutputReading == "20 W" && model.SwrMeterValue == 1.5 && model.AlcReading == "50%",
+                "A later TX cycle or different meter order lost a reading.");
+            var bars = window.GetVisualDescendants().OfType<TransmitMeterBar>().ToArray();
+            var texts = window.GetVisualDescendants().OfType<TextBlock>().ToArray();
+            Assert(bars.Any(bar => bar.Value == model.PowerOutputMeterValue)
+                && bars.Any(bar => bar.Value == model.SwrMeterValue)
+                && bars.Any(bar => bar.Value == model.AlcMeterValue)
+                && texts.Any(text => text.Text == model.PowerOutputReading)
+                && texts.Any(text => text.Text == model.SwrReading)
+                && texts.Any(text => text.Text == model.AlcReading),
+                "The main-window bindings did not display the CAT meter readings.");
+        }
+        window.DataContext = null;
     }
     finally
     {
@@ -3358,11 +3603,15 @@ if (args.Contains("--transmit-osd-only"))
         modelType.GetMethod("OnAutoInformationReceived", PrivateInstance)!);
     cat.AutoInformationReceived += receive;
     var dispatch = typeof(CatSerialConnection).GetMethod("DispatchReceivedFrame", PrivateInstance)!;
+    var pollReceive = modelType.GetMethod("OnTransmitMeterReceived", PrivateInstance)!;
     var txFrames = 0;
     cat.CatFrameLogged += frame => { if (frame.StartsWith("[TX]", StringComparison.Ordinal)) txFrames++; };
     void Frame(string value)
     {
-        dispatch.Invoke(cat, new object[] { value });
+        if (CatSerialConnection.TryParseMeterReading(value, out var code, out _, out _) && code is 4 or 5 or 6)
+            pollReceive.Invoke(model, new object[] { value, CancellationToken.None });
+        else
+            dispatch.Invoke(cat, new object[] { value });
         Dispatcher.UIThread.RunJobs();
     }
 

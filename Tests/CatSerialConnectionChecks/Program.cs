@@ -394,6 +394,7 @@ static async Task VerifyTransmitMeterAutoInformation()
     {
         foreach (var (frame, code, value, additional) in new[]
         {
+            ("RM0097128", 0, 97, 128), ("RM1128000", 1, 128, 0), ("RM2065000", 2, 65, 0),
             ("RM4128000", 4, 128, 0), ("RM5097999", 5, 97, 999), ("RM6065001", 6, 65, 1)
         })
         {
@@ -407,10 +408,10 @@ static async Task VerifyTransmitMeterAutoInformation()
 
         await port.Inject("RM4128");
         lock (received) Assert(received.Count == 0, "An incomplete CAT frame was dispatched.");
-        await port.Inject("000;RM5097999;RM6065001;");
+        await port.Inject("000;RM5097999;RM6065001;RM0097128;");
         lock (received)
-            Assert(received.SequenceEqual(new[] { "RM4128000", "RM5097999", "RM6065001" }),
-                "Unsolicited transmit meter frames were not dispatched in order.");
+            Assert(received.SequenceEqual(new[] { "RM0097128" }),
+                "Unsolicited transmit meter frames were not suppressed or unrelated AI was lost.");
         Assert(port.Writes.SequenceEqual(new[] { "AI1;" }), "Receiving AI sent a meter request.");
     }
 
@@ -424,8 +425,89 @@ static async Task VerifyTransmitMeterAutoInformation()
         await port.Inject("SF01;");
         Assert(await function == 1, "The FUNC query did not receive its response.");
         lock (received)
-            Assert(received.SequenceEqual(new[] { "RM4001000", "RM5002000", "RM6003000" }),
-                "Meter AI was lost during an unrelated CAT query or the query response was dispatched.");
+            Assert(received.Count == 0,
+                "Unsolicited transmit meters or the query response were dispatched as AI.");
+    }
+
+    (connection, port, received) = Create();
+    using (connection)
+    {
+        var readings = new List<string>();
+        connection.TransmitMeterReceived += (frame, _) => { lock (readings) readings.Add(frame); };
+        foreach (var (code, response) in new[] { (4, "RM4128000"), (5, "RM5097000"), (6, "RM6065000") })
+        {
+            var request = Task.Run(() => connection.RequestTransmitMeterReading(code, CancellationToken.None));
+            await WaitFor(() => port.Writes.Contains($"RM{code};"));
+            await port.Inject("BC01;RM1128000;");
+            await port.Inject(response[..5]);
+            Assert(!request.IsCompleted, "An incomplete meter response completed the query.");
+            await port.Inject(response[5..] + ";");
+            await request;
+        }
+        lock (readings)
+            Assert(readings.SequenceEqual(new[] { "RM4128000", "RM5097000", "RM6065000" }),
+                "Requested ALC, PO and SWR responses were not dispatched in order.");
+        lock (received)
+            Assert(received.SequenceEqual(new[] { "BC01", "RM1128000", "BC01", "RM1128000", "BC01", "RM1128000" }),
+                "Unrelated AI was lost while polling transmit meters.");
+        Assert(port.Writes.SequenceEqual(new[] { "AI1;", "RM4;", "RM5;", "RM6;" }),
+            "Meter polling sent incorrect CAT requests.");
+        using var cancellation = new CancellationTokenSource();
+        var cancelled = Task.Run(() => connection.RequestTransmitMeterReading(4, cancellation.Token));
+        await WaitFor(() => port.Writes.Count(write => write == "RM4;") == 2);
+        cancellation.Cancel();
+        await port.Inject("RM4001000;");
+        try { await cancelled; throw new InvalidOperationException("The cancelled meter request completed successfully."); }
+        catch (OperationCanceledException) { }
+        lock (readings)
+            Assert(readings.Count == 3, "A cancelled transmit meter response was dispatched.");
+        var invalid = Task.Run(() => connection.RequestTransmitMeterReading(6, CancellationToken.None));
+        await WaitFor(() => port.Writes.Count(write => write == "RM6;") == 2);
+        await port.Inject("RM6256000;");
+        try { await invalid; throw new InvalidOperationException("An invalid meter response was accepted."); }
+        catch (InvalidDataException) { }
+        lock (readings)
+            Assert(readings.Count == 3, "An invalid transmit meter response was dispatched.");
+    }
+
+    var previousDiagnosticSetting = Environment.GetEnvironmentVariable("FTX1_CAT_METER_DIAGNOSTICS");
+    Environment.SetEnvironmentVariable("FTX1_CAT_METER_DIAGNOSTICS", "1");
+    try
+    {
+        var folder = Path.Combine(TestDiagnosticsRoot.Path, "meter-capture");
+        Directory.CreateDirectory(folder);
+        (connection, port, received) = Create();
+        using (connection)
+        {
+            connection.Diagnostics.SetContinuousLogFolder(folder);
+            await port.Inject(" RM4128");
+            await port.Inject("000;RX;");
+            var chunks = connection.Diagnostics.GetRecentEvents()
+                .Where(entry => entry.Event == "meter.rx_chunk").ToArray();
+            Assert(chunks.Select(entry => entry.Frame).SequenceEqual(new[] { " RM4128", "000;RX;" })
+                && chunks.All(entry => entry.Direction == "RX" && entry.Source == "radio")
+                && chunks[0].Sequence < chunks[1].Sequence,
+                "Meter diagnostics did not preserve the exact received serial chunks and their order.");
+            Assert(port.Writes.SequenceEqual(new[] { "AI1;" }),
+                "Enabling meter diagnostics changed CAT traffic.");
+        }
+        var persistedChunks = Directory.GetFiles(folder, "CAT-session-*.jsonl")
+            .SelectMany(File.ReadAllLines)
+            .Select(line =>
+            {
+                using var document = System.Text.Json.JsonDocument.Parse(line);
+                return document.RootElement.Clone();
+            })
+            .Where(entry => entry.GetProperty("event").GetString() == "meter.rx_chunk")
+            .Select(entry => entry.GetProperty("frame").GetString()).ToArray();
+        Assert(persistedChunks.SequenceEqual(new[] { " RM4128", "000;RX;" }),
+            "Meter diagnostic serial chunks were not persisted intact.");
+        foreach (var path in Directory.GetFiles(folder, "CAT-session-*.jsonl")) File.Delete(path);
+        Directory.Delete(folder);
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable("FTX1_CAT_METER_DIAGNOSTICS", previousDiagnosticSetting);
     }
 }
 

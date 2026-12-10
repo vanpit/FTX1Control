@@ -37,6 +37,8 @@ public partial class MainViewModel : ViewModelBase
     private const int RightWindowsVirtualKey = 0x5C;
     internal const int VolumeStep = 5;
     internal const double SwrAlarmCriticalThreshold = 2.5;
+    private readonly bool _meterDiagnosticsEnabled =
+        Environment.GetEnvironmentVariable("FTX1_CAT_METER_DIAGNOSTICS") == "1";
     private readonly EncoderTuningSettingsStore _encoderTuningSettingsStore;
     private readonly SdrSpectrumSettingsStore _sdrSpectrumSettingsStore;
     private SdrSpectrumSettings _sdrSpectrumSettings = new();
@@ -501,6 +503,10 @@ public partial class MainViewModel : ViewModelBase
     private string? _catLogFolder;
     private CancellationTokenSource? _confirmationMonitorCancellation;
     private Task? _confirmationMonitorTask;
+    private readonly object _transmitMeterSync = new();
+    private CancellationTokenSource? _transmitMeterRequestCancellation;
+    private readonly Action<int, CancellationToken> _requestTransmitMeterReading;
+    private long _transmitMeterGeneration;
     private readonly SemaphoreSlim _dLevelOperation = new(1, 1);
     private readonly SemaphoreSlim _catOperation = new(1, 1);
     private int _catOperationWaiterCount;
@@ -1346,6 +1352,7 @@ public partial class MainViewModel : ViewModelBase
     {
         _sdrSpectrumSettingsStore = sdrSpectrumSettingsStore ?? SdrSpectrumSettingsStore.CreateDefault();
         _connectionSettingsStore = connectionSettingsStore ?? ConnectionSettingsStore.CreateDefault();
+        _requestTransmitMeterReading = _cat.RequestTransmitMeterReading;
         _setAndReadFrequency = setAndReadFrequency ?? _cat.SetAndReadFrequency;
         _setAndReadFrequencyAndMode = _cat.SetAndReadFrequencyAndMode;
         _setEncoderFrequency = _cat.SetFrequencyNoReadback;
@@ -2453,6 +2460,7 @@ public partial class MainViewModel : ViewModelBase
             _catOperationsCancellation?.Dispose();
             _catOperationsCancellation = null;
             _cat.AutoInformationReceived -= OnAutoInformationReceived;
+            _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
             _cat.AutoInformationError -= OnAutoInformationError;
             if (_powerOffRequested && disconnectErrors.Count == 0)
             {
@@ -2836,6 +2844,7 @@ public partial class MainViewModel : ViewModelBase
                     _subFilterState = connectionReadings.subFilterState;
                     MicrophoneGainLevel = connectionReadings.microphoneGainLevel;
                     _cat.AutoInformationReceived += OnAutoInformationReceived;
+                    _cat.TransmitMeterReceived += OnTransmitMeterReceived;
                     _cat.AutoInformationError += OnAutoInformationError;
                     _catOperationsCancellation = new CancellationTokenSource();
                     _isInitializingSplit = true;
@@ -2908,6 +2917,7 @@ public partial class MainViewModel : ViewModelBase
                     _catOperationsCancellation?.Dispose();
                     _catOperationsCancellation = null;
                     _cat.AutoInformationReceived -= OnAutoInformationReceived;
+                    _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
                     _cat.AutoInformationError -= OnAutoInformationError;
                     var errorMessage = exception.Message;
                     try
@@ -4014,6 +4024,57 @@ public partial class MainViewModel : ViewModelBase
                     || Volatile.Read(ref _clarConfirmationDeadlines[1, 0]) != 0
                     || Volatile.Read(ref _clarConfirmationDeadlines[1, 1]) != 0)
                     Dispatcher.UIThread.Post(CheckNewSettingConfirmations);
+                CancellationTokenSource? requestCancellation = null;
+                lock (_transmitMeterSync)
+                {
+                    if (IsTransmitting)
+                    {
+                        requestCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        _transmitMeterRequestCancellation = requestCancellation;
+                    }
+                }
+                if (requestCancellation is not null)
+                {
+                    using (requestCancellation)
+                    {
+                        try
+                        {
+                            foreach (var meterCode in new[] { 4, 5, 6 })
+                            {
+                                requestCancellation.Token.ThrowIfCancellationRequested();
+                                try
+                                {
+                                    if (!await TryRunCatAsync(
+                                        () => _requestTransmitMeterReading(meterCode, requestCancellation.Token),
+                                        requestCancellation.Token))
+                                        break;
+                                }
+                                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                                {
+                                    break;
+                                }
+                                catch (Exception exception) when (exception is IOException or TimeoutException
+                                    or InvalidOperationException or UnauthorizedAccessException or InvalidDataException)
+                                {
+                                    _cat.Diagnostics.Record("poll.failed", source: nameof(MonitorSettingConfirmationsAsync),
+                                        reason: $"Transmit meter {meterCode} poll failed: {exception.Message}", critical: true);
+                                    break;
+                                }
+                            }
+                        }
+                        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                        {
+                        }
+                        finally
+                        {
+                            lock (_transmitMeterSync)
+                            {
+                                if (ReferenceEquals(_transmitMeterRequestCancellation, requestCancellation))
+                                    _transmitMeterRequestCancellation = null;
+                            }
+                        }
+                    }
+                }
                 await Task.Delay(500, cancellationToken);
             }
         }
@@ -4224,7 +4285,11 @@ public partial class MainViewModel : ViewModelBase
         var connection = _catOperationsCancellation;
         Dispatcher.UIThread.Post(() =>
         {
-            if (!ReferenceEquals(connection, _catOperationsCancellation)) return;
+            if (!ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                RecordMeterDrop(message, "connection changed before UI dispatch");
+                return;
+            }
             if (Volatile.Read(ref _apiVfoSwapInProgressCount) > 0 && IsVfoStateAutoInformation(message))
             {
                 _apiVfoSwapFrames!.Add(message);
@@ -4242,7 +4307,39 @@ public partial class MainViewModel : ViewModelBase
             {
                 ApplyAutoInformation(message);
             }
+            else
+            {
+                RecordMeterDrop(message, _powerOffRequested ? "power off requested" : "not connected");
+            }
         });
+    }
+
+    private void OnTransmitMeterReceived(string message, CancellationToken cancellationToken)
+    {
+        var connection = _catOperationsCancellation;
+        var generation = Interlocked.Read(ref _transmitMeterGeneration);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (cancellationToken.IsCancellationRequested
+                || generation != Interlocked.Read(ref _transmitMeterGeneration))
+            {
+                RecordMeterDrop(message, "transmit poll cancelled");
+                return;
+            }
+            if (!ReferenceEquals(connection, _catOperationsCancellation) || !IsConnected || _powerOffRequested || !IsTransmitting)
+            {
+                RecordMeterDrop(message, "transmit session or connection ended");
+                return;
+            }
+            ApplyAutoInformation(message);
+        });
+    }
+
+    private void RecordMeterDrop(string message, string reason)
+    {
+        if (_meterDiagnosticsEnabled && message.StartsWith("RM", StringComparison.OrdinalIgnoreCase))
+            _cat.Diagnostics.Record("meter.dropped", frame: $"{message};", source: "viewmodel",
+                reason: $"state={(IsTransmitting ? "TX" : "RX")} reason={reason}", inheritOperationContext: false);
     }
 
     private static bool IsVfoStateAutoInformation(string message) =>
@@ -5060,33 +5157,61 @@ public partial class MainViewModel : ViewModelBase
                     message,
                     out var meterCode,
                     out var value,
-                    out _))
+                    out var additionalValue))
                 {
+                    if (_meterDiagnosticsEnabled)
+                    {
+                        var reason = message.Length != 9 ? "invalid length"
+                            : !int.TryParse(message.AsSpan(2, 1), NumberStyles.None, CultureInfo.InvariantCulture, out _)
+                                || !int.TryParse(message.AsSpan(3, 3), NumberStyles.None, CultureInfo.InvariantCulture, out _)
+                                || !int.TryParse(message.AsSpan(6, 3), NumberStyles.None, CultureInfo.InvariantCulture, out _)
+                                ? "non-numeric field" : "value out of range";
+                        _cat.Diagnostics.Record("meter.invalid", frame: $"{message};", source: "viewmodel",
+                            reason: $"state={(IsTransmitting ? "TX" : "RX")} code={(message.Length > 2 ? message[2].ToString() : "?")} reason={reason}",
+                            inheritOperationContext: false);
+                    }
                     throw new InvalidDataException($"Nieoczekiwana ramka CAT miernika: {message};");
                 }
 
+                string? diagnosticOutput = null;
                 if (IsTransmitting && meterCode == 5)
                 {
                     UpdatePowerReading(value);
+                    if (_meterDiagnosticsEnabled) diagnosticOutput = PowerOutputReading;
                 }
                 else if (IsTransmitting && meterCode == 6)
                 {
                     UpdateSwrReading(value);
+                    if (_meterDiagnosticsEnabled) diagnosticOutput = SwrReading;
                 }
                 else if (IsTransmitting && meterCode == 4)
                 {
                     UpdateAlcReading(value);
+                    if (_meterDiagnosticsEnabled) diagnosticOutput = AlcReading;
                 }
                 else if (!IsTransmitting && meterCode == 1)
                 {
                     UpdateSMeterReading(value);
                     ObserveStatusPanelSMeter(0, value);
+                    if (_meterDiagnosticsEnabled) diagnosticOutput = SMeterReading;
                 }
                 else if (!IsTransmitting && meterCode == 2)
                 {
                     SubSMeterRaw = value;
                     SubSMeterReading = FormatSMeterValue(value);
                     ObserveStatusPanelSMeter(1, value);
+                    if (_meterDiagnosticsEnabled) diagnosticOutput = SubSMeterReading;
+                }
+
+                if (_meterDiagnosticsEnabled)
+                {
+                    var decision = diagnosticOutput is null
+                        ? meterCode is 1 or 2 or 4 or 5 or 6 ? "wrong RX/TX state" : "unhandled meter code"
+                        : $"output={diagnosticOutput}";
+                    _cat.Diagnostics.Record(diagnosticOutput is null ? "meter.ignored" : "meter.applied",
+                        frame: $"{message};", source: "viewmodel",
+                        reason: $"state={(IsTransmitting ? "TX" : "RX")} code={meterCode} value={value} additional={additionalValue} {decision}",
+                        inheritOperationContext: false);
                 }
 
                 return;
@@ -5254,6 +5379,7 @@ public partial class MainViewModel : ViewModelBase
 
     private void SetTransmitState(bool isTransmitting)
     {
+        var previousState = IsTransmitting;
         IsTransmitting = isTransmitting;
         if (isTransmitting)
         {
@@ -5263,6 +5389,10 @@ public partial class MainViewModel : ViewModelBase
         {
             ClearTransmitMeterReadings();
         }
+        if (_meterDiagnosticsEnabled)
+            _cat.Diagnostics.Record("meter.tx_state", source: "viewmodel",
+                reason: $"previous={(previousState ? "TX" : "RX")} state={(isTransmitting ? "TX" : "RX")}",
+                inheritOperationContext: false);
     }
 
     private void UpdatePowerReading(int raw)
@@ -8951,10 +9081,16 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnIsTransmittingChanged(bool value)
     {
+        Interlocked.Increment(ref _transmitMeterGeneration);
         if (value)
         {
             ClearStatusPanelSMeter();
             InvalidateEncoderMotion();
+        }
+        else
+        {
+            lock (_transmitMeterSync)
+                _transmitMeterRequestCancellation?.Cancel();
         }
         OnPropertyChanged(nameof(TransmitStatusText));
         OnPropertyChanged(nameof(TransmitStatusBrush));
@@ -9101,6 +9237,7 @@ public partial class MainViewModel : ViewModelBase
         _confirmationMonitorCancellation?.Cancel();
         _catOperationsCancellation?.Cancel();
         _cat.AutoInformationReceived -= OnAutoInformationReceived;
+        _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
         _cat.AutoInformationError -= OnAutoInformationError;
         _cat.Diagnostics.StorageError -= OnCatDiagnosticsStorageError;
         try
