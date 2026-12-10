@@ -476,14 +476,13 @@ if (args.Contains("--sdr-timing-only"))
                         Console.WriteLine($"Synthetic UDP receive-to-raster latency at {width} Hz: "
                             + $"{Stopwatch.GetElapsedTime(received, finished).TotalMilliseconds:F2} ms.");
                         var pixelWidth = (int)finalRaster.GetType().GetProperty("PixelWidth")!.GetValue(finalRaster)!;
-                        var pixelHeight = (int)finalRaster.GetType().GetProperty("PixelHeight")!.GetValue(finalRaster)!;
                         var pixels = (byte[])pixelsField.GetValue(control)!;
                         var peakHz = 14_151_500 + 42 * 388888d / 16384;
                         var expectedX = (int)((peakHz - (center - width / 2d)) / width * pixelWidth);
                         var peakColor = (uint)colorFor.Invoke(levels, new object[] { (byte)255 })!;
                         Assert(Enumerable.Range(Math.Max(0, expectedX - 2), 5).Any(x =>
-                            x < pixelWidth && BitConverter.ToUInt32(pixels, ((pixelHeight - 1) * pixelWidth + x) * 4) == peakColor),
-                            $"The latest signal was not present at the expected bottom-row pixel for {width} Hz.");
+                            x < pixelWidth && BitConverter.ToUInt32(pixels, x * 4) == peakColor),
+                            $"The latest signal was not present at the expected top-row pixel for {width} Hz.");
                     });
                 }
             }
@@ -1942,8 +1941,15 @@ if (args.Contains("--settings-channel-baud-ui-only"))
                 Dispatcher.UIThread.RunJobs();
                 settings.UpdateLayout();
                 var scroll = settings.FindControl<ScrollViewer>("SettingsContentScrollViewer")!;
-                Assert(scroll.Extent.Height <= scroll.Viewport.Height + 0.1,
-                    $"The FPGA settings require vertical scrolling at the default window size: extent={scroll.Extent.Height}, viewport={scroll.Viewport.Height}, language={languageIndex}.");
+                Assert(scroll.VerticalScrollBarVisibility == ScrollBarVisibility.Auto
+                    && scroll.Extent.Height > scroll.Viewport.Height,
+                    $"The FPGA settings cannot scroll at the default window size: extent={scroll.Extent.Height}, viewport={scroll.Viewport.Height}, language={languageIndex}.");
+                scroll.Offset = new Vector(0, scroll.Extent.Height - scroll.Viewport.Height);
+                Dispatcher.UIThread.RunJobs();
+                settings.UpdateLayout();
+                Assert(scroll.Offset.Y > 0
+                    && Math.Abs(scroll.Offset.Y - (scroll.Extent.Height - scroll.Viewport.Height)) < 1,
+                    $"The end of the FPGA settings cannot be reached: offset={scroll.Offset.Y}, extent={scroll.Extent.Height}, viewport={scroll.Viewport.Height}, language={languageIndex}.");
             }
             settings.Height = settings.MinHeight;
             Dispatcher.UIThread.RunJobs();
@@ -4409,11 +4415,13 @@ if (args.Contains("--proc-only"))
     var listener = Delegate.CreateDelegate(stateEvent.EventHandlerType!, capture.Target, capture.Method);
     stateEvent.AddEventHandler(controller, listener);
     void Receive(string frame) => apply.Invoke(model, new object[] { frame });
-    bool Activate()
+    (bool Success, bool? Active) SetOverride()
     {
         var outcome = setOverride.Invoke(model, new object[] { "proc.level" })!;
-        return (bool)outcome.GetType().GetProperty("Success")!.GetValue(outcome)!;
+        return ((bool)outcome.GetType().GetProperty("Success")!.GetValue(outcome)!,
+            (bool?)outcome.GetType().GetProperty("EncoderOverrideActive")!.GetValue(outcome));
     }
+    bool Activate() => SetOverride() is (true, true);
     void Turn(int direction) => Assert((bool)rotate.Invoke(model, new object[] { direction })!, "PROC did not consume encoder motion.");
     void Pump()
     {
@@ -4452,7 +4460,8 @@ if (args.Contains("--proc-only"))
         Turn(-1); Pump();
         Assert(writes.IsEmpty, "PROC moved below zero.");
         Turn(1); Pump();
-        Assert(writes.SequenceEqual(new[] { 1 }) && model.ProcessorLevel == 1, "PROC did not move from zero to one.");
+        Assert(writes.SequenceEqual(new[] { 1 }) && model.ProcessorLevel == 1,
+            $"PROC did not move from zero to one: writes={string.Join(",", writes)}, level={model.ProcessorLevel}, status={model.StatusMessage}.");
         Receive("PL001");
         Receive("PR01");
         Turn(-1); Pump();
@@ -4499,7 +4508,11 @@ if (args.Contains("--proc-only"))
         Receive("PR01");
         writes.Clear();
         Receive("PL050");
-        Assert(model.ProcessorLevel == 50 && model.ProcessorEnabled == true && Activate(), "PROC initialization failed.");
+        Assert(model.ProcessorLevel == 50 && model.ProcessorEnabled == true, "PROC initialization failed.");
+        Assert(SetOverride() is (true, false)
+            && !(bool)rotate.Invoke(model, new object[] { 1 })!,
+            "Repeated PROC activation did not disable the override.");
+        Assert(Activate(), "PROC could not be reactivated after toggling off.");
         Assert(snapshots.Any(json => json.Contains("\"processorLevel\":50"))
             && snapshots.Any(json => json.Contains("\"processorEnabled\":true")), "PROC CAT changes were not published.");
         type.GetField("_encoderOverrideDeadlineTimestamp", PrivateInstance)!.SetValue(model, 0L);
@@ -4517,12 +4530,16 @@ if (args.Contains("--proc-only"))
         Turn(-1); Pump();
         Assert(writes.Last() == 0 && model.ProcessorLevel == 0, "PROC did not send OFF at its lower bound.");
         Receive("PL000");
-        Assert(model.ProcessorLevel == 0 && Activate(), "PROC OFF level was lost or made unavailable.");
+        Assert(model.ProcessorLevel == 0
+            && Equals(type.GetField("_encoderOverrideFunction", PrivateInstance)!.GetValue(model), "proc.level"),
+            "PROC OFF level was lost or the active override was disabled.");
         Turn(-1); Pump();
         Assert(writes.Last() == 0, "PROC moved below zero.");
         Receive("PL050");
         Receive("PR00");
-        Assert(model.ProcessorEnabled == false && Activate(), "PROC availability depended on the PR state.");
+        Assert(model.ProcessorEnabled == false
+            && Equals(type.GetField("_encoderOverrideFunction", PrivateInstance)!.GetValue(model), "proc.level"),
+            "PROC availability depended on the PR state.");
         Receive("PR01");
         Turn(1);
         updateMode.Invoke(model, new object[] { 0, '4', "FM" });
@@ -5238,26 +5255,28 @@ if (args.Contains("--tune-color-ui-only"))
     typeof(SettingsWindow).GetMethod("SelectCategory", PrivateInstance)!
         .Invoke(settingsWindow, new object[] { "Fpga" });
     Dispatcher.UIThread.RunJobs();
-    var tuneSelector = settingsWindow.FindControl<ComboBox>("TuneColorSelector")
+    var fpgaSettings = settingsWindow.FindControl<ContentPresenter>("SettingsCategoryContent")!.Content as FpgaSettingsView
+        ?? throw new InvalidOperationException("FPGA settings view is missing.");
+    var tuneSelector = fpgaSettings.FindControl<ComboBox>("TuneColorSelector")
         ?? throw new InvalidOperationException("TUNE color selector is missing.");
-    var frequencySelector = settingsWindow.FindControl<ComboBox>("TuneFrequencyColorSelector")
+    var frequencySelector = fpgaSettings.FindControl<ComboBox>("TuneFrequencyColorSelector")
         ?? throw new InvalidOperationException("TUNE frequency color selector is missing.");
     var bandGrid = tuneSelector.Parent as Grid
         ?? throw new InvalidOperationException("Band color grid is missing.");
     var colorSection = bandGrid.Parent as StackPanel
         ?? throw new InvalidOperationException("Display color section is missing.");
     var bandIndex = colorSection.Children.IndexOf(bandGrid);
-    Assert(bandIndex >= 4
-        && colorSection.Children[bandIndex - 4] is TextBlock headingLabel
+    Assert(bandIndex >= 2
+        && colorSection.Children[bandIndex - 2] is TextBlock headingLabel
         && headingLabel.Text == (LanguageService.IsEnglish ? "LCD display colors" : "Kolory wyświetlacza LCD")
-        && colorSection.Children[bandIndex - 1] is Border { Height: 1 }
-        && colorSection.Children[bandIndex - 2] is Grid frequencyGrid
-        && frequencyGrid.Children.OfType<TextBlock>().Any(label =>
-            label.Text == (LanguageService.IsEnglish ? "Frequency color" : "Kolor częstotliwości"))
-        && colorSection.Children[bandIndex - 3] is Grid callsignGrid
+        && colorSection.Children[bandIndex - 1] is Grid callsignGrid
         && callsignGrid.Children.OfType<TextBlock>().Any(label =>
-            label.Text == (LanguageService.IsEnglish ? "Suffix" : "Sufiks")),
-        "The separator must be between frequency color and band colors.");
+            label.Text == (LanguageService.IsEnglish ? "Frequency color" : "Kolor częstotliwości"))
+        && callsignGrid.Children.OfType<TextBlock>().Any(label =>
+            label.Text == (LanguageService.IsEnglish ? "Suffix" : "Sufiks"))
+        && ReferenceEquals(frequencySelector.Parent, bandGrid)
+        && Grid.GetRow(tuneSelector) == 0 && Grid.GetRow(frequencySelector) == 1,
+        "The callsign, frequency, and band color selectors are not in the expected order.");
     Assert(ReferenceEquals(tuneSelector.SelectedItem, model.TuneColor)
         && ReferenceEquals(frequencySelector.SelectedItem, model.TuneFrequencyColor),
         "TUNE color selectors did not display their saved values.");
@@ -5288,7 +5307,12 @@ if (args.Contains("--encoder-modifiers-only"))
     var step = typeof(MainViewModel).GetMethod("GetEncoderStepHz", PrivateInstance)!;
     var refresh = typeof(MainViewModel).GetMethod("RefreshEncoderDial", PrivateInstance)!;
     var encoderInput = typeof(MainViewModel).GetMethod("OnEncoderInput", PrivateInstance)!;
-    var capture = typeof(MainWindow).GetMethod("UpdateEncoderModifierCapture", PrivateInstance)!;
+    var tracker = assembly.GetType("FTX1Control.Services.EncoderKeyboardStateTracker")!;
+    var trackerRegistered = tracker.GetField("_isRegistered", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var keyStates = (bool[])tracker.GetField("KeyDownStates", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+    var wasRegistered = (bool)trackerRegistered.GetValue(null)!;
+    var originalControl = keyStates[0x11];
+    var originalWindows = keyStates[0x5C];
     var language = LanguageService.IsEnglish ? 1 : 0;
     void Candidate(int index, int flags) =>
         updateCandidate.Invoke(model.EncoderModifierAssignments[index], new[] { Enum.ToObject(modifierType, flags) });
@@ -5319,7 +5343,12 @@ if (args.Contains("--encoder-modifiers-only"))
         typeof(SettingsWindow).GetMethod("SelectCategory", PrivateInstance)!
             .Invoke(settingsWindow, new object[] { "Keyboard" });
         Dispatcher.UIThread.RunJobs();
-        var items = settingsWindow.FindControl<ItemsControl>("EncoderModifierAssignments")!;
+        var keyboardSettings = settingsWindow.FindControl<ContentPresenter>("SettingsCategoryContent")!.Content as KeyboardSettingsView
+            ?? throw new InvalidOperationException("Keyboard settings view is missing.");
+        var capture = typeof(KeyboardSettingsView).GetMethod("UpdateCapture", PrivateInstance)!;
+        // The settings view reads the process-local tracker instead of MainWindow's injected key state.
+        if (OperatingSystem.IsWindows()) trackerRegistered.SetValue(null, true);
+        var items = keyboardSettings.FindControl<ItemsControl>("EncoderModifierAssignments")!;
         var fields = items.GetVisualDescendants().OfType<TextBox>().ToArray();
         var buttons = items.GetVisualDescendants().OfType<Button>().Where(button => (string?)button.Content == "Przypisz").ToArray();
         var clearButtons = items.GetVisualDescendants().OfType<Button>().Where(button => (string?)button.Content == "Wyczyść").ToArray();
@@ -5328,13 +5357,13 @@ if (args.Contains("--encoder-modifiers-only"))
         Assert(fields[0].Text == "Alt" && fields[1].Text == "Ctrl" && fields[2].Text == "Ctrl + Alt"
             && fields[3].Text == "Alt + Shift" && fields[4].Text == "Ctrl + Shift",
             "Default modifier assignments were not displayed.");
-        var shortcutField = settingsWindow.FindControl<TextBox>("TuningOsdShortcutField")!;
-        var shortcutActions = settingsWindow.FindControl<Grid>("TuningOsdShortcutActions")!;
-        var shortcutLabel = settingsWindow.FindControl<TextBlock>("TuningOsdShortcutLabel")!;
+        var shortcutField = keyboardSettings.FindControl<TextBox>("TuningOsdShortcutField")!;
+        var shortcutActions = keyboardSettings.FindControl<Grid>("TuningOsdShortcutActions")!;
+        var shortcutLabel = keyboardSettings.FindControl<TextBlock>("TuningOsdShortcutLabel")!;
         var settingsScrollViewer = settingsWindow.FindControl<ScrollViewer>("SettingsContentScrollViewer");
-        var shortcutClearButton = settingsWindow.FindControl<Button>("ClearTuningOsdShortcutButton")!;
-        var shortcutResetButton = settingsWindow.FindControl<Button>("ResetTuningOsdShortcutButton")!;
-        var shortcutAssignButton = settingsWindow.FindControl<Button>("AssignTuningOsdShortcutButton")!;
+        var shortcutClearButton = keyboardSettings.FindControl<Button>("ClearTuningOsdShortcutButton")!;
+        var shortcutResetButton = keyboardSettings.FindControl<Button>("ResetTuningOsdShortcutButton")!;
+        var shortcutAssignButton = keyboardSettings.FindControl<Button>("AssignTuningOsdShortcutButton")!;
         var defaultButtons = items.GetVisualDescendants().OfType<Button>()
             .Where(button => (string?)button.Content == "Domyślne").ToArray();
         Assert(shortcutField.Text == "Win + Shift",
@@ -5342,16 +5371,17 @@ if (args.Contains("--encoder-modifiers-only"))
         Assert(defaultButtons.Length == 5 && shortcutResetButton.Content?.ToString() == "Domyślne",
             "A default button was not displayed for every encoder modifier assignment.");
         Assert(ReferenceEquals(shortcutLabel.Parent, shortcutActions)
+            && ReferenceEquals(shortcutField.Parent, shortcutActions)
             && ReferenceEquals(shortcutAssignButton.Parent, shortcutActions)
             && ReferenceEquals(shortcutClearButton.Parent, shortcutActions)
             && ReferenceEquals(shortcutResetButton.Parent, shortcutActions)
-            && shortcutLabel.Bounds.Right <= shortcutAssignButton.Bounds.Left
+            && shortcutLabel.Bounds.Right <= shortcutField.Bounds.Left
+            && shortcutField.Bounds.Right <= shortcutAssignButton.Bounds.Left
             && shortcutAssignButton.Bounds.Right <= shortcutClearButton.Bounds.Left
             && shortcutClearButton.Bounds.Right <= shortcutResetButton.Bounds.Left
-            && shortcutField.Bounds.Y > shortcutActions.Bounds.Y
-            && shortcutField.Bounds.Width >= shortcutActions.Bounds.Width
+            && shortcutResetButton.Bounds.Right <= shortcutActions.Bounds.Width + 0.1
             && settingsScrollViewer?.HorizontalScrollBarVisibility == ScrollBarVisibility.Disabled,
-            "The tuning shortcut row was clipped, horizontally arranged, or inconsistent at minimum window width.");
+            "The tuning shortcut row was clipped or inconsistent at minimum window width.");
         var defaultFlags = new[] { 8, 10, 12, 8, 14 };
         var defaultTexts = new[] { "Alt", "Ctrl", "Ctrl + Alt", "Alt + Shift", "Ctrl + Shift" };
         for (var index = 0; index < defaultButtons.Length; index++)
@@ -5401,15 +5431,21 @@ if (args.Contains("--encoder-modifiers-only"))
         }
         LanguageService.SetLanguage(0, savePreference: false);
         Assert(fields[0].Focus(), "The modifier field could not receive focus.");
-        var captureTimer = (DispatcherTimer)typeof(MainWindow).GetField("_encoderModifierTimer", PrivateInstance)!.GetValue(window)!;
+        var captureTimer = (DispatcherTimer)typeof(KeyboardSettingsView).GetField("_timer", PrivateInstance)!.GetValue(keyboardSettings)!;
         Assert(captureTimer.IsEnabled, "Modifier capture did not start on focus.");
-        pressedKeys.UnionWith(new[] { 0x11, 0x5C });
-        capture.Invoke(window, null);
+        if (OperatingSystem.IsWindows())
+        {
+            keyStates[0x11] = true;
+            keyStates[0x5C] = true;
+            capture.Invoke(keyboardSettings, null);
+        }
+        else Candidate(0, 10);
         Assert(fields[0].Text == "Ctrl + Win", "The focused field did not show the current combination.");
         buttons[0].Focus();
         Assert(!captureTimer.IsEnabled && fields[0].Text == "Alt",
             "Modifier capture did not stop or restore the saved combination on focus loss.");
-        pressedKeys.Clear();
+        keyStates[0x11] = false;
+        keyStates[0x5C] = false;
 
         var savedSettingsBeforeInvalid = File.ReadAllText(settingsPath);
         Candidate(0, 0);
@@ -5424,13 +5460,27 @@ if (args.Contains("--encoder-modifiers-only"))
             "A duplicate combination was saved or applied.");
 
         fields[0].Focus();
-        pressedKeys.UnionWith(new[] { 0x11, 0x5C });
-        capture.Invoke(window, null);
+        if (OperatingSystem.IsWindows())
+        {
+            keyStates[0x11] = true;
+            keyStates[0x5C] = true;
+            capture.Invoke(keyboardSettings, null);
+        }
+        else Candidate(0, 10);
         Assert(fields[0].Text == "Ctrl + Win", "Held modifiers were not shown in the field.");
         Assert(Step(false, true, false, true) == 0, "A preview changed the active assignment.");
-        buttons[0].Focus();
-        buttons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        pressedKeys.Clear();
+        if (OperatingSystem.IsWindows())
+        {
+            buttons[0].Focus();
+            buttons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        }
+        else
+        {
+            Assign(0);
+            buttons[0].Focus();
+        }
+        keyStates[0x11] = false;
+        keyStates[0x5C] = false;
         Assert(!model.HasEncoderModifiersError && File.Exists(settingsPath)
             && Step(false, true, false, true) == 3000 && Step(true, false, false, false) == 0,
             "Assign did not save and apply Ctrl+Win to fast tuning.");
@@ -5588,6 +5638,9 @@ if (args.Contains("--encoder-modifiers-only"))
     }
     finally
     {
+        keyStates[0x11] = originalControl;
+        keyStates[0x5C] = originalWindows;
+        trackerRegistered.SetValue(null, wasRegistered);
         LanguageService.SetLanguage(language, savePreference: false);
         window.Close();
         model.Dispose();

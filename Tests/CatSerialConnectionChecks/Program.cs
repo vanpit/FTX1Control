@@ -714,43 +714,79 @@ static async Task TestWaterfallSerialIntegration()
         "50 W", "USB", true, 8, true, 25, 45, 0.5m, 0,
         30, 20, 5, 4, 2400, 100, true, 200,
         true, 300, false, null, null);
-    display.Update("COM12", 3_000_000, "K1ABC", 7_100_000,
-        statusPanelSettings: statusSettings, statusPanelSnapshot: snapshot);
-    await WaitFor(() => SerialPort.Last is { IsOpen: true }
-        && SerialPort.Last.ByteWrites.Any(frame => frame.Length > 0 && frame[0] == 0));
-    var port = SerialPort.Last;
-    var writesBeforeClear = port.ByteWrites.Length;
-    var clearFrame = new byte[] { 0xA5, 0x01, 0x03, 0x00, 0x54 };
-    display.ClearDisplay();
-    await WaitFor(() => port.ByteWrites.Length > writesBeforeClear
-        && port.ByteWrites.Any(frame => frame.SequenceEqual(clearFrame)));
-    var clearFrames = port.ByteWrites.Where(frame => frame.SequenceEqual(
-        clearFrame)).ToList();
-    Assert(clearFrames.Count == 1, "A repeated clear changed or duplicated 0x03 unexpectedly.");
-    var emptyPanels = port.ByteWrites.Where(frame =>
-        frame.Length > 0 && frame[0] == 0
-        && DecodeCobs(frame.AsSpan(1, frame.Length - 2))[2] == 4
-        && DecodeCobs(frame.AsSpan(1, frame.Length - 2))[8] == 0).ToList();
-    Console.WriteLine("status-clear binary writes=" + port.ByteWrites.Count(frame => frame.Length > 0 && frame[0] == 0));
-    Assert(emptyPanels.Count >= 1, "Clearing did not send an empty status-panel frame.");
-    await Task.Delay(1600);
-    var writesAfterResyncPause = port.ByteWrites.Length;
-    await Task.Delay(700);
-    Assert(port.ByteWrites.Length == writesAfterResyncPause,
-        "Periodic status-panel resynchronization resumed after clearing.");
+    bool IsVisibleStatusFrame(byte[] frame)
+    {
+        if (frame.Length < 4 || frame[0] != 0 || frame[^1] != 0) return false;
+        var packet = DecodeCobs(frame.AsSpan(1, frame.Length - 2));
+        return packet.Length >= 12 && packet[0] == 1 && packet[1] == 0x20
+            && packet[6] == 1 && packet[7] == 1 && packet[8] == 10;
+    }
 
-    display.Update("COM12", 3_000_000, "K1ABC", 7_100_000,
-        statusPanelSettings: statusSettings, statusPanelSnapshot: snapshot);
-    await WaitFor(() => port.ByteWrites.Length > writesAfterResyncPause);
-    Assert(port.ByteWrites.Any(frame =>
-        frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))),
-        "Callsign was not restored after clear/reactivation.");
+    try
+    {
+        display.Update("COM12", 3_000_000, "K1ABC", 7_100_000,
+            statusPanelSettings: statusSettings, statusPanelSnapshot: snapshot);
+        await WaitFor(() => SerialPort.Last is { IsOpen: true }
+            && SerialPort.Last.ByteWrites.Any(IsVisibleStatusFrame));
+        var port = SerialPort.Last;
+        var clearFrame = new byte[] { 0xA5, 0x01, 0x03, 0x00, 0x54 };
+        display.Dispose();
+        var writes = port.ByteWrites;
+        var clearIndex = Array.FindIndex(writes, frame => frame.SequenceEqual(clearFrame));
+        Assert(!port.IsOpen && clearIndex >= 0
+            && writes.Count(frame => frame.SequenceEqual(clearFrame)) == 1,
+            "Shutdown did not send exactly one display clear before closing the port.");
+        var shutdownFrames = writes.Skip(clearIndex).ToArray();
+        Assert(shutdownFrames.Length == 6
+            && shutdownFrames[1].SequenceEqual(FpgaSpectrumProtocol.CreateAsciiFrame(0x0A, new byte[] { 0 }))
+            && shutdownFrames[2].SequenceEqual(FpgaWaterfallProtocol.CreateOverlayFrame(0, 0, 0, 0, 0))
+            && shutdownFrames[3].SequenceEqual(FpgaWaterfallProtocol.CreateScaleFrame(0, "", "", ""))
+            && shutdownFrames[4].SequenceEqual(FpgaWaterfallProtocol.CreateClearFrame()),
+            "Shutdown did not clear spectrum, waterfall overlay, scale, and history in order.");
+        var emptyFrame = shutdownFrames[5];
+        Assert(emptyFrame.Length >= 4 && emptyFrame[0] == 0 && emptyFrame[^1] == 0,
+            "Shutdown did not send a framed empty status panel.");
+        var emptyPanel = DecodeCobs(emptyFrame.AsSpan(1, emptyFrame.Length - 2));
+        Assert(emptyPanel.Length == 12 && emptyPanel[0] == 1 && emptyPanel[1] == 0x20
+            && emptyPanel[2] == 4 && emptyPanel[3] == 0 && emptyPanel[6] == 1
+            && emptyPanel[7] == 0 && emptyPanel[8] == 0 && emptyPanel[9] == 0,
+            "Shutdown status panel was not empty and hidden.");
+        var crc = FpgaSpectrumProtocol.CalculateCrc16(emptyPanel.AsSpan(0, emptyPanel.Length - 2));
+        Assert(emptyPanel[^2] == (byte)crc && emptyPanel[^1] == (byte)(crc >> 8),
+            "Shutdown status panel CRC was invalid.");
 
-    display.ClearDisplay();
-    display.ClearDisplay();
-    await WaitFor(() => port.ByteWrites.Where(frame => frame.SequenceEqual(clearFrame)).ToList().Count >= 2);
-    display.Dispose();
-    SerialPort.AvailablePorts = Array.Empty<string>();
+        display.Dispose();
+        display.Update("COM12", 3_000_000, "K1ABC", 7_100_000,
+            statusPanelSettings: statusSettings, statusPanelSnapshot: snapshot);
+        await Task.Delay(2300);
+        Assert(port.ByteWrites.Length == writes.Length,
+            "Repeated shutdown or an update restarted status-panel output.");
+
+        using var reactivated = new CallsignSerialConnection();
+        reactivated.Update("COM12", 3_000_000, "K1ABC", 7_100_000,
+            statusPanelSettings: statusSettings, statusPanelSnapshot: snapshot);
+        await WaitFor(() => !ReferenceEquals(SerialPort.Last, port)
+            && SerialPort.Last.IsOpen
+            && SerialPort.Last.ByteWrites.Any(IsVisibleStatusFrame)
+            && SerialPort.Last.ByteWrites.Any(frame =>
+                frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))));
+        var reactivatedPort = SerialPort.Last;
+        reactivated.Dispose();
+        var reactivatedWrites = reactivatedPort.ByteWrites;
+        Assert(!reactivatedPort.IsOpen
+            && reactivatedWrites.Count(frame => frame.SequenceEqual(clearFrame)) == 1
+            && reactivatedWrites[^1].Length > 0 && reactivatedWrites[^1][0] == 0
+            && DecodeCobs(reactivatedWrites[^1].AsSpan(1, reactivatedWrites[^1].Length - 2))[8] == 0,
+            "Reactivated display did not clear once on shutdown.");
+        reactivated.Dispose();
+        Assert(reactivatedPort.ByteWrites.Length == reactivatedWrites.Length,
+            "Repeated shutdown cleared the reactivated display more than once.");
+    }
+    finally
+    {
+        display.Dispose();
+        SerialPort.AvailablePorts = Array.Empty<string>();
+    }
 }
 
 {
@@ -2914,20 +2950,6 @@ sealed class BlockingWriteStream(ManualResetEventSlim release, TaskCompletionSou
         entered.TrySetResult();
         await Task.Run(() => release.Wait(cancellationToken), cancellationToken);
         _buffer.Write(buffer.Span);
-    }
-    private void WriteCore(ReadOnlyMemory<byte> buffer)
-    {
-        entered.TrySetResult();
-        release.Wait();
-        _buffer.Write(buffer.Span);
-    }
-    protected override void Dispose(bool disposing)
-    {
-        if (disposing) _buffer.Dispose();
-        base.Dispose(disposing);
-    }
-}
-    _buffer.Write(buffer.Span);
     }
     private void WriteCore(ReadOnlyMemory<byte> buffer)
     {
