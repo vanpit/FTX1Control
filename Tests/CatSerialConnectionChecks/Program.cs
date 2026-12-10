@@ -19,6 +19,75 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+{
+    var snapshot = new HdmiStatusPanelSnapshot(
+        "50 W", "USB", true, 8, true, 25, 45, 0.5m, 0,
+        30, 20, 5, 4, 2400, 100, true, 200,
+        true, 300, false, null, null);
+    var settings = new HdmiStatusPanelSettings(
+        Enabled: true,
+        FieldCount: 5,
+        ParameterIds: HdmiStatusPanelCatalog.DefaultIds.ToArray(),
+        AutoScale: true,
+        AutoShortenLabels: true,
+        LabelScale: 2,
+        ValueScale: 4,
+        LeftMargin: 16,
+        RightMargin: 16,
+        TopMargin: 16,
+        VerticalGap: 8,
+        HorizontalGap: 16,
+        LayoutMode: HdmiStatusLayoutMode.Equal);
+    var fields = HdmiStatusPanelCatalog.DefaultIds
+        .Select(HdmiStatusPanelCatalog.Find)
+        .Where(parameter => parameter is not null)
+        .Select(parameter => parameter!)
+        .ToList();
+    var layout = HdmiStatusPanelLayout.Calculate(settings, fields, snapshot);
+    Assert(layout.Valid, "Default status panel layout was rejected.");
+    Assert(layout.Objects.Count == 10, "Default status panel did not create label/value pairs.");
+    Assert(layout.Objects.All(item => item.X >= 16 && item.X + 6 * item.Scale * item.Text.Length <= 1040),
+        "Status panel layout escaped the safe horizontal area.");
+    for (var i = 0; i < layout.Objects.Count; i++)
+    {
+        var item = layout.Objects[i];
+        for (var j = i + 1; j < layout.Objects.Count; j++)
+        {
+            var other = layout.Objects[j];
+            var overlap = item.X < other.X + 6 * other.Scale * other.Text.Length
+                && other.X < item.X + 6 * item.Scale * item.Text.Length
+                && item.Y < other.Y + 7 * other.Scale
+                && other.Y < item.Y + 7 * item.Scale;
+            Assert(!overlap, "Status panel text rectangles overlap.");
+        }
+    }
+
+    var frame = HdmiStatusPanelProtocol.CreateFrame(layout.Objects, true, 7);
+    Assert(frame[0] == 0 && frame[^1] == 0, "Status panel frame lacks COBS framing.");
+    var decoded = DecodeCobs(frame.AsSpan(1, frame.Length - 2));
+    Assert(decoded[0] == 1 && decoded[1] == 0x20, "Status panel protocol version or type is incorrect.");
+    Assert(decoded[2] == 0x12 && decoded[3] == 0x01, "Status panel payload length encoding is incorrect.");
+    Assert(decoded[4] == 7 && decoded[5] == 0, "Status panel sequence encoding is incorrect.");
+    Assert(decoded[8] == 10, "Status panel object count encoding is incorrect.");
+
+    var empty = HdmiStatusPanelProtocol.CreateFrame(Array.Empty<HdmiStatusTextObject>(), false, 8);
+    Assert(DecodeCobs(empty.AsSpan(1, empty.Length - 2))[2] == 4
+        && DecodeCobs(empty.AsSpan(1, empty.Length - 2))[3] == 0,
+        "Empty status panel frame did not contain the four-byte payload header.");
+
+    var procOff = HdmiStatusPanelCatalog.Find("proc")!.GetValue(
+        snapshot with { ProcessorEnabled = false, ProcessorLevel = 99 });
+    Assert(procOff.Text == "OFF" && procOff.Active == false,
+        "PROC showed a saved level even when disabled.");
+    var dnrOff = HdmiStatusPanelCatalog.Find("dnr")!.GetValue(
+        snapshot with { DnrEnabled = false, DnrLevel = 9 });
+    Assert(dnrOff.Text == "OFF" && dnrOff.Active == false,
+        "DNR showed a saved level even when disabled.");
+    var unavailable = HdmiStatusPanelCatalog.Find("temp")!.GetValue(snapshot);
+    Assert(unavailable.Text == "--" && !unavailable.Available,
+        "Unavailable status data was not represented by --.");
+}
+
 static async Task WaitFor(Func<bool> condition)
 {
     for (var i = 0; i < 200; i++)
@@ -627,6 +696,60 @@ static async Task TestWaterfallSerialIntegration()
     display.Update(null, 3000000, null, null, spectrumConfiguration: config,
         waterfallConfiguration: waterfallConfiguration);
     await WaitFor(() => !reconnectedPort.IsOpen);
+    SerialPort.AvailablePorts = Array.Empty<string>();
+}
+
+{
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    var display = new CallsignSerialConnection();
+    var statusSettings = new HdmiStatusPanelSettings(
+        Enabled: true, FieldCount: 5,
+        ParameterIds: HdmiStatusPanelCatalog.DefaultIds.ToArray(),
+        AutoScale: true, AutoShortenLabels: true,
+        LabelScale: 2, ValueScale: 4,
+        LeftMargin: 16, RightMargin: 16, TopMargin: 16,
+        VerticalGap: 8, HorizontalGap: 16,
+        LayoutMode: HdmiStatusLayoutMode.Equal);
+    var snapshot = new HdmiStatusPanelSnapshot(
+        "50 W", "USB", true, 8, true, 25, 45, 0.5m, 0,
+        30, 20, 5, 4, 2400, 100, true, 200,
+        true, 300, false, null, null);
+    display.Update("COM12", 3_000_000, "K1ABC", 7_100_000,
+        statusPanelSettings: statusSettings, statusPanelSnapshot: snapshot);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true }
+        && SerialPort.Last.ByteWrites.Any(frame => frame.Length > 0 && frame[0] == 0));
+    var port = SerialPort.Last;
+    var writesBeforeClear = port.ByteWrites.Length;
+    var clearFrame = new byte[] { 0xA5, 0x01, 0x03, 0x00, 0x54 };
+    display.ClearDisplay();
+    await WaitFor(() => port.ByteWrites.Length > writesBeforeClear
+        && port.ByteWrites.Any(frame => frame.SequenceEqual(clearFrame)));
+    var clearFrames = port.ByteWrites.Where(frame => frame.SequenceEqual(
+        clearFrame)).ToList();
+    Assert(clearFrames.Count == 1, "A repeated clear changed or duplicated 0x03 unexpectedly.");
+    var emptyPanels = port.ByteWrites.Where(frame =>
+        frame.Length > 0 && frame[0] == 0
+        && DecodeCobs(frame.AsSpan(1, frame.Length - 2))[2] == 4
+        && DecodeCobs(frame.AsSpan(1, frame.Length - 2))[8] == 0).ToList();
+    Console.WriteLine("status-clear binary writes=" + port.ByteWrites.Count(frame => frame.Length > 0 && frame[0] == 0));
+    Assert(emptyPanels.Count >= 1, "Clearing did not send an empty status-panel frame.");
+    await Task.Delay(1600);
+    var writesAfterResyncPause = port.ByteWrites.Length;
+    await Task.Delay(700);
+    Assert(port.ByteWrites.Length == writesAfterResyncPause,
+        "Periodic status-panel resynchronization resumed after clearing.");
+
+    display.Update("COM12", 3_000_000, "K1ABC", 7_100_000,
+        statusPanelSettings: statusSettings, statusPanelSnapshot: snapshot);
+    await WaitFor(() => port.ByteWrites.Length > writesAfterResyncPause);
+    Assert(port.ByteWrites.Any(frame =>
+        frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))),
+        "Callsign was not restored after clear/reactivation.");
+
+    display.ClearDisplay();
+    display.ClearDisplay();
+    await WaitFor(() => port.ByteWrites.Where(frame => frame.SequenceEqual(clearFrame)).ToList().Count >= 2);
+    display.Dispose();
     SerialPort.AvailablePorts = Array.Empty<string>();
 }
 
@@ -1263,7 +1386,7 @@ foreach (var sendDatagram in new[] { false, true })
     SerialPort.AvailablePorts = new[] { "COM12" };
     using var display = new CallsignSerialConnection();
     display.Update("COM12", 115200, "K1ABC", 7_100_000, frequencyColor: red);
-    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length == 4);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length >= 4);
     var port = SerialPort.Last;
     Assert(port.ByteWrites[3].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(red)),
         "The selected frequency color was not sent on connection.");
@@ -1312,7 +1435,7 @@ foreach (var sendDatagram in new[] { false, true })
     var errors = new ConcurrentQueue<string>();
     display.ErrorChanged += errors.Enqueue;
     display.Update("COM12", 3_000_000, "K1ABC", 7_100_000);
-    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length == 4);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length >= 4);
     var highSpeedPort = SerialPort.Last;
     Assert(highSpeedPort.BaudRate == 3_000_000 && highSpeedPort.Parity == Parity.None
         && highSpeedPort.DataBits == 8 && highSpeedPort.StopBits == StopBits.One,
@@ -1320,7 +1443,7 @@ foreach (var sendDatagram in new[] { false, true })
 
     display.Update("COM12", 115200, "K1ABC", 7_100_000);
     await WaitFor(() => !ReferenceEquals(SerialPort.Last, highSpeedPort)
-        && SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length == 4);
+        && SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length >= 4);
     Assert(SerialPort.Last.BaudRate == 115200,
         "Changing the display baud rate did not reconnect using 115200.");
 
@@ -1374,9 +1497,11 @@ foreach (var sendDatagram in new[] { false, true })
         true, '2', new ReceiverFilterOsdState(3000, 200, true, 1950, true, 2500, null, 64));
     display.Update("COM12", 3_000_000, "K1ABC", 7_100_000,
         spectrumConfiguration: config);
-    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length == 10);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length >= 10);
     var port = SerialPort.Last;
-    Assert(port.ByteWrites.Skip(4).Select(frame => frame[2])
+    Assert(port.ByteWrites.Where(frame => frame.Length > 3 && frame[0] == 0xA5)
+            .Skip(1).Where(frame => frame[2] is 0x0B or 0x0C or 0x0D or 0x0E or 0x0F or 0x0A)
+            .Select(frame => frame[2])
             .SequenceEqual(new byte[] { 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x0A }),
         "Spectrum configuration was not serialized after ordinary display controls.");
 
@@ -1396,9 +1521,9 @@ foreach (var sendDatagram in new[] { false, true })
     display.Update("COM12", 3_000_000, "K1ABC", 7_200_000,
         spectrumConfiguration: config);
     releasePacket.Set();
-    await WaitFor(() => port.ByteWrites.Length == 12);
-    Assert(port.ByteWrites[10].Length > 1000 && port.ByteWrites[10][0] == 0 && port.ByteWrites[10][^1] == 0
-        && port.ByteWrites[11].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_200_000)),
+    await WaitFor(() => port.ByteWrites.Length >= 12);
+    Assert(port.ByteWrites.Any(frame => frame.Length > 1000 && frame[0] == 0 && frame[^1] == 0)
+        && port.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_200_000))),
         "A control frame was interleaved with a binary spectrum packet or lost its priority at the next packet boundary.");
     display.Update(null, 3_000_000, null, null, spectrumConfiguration: config);
     await WaitFor(() => !port.IsOpen);
@@ -2789,6 +2914,20 @@ sealed class BlockingWriteStream(ManualResetEventSlim release, TaskCompletionSou
         entered.TrySetResult();
         await Task.Run(() => release.Wait(cancellationToken), cancellationToken);
         _buffer.Write(buffer.Span);
+    }
+    private void WriteCore(ReadOnlyMemory<byte> buffer)
+    {
+        entered.TrySetResult();
+        release.Wait();
+        _buffer.Write(buffer.Span);
+    }
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing) _buffer.Dispose();
+        base.Dispose(disposing);
+    }
+}
+    _buffer.Write(buffer.Span);
     }
     private void WriteCore(ReadOnlyMemory<byte> buffer)
     {

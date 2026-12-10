@@ -42,6 +42,8 @@ internal sealed class CallsignSerialConnection : IDisposable
     private HdmiWaterfallConfiguration? _waterfallConfiguration;
     private PendingWaterfallFrame? _pendingWaterfallFrame;
     private SdrWaterfallLevels? _waterfallLevels;
+    private HdmiStatusPanelSettings? _statusPanelSettings;
+    private HdmiStatusPanelSnapshot? _statusPanelSnapshot;
     private bool _disposed;
     private static int _waterfallRangeIdSequence = unchecked((int)Environment.TickCount);
 
@@ -56,7 +58,9 @@ internal sealed class CallsignSerialConnection : IDisposable
     public void Update(string? portName, int baudRate, string? callsign, int? frequencyHz,
         CallsignColors? colors = null, FrequencyColor? frequencyColor = null, string? frequencyText = null,
         FpgaSpectrumConfiguration? spectrumConfiguration = null, bool isTransmitting = false,
-        HdmiWaterfallConfiguration? waterfallConfiguration = null)
+        HdmiWaterfallConfiguration? waterfallConfiguration = null,
+        HdmiStatusPanelSettings? statusPanelSettings = null,
+        HdmiStatusPanelSnapshot? statusPanelSnapshot = null)
     {
         lock (_sync)
         {
@@ -92,6 +96,12 @@ internal sealed class CallsignSerialConnection : IDisposable
                 _waterfallConfiguration = waterfallConfiguration;
                 if (waterfallConfiguration.Mode == HdmiBottomPanelMode.SdrWaterfall)
                     DropPendingSpectrumFrame();
+            }
+            if (!Equals(_statusPanelSettings, statusPanelSettings)
+                || !Equals(_statusPanelSnapshot, statusPanelSnapshot))
+            {
+                _statusPanelSettings = statusPanelSettings;
+                _statusPanelSnapshot = statusPanelSnapshot;
             }
             _changed.Set();
         }
@@ -383,6 +393,9 @@ internal sealed class CallsignSerialConnection : IDisposable
         long spectrumBytesSent = 0;
         long spectrumStatsTimestamp = Stopwatch.GetTimestamp();
         long spectrumStatsFrameCount = 0;
+        ushort statusSequence = 0;
+        long lastStatusSentTimestamp = 0;
+        byte[]? lastStatusFrameSent = null;
         var waterfallPresenter = new SdrWaterfallPresenter();
         var waterfallSamples = new byte[FpgaWaterfallProtocol.SampleCount];
         SdrWaterfallRange? lastWaterfallRange = null;
@@ -442,6 +455,8 @@ internal sealed class CallsignSerialConnection : IDisposable
                 HdmiWaterfallConfiguration? waterfallConfiguration;
                 PendingWaterfallFrame? pendingWaterfallFrame;
                 SdrWaterfallLevels? waterfallLevels;
+                HdmiStatusPanelSettings? statusPanelSettings;
+                HdmiStatusPanelSnapshot? statusPanelSnapshot;
                 int spectrumConfigurationVersion;
                 lock (_sync)
                 {
@@ -466,6 +481,8 @@ internal sealed class CallsignSerialConnection : IDisposable
                     pendingWaterfallFrame = _pendingWaterfallFrame;
                     waterfallLevels = _waterfallLevels;
                     spectrumConfigurationVersion = _spectrumConfigurationVersion;
+                    statusPanelSettings = shuttingDown ? null : _statusPanelSettings;
+                    statusPanelSnapshot = shuttingDown ? null : _statusPanelSnapshot;
                 }
                 if (shuttingDown) clearSent = false;
                 if (resendRequested)
@@ -480,6 +497,8 @@ internal sealed class CallsignSerialConnection : IDisposable
                     lastSpectrumConfiguration = null;
                     lastSpectrumEnabledSent = null;
                     lastSpectrumTransmittingState = null;
+                    lastStatusFrameSent = null;
+                    lastStatusSentTimestamp = 0;
                     ResetWaterfallState();
                 }
 
@@ -503,6 +522,8 @@ internal sealed class CallsignSerialConnection : IDisposable
                         lastSpectrumConfiguration = null;
                         lastSpectrumEnabledSent = null;
                         lastSpectrumTransmittingState = null;
+                        lastStatusFrameSent = null;
+                        lastStatusSentTimestamp = 0;
                         ResetWaterfallState();
                         clearSent = false;
                     }
@@ -545,6 +566,8 @@ internal sealed class CallsignSerialConnection : IDisposable
                             lastSpectrumConfiguration = null;
                             lastSpectrumEnabledSent = null;
                             lastSpectrumTransmittingState = null;
+                            lastStatusFrameSent = null;
+                            lastStatusSentTimestamp = 0;
                             ResetWaterfallState();
                             clearSent = false;
                         }
@@ -617,6 +640,48 @@ internal sealed class CallsignSerialConnection : IDisposable
                         var frame = CreateFrequencyColorFrame(frequencyColor);
                         port.Write(frame, 0, frame.Length);
                         lastSentFrequencyColor = frequencyColor;
+                    }
+
+                    if (port is not null && baudRate == 3000000)
+                    {
+                        var statusSettings = statusPanelSettings ?? new HdmiStatusPanelSettings();
+                        var snapshot = statusPanelSnapshot ?? new HdmiStatusPanelSnapshot(
+                            null, null, false, null, false, null, null, null, null,
+                            null, null, null, null, null, null, null, null, null,
+                            null, false, null, null);
+                        var ids = statusSettings.ParameterIds is { Length: > 0 }
+                            ? statusSettings.ParameterIds
+                            : HdmiStatusPanelCatalog.DefaultIds.ToArray();
+                        var fields = ids
+                            .Select(HdmiStatusPanelCatalog.Find)
+                            .Where(parameter => parameter is not null)
+                            .Select(parameter => parameter!)
+                            .Take(Math.Clamp(statusSettings.FieldCount, 1, 8))
+                            .ToList();
+                        var layout = HdmiStatusPanelLayout.Calculate(statusSettings, fields, snapshot);
+                        if (layout.Valid)
+                        {
+                            var now = Stopwatch.GetTimestamp();
+                            var resendElapsed = Stopwatch.GetElapsedTime(lastStatusSentTimestamp, now);
+                            var frame = HdmiStatusPanelProtocol.CreateFrame(
+                                statusSettings.Enabled ? layout.Objects : Array.Empty<HdmiStatusTextObject>(),
+                                statusSettings.Enabled,
+                                statusSequence);
+                            var changed = lastStatusFrameSent is null || !frame.AsSpan().SequenceEqual(lastStatusFrameSent);
+                            var pacingElapsed = Stopwatch.GetElapsedTime(lastStatusSentTimestamp, now);
+                            if (changed || pacingElapsed >= TimeSpan.FromSeconds(2))
+                            {
+                                if (pacingElapsed >= TimeSpan.FromMilliseconds(100)
+                                    || lastStatusSentTimestamp == 0)
+                                {
+                                    port.Write(frame, 0, frame.Length);
+                                    lastStatusFrameSent = frame;
+                                    lastStatusSentTimestamp = now;
+                                    statusSequence = (ushort)((statusSequence + 1) & 0xFFFF);
+                                }
+                            }
+                            _ = resendElapsed;
+                        }
                     }
 
                     if (port is not null && alertText is not null)
@@ -1054,6 +1119,8 @@ internal sealed class CallsignSerialConnection : IDisposable
                     lastSpectrumConfiguration = null;
                     lastSpectrumEnabledSent = null;
                     lastSpectrumTransmittingState = null;
+                    lastStatusFrameSent = null;
+                    lastStatusSentTimestamp = 0;
                     ResetWaterfallState();
                     lock (_sync)
                         DropPendingSpectrumFrame();

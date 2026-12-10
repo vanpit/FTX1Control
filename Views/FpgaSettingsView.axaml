@@ -2,6 +2,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:FTX1Control.ViewModels"
              xmlns:views="using:FTX1Control.Views"
+             xmlns:s="using:FTX1Control.Services"
              x:Class="FTX1Control.Views.FpgaSettingsView"
              x:DataType="vm:MainViewModel">
     <UserControl.Resources>
@@ -10,6 +11,9 @@
                 <Border Width="16" Height="16" Background="{Binding Brush}" BorderBrush="#809099" BorderThickness="1" />
                 <TextBlock Text="{Binding Name}" />
             </StackPanel>
+        </DataTemplate>
+        <DataTemplate x:Key="StatusParameterTemplate" x:DataType="s:HdmiStatusParameter">
+            <TextBlock Text="{Binding Name}" />
         </DataTemplate>
     </UserControl.Resources>
     <StackPanel Spacing="16">
@@ -75,6 +79,90 @@
                                    IsEnabled="{Binding IsSdrWaterfallMode}"
                                    Value="{Binding WaterfallFramesPerSecond, Mode=TwoWay}" />
                 </Grid>
+                <TextBlock Text="Panel statusu" Classes="section-title" />
+                <CheckBox Content="Włącz panel statusu"
+                          IsChecked="{Binding StatusPanelEnabled, Mode=TwoWay}" />
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                    <TextBlock Text="Liczba pól" VerticalAlignment="Center" />
+                    <NumericUpDown Grid.Column="1" Minimum="1" Maximum="8" Increment="1"
+                                   FormatString="0" Value="{Binding StatusPanelFieldCount, Mode=TwoWay}" />
+                </Grid>
+                <ItemsControl>
+                    <StackPanel Spacing="6">
+                        <ComboBox x:Name="StatusParameter0" ItemsSource="{Binding StatusPanelParameters}"
+                                  ItemTemplate="{StaticResource StatusParameterTemplate}"
+                                  HorizontalAlignment="Stretch" Width="320"
+                                  SelectionChanged="OnStatusParameterChanged" />
+                        <ComboBox x:Name="StatusParameter1" ItemsSource="{Binding StatusPanelParameters}"
+                                  ItemTemplate="{StaticResource StatusParameterTemplate}"
+                                  HorizontalAlignment="Stretch" Width="320"
+                                  SelectionChanged="OnStatusParameterChanged" />
+                        <ComboBox x:Name="StatusParameter2" ItemsSource="{Binding StatusPanelParameters}"
+                                  ItemTemplate="{StaticResource StatusParameterTemplate}"
+                                  HorizontalAlignment="Stretch" Width="320"
+                                  SelectionChanged="OnStatusParameterChanged" />
+                        <ComboBox x:Name="StatusParameter3" ItemsSource="{Binding StatusPanelParameters}"
+                                  ItemTemplate="{StaticResource StatusParameterTemplate}"
+                                  HorizontalAlignment="Stretch" Width="320"
+                                  SelectionChanged="OnStatusParameterChanged" />
+                        <ComboBox x:Name="StatusParameter4" ItemsSource="{Binding StatusPanelParameters}"
+                                  ItemTemplate="{StaticResource StatusParameterTemplate}"
+                                  HorizontalAlignment="Stretch" Width="320"
+                                  SelectionChanged="OnStatusParameterChanged" />
+                        <ComboBox x:Name="StatusParameter5" ItemsSource="{Binding StatusPanelParameters}"
+                                  ItemTemplate="{StaticResource StatusParameterTemplate}"
+                                  HorizontalAlignment="Stretch" Width="320"
+                                  SelectionChanged="OnStatusParameterChanged" />
+                        <ComboBox x:Name="StatusParameter6" ItemsSource="{Binding StatusPanelParameters}"
+                                  ItemTemplate="{StaticResource StatusParameterTemplate}"
+                                  HorizontalAlignment="Stretch" Width="320"
+                                  SelectionChanged="OnStatusParameterChanged" />
+                        <ComboBox x:Name="StatusParameter7" ItemsSource="{Binding StatusPanelParameters}"
+                                  ItemTemplate="{StaticResource StatusParameterTemplate}"
+                                  HorizontalAlignment="Stretch" Width="320"
+                                  SelectionChanged="OnStatusParameterChanged" />
+                    </StackPanel>
+                </ItemsControl>
+                <CheckBox Content="Automatyczne skalowanie czcionek"
+                          IsChecked="{Binding StatusPanelAutoScale, Mode=TwoWay}" />
+                <CheckBox Content="Automatyczne skracanie etykiet"
+                          IsChecked="{Binding StatusPanelAutoShortenLabels, Mode=TwoWay}" />
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12" RowDefinitions="Auto,Auto,Auto,Auto,Auto" RowSpacing="6">
+                    <TextBlock Text="Skala etykiet" VerticalAlignment="Center" />
+                    <ComboBox Grid.Column="1" ItemsSource="{Binding StatusPanelFontScales}"
+                              SelectedItem="{Binding StatusPanelLabelScale, Mode=TwoWay}"
+                              IsEnabled="{Binding !StatusPanelAutoScale}" HorizontalAlignment="Stretch" />
+                    <TextBlock Grid.Row="1" Text="Skala wartości" VerticalAlignment="Center" />
+                    <ComboBox Grid.Row="1" Grid.Column="1" ItemsSource="{Binding StatusPanelFontScales}"
+                              SelectedItem="{Binding StatusPanelValueScale, Mode=TwoWay}"
+                              IsEnabled="{Binding !StatusPanelAutoScale}" HorizontalAlignment="Stretch" />
+                    <TextBlock Grid.Row="2" Text="Margines lewy / prawy" VerticalAlignment="Center" />
+                    <StackPanel Grid.Row="2" Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                        <NumericUpDown Minimum="0" Maximum="300" Value="{Binding StatusPanelLeftMargin, Mode=TwoWay}" />
+                        <NumericUpDown Minimum="0" Maximum="300" Value="{Binding StatusPanelRightMargin, Mode=TwoWay}" />
+                    </StackPanel>
+                    <TextBlock Grid.Row="3" Text="Margines górny" VerticalAlignment="Center" />
+                    <NumericUpDown Grid.Row="3" Grid.Column="1" Minimum="0" Maximum="192"
+                                   Value="{Binding StatusPanelTopMargin, Mode=TwoWay}" />
+                    <TextBlock Grid.Row="4" Text="Odstępy pionowy / poziomy" VerticalAlignment="Center" />
+                    <StackPanel Grid.Row="4" Grid.Column="1" Orientation="Horizontal" Spacing="6">
+                        <NumericUpDown Minimum="0" Maximum="100" Value="{Binding StatusPanelVerticalGap, Mode=TwoWay}" />
+                        <NumericUpDown Minimum="0" Maximum="100" Value="{Binding StatusPanelHorizontalGap, Mode=TwoWay}" />
+                    </StackPanel>
+                </Grid>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                    <TextBlock Text="Rozmieszczenie" VerticalAlignment="Center" />
+                    <ComboBox Grid.Column="1" SelectedIndex="{Binding StatusPanelLayoutModeIndex, Mode=TwoWay}"
+                              HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="Równomierne" />
+                        <ComboBoxItem Content="Dopasowane" />
+                    </ComboBox>
+                </Grid>
+                <TextBlock Text="{Binding StatusPanelPreviewText}" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding StatusPanelSettingsError}" IsVisible="{Binding StatusPanelSettingsError, Converter={x:Static ObjectConverters.IsNotNull}}"
+                           Foreground="#E74C3C" TextWrapping="Wrap" />
+                <Button Classes="detector" Content="Przywróć konfigurację domyślną"
+                        Command="{Binding ResetStatusPanelSettingsCommand}" />
                 <TextBlock Text="{Binding CallsignSerialSettingsError}"
                            IsVisible="{Binding HasCallsignSerialSettingsError}"
                            Foreground="#E74C3C" TextWrapping="Wrap" />

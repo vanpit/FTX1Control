@@ -7175,6 +7175,7 @@ public partial class MainViewModel : ViewModelBase
     {
         _rfPowerWatts = watts;
         RefreshRfPowerControls();
+        UpdateCallsignSerial();
     }
 
     private void RefreshRfPowerControls()
@@ -8570,6 +8571,7 @@ public partial class MainViewModel : ViewModelBase
         RefreshDLevelControls();
         CancelEncoderOverrideIfUnavailable();
         PublishRadioApiStateChanged();
+        UpdateCallsignSerial();
     }
 
     partial void OnIsDLevelUpdatingChanged(bool value) => RefreshDLevelControls();
@@ -8579,6 +8581,7 @@ public partial class MainViewModel : ViewModelBase
         RefreshNoiseControlLevels();
         CancelEncoderOverrideIfUnavailable();
         PublishRadioApiStateChanged();
+        UpdateCallsignSerial();
     }
 
     partial void OnIsNoiseBlankerUpdatingChanged(bool value) => RefreshNoiseControlLevels();
@@ -8588,6 +8591,7 @@ public partial class MainViewModel : ViewModelBase
         RefreshNoiseControlLevels();
         CancelEncoderOverrideIfUnavailable();
         PublishRadioApiStateChanged();
+        UpdateCallsignSerial();
     }
 
     partial void OnProcessorLevelChanged(int? value)
@@ -8595,6 +8599,7 @@ public partial class MainViewModel : ViewModelBase
         if (value is not (>= 0 and <= 100)) CancelPendingProcessorAdjustment();
         CancelEncoderOverrideIfUnavailable();
         PublishRadioApiStateChanged();
+        UpdateCallsignSerial();
     }
 
     partial void OnMicrophoneGainLevelChanged(int? value)
@@ -8602,6 +8607,7 @@ public partial class MainViewModel : ViewModelBase
         if (value is not (>= 0 and <= 100)) CancelPendingMicrophoneGainAdjustment();
         CancelEncoderOverrideIfUnavailable();
         PublishRadioApiStateChanged();
+        UpdateCallsignSerial();
         if (GetActiveEncoderOverrideFunction() == "mic.gain")
             PublishMicrophoneGainOsd();
     }
@@ -8610,6 +8616,7 @@ public partial class MainViewModel : ViewModelBase
     {
         CancelEncoderOverrideIfUnavailable();
         PublishRadioApiStateChanged();
+        UpdateCallsignSerial();
     }
 
     partial void OnAmcLevelChanged(int? value)
@@ -8789,6 +8796,7 @@ public partial class MainViewModel : ViewModelBase
         _receiverLevelVersions[index]++;
         CancelEncoderOverrideIfUnavailable();
         PublishRadioApiStateChanged();
+        UpdateCallsignSerial();
     }
 
     partial void OnTransmitVfoChanged(int? value)

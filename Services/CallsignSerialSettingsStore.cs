@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Linq;
 
 namespace FTX1Control.Services;
 
@@ -19,7 +20,8 @@ internal sealed record CallsignSerialSettings(string? PortName, int BaudRate,
     byte PrefixColor = 0xFF, byte DigitsColor = 0xFF, byte SuffixColor = 0xFF, byte FrequencyColor = 0,
     byte TuneColor = 0xFF, byte TuneFrequencyColor = 0, bool ExternalSpectrumEnabled = false,
     HdmiBottomPanelMode BottomPanelMode = HdmiBottomPanelMode.AudioSpectrum,
-    int WaterfallFramesPerSecond = 20, int WaterfallWidthHz = 20_000);
+    int WaterfallFramesPerSecond = 20, int WaterfallWidthHz = 20_000,
+    HdmiStatusPanelSettings? StatusPanel = null);
 
 internal sealed class CallsignSerialSettingsStore
 {
@@ -47,7 +49,23 @@ internal sealed class CallsignSerialSettingsStore
         && Enum.IsDefined(settings.BottomPanelMode)
         && settings.WaterfallFramesPerSecond is 5 or 10 or 15 or 20 or 25 or 30
         && Array.Exists(FpgaWaterfallProtocol.WidthOptionsHz,
-            width => width == settings.WaterfallWidthHz);
+            width => width == settings.WaterfallWidthHz)
+        && IsStatusPanelValid(settings.StatusPanel);
+
+    private static bool IsStatusPanelValid(HdmiStatusPanelSettings? panel)
+    {
+        if (panel is null) return true;
+        if (panel.FieldCount is < 1 or > 8
+            || panel.LabelScale is not (1 or 2 or 3 or 4 or 6 or 8)
+            || panel.ValueScale is not (1 or 2 or 3 or 4 or 6 or 8)
+            || panel.LabelScale > panel.ValueScale
+            || panel.LeftMargin < 0 || panel.RightMargin < 0 || panel.TopMargin < 0
+            || panel.VerticalGap < 0 || panel.HorizontalGap < 0)
+            return false;
+        return panel.ParameterIds is null
+            || (panel.ParameterIds.Length == panel.FieldCount
+                && panel.ParameterIds.All(id => HdmiStatusPanelCatalog.Find(id) is not null));
+    }
 
     public void Save(CallsignSerialSettings settings)
     {

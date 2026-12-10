@@ -11,6 +11,7 @@
     <Compile Include="..\..\Services\CallsignSerialSettingsStore.cs" Link="CallsignSerialSettingsStore.cs" />
     <Compile Include="..\..\Services\FpgaSpectrumProtocol.cs" Link="FpgaSpectrumProtocol.cs" />
     <Compile Include="..\..\Services\FpgaWaterfallProtocol.cs" Link="FpgaWaterfallProtocol.cs" />
+    <Compile Include="..\..\Services\HdmiStatusPanelProtocol.cs" Link="HdmiStatusPanelProtocol.cs" />
     <Compile Include="..\..\Services\FtxSpectrumProtocol.cs" Link="FtxSpectrumProtocol.cs" />
     <Compile Include="..\..\Services\RfPassbandColorScheme.cs" Link="RfPassbandColorScheme.cs" />
     <Compile Include="..\..\Services\SdrTimingDiagnostics.cs" Link="SdrTimingDiagnostics.cs" />
