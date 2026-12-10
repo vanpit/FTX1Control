@@ -504,6 +504,7 @@ internal sealed class CallsignSerialConnection : IDisposable
 
                 string error = string.Empty;
                 var spectrumWait = TimeSpan.FromSeconds(2);
+                var statusWait = TimeSpan.FromSeconds(2);
                 try
                 {
                     if (port is not null && (!port.IsOpen || (!shuttingDown
@@ -656,25 +657,30 @@ internal sealed class CallsignSerialConnection : IDisposable
                         if (layout.Valid)
                         {
                             var now = Stopwatch.GetTimestamp();
-                            var resendElapsed = Stopwatch.GetElapsedTime(lastStatusSentTimestamp, now);
-                            var frame = HdmiStatusPanelProtocol.CreateFrame(
+                            var comparisonFrame = HdmiStatusPanelProtocol.CreateFrame(
                                 statusSettings.Enabled ? layout.Objects : Array.Empty<HdmiStatusTextObject>(),
                                 statusSettings.Enabled,
-                                statusSequence);
-                            var changed = lastStatusFrameSent is null || !frame.AsSpan().SequenceEqual(lastStatusFrameSent);
+                                0);
+                            var changed = lastStatusFrameSent is null || !comparisonFrame.AsSpan().SequenceEqual(lastStatusFrameSent);
                             var pacingElapsed = Stopwatch.GetElapsedTime(lastStatusSentTimestamp, now);
                             if (changed || pacingElapsed >= TimeSpan.FromSeconds(2))
                             {
                                 if (pacingElapsed >= TimeSpan.FromMilliseconds(100)
                                     || lastStatusSentTimestamp == 0)
                                 {
+                                    var frame = HdmiStatusPanelProtocol.CreateFrame(
+                                        statusSettings.Enabled ? layout.Objects : Array.Empty<HdmiStatusTextObject>(),
+                                        statusSettings.Enabled, statusSequence);
                                     port.Write(frame, 0, frame.Length);
-                                    lastStatusFrameSent = frame;
+                                    lastStatusFrameSent = comparisonFrame;
                                     lastStatusSentTimestamp = now;
                                     statusSequence = (ushort)((statusSequence + 1) & 0xFFFF);
                                 }
+                                else
+                                {
+                                    statusWait = TimeSpan.FromMilliseconds(100) - pacingElapsed;
+                                }
                             }
-                            _ = resendElapsed;
                         }
                     }
 
@@ -1127,7 +1133,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                     ErrorChanged?.Invoke(error);
                 }
                 if (shuttingDown) break;
-                _changed.WaitOne(spectrumWait);
+                _changed.WaitOne(statusWait < spectrumWait ? statusWait : spectrumWait);
             }
         }
         finally

@@ -193,6 +193,12 @@ from the selected transmit VFO's CAT state. At 115200 baud the option is
 unavailable and no spectrum packets are transmitted. If no audio input is
 configured or available, the callsign, frequency, alerts, and other display
 controls continue to work.
+In **Settings → FPGA display → Status panel**, enable the panel and select
+**S-METER** in a field list (increase the field count if needed). It follows
+the VFO shown in the tuning frame and displays its highest reading from the
+last two seconds, or `--` while transmitting or when data is unavailable.
+Readings above S9 use `10DB` because the FPGA font does
+not support lowercase letters. The panel requires 3000000 baud.
 In the same settings, select separate colors for the initial letters, digits,
 and final letters of the callsign, as well as a color for the frequency text.
 Colors are saved and restored on reconnect.

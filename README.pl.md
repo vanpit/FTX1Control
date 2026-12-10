@@ -211,6 +211,12 @@ są synchronizowane ze stanem CAT wybranego nadawczego VFO. Przy 115200 baud
 opcja jest niedostępna i pakiety widma nie są wysyłane. Jeśli nie
 skonfigurowano wejścia audio lub jest ono niedostępne, znak, częstotliwość,
 alerty i pozostałe funkcje wyświetlacza nadal działają.
+W **Ustawienia → Wyświetlacz FPGA → Panel statusu** włącz panel i wybierz
+**S-METER** w jednej z list pól (w razie potrzeby zwiększ liczbę pól).
+Wskazanie dotyczy VFO wybranego w ramce strojenia i pokazuje najwyższy odczyt
+z ostatnich dwóch sekund; podczas nadawania lub braku danych pokazuje `--`.
+Wartości powyżej S9 używają zapisu `10DB`,
+ponieważ czcionka FPGA nie obsługuje małych liter. Panel wymaga 3000000 baud.
 W tych samych ustawieniach można wybrać osobne kolory początkowych liter,
 cyfr i końcowych liter znaku wywoławczego oraz kolor tekstu częstotliwości.
 Kolory są zapisywane i przywracane po ponownym połączeniu.

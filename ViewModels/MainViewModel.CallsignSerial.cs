@@ -33,6 +33,9 @@ public partial class MainViewModel
     private bool _callsignSerialInitialized;
     private bool _isCallsignSerialConnected;
     private HdmiStatusPanelSettings _statusPanelSettings = CreateDefaultStatusPanelSettings();
+    private readonly HdmiStatusSMeterPeakWindow[] _statusPanelSMeterPeaks = [new(), new()];
+    private readonly DispatcherTimer _statusPanelSMeterTimer = new();
+    private long? _statusPanelSMeterDeadline;
 
     private static HdmiStatusPanelSettings CreateDefaultStatusPanelSettings() =>
         new(Enabled: false,
@@ -571,6 +574,12 @@ public partial class MainViewModel
             filters = activeFilters;
         var dnrEnabled = DigitalNoiseReductionLevel is int dnr && dnr > 0;
         var procEnabled = ProcessorEnabled == true;
+        int? sMeter = null;
+        if (IsConnected && !IsTransmitting && transmitVfo is 0 or 1)
+        {
+            var peak = _statusPanelSMeterPeaks[transmitVfo.Value];
+            sMeter = peak.GetPeak(Stopwatch.GetTimestamp());
+        }
         return new HdmiStatusPanelSnapshot(
             TxPower: txPower,
             Mode: mode is char code ? GetModeDisplay(code) : null,
@@ -595,7 +604,80 @@ public partial class MainViewModel
             ContourHz: filters?.ContourFrequencyHz,
             Split: _isSplit,
             Temperature: null,
-            Vdd: null);
+            Vdd: null,
+            SMeter: sMeter is int raw ? FormatSMeterValue(raw) : null);
+    }
+
+    private void ObserveStatusPanelSMeter(int vfo, int raw)
+    {
+        var peak = _statusPanelSMeterPeaks[vfo];
+        var previous = peak.Peak;
+        var now = Stopwatch.GetTimestamp();
+        var current = peak.GetPeak(now);
+        peak.Observe(raw, now);
+        if (peak.Peak != previous || current != previous)
+            UpdateStatusPanelSMeter(vfo);
+        ScheduleStatusPanelSMeterExpiration();
+    }
+
+    private void OnStatusPanelSMeterTimerTick(object? sender, EventArgs e)
+    {
+        _statusPanelSMeterTimer.Stop();
+        _statusPanelSMeterDeadline = null;
+        var now = Stopwatch.GetTimestamp();
+        for (var vfo = 0; vfo < _statusPanelSMeterPeaks.Length; vfo++)
+        {
+            var peak = _statusPanelSMeterPeaks[vfo];
+            var previous = peak.Peak;
+            peak.Expire(now);
+            if (peak.Peak != previous)
+                UpdateStatusPanelSMeter(vfo);
+        }
+        ScheduleStatusPanelSMeterExpiration();
+    }
+
+    private void ScheduleStatusPanelSMeterExpiration()
+    {
+        var next = _statusPanelSMeterPeaks
+            .Select(peak => peak.NextExpiration)
+            .Where(timestamp => timestamp.HasValue)
+            .Min();
+        if (next is not long deadline)
+        {
+            _statusPanelSMeterTimer.Stop();
+            _statusPanelSMeterDeadline = null;
+            return;
+        }
+        if (_statusPanelSMeterDeadline is long scheduled && scheduled <= deadline)
+            return;
+
+        _statusPanelSMeterTimer.Stop();
+        _statusPanelSMeterDeadline = deadline;
+        var remaining = deadline - Stopwatch.GetTimestamp();
+        _statusPanelSMeterTimer.Interval = TimeSpan.FromSeconds(
+            Math.Max(0.001, remaining / (double)Stopwatch.Frequency));
+        _statusPanelSMeterTimer.Start();
+    }
+
+    private void ClearStatusPanelSMeter()
+    {
+        _statusPanelSMeterTimer.Stop();
+        _statusPanelSMeterDeadline = null;
+        for (var vfo = 0; vfo < _statusPanelSMeterPeaks.Length; vfo++)
+        {
+            var peak = _statusPanelSMeterPeaks[vfo];
+            var previous = peak.Peak;
+            peak.Clear();
+            if (previous is not null)
+                UpdateStatusPanelSMeter(vfo);
+        }
+    }
+
+    private void UpdateStatusPanelSMeter(int vfo)
+    {
+        if (IsConnected && !IsTransmitting && TransmitVfo == vfo && _statusPanelSettings.Enabled
+            && StatusPanelParameterIds.Take(StatusPanelFieldCount).Contains("s-meter"))
+            UpdateCallsignSerial();
     }
 
     private FpgaSpectrumConfiguration CreateFpgaSpectrumConfiguration()

@@ -86,6 +86,52 @@ static void Assert(bool condition, string message)
     var unavailable = HdmiStatusPanelCatalog.Find("temp")!.GetValue(snapshot);
     Assert(unavailable.Text == "--" && !unavailable.Available,
         "Unavailable status data was not represented by --.");
+
+    var sMeter = HdmiStatusPanelCatalog.Find("s-meter")!;
+    Assert(!HdmiStatusPanelCatalog.DefaultIds.Contains(sMeter.Id),
+        "S-meter should not change the default status panel.");
+    Assert(sMeter.GetValue(snapshot with { SMeter = "S5" }).Text == "S5"
+        && sMeter.GetValue(snapshot with { SMeter = "S9" }).Text == "S9"
+        && sMeter.GetValue(snapshot with { SMeter = "S9+10 dB" }).Text == "10DB"
+        && sMeter.GetValue(snapshot with { SMeter = "S9+60 dB" }).Text == "60DB",
+        "S-meter status text did not preserve the existing reading.");
+    Assert(sMeter.GetValue(snapshot with { SMeter = null }).Text == "--"
+        && !sMeter.GetValue(snapshot with { SMeter = null }).Available,
+        "Unavailable S-meter data was not represented by --.");
+
+    var meterFields = new[] { sMeter }.Concat(fields.Skip(1)).ToList();
+    var lowLayout = HdmiStatusPanelLayout.Calculate(settings, meterFields, snapshot with { SMeter = "S5" });
+    var highLayout = HdmiStatusPanelLayout.Calculate(settings, meterFields, snapshot with { SMeter = "S9+60 dB" });
+    Assert(lowLayout.Valid && highLayout.Valid
+        && lowLayout.Objects.Skip(2).SequenceEqual(highLayout.Objects.Skip(2)),
+        "S-meter value changes moved the other status panel fields.");
+    var meterFrame = HdmiStatusPanelProtocol.CreateFrame(highLayout.Objects, true, 9);
+    var meterDecoded = DecodeCobs(meterFrame.AsSpan(1, meterFrame.Length - 2));
+    Assert(Encoding.ASCII.GetString(meterDecoded).Contains("60DB")
+        && !Encoding.ASCII.GetString(meterDecoded).Contains("+60DB"),
+        "S-meter value was not encoded in the status panel frame.");
+
+    var window = new HdmiStatusSMeterPeakWindow();
+    var second = Stopwatch.Frequency;
+    var start = 10 * second;
+    window.Observe(100, start);
+    window.Observe(60, start + second / 2);
+    window.Observe(90, start + second);
+    window.Expire(start + 2 * second - 1);
+    Assert(window.Peak == 100, "S-meter peak expired before two seconds.");
+    Assert(window.GetPeak(start + 2 * second) == 90 && window.Peak == 100,
+        "Reading the current peak altered the pending expiration.");
+    window.Expire(start + 2 * second);
+    Assert(window.Peak == 90, "S-meter did not fall to the next peak after two seconds.");
+    window.Observe(90, start + 2 * second);
+    window.Expire(start + 3 * second);
+    Assert(window.Peak == 90, "A repeated peak did not extend its two-second window.");
+    window.Expire(start + 4 * second);
+    Assert(window.Peak is null && window.NextExpiration is null,
+        "S-meter peak remained after all readings expired.");
+    window.Observe(42, start + 4 * second);
+    window.Clear();
+    Assert(window.Peak is null, "S-meter peak survived clearing.");
 }
 
 static async Task WaitFor(Func<bool> condition)

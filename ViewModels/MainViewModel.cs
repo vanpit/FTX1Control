@@ -1349,6 +1349,7 @@ public partial class MainViewModel : ViewModelBase
         _swrAlarmSettingsStore = swrAlarmSettingsStore ?? SwrAlarmSettingsStore.CreateDefault();
         _localApiSettingsStore = localApiSettingsStore;
         _swrAlarmClearTimer.Tick += OnSwrAlarmClearTimerTick;
+        _statusPanelSMeterTimer.Tick += OnStatusPanelSMeterTimerTick;
         _radioApiController = new MainViewModelRadioApiController(this);
         _selectedLanguageIndex = LanguageService.LoadPreferredLanguageIndex();
         LanguageService.SetLanguage(_selectedLanguageIndex, savePreference: false);
@@ -5006,11 +5007,13 @@ public partial class MainViewModel : ViewModelBase
                 else if (!IsTransmitting && meterCode == 1)
                 {
                     UpdateSMeterReading(value);
+                    ObserveStatusPanelSMeter(0, value);
                 }
                 else if (!IsTransmitting && meterCode == 2)
                 {
                     SubSMeterRaw = value;
                     SubSMeterReading = FormatSMeterValue(value);
+                    ObserveStatusPanelSMeter(1, value);
                 }
 
                 return;
@@ -5283,6 +5286,7 @@ public partial class MainViewModel : ViewModelBase
 
     private void ClearSMeterReading()
     {
+        ClearStatusPanelSMeter();
         SMeterRaw = 0;
         SMeterReading = "--";
         SubSMeterRaw = 0;
@@ -8588,6 +8592,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(IsSplitActive));
         if (!value)
         {
+            ClearStatusPanelSMeter();
             for (var vfo = 0; vfo < 2; vfo++)
             for (var kind = 0; kind < 2; kind++)
             {
@@ -8641,6 +8646,7 @@ public partial class MainViewModel : ViewModelBase
         PublishRadioApiStateChanged();
         ToggleConnectionCommand.NotifyCanExecuteChanged();
         PowerOffRadioCommand.NotifyCanExecuteChanged();
+        UpdateCallsignSerial();
     }
 
     partial void OnIsPeakMeterDetectorChanged(bool? value)
@@ -8821,6 +8827,7 @@ public partial class MainViewModel : ViewModelBase
     {
         if (value)
         {
+            ClearStatusPanelSMeter();
             InvalidateEncoderMotion();
         }
         if (!value)
@@ -8960,6 +8967,7 @@ public partial class MainViewModel : ViewModelBase
         _encoderDialTimer.Stop();
         _encoderOverrideTimer.Stop();
         _swrAlarmClearTimer.Stop();
+        _statusPanelSMeterTimer.Stop();
         IsEncoderAvailable = false;
         ClearPendingFrequencyChange();
         _rotaryEncoder.Dispose();

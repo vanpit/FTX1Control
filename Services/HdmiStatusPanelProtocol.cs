@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -46,6 +47,43 @@ public readonly record struct HdmiStatusValue(
     bool? Active = null,
     HdmiStatusColor? Color = null);
 
+internal sealed class HdmiStatusSMeterPeakWindow
+{
+    private readonly LinkedList<(int Value, long Timestamp)> _samples = new();
+    private static readonly long WindowTicks = 2 * Stopwatch.Frequency;
+
+    public int? Peak => _samples.First?.Value.Value;
+    public long? NextExpiration => _samples.First is { } first
+        ? first.Value.Timestamp + WindowTicks
+        : null;
+
+    public int? GetPeak(long timestamp)
+    {
+        for (var sample = _samples.First; sample is not null; sample = sample.Next)
+        {
+            if (timestamp - sample.Value.Timestamp < WindowTicks)
+                return sample.Value.Value;
+        }
+        return null;
+    }
+
+    public void Observe(int value, long timestamp)
+    {
+        Expire(timestamp);
+        while (_samples.Last is { } last && last.Value.Value <= value)
+            _samples.RemoveLast();
+        _samples.AddLast((value, timestamp));
+    }
+
+    public void Expire(long timestamp)
+    {
+        while (_samples.First is { } first && timestamp - first.Value.Timestamp >= WindowTicks)
+            _samples.RemoveFirst();
+    }
+
+    public void Clear() => _samples.Clear();
+}
+
 public sealed record HdmiStatusPanelSnapshot(
     string? TxPower,
     string? Mode,
@@ -68,7 +106,8 @@ public sealed record HdmiStatusPanelSnapshot(
     int? ContourHz,
     bool Split,
     decimal? Temperature,
-    decimal? Vdd);
+    decimal? Vdd,
+    string? SMeter = null);
 
 public sealed record HdmiStatusParameter(
     string Id,
@@ -103,6 +142,8 @@ internal static class HdmiStatusPanelCatalog
         new("mode", "Mode", "MODE", "MODE", 3,
             s => new(s.Mode is { Length: > 0 } text ? text : "--", s.Mode is not null, null,
                 HdmiStatusColor.Green)),
+        new("s-meter", "S-METER", "S-METER", "S-METER", 4,
+            s => new(FormatSMeterReading(s.SMeter), s.SMeter is not null)),
         new("dnr", "Digital noise reduction", "DNR", "DNR", 2,
             s => s.DnrEnabled ? new(s.DnrLevel is int level ? level.ToString(CultureInfo.InvariantCulture) : "--",
                 s.DnrLevel is not null, true) : new("OFF", true, false)),
@@ -152,6 +193,14 @@ internal static class HdmiStatusPanelCatalog
         Parameters.FirstOrDefault(parameter => parameter.Id == id);
 
     public static IReadOnlyList<string> DefaultIds => ["tx-power", "mode", "dnr", "proc", "mic-gain"];
+
+    private static string FormatSMeterReading(string? reading) => reading switch
+    {
+        null or "--" => "--",
+        _ when reading.StartsWith("S9+", StringComparison.Ordinal) =>
+            reading[3..].Replace(" ", string.Empty).ToUpperInvariant(),
+        _ => reading
+    };
 }
 
 internal static class HdmiStatusPanelLayout
@@ -223,7 +272,9 @@ internal static class HdmiStatusPanelLayout
                         var label = settings.AutoShortenLabels
                             ? GetAutoLabel(field, candidateLabel, candidateValue)
                             : field.FullLabel;
-                        var value = NormalizeValue(field.GetValue(snapshot).Text);
+                        var value = field.Id == "s-meter"
+                            ? "60DB"
+                            : NormalizeValue(field.GetValue(snapshot).Text);
                         var labelWidth = 6 * candidateLabel * label.Length;
                         var valueWidth = 6 * candidateValue * value.Length;
                         return labelWidth <= widths[index] && valueWidth <= widths[index];
