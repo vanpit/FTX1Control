@@ -209,8 +209,9 @@ pokazuje bieżące pasmo amatorskie (na przykład `40M` lub `70CM`) i
 częstotliwość TRX (na przykład `7.100 000 MHz`). Poza znanym pasmem pokazuje
 `--`; niedostępna częstotliwość jest wyświetlana jako `-- MHz`. Kolory tekstu
 pasma i częstotliwości konfiguruje się osobno. Oznaczenia pasm korzystają z
-oryginalnego protokołu terminala. Wyświetlacz jest czyszczony przy zamykaniu
-aplikacji.
+oryginalnego protokołu terminala. Przy zamykaniu aplikacji wyświetlacz jest
+czyszczony, a logo i tło pozostają widoczne. Przy 3000000 baud czyszczone są
+także panel statusu, widmo audio oraz wodospad RF ze skalą i markerami.
 Alarmy SWR pokazują na wyświetlaczu `HI-SWR`: ciągły pomarańczowy (`#FFA500`)
 przy `1.5 < SWR <= 2.5` oraz migający jasnoczerwony (`#FF4040`) powyżej
 `2.5`. Po powrocie SWR do `1.5` lub mniej alert pozostaje widoczny przez czas

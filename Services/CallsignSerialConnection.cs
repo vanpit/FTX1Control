@@ -579,6 +579,20 @@ internal sealed class CallsignSerialConnection : IDisposable
                         {
                             var frame = CreateFrame(0x03, string.Empty);
                             port.Write(frame, 0, frame.Length);
+                            if (baudRate == 3000000)
+                            {
+                                frame = FpgaSpectrumProtocol.CreateAsciiFrame(0x0A, new byte[] { 0 });
+                                port.Write(frame, 0, frame.Length);
+                                frame = FpgaWaterfallProtocol.CreateOverlayFrame(0, 0, 0, 0, 0);
+                                port.Write(frame, 0, frame.Length);
+                                frame = FpgaWaterfallProtocol.CreateScaleFrame(waterfallRangeId, "", "", "");
+                                port.Write(frame, 0, frame.Length);
+                                frame = FpgaWaterfallProtocol.CreateClearFrame();
+                                port.Write(frame, 0, frame.Length);
+                                frame = HdmiStatusPanelProtocol.CreateFrame(
+                                    Array.Empty<HdmiStatusTextObject>(), false, statusSequence);
+                                port.Write(frame, 0, frame.Length);
+                            }
                             clearSent = true;
                             lastSentFrequencyColor = FrequencyColor.Default;
                         }
@@ -642,7 +656,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                         lastSentFrequencyColor = frequencyColor;
                     }
 
-                    if (port is not null && baudRate == 3000000)
+                    if (port is not null && !shuttingDown && baudRate == 3000000)
                     {
                         var statusSettings = statusPanelSettings ?? new HdmiStatusPanelSettings();
                         var snapshot = statusPanelSnapshot ?? new HdmiStatusPanelSnapshot(

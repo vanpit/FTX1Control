@@ -192,7 +192,9 @@ amateur band (for example `40M` or `70CM`) and TRX frequency (for example
 `7.100 000 MHz`). Outside a known band it shows `--`; an unavailable
 frequency is shown as `-- MHz`. Band text and frequency colors are configured
 separately. The band labels use the original terminal protocol.
-The display is cleared on exit.
+On exit, the display is cleared while the logo and background remain visible.
+At 3000000 baud, this also clears the status panel, audio spectrum, and RF
+waterfall with its scale and markers.
 SWR alarms show `HI-SWR` on the display: steady orange (`#FFA500`) when
 `1.5 < SWR <= 2.5`, and blinking light red (`#FF4040`) above `2.5`.
 After SWR returns to `1.5` or lower, the alert remains for the configured
