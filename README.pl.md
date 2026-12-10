@@ -143,6 +143,15 @@ aby wyłączyć tę tymczasową diagnostykę przy następnym uruchomieniu.
   Escape anuluje zmianę, a pusta wartość usuwa znak bez usuwania przypięcia.
   Znak może zawierać do 16 liter ASCII, cyfr lub `/`; litery są zamieniane na
   wielkie.
+  **Ctrl + AltGr** otwiera OSD przypinania aktywnego VFO. Wpisz znak i naciśnij
+  Enter, aby zapisać częstotliwość i emisję z chwili otwarcia; Esc anuluje.
+  Duplikaty i limit pięciu przypięć działają tak samo jak w oknie głównym.
+  Skrót można zmienić w **Ustawienia → Skróty klawiszowe**.
+  W polu znaku litery są od razu zamieniane na wielkie, a niedozwolone znaki
+  usuwane, tak jak w oknie głównym.
+  Skróty OSD obsługują modyfikatory, prawy Alt (AltGr), A–Z, 0–9 i F1–F12: kliknij pole
+  skrótu, naciśnij kombinację i wybierz **Przypisz**. Prawy Alt jest traktowany
+  jako AltGr także w układach bez osobnego AltGr.
 - Konfiguracja ostrzeżenia o mocy nadawania na HF w trybie DATA-U, przełączanie
   między językiem angielskim i polskim, utrzymywanie okna na wierzchu i
   wyłączanie radia z aplikacji. Gdy ustawiona moc na HF przekracza limit
@@ -163,6 +172,8 @@ bez wyłączania OSD enkodera lub skrótów.
 Krótkie naciśnięcie skonfigurowanego skrótu otwiera OSD strojenia po jego
 zwolnieniu; przytrzymanie otwiera je po krótkiej chwili i utrzymuje widoczne
 do zwolnienia skrótu, po którym obowiązuje normalny czas wyświetlania.
+Skrót z literą, cyfrą lub klawiszem funkcyjnym otwiera ramkę po naciśnięciu
+tego klawisza.
 Ramka strojenia pokazuje S-metr wyświetlanego VFO TRX na podstawie odczytów
 okna głównego. Podczas nadawania lub przy braku danych wskazuje —; aktualizacje
 miernika nie otwierają ramki ani nie przedłużają czasu jej wyświetlania.

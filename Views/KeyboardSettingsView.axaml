@@ -37,6 +37,15 @@
                 <Button x:Name="ResetTuningOsdShortcutButton" Grid.Column="4" Classes="detector"
                         Content="{DynamicResource RestoreDefault}" Click="OnReset" />
             </Grid>
+            <Grid x:Name="PinOsdShortcutActions" DataContext="{Binding PinOsdShortcutAssignment}"
+                  ColumnDefinitions="*,150,Auto,Auto,Auto" ColumnSpacing="8" Margin="0,4">
+                <TextBlock Text="{Binding Label}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <TextBox x:Name="PinOsdShortcutField" Grid.Column="1" Text="{Binding ModifierText, Mode=OneWay}" IsReadOnly="True"
+                         GotFocus="OnModifierGotFocus" LostFocus="OnModifierLostFocus" />
+                <Button x:Name="AssignPinOsdShortcutButton" Grid.Column="2" Classes="detector" Content="{DynamicResource AssignEncoderModifier}" Click="OnAssign" />
+                <Button Grid.Column="3" Classes="detector" Content="{DynamicResource ClearEncoderModifier}" Click="OnClear" />
+                <Button Grid.Column="4" Classes="detector" Content="{DynamicResource RestoreDefault}" Click="OnReset" />
+            </Grid>
             <TextBlock Text="{Binding EncoderModifiersError}"
                        IsVisible="{Binding HasEncoderModifiersError}"
                        Foreground="#E74C3C" TextWrapping="Wrap" />

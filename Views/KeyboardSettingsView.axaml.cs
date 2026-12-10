@@ -2,6 +2,7 @@ using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using FTX1Control.ViewModels;
+using FTX1Control.Services;
 
 namespace FTX1Control.Views;
 
@@ -13,12 +14,20 @@ public partial class KeyboardSettingsView : UserControl
     public KeyboardSettingsView()
     {
         InitializeComponent();
+        EncoderKeyboardStateTracker.ShortcutCaptureChanged += OnShortcutCaptureChanged;
         _timer.Tick += (_, _) => UpdateCapture();
         DetachedFromVisualTree += (_, _) =>
         {
             _capture?.SetCapturing(false);
             _capture = null;
+            EncoderKeyboardStateTracker.SetShortcutCapture(false);
             _timer.Stop();
+            EncoderKeyboardStateTracker.ShortcutCaptureChanged -= OnShortcutCaptureChanged;
+        };
+        AttachedToVisualTree += (_, _) =>
+        {
+            EncoderKeyboardStateTracker.ShortcutCaptureChanged -= OnShortcutCaptureChanged;
+            EncoderKeyboardStateTracker.ShortcutCaptureChanged += OnShortcutCaptureChanged;
         };
     }
 
@@ -28,7 +37,10 @@ public partial class KeyboardSettingsView : UserControl
         {
             _capture = assignment;
             assignment.SetCapturing(true);
-            UpdateCapture();
+            if (assignment.IsShortcut)
+                EncoderKeyboardStateTracker.SetShortcutCapture(true);
+            else
+                UpdateCapture();
             _timer.Start();
         }
     }
@@ -38,7 +50,8 @@ public partial class KeyboardSettingsView : UserControl
         if (sender is TextBox { DataContext: EncoderModifierAssignmentViewModel assignment } &&
             ReferenceEquals(_capture, assignment))
         {
-            UpdateCapture();
+            if (!assignment.IsShortcut) UpdateCapture();
+            else EncoderKeyboardStateTracker.SetShortcutCapture(false);
             assignment.SetCapturing(false);
             _capture = null;
             _timer.Stop();
@@ -47,14 +60,18 @@ public partial class KeyboardSettingsView : UserControl
 
     private void UpdateCapture()
     {
-        _capture?.UpdateCandidate(MainViewModel.ReadEncoderModifiers(MainViewModel.IsGlobalKeyPressed));
+        if (_capture is { IsShortcut: false } capture)
+            capture.UpdateCandidate(MainViewModel.ReadEncoderModifiers(MainViewModel.IsGlobalKeyPressed));
     }
+
+    private void OnShortcutCaptureChanged(EncoderModifiers shortcut) => _capture?.UpdateCandidate(shortcut);
 
     private void OnAssign(object? sender, RoutedEventArgs e)
     {
         if (sender is Button { DataContext: EncoderModifierAssignmentViewModel assignment })
         {
-            assignment.UpdateCandidate(MainViewModel.ReadEncoderModifiers(MainViewModel.IsGlobalKeyPressed));
+            if (!assignment.IsShortcut)
+                assignment.UpdateCandidate(MainViewModel.ReadEncoderModifiers(MainViewModel.IsGlobalKeyPressed));
             assignment.Assign();
         }
     }

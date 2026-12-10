@@ -127,6 +127,14 @@ temporary diagnostic on the next launch.
   callsign: Enter or leaving the field saves it, Escape cancels, and an empty
   value clears the callsign without removing the pin. Callsigns accept up to
   16 ASCII letters, digits or `/`; letters are converted to uppercase.
+  **Ctrl + AltGr** opens a pin OSD for the active VFO. Enter a callsign and
+  press Enter to save the frequency and mode captured when it opened, or Esc
+  to cancel. Duplicate and five-pin rules match the main window. Change the
+  shortcut under **Settings → Keyboard shortcuts**. OSD shortcuts support
+  modifiers, right Alt (AltGr), A–Z, 0–9 and F1–F12: focus the shortcut field,
+  press the combination, then select **Assign**. The callsign field immediately
+  uppercases letters and removes invalid characters, as in the main window.
+  Right Alt is treated as AltGr even on layouts without a separate AltGr key.
 - Configure an HF transmit power warning for DATA-U mode, switch between
   English and Polish, keep the window on top, and power off the radio from the
   application. When configured power exceeds the warning limit on HF, the TRX
@@ -145,7 +153,8 @@ is enabled by default and can be disabled in **Settings → OSD** without
 disabling the encoder or shortcut OSD.
 A short press of the configured shortcut opens the tuning OSD on release;
 holding it opens the OSD after a brief delay and keeps it visible until release,
-after which the normal display timeout applies.
+after which the normal display timeout applies. Shortcuts containing a letter,
+digit or function key open it on key press instead.
 The tuning frame shows the S-meter for its displayed TRX VFO, using the main
 window's readings. It shows — while transmitting or when no reading is available;
 meter updates do not open the frame or extend its timeout.

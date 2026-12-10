@@ -11,7 +11,7 @@ namespace FTX1Control.Services;
 [Flags]
 internal enum EncoderModifiers
 {
-    None = 0, Shift = 1, Control = 2, Alt = 4, Windows = 8
+    None = 0, Shift = 1, Control = 2, Alt = 4, Windows = 8, AltGr = 16
 }
 
 // Preserve the two slow-stage values stored under their former modifier names.
@@ -46,7 +46,8 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     int TransmitOsdPostTxMilliseconds = 1500,
     int TransmitPeakHoldMilliseconds = 1000,
     bool TransmitTimerEnabled = true,
-    bool TransmitHiSwrBorderEnabled = true);
+    bool TransmitHiSwrBorderEnabled = true,
+    EncoderModifiers PinOsdShortcut = EncoderModifiers.Control | EncoderModifiers.AltGr);
 
 internal sealed class EncoderTuningSettingsStore
 {
@@ -79,8 +80,10 @@ internal sealed class EncoderTuningSettingsStore
         && settings.TransmitOsdPostTxMilliseconds is >= 0 and <= 5000
         && settings.TransmitPeakHoldMilliseconds is >= 0 and <= 5000
         && Enum.IsDefined(settings.RfPassbandColorScheme)
-        && (settings.TuningOsdShortcutModifiers
-            & ~(EncoderModifiers.Shift | EncoderModifiers.Control | EncoderModifiers.Alt | EncoderModifiers.Windows)) == 0
+        && EncoderKeyboardStateTracker.IsValidShortcut(settings.TuningOsdShortcutModifiers)
+        && EncoderKeyboardStateTracker.IsValidShortcut(settings.PinOsdShortcut)
+        && (settings.PinOsdShortcut == EncoderModifiers.None
+            || settings.PinOsdShortcut != settings.TuningOsdShortcutModifiers)
         && ValidModifiers(settings);
 
     private static bool ValidModifiers(EncoderTuningSettings settings)

@@ -381,7 +381,9 @@ public partial class MainViewModel : ViewModelBase
     }
     public IReadOnlyList<EncoderModifierAssignmentViewModel> EncoderModifierAssignments { get; }
     public EncoderModifierAssignmentViewModel TuningOsdShortcutAssignment { get; }
+    public EncoderModifierAssignmentViewModel PinOsdShortcutAssignment { get; }
     internal EncoderModifiers TuningOsdShortcutModifiers => _tuningOsdShortcutModifiers;
+    internal EncoderModifiers PinOsdShortcut => _encoderTuningSettings.PinOsdShortcut;
     public string EncoderModifiersError
     {
         get => LanguageService.TranslateStatus(_encoderModifiersError);
@@ -1443,13 +1445,23 @@ public partial class MainViewModel : ViewModelBase
             };
             EncoderModifiersError = "Skrót OSD kolidował z przypisaniem enkodera i został wyłączony.";
         }
+        if (HasEncoderModifierConflict(_encoderTuningSettings.PinOsdShortcut))
+        {
+            Trace.TraceError("The pin OSD shortcut conflicts with an encoder modifier assignment and was disabled.");
+            _encoderTuningSettings = _encoderTuningSettings with { PinOsdShortcut = EncoderModifiers.None };
+            EncoderModifiersError = "Skrót przypinania kolidował z przypisaniem enkodera i został wyłączony.";
+        }
         TuningOsdShortcutAssignment = new EncoderModifierAssignmentViewModel(
             "Skrót wyświetlania ramki strojenia",
             "Show tuning frame shortcut",
             _tuningOsdShortcutModifiers,
             defaultEncoderTuningSettings.TuningOsdShortcutModifiers,
             AssignTuningOsdShortcut,
-            () => AssignTuningOsdShortcut(EncoderModifiers.None));
+            () => AssignTuningOsdShortcut(EncoderModifiers.None), isShortcut: true);
+        PinOsdShortcutAssignment = new EncoderModifierAssignmentViewModel(
+            "Skrót przypinania częstotliwości", "Pin frequency shortcut",
+            _encoderTuningSettings.PinOsdShortcut, defaultEncoderTuningSettings.PinOsdShortcut,
+            AssignPinOsdShortcut, () => AssignPinOsdShortcut(EncoderModifiers.None), isShortcut: true);
         try
         {
             _closeAfterPowerOff = _closeAfterPowerOffSettingsStore.Load();
@@ -1597,6 +1609,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(EncoderModifiersError));
         foreach (var assignment in EncoderModifierAssignments) assignment.NotifyLanguageChanged();
         TuningOsdShortcutAssignment.NotifyLanguageChanged();
+        PinOsdShortcutAssignment.NotifyLanguageChanged();
         OnPropertyChanged(nameof(EncoderDialText));
         OnPropertyChanged(nameof(CallsignSerialSettingsError));
         OnPropertyChanged(nameof(CallsignSerialConnectionError));
@@ -1920,7 +1933,7 @@ public partial class MainViewModel : ViewModelBase
             EncoderModifiersError = "Wybierz co najmniej jeden modyfikator.";
             return false;
         }
-        if (modifiers == _tuningOsdShortcutModifiers)
+        if (modifiers == _tuningOsdShortcutModifiers || modifiers == PinOsdShortcut)
         {
             EncoderModifiersError = "Ta kombinacja jest używana przez skrót wyświetlania OSD.";
             return false;
@@ -1930,6 +1943,11 @@ public partial class MainViewModel : ViewModelBase
 
     private bool AssignTuningOsdShortcut(EncoderModifiers modifiers)
     {
+        if (modifiers != EncoderModifiers.None && modifiers == PinOsdShortcut)
+        {
+            EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
+            return false;
+        }
         if (modifiers != EncoderModifiers.None && HasEncoderModifierConflict(modifiers))
         {
             EncoderModifiersError = "Ta kombinacja jest już przypisana do funkcji enkodera.";
@@ -1949,6 +1967,30 @@ public partial class MainViewModel : ViewModelBase
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
         {
             Trace.TraceError($"Unable to save tuning OSD shortcut: {exception}");
+            EncoderModifiersError = $"Nie można zapisać skrótu OSD: {exception.Message}";
+            return false;
+        }
+    }
+
+    private bool AssignPinOsdShortcut(EncoderModifiers shortcut)
+    {
+        if (shortcut != EncoderModifiers.None && (shortcut == _tuningOsdShortcutModifiers || HasEncoderModifierConflict(shortcut)))
+        {
+            EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
+            return false;
+        }
+        var settings = _encoderTuningSettings with { PinOsdShortcut = shortcut };
+        try
+        {
+            _encoderTuningSettingsStore.Save(settings);
+            _encoderTuningSettings = settings;
+            OnPropertyChanged(nameof(PinOsdShortcut));
+            EncoderModifiersError = string.Empty;
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save pin OSD shortcut: {exception}");
             EncoderModifiersError = $"Nie można zapisać skrótu OSD: {exception.Message}";
             return false;
         }
@@ -5526,7 +5568,31 @@ public partial class MainViewModel : ViewModelBase
     [RelayCommand]
     private void PinSubFrequency() => PinFrequency(1, _subFrequencyHz, _subModeCode, SubPinnedFrequencies);
 
-    private void PinFrequency(int vfo, int? frequencyHz, char? modeCode, ObservableCollection<PinnedFrequencyViewModel> frequencies)
+    internal sealed record PinOsdSnapshot(int Vfo, int FrequencyHz, char ModeCode, string Mode,
+        string Band, CancellationTokenSource? Connection);
+
+    internal PinOsdSnapshot? CapturePinOsdSnapshot()
+    {
+        if (!IsConnected || TransmitVfo is not (0 or 1)) return null;
+        var vfo = TransmitVfo.Value;
+        var frequency = vfo == 0 ? _mainFrequencyHz : _subFrequencyHz;
+        var mode = vfo == 0 ? _mainModeCode : _subModeCode;
+        if (frequency is not > 0 || mode is not char modeCode || GetModeDisplay(modeCode) is not string display)
+            return null;
+        return new(vfo, frequency.Value, modeCode, display, TransmitAmateurBand, _catOperationsCancellation);
+    }
+
+    internal bool TryPinOsdFrequency(PinOsdSnapshot snapshot, string callSign)
+    {
+        if (!IsConnected || !ReferenceEquals(snapshot.Connection, _catOperationsCancellation))
+            return false;
+        PinFrequency(snapshot.Vfo, snapshot.FrequencyHz, snapshot.ModeCode, GetPinnedFrequencies(snapshot.Vfo),
+            callSign, selectCurrentFrequency: true);
+        return true;
+    }
+
+    private void PinFrequency(int vfo, int? frequencyHz, char? modeCode, ObservableCollection<PinnedFrequencyViewModel> frequencies,
+        string? callSignOverride = null, bool selectCurrentFrequency = false)
     {
         if (!IsConnected || frequencyHz is not int frequency || modeCode is not char mode
             || GetModeDisplay(mode) is not string modeDisplay)
@@ -5535,7 +5601,7 @@ public partial class MainViewModel : ViewModelBase
         }
 
         var existing = frequencies.FirstOrDefault(item => item.FrequencyHz == frequency);
-        var callSign = existing?.CallSign ?? string.Empty;
+        var callSign = callSignOverride ?? existing?.CallSign ?? string.Empty;
         if (existing is not null)
         {
             frequencies.Remove(existing);
@@ -5547,7 +5613,9 @@ public partial class MainViewModel : ViewModelBase
             frequencies.RemoveAt(frequencies.Count - 1);
         }
 
-        UpdatePinnedFrequencySelection(frequencies, frequency, mode);
+        UpdatePinnedFrequencySelection(frequencies,
+            selectCurrentFrequency ? vfo == 0 ? _mainFrequencyHz : _subFrequencyHz : frequency,
+            selectCurrentFrequency ? vfo == 0 ? _mainModeCode : _subModeCode : mode);
     }
 
     private PinnedFrequencyViewModel CreatePinnedFrequency(

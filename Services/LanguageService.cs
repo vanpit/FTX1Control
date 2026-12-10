@@ -209,6 +209,7 @@ public static class LanguageService
         ("Ta kombinacja jest używana przez skrót wyświetlania OSD.", "This combination is used by the OSD display shortcut."),
         ("Ta kombinacja jest już przypisana do funkcji enkodera.", "This combination is already assigned to an encoder function."),
         ("Skrót OSD kolidował z przypisaniem enkodera i został wyłączony.", "The OSD shortcut conflicted with an encoder assignment and was disabled."),
+        ("Skrót przypinania kolidował z przypisaniem enkodera i został wyłączony.", "The pin shortcut conflicted with an encoder assignment and was disabled."),
         ("Nie można zapisać skrótu OSD: ", "Unable to save the OSD shortcut: "),
         ("Nie można odczytać ustawień portu wyświetlacza: ", "Unable to read display port settings: "),
         ("Nie można zapisać ustawień portu wyświetlacza: ", "Unable to save display port settings: "),

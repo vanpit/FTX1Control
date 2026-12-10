@@ -63,6 +63,317 @@ static object CreateOsdContent(Type assemblyType, string functionName, string va
         })!;
 }
 
+if (args.Contains("--pin-osd-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var assembly = typeof(MainViewModel).Assembly;
+    var tracker = assembly.GetType("FTX1Control.Services.EncoderKeyboardStateTracker")!;
+    var modifierType = assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
+    var update = tracker.GetMethod("UpdateKeyState", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var configurePin = tracker.GetMethod("ConfigurePinOsdShortcut", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var configureTuning = tracker.GetMethod("ConfigureTuningOsdShortcut", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var pinEvent = tracker.GetEvent("PinOsdShortcutPressed", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var tuningEvent = tracker.GetEvent("TuningOsdShortcutPressed", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var captureEvent = tracker.GetEvent("ShortcutCaptureChanged", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var capture = tracker.GetMethod("SetShortcutCapture", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var raw = (List<(int Key, bool Down, int Time)>)tracker.GetField("PendingRawKeys", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+    var flush = tracker.GetMethod("FlushRawKeys", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var count = 0;
+    var tuningCount = 0;
+    Action onPin = () => count++;
+    Action onTuning = () => tuningCount++;
+    pinEvent.GetAddMethod(true)!.Invoke(null, new object[] { onPin });
+    tuningEvent.GetAddMethod(true)!.Invoke(null, new object[] { onTuning });
+    void Key(int key, bool down) => update.Invoke(null, new object[] { key, down });
+    object Shortcut(int value) => Enum.ToObject(modifierType, value);
+    try
+    {
+        configurePin.Invoke(null, new[] { Shortcut(2 | 16) });
+        Key(0xA2, true);
+        raw.Add((0xA2, true, 10));
+        raw.Add((0xA5, true, 10));
+        flush.Invoke(null, null);
+        raw.Add((0xA5, false, 20));
+        raw.Add((0xA2, false, 20));
+        flush.Invoke(null, null);
+        Assert(count == 1, "Ctrl+AltGr with synthetic Ctrl did not fire.");
+        Key(0xA2, false);
+        Key(0xA2, true); Key(0xA4, true); Key(0xA4, false); Key(0xA2, false);
+        Assert(count == 1, "Ordinary Ctrl+Alt triggered Ctrl+AltGr.");
+        raw.Add((0xA2, true, 30)); raw.Add((0xA5, true, 30));
+        raw.Add((0xA5, false, 40)); raw.Add((0xA2, false, 40));
+        flush.Invoke(null, null);
+        Assert(count == 1, "AltGr alone triggered Ctrl+AltGr.");
+
+        foreach (var key in Enumerable.Range(0x30, 10).Concat(Enumerable.Range(0x41, 26)).Concat(Enumerable.Range(0x70, 12)))
+        {
+            configurePin.Invoke(null, new[] { Shortcut(2 | (key << 8)) });
+            Key(0xA2, true); Key(key, true); Key(key, true); Key(key, false); Key(0xA2, false);
+        }
+        Assert(count == 49, "Some A–Z, 0–9 or F1–F12 shortcuts were not triggered exactly once.");
+        configureTuning.Invoke(null, new[] { Shortcut(16 | (0x41 << 8)) });
+        Key(0xA5, true); Key(0x41, true); Key(0x41, false); Key(0xA5, false);
+        Assert(tuningCount == 1, "The existing tuning shortcut did not accept AltGr+A.");
+
+        var captured = 0;
+        var handlerType = captureEvent.EventHandlerType!;
+        var parameter = Expression.Parameter(modifierType);
+        var captureValues = new List<int>();
+        Action<int> saveCapture = captureValues.Add;
+        var adapter = Expression.Lambda(handlerType,
+            Expression.Invoke(Expression.Constant(saveCapture), Expression.Convert(parameter, typeof(int))), parameter).Compile();
+        captureEvent.GetAddMethod(true)!.Invoke(null, new[] { adapter });
+        capture.Invoke(null, new object[] { true });
+        Key(0xA2, true); Key(0xA5, true); Key(0x41, true);
+        captured = captureValues[^1];
+        Key(0x41, false); Key(0xA5, false); Key(0xA2, false);
+        capture.Invoke(null, new object[] { false });
+        captureEvent.GetRemoveMethod(true)!.Invoke(null, new[] { adapter });
+        Assert(captured == (2 | 16 | (0x41 << 8)) && tuningCount == 1,
+            "Shortcut capture lost AltGr or activated a shortcut.");
+    }
+    finally
+    {
+        configurePin.Invoke(null, new[] { Shortcut(0) });
+        configureTuning.Invoke(null, new[] { Shortcut(0) });
+        pinEvent.GetRemoveMethod(true)!.Invoke(null, new object[] { onPin });
+        tuningEvent.GetRemoveMethod(true)!.Invoke(null, new object[] { onTuning });
+    }
+
+    var path = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "encoder.json");
+    var store = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!, path)!;
+    var model = CreateModelWithStores(null, store);
+    var type = typeof(MainViewModel);
+    var frequency = type.GetField("_mainFrequencyHz", PrivateInstance)!;
+    var mode = type.GetField("_mainModeCode", PrivateInstance)!;
+    var pinType = assembly.GetType("FTX1Control.Views.PinFrequencyOsdWindow")!;
+    var assignment = model.PinOsdShortcutAssignment;
+    try
+    {
+        Assert(assignment.ModifierText == "Ctrl + AltGr", "Incorrect default pin shortcut.");
+        typeof(EncoderModifierAssignmentViewModel).GetMethod("UpdateCandidate", PrivateInstance)!
+            .Invoke(assignment, new[] { Shortcut(16 | (0x7B << 8)) });
+        typeof(EncoderModifierAssignmentViewModel).GetMethod("Assign", PrivateInstance)!.Invoke(assignment, null);
+        var reload = CreateModelWithStores(null, store);
+        try { Assert(reload.PinOsdShortcutAssignment.ModifierText == "AltGr + F12", "Shortcut did not persist."); }
+        finally { reload.Dispose(); }
+
+        var keyboard = new KeyboardSettingsView { DataContext = model };
+        var settingsWindow = new Window { Content = keyboard, Width = 900, Height = 500 };
+        settingsWindow.Show();
+        Dispatcher.UIThread.RunJobs();
+        var shortcutField = keyboard.FindControl<TextBox>("PinOsdShortcutField")!;
+        var assignButton = keyboard.FindControl<Button>("AssignPinOsdShortcutButton")!;
+        Assert(shortcutField.Focus(), "The pin shortcut field could not be focused.");
+        Key(0xA2, true); Key(0xA5, true); Key(0x5A, true);
+        Key(0x5A, false); Key(0xA5, false); Key(0xA2, false);
+        Assert(shortcutField.Text == "Ctrl + AltGr + Z", "The shortcut configurator did not capture the chord.");
+        assignButton.Focus();
+        assignButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert(assignment.ModifierText == "Ctrl + AltGr + Z", "The captured shortcut was lost on focus change.");
+        settingsWindow.Close();
+
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        frequency.SetValue(model, 14_074_000);
+        mode.SetValue(model, '2');
+        typeof(EncoderModifierAssignmentViewModel).GetMethod("UpdateCandidate", PrivateInstance)!
+            .Invoke(assignment, new[] { Shortcut(2 | 16) });
+        typeof(EncoderModifierAssignmentViewModel).GetMethod("Assign", PrivateInstance)!.Invoke(assignment, null);
+        var serviceType = assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+        var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+        try
+        {
+            Key(0xA2, true); Key(0xA5, true); Key(0xA5, false); Key(0xA2, false);
+            Dispatcher.UIThread.RunJobs();
+            var opened = (Window?)serviceType.GetField("_pinWindow", PrivateInstance)!.GetValue(service);
+            Assert(opened?.IsVisible == true, "The configured global shortcut did not open the pin OSD.");
+            var openInput = opened!.FindControl<TextBox>("CallSignInput")!;
+            openInput.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Escape });
+            Assert(!opened!.IsVisible, "Escape did not close the shortcut-opened pin OSD.");
+        }
+        finally { ((IDisposable)service).Dispose(); }
+        var window = (Window)Activator.CreateInstance(pinType, BindingFlags.Instance | BindingFlags.NonPublic,
+            null, new object[] { model }, null)!;
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        var input = window.FindControl<TextBox>("CallSignInput")!;
+        var error = window.FindControl<TextBlock>("ErrorText")!;
+        Assert(input.IsFocused, "The callsign field was not focused.");
+        void Enter() => input.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Enter });
+        window.KeyTextInput(" ");
+        Dispatcher.UIThread.RunJobs();
+        Enter();
+        Assert(window.IsVisible && !string.IsNullOrEmpty(error.Text) && model.MainPinnedFrequencies.Count == 0,
+            "An empty callsign was accepted.");
+        window.KeyTextInput("a$żb/9-ø");
+        Dispatcher.UIThread.RunJobs();
+        Assert(input.Text == "AB/9" && !string.IsNullOrEmpty(error.Text),
+            "The callsign was not immediately uppercased and filtered.");
+        input.CaretIndex = 1;
+        window.KeyTextInput("$c");
+        Dispatcher.UIThread.RunJobs();
+        Assert(input.Text == "ACB/9" && input.CaretIndex == 2,
+            "Callsign filtering did not preserve the caret position.");
+        input.SelectAll();
+        window.KeyTextInput("ab1234567890cd/e");
+        Dispatcher.UIThread.RunJobs();
+        Assert(input.Text == "AB1234567890CD/E", "A valid 16-character callsign was not accepted.");
+        input.CaretIndex = 0;
+        window.KeyTextInput("z");
+        Dispatcher.UIThread.RunJobs();
+        Assert(input.Text == "AB1234567890CD/E", "The callsign limit was not enforced.");
+        input.SelectAll();
+        window.Clipboard!.SetTextAsync("sp1!abc/9").GetAwaiter().GetResult();
+        window.KeyPress(Avalonia.Input.Key.V, RawInputModifiers.Control, PhysicalKey.V, null);
+        Dispatcher.UIThread.RunJobs();
+        Assert(input.Text == "SP1ABC/9", "Pasted callsign text was not normalized.");
+        input.SelectAll();
+        window.KeyTextInput("sp9/abc");
+        Dispatcher.UIThread.RunJobs();
+        Assert(input.Text == "SP9/ABC", "Typing without clicking did not normalize the callsign.");
+        frequency.SetValue(model, 7_100_000);
+        Enter();
+        Assert(!window.IsVisible && model.MainPinnedFrequencies[0].FrequencyHz == 14_074_000
+            && model.MainPinnedFrequencies[0].CallSign == "SP9/ABC" && !model.MainPinnedFrequencies[0].IsSelected,
+            "The original VFO snapshot or normalized callsign was not saved correctly.");
+
+        frequency.SetValue(model, 14_074_000);
+        var duplicate = (Window)Activator.CreateInstance(pinType, BindingFlags.Instance | BindingFlags.NonPublic,
+            null, new object[] { model }, null)!;
+        duplicate.Show();
+        duplicate.UpdateLayout();
+        var title = duplicate.FindControl<TextBlock>("TitleText")!;
+        var frequencyLabel = duplicate.FindControl<TextBlock>("FrequencyText")!;
+        Assert(title.DesiredSize.Width <= title.Bounds.Width && frequencyLabel.DesiredSize.Width <= frequencyLabel.Bounds.Width,
+            "The pin OSD title or frequency was clipped.");
+        var duplicateInput = duplicate.FindControl<TextBox>("CallSignInput")!;
+        duplicateInput.Text = "sp1xyz";
+        duplicateInput.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Enter });
+        Assert(model.MainPinnedFrequencies.Count == 1 && model.MainPinnedFrequencies[0].CallSign == "SP1XYZ"
+            && model.MainSelectedPinnedFrequency == model.MainPinnedFrequencies[0],
+            "A duplicate was not updated and selected through the existing pin path.");
+
+        model.TransmitVfo = 1;
+        type.GetField("_subFrequencyHz", PrivateInstance)!.SetValue(model, 7_074_000);
+        type.GetField("_subModeCode", PrivateInstance)!.SetValue(model, '2');
+        var sub = (Window)Activator.CreateInstance(pinType, BindingFlags.Instance | BindingFlags.NonPublic,
+            null, new object[] { model }, null)!;
+        sub.Show();
+        model.TransmitVfo = 0;
+        var subInput = sub.FindControl<TextBox>("CallSignInput")!;
+        subInput.Text = "sp2xyz";
+        subInput.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Enter });
+        Assert(model.SubPinnedFrequencies.Count == 1 && model.SubPinnedFrequencies[0].FrequencyHz == 7_074_000,
+            "The captured SUB VFO was not preserved.");
+
+        var disconnected = (Window)Activator.CreateInstance(pinType, BindingFlags.Instance | BindingFlags.NonPublic,
+            null, new object[] { model }, null)!;
+        disconnected.Show();
+        model.IsConnected = false;
+        var disconnectedInput = disconnected.FindControl<TextBox>("CallSignInput")!;
+        disconnectedInput.Text = "sp3xyz";
+        disconnectedInput.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Enter });
+        Assert(disconnected.IsVisible && !string.IsNullOrEmpty(disconnected.FindControl<TextBlock>("ErrorText")!.Text)
+            && model.MainPinnedFrequencies.Count == 1, "A disconnected radio was pinned or the error was hidden.");
+        disconnected.Close();
+        model.IsConnected = true;
+        for (var i = 0; i < 5; i++)
+        {
+            frequency.SetValue(model, 7_100_000 + i * 1000);
+            model.PinMainFrequencyCommand.Execute(null);
+        }
+        Assert(model.MainPinnedFrequencies.Count == 5 && model.MainPinnedFrequencies.All(pin => pin.FrequencyHz != 14_074_000),
+            "Existing five-pin eviction behavior changed.");
+        var cancelled = (Window)Activator.CreateInstance(pinType, BindingFlags.Instance | BindingFlags.NonPublic,
+            null, new object[] { model }, null)!;
+        cancelled.Show();
+        var cancelledInput = cancelled.FindControl<TextBox>("CallSignInput")!;
+        cancelledInput.Text = "SP9ABC";
+        cancelledInput.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Escape });
+        Assert(!cancelled.IsVisible && model.MainPinnedFrequencies.Count == 5, "Escape saved or failed to close.");
+    }
+    finally
+    {
+        model.Dispose();
+        if (File.Exists(path)) File.Delete(path);
+        if (Directory.Exists(Path.GetDirectoryName(path)!)) Directory.Delete(Path.GetDirectoryName(path)!);
+    }
+    Console.WriteLine("Pin OSD checks passed.");
+    return;
+}
+
+if (args.Contains("--pin-osd-native-focus-only") || args.Contains("--pin-osd-native-foreground-fallback-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The native pin OSD focus check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var pinType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Views.PinFrequencyOsdWindow")!;
+    var window = (Window)Activator.CreateInstance(pinType, BindingFlags.Instance | BindingFlags.NonPublic,
+        null, new object[] { model }, null)!;
+    using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+    Exception? failure = null;
+    var checkedFocus = false;
+    Task? fallback = null;
+    timer.Tick += (_, _) =>
+    {
+        timer.Stop();
+        try
+        {
+            if (fallback?.IsFaulted == true) throw fallback.Exception!;
+            var handle = window.TryGetPlatformHandle()?.Handle;
+            Assert(handle.HasValue && OsdNativeChecks.GetForegroundWindow() == handle.Value
+                && OsdNativeChecks.GetFocus() == handle.Value
+                && window.IsActive && window.FindControl<TextBox>("CallSignInput")!.IsFocused,
+                $"The pin OSD was not the foreground window with the callsign field focused: " +
+                $"handle={handle}, foreground={OsdNativeChecks.GetForegroundWindow()}, nativeFocus={OsdNativeChecks.GetFocus()}, active={window.IsActive}, " +
+                $"focused={window.FindControl<TextBox>("CallSignInput")!.IsFocused}, " +
+                $"error={window.FindControl<TextBlock>("ErrorText")!.Text}.");
+            checkedFocus = true;
+        }
+        catch (Exception exception) { failure = exception; }
+        finally { cancellation.Cancel(); }
+    };
+    try
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (args.Contains("--pin-osd-native-foreground-fallback-only"))
+            {
+                window.ShowActivated = false;
+                window.Show();
+                window.ShowActivated = true;
+                var foreground = OsdNativeChecks.GetForegroundWindow();
+                var handle = window.TryGetPlatformHandle()!.Handle;
+                OsdNativeChecks.GetWindowThreadProcessId(foreground, out var foregroundProcess);
+                if (foreground == IntPtr.Zero || foreground == handle || foregroundProcess == (uint)Environment.ProcessId)
+                {
+                    failure = new InvalidOperationException("The fallback check needs a foreground window from another process.");
+                    cancellation.Cancel();
+                    return;
+                }
+                fallback = Dispatcher.UIThread.InvokeAsync(() => pinType.GetMethod("TryActivateForeground", PrivateInstance)!
+                    .Invoke(window, new object[] { handle, foreground, cancellation.Token })).GetTask();
+            }
+            else
+                pinType.GetMethod("ShowPrepared", PrivateInstance)!.Invoke(window, null);
+            timer.Start();
+        });
+        Dispatcher.UIThread.MainLoop(cancellation.Token);
+        if (failure is not null) throw failure;
+        Assert(checkedFocus, "The native dispatcher did not complete the pin OSD focus check.");
+    }
+    finally
+    {
+        timer.Stop();
+        window.Close();
+        model.Dispose();
+    }
+    Console.WriteLine("Native pin OSD foreground and focus checks passed.");
+    return;
+}
+
 if (args.Contains("--encoder-osd-smeter-render-only"))
 {
     Assert(OperatingSystem.IsWindows(), "The OSD S-meter rendering check requires Windows.");
@@ -4516,6 +4827,71 @@ if (args.Contains("--encoder-osd-native-only"))
         model.Dispose();
     }
     Console.WriteLine("Native encoder OSD checks passed.");
+    return;
+}
+
+if (args.Contains("--encoder-shortcut-hold-pump-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The native OSD check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var serviceType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+    var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+    var tracker = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderKeyboardStateTracker")!;
+    var update = tracker.GetMethod("UpdateKeyState", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var idleTimer = (DispatcherTimer)serviceType.GetField("_idleTimer", PrivateInstance)!.GetValue(service)!;
+    using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+    var checkTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+    Exception? failure = null;
+    var checkedHold = false;
+    void Key(int key, bool down) => update.Invoke(null, new object[] { key, down });
+    checkTimer.Tick += (_, _) =>
+    {
+        checkTimer.Stop();
+        try
+        {
+            var window = (Window?)serviceType.GetField("_window", PrivateInstance)!.GetValue(service);
+            Assert(window?.IsVisible == true && !idleTimer.IsEnabled,
+                "Holding the shortcut did not show the tuning OSD without a timeout.");
+            Key(0xA0, false);
+            Key(0x5B, false);
+            Dispatcher.UIThread.Post(() =>
+            {
+                try
+                {
+                    Assert(window!.IsVisible && idleTimer.IsEnabled,
+                        "Releasing the held shortcut did not start the OSD timeout.");
+                    checkedHold = true;
+                }
+                catch (Exception exception) { failure = exception; }
+                finally { cancellation.Cancel(); }
+            });
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
+            cancellation.Cancel();
+        }
+    };
+    try
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            Key(0x5B, true);
+            Key(0xA0, true);
+            checkTimer.Start();
+        });
+        Dispatcher.UIThread.MainLoop(cancellation.Token);
+        if (failure is not null) throw failure;
+        Assert(checkedHold, "The native dispatcher did not complete the hold check.");
+    }
+    finally
+    {
+        checkTimer.Stop();
+        ((IDisposable)service).Dispose();
+        model.Dispose();
+    }
+    Console.WriteLine("Encoder shortcut hold checks with native dispatcher passed.");
     return;
 }
 
@@ -9974,6 +10350,12 @@ static class OsdNativeChecks
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    public static extern IntPtr GetFocus();
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     public static extern IntPtr WindowFromPoint(Point point);

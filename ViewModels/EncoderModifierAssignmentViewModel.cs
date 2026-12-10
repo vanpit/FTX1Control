@@ -14,16 +14,18 @@ public sealed class EncoderModifierAssignmentViewModel : ViewModelBase
     private EncoderModifiers _saved;
     private EncoderModifiers _candidate;
     private bool _isCapturing;
+    internal bool IsShortcut { get; }
 
     internal EncoderModifierAssignmentViewModel(string polishLabel, string englishLabel,
         EncoderModifiers saved, EncoderModifiers defaultModifiers,
-        Func<EncoderModifiers, bool> assign, Func<bool> clear)
+        Func<EncoderModifiers, bool> assign, Func<bool> clear, bool isShortcut = false)
     {
         _polishLabel = polishLabel;
         _englishLabel = englishLabel;
         _defaultModifiers = defaultModifiers;
         _assign = assign;
         _clear = clear;
+        IsShortcut = isShortcut;
         _saved = _candidate = saved;
     }
 
@@ -36,8 +38,12 @@ public sealed class EncoderModifierAssignmentViewModel : ViewModelBase
             var names = new List<string>();
             if ((displayed & EncoderModifiers.Control) != 0) names.Add("Ctrl");
             if ((displayed & EncoderModifiers.Alt) != 0) names.Add("Alt");
+            if ((displayed & EncoderModifiers.AltGr) != 0) names.Add("AltGr");
             if ((displayed & EncoderModifiers.Windows) != 0) names.Add("Win");
             if ((displayed & EncoderModifiers.Shift) != 0) names.Add("Shift");
+            var key = EncoderKeyboardStateTracker.ShortcutKey(displayed);
+            if (key is >= 0x41 and <= 0x5A or >= 0x30 and <= 0x39) names.Add(((char)key).ToString());
+            else if (key is >= 0x70 and <= 0x7B) names.Add($"F{key - 0x6F}");
             return names.Count == 0 ? (LanguageService.IsEnglish ? "None" : "Brak") : string.Join(" + ", names);
         }
     }
@@ -64,7 +70,7 @@ public sealed class EncoderModifierAssignmentViewModel : ViewModelBase
     internal void SetCapturing(bool capturing)
     {
         _isCapturing = capturing;
-        if (!capturing) _candidate = _saved;
+        if (!capturing && !IsShortcut) _candidate = _saved;
         OnPropertyChanged(nameof(ModifierText));
     }
 

@@ -873,7 +873,7 @@ public partial class MainWindow : Window
         textBox.CaretIndex = normalizedPrefix.Length;
     }
 
-    private static string NormalizePinnedCallSign(string text, out bool rejected)
+    internal static string NormalizePinnedCallSign(string text, out bool rejected)
     {
         var result = new StringBuilder(16);
         rejected = false;

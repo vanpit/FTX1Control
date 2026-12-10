@@ -56,6 +56,7 @@ internal sealed class EncoderOsdService : IDisposable
     private long _lastAudioStatusLogTimestamp;
     private long _lastSdrDiagnosticsTimestamp;
     private EncoderOsdWindow? _window;
+    private PinFrequencyOsdWindow? _pinWindow;
     private long _presentationGeneration;
     private long _transmitStartTimestamp;
     private long _transmitDeadlineTimestamp;
@@ -76,7 +77,9 @@ internal sealed class EncoderOsdService : IDisposable
         EncoderKeyboardStateTracker.EscapePressed += OnEscapePressed;
         EncoderKeyboardStateTracker.TuningOsdShortcutPressed += OnTuningOsdShortcutPressed;
         EncoderKeyboardStateTracker.TuningOsdShortcutHoldChanged += OnTuningOsdShortcutHoldChanged;
+        EncoderKeyboardStateTracker.PinOsdShortcutPressed += OnPinOsdShortcutPressed;
         ConfigureTuningOsdShortcut();
+        EncoderKeyboardStateTracker.ConfigurePinOsdShortcut(_model.PinOsdShortcut);
         _idleTimer.Tick += OnIdle;
         _shortcutHoldTimer.Tick += OnShortcutHold;
         _audioRefreshTimer.Tick += OnAudioRefresh;
@@ -336,6 +339,38 @@ internal sealed class EncoderOsdService : IDisposable
         {
             if (!_disposed)
                 _model.RequestTuningOsd();
+        });
+    }
+
+    private void OnPinOsdShortcutPressed()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed) return;
+            if (_pinWindow is { IsVisible: true })
+            {
+                _pinWindow.ActivateForInput();
+                return;
+            }
+            try
+            {
+                HideNow();
+                var window = new PinFrequencyOsdWindow(_model);
+                _pinWindow = window;
+                EncoderKeyboardStateTracker.SetPinInputActive(true);
+                window.Closed += (_, _) =>
+                {
+                    if (ReferenceEquals(_pinWindow, window)) _pinWindow = null;
+                    EncoderKeyboardStateTracker.SetPinInputActive(false);
+                };
+                window.ShowPrepared();
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
+            {
+                _pinWindow?.Close();
+                _pinWindow = null;
+                Trace.TraceError($"Unable to show pin OSD: {exception}");
+            }
         });
     }
 
@@ -730,6 +765,8 @@ internal sealed class EncoderOsdService : IDisposable
         {
             ConfigureTuningOsdShortcut();
         }
+        if (e.PropertyName == nameof(MainViewModel.PinOsdShortcut))
+            EncoderKeyboardStateTracker.ConfigurePinOsdShortcut(_model.PinOsdShortcut);
 
         if (e.PropertyName == nameof(MainViewModel.EncoderOsdEnabled) && !_model.EncoderOsdEnabled)
         {
@@ -1148,7 +1185,9 @@ internal sealed class EncoderOsdService : IDisposable
         EncoderKeyboardStateTracker.EscapePressed -= OnEscapePressed;
         EncoderKeyboardStateTracker.TuningOsdShortcutPressed -= OnTuningOsdShortcutPressed;
         EncoderKeyboardStateTracker.TuningOsdShortcutHoldChanged -= OnTuningOsdShortcutHoldChanged;
+        EncoderKeyboardStateTracker.PinOsdShortcutPressed -= OnPinOsdShortcutPressed;
         EncoderKeyboardStateTracker.ConfigureTuningOsdShortcut(EncoderModifiers.None);
+        EncoderKeyboardStateTracker.ConfigurePinOsdShortcut(EncoderModifiers.None);
         _audio.StateChanged -= OnAudioStateChanged;
         _audio.SpectrumUpdated -= OnSpectrumUpdated;
         _sdr.StateChanged -= OnSdrStateChanged;
@@ -1163,6 +1202,7 @@ internal sealed class EncoderOsdService : IDisposable
         if (_window is not null)
             Trace.TraceInformation("Encoder OSD window and spectrum component disposed.");
         _window?.Close();
+        _pinWindow?.Close();
         _window = null;
         _audio.Dispose();
         _sdr.Dispose();
