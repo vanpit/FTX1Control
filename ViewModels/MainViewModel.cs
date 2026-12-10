@@ -558,6 +558,10 @@ public partial class MainViewModel : ViewModelBase
     private bool _isSplit;
     private bool _isInitializingSplit;
     private int _apiVfoSwapInProgressCount;
+    private Action _swapMainSub = null!;
+    private TaskCompletionSource<bool>? _apiVfoSwapCompletion;
+    private List<string>? _apiVfoSwapFrames;
+    private int _apiVfoSwapInformationMask;
     private FrequencyChange? _activeFrequencyChange;
     private FrequencyChange? _pendingFrequencyChange;
     private readonly Dictionary<int, FrequencyChange> _pendingFrequencyChanges = new();
@@ -1344,6 +1348,7 @@ public partial class MainViewModel : ViewModelBase
         _setAndReadFrequencyAndMode = _cat.SetAndReadFrequencyAndMode;
         _setEncoderFrequency = _cat.SetFrequencyNoReadback;
         _setAudioGain = setAudioGain ?? _cat.SetAudioGain;
+        _swapMainSub = _cat.SwapMainSub;
         _setProcessorLevel = _cat.SetProcessorLevel;
         _setManualNotchFrequency = _cat.SetManualNotchFrequency;
         _setManualNotchEnabled = _cat.SetManualNotchEnabled;
@@ -4176,6 +4181,13 @@ public partial class MainViewModel : ViewModelBase
             if (!ReferenceEquals(connection, _catOperationsCancellation)) return;
             if (Volatile.Read(ref _apiVfoSwapInProgressCount) > 0 && IsVfoStateAutoInformation(message))
             {
+                _apiVfoSwapFrames!.Add(message);
+                if (TryParseVfoInformation(message, out var vfo, out _, out _, out _))
+                {
+                    _apiVfoSwapInformationMask |= 1 << vfo;
+                    if (_apiVfoSwapInformationMask == 3)
+                        _apiVfoSwapCompletion!.TrySetResult(true);
+                }
                 return;
             }
 
@@ -5668,7 +5680,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(SubSelectedPinnedFrequency));
     }
 
-    private void ApplyVfoSwap()
+    private void ApplyVfoSwap(bool refreshFrequencies = true)
     {
         var mainIsMemoryMode = _mainIsMemoryMode;
         UpdateVfoMemoryMode(0, _subIsMemoryMode);
@@ -5680,7 +5692,7 @@ public partial class MainViewModel : ViewModelBase
         }
 
         _pendingAudioGainUpdate = null;
-        if (IsConnected)
+        if (IsConnected && refreshFrequencies)
         {
             ScheduleFrequencyRefresh(0);
             ScheduleFrequencyRefresh(1);
@@ -5792,6 +5804,9 @@ public partial class MainViewModel : ViewModelBase
 
     private bool DetectVfoSwap(int vfo, int frequencyHz)
     {
+        if (Volatile.Read(ref _apiVfoSwapInProgressCount) > 0)
+            return false;
+
         var now = Environment.TickCount64;
         if (_pendingVfoSwap is PendingVfoSwap pending)
         {
@@ -7852,29 +7867,57 @@ public partial class MainViewModel : ViewModelBase
 
     private async Task<RadioApiCommandOutcome> SwapMainSubFromApiAsync()
     {
-        Interlocked.Increment(ref _apiVfoSwapInProgressCount);
-        _pendingVfoSwap = null;
+        var connection = _catOperationsCancellation;
         try
         {
-            var readings = await RunCatAsync(() =>
+            await RunCatTaskAsync(async () =>
             {
-                _cat.SwapMainSub();
-                return (
-                    Radio: _cat.ReadRadioState(),
-                    TransmitVfo: _cat.ReadTransmitVfo(),
-                    Modes: _cat.ReadVfoModes(),
-                    MemoryModes: _cat.ReadVfoMemoryModes(),
-                    AudioGains: _cat.ReadAudioGains());
-            });
-            ApplyVfoSwap();
-            ApplyRadioReadings(
-                readings.Radio,
-                readings.TransmitVfo,
-                readings.Modes,
-                readings.MemoryModes,
-                readings.AudioGains);
-            RefreshPinnedFrequencySelections();
-            PublishRadioApiStateChanged();
+                var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var frames = new List<string>();
+                var confirmed = false;
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    _apiVfoSwapFrames = frames;
+                    _apiVfoSwapCompletion = completion;
+                    _apiVfoSwapInformationMask = 0;
+                    _pendingVfoSwap = null;
+                    Interlocked.Increment(ref _apiVfoSwapInProgressCount);
+                });
+                try
+                {
+                    _swapMainSub();
+                    await completion.Task.WaitAsync(TimeSpan.FromSeconds(2), connection!.Token);
+                    confirmed = true;
+                    return true;
+                }
+                finally
+                {
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        try
+                        {
+                            if (confirmed)
+                            {
+                                connection!.Token.ThrowIfCancellationRequested();
+                                ApplyVfoSwap(refreshFrequencies: false);
+                                foreach (var frame in frames)
+                                    ApplyAutoInformation(frame);
+                                RefreshPinnedFrequencySelections();
+                                PublishRadioApiStateChanged();
+                            }
+                        }
+                        finally
+                        {
+                            _apiVfoSwapFrames = null;
+                            _apiVfoSwapCompletion = null;
+                            Interlocked.Decrement(ref _apiVfoSwapInProgressCount);
+                            if (!confirmed && ReferenceEquals(connection, _catOperationsCancellation) && IsConnected)
+                                foreach (var frame in frames)
+                                    ApplyAutoInformation(frame);
+                        }
+                    });
+                }
+            }, canExecute: () => ReferenceEquals(connection, _catOperationsCancellation) && IsConnected);
             return new RadioApiCommandOutcome(true, MainSubSwapped: true);
         }
         catch (OperationCanceledException)
@@ -7897,10 +7940,6 @@ public partial class MainViewModel : ViewModelBase
             SetStatusError($"Nie udało się zamienić MAIN/SUB: {exception.Message}");
             return new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
                 ErrorMessage: $"CAT communication failed: {exception.Message}");
-        }
-        finally
-        {
-            Interlocked.Decrement(ref _apiVfoSwapInProgressCount);
         }
     }
 

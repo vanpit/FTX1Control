@@ -5629,6 +5629,130 @@ if (args.Contains("--proc-only"))
     return;
 }
 
+if (args.Contains("--vfo-swap-ai-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var type = typeof(MainViewModel);
+    foreach (var scenario in new[] { "swap", "identical", "queued", "partial", "cancel" })
+    {
+        var model = CreateIsolatedModel();
+        using var connection = new CancellationTokenSource();
+        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
+        var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+        var receive = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), model,
+            type.GetMethod("OnAutoInformationReceived", PrivateInstance)!);
+        cat.AutoInformationReceived += receive;
+        var dispatch = typeof(CatSerialConnection).GetMethod("DispatchReceivedFrame", PrivateInstance)!;
+        var writes = new List<string>();
+        cat.CatFrameLogged += frame => { if (frame.StartsWith("[TX]", StringComparison.Ordinal)) writes.Add(frame); };
+        var sends = 0;
+        var main = 14_257_000;
+        var sub = scenario == "identical" ? main : 439_527_000;
+        var mainPin = new PinnedFrequencyViewModel(main, '2', "USB", () => { }, _ => { });
+        var subPin = new PinnedFrequencyViewModel(sub, 'H', "C4FM-DN", () => { }, _ => { });
+        model.MainPinnedFrequencies.Add(mainPin);
+        model.SubPinnedFrequencies.Add(subPin);
+        type.GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, main);
+        type.GetField("_subFrequencyHz", PrivateInstance)!.SetValue(model, sub);
+        type.GetMethod("SetAudioGainFromRadio", PrivateInstance)!.Invoke(model, new object[] { 0, 50 });
+        type.GetMethod("SetAudioGainFromRadio", PrivateInstance)!.Invoke(model, new object[] { 1, 125 });
+        type.GetField("_swapMainSub", PrivateInstance)!.SetValue(model, (Action)(() =>
+        {
+            Interlocked.Increment(ref sends);
+            if (scenario == "cancel")
+            {
+                connection.Cancel();
+                return;
+            }
+            foreach (var frame in new[]
+            {
+                $"FA{sub:D9}", $"IF00000{sub:D9}+000000H02002",
+                "MD0H", "AG0125", "AG1050", "BC01",
+                scenario == "partial" ? "OIinvalid" : $"OI00000{main:D9}+000000200002"
+            })
+            {
+                if (scenario != "queued" && frame.StartsWith("AG", StringComparison.Ordinal)) continue;
+                dispatch.Invoke(cat, new object[] { frame });
+            }
+        }));
+        try
+        {
+            model.IsConnected = true;
+            var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+            if (scenario == "queued") gate.Wait();
+            var operation = (Task)type.GetMethod("SwapMainSubFromApiAsync", PrivateInstance)!
+                .Invoke(model, Array.Empty<object>())!;
+            if (scenario == "queued")
+            {
+                try
+                {
+                    receive("MD03");
+                    Dispatcher.UIThread.RunJobs();
+                    Assert((char?)type.GetField("_mainModeCode", PrivateInstance)!.GetValue(model) == '3'
+                        && sends == 0, "A queued swap suppressed unrelated VFO updates.");
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }
+            var clock = Stopwatch.StartNew();
+            while (!operation.IsCompleted && clock.Elapsed < TimeSpan.FromSeconds(6))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(operation.IsCompleted, $"The {scenario} swap did not finish.");
+            operation.GetAwaiter().GetResult();
+            var outcome = operation.GetType().GetProperty("Result")!.GetValue(operation)!;
+            var success = (bool)outcome.GetType().GetProperty("Success")!.GetValue(outcome)!;
+            var error = (string?)outcome.GetType().GetProperty("ErrorCode")!.GetValue(outcome);
+            Dispatcher.UIThread.RunJobs();
+            Assert(sends == 1 && writes.Count == 0, "The swap sent extra CAT requests or repeated SV.");
+            if (scenario is "swap" or "identical" or "queued")
+            {
+                Assert(success && (bool?)outcome.GetType().GetProperty("MainSubSwapped")!.GetValue(outcome) == true,
+                    "Valid IF/OI Auto Information did not confirm the swap.");
+                Assert((int?)type.GetField("_mainFrequencyHz", PrivateInstance)!.GetValue(model) == sub
+                    && (int?)type.GetField("_subFrequencyHz", PrivateInstance)!.GetValue(model) == main
+                    && (char?)type.GetField("_mainModeCode", PrivateInstance)!.GetValue(model) == 'H'
+                    && (char?)type.GetField("_subModeCode", PrivateInstance)!.GetValue(model) == '2',
+                    "The confirmed swap did not apply the radio-reported frequencies and modes.");
+                Assert(model.MainPinnedFrequencies.Single().FrequencyHz == subPin.FrequencyHz
+                    && model.MainPinnedFrequencies.Single().ModeCode == subPin.ModeCode
+                    && model.SubPinnedFrequencies.Single().FrequencyHz == mainPin.FrequencyHz
+                    && model.SubPinnedFrequencies.Single().ModeCode == mainPin.ModeCode,
+                    $"The {scenario} swap moved pins more than once.");
+                Assert(model.MainVolumeLevel == 125 && model.SubVolumeLevel == 50,
+                    $"The {scenario} swap applied incorrect audio gains: {model.MainVolumeLevel}, {model.SubVolumeLevel}.");
+            }
+            else if (scenario == "partial")
+            {
+                Assert(!success && error == "confirmation_timeout"
+                    && model.CanDismissStatusError, "Missing OI confirmation was not reported.");
+                Assert((int?)type.GetField("_mainFrequencyHz", PrivateInstance)!.GetValue(model) == sub,
+                    "The timeout discarded received VFO state.");
+            }
+            else
+                Assert(!success && error == "radio_busy", "Connection cancellation was ignored.");
+
+            Assert((int)type.GetField("_apiVfoSwapInProgressCount", PrivateInstance)!.GetValue(model)! == 0,
+                "Swap cleanup left Auto Information suppressed.");
+            receive("FB007100000");
+            Dispatcher.UIThread.RunJobs();
+            Assert((int?)type.GetField("_subFrequencyHz", PrivateInstance)!.GetValue(model) == 7_100_000,
+                "VFO Auto Information was still suppressed after the swap.");
+        }
+        finally
+        {
+            cat.AutoInformationReceived -= receive;
+            model.Dispose();
+        }
+    }
+    Console.WriteLine("VFO swap Auto Information checks passed.");
+    return;
+}
+
 if (args.Contains("--split-auto-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();

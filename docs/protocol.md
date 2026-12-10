@@ -510,8 +510,11 @@ It does not swap frequencies or modify receiver selection or mode.
 }
 ```
 
-The command has no parameters. The server sends CAT `SV;`, then reads the
-updated CAT state of both VFOs from the radio before completing the operation.
+The command has no parameters. The server sends CAT `SV;`, then waits up to
+two seconds for valid `IF` and `OI` Auto Information frames from both VFOs.
+It applies the reported VFO state before completing the operation, without
+sending follow-up CAT queries during the swap. Missing confirmation returns
+`confirmation_timeout`; received state updates are not discarded.
 An accepted command first receives:
 
 ```json
