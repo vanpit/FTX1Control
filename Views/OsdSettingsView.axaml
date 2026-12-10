@@ -16,6 +16,25 @@
                                FormatString="0" ShowButtonSpinner="False" AllowSpin="False"
                                Value="{Binding TuningOsdDurationSeconds, Mode=TwoWay}" />
             </Grid>
+            <TextBlock Text="{DynamicResource TransmitOsdSection}" Classes="section-title" />
+            <CheckBox Content="{DynamicResource TransmitOsdEnabled}"
+                      IsChecked="{Binding TransmitOsdEnabled, Mode=TwoWay}" />
+            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                <TextBlock Text="{DynamicResource TransmitOsdPostTx}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <NumericUpDown Grid.Column="1" Minimum="0" Maximum="5000" Increment="100"
+                               FormatString="0" ShowButtonSpinner="False" AllowSpin="False"
+                               Value="{Binding TransmitOsdPostTxMilliseconds, Mode=TwoWay}" />
+            </Grid>
+            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                <TextBlock Text="{DynamicResource TransmitPeakHold}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <NumericUpDown Grid.Column="1" Minimum="0" Maximum="5000" Increment="100"
+                               FormatString="0" ShowButtonSpinner="False" AllowSpin="False"
+                               Value="{Binding TransmitPeakHoldMilliseconds, Mode=TwoWay}" />
+            </Grid>
+            <CheckBox Content="{DynamicResource TransmitTimerEnabled}"
+                      IsChecked="{Binding TransmitTimerEnabled, Mode=TwoWay}" />
+            <CheckBox Content="{DynamicResource TransmitHiSwrBorderEnabled}"
+                      IsChecked="{Binding TransmitHiSwrBorderEnabled, Mode=TwoWay}" />
             <TextBlock Text="{DynamicResource RfWaterfallSettings}" Classes="section-title" />
             <StackPanel Spacing="3">
                 <CheckBox x:Name="RfPassbandBoundaryLinesEnabledCheckBox"

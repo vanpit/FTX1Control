@@ -2,11 +2,13 @@ using System;
 using System.ComponentModel;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
 using FTX1Control.Services;
+using FTX1Control.ViewModels;
 
 namespace FTX1Control.Views;
 
@@ -15,6 +17,7 @@ internal sealed partial class EncoderOsdWindow : Window
     private string _spectrumStatus = "Brak urządzenia audio";
     private bool _isTuningLocked;
     private const double TuningFrameHeight = 244;
+    private const double TransmitFrameHeight = 280;
     private const double RfSectionHeight = 140;
     private const double HorizontalChromeWidth = 116;
     private const double InitialValueReserve = 42;
@@ -85,6 +88,12 @@ internal sealed partial class EncoderOsdWindow : Window
 
     internal void SetContent(EncoderOsdContent content, bool resizeToContent)
     {
+        if (TransmitContent.IsVisible)
+        {
+            if (content.EncoderOverrideFunction is not null)
+                SetTransmitOverride(content.FunctionName, content.Value.Text, content.Value.Unit);
+            return;
+        }
         if (content.IsTuning)
         {
             SetTuningContent(content);
@@ -122,6 +131,131 @@ internal sealed partial class EncoderOsdWindow : Window
         OsdPanel.Measure(new Size(Width, Height));
         if (previousSize != new Size(Width, Height))
             PositionOnPrimaryScreen();
+    }
+
+    internal void ShowTransmitFrame(MainViewModel model, double? peak)
+    {
+        SetSectionVisible(StandardContent, false);
+        SetSectionVisible(TuningContent, false);
+        SetSectionVisible(TransmitContent, true);
+        var geometryChanged = Width != 820 || Height != TransmitFrameHeight;
+        if (Width != 820)
+            Width = 820;
+        if (Height != TransmitFrameHeight)
+            Height = TransmitFrameHeight;
+        UpdateTransmitFrame(model, peak);
+        if (geometryChanged && IsVisible)
+            PositionOnPrimaryScreen();
+        ShowPrepared();
+    }
+
+    internal void UpdateTransmitFrame(MainViewModel model, double? peak)
+    {
+        if (!TransmitContent.IsVisible)
+            return;
+        UpdateTransmitHeader(model);
+        UpdateTransmitPower(model, peak);
+        UpdateTransmitSwr(model);
+        UpdateTransmitAlc(model);
+    }
+
+    internal void UpdateTransmitHeader(MainViewModel model)
+    {
+        var frequencyHz = model.TransmitVfo == 0 ? model.MainFrequencyHz
+            : model.TransmitVfo == 1 ? model.SubFrequencyHz : null;
+        TransmitFrequencyText.Text = frequencyHz is > 0
+            ? (frequencyHz.Value / 1_000_000d).ToString("0.000 000", CultureInfo.InvariantCulture)
+            : "—";
+        var modeCode = model.TransmitVfo == 0 ? model.MainModeCode
+            : model.TransmitVfo == 1 ? model.SubModeCode : null;
+        TransmitModeText.Text = modeCode is char mode ? GetModeLabel(mode) : "—";
+        TransmitTitleText.Text = LanguageService.IsEnglish ? "Transmit" : "Nadawanie";
+    }
+
+    internal void UpdateTransmitPower(MainViewModel model, double? peak)
+    {
+        TransmitPoText.Text = model.PowerOutputReading;
+        SetTransmitPeak(peak);
+        TransmitSetText.Text = model.RfPowerWatts is int set
+            ? $"SET {set} W" : "SET —";
+        TransmitPoMeter.Value = model.PowerOutputMeterValue;
+        TransmitPoMeter.SetPowerValue = model.RfPowerWatts;
+    }
+
+    internal void UpdateTransmitSwr(MainViewModel model)
+    {
+        var swr = model.SwrMeterValue;
+        if (swr is double swrValue)
+        {
+            TransmitSwrText.Text = model.SwrReading;
+            if (swrValue > MainViewModel.SwrCriticalThreshold || model.IsSwrProgramAlarm)
+            {
+                TransmitSwrText.Foreground = new SolidColorBrush(Color.Parse("#E53935"));
+                TransmitSwrStateText.Text = "HIGH SWR";
+                TransmitSwrStateText.Foreground = new SolidColorBrush(Color.Parse("#E53935"));
+            }
+            else if (swrValue > MainViewModel.SwrWarningThreshold)
+            {
+                TransmitSwrText.Foreground = new SolidColorBrush(Color.Parse("#D59A42"));
+                TransmitSwrStateText.Text = "WARNING";
+                TransmitSwrStateText.Foreground = new SolidColorBrush(Color.Parse("#D59A42"));
+            }
+            else
+            {
+                TransmitSwrText.Foreground = new SolidColorBrush(Color.Parse("#78B855"));
+                TransmitSwrStateText.Text = "NORMAL";
+                TransmitSwrStateText.Foreground = new SolidColorBrush(Color.Parse("#78B855"));
+            }
+        }
+        else
+        {
+            TransmitSwrText.Text = "—";
+            TransmitSwrText.Foreground = new SolidColorBrush(Color.Parse("#A1B2C5"));
+            TransmitSwrStateText.Text = "—";
+            TransmitSwrStateText.Foreground = new SolidColorBrush(Color.Parse("#A1B2C5"));
+        }
+        TransmitSwrMeter.Value = swr;
+        TransmitSwrMeter.IsSwrProgramAlarm = model.IsSwrProgramAlarm;
+        var swrBorder = model.IsSwrProgramAlarm && model.TransmitHiSwrBorderEnabled;
+        OsdPanel.BorderBrush = new SolidColorBrush(Color.Parse(swrBorder ? "#E53935" : "#73879B"));
+    }
+
+    internal void UpdateTransmitAlc(MainViewModel model) => TransmitAlcMeter.Value = model.AlcMeterValue;
+
+    internal void SetTransmitPeak(double? peak)
+    {
+        TransmitPeakText.Text = peak is double value ? $"PEAK {value:0} W" : "PEAK —";
+        TransmitPoMeter.PeakValue = peak;
+    }
+
+    internal void SetTransmitTimerText(string text)
+    {
+        TransmitTimerText.Text = text;
+    }
+
+    internal void SetTransmitActive(bool active)
+    {
+        TxIndicator.IsVisible = active;
+    }
+
+    internal void SetTransmitOverride(string name, string value, string unit)
+    {
+        TransmitOverrideText.Text = string.IsNullOrWhiteSpace(unit)
+            ? $"{name}: {value}"
+            : $"{name}: {value} {unit}";
+        TransmitOverrideText.IsVisible = true;
+    }
+
+    internal void ClearTransmitOverride()
+    {
+        TransmitOverrideText.IsVisible = false;
+    }
+
+    internal void HideTransmitFrame()
+    {
+        SetSectionVisible(TransmitContent, false);
+        TransmitOverrideText.IsVisible = false;
+        OsdPanel.BorderBrush = new SolidColorBrush(Color.Parse("#73879B"));
     }
 
     internal void SetFunctionName(string functionName)

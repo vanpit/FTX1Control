@@ -99,6 +99,104 @@
                 </Grid>
             </Border>
         </Grid>
+        <Grid x:Name="TransmitContent" IsVisible="False" RowDefinitions="74,*" Margin="18,8,18,8">
+            <Grid ColumnDefinitions="42,Auto,*,Auto,Auto" ColumnSpacing="12">
+                <Canvas Width="38" Height="38" VerticalAlignment="Center">
+                    <Ellipse Width="34" Height="34" Canvas.Left="2" Canvas.Top="2"
+                             Stroke="#E53935" StrokeThickness="2.5" />
+                    <Path Canvas.Left="8" Canvas.Top="8" Stroke="#E53935" StrokeThickness="2.5"
+                          StrokeLineCap="Round"
+                          Data="M 0,10 C 4,0 7,20 11,10 C 15,0 18,20 22,10" />
+                </Canvas>
+                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+                    <TextBlock Text="FTX-1 CONTROL" FontSize="10" FontWeight="Bold" Foreground="#8ECFF5" />
+                    <TextBlock x:Name="TransmitTitleText" Text="Nadawanie"
+                               FontSize="22" FontWeight="SemiBold" Foreground="#C5D0DC" />
+                </StackPanel>
+                <StackPanel x:Name="TransmitMiddleStatus" Grid.Column="2" Orientation="Horizontal"
+                            HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="10">
+                    <Border x:Name="TxIndicator" Padding="10,5" CornerRadius="8" VerticalAlignment="Center"
+                            BorderBrush="#6A3940" BorderThickness="1" Background="#4A2028">
+                        <StackPanel Orientation="Horizontal" Spacing="7">
+                            <Ellipse Width="7" Height="7" Fill="#E53935" />
+                            <TextBlock Text="TX" FontSize="16" FontWeight="Bold" Foreground="#E53935" />
+                        </StackPanel>
+                    </Border>
+                    <TextBlock x:Name="TransmitTimerText" Text="00:00" FontSize="22" FontWeight="Bold"
+                               Foreground="#F5F8FC" MinWidth="62" TextAlignment="Center" VerticalAlignment="Center" />
+                    <TextBlock x:Name="TransmitOverrideText" IsVisible="False" FontSize="15"
+                               FontWeight="SemiBold" Foreground="#A1B2C5" />
+                </StackPanel>
+                <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <TextBlock x:Name="TransmitFrequencyText" FontSize="32" FontWeight="Bold"
+                               Foreground="#F5F8FC" VerticalAlignment="Center" />
+                    <TextBlock Text="MHz" FontSize="15" FontWeight="SemiBold"
+                               Foreground="#A1B2C5" VerticalAlignment="Bottom" Margin="0,0,0,5" />
+                </StackPanel>
+                <Border Grid.Column="4" Margin="0,0,0,2" Padding="12,6" CornerRadius="10"
+                        BorderBrush="#4A718F" BorderThickness="1" Background="#1B3F61"
+                        VerticalAlignment="Center">
+                    <TextBlock x:Name="TransmitModeText" FontSize="22" FontWeight="Bold"
+                               Foreground="#8ECFF5" />
+                </Border>
+            </Grid>
+            <Border x:Name="TransmitTelemetryPanel" Grid.Row="1" CornerRadius="8" ClipToBounds="True"
+                    Background="#17293A" BorderBrush="#40516A7F" BorderThickness="1">
+                <Grid RowDefinitions="*,*,*" Margin="12,4">
+                    <Grid RowDefinitions="30,14,13,*">
+                        <Grid ColumnDefinitions="44,120,*,100,80">
+                            <TextBlock x:Name="TransmitPoLabel" Text="PO" FontSize="16" FontWeight="Bold" Foreground="#8ECFF5" VerticalAlignment="Bottom" />
+                            <TextBlock Grid.Column="1" x:Name="TransmitPoText" Text="— W" FontSize="24" FontWeight="Bold" Foreground="#F5F8FC" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="3" x:Name="TransmitPeakText" Text="PEAK —" FontSize="12" Foreground="#C5D0DC" VerticalAlignment="Bottom" Margin="0,0,0,1" TextAlignment="Right" />
+                            <TextBlock Grid.Column="4" x:Name="TransmitSetText" Text="SET —" FontSize="12" Foreground="#FFB74D" VerticalAlignment="Bottom" Margin="0,0,0,1" TextAlignment="Right" />
+                        </Grid>
+                        <views:TransmitMeterBar Grid.Row="1" x:Name="TransmitPoMeter" Maximum="100" Fill="#36A9E1"
+                                                IsTransmitOsd="True" Value="{x:Null}" />
+                        <Grid Grid.Row="2" x:Name="TransmitPoScale" ColumnDefinitions="0.5*,*,*,*,*,*,*,*,*,*,0.5*">
+                            <TextBlock Text="0" FontSize="10" Foreground="#A1B2C5" />
+                            <TextBlock Grid.Column="1" Text="10" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Center" />
+                            <TextBlock Grid.Column="2" Text="20" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Center" />
+                            <TextBlock Grid.Column="3" Text="30" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Center" />
+                            <TextBlock Grid.Column="4" Text="40" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Center" />
+                            <TextBlock Grid.Column="5" Text="50" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Center" />
+                            <TextBlock Grid.Column="6" Text="60" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Center" />
+                            <TextBlock Grid.Column="7" Text="70" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Center" />
+                            <TextBlock Grid.Column="8" Text="80" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Center" />
+                            <TextBlock Grid.Column="9" Text="90" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Center" />
+                            <TextBlock Grid.Column="10" Text="100" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Right" />
+                        </Grid>
+                        <Border Grid.Row="3" Height="1" VerticalAlignment="Bottom" Background="#40516A7F" />
+                    </Grid>
+                    <Grid Grid.Row="1" RowDefinitions="30,14,13,*">
+                        <Grid ColumnDefinitions="44,120,*,180">
+                            <TextBlock x:Name="TransmitSwrLabel" Text="SWR" FontSize="16" FontWeight="Bold" Foreground="#8ECFF5" VerticalAlignment="Bottom" />
+                            <TextBlock Grid.Column="1" x:Name="TransmitSwrText" Text="—" FontSize="24" FontWeight="Bold" Foreground="#A1B2C5" VerticalAlignment="Center" />
+                            <TextBlock Grid.Column="3" x:Name="TransmitSwrStateText" Text="—" FontSize="12" FontWeight="Bold" Foreground="#A1B2C5" VerticalAlignment="Bottom" Margin="0,0,0,1" TextAlignment="Right" />
+                        </Grid>
+                        <views:TransmitMeterBar Grid.Row="1" x:Name="TransmitSwrMeter" IsSwr="True" IsTransmitOsd="True" />
+                        <Grid Grid.Row="2" x:Name="TransmitSwrScale" ColumnDefinitions="0.5*,*,*,*,0.5*">
+                            <TextBlock Text="1.0" FontSize="10" Foreground="#A1B2C5" />
+                            <TextBlock Grid.Column="1" Text="1.5" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Center" />
+                            <TextBlock Grid.Column="2" Text="2.0" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Center" />
+                            <TextBlock Grid.Column="3" Text="2.5" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Center" />
+                            <TextBlock Grid.Column="4" Text="3.0+" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Right" />
+                        </Grid>
+                        <Border Grid.Row="3" Height="1" VerticalAlignment="Bottom" Background="#40516A7F" />
+                    </Grid>
+                    <Grid Grid.Row="2" RowDefinitions="30,14,13,*">
+                        <TextBlock x:Name="TransmitAlcLabel" Text="ALC" FontSize="16" FontWeight="Bold" Foreground="#8ECFF5" VerticalAlignment="Bottom" />
+                        <views:AlcMeterBar Grid.Row="1" x:Name="TransmitAlcMeter" Height="8" VerticalAlignment="Center" Value="{x:Null}" />
+                        <Grid Grid.Row="2" x:Name="TransmitAlcScale" ColumnDefinitions="0.5*,*,*,*,0.5*">
+                            <TextBlock Text="0%" FontSize="10" Foreground="#A1B2C5" />
+                            <TextBlock Grid.Column="1" Text="25%" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Center" />
+                            <TextBlock Grid.Column="2" Text="50%" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Center" />
+                            <TextBlock Grid.Column="3" Text="75%" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Center" />
+                            <TextBlock Grid.Column="4" Text="100%" FontSize="10" Foreground="#A1B2C5" HorizontalAlignment="Right" />
+                        </Grid>
+                    </Grid>
+                </Grid>
+            </Border>
+        </Grid>
         </Grid>
     </Border>
 </Window>

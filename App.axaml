@@ -21,6 +21,12 @@
             <x:String x:Key="TuningAudioInputDevice">Urządzenie wejściowe audio</x:String>
             <x:String x:Key="TuningAudioChannel">Kanał audio</x:String>
             <x:String x:Key="TuningOsdDuration">Czas wyświetlania ramki strojenia</x:String>
+            <x:String x:Key="TransmitOsdSection">Nadawanie</x:String>
+            <x:String x:Key="TransmitOsdEnabled">Wyświetlaj ramkę OSD podczas nadawania</x:String>
+            <x:String x:Key="TransmitOsdPostTx">Czas wyświetlania po zakończeniu nadawania (0–5000 ms)</x:String>
+            <x:String x:Key="TransmitPeakHold">Czas podtrzymania szczytowej mocy (0–5000 ms)</x:String>
+            <x:String x:Key="TransmitTimerEnabled">Wyświetlaj licznik czasu nadawania</x:String>
+            <x:String x:Key="TransmitHiSwrBorderEnabled">Sygnalizuj programowy alarm SWR czerwonym obramowaniem</x:String>
             <x:String x:Key="EncoderShiftStep">Szybkie (Hz)</x:String>
             <x:String x:Key="EncoderNormalStep">Normalne (Hz)</x:String>
             <x:String x:Key="EncoderAltStep">Precyzyjne (Hz)</x:String>

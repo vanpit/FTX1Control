@@ -2684,6 +2684,242 @@ if (args.Contains("--encoder-osd-only"))
     return;
 }
 
+if (args.Contains("--transmit-osd-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The native transmit OSD check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var modelType = typeof(MainViewModel);
+    modelType.GetField("_transmitTimerEnabled", PrivateInstance)!.SetValue(model, false);
+    var assembly = modelType.Assembly;
+    var serviceType = assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+    var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+    var cat = (CatSerialConnection)modelType.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+    var receive = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), model,
+        modelType.GetMethod("OnAutoInformationReceived", PrivateInstance)!);
+    cat.AutoInformationReceived += receive;
+    var eventField = typeof(CatSerialConnection).GetField("AutoInformationReceived", PrivateInstance)!;
+    var txFrames = 0;
+    cat.CatFrameLogged += frame => { if (frame.StartsWith("[TX]", StringComparison.Ordinal)) txFrames++; };
+    void Frame(string value)
+    {
+        ((Action<string>)eventField.GetValue(cat)!).Invoke(value);
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    try
+    {
+        model.IsConnected = true;
+        Frame("FT0");
+        Frame("FA007144000");
+        Frame("MD01");
+        Frame("PC2050");
+        Frame("TX");
+        var window = (Window)serviceType.GetField("_window", PrivateInstance)!.GetValue(service)!;
+        window.UpdateLayout();
+        var po = window.FindControl<TransmitMeterBar>("TransmitPoMeter")!;
+        var swr = window.FindControl<TransmitMeterBar>("TransmitSwrMeter")!;
+        var alc = window.FindControl<AlcMeterBar>("TransmitAlcMeter")!;
+        var poText = window.FindControl<TextBlock>("TransmitPoText")!;
+        var peakText = window.FindControl<TextBlock>("TransmitPeakText")!;
+        var setText = window.FindControl<TextBlock>("TransmitSetText")!;
+        var swrText = window.FindControl<TextBlock>("TransmitSwrText")!;
+        var swrState = window.FindControl<TextBlock>("TransmitSwrStateText")!;
+        var frequency = window.FindControl<TextBlock>("TransmitFrequencyText")!;
+        var mode = window.FindControl<TextBlock>("TransmitModeText")!;
+        Assert(window.IsVisible && window.Width == 820 && window.Height == 280
+            && window.FindControl<Grid>("TransmitContent")!.IsVisible,
+            "The compact TX frame did not open with the expected geometry.");
+        Assert(window.FindControl<TextBlock>("TransmitTimerText")!.Text == string.Empty
+            && swrText.Text == "—" && swrState.Text == "—",
+            "A disabled TX timer or missing SWR was not presented neutrally.");
+        Assert(po.Value is null && po.SetPowerValue == 50 && setText.Text == "SET 50 W",
+            "SET was not available before the first PO sample.");
+        using (var bitmap = new RenderTargetBitmap(new PixelSize(
+            (int)Math.Ceiling(po.Bounds.Width), (int)Math.Ceiling(po.Bounds.Height))))
+        {
+            bitmap.Render(po);
+            using var copy = new WriteableBitmap(bitmap.PixelSize, new Vector(96, 96),
+                PixelFormat.Bgra8888, AlphaFormat.Premul);
+            using var framebuffer = copy.Lock();
+            bitmap.CopyPixels(framebuffer);
+            var pixels = new byte[framebuffer.RowBytes * bitmap.PixelSize.Height];
+            Marshal.Copy(framebuffer.Address, pixels, 0, pixels.Length);
+            var x = (int)Math.Round(po.Bounds.Width / 2);
+            var y = bitmap.PixelSize.Height / 2;
+            var offset = y * framebuffer.RowBytes + x * 4;
+            Assert(pixels[offset + 2] > 200 && pixels[offset + 1] > 120 && pixels[offset] < 130,
+                "The SET marker was not rendered when PO was unavailable.");
+        }
+        po.PeakValue = 50;
+        using (var bitmap = new RenderTargetBitmap(new PixelSize(
+            (int)Math.Ceiling(po.Bounds.Width), (int)Math.Ceiling(po.Bounds.Height))))
+        {
+            bitmap.Render(po);
+            using var copy = new WriteableBitmap(bitmap.PixelSize, new Vector(96, 96),
+                PixelFormat.Bgra8888, AlphaFormat.Premul);
+            using var framebuffer = copy.Lock();
+            bitmap.CopyPixels(framebuffer);
+            var pixels = new byte[framebuffer.RowBytes * bitmap.PixelSize.Height];
+            Marshal.Copy(framebuffer.Address, pixels, 0, pixels.Length);
+            var x = (int)Math.Round(po.Bounds.Width / 2);
+            var white = (bitmap.PixelSize.Height / 4) * framebuffer.RowBytes + x * 4;
+            var amber = (bitmap.PixelSize.Height * 3 / 4) * framebuffer.RowBytes + x * 4;
+            Assert(pixels[white] > 180 && pixels[white + 1] > 200 && pixels[white + 2] > 200
+                && pixels[amber] < 130 && pixels[amber + 1] > 120 && pixels[amber + 2] > 200,
+                "Overlapping PEAK and SET markers did not retain both colors.");
+        }
+        po.PeakValue = null;
+        Assert(Math.Abs(po.Bounds.Width - swr.Bounds.Width) < 0.1
+            && Math.Abs(po.Bounds.Width - alc.Bounds.Width) < 0.1,
+            "The compact TX meters do not share the same width.");
+        var poLabel = window.FindControl<TextBlock>("TransmitPoLabel")!;
+        var swrLabel = window.FindControl<TextBlock>("TransmitSwrLabel")!;
+        var alcLabel = window.FindControl<TextBlock>("TransmitAlcLabel")!;
+        static double Baseline(TextBlock text) => text.Bounds.Y + text.TextLayout.TextLines[0].Baseline;
+        Assert(Math.Abs(Baseline(poLabel) - Baseline(poText)) < 1
+            && Math.Abs(Baseline(swrLabel) - Baseline(swrText)) < 1
+            && Math.Abs(Baseline(poLabel) - Baseline(peakText)) < 1
+            && Math.Abs(Baseline(poLabel) - Baseline(setText)) < 1
+            && Math.Abs(Baseline(swrLabel) - Baseline(swrState)) < 1,
+            "The transmit meter labels and values do not share text baselines.");
+        Assert(poLabel.TranslatePoint(default, window)?.X == swrLabel.TranslatePoint(default, window)?.X
+            && poLabel.TranslatePoint(default, window)?.X == alcLabel.TranslatePoint(default, window)?.X
+            && poText.TranslatePoint(default, window)?.X == swrText.TranslatePoint(default, window)?.X,
+            "The transmit meter labels or numeric values are not aligned horizontally.");
+        foreach (var name in new[] { "TransmitPoScale", "TransmitSwrScale", "TransmitAlcScale" })
+        {
+            var scale = window.FindControl<Grid>(name)!;
+            Assert(Math.Abs(scale.Bounds.Width - po.Bounds.Width) < 0.1,
+                $"{name} does not match the meter width.");
+            var labels = scale.Children.OfType<TextBlock>().ToArray();
+            for (var i = 1; i < labels.Length - 1; i++)
+            {
+                var center = labels[i].Bounds.X + labels[i].Bounds.Width / 2;
+                var expected = po.Bounds.Width * i / (labels.Length - 1);
+                Assert(Math.Abs(center - expected) < 1.1,
+                    $"{name} tick {i} is not aligned with its scale position.");
+            }
+        }
+
+        Frame("RM5097000");
+        Frame("RM6065000");
+        Frame("RM4128000");
+        Assert(po.Value == model.PowerOutputMeterValue && poText.Text == model.PowerOutputReading
+            && po.PeakValue == po.Value && peakText.Text == "PEAK 20 W"
+            && swr.Value == model.SwrMeterValue && swrText.Text == model.SwrReading
+            && alc.Value == model.AlcMeterValue,
+            "CAT-dispatched PO, SWR or ALC did not reach the same model and OSD values.");
+        Assert(swrState.Text == "NORMAL", "A valid normal SWR was not displayed as normal.");
+        Frame("RM6145000");
+        Assert(swrState.Text == "HIGH SWR" && swr.IsSwrProgramAlarm,
+            "The software SWR alarm was not presented without claiming a radio HI-SWR alert.");
+        Frame("RM6065000");
+        Frame("PC2025");
+        Frame("FA007145000");
+        Frame("MD02");
+        Assert(setText.Text == "SET 25 W" && po.SetPowerValue == 25
+            && frequency.Text == "7.145 000" && mode.Text == "USB",
+            "SET, frequency or mode did not update independently of meters with the timer disabled.");
+        Frame("FB014074000");
+        Frame("MD11");
+        Frame("FT1");
+        Assert(frequency.Text == "14.074 000" && mode.Text == "LSB",
+            "The transmit OSD did not follow the selected transmit VFO and mode.");
+
+        Frame("RM5057000");
+        Assert(po.Value == 5 && po.PeakValue == 20,
+            "Peak hold did not retain the previous PO maximum.");
+        var peak = serviceType.GetField("_transmitPeak", PrivateInstance)!.GetValue(service)!;
+        var peakType = peak.GetType();
+        peakType.GetField("_peakTimestamp", PrivateInstance)!
+            .SetValue(peak, Stopwatch.GetTimestamp() - 2 * Stopwatch.Frequency);
+        var wait = Stopwatch.StartNew();
+        while (po.PeakValue == 20 && wait.Elapsed < TimeSpan.FromSeconds(2))
+        {
+            Thread.Sleep(20);
+            Dispatcher.UIThread.RunJobs();
+        }
+        Assert(po.PeakValue is >= 5 and < 20,
+            "The local peak timer did not decay the marker without another PO sample.");
+
+        var shows = 0;
+        var hides = 0;
+        Win32Properties.AddWndProcHookCallback(window,
+            (IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam, ref bool handled) =>
+            {
+                if (message == 0x0018)
+                {
+                    if (wParam != IntPtr.Zero) shows++;
+                    else hides++;
+                }
+                return IntPtr.Zero;
+            });
+        Frame("RX");
+        var finalPo = po.Value;
+        var finalPeak = po.PeakValue;
+        var finalSwr = swr.Value;
+        var finalAlc = alc.Value;
+        Assert(window.IsVisible && !window.FindControl<Border>("TxIndicator")!.IsVisible
+            && model.PowerOutputMeterValue is null && finalPo == 5 && finalPeak is not null
+            && finalSwr == 1.5 && finalAlc == 50,
+            "RX clearing overwrote the held TX snapshot.");
+        serviceType.GetMethod("OnTransmitPeakTimerTick", PrivateInstance)!
+            .Invoke(service, new object?[] { null, EventArgs.Empty });
+        Frame("PC2100");
+        Assert(po.Value == finalPo && po.PeakValue == finalPeak && setText.Text == "SET 25 W",
+            "A late event or peak tick changed the frozen TX snapshot.");
+        serviceType.GetMethod("Show", PrivateInstance)!.Invoke(service,
+            new[] { CreateOsdContent(modelType, "AF", "10", "", 100, isTuning: true) });
+        Assert(window.IsVisible && window.FindControl<Grid>("TransmitContent")!.IsVisible && po.Value == finalPo,
+            "An encoder update replaced the TX snapshot before the end of its hold.");
+        var sameWindow = window;
+        Frame("TX");
+        Assert(ReferenceEquals(sameWindow, serviceType.GetField("_window", PrivateInstance)!.GetValue(service))
+            && window.IsVisible && po.PeakValue is null && shows == 0 && hides == 0,
+            "A new TX during hold recreated the window or failed to reset the peak.");
+        Frame("RM5000000");
+        Assert(model.IsTransmitting && po.Value == 0 && po.PeakValue == 0,
+            "A zero PO sample incorrectly ended TX or failed to reach the OSD.");
+        serviceType.GetMethod("OnTransmitPostTimerTick", PrivateInstance)!
+            .Invoke(service, new object?[] { null, EventArgs.Empty });
+        Assert(window.IsVisible, "A stale post-TX timeout hid the active TX frame.");
+        Assert(txFrames == 0, "The transmit OSD generated a CAT command.");
+        Frame("RX");
+        serviceType.GetMethod("OnTransmitPostTimerTick", PrivateInstance)!
+            .Invoke(service, new object?[] { null, EventArgs.Empty });
+        Assert(window.IsVisible, "An early post-TX callback hid the held snapshot.");
+        serviceType.GetField("_transmitDeadlineTimestamp", PrivateInstance)!
+            .SetValue(service, Stopwatch.GetTimestamp() - Stopwatch.Frequency);
+        serviceType.GetMethod("OnTransmitPostTimerTick", PrivateInstance)!
+            .Invoke(service, new object?[] { null, EventArgs.Empty });
+        Assert(!window.IsVisible
+            && window.FindControl<Border>("OsdPanel")!.BorderBrush is ISolidColorBrush borderBrush
+            && borderBrush.Color == Color.Parse("#73879B"),
+            "The expired TX frame remained visible or left the warning border on other OSD frames.");
+        Frame("TX");
+        Frame("RX");
+        serviceType.GetMethod("HideNow", PrivateInstance)!.Invoke(service, null);
+        Assert(!window.IsVisible && !(bool)serviceType.GetField("_transmitFrameVisible", PrivateInstance)!.GetValue(service)!,
+            "Dismissing the held snapshot left the TX presentation active.");
+        Frame("TX");
+        serviceType.GetMethod("OnTransmitPostTimerTick", PrivateInstance)!
+            .Invoke(service, new object?[] { null, EventArgs.Empty });
+        Assert(window.IsVisible, "A timeout from a dismissed snapshot hid the next TX session.");
+        model.IsConnected = false;
+        Assert(!window.IsVisible && !window.FindControl<Border>("TxIndicator")!.IsVisible,
+            "Disconnect left an active TX frame visible.");
+    }
+    finally
+    {
+        cat.AutoInformationReceived -= receive;
+        ((IDisposable)service).Dispose();
+        model.Dispose();
+    }
+    Console.WriteLine("Transmit OSD presentation checks passed.");
+    return;
+}
+
 if (args.Contains("--encoder-osd-resize-only"))
 {
     Assert(OperatingSystem.IsWindows(), "The native OSD check requires Windows.");
@@ -8754,6 +8990,9 @@ try
         typeof(MainViewModel).GetMethod("ClearTransmitMeterReadings", PrivateInstance)!.Invoke(meterModel, null);
         Assert(meterModel.PowerOutputMeterValue is null && meterModel.SwrMeterValue is null
             && meterModel.AlcMeterValue is null, "Transmit meter markers did not clear on RX.");
+        updateSwr.Invoke(meterModel, new object[] { 0 });
+        Assert(meterModel.SwrMeterValue == 1 && meterModel.SwrReading == $"{1d:0.0}:1",
+            "The original calibration for a zero raw SWR reading was not preserved.");
     }
 
     {

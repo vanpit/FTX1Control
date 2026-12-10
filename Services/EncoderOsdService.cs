@@ -18,6 +18,10 @@ internal sealed class EncoderOsdService : IDisposable
     private readonly DispatcherTimer _audioRefreshTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer _rfCoverageTimer = new() { Interval = RfCoverageDebounce };
     private readonly DispatcherTimer _sdrDataAlertTimer = new();
+    private readonly DispatcherTimer _transmitTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly DispatcherTimer _transmitPeakTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
+    private readonly DispatcherTimer _transmitPostTimer = new();
+    private readonly TransmitPeakHold _transmitPeak = new();
     private readonly AudioSpectrumService _audio = new();
     private readonly SdrSpectrumService _sdr = new();
     private readonly object _pendingContentGate = new();
@@ -53,6 +57,9 @@ internal sealed class EncoderOsdService : IDisposable
     private long _lastSdrDiagnosticsTimestamp;
     private EncoderOsdWindow? _window;
     private long _presentationGeneration;
+    private long _transmitStartTimestamp;
+    private long _transmitDeadlineTimestamp;
+    private bool _transmitFrameVisible;
     private bool _disposed;
 
     public EncoderOsdService(MainViewModel model)
@@ -75,6 +82,9 @@ internal sealed class EncoderOsdService : IDisposable
         _audioRefreshTimer.Tick += OnAudioRefresh;
         _rfCoverageTimer.Tick += OnRfCoverageTimer;
         _sdrDataAlertTimer.Tick += OnSdrDataAlertTimer;
+        _transmitTimer.Tick += OnTransmitTimerTick;
+        _transmitPeakTimer.Tick += OnTransmitPeakTimerTick;
+        _transmitPostTimer.Tick += OnTransmitPostTimerTick;
         UpdateSpectrumGain();
         UpdateAudioDevice();
         UpdateSdrConfiguration();
@@ -162,6 +172,13 @@ internal sealed class EncoderOsdService : IDisposable
         if (filterOverrideEnd is not null && filterOverrideEnd != content
             && filterOverrideEnd.Sequence > _lastSequence)
         {
+            if (_transmitFrameVisible && _model.IsTransmitting)
+            {
+                Show(filterOverrideEnd);
+                if (content is not null)
+                    Show(content);
+                return;
+            }
             var handingOffToAnotherOverride = content is
                 { FilterOverrideEnded: false, EncoderOverrideFunction: not null } nextOverride
                 && nextOverride.Sequence > filterOverrideEnd.Sequence;
@@ -178,6 +195,25 @@ internal sealed class EncoderOsdService : IDisposable
     {
         Dispatcher.UIThread.VerifyAccess();
         if (_disposed) return;
+        if (_transmitFrameVisible && _model.IsTransmitting)
+        {
+            if (content.Sequence < _lastSequence)
+                return;
+            _lastSequence = Math.Max(_lastSequence, content.Sequence);
+            if (content.FilterOverrideEnded)
+            {
+                _window?.ClearTransmitOverride();
+                return;
+            }
+            if (content.EncoderOverrideFunction is not null)
+                _window?.SetTransmitOverride(content.FunctionName, content.Value.Text, content.Value.Unit);
+            return;
+        }
+        if (_transmitFrameVisible)
+        {
+            _lastSequence = Math.Max(_lastSequence, content.Sequence);
+            return;
+        }
         if (content.FilterOverrideEnded)
         {
             if (content.Sequence > _lastSequence)
@@ -341,9 +377,128 @@ internal sealed class EncoderOsdService : IDisposable
                 ? _model.TuningOsdShortcutModifiers
                 : EncoderModifiers.None);
 
+    private void OnTransmitStarted()
+    {
+        if (_disposed || !_model.TransmitOsdEnabled)
+            return;
+        _transmitPostTimer.Stop();
+        _transmitDeadlineTimestamp = 0;
+        _transmitStartTimestamp = Stopwatch.GetTimestamp();
+        _transmitPeak.Reset();
+        _transmitPeak.Observe(_model.PowerOutputMeterValue, _transmitStartTimestamp, _model.TransmitPeakHoldMilliseconds);
+        _idleTimer.Stop();
+        _idleDeadlineTimestamp = 0;
+        _audioRefreshTimer.Stop();
+        _rfCoverageTimer.Stop();
+        Interlocked.Increment(ref _presentationGeneration);
+        _lastTuningContent = null;
+        _filterOverrideActive = false;
+        _savedContent = null;
+        _savedContentWasVisible = false;
+        _savedContentDeadlineTimestamp = 0;
+        UpdateAudioDevice();
+        try
+        {
+            if (_window is null)
+            {
+                _window = new EncoderOsdWindow();
+                _window.SetRfPassbandHighlightIntensity(_model.RfPassbandHighlightIntensity);
+                _window.SetRfPassbandBoundaryLinesEnabled(_model.RfPassbandBoundaryLinesEnabled);
+                _window.SetRfPassbandColorScheme(_model.RfPassbandColorScheme);
+            }
+            _transmitFrameVisible = true;
+            _window.ShowTransmitFrame(_model, _transmitPeak.GetValue(_transmitStartTimestamp, _model.TransmitPeakHoldMilliseconds));
+            _window.SetTransmitActive(true);
+            _window.SetTransmitTimerText(_model.TransmitTimerEnabled ? "00:00" : string.Empty);
+            _window.ClearTransmitOverride();
+            _transmitTimer.Start();
+            _transmitPeakTimer.Start();
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
+        {
+            _transmitFrameVisible = false;
+            Trace.TraceError($"Unable to show transmit OSD: {exception}");
+        }
+    }
+
+    private void OnTransmitEnded()
+    {
+        if (!_transmitFrameVisible)
+            return;
+        _transmitTimer.Stop();
+        _transmitPeakTimer.Stop();
+        _window?.SetTransmitActive(false);
+        _window?.ClearTransmitOverride();
+        var now = Stopwatch.GetTimestamp();
+        _window?.SetTransmitPeak(_transmitPeak.GetValue(now, _model.TransmitPeakHoldMilliseconds));
+        lock (_pendingContentGate)
+        {
+            if (_pendingContent is not null)
+                _lastSequence = Math.Max(_lastSequence, _pendingContent.Sequence);
+            if (_pendingFilterOverrideEnd is not null)
+                _lastSequence = Math.Max(_lastSequence, _pendingFilterOverrideEnd.Sequence);
+            _pendingContent = null;
+            _pendingFilterOverrideEnd = null;
+        }
+        _transmitPostTimer.Stop();
+        _transmitDeadlineTimestamp = now + (long)(_model.TransmitOsdPostTxMilliseconds / 1000d * Stopwatch.Frequency);
+        if (_model.TransmitOsdPostTxMilliseconds == 0)
+            OnTransmitPostTimerTick(null, EventArgs.Empty);
+        else
+        {
+            _transmitPostTimer.Interval = TimeSpan.FromMilliseconds(_model.TransmitOsdPostTxMilliseconds);
+            _transmitPostTimer.Start();
+        }
+    }
+
+    private void OnTransmitTimerTick(object? sender, EventArgs e)
+    {
+        if (_disposed || !_model.IsTransmitting || _transmitStartTimestamp == 0)
+            return;
+        var elapsed = Stopwatch.GetElapsedTime(_transmitStartTimestamp);
+        if (!_model.TransmitTimerEnabled)
+        {
+            _window?.SetTransmitTimerText(string.Empty);
+            return;
+        }
+        var text = elapsed.TotalHours >= 1
+            ? $"{(int)elapsed.TotalHours:00}:{elapsed.Minutes:00}:{elapsed.Seconds:00}"
+            : $"{elapsed.Minutes:00}:{elapsed.Seconds:00}";
+        _window?.SetTransmitTimerText(text);
+    }
+
+    private void OnTransmitPeakTimerTick(object? sender, EventArgs e)
+    {
+        if (!_disposed && _transmitFrameVisible && _model.IsTransmitting)
+            _window?.SetTransmitPeak(_transmitPeak.GetValue(Stopwatch.GetTimestamp(), _model.TransmitPeakHoldMilliseconds));
+    }
+
+    private void OnTransmitPostTimerTick(object? sender, EventArgs e)
+    {
+        _transmitPostTimer.Stop();
+        if (_disposed || _model.IsTransmitting || !_transmitFrameVisible || _transmitDeadlineTimestamp == 0)
+            return;
+        var remaining = _transmitDeadlineTimestamp - Stopwatch.GetTimestamp();
+        if (remaining > 0)
+        {
+            _transmitPostTimer.Interval = TimeSpan.FromSeconds(remaining / (double)Stopwatch.Frequency);
+            _transmitPostTimer.Start();
+            return;
+        }
+        _transmitDeadlineTimestamp = 0;
+        _transmitFrameVisible = false;
+        if (_window?.IsVisible == true)
+            _window.Hide();
+        _window?.HideTransmitFrame();
+        _lastContent = null;
+        _lastTuningContent = null;
+    }
+
     private void HideNow()
     {
         if (_disposed || _window?.IsVisible != true)
+            return;
+        if (_transmitFrameVisible && _model.IsTransmitting)
             return;
         if (_filterOverrideActive)
         {
@@ -358,12 +513,22 @@ internal sealed class EncoderOsdService : IDisposable
             _pendingContent = null;
             _pendingFilterOverrideEnd = null;
         }
+        if (_transmitFrameVisible)
+        {
+            _transmitPostTimer.Stop();
+            _transmitDeadlineTimestamp = 0;
+            _transmitFrameVisible = false;
+            _window.HideTransmitFrame();
+            _lastContent = null;
+        }
         HideWindow();
         Trace.TraceInformation("Encoder OSD hidden by Escape.");
     }
 
     private void OnIdle(object? sender, EventArgs e)
     {
+        if (_transmitFrameVisible && _model.IsTransmitting)
+            return;
         if (_disposed || !_idleTimer.IsEnabled || _idleDeadlineTimestamp == 0)
             return;
         FlushPendingContent();
@@ -448,7 +613,87 @@ internal sealed class EncoderOsdService : IDisposable
             _window?.SetRfPassbandColorScheme(_model.RfPassbandColorScheme);
 
         if (e.PropertyName == nameof(MainViewModel.IsTransmitting))
+        {
             _sdr.SetTransmitting(_model.IsTransmitting);
+            if (_model.IsTransmitting)
+                OnTransmitStarted();
+            else
+                OnTransmitEnded();
+        }
+
+        if (e.PropertyName == nameof(MainViewModel.IsConnected) && !_model.IsConnected && _transmitFrameVisible)
+        {
+            _transmitTimer.Stop();
+            _transmitPeakTimer.Stop();
+            _transmitPostTimer.Stop();
+            _transmitDeadlineTimestamp = 0;
+            _transmitFrameVisible = false;
+            _window?.SetTransmitActive(false);
+            _window?.HideTransmitFrame();
+            HideWindow();
+        }
+
+        if (e.PropertyName == nameof(MainViewModel.IsConnected) && _model.IsConnected
+            && _model.IsTransmitting && !_transmitFrameVisible)
+            OnTransmitStarted();
+
+        if (e.PropertyName == nameof(MainViewModel.TransmitOsdEnabled))
+        {
+            if (_model.TransmitOsdEnabled && _model.IsTransmitting && !_transmitFrameVisible)
+                OnTransmitStarted();
+            else if (!_model.TransmitOsdEnabled && _transmitFrameVisible)
+            {
+                _transmitTimer.Stop();
+                _transmitPeakTimer.Stop();
+                _transmitPostTimer.Stop();
+                _transmitDeadlineTimestamp = 0;
+                _transmitFrameVisible = false;
+                _window?.SetTransmitActive(false);
+                _window?.HideTransmitFrame();
+                HideWindow();
+            }
+        }
+
+        if (_transmitFrameVisible && _model.IsTransmitting && e.PropertyName is
+            nameof(MainViewModel.PowerOutputMeterValue)
+            or nameof(MainViewModel.SwrMeterValue)
+            or nameof(MainViewModel.AlcMeterValue)
+            or nameof(MainViewModel.IsSwrProgramAlarm)
+            or nameof(MainViewModel.RfPowerWatts)
+            or nameof(MainViewModel.TransmitVfo)
+            or nameof(MainViewModel.MainFrequencyHz)
+            or nameof(MainViewModel.SubFrequencyHz)
+            or nameof(MainViewModel.MainModeCode)
+            or nameof(MainViewModel.SubModeCode)
+            or nameof(MainViewModel.TransmitHiSwrBorderEnabled))
+        {
+            var now = Stopwatch.GetTimestamp();
+            switch (e.PropertyName)
+            {
+                case nameof(MainViewModel.PowerOutputMeterValue):
+                    _transmitPeak.Observe(_model.PowerOutputMeterValue, now, _model.TransmitPeakHoldMilliseconds);
+                    _window?.UpdateTransmitPower(_model, _transmitPeak.GetValue(now, _model.TransmitPeakHoldMilliseconds));
+                    break;
+                case nameof(MainViewModel.RfPowerWatts):
+                    _window?.UpdateTransmitPower(_model, _transmitPeak.GetValue(now, _model.TransmitPeakHoldMilliseconds));
+                    break;
+                case nameof(MainViewModel.SwrMeterValue):
+                case nameof(MainViewModel.IsSwrProgramAlarm):
+                case nameof(MainViewModel.TransmitHiSwrBorderEnabled):
+                    _window?.UpdateTransmitSwr(_model);
+                    break;
+                case nameof(MainViewModel.AlcMeterValue):
+                    _window?.UpdateTransmitAlc(_model);
+                    break;
+                default:
+                    _window?.UpdateTransmitHeader(_model);
+                    break;
+            }
+        }
+
+        if (_transmitFrameVisible && _model.IsTransmitting
+            && e.PropertyName == nameof(MainViewModel.TransmitTimerEnabled))
+            OnTransmitTimerTick(null, EventArgs.Empty);
 
         if (e.PropertyName is nameof(MainViewModel.SdrSpectrumEnabled)
             or nameof(MainViewModel.SdrListenAddress)
@@ -481,7 +726,8 @@ internal sealed class EncoderOsdService : IDisposable
             _savedContent = null;
             _savedContentWasVisible = false;
             _savedContentDeadlineTimestamp = 0;
-            HideWindow();
+            if (!_transmitFrameVisible)
+                HideWindow();
             _lastContent = null;
         }
         if (e.PropertyName is nameof(MainViewModel.AudioInputDeviceId)
@@ -900,6 +1146,9 @@ internal sealed class EncoderOsdService : IDisposable
         _audioRefreshTimer.Stop();
         _rfCoverageTimer.Stop();
         _sdrDataAlertTimer.Stop();
+        _transmitTimer.Stop();
+        _transmitPeakTimer.Stop();
+        _transmitPostTimer.Stop();
         if (_window is not null)
             Trace.TraceInformation("Encoder OSD window and spectrum component disposed.");
         _window?.Close();

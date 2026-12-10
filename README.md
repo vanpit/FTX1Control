@@ -146,6 +146,12 @@ disabling the encoder or shortcut OSD.
 A short press of the configured shortcut opens the tuning OSD on release;
 holding it opens the OSD after a brief delay and keeps it visible until release,
 after which the normal display timeout applies.
+During transmission, a compact OSD shows the transmit VFO, PO, peak hold,
+configured power, SWR and ALC using the same readings as the main window.
+It sends no additional CAT requests. The last readings remain visible after TX
+(default 1500 ms); peak hold defaults to 1000 ms. Both times, the TX frame and
+its timer can be configured in **Settings → OSD**. SWR warnings and the optional
+red border reflect software thresholds, not a radio-reported HI-SWR alarm.
 OSD frames appear and disappear immediately, without fade animations; the
 background transparency is unchanged. Content refreshes do not reopen the
 window or extend its timeout. The initial tuning frame includes the RF

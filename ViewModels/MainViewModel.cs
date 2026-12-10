@@ -185,6 +185,21 @@ public partial class MainViewModel : ViewModelBase
     private RfPassbandColorScheme _rfPassbandColorScheme = RfPassbandColorScheme.Default;
 
     [ObservableProperty]
+    private bool _transmitOsdEnabled = true;
+
+    [ObservableProperty]
+    private int _transmitOsdPostTxMilliseconds = 1500;
+
+    [ObservableProperty]
+    private int _transmitPeakHoldMilliseconds = 1000;
+
+    [ObservableProperty]
+    private bool _transmitTimerEnabled = true;
+
+    [ObservableProperty]
+    private bool _transmitHiSwrBorderEnabled = true;
+
+    [ObservableProperty]
     private bool _sdrSpectrumEnabled;
 
     [ObservableProperty]
@@ -991,6 +1006,12 @@ public partial class MainViewModel : ViewModelBase
     public int PowerOutputMeterMaximum => CanSetRfPower ? MaximumRfPower : 100;
     public string PowerOutputMeterMaximumReading => $"{PowerOutputMeterMaximum} W";
     public double? SwrMeterValue => _swrValue >= 1 ? _swrValue : null;
+    public int? RfPowerWatts => _rfPowerWatts;
+    public int? MainFrequencyHz => _mainFrequencyHz;
+    public int? SubFrequencyHz => _subFrequencyHz;
+    public char? MainModeCode => _mainModeCode;
+    public char? SubModeCode => _subModeCode;
+    internal bool IsSwrProgramAlarm => _activeSwrAlarmLevel == SwrAlarmLevel.Red;
     public string RfPowerOverLimitReading => _rfPowerWatts is int watts && watts > _hfPowerWarningLimit
         ? $"+{watts - _hfPowerWarningLimit} W"
         : string.Empty;
@@ -1361,6 +1382,11 @@ public partial class MainViewModel : ViewModelBase
             _rfPassbandHighlightIntensity = _encoderTuningSettings.RfPassbandHighlightIntensity;
             _rfPassbandBoundaryLinesEnabled = _encoderTuningSettings.RfPassbandBoundaryLinesEnabled;
             _rfPassbandColorScheme = _encoderTuningSettings.RfPassbandColorScheme;
+            _transmitOsdEnabled = _encoderTuningSettings.TransmitOsdEnabled;
+            _transmitOsdPostTxMilliseconds = _encoderTuningSettings.TransmitOsdPostTxMilliseconds;
+            _transmitPeakHoldMilliseconds = _encoderTuningSettings.TransmitPeakHoldMilliseconds;
+            _transmitTimerEnabled = _encoderTuningSettings.TransmitTimerEnabled;
+            _transmitHiSwrBorderEnabled = _encoderTuningSettings.TransmitHiSwrBorderEnabled;
             _encoderOverrideTimeoutSeconds = _encoderTuningSettings.EncoderOverrideTimeoutSeconds;
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException or JsonException)
@@ -1741,6 +1767,45 @@ public partial class MainViewModel : ViewModelBase
         if (value is < 1 or > 60)
             throw new ArgumentOutOfRangeException(nameof(value));
         var settings = _encoderTuningSettings with { TuningOsdDurationSeconds = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnTransmitOsdEnabledChanged(bool value)
+    {
+        var settings = _encoderTuningSettings with { TransmitOsdEnabled = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnTransmitOsdPostTxMillisecondsChanged(int value)
+    {
+        if (value is < 0 or > 5000)
+            throw new ArgumentOutOfRangeException(nameof(value));
+        var settings = _encoderTuningSettings with { TransmitOsdPostTxMilliseconds = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnTransmitPeakHoldMillisecondsChanged(int value)
+    {
+        if (value is < 0 or > 5000)
+            throw new ArgumentOutOfRangeException(nameof(value));
+        var settings = _encoderTuningSettings with { TransmitPeakHoldMilliseconds = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnTransmitTimerEnabledChanged(bool value)
+    {
+        var settings = _encoderTuningSettings with { TransmitTimerEnabled = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnTransmitHiSwrBorderEnabledChanged(bool value)
+    {
+        var settings = _encoderTuningSettings with { TransmitHiSwrBorderEnabled = value };
         _encoderTuningSettings = settings;
         SaveTuningSpectrumSettings(settings);
     }
@@ -5018,6 +5083,7 @@ public partial class MainViewModel : ViewModelBase
         _isSwrAlarmConditionActive = true;
         if (_activeSwrAlarmLevel == level) return;
         _activeSwrAlarmLevel = level;
+        OnPropertyChanged(nameof(IsSwrProgramAlarm));
         RefreshDisplayAlarm();
     }
 
@@ -5106,6 +5172,7 @@ public partial class MainViewModel : ViewModelBase
         _swrAlarmClearTimer.Stop();
         if (_isSwrAlarmConditionActive || _activeSwrAlarmLevel == SwrAlarmLevel.None) return;
         _activeSwrAlarmLevel = SwrAlarmLevel.None;
+        OnPropertyChanged(nameof(IsSwrProgramAlarm));
         RefreshDisplayAlarm();
     }
 
@@ -5279,6 +5346,7 @@ public partial class MainViewModel : ViewModelBase
         if (vfo == 0)
         {
             _mainFrequencyHz = frequencyHz;
+            OnPropertyChanged(nameof(MainFrequencyHz));
             MainFrequencyDisplay = FormatFrequency(frequencyHz);
             UpdatePinnedFrequencySelection(MainPinnedFrequencies, IsConnected ? frequencyHz : null, _mainModeCode);
             OnPropertyChanged(nameof(CanPinMainFrequency));
@@ -5286,6 +5354,7 @@ public partial class MainViewModel : ViewModelBase
         else
         {
             _subFrequencyHz = frequencyHz;
+            OnPropertyChanged(nameof(SubFrequencyHz));
             SubFrequencyDisplay = FormatFrequency(frequencyHz);
             UpdatePinnedFrequencySelection(SubPinnedFrequencies, IsConnected ? frequencyHz : null, _subModeCode);
             OnPropertyChanged(nameof(CanPinSubFrequency));
@@ -5411,6 +5480,7 @@ public partial class MainViewModel : ViewModelBase
         if (vfo == 0)
         {
             _mainModeCode = modeCode;
+            OnPropertyChanged(nameof(MainModeCode));
             MainModulationDisplay = modeDisplay;
             UpdatePinnedFrequencySelection(MainPinnedFrequencies, IsConnected ? _mainFrequencyHz : null, modeCode);
             OnPropertyChanged(nameof(CanPinMainFrequency));
@@ -5418,6 +5488,7 @@ public partial class MainViewModel : ViewModelBase
         else
         {
             _subModeCode = modeCode;
+            OnPropertyChanged(nameof(SubModeCode));
             SubModulationDisplay = modeDisplay;
             UpdatePinnedFrequencySelection(SubPinnedFrequencies, IsConnected ? _subFrequencyHz : null, modeCode);
             OnPropertyChanged(nameof(CanPinSubFrequency));
@@ -7194,6 +7265,7 @@ public partial class MainViewModel : ViewModelBase
 
     private void RefreshRfPowerControls()
     {
+        OnPropertyChanged(nameof(RfPowerWatts));
         OnPropertyChanged(nameof(MaximumRfPower));
         OnPropertyChanged(nameof(CanSetRfPower));
         OnPropertyChanged(nameof(PowerOutputMeterMaximum));

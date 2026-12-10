@@ -163,6 +163,13 @@ bez wyłączania OSD enkodera lub skrótów.
 Krótkie naciśnięcie skonfigurowanego skrótu otwiera OSD strojenia po jego
 zwolnieniu; przytrzymanie otwiera je po krótkiej chwili i utrzymuje widoczne
 do zwolnienia skrótu, po którym obowiązuje normalny czas wyświetlania.
+Podczas nadawania kompaktowa ramka OSD pokazuje nadawcze VFO, PO, peak hold,
+ustawioną moc, SWR i ALC na podstawie tych samych odczytów co okno główne.
+Nie wysyła dodatkowych zapytań CAT. Ostatnie odczyty pozostają widoczne po TX
+(domyślnie 1500 ms); domyślny czas peak hold wynosi 1000 ms. Oba czasy,
+ramkę TX i jej licznik można skonfigurować w **Ustawienia → OSD**. Ostrzeżenia
+SWR i opcjonalne czerwone obramowanie wynikają z progów programowych, a nie
+potwierdzonego alertu HI-SWR zgłoszonego przez radio.
 Ramki OSD pojawiają się i znikają natychmiast, bez animacji; przezroczystość
 tła pozostaje bez zmian. Odświeżenia treści nie otwierają ponownie okna ani nie
 przedłużają timeoutu. Początkowa ramka strojenia zawiera wodospad RF tylko wtedy,
