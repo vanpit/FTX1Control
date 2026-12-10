@@ -18,6 +18,7 @@ public readonly record struct HdmiStatusColor(byte R, byte G, byte B)
     public static HdmiStatusColor LightGray => new(200, 200, 200);
     public static HdmiStatusColor Cyan => new(64, 128, 255);
     public static HdmiStatusColor Green => new(64, 255, 64);
+    public static HdmiStatusColor SMeterAboveS9 => new(74, 222, 128);
     public static HdmiStatusColor Inactive => new(128, 128, 128);
 }
 
@@ -107,7 +108,8 @@ public sealed record HdmiStatusPanelSnapshot(
     bool Split,
     decimal? Temperature,
     decimal? Vdd,
-    string? SMeter = null);
+    string? SMeter = null,
+    int? SMeterRaw = null);
 
 public sealed record HdmiStatusParameter(
     string Id,
@@ -135,6 +137,8 @@ internal sealed record HdmiStatusLayout(
 
 internal static class HdmiStatusPanelCatalog
 {
+    internal const int SMeterS9MaximumRaw = 125;
+
     private static readonly IReadOnlyList<HdmiStatusParameter> Parameters =
     [
         new("tx-power", "TX power", "TX POWER", "PWR", 6,
@@ -143,7 +147,8 @@ internal static class HdmiStatusPanelCatalog
             s => new(s.Mode is { Length: > 0 } text ? text : "--", s.Mode is not null, null,
                 HdmiStatusColor.Green)),
         new("s-meter", "S-METER", "S-METER", "S-METER", 5,
-            s => new(FormatSMeterReading(s.SMeter), s.SMeter is not null)),
+            s => new(FormatSMeterReading(s.SMeter), s.SMeter is not null, null,
+                s.SMeterRaw is > SMeterS9MaximumRaw ? HdmiStatusColor.SMeterAboveS9 : null)),
         new("dnr", "Digital noise reduction", "DNR", "DNR", 2,
             s => s.DnrEnabled ? new(s.DnrLevel is int level ? level.ToString(CultureInfo.InvariantCulture) : "--",
                 s.DnrLevel is not null, true) : new("OFF", true, false)),

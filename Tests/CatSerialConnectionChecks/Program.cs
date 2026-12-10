@@ -112,6 +112,19 @@ if (args.Contains("--cat-only")) goto CatChecks;
         "Unavailable S-meter data was not represented by --.");
 
     var meterFields = new[] { sMeter }.Concat(fields.Skip(1)).ToList();
+    var s9Layout = HdmiStatusPanelLayout.Calculate(settings, meterFields,
+        snapshot with { SMeter = "S9", SMeterRaw = HdmiStatusPanelCatalog.SMeterS9MaximumRaw });
+    var aboveS9Layout = HdmiStatusPanelLayout.Calculate(settings, meterFields,
+        snapshot with { SMeter = "S9+0 dB", SMeterRaw = HdmiStatusPanelCatalog.SMeterS9MaximumRaw + 1 });
+    var returnedToS9Layout = HdmiStatusPanelLayout.Calculate(settings, meterFields,
+        snapshot with { SMeter = "S9", SMeterRaw = HdmiStatusPanelCatalog.SMeterS9MaximumRaw });
+    Assert(s9Layout.Valid && aboveS9Layout.Valid && returnedToS9Layout.Valid
+        && s9Layout.Objects[0].Color == HdmiStatusColor.LightGray
+        && s9Layout.Objects[1].Color == HdmiStatusColor.Cyan
+        && aboveS9Layout.Objects[0].Color == s9Layout.Objects[0].Color
+        && aboveS9Layout.Objects[1].Color == new HdmiStatusColor(74, 222, 128)
+        && returnedToS9Layout.Objects[1].Color == HdmiStatusColor.Cyan,
+        "S-meter color did not change above S9 and return to its original color at S9.");
     var lowLayout = HdmiStatusPanelLayout.Calculate(settings, meterFields, snapshot with { SMeter = "S5" });
     var highLayout = HdmiStatusPanelLayout.Calculate(settings, meterFields, snapshot with { SMeter = "S9+60 dB" });
     Assert(lowLayout.Valid && highLayout.Valid

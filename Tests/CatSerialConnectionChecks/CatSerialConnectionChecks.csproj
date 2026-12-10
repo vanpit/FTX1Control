@@ -5,6 +5,10 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.1.6" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.6" />
+  </ItemGroup>
+  <ItemGroup>
     <Compile Include="..\..\Models\CatSerialConnection.cs" Link="CatSerialConnection.cs" />
     <Compile Include="..\..\Services\CatDiagnosticsService.cs" Link="CatDiagnosticsService.cs" />
     <Compile Include="..\..\Services\CallsignSerialConnection.cs" Link="CallsignSerialConnection.cs" />
@@ -18,6 +22,7 @@
     <Compile Include="..\..\Services\SdrWaterfallLevels.cs" Link="SdrWaterfallLevels.cs" />
     <Compile Include="..\..\Services\SpectrumGainProcessor.cs" Link="SpectrumGainProcessor.cs" />
     <Compile Include="..\..\Services\EncoderTuningSettingsStore.cs" Link="EncoderTuningSettingsStore.cs" />
+    <Compile Include="..\..\Services\EncoderKeyboardStateTracker.cs" Link="EncoderKeyboardStateTracker.cs" />
     <Compile Include="..\..\Services\Log4OmAdifReceiver.cs" Link="Log4OmAdifReceiver.cs" />
   </ItemGroup>
 </Project>

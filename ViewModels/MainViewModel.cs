@@ -7071,7 +7071,7 @@ public partial class MainViewModel : ViewModelBase
 
     internal static string FormatSMeterValue(int raw)
     {
-        if (raw <= 125)
+        if (raw <= HdmiStatusPanelCatalog.SMeterS9MaximumRaw)
         {
             var sLevel = (int)Math.Round(raw * 9.0 / 125, MidpointRounding.AwayFromZero);
             return $"S{sLevel}";

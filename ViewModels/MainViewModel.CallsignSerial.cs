@@ -605,7 +605,8 @@ public partial class MainViewModel
             Split: _isSplit,
             Temperature: null,
             Vdd: null,
-            SMeter: sMeter is int raw ? FormatSMeterValue(raw) : null);
+            SMeter: sMeter is int raw ? FormatSMeterValue(raw) : null,
+            SMeterRaw: sMeter);
     }
 
     private void ObserveStatusPanelSMeter(int vfo, int raw)
