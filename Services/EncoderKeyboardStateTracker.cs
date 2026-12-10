@@ -42,10 +42,14 @@ internal static class EncoderKeyboardStateTracker
     internal static event Action? TuningOsdShortcutPressed;
     internal static event Action<bool>? TuningOsdShortcutHoldChanged;
     internal static event Action? PinOsdShortcutPressed;
+    internal static event Action? CancelFramesShortcutPressed;
     internal static event Action<EncoderModifiers>? ShortcutCaptureChanged;
     private static EncoderModifiers _pinOsdShortcut = EncoderModifiers.Control | EncoderModifiers.AltGr;
+    private static EncoderModifiers _cancelFramesShortcut;
     private static bool _pinGestureActive;
     private static bool _pinGestureCancelled;
+    private static bool _cancelFramesGestureActive;
+    private static bool _cancelFramesGestureCancelled;
     private static bool _capturingShortcut;
     private static bool _pinInputActive;
     private static bool _altGrSyntheticControl;
@@ -69,6 +73,16 @@ internal static class EncoderKeyboardStateTracker
         var key = ShortcutKey(shortcut);
         return (value & ~0xFF1F) == 0
             && (key == 0 || key is >= 0x30 and <= 0x39 or >= 0x41 and <= 0x5A or >= 0x70 and <= 0x7B);
+    }
+
+    internal static void ConfigureCancelFramesShortcut(EncoderModifiers shortcut)
+    {
+        lock (Gate)
+        {
+            _cancelFramesShortcut = shortcut;
+            _cancelFramesGestureActive = false;
+            _cancelFramesGestureCancelled = false;
+        }
     }
 
     internal static EncoderModifiers ReadShortcutCandidate()
@@ -95,6 +109,7 @@ internal static class EncoderKeyboardStateTracker
             _capturingShortcut = capturing;
             _shortcutGestureActive = _pinGestureActive = false;
             _shortcutGestureCancelled = _pinGestureCancelled = false;
+            _cancelFramesGestureActive = _cancelFramesGestureCancelled = false;
         }
         if (wasHeld) TuningOsdShortcutHoldChanged?.Invoke(false);
     }
@@ -108,6 +123,7 @@ internal static class EncoderKeyboardStateTracker
             _pinInputActive = active;
             _shortcutGestureActive = _pinGestureActive = false;
             _shortcutGestureCancelled = _pinGestureCancelled = false;
+            _cancelFramesGestureActive = _cancelFramesGestureCancelled = false;
         }
         if (wasHeld) TuningOsdShortcutHoldChanged?.Invoke(false);
     }
@@ -152,6 +168,7 @@ internal static class EncoderKeyboardStateTracker
         var escapePressed = false;
         var shortcutPressed = false;
         var pinPressed = false;
+        var cancelFramesPressed = false;
         EncoderModifiers? capture = null;
         bool wasHeld;
         bool isHeld;
@@ -166,10 +183,14 @@ internal static class EncoderKeyboardStateTracker
                 if (isDown && !wasDown && (IsModifierKey(virtualKey) || IsShortcutKey(virtualKey)))
                     capture = ReadShortcutCandidate();
             }
-            else if (!_pinInputActive)
+            else
             {
-                shortcutPressed = UpdateShortcutGesture(virtualKey, isDown, wasDown);
-                pinPressed = UpdatePinGesture(virtualKey, isDown, wasDown);
+                cancelFramesPressed = UpdateCancelFramesGesture(virtualKey, isDown, wasDown);
+                if (!_pinInputActive)
+                {
+                    shortcutPressed = UpdateShortcutGesture(virtualKey, isDown, wasDown);
+                    pinPressed = UpdatePinGesture(virtualKey, isDown, wasDown);
+                }
             }
             isHeld = _shortcutGestureActive && !_shortcutGestureCancelled;
         }
@@ -181,6 +202,8 @@ internal static class EncoderKeyboardStateTracker
             TuningOsdShortcutPressed?.Invoke();
         if (pinPressed)
             PinOsdShortcutPressed?.Invoke();
+        if (cancelFramesPressed)
+            CancelFramesShortcutPressed?.Invoke();
         if (capture.HasValue)
             ShortcutCaptureChanged?.Invoke(capture.Value);
     }
@@ -296,6 +319,38 @@ internal static class EncoderKeyboardStateTracker
         {
             var fire = !_pinGestureCancelled;
             _pinGestureActive = _pinGestureCancelled = false;
+            return fire;
+        }
+        return false;
+    }
+
+    private static bool UpdateCancelFramesGesture(int virtualKey, bool isDown, bool wasDown)
+    {
+        var shortcut = _cancelFramesShortcut;
+        var key = ShortcutKey(shortcut);
+        if (shortcut == EncoderModifiers.None) return false;
+        if (key != 0)
+            return isDown && !wasDown && virtualKey == key
+                && !HasOtherNonModifierKey(key)
+                && WithShortcutKey(ReadCurrentModifiers(), key) == shortcut;
+
+        var isModifier = IsModifierKey(virtualKey);
+        if (!_cancelFramesGestureActive)
+        {
+            if (isModifier && isDown && !wasDown && !HasOtherNonModifierKey(0)
+                && ReadCurrentModifiers() == shortcut)
+            {
+                _cancelFramesGestureActive = true;
+                _cancelFramesGestureCancelled = false;
+            }
+            return false;
+        }
+        if (isDown && !wasDown && (!isModifier || ReadCurrentModifiers() != shortcut))
+            _cancelFramesGestureCancelled = true;
+        if (!isDown && wasDown && isModifier && ReadCurrentModifiers() != shortcut)
+        {
+            var fire = !_cancelFramesGestureCancelled;
+            _cancelFramesGestureActive = _cancelFramesGestureCancelled = false;
             return fire;
         }
         return false;

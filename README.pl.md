@@ -147,6 +147,7 @@ aby wyłączyć tę tymczasową diagnostykę przy następnym uruchomieniu.
   Enter, aby zapisać częstotliwość i emisję z chwili otwarcia; Esc anuluje.
   Duplikaty i limit pięciu przypięć działają tak samo jak w oknie głównym.
   Skrót można zmienić w **Ustawienia → Skróty klawiszowe**.
+  Dodatkowy skrót zamykania ramek OSD jest opcjonalny i domyślnie nieprzypisany.
   W polu znaku litery są od razu zamieniane na wielkie, a niedozwolone znaki
   usuwane, tak jak w oknie głównym.
   Skróty OSD obsługują modyfikatory, prawy Alt (AltGr), A–Z, 0–9 i F1–F12: kliknij pole

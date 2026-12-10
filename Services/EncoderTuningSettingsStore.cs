@@ -47,7 +47,8 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     int TransmitPeakHoldMilliseconds = 1000,
     bool TransmitTimerEnabled = true,
     bool TransmitHiSwrBorderEnabled = true,
-    EncoderModifiers PinOsdShortcut = EncoderModifiers.Control | EncoderModifiers.AltGr);
+    EncoderModifiers PinOsdShortcut = EncoderModifiers.Control | EncoderModifiers.AltGr,
+    EncoderModifiers CancelFramesShortcut = EncoderModifiers.None);
 
 internal sealed class EncoderTuningSettingsStore
 {
@@ -82,8 +83,12 @@ internal sealed class EncoderTuningSettingsStore
         && Enum.IsDefined(settings.RfPassbandColorScheme)
         && EncoderKeyboardStateTracker.IsValidShortcut(settings.TuningOsdShortcutModifiers)
         && EncoderKeyboardStateTracker.IsValidShortcut(settings.PinOsdShortcut)
+        && EncoderKeyboardStateTracker.IsValidShortcut(settings.CancelFramesShortcut)
         && (settings.PinOsdShortcut == EncoderModifiers.None
             || settings.PinOsdShortcut != settings.TuningOsdShortcutModifiers)
+        && (settings.CancelFramesShortcut == EncoderModifiers.None
+            || settings.CancelFramesShortcut != settings.TuningOsdShortcutModifiers
+                && settings.CancelFramesShortcut != settings.PinOsdShortcut)
         && ValidModifiers(settings);
 
     private static bool ValidModifiers(EncoderTuningSettings settings)

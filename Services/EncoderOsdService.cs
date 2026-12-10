@@ -78,8 +78,10 @@ internal sealed class EncoderOsdService : IDisposable
         EncoderKeyboardStateTracker.TuningOsdShortcutPressed += OnTuningOsdShortcutPressed;
         EncoderKeyboardStateTracker.TuningOsdShortcutHoldChanged += OnTuningOsdShortcutHoldChanged;
         EncoderKeyboardStateTracker.PinOsdShortcutPressed += OnPinOsdShortcutPressed;
+        EncoderKeyboardStateTracker.CancelFramesShortcutPressed += OnCancelFramesShortcutPressed;
         ConfigureTuningOsdShortcut();
         EncoderKeyboardStateTracker.ConfigurePinOsdShortcut(_model.PinOsdShortcut);
+        EncoderKeyboardStateTracker.ConfigureCancelFramesShortcut(_model.CancelFramesShortcut);
         _idleTimer.Tick += OnIdle;
         _shortcutHoldTimer.Tick += OnShortcutHold;
         _audioRefreshTimer.Tick += OnAudioRefresh;
@@ -329,6 +331,18 @@ internal sealed class EncoderOsdService : IDisposable
         {
             if (sequence == _lastSequence)
                 HideNow();
+        });
+    }
+
+    private void OnCancelFramesShortcutPressed()
+    {
+        var sequence = Volatile.Read(ref _lastSequence);
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed) return;
+            if (sequence == _lastSequence)
+                HideNow();
+            _pinWindow?.Close();
         });
     }
 
@@ -780,6 +794,8 @@ internal sealed class EncoderOsdService : IDisposable
         }
         if (e.PropertyName == nameof(MainViewModel.PinOsdShortcut))
             EncoderKeyboardStateTracker.ConfigurePinOsdShortcut(_model.PinOsdShortcut);
+        if (e.PropertyName == nameof(MainViewModel.CancelFramesShortcut))
+            EncoderKeyboardStateTracker.ConfigureCancelFramesShortcut(_model.CancelFramesShortcut);
 
         if (e.PropertyName == nameof(MainViewModel.EncoderOsdEnabled) && !_model.EncoderOsdEnabled)
         {
@@ -1199,8 +1215,10 @@ internal sealed class EncoderOsdService : IDisposable
         EncoderKeyboardStateTracker.TuningOsdShortcutPressed -= OnTuningOsdShortcutPressed;
         EncoderKeyboardStateTracker.TuningOsdShortcutHoldChanged -= OnTuningOsdShortcutHoldChanged;
         EncoderKeyboardStateTracker.PinOsdShortcutPressed -= OnPinOsdShortcutPressed;
+        EncoderKeyboardStateTracker.CancelFramesShortcutPressed -= OnCancelFramesShortcutPressed;
         EncoderKeyboardStateTracker.ConfigureTuningOsdShortcut(EncoderModifiers.None);
         EncoderKeyboardStateTracker.ConfigurePinOsdShortcut(EncoderModifiers.None);
+        EncoderKeyboardStateTracker.ConfigureCancelFramesShortcut(EncoderModifiers.None);
         _audio.StateChanged -= OnAudioStateChanged;
         _audio.SpectrumUpdated -= OnSpectrumUpdated;
         _sdr.StateChanged -= OnSdrStateChanged;

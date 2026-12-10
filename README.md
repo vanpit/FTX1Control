@@ -129,8 +129,9 @@ temporary diagnostic on the next launch.
   16 ASCII letters, digits or `/`; letters are converted to uppercase.
   **Ctrl + AltGr** opens a pin OSD for the active VFO. Enter a callsign and
   press Enter to save the frequency and mode captured when it opened, or Esc
-  to cancel. Duplicate and five-pin rules match the main window. Change the
-  shortcut under **Settings → Keyboard shortcuts**. OSD shortcuts support
+  to cancel. An optional extra shortcut for closing OSD frames can also be set
+  under **Settings → Keyboard shortcuts**; it is unassigned by default.
+  Duplicate and five-pin rules match the main window. OSD shortcuts support
   modifiers, right Alt (AltGr), A–Z, 0–9 and F1–F12: focus the shortcut field,
   press the combination, then select **Assign**. The callsign field immediately
   uppercases letters and removes invalid characters, as in the main window.

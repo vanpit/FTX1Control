@@ -46,6 +46,17 @@
                 <Button Grid.Column="3" Classes="detector" Content="{DynamicResource ClearEncoderModifier}" Click="OnClear" />
                 <Button Grid.Column="4" Classes="detector" Content="{DynamicResource RestoreDefault}" Click="OnReset" />
             </Grid>
+            <Grid x:Name="CancelFramesShortcutActions" DataContext="{Binding CancelFramesShortcutAssignment}"
+                  ColumnDefinitions="*,150,Auto,Auto,Auto" ColumnSpacing="8" Margin="0,4">
+                <TextBlock Text="{Binding Label}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <TextBox x:Name="CancelFramesShortcutField" Grid.Column="1"
+                         Text="{Binding ModifierText, Mode=OneWay}" IsReadOnly="True"
+                         GotFocus="OnModifierGotFocus" LostFocus="OnModifierLostFocus" />
+                <Button x:Name="AssignCancelFramesShortcutButton" Grid.Column="2" Classes="detector"
+                        Content="{DynamicResource AssignEncoderModifier}" Click="OnAssign" />
+                <Button Grid.Column="3" Classes="detector" Content="{DynamicResource ClearEncoderModifier}" Click="OnClear" />
+                <Button Grid.Column="4" Classes="detector" Content="{DynamicResource RestoreDefault}" Click="OnReset" />
+            </Grid>
             <TextBlock Text="{Binding EncoderModifiersError}"
                        IsVisible="{Binding HasEncoderModifiersError}"
                        Foreground="#E74C3C" TextWrapping="Wrap" />

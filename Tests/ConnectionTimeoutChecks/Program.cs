@@ -148,9 +148,22 @@ if (args.Contains("--pin-osd-only"))
     var mode = type.GetField("_mainModeCode", PrivateInstance)!;
     var pinType = assembly.GetType("FTX1Control.Views.PinFrequencyOsdWindow")!;
     var assignment = model.PinOsdShortcutAssignment;
+    var cancelAssignment = model.CancelFramesShortcutAssignment;
     try
     {
         Assert(assignment.ModifierText == "Ctrl + AltGr", "Incorrect default pin shortcut.");
+        Assert(cancelAssignment.ModifierText == "Brak", "The frame-cancel shortcut should be empty by default.");
+        typeof(EncoderModifierAssignmentViewModel).GetMethod("UpdateCandidate", PrivateInstance)!
+            .Invoke(cancelAssignment, new[] { Shortcut(2 | (0x58 << 8)) });
+        typeof(EncoderModifierAssignmentViewModel).GetMethod("Assign", PrivateInstance)!.Invoke(cancelAssignment, null);
+        var cancelReload = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(cancelReload.CancelFramesShortcutAssignment.ModifierText == "Ctrl + X",
+                "The frame-cancel shortcut did not persist.");
+        }
+        finally { cancelReload.Dispose(); }
+
         typeof(EncoderModifierAssignmentViewModel).GetMethod("UpdateCandidate", PrivateInstance)!
             .Invoke(assignment, new[] { Shortcut(16 | (0x7B << 8)) });
         typeof(EncoderModifierAssignmentViewModel).GetMethod("Assign", PrivateInstance)!.Invoke(assignment, null);
@@ -164,6 +177,8 @@ if (args.Contains("--pin-osd-only"))
         Dispatcher.UIThread.RunJobs();
         var shortcutField = keyboard.FindControl<TextBox>("PinOsdShortcutField")!;
         var assignButton = keyboard.FindControl<Button>("AssignPinOsdShortcutButton")!;
+        Assert(keyboard.FindControl<TextBox>("CancelFramesShortcutField")?.Text == "Ctrl + X",
+            "The frame-cancel shortcut was not shown in keyboard settings.");
         Assert(shortcutField.Focus(), "The pin shortcut field could not be focused.");
         Key(0xA2, true); Key(0xA5, true); Key(0x5A, true);
         Key(0x5A, false); Key(0xA5, false); Key(0xA2, false);
@@ -188,6 +203,14 @@ if (args.Contains("--pin-osd-only"))
             Dispatcher.UIThread.RunJobs();
             var opened = (Window?)serviceType.GetField("_pinWindow", PrivateInstance)!.GetValue(service);
             Assert(opened?.IsVisible == true, "The configured global shortcut did not open the pin OSD.");
+            Key(0xA2, true); Key(0x58, true); Key(0x58, false); Key(0xA2, false);
+            Dispatcher.UIThread.RunJobs();
+            Assert(!opened!.IsVisible, "The additional cancel shortcut did not close the pin OSD.");
+
+            Key(0xA2, true); Key(0xA5, true); Key(0xA5, false); Key(0xA2, false);
+            Dispatcher.UIThread.RunJobs();
+            opened = (Window?)serviceType.GetField("_pinWindow", PrivateInstance)!.GetValue(service);
+            Assert(opened?.IsVisible == true, "The pin OSD did not reopen for the Escape check.");
             var openInput = opened!.FindControl<TextBox>("CallSignInput")!;
             openInput.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Escape });
             Assert(!opened!.IsVisible, "Escape did not close the shortcut-opened pin OSD.");
