@@ -24,6 +24,9 @@ internal sealed partial class EncoderOsdWindow : Window
     private const double LayoutRoundingReserve = 4;
     private const double FunctionWidthRatio = 0.6;
     private const double ValueStackSpacing = 7;
+    private const double TuningModeFontSize = 22;
+    private const double MinimumTuningModeFontSize = 8;
+    private const double TuningModeTextSafetyMargin = 8;
     private const int GwlExStyle = -20;
     private const long WsExTransparent = 0x20;
     private const long WsExToolWindow = 0x80;
@@ -38,6 +41,7 @@ internal sealed partial class EncoderOsdWindow : Window
         Win32Properties.AddWindowStylesCallback(this,
             (style, exStyle) => (style, (uint)GetOsdExtendedStyle(exStyle)));
         InitializeComponent();
+        TuningHeader.SizeChanged += (_, _) => FitTuningModeText();
         try
         {
             ApplyWindowStyles();
@@ -294,6 +298,7 @@ internal sealed partial class EncoderOsdWindow : Window
         TuningModeText.Text = content.ModeCode is char mode
             ? GetModeLabel(mode)
             : "—";
+        FitTuningModeText();
 
         var filters = content.Filters;
         WidthText.Text = filters?.WidthHz is int width
@@ -319,6 +324,26 @@ internal sealed partial class EncoderOsdWindow : Window
         RfSpectrum.UpdateOverlay(content.ModeCode, filters);
         Spectrum.SetAudioStatus(_spectrumStatus);
         UpdateTuningGeometry();
+    }
+
+    private void FitTuningModeText()
+    {
+        var modeColumnWidth = TuningHeader.ColumnDefinitions[4].ActualWidth;
+        var availableTextWidth = modeColumnWidth
+            - TuningMode.Padding.Left - TuningMode.Padding.Right
+            - TuningMode.BorderThickness.Left - TuningMode.BorderThickness.Right
+            - TuningModeTextSafetyMargin;
+        if (availableTextWidth <= 0)
+            return;
+
+        TuningModeText.FontSize = TuningModeFontSize;
+        TuningModeText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        while (TuningModeText.DesiredSize.Width > availableTextWidth
+            && TuningModeText.FontSize > MinimumTuningModeFontSize)
+        {
+            TuningModeText.FontSize = Math.Max(MinimumTuningModeFontSize, TuningModeText.FontSize - 0.5);
+            TuningModeText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        }
     }
 
     private static void SetSectionVisible(Control section, bool visible)
@@ -440,6 +465,8 @@ internal sealed partial class EncoderOsdWindow : Window
             'D' => "AM-N",
             'E' => "PSK",
             'F' => "DATA-FM-N",
+            'H' => "C4FM-DN",
+            'I' => "C4FM-VW",
             _ => "—"
         };
 

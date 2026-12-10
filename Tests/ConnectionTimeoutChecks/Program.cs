@@ -191,6 +191,26 @@ if (args.Contains("--pin-osd-only"))
             var openInput = opened!.FindControl<TextBox>("CallSignInput")!;
             openInput.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Avalonia.Input.Key.Escape });
             Assert(!opened!.IsVisible, "Escape did not close the shortcut-opened pin OSD.");
+
+            Key(0xA2, true); Key(0xA5, true); Key(0xA5, false); Key(0xA2, false);
+            Dispatcher.UIThread.RunJobs();
+            var frequencyChangeWindow = (Window?)serviceType.GetField("_pinWindow", PrivateInstance)!.GetValue(service);
+            Assert(frequencyChangeWindow?.IsVisible == true, "The pin OSD did not reopen for frequency-change checks.");
+            var updateFrequency = type.GetMethod("UpdateFrequency", PrivateInstance)!;
+            updateFrequency.Invoke(model, new object[] { 0, 14_074_000 });
+            Dispatcher.UIThread.RunJobs();
+            Assert(frequencyChangeWindow!.IsVisible,
+                "A repeated report of the same frequency closed the pin OSD.");
+            updateFrequency.Invoke(model, new object[] { 1, 145_500_000 });
+            Dispatcher.UIThread.RunJobs();
+            Assert(frequencyChangeWindow.IsVisible,
+                "A change to the inactive VFO frequency closed the pin OSD.");
+            updateFrequency.Invoke(model, new object[] { 0, 14_075_000 });
+            Dispatcher.UIThread.RunJobs();
+            Assert(!frequencyChangeWindow.IsVisible
+                && serviceType.GetField("_pinWindow", PrivateInstance)!.GetValue(service) is null,
+                "Changing the pinned VFO frequency did not immediately close the pin OSD.");
+            frequency.SetValue(model, 14_074_000);
         }
         finally { ((IDisposable)service).Dispose(); }
         var window = (Window)Activator.CreateInstance(pinType, BindingFlags.Instance | BindingFlags.NonPublic,
@@ -4695,6 +4715,41 @@ if (args.Contains("--encoder-osd-native-only"))
             && ((ISolidColorBrush)window.FindControl<TextBlock>("TuningFrequencyUnitText")!.Foreground!).Color
                 == Color.Parse("#A1B2C5"),
             "The extended tuning frame did not render the requested active frequency.");
+        var getModeLabel = window.GetType().GetMethod("GetModeLabel", BindingFlags.Static | BindingFlags.NonPublic)!;
+        Assert(Equals(getModeLabel.Invoke(null, new object[] { 'H' }), "C4FM-DN")
+            && Equals(getModeLabel.Invoke(null, new object[] { 'I' }), "C4FM-VW"),
+            "The tuning frame did not label the supported C4FM modes.");
+        var tuningModeText = window.FindControl<TextBlock>("TuningModeText")!;
+        var tuningMode = window.FindControl<Border>("TuningMode")!;
+        var tuningHeader = window.FindControl<Grid>("TuningHeader")!;
+        var availableModeTextWidth = tuningHeader.ColumnDefinitions[4].ActualWidth
+            - tuningMode.Padding.Left - tuningMode.Padding.Right
+            - tuningMode.BorderThickness.Left - tuningMode.BorderThickness.Right - 8;
+        foreach (var (modeCode, label) in new[] { ('H', "C4FM-DN"), ('I', "C4FM-VW") })
+        {
+            tuningSequence++;
+            show.Invoke(service, new[]
+            {
+                CreateOsdContent(typeof(MainViewModel), "Strojenie", "439.527 000", "MHz",
+                    tuningSequence, true, 439_527_000, modeCode)
+            });
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            tuningModeText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            Assert(tuningModeText.Text == label && tuningModeText.FontSize < 22
+                && tuningModeText.DesiredSize.Width <= availableModeTextWidth
+                && tuningModeText.DesiredSize.Width <= tuningModeText.Bounds.Width + 0.5,
+                $"The tuning frame did not shrink {label} enough to fit its modulation badge.");
+        }
+        tuningSequence++;
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.074 000", "MHz",
+                tuningSequence, true, 14_074_000, '2')
+        });
+        Dispatcher.UIThread.RunJobs();
+        Assert(tuningModeText.Text == "USB" && tuningModeText.FontSize == 22,
+            "The tuning frame did not restore the normal font size for a short mode label.");
         var idleDeadlineField = serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!;
         var savedDeadlineField = serviceType.GetField("_savedContentDeadlineTimestamp", PrivateInstance)!;
         var originalTuningDeadline = (long)idleDeadlineField.GetValue(service)!;

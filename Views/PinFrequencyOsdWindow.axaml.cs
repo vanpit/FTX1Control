@@ -99,6 +99,10 @@ internal sealed partial class PinFrequencyOsdWindow : Window
         }
     }
 
+    internal bool ShouldCloseForFrequencyChange(int vfo, int? frequencyHz) =>
+        _snapshot is not { } snapshot
+        || snapshot.Vfo == vfo && snapshot.FrequencyHz != frequencyHz;
+
     private void CompleteActivationCheck(IntPtr window, IntPtr previousForeground, IntPtr currentForeground)
     {
         if (currentForeground == window)

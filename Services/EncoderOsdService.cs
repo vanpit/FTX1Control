@@ -639,6 +639,19 @@ internal sealed class EncoderOsdService : IDisposable
         }
         if (_disposed)
             return;
+        if (_pinWindow is { IsVisible: true } pinWindow)
+        {
+            var frequencyChanged = e.PropertyName switch
+            {
+                nameof(MainViewModel.MainFrequencyHz) =>
+                    pinWindow.ShouldCloseForFrequencyChange(0, _model.MainFrequencyHz),
+                nameof(MainViewModel.SubFrequencyHz) =>
+                    pinWindow.ShouldCloseForFrequencyChange(1, _model.SubFrequencyHz),
+                _ => false
+            };
+            if (frequencyChanged)
+                pinWindow.Close();
+        }
         if (_window?.IsVisible == true && _lastContent?.IsTuning == true
             && e.PropertyName is nameof(MainViewModel.SMeterRaw)
                 or nameof(MainViewModel.SMeterReading)

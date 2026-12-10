@@ -41,7 +41,7 @@
             </StackPanel>
         </Grid>
         <Grid x:Name="TuningContent" IsVisible="False" RowDefinitions="74,0,110,38" Margin="18,8,18,8">
-            <Grid x:Name="TuningHeader" ColumnDefinitions="42,140,190,287,*" ColumnSpacing="8">
+            <Grid x:Name="TuningHeader" ColumnDefinitions="42,140,190,268,*" ColumnSpacing="8">
                 <Canvas Width="38" Height="38" VerticalAlignment="Center">
                     <Ellipse Width="34" Height="34" Canvas.Left="2" Canvas.Top="2"
                              Stroke="#8ECFF5" StrokeThickness="2.5" />
@@ -92,7 +92,7 @@
                         BorderBrush="#4A718F" BorderThickness="1" Background="#1B3F61"
                         VerticalAlignment="Center" HorizontalAlignment="Right">
                     <TextBlock x:Name="TuningModeText" FontSize="22" FontWeight="Bold"
-                               Foreground="#8ECFF5" />
+                               Foreground="#8ECFF5" TextWrapping="NoWrap" />
                 </Border>
             </Grid>
             <Border x:Name="RfSpectrumBorder" Grid.Row="1" IsVisible="False" CornerRadius="8,8,0,0" ClipToBounds="True">
