@@ -86,6 +86,7 @@ internal sealed class SdrSpectrumService : IDisposable
     private SdrSpectrumSettings _settings = new();
     private readonly SdrWaterfallLevels _levels = new();
     private long _lastValidTimestamp;
+    private long _dataAvailabilityTimestamp;
     private uint _streamId;
     private bool _isTransmitting;
     private bool _disposed;
@@ -107,8 +108,12 @@ internal sealed class SdrSpectrumService : IDisposable
     {
         if (_disposed)
             return;
+        bool resetDataAvailability;
         lock (_gate)
         {
+            resetDataAvailability = settings.Enabled && (!_settings.Enabled
+                || _settings.ListenAddress != settings.ListenAddress
+                || _settings.Port != settings.Port);
             if (_settings.Enabled == settings.Enabled
                 && _settings.ListenAddress == settings.ListenAddress
                 && _settings.Port == settings.Port
@@ -121,6 +126,11 @@ internal sealed class SdrSpectrumService : IDisposable
             _settings = settings;
         }
         StopReceiver();
+        if (resetDataAvailability)
+        {
+            lock (_gate)
+                _dataAvailabilityTimestamp = Stopwatch.GetTimestamp();
+        }
         if (settings.Enabled)
             StartReceiver();
     }
@@ -188,6 +198,9 @@ internal sealed class SdrSpectrumService : IDisposable
 
                 lock (_gate)
                 {
+                    if (cancellation.IsCancellationRequested)
+                        break;
+                    _dataAvailabilityTimestamp = Stopwatch.GetTimestamp();
                     if (_streamId != 0 && _streamId != frame.StreamId)
                     {
                         _history.Clear();
@@ -248,6 +261,14 @@ internal sealed class SdrSpectrumService : IDisposable
             return _lastValidTimestamp != 0
                 && ageMilliseconds <= _settings.DataTimeoutMilliseconds;
         }
+    }
+
+    public TimeSpan GetTimeWithoutValidData()
+    {
+        lock (_gate)
+            return _dataAvailabilityTimestamp == 0
+                ? TimeSpan.Zero
+                : Stopwatch.GetElapsedTime(_dataAvailabilityTimestamp);
     }
 
     internal bool TryGetCurrentPresentation(out FtxSpectrumFrame? frame,

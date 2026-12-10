@@ -472,6 +472,7 @@ public partial class MainViewModel : ViewModelBase
     private (string Text, FrequencyColor Color, bool Blinking)? _displayedAlarm;
     private bool _catErrorAlertActive;
     private bool _catDisconnectAlertActive;
+    private bool _sdrDataAlertActive;
     private bool _catDisconnectWasUserInitiated;
     private bool _hadCatConnection;
     private string _log4OmSettingsError = string.Empty;
@@ -5053,6 +5054,10 @@ public partial class MainViewModel : ViewModelBase
         {
             alarm = ("HI-SWR", orange, false);
         }
+        else if (_sdrDataAlertActive)
+        {
+            alarm = ("NO SDR DATA", orange, false);
+        }
 
         if (_displayedAlarm == alarm) return;
         _displayedAlarm = alarm;
@@ -5064,6 +5069,15 @@ public partial class MainViewModel : ViewModelBase
         {
             _callsignSerial.ClearAlert();
         }
+    }
+
+    internal bool SdrDataAlertActive => _sdrDataAlertActive;
+
+    internal void SetSdrDataAlert(bool active)
+    {
+        if (_sdrDataAlertActive == active) return;
+        _sdrDataAlertActive = active;
+        RefreshDisplayAlarm();
     }
 
     private void UpdateSwrAlarmClearTimer()

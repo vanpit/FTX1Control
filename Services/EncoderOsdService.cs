@@ -11,11 +11,13 @@ namespace FTX1Control.Services;
 internal sealed class EncoderOsdService : IDisposable
 {
     private static readonly TimeSpan RfCoverageDebounce = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan SdrDataAlertTimeout = TimeSpan.FromSeconds(3);
     private readonly MainViewModel _model;
     private readonly DispatcherTimer _idleTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer _shortcutHoldTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private readonly DispatcherTimer _audioRefreshTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer _rfCoverageTimer = new() { Interval = RfCoverageDebounce };
+    private readonly DispatcherTimer _sdrDataAlertTimer = new();
     private readonly AudioSpectrumService _audio = new();
     private readonly SdrSpectrumService _sdr = new();
     private readonly object _pendingContentGate = new();
@@ -72,9 +74,11 @@ internal sealed class EncoderOsdService : IDisposable
         _shortcutHoldTimer.Tick += OnShortcutHold;
         _audioRefreshTimer.Tick += OnAudioRefresh;
         _rfCoverageTimer.Tick += OnRfCoverageTimer;
+        _sdrDataAlertTimer.Tick += OnSdrDataAlertTimer;
         UpdateSpectrumGain();
         UpdateAudioDevice();
         UpdateSdrConfiguration();
+        UpdateSdrDataAlert();
         _sdr.SetTransmitting(_model.IsTransmitting);
     }
 
@@ -454,6 +458,7 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrAbsoluteFrequencyScale))
         {
             UpdateSdrConfiguration();
+            UpdateSdrDataAlert();
             EnqueueRfPresentation();
         }
 
@@ -579,8 +584,32 @@ internal sealed class EncoderOsdService : IDisposable
             _pendingHdmiWaterfallTimestamp = 0;
         }
         if (!_disposed)
+        {
             _model.SubmitExternalWaterfallFrame(frame, _sdr.Levels, receivedTimestamp);
+            if (_model.SdrDataAlertActive)
+                UpdateSdrDataAlert();
+        }
     }
+
+    private void UpdateSdrDataAlert()
+    {
+        _sdrDataAlertTimer.Stop();
+        if (!_model.SdrSpectrumEnabled)
+        {
+            _model.SetSdrDataAlert(false);
+            return;
+        }
+
+        var remaining = SdrDataAlertTimeout - _sdr.GetTimeWithoutValidData();
+        _model.SetSdrDataAlert(remaining <= TimeSpan.Zero);
+        if (remaining > TimeSpan.Zero)
+        {
+            _sdrDataAlertTimer.Interval = remaining;
+            _sdrDataAlertTimer.Start();
+        }
+    }
+
+    private void OnSdrDataAlertTimer(object? sender, EventArgs e) => UpdateSdrDataAlert();
 
     private void SetRfVisible(bool visible, string? hideReason, bool prepareGeometry)
     {
@@ -870,6 +899,7 @@ internal sealed class EncoderOsdService : IDisposable
         _shortcutHoldTimer.Stop();
         _audioRefreshTimer.Stop();
         _rfCoverageTimer.Stop();
+        _sdrDataAlertTimer.Stop();
         if (_window is not null)
             Trace.TraceInformation("Encoder OSD window and spectrum component disposed.");
         _window?.Close();
