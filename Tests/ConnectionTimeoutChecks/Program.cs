@@ -2834,6 +2834,8 @@ if (args.Contains("--encoder-osd-lifecycle-only"))
     Assert(OperatingSystem.IsWindows(), "The OSD lifecycle check requires Windows.");
     AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
     var model = CreateIsolatedModel();
+    typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, false);
+    typeof(MainViewModel).GetField("_sdrDataTimeoutMilliseconds", PrivateInstance)!.SetValue(model, 5000);
     var assembly = typeof(MainViewModel).Assembly;
     var serviceType = assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
     var windowType = assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!;
@@ -2929,7 +2931,7 @@ if (args.Contains("--encoder-osd-lifecycle-only"))
             "Rapid value updates repeated native show/hide, style writes or positioning.");
         Show(Content(51, isTuning: true));
         Assert(shows == 1 && hides == 0 && window.Height == 244 && !rf.IsVisible,
-            "Switching to tuning reopened the window or displayed unavailable RF data.");
+            $"Switching to tuning reopened the window or displayed unavailable RF data: shows={shows}, hides={hides}, height={window.Height}, rf={rf.IsVisible}.");
         Data();
         serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
         Assert(!rf.IsVisible && rfTimer.IsEnabled,
