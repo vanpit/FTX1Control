@@ -100,9 +100,13 @@ if (args.Contains("--cat-only")) goto CatChecks;
         "S-meter should not change the default status panel.");
     Assert(sMeter.GetValue(snapshot with { SMeter = "S5" }).Text == "S5"
         && sMeter.GetValue(snapshot with { SMeter = "S9" }).Text == "S9"
-        && sMeter.GetValue(snapshot with { SMeter = "S9+10 dB" }).Text == "10DB"
-        && sMeter.GetValue(snapshot with { SMeter = "S9+60 dB" }).Text == "60DB",
-        "S-meter status text did not preserve the existing reading.");
+        && sMeter.GetValue(snapshot with { SMeter = "S9+1 dB" }).Text == "+1DB"
+        && sMeter.GetValue(snapshot with { SMeter = "S9+5 dB" }).Text == "+5DB"
+        && sMeter.GetValue(snapshot with { SMeter = "S9+10 dB" }).Text == "+10DB"
+        && sMeter.GetValue(snapshot with { SMeter = "S9+20 dB" }).Text == "+20DB"
+        && sMeter.GetValue(snapshot with { SMeter = "S9+40 dB" }).Text == "+40DB"
+        && sMeter.GetValue(snapshot with { SMeter = "S9+60 dB" }).Text == "+60DB",
+        "S-meter status text has an incorrect format.");
     Assert(sMeter.GetValue(snapshot with { SMeter = null }).Text == "--"
         && !sMeter.GetValue(snapshot with { SMeter = null }).Available,
         "Unavailable S-meter data was not represented by --.");
@@ -113,11 +117,29 @@ if (args.Contains("--cat-only")) goto CatChecks;
     Assert(lowLayout.Valid && highLayout.Valid
         && lowLayout.Objects.Skip(2).SequenceEqual(highLayout.Objects.Skip(2)),
         "S-meter value changes moved the other status panel fields.");
-    var meterFrame = HdmiStatusPanelProtocol.CreateFrame(highLayout.Objects, true, 9);
+    var tenLayout = HdmiStatusPanelLayout.Calculate(settings, meterFields, snapshot with { SMeter = "S9+10 dB" });
+    Assert(tenLayout.Valid && tenLayout.Objects[1].Text == "+10DB",
+        "S-meter layout did not preserve the plus sign.");
+    var meterFrame = HdmiStatusPanelProtocol.CreateFrame(tenLayout.Objects, true, 9);
+    Assert(meterFrame[0] == 0 && meterFrame[^1] == 0
+        && meterFrame.AsSpan().IndexOf(new byte[] { 0x2B, 0x31, 0x30, 0x44, 0x42 }) >= 0,
+        "UART frame did not preserve the exact ASCII bytes for +10DB.");
     var meterDecoded = DecodeCobs(meterFrame.AsSpan(1, meterFrame.Length - 2));
-    Assert(Encoding.ASCII.GetString(meterDecoded).Contains("60DB")
-        && !Encoding.ASCII.GetString(meterDecoded).Contains("+60DB"),
-        "S-meter value was not encoded in the status panel frame.");
+    var meterObjectOffset = 6 + 4 + 27;
+    Assert(meterDecoded[meterObjectOffset] == 1 && meterDecoded[meterObjectOffset + 10] == 5
+        && meterDecoded.AsSpan(meterObjectOffset + 11, 5)
+            .SequenceEqual(new byte[] { 0x2B, 0x31, 0x30, 0x44, 0x42 }),
+        "Decoded S-meter object did not contain exactly +10DB in ASCII.");
+    var meterCrc = FpgaSpectrumProtocol.CalculateCrc16(meterDecoded.AsSpan(0, meterDecoded.Length - 2));
+    Assert(meterDecoded[^2] == (byte)meterCrc && meterDecoded[^1] == (byte)(meterCrc >> 8),
+        "S-meter status panel frame CRC was invalid.");
+
+    var narrowFields = new[] { sMeter, fields[1], fields[1], fields[1] };
+    var narrowLow = HdmiStatusPanelLayout.Calculate(settings, narrowFields, snapshot with { SMeter = "S5" });
+    var narrowHigh = HdmiStatusPanelLayout.Calculate(settings, narrowFields, snapshot with { SMeter = "S9+60 dB" });
+    Assert(narrowLow.Valid && narrowHigh.Valid && narrowLow.ValueScale == 6
+        && narrowLow.ValueScale == narrowHigh.ValueScale,
+        "S-meter auto scaling did not reserve space for the longest reading.");
 
     var window = new HdmiStatusSMeterPeakWindow();
     var second = Stopwatch.Frequency;
@@ -140,6 +162,12 @@ if (args.Contains("--cat-only")) goto CatChecks;
     window.Observe(42, start + 4 * second);
     window.Clear();
     Assert(window.Peak is null, "S-meter peak survived clearing.");
+}
+
+if (args.Contains("--status-panel-only"))
+{
+    Console.WriteLine("Status panel checks passed.");
+    return;
 }
 
 static async Task WaitFor(Func<bool> condition)

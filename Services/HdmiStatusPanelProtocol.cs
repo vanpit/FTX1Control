@@ -142,7 +142,7 @@ internal static class HdmiStatusPanelCatalog
         new("mode", "Mode", "MODE", "MODE", 3,
             s => new(s.Mode is { Length: > 0 } text ? text : "--", s.Mode is not null, null,
                 HdmiStatusColor.Green)),
-        new("s-meter", "S-METER", "S-METER", "S-METER", 4,
+        new("s-meter", "S-METER", "S-METER", "S-METER", 5,
             s => new(FormatSMeterReading(s.SMeter), s.SMeter is not null)),
         new("dnr", "Digital noise reduction", "DNR", "DNR", 2,
             s => s.DnrEnabled ? new(s.DnrLevel is int level ? level.ToString(CultureInfo.InvariantCulture) : "--",
@@ -198,7 +198,7 @@ internal static class HdmiStatusPanelCatalog
     {
         null or "--" => "--",
         _ when reading.StartsWith("S9+", StringComparison.Ordinal) =>
-            reading[3..].Replace(" ", string.Empty).ToUpperInvariant(),
+            reading[2..].Replace(" ", string.Empty).ToUpperInvariant(),
         _ => reading
     };
 }
@@ -273,7 +273,7 @@ internal static class HdmiStatusPanelLayout
                             ? GetAutoLabel(field, candidateLabel, candidateValue)
                             : field.FullLabel;
                         var value = field.Id == "s-meter"
-                            ? "60DB"
+                            ? "+60DB"
                             : NormalizeValue(field.GetValue(snapshot).Text);
                         var labelWidth = 6 * candidateLabel * label.Length;
                         var valueWidth = 6 * candidateValue * value.Length;

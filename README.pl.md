@@ -226,7 +226,7 @@ W **Ustawienia → Wyświetlacz FPGA → Panel statusu** włącz panel i wybierz
 **S-METER** w jednej z list pól (w razie potrzeby zwiększ liczbę pól).
 Wskazanie dotyczy VFO wybranego w ramce strojenia i pokazuje najwyższy odczyt
 z ostatnich dwóch sekund; podczas nadawania lub braku danych pokazuje `--`.
-Wartości powyżej S9 używają zapisu `10DB`,
+Wartości powyżej S9 używają zapisu `+10DB`,
 ponieważ czcionka FPGA nie obsługuje małych liter. Panel wymaga 3000000 baud.
 W tych samych ustawieniach można wybrać osobne kolory początkowych liter,
 cyfr i końcowych liter znaku wywoławczego oraz kolor tekstu częstotliwości.
