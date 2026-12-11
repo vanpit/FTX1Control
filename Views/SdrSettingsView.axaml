@@ -51,13 +51,6 @@
                     <ComboBoxItem Content="{DynamicResource SsbMeanPower}" />
                 </ComboBox>
             </Grid>
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="{DynamicResource SsbAlgorithm}" VerticalAlignment="Center" />
-                <ComboBox x:Name="SdrSsbAlgorithmInput" Grid.Column="1" SelectedIndex="{Binding SdrSsbAlgorithmIndex, Mode=TwoWay}">
-                    <ComboBoxItem Content="{DynamicResource SsbAlgorithmTemplate}" />
-                    <ComboBoxItem Content="{DynamicResource SsbAlgorithmEdgeShape}" />
-                </ComboBox>
-            </Grid>
             <TextBlock Text="{DynamicResource SsbEdgeAlgorithmHint}" TextWrapping="Wrap" Classes="settings-hint" />
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                 <TextBlock Text="{DynamicResource SsbHistorySeconds}" VerticalAlignment="Center" />
@@ -111,6 +104,17 @@
                                Value="{Binding SdrSsbCarrierOffsetHz, Mode=TwoWay}" />
             </Grid>
             <TextBlock Text="{DynamicResource SsbCarrierOffsetHint}" TextWrapping="Wrap" Classes="settings-hint" />
+            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                <TextBlock Text="{DynamicResource SsbFrequencyRaster}" VerticalAlignment="Center" />
+                <ComboBox x:Name="SdrSsbFrequencyRasterInput" Grid.Column="1" HorizontalAlignment="Stretch"
+                          SelectedIndex="{Binding SdrSsbFrequencyRasterIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="50 Hz" />
+                    <ComboBoxItem Content="100 Hz" />
+                    <ComboBoxItem Content="200 Hz" />
+                    <ComboBoxItem Content="500 Hz" />
+                    <ComboBoxItem Content="1000 Hz" />
+                </ComboBox>
+            </Grid>
             <CheckBox x:Name="SdrSsbDiagnosticsCheckBox" Content="{DynamicResource SsbDiagnosticsEnabled}"
                       IsChecked="{Binding SdrSsbDiagnosticsEnabled, Mode=TwoWay}" />
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">

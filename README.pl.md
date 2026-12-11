@@ -224,14 +224,16 @@ mogą zawierać pominięcia i fałszywe detekcje oraz wymagają sprawdzenia na
 rzeczywistych transmisjach. Wskazania zależą również od zgodności skali RF SDR.
 
 Domyślnie wybrany jest algorytm **Krawędź i kształt**; dotychczasowe
-**Dopasowanie wzorca** pozostaje dostępne do porównania. Nowy algorytm wygładza
+Detektor **Krawędź i kształt** wygładza
 zagregowane widmo (domyślnie 200 Hz), wyszukuje narastające krawędzie na rastrze
 nośnej 100 Hz, korzystając ze skal gradientu 100/200/400 Hz, i ocenia trend
 energii w początkowej, środkowej i dalszej części pasma, zajętość, asymetrię
 krawędzi oraz miękkie kary za przecieki. Sprawdza nominalne szerokości 2500–3500
 Hz. Nośna jest szacowana jako krawędź minus skonfigurowany offset dla USB lub
-plus dla LSB; domyślny offset to 300 Hz. Parametry można zmieniać bez restartu
-lub przywrócić domyślne. Sam gradient nie wystarcza do akceptacji; kryteria
+plus dla LSB; domyślny offset to 0 Hz. Wynik nośnej można wyświetlać i stroić
+na rastrze 50, 100, 200, 500 lub 1000 Hz (domyślnie 100 Hz), niezależnie od
+rozdzielczości DSP. Parametry można zmieniać bez restartu lub przywrócić domyślne.
+Sam gradient nie wystarcza do akceptacji; kryteria
 kształtu odrzucają m.in. CW i widma symetryczne. Heurystyczny wynik nie jest
 prawdopodobieństwem, a sąsiednie/nakładające się stacje oraz szerokie przecieki
 mogą pozostać niejednoznaczne.

@@ -7438,14 +7438,13 @@ if (args.Contains("--sdr-settings-only"))
         && (double)oldSettings.GetType().GetProperty("SsbHistorySeconds")!.GetValue(oldSettings)! == 3
         && (double)oldSettings.GetType().GetProperty("SsbHoldSeconds")!.GetValue(oldSettings)! == 5
         && !(bool)oldSettings.GetType().GetProperty("SsbDiagnosticsEnabled")!.GetValue(oldSettings)!
-        && oldSettings.GetType().GetProperty("SsbAlgorithm")!.GetValue(oldSettings)!.ToString() == "EdgeShape"
         && (double)oldSettings.GetType().GetProperty("SsbMinimumBandwidthHz")!.GetValue(oldSettings)! == 2500
         && (double)oldSettings.GetType().GetProperty("SsbMaximumBandwidthHz")!.GetValue(oldSettings)! == 3500
         && (double)oldSettings.GetType().GetProperty("SsbSmoothingHz")!.GetValue(oldSettings)! == 200
         && (double)oldSettings.GetType().GetProperty("SsbMinimumEdgeProminenceDb")!.GetValue(oldSettings)! == 3
         && (double)oldSettings.GetType().GetProperty("SsbRequiredAsymmetryDb")!.GetValue(oldSettings)! == 2
         && (double)oldSettings.GetType().GetProperty("SsbLeakageTolerancePercent")!.GetValue(oldSettings)! == 60
-        && (double)oldSettings.GetType().GetProperty("SsbCarrierOffsetHz")!.GetValue(oldSettings)! == 300
+        && (double)oldSettings.GetType().GetProperty("SsbCarrierOffsetHz")!.GetValue(oldSettings)! == 0
         && oldSettings.GetType().GetProperty("SsbDiagnosticView")!.GetValue(oldSettings)!.ToString() == "MatchScore",
         "Existing SDR settings did not retain the default SSB detection settings.");
     typeof(MainViewModel).GetField("_sdrSpectrumSettingsStore", PrivateInstance)!
@@ -7496,7 +7495,6 @@ if (args.Contains("--sdr-settings-only"))
         sdr.FindControl<NumericUpDown>("SdrSsbHistoryInput")!.Value = 1.5m;
         sdr.FindControl<NumericUpDown>("SdrSsbHoldInput")!.Value = 12m;
         sdr.FindControl<CheckBox>("SdrSsbDiagnosticsCheckBox")!.IsChecked = true;
-        sdr.FindControl<ComboBox>("SdrSsbAlgorithmInput")!.SelectedIndex = 0;
         sdr.FindControl<NumericUpDown>("SdrSsbMinimumBandwidthInput")!.Value = 3000m;
         sdr.FindControl<NumericUpDown>("SdrSsbMaximumBandwidthInput")!.Value = 3200m;
         sdr.FindControl<NumericUpDown>("SdrSsbSmoothingInput")!.Value = 400m;
@@ -7519,7 +7517,7 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrSsbDetectionEnabled && model.SdrSsbDetectionSensitivity == 72
             && model.SdrSsbAggregationIndex == 4 && model.SdrSsbHistorySeconds == 1.5
             && model.SdrSsbHoldSeconds == 12 && model.SdrSsbDiagnosticsEnabled
-            && model.SdrSsbAlgorithmIndex == 0 && model.SdrSsbMinimumBandwidthHz == 3000
+            && model.SdrSsbMinimumBandwidthHz == 3000
             && model.SdrSsbMaximumBandwidthHz == 3200 && model.SdrSsbSmoothingHz == 400
             && model.SdrSsbMinimumEdgeProminenceDb == 4.5 && model.SdrSsbRequiredAsymmetryDb == 3
             && model.SdrSsbLeakageTolerancePercent == 75 && model.SdrSsbCarrierOffsetHz == 425
@@ -7532,7 +7530,6 @@ if (args.Contains("--sdr-settings-only"))
                 && saved.RootElement.GetProperty("SsbHistorySeconds").GetDouble() == 1.5
                 && saved.RootElement.GetProperty("SsbHoldSeconds").GetDouble() == 12
                 && saved.RootElement.GetProperty("SsbDiagnosticsEnabled").GetBoolean()
-                && saved.RootElement.GetProperty("SsbAlgorithm").GetInt32() == 0
                 && saved.RootElement.GetProperty("SsbMinimumBandwidthHz").GetDouble() == 3000
                 && saved.RootElement.GetProperty("SsbMaximumBandwidthHz").GetDouble() == 3200
                 && saved.RootElement.GetProperty("SsbSmoothingHz").GetDouble() == 400
@@ -7549,7 +7546,6 @@ if (args.Contains("--sdr-settings-only"))
             && (double)loadedSettings.GetType().GetProperty("SsbHistorySeconds")!.GetValue(loadedSettings)! == 1.5
             && (double)loadedSettings.GetType().GetProperty("SsbHoldSeconds")!.GetValue(loadedSettings)! == 12
             && (bool)loadedSettings.GetType().GetProperty("SsbDiagnosticsEnabled")!.GetValue(loadedSettings)!
-            && loadedSettings.GetType().GetProperty("SsbAlgorithm")!.GetValue(loadedSettings)!.ToString() == "TemplateMatching"
             && (double)loadedSettings.GetType().GetProperty("SsbMinimumBandwidthHz")!.GetValue(loadedSettings)! == 3000
             && (double)loadedSettings.GetType().GetProperty("SsbMaximumBandwidthHz")!.GetValue(loadedSettings)! == 3200
             && (double)loadedSettings.GetType().GetProperty("SsbSmoothingHz")!.GetValue(loadedSettings)! == 400
@@ -7561,10 +7557,10 @@ if (args.Contains("--sdr-settings-only"))
             "SSB detection settings were not restored.");
         sdr.FindControl<Button>("SdrSsbRestoreDefaultsButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
-        Assert(model.SdrSsbAlgorithmIndex == 1 && model.SdrSsbMinimumBandwidthHz == 2500
+        Assert(model.SdrSsbMinimumBandwidthHz == 2500
             && model.SdrSsbMaximumBandwidthHz == 3500 && model.SdrSsbSmoothingHz == 200
             && model.SdrSsbMinimumEdgeProminenceDb == 3 && model.SdrSsbRequiredAsymmetryDb == 2
-            && model.SdrSsbLeakageTolerancePercent == 60 && model.SdrSsbCarrierOffsetHz == 300
+            && model.SdrSsbLeakageTolerancePercent == 60 && model.SdrSsbCarrierOffsetHz == 0
             && model.SdrSsbDiagnosticViewIndex == 2 && model.SdrSsbHistorySeconds == 3
             && model.SdrSsbHoldSeconds == 5 && model.SdrSsbAggregationIndex == 2
             && model.SdrSsbDetectionSensitivity == 50,
@@ -7600,6 +7596,137 @@ if (args.Contains("--sdr-settings-only"))
         if (Directory.Exists(directory))
             Directory.Delete(directory);
     }
+    return;
+}
+
+if (args.Contains("--ssb-seek-divider-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var path = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "encoder.json");
+    var type = typeof(MainViewModel);
+    var storeType = type.Assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!;
+    var model = CreateModelWithStores(null, Activator.CreateInstance(storeType, path)!);
+    var actionType = type.GetNestedType("EncoderAction", BindingFlags.NonPublic)!;
+    var normal = Enum.Parse(actionType, "Normal");
+    var seek = Enum.Parse(actionType, "SsbSeek");
+    var apply = type.GetMethod("ApplyEncoderDividerAtTimestamp", PrivateInstance)!;
+    var reset = type.GetMethod("ResetEncoderMotionAccumulator", PrivateInstance)!;
+    var input = type.GetMethod("OnEncoderInputAtTimestamp", PrivateInstance)!;
+    var requested = type.GetMethod("GetRequestedFrequency", PrivateInstance)!;
+    var catGate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+    long time = Stopwatch.Frequency * 10;
+    int[] Steps(object action, int[] pulses, int multiplier = 1)
+    {
+        reset.Invoke(model, null);
+        return pulses.Select(pulse =>
+            (int)apply.Invoke(model, new object?[] { pulse, multiplier, action, null, ++time })!).ToArray();
+    }
+    int Frequency() => (int)requested.Invoke(model, new object[] { 0 })!;
+    void Turn(int pulses, bool modifier) =>
+        input.Invoke(model, new object[] { pulses, 1, ++time, false, false, false, false, modifier });
+    try
+    {
+        model.EncoderAutoCenterEnabled = false;
+        model.EncoderResolutionDivider = 3;
+        foreach (var divider in new[] { 4, 8 })
+        {
+            model.TuningEncoderDivider = divider;
+            int[] pulses = [1, 1, 2, -1, -3, -divider, divider * 3, -divider * 2];
+            var tuningSteps = Steps(normal, pulses);
+            var seekSteps = Steps(seek, pulses);
+            Assert(tuningSteps.SequenceEqual(seekSteps) && tuningSteps.Sum() == seekSteps.Sum(),
+                $"SSB SEEK did not match normal tuning with divider {divider}.");
+            Assert(Steps(normal, pulses, 3).SequenceEqual(Steps(seek, pulses, 3)),
+                "SSB SEEK did not apply accelerated pulses like normal tuning.");
+        }
+
+        model.TuningEncoderDivider = 4;
+        Assert(Steps(seek, [3, -2, -4, -1, 8]).SequenceEqual(new[] { 0, 0, 0, -1, 2 }),
+            "SSB SEEK did not retain signed partial pulses across a direction change.");
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        model.SdrSpectrumEnabled = true;
+        model.SdrSsbDetectionEnabled = true;
+        type.GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+        type.GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
+        var assignment = model.EncoderModifierAssignments[5];
+        var modifiersType = type.Assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
+        typeof(EncoderModifierAssignmentViewModel).GetMethod("UpdateCandidate", PrivateInstance)!
+            .Invoke(assignment, new[] { Enum.Parse(modifiersType, "Windows") });
+        typeof(EncoderModifierAssignmentViewModel).GetMethod("Assign", PrivateInstance)!.Invoke(assignment, null);
+        Assert(!model.HasEncoderModifiersError, "SSB SEEK modifier could not be assigned.");
+        int resolverCalls = 0;
+        long? Resolve(long frequency, bool right, char? mode)
+        {
+            resolverCalls++;
+            var next = frequency + (right ? 1_000 : -1_000);
+            return next is >= 7_095_000 and <= 7_105_000 ? next : null;
+        }
+        type.GetMethod("SetSsbSeekResolver", PrivateInstance)!
+            .Invoke(model, new object[] { (Func<long, bool, char?, long?>)Resolve });
+        catGate.Wait();
+        try
+        {
+            Turn(3, false);
+            Turn(1, true);
+            Assert(resolverCalls == 0 && Frequency() == 7_100_000,
+                "Activating SSB SEEK reused normal tuning pulses.");
+            Turn(3, true);
+            Assert(resolverCalls == 1 && Frequency() == 7_101_000,
+                "SSB SEEK did not wait for a complete logical step.");
+            Turn(12, true);
+            Assert(resolverCalls == 4 && Frequency() == 7_104_000,
+                "A fast encoder event did not advance once per logical step.");
+            Turn(-8, true);
+            Assert(resolverCalls == 6 && Frequency() == 7_102_000,
+                "Reverse fast encoder motion did not move by two transmissions.");
+            Turn(3, true);
+            Turn(1, false);
+            Assert(resolverCalls == 6 && Frequency() == 7_102_000,
+                "Releasing SSB SEEK reused its partial pulses.");
+            Turn(3, false);
+            Assert(Frequency() != 7_102_000, "Normal tuning did not resume after releasing SSB SEEK.");
+            var beforeSeek = Frequency();
+            Turn(3, true);
+            Assert(resolverCalls == 6 && Frequency() == beforeSeek,
+                "Reactivating SSB SEEK reused normal tuning pulses.");
+            Turn(1, true);
+            Assert(resolverCalls == 7 && Frequency() == beforeSeek + 1_000,
+                "Reactivated SSB SEEK did not advance after four fresh pulses.");
+
+            model.TuningEncoderDivider = 8;
+            var beforeChange = Frequency();
+            Turn(7, true);
+            Assert(resolverCalls == 7 && Frequency() == beforeChange,
+                "The changed tuning divider did not apply to SSB SEEK.");
+            Turn(1, true);
+            Assert(resolverCalls == 8 && Frequency() == beforeChange + 1_000,
+                "SSB SEEK did not advance after the changed divider was reached.");
+            model.SdrSsbFrequencyRasterHz = 1000;
+            model.EncoderNormalStepHz = "1000";
+            model.SaveEncoderTuningSettingsCommand.Execute(null);
+            var beforeReverse = Frequency();
+            Turn(-7, true);
+            Assert(resolverCalls == 8 && Frequency() == beforeReverse,
+                "Frequency step or SSB raster changed the SEEK pulse threshold.");
+            Turn(-1, true);
+            Assert(resolverCalls == 9 && Frequency() == beforeReverse - 1_000,
+                "SSB SEEK did not use the unchanged divider after step and raster changes.");
+        }
+        finally
+        {
+            catGate.Release();
+        }
+    }
+    finally
+    {
+        model.Dispose();
+        if (File.Exists(path)) File.Delete(path);
+        var directory = Path.GetDirectoryName(path)!;
+        if (Directory.Exists(directory)) Directory.Delete(directory);
+    }
+    Console.WriteLine("SSB SEEK encoder divider checks passed.");
     return;
 }
 

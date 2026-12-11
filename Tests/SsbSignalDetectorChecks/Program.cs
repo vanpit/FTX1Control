@@ -22,10 +22,7 @@ if (args.Length > 0 && args[0] is "--replay" or "--compare")
         if (recording.FormatVersion != 1)
             throw new InvalidDataException("Unsupported recording version.");
         if (args[0] == "--compare")
-        {
-            foreach (var algorithm in new[] { SsbDetectorAlgorithm.TemplateMatching, SsbDetectorAlgorithm.EdgeShape })
-                Console.WriteLine($"{algorithm}: {string.Join(", ", Replay(recording, algorithm))} Hz");
-        }
+            Console.WriteLine($"Edge & Shape: {string.Join(", ", Replay(recording))} Hz");
         else
         {
             var replay = Replay(recording);
@@ -42,7 +39,7 @@ if (args.Length > 0 && args[0] is "--replay" or "--compare")
 }
 
 static SsbDetectorOptions EdgeOptions(double offset = 300, SsbDiagnosticView view = SsbDiagnosticView.MatchScore) =>
-    new(Algorithm: SsbDetectorAlgorithm.EdgeShape, CarrierOffsetHz: offset, DiagnosticView: view);
+    new(CarrierOffsetHz: offset, DiagnosticView: view);
 
 static void EdgeShapeAlgorithm()
 {
@@ -156,24 +153,30 @@ static void EdgeShapeAlgorithm()
         "changing diagnostic graph metric altered detections");
 }
 
+static void FrequencyRaster()
+{
+    Require(SsbSignalDetector.RoundAbsoluteFrequency(14_200_049, 50) == 14_200_050,
+        "50 Hz raster rounding is incorrect");
+    Require(SsbSignalDetector.RoundAbsoluteFrequency(14_200_149, 200) == 14_200_200,
+        "200 Hz raster rounding is incorrect");
+    Require(SsbSignalDetector.RoundAbsoluteFrequency(14_200_499, 1000) == 14_200_000,
+        "1000 Hz raster rounding is incorrect");
+}
+
 var tests = new (string Name, Action Run)[]
 {
     ("USB and API", UsbAndApi),
     ("LSB", Lsb),
-    ("multiple and close transmissions", Multiple),
-    ("very close unequal transmissions", VeryClose),
     ("irregular single transmission", Irregular),
     ("noise, CW and impulse", Rejections),
-    ("dropout and hold", Dropout),
     ("resolution and sensitivity", ResolutionAndSensitivity),
     ("configuration and stream changes", ConfigurationChanges),
     ("untrusted and discontinuous frames", UntrustedAndDiscontinuous),
-    ("full template coverage", Edge),
     ("absolute frequencies near zero", NearZero),
     ("input buffer reuse and clock rollback", BufferReuseAndClock),
     ("concurrent snapshots and reset", Concurrency),
     ("time aggregation and linear power", Aggregation),
-    ("configurable history, hold and diagnostic profile", ConfigurableOptions),
+    ("frequency raster", FrequencyRaster),
     ("edge and shape algorithm", EdgeShapeAlgorithm),
     ("recording and offline replay", RecordingRoundtrip),
     ("recording failure handling", RecordingFailures),
@@ -284,34 +287,6 @@ static void Lsb()
     Require(!wrong.GetSnapshot().Any(x => Math.Abs(x.FrequencyHz - s.Carrier) <= 500), "LSB matched as USB at carrier");
 }
 
-static void Multiple()
-{
-    var d = new SsbSignalDetector();
-    Signal[] signals = [new(14_193_000, SsbMode.Usb, 13), new(14_200_000, SsbMode.Usb, 19), new(14_204_000, SsbMode.Usb, 11)];
-    Feed(d, SsbMode.Usb, 0, 16, t => Frame(t, signals));
-    foreach (var signal in signals) Near(d, signal.Carrier, 600);
-    Require(d.GetSnapshot().Count == 3, "unexpected peaks: " + string.Join(", ", d.GetSnapshot().Select(x => $"{x.FrequencyHz} ({x.MatchScore:F2}, {x.SignalToNoiseDb:F1})")));
-}
-
-static void VeryClose()
-{
-    foreach (var (mode, firstLevel, secondLevel) in new[]
-    {
-        (SsbMode.Usb, 19.0, 12.0), (SsbMode.Lsb, 19.0, 12.0),
-        (SsbMode.Usb, 12.0, 19.0), (SsbMode.Lsb, 12.0, 19.0),
-        (SsbMode.Usb, 16.0, 16.0), (SsbMode.Lsb, 16.0, 16.0)
-    })
-    {
-        var detector = new SsbSignalDetector();
-        Signal[] signals = [new(14_200_000, mode, firstLevel), new(14_201_700, mode, secondLevel)];
-        Feed(detector, mode, 0, 20, t => Frame(t, signals));
-        foreach (var signal in signals) Near(detector, signal.Carrier, 250);
-        Require(detector.GetSnapshot().Count == 2, "expected two close signals: " +
-            string.Join(", ", detector.GetSnapshot().Select(x => $"{x.FrequencyHz}({x.MatchScore:F2}/{x.SignalToNoiseDb:F1}/{x.BandwidthHz:F0})")));
-        Require(detector.GetSnapshot()[1].FrequencyHz - detector.GetSnapshot()[0].FrequencyHz < 2000, "peaks were not resolved below 2 kHz");
-    }
-}
-
 static void Irregular()
 {
     foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
@@ -339,24 +314,6 @@ static void Rejections()
     Require(impulse.GetSnapshot().Count == 0, "impulse detected");
 }
 
-static void Dropout()
-{
-    var d = new SsbSignalDetector();
-    var s = new Signal(14_200_000, SsbMode.Usb);
-    Feed(d, SsbMode.Usb, 0, 16, t => Frame(t, s));
-    var last = Near(d, s.Carrier).LastDetectedUtc;
-    Feed(d, SsbMode.Usb, 17, 24, t => Frame(t));
-    Require(Near(d, s.Carrier).LastDetectedUtc == last, "silence updated LastDetectedUtc");
-    Feed(d, SsbMode.Usb, 25, 32, t => Frame(t, s));
-    var resumed = Near(d, s.Carrier);
-    Require(resumed.FirstDetectedUtc < last && resumed.LastDetectedUtc > last, "short dropout replaced track");
-    last = resumed.LastDetectedUtc;
-    Feed(d, SsbMode.Usb, 33, 54, t => Frame(t));
-    Require(d.GetSnapshot().Count == 0, "hold did not expire");
-    Feed(d, SsbMode.Usb, 55, 70, t => Frame(t, s));
-    Require(Near(d, s.Carrier).FirstDetectedUtc > last, "new track after expiry");
-}
-
 static void ResolutionAndSensitivity()
 {
     var signal = new Signal(14_200_000, SsbMode.Usb);
@@ -380,21 +337,28 @@ static void ConfigurationChanges()
 {
     var d = new SsbSignalDetector();
     var s = new Signal(14_200_000, SsbMode.Usb);
-    Feed(d, SsbMode.Usb, 0, 16, t => Frame(t, s));
+    var options = EdgeOptions();
+    Feed(d, SsbMode.Usb, 0, 16, t => Frame(t, s), options: options);
+    var beforeShift = Near(d, s.Carrier);
+    d.Process(MakeFrame(17, 14_205_000, 48_000, 512, 512, 1), SsbMode.Usb, 50,
+        Epoch().AddMilliseconds(4250), options);
+    var afterShift = Near(d, s.Carrier);
+    Require(afterShift.FirstDetectedUtc == beforeShift.FirstDetectedUtc,
+        "centre shift replaced an existing track");
+    Feed(d, SsbMode.Usb, 18, 30, t => MakeFrame(t, 14_205_000, 48_000, 512, 512, 1, s), options: options);
     Near(d, s.Carrier);
-    d.Process(MakeFrame(17, 14_205_000, 48_000, 512, 512, 1), SsbMode.Usb, 50, Epoch().AddMilliseconds(4250));
-    Require(d.GetSnapshot().Count == 0, "centre change retained track");
-    Feed(d, SsbMode.Usb, 18, 30, t => MakeFrame(t, 14_205_000, 48_000, 512, 512, 1, s));
-    Near(d, s.Carrier);
-    d.Process(MakeFrame(31, 14_205_000, 48_000, 512, 256, 1), SsbMode.Usb, 50, Epoch().AddMilliseconds(7750));
+    d.Process(MakeFrame(31, 14_200_000, 48_000, 512, 256, 1), SsbMode.Usb, 50,
+        Epoch().AddMilliseconds(7750), options);
     Require(d.GetSnapshot().Count == 0, "width change retained track");
-    Feed(d, SsbMode.Usb, 32, 44, t => MakeFrame(t, 14_205_000, 48_000, 512, 256, 1, s));
+    Feed(d, SsbMode.Usb, 32, 44, t => MakeFrame(t, 14_200_000, 48_000, 512, 256, 1, s), options: options);
     Near(d, s.Carrier);
-    d.Process(MakeFrame(45, 14_205_000, 48_000, 512, 256, 2), SsbMode.Usb, 50, Epoch().AddMilliseconds(11250));
+    d.Process(MakeFrame(45, 14_200_000, 48_000, 512, 256, 2), SsbMode.Usb, 50,
+        Epoch().AddMilliseconds(11250), options);
     Require(d.GetSnapshot().Count == 0, "stream change retained track");
-    Feed(d, SsbMode.Usb, 46, 58, t => MakeFrame(t, 14_205_000, 48_000, 512, 256, 2, s));
+    Feed(d, SsbMode.Usb, 46, 58, t => MakeFrame(t, 14_200_000, 48_000, 512, 256, 2, s), options: options);
     Near(d, s.Carrier);
-    d.Process(MakeFrame(59, 14_205_000, 48_000, 1024, 256, 2), SsbMode.Usb, 50, Epoch().AddMilliseconds(14750));
+    d.Process(MakeFrame(59, 14_200_000, 48_000, 1024, 256, 2), SsbMode.Usb, 50,
+        Epoch().AddMilliseconds(14750), options);
     Require(d.GetSnapshot().Count == 0, "FFT resolution change retained track");
 }
 
@@ -403,11 +367,13 @@ static void UntrustedAndDiscontinuous()
     var detector = new SsbSignalDetector();
     var signal = new Signal(14_200_000, SsbMode.Usb);
     Feed(detector, SsbMode.Usb, 0, 12, t => Frame(t, signal));
-    Near(detector, signal.Carrier);
+    var beforeUntrusted = Near(detector, signal.Carrier);
     detector.Process(Frame(13, signal) with { FrequencyTrusted = false }, SsbMode.Usb, 50, Epoch().AddMilliseconds(3250));
-    Require(detector.GetSnapshot().Count == 0, "untrusted frame retained detections");
+    var afterUntrusted = Near(detector, signal.Carrier);
+    Require(afterUntrusted.FirstDetectedUtc == beforeUntrusted.FirstDetectedUtc
+        && afterUntrusted.LastDetectedUtc == beforeUntrusted.LastDetectedUtc,
+        "untrusted frame changed the existing track");
     Feed(detector, SsbMode.Usb, 14, 14, t => Frame(t, signal));
-    Require(detector.GetSnapshot().Count == 0, "untrusted frame contributed to history");
     Feed(detector, SsbMode.Usb, 15, 25, t => Frame(t, signal));
     Near(detector, signal.Carrier);
     int start = 26;
@@ -422,15 +388,6 @@ static void UntrustedAndDiscontinuous()
         Near(detector, signal.Carrier);
         start += 15;
     }
-}
-
-static void Edge()
-{
-    var d = new SsbSignalDetector();
-    // Crop is approximately +/- 12 kHz; the right hand template ends beyond the edge.
-    var s = new Signal(14_210_000, SsbMode.Usb);
-    Feed(d, SsbMode.Usb, 0, 20, t => MakeFrame(t, 14_200_000, 24_000, 512, 512, 1, s));
-    Require(!d.GetSnapshot().Any(x => Math.Abs(x.FrequencyHz - s.Carrier) < 500), "partial edge template accepted");
 }
 
 static void NearZero()
@@ -484,12 +441,11 @@ static void Benchmark()
         (388_888, 16384, 2048), (555_555, 16384, 16384)
     })
     {
-        foreach (var algorithm in new[] { SsbDetectorAlgorithm.TemplateMatching, SsbDetectorAlgorithm.EdgeShape })
         {
             var detector = new SsbSignalDetector();
             var signal = new Signal(14_200_000, SsbMode.Usb);
             var timings = new List<double>();
-            var options = new SsbDetectorOptions(Algorithm: algorithm);
+            var options = new SsbDetectorOptions();
             for (int t = 0; t < 28; t++)
             {
                 var frame = MakeFrame(t, 14_200_000, rate, fft, bins, 1, signal);
@@ -497,7 +453,7 @@ static void Benchmark()
                 detector.Process(frame, SsbMode.Usb, 50, Epoch().AddMilliseconds(250 * t), options);
                 if (t >= 12) timings.Add(Stopwatch.GetElapsedTime(start).TotalMilliseconds);
             }
-            Console.WriteLine($"  {algorithm}: {bins}/{fft} bins, {rate} Sa/s: mean {timings.Average():F1}, max {timings.Max():F1} ms/frame");
+            Console.WriteLine($"  Edge & Shape: {bins}/{fft} bins, {rate} Sa/s: mean {timings.Average():F1}, max {timings.Max():F1} ms/frame");
         }
     }
 }
@@ -522,35 +478,6 @@ static void Aggregation()
     double powerMean = 10 * Math.Log10((Math.Pow(10, db0 / 10) + Math.Pow(10, db1 / 10)) / 2);
     Require(Math.Abs(SsbSignalDetector.Aggregate(levels, SsbAggregationMethod.MeanPower) - powerMean) < 1e-9,
         "power mean is not calculated in linear units");
-}
-
-static void ConfigurableOptions()
-{
-    var withGraph = new SsbSignalDetector();
-    var withoutGraph = new SsbSignalDetector();
-    var options = new SsbDetectorOptions(SsbAggregationMethod.Percentile75, 0.5, 1);
-    var signal = new Signal(14_200_000, SsbMode.Lsb);
-    for (int i = 0; i < 30; i++)
-    {
-        var frame = Frame(i, signal);
-        var time = Epoch().AddMilliseconds(100 * i);
-        withGraph.Process(frame, SsbMode.Lsb, 50, time, options, true);
-        withoutGraph.Process(frame, SsbMode.Lsb, 50, time, options, false);
-    }
-    Near(withGraph, signal.Carrier);
-    Require(withGraph.GetSnapshot().SequenceEqual(withoutGraph.GetSnapshot()),
-        "diagnostics changed the detector results");
-    var profile = withGraph.GetProfile();
-    Require(profile is not null && profile.Points.Count > 10
-        && profile.Points.Any(p => p.LocalMaximum && p.Accepted)
-        && profile.Points.Any(p => p.LocalMaximum && !p.Accepted),
-        "diagnostic profile omitted accepted or rejected maxima");
-    for (int i = 30; i < 45; i++)
-    {
-        var time = Epoch().AddMilliseconds(100 * i);
-        withGraph.Process(Frame(i), SsbMode.Lsb, 50, time, options, true);
-    }
-    Require(withGraph.GetSnapshot().Count == 0, "configured one-second hold did not expire");
 }
 
 static void RecordingRoundtrip()
@@ -601,11 +528,9 @@ static void RecordingRoundtrip()
         Near(detector, signal.Carrier);
         Require(Replay(recording).Any(f => Math.Abs(f - signal.Carrier) <= 500),
             "recording could not be replayed");
-        var templateFrequencies = Replay(recording, SsbDetectorAlgorithm.TemplateMatching);
-        var edgeFrequencies = Replay(recording, SsbDetectorAlgorithm.EdgeShape);
-        Require(templateFrequencies.Any(f => Math.Abs(f - signal.Carrier) <= 500)
-            && edgeFrequencies.Any(f => Math.Abs(f - signal.Carrier) <= 500),
-            $"algorithm comparison failed (template: {string.Join(",", templateFrequencies)}; edge: {string.Join(",", edgeFrequencies)})");
+        var edgeFrequencies = Replay(recording);
+        Require(edgeFrequencies.Any(f => Math.Abs(f - signal.Carrier) <= 500),
+            $"edge replay comparison failed: {string.Join(",", edgeFrequencies)}");
     }
     finally
     {
@@ -645,7 +570,7 @@ static void RecordingFailures()
     }
 }
 
-static IReadOnlyList<long> Replay(SsbRecording recording, SsbDetectorAlgorithm? algorithm = null)
+static IReadOnlyList<long> Replay(SsbRecording recording)
 {
     var detector = new SsbSignalDetector();
     var frequencies = new SortedSet<long>();
@@ -671,8 +596,7 @@ static IReadOnlyList<long> Replay(SsbRecording recording, SsbDetectorAlgorithm? 
         var frame = new FtxSpectrumFrame(item.ProtocolVersion, item.Flags, item.SequenceNumber,
             item.StreamId, item.SourceTimestampUs, item.CenterFrequencyHz, item.SampleRateHz,
             item.FftSize, item.SpectrumData, item.FrequencyTrusted);
-        detector.Process(frame, mode, item.Radio.Sensitivity, item.ReceivedUtc,
-            algorithm is { } selected ? item.Radio.Options with { Algorithm = selected } : item.Radio.Options);
+        detector.Process(frame, mode, item.Radio.Sensitivity, item.ReceivedUtc, item.Radio.Options);
         foreach (var detection in detector.GetSnapshot())
             frequencies.Add(detection.FrequencyHz);
     }

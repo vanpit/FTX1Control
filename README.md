@@ -203,15 +203,16 @@ during transmission; it does not tune the radio. Results are experimental and
 may include missed or false detections. On-air validation and a correctly aligned
 SDR RF scale are required.
 
-**Edge & Shape Detection** is the default; **Template Matching** keeps the
 previous algorithm available for side-by-side testing. The edge detector smooths
 the aggregated linear-power spectrum (default 200 Hz), searches rising edges at
 100 Hz carrier steps using 100/200/400 Hz gradient scales, and scores the
 initial/middle/far-band energy trend, occupancy, opposite-side edge asymmetry,
 and soft leakage. It evaluates nominal widths from 2500 to 3500 Hz and estimates
 the suppressed carrier as the detected edge minus the configured offset for USB
-or plus it for LSB. The default offset is 300 Hz. Detection parameters can be
-changed live or restored to defaults in SDR settings. Edge strength alone does
+or plus it for LSB. The default offset is 0 Hz. The displayed/tuning carrier grid
+can be 50, 100, 200, 500, or 1000 Hz (default 100 Hz), independently of DSP
+resolution. Detection parameters can be changed live or restored to defaults in
+SDR settings. Edge strength alone does
 not qualify a signal; CW and symmetric spectra are rejected by shape criteria.
 These heuristic scores are not probabilities, and adjacent/overlapping signals
 or unusually broad leakage can still be ambiguous.
@@ -219,8 +220,7 @@ or unusually broad leakage can still be ambiguous.
 Enable **SSB diagnostic graph** to display a frequency-aligned plot between the RF
 waterfall and audio spectrum. Select smoothed RF level, edge gradient, or final
 match score. Accepted and rejected edge maxima use green and red; dashed bounds
-show their estimated main passbands. For Template Matching, blue shows the
-template shape score and amber its acceptance threshold. For Edge & Shape, the
+show their estimated main passbands. In Edge & Shape mode, the
 displayed metric does not alter detection. Neither algorithm's score is a
 calibrated probability.
 

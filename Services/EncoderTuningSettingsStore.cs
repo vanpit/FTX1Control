@@ -47,6 +47,7 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     int TransmitPeakHoldMilliseconds = 1000,
     bool TransmitTimerEnabled = true,
     bool TransmitHiSwrBorderEnabled = true,
+    EncoderModifiers SsbSeekModifiers = EncoderModifiers.None,
     EncoderModifiers PinOsdShortcut = EncoderModifiers.Control | EncoderModifiers.AltGr,
     EncoderModifiers CancelFramesShortcut = EncoderModifiers.None);
 
@@ -94,7 +95,7 @@ internal sealed class EncoderTuningSettingsStore
     private static bool ValidModifiers(EncoderTuningSettings settings)
     {
         var modifiers = new[] { settings.FastModifiers, settings.SlowModifiers, settings.FineModifiers,
-            settings.MainVolumeModifiers, settings.SubVolumeModifiers };
+            settings.MainVolumeModifiers, settings.SubVolumeModifiers, settings.SsbSeekModifiers };
         var assigned = new HashSet<EncoderModifiers>();
         foreach (var value in modifiers)
         {

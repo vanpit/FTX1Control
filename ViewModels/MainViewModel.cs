@@ -63,10 +63,11 @@ public partial class MainViewModel : ViewModelBase
     private long _encoderOverrideGeneration;
     private bool _isEncoderAvailable;
     private EncoderAction _encoderDialAction;
+    private Func<long, bool, char?, long?>? _ssbSeekResolver;
 
     private enum EncoderAction
     {
-        Normal, Slow, Fine, Fast, MainVolume, SubVolume, Disabled
+        Normal, Slow, Fine, Fast, SsbSeek, MainVolume, SubVolume, Disabled
     }
 
     private enum SwrAlarmLevel
@@ -101,6 +102,9 @@ public partial class MainViewModel : ViewModelBase
     }
     private long _encoderOsdSequence;
 
+    internal void SetSsbSeekResolver(Func<long, bool, char?, long?> resolver) =>
+        _ssbSeekResolver = resolver;
+
     internal void RequestTuningOsd()
     {
         if (_isDisposed || !EncoderOsdEnabled)
@@ -121,6 +125,7 @@ public partial class MainViewModel : ViewModelBase
         EncoderAction.Slow => Localize("Strojenie wolne", "Slow tuning"),
         EncoderAction.Fine => Localize("Strojenie precyzyjne", "Fine tuning"),
         EncoderAction.Fast => Localize("Strojenie szybkie", "Fast tuning"),
+        EncoderAction.SsbSeek => "SSB SEEK",
         EncoderAction.MainVolume => Localize("Głośność MAIN", "MAIN volume"),
         EncoderAction.SubVolume => Localize("Głośność SUB", "SUB volume"),
         _ => Localize("Nieaktywne", "Inactive")
@@ -255,9 +260,6 @@ public partial class MainViewModel : ViewModelBase
     private bool _sdrSsbDiagnosticsEnabled;
 
     [ObservableProperty]
-    private int _sdrSsbAlgorithmIndex = 1;
-
-    [ObservableProperty]
     private double _sdrSsbMinimumBandwidthHz = 2500;
 
     [ObservableProperty]
@@ -276,7 +278,13 @@ public partial class MainViewModel : ViewModelBase
     private double _sdrSsbLeakageTolerancePercent = 60;
 
     [ObservableProperty]
-    private double _sdrSsbCarrierOffsetHz = 300;
+    private double _sdrSsbCarrierOffsetHz;
+
+    [ObservableProperty]
+    private int _sdrSsbFrequencyRasterHz = 100;
+
+    [ObservableProperty]
+    private int _sdrSsbFrequencyRasterIndex = 1;
 
     [ObservableProperty]
     private int _sdrSsbDiagnosticViewIndex = 2;
@@ -1477,7 +1485,6 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbHistorySeconds = _sdrSpectrumSettings.SsbHistorySeconds;
             _sdrSsbHoldSeconds = _sdrSpectrumSettings.SsbHoldSeconds;
             _sdrSsbDiagnosticsEnabled = _sdrSpectrumSettings.SsbDiagnosticsEnabled;
-            _sdrSsbAlgorithmIndex = (int)_sdrSpectrumSettings.SsbAlgorithm;
             _sdrSsbMinimumBandwidthHz = _sdrSpectrumSettings.SsbMinimumBandwidthHz;
             _sdrSsbMaximumBandwidthHz = _sdrSpectrumSettings.SsbMaximumBandwidthHz;
             _sdrSsbSmoothingHz = _sdrSpectrumSettings.SsbSmoothingHz;
@@ -1485,6 +1492,8 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbRequiredAsymmetryDb = _sdrSpectrumSettings.SsbRequiredAsymmetryDb;
             _sdrSsbLeakageTolerancePercent = _sdrSpectrumSettings.SsbLeakageTolerancePercent;
             _sdrSsbCarrierOffsetHz = _sdrSpectrumSettings.SsbCarrierOffsetHz;
+            _sdrSsbFrequencyRasterHz = _sdrSpectrumSettings.SsbFrequencyRasterHz;
+            _sdrSsbFrequencyRasterIndex = Array.IndexOf(new[] { 50, 100, 200, 500, 1000 }, _sdrSsbFrequencyRasterHz);
             _sdrSsbDiagnosticViewIndex = (int)_sdrSpectrumSettings.SsbDiagnosticView;
             _tuningOsdDurationSeconds = _encoderTuningSettings.TuningOsdDurationSeconds;
             _rfPassbandHighlightIntensity = _encoderTuningSettings.RfPassbandHighlightIntensity;
@@ -1524,7 +1533,11 @@ public partial class MainViewModel : ViewModelBase
             new EncoderModifierAssignmentViewModel("Głośność SUB", "SUB volume", _encoderTuningSettings.SubVolumeModifiers,
                 defaultEncoderTuningSettings.SubVolumeModifiers,
                 value => AssignEncoderModifiers(EncoderAction.SubVolume, value),
-                () => SaveEncoderModifiers(EncoderAction.SubVolume, EncoderModifiers.None))
+                () => SaveEncoderModifiers(EncoderAction.SubVolume, EncoderModifiers.None)),
+            new EncoderModifierAssignmentViewModel("SSB SEEK / Strojenie po transmisjach", "SSB SEEK / Tune to SSB transmissions",
+                _encoderTuningSettings.SsbSeekModifiers, defaultEncoderTuningSettings.SsbSeekModifiers,
+                value => AssignEncoderModifiers(EncoderAction.SsbSeek, value),
+                () => SaveEncoderModifiers(EncoderAction.SsbSeek, EncoderModifiers.None))
         };
         if (HasEncoderModifierConflict(_tuningOsdShortcutModifiers))
         {
@@ -1810,7 +1823,6 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSdrSsbHistorySecondsChanged(double value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbHoldSecondsChanged(double value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbDiagnosticsEnabledChanged(bool value) => SaveSdrSpectrumSettings();
-    partial void OnSdrSsbAlgorithmIndexChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbMinimumBandwidthHzChanged(double value)
     {
         if (value > SdrSsbMaximumBandwidthHz)
@@ -1828,6 +1840,19 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSdrSsbRequiredAsymmetryDbChanged(double value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbLeakageTolerancePercentChanged(double value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbCarrierOffsetHzChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbFrequencyRasterHzChanged(int value)
+    {
+        var index = Array.IndexOf(new[] { 50, 100, 200, 500, 1000 }, value);
+        if (index >= 0 && SdrSsbFrequencyRasterIndex != index)
+            SdrSsbFrequencyRasterIndex = index;
+        SaveSdrSpectrumSettings();
+    }
+    partial void OnSdrSsbFrequencyRasterIndexChanged(int value)
+    {
+        var rasters = new[] { 50, 100, 200, 500, 1000 };
+        if (value >= 0 && value < rasters.Length)
+            SdrSsbFrequencyRasterHz = rasters[value];
+    }
     partial void OnSdrSsbDiagnosticViewIndexChanged(int value) => SaveSdrSpectrumSettings();
 
     internal void ResetSsbDetectorSettings()
@@ -1836,14 +1861,15 @@ public partial class MainViewModel : ViewModelBase
         SdrSsbAggregationIndex = (int)SsbAggregationMethod.Percentile75;
         SdrSsbHistorySeconds = 3;
         SdrSsbHoldSeconds = 5;
-        SdrSsbAlgorithmIndex = (int)SsbDetectorAlgorithm.EdgeShape;
         SdrSsbMinimumBandwidthHz = 2500;
         SdrSsbMaximumBandwidthHz = 3500;
         SdrSsbSmoothingHz = 200;
         SdrSsbMinimumEdgeProminenceDb = 3;
         SdrSsbRequiredAsymmetryDb = 2;
         SdrSsbLeakageTolerancePercent = 60;
-        SdrSsbCarrierOffsetHz = 300;
+        SdrSsbCarrierOffsetHz = 0;
+        SdrSsbFrequencyRasterHz = 100;
+        SdrSsbFrequencyRasterIndex = 1;
         SdrSsbDiagnosticViewIndex = (int)SsbDiagnosticView.MatchScore;
     }
 
@@ -1873,7 +1899,6 @@ public partial class MainViewModel : ViewModelBase
             SsbHistorySeconds = SdrSsbHistorySeconds,
             SsbHoldSeconds = SdrSsbHoldSeconds,
             SsbDiagnosticsEnabled = SdrSsbDiagnosticsEnabled,
-            SsbAlgorithm = (SsbDetectorAlgorithm)SdrSsbAlgorithmIndex,
             SsbMinimumBandwidthHz = SdrSsbMinimumBandwidthHz,
             SsbMaximumBandwidthHz = SdrSsbMaximumBandwidthHz,
             SsbSmoothingHz = SdrSsbSmoothingHz,
@@ -1881,6 +1906,7 @@ public partial class MainViewModel : ViewModelBase
             SsbRequiredAsymmetryDb = SdrSsbRequiredAsymmetryDb,
             SsbLeakageTolerancePercent = SdrSsbLeakageTolerancePercent,
             SsbCarrierOffsetHz = SdrSsbCarrierOffsetHz,
+            SsbFrequencyRasterHz = SdrSsbFrequencyRasterHz,
             SsbDiagnosticView = (SsbDiagnosticView)SdrSsbDiagnosticViewIndex
         };
         if (!SdrSpectrumSettingsStore.IsValid(settings))
@@ -2197,7 +2223,8 @@ public partial class MainViewModel : ViewModelBase
             || modifiers == _encoderTuningSettings.SlowModifiers
             || modifiers == _encoderTuningSettings.FineModifiers
             || modifiers == _encoderTuningSettings.MainVolumeModifiers
-            || modifiers == _encoderTuningSettings.SubVolumeModifiers);
+            || modifiers == _encoderTuningSettings.SubVolumeModifiers
+            || modifiers == _encoderTuningSettings.SsbSeekModifiers);
 
     private bool SaveEncoderModifiers(EncoderAction action, EncoderModifiers modifiers)
     {
@@ -2208,6 +2235,7 @@ public partial class MainViewModel : ViewModelBase
             EncoderAction.Fine => _encoderTuningSettings with { FineModifiers = modifiers },
             EncoderAction.MainVolume => _encoderTuningSettings with { MainVolumeModifiers = modifiers },
             EncoderAction.SubVolume => _encoderTuningSettings with { SubVolumeModifiers = modifiers },
+            EncoderAction.SsbSeek => _encoderTuningSettings with { SsbSeekModifiers = modifiers },
             _ => throw new ArgumentOutOfRangeException(nameof(action))
         };
         if (!EncoderTuningSettingsStore.IsValid(settings))
@@ -6430,6 +6458,7 @@ public partial class MainViewModel : ViewModelBase
         if (modifiers == _encoderTuningSettings.SlowModifiers) return EncoderAction.Slow;
         if (modifiers == _encoderTuningSettings.FineModifiers) return EncoderAction.Fine;
         if (modifiers == _encoderTuningSettings.FastModifiers) return EncoderAction.Fast;
+        if (modifiers == _encoderTuningSettings.SsbSeekModifiers) return EncoderAction.SsbSeek;
         if (modifiers == _encoderTuningSettings.MainVolumeModifiers) return EncoderAction.MainVolume;
         if (modifiers == _encoderTuningSettings.SubVolumeModifiers) return EncoderAction.SubVolume;
         return EncoderAction.Disabled;
@@ -6479,6 +6508,8 @@ public partial class MainViewModel : ViewModelBase
             AdjustEncoderVolume(0, effectiveSteps);
         else if (action == EncoderAction.SubVolume)
             AdjustEncoderVolume(1, effectiveSteps);
+        else if (action == EncoderAction.SsbSeek)
+            valueChange = OnSsbSeekMotion(effectiveSteps);
         else if (action != EncoderAction.Disabled)
         {
             if (action != EncoderAction.Normal
@@ -6512,7 +6543,6 @@ public partial class MainViewModel : ViewModelBase
             ResetEncoderMotionAccumulator();
             return 0;
         }
-
         if (_encoderTuningSettings.EncoderAutoCenterEnabled && _lastEncoderMotionTimestamp is long last
             && timestamp > last
             && (timestamp - last) / (double)Stopwatch.Frequency * 1000 > _encoderTuningSettings.EncoderIdleTimeoutMilliseconds)
@@ -6539,7 +6569,8 @@ public partial class MainViewModel : ViewModelBase
     private static bool IsTuningFunction(EncoderAction action, string? overrideFunction) =>
         overrideFunction is "filter.notch" or "filter.contour"
         || (overrideFunction is null
-            && action is EncoderAction.Normal or EncoderAction.Slow or EncoderAction.Fine or EncoderAction.Fast);
+            && action is EncoderAction.Normal or EncoderAction.Slow or EncoderAction.Fine
+                or EncoderAction.Fast or EncoderAction.SsbSeek);
 
     private async Task RefreshEncoderOsdAfterActionAsync(Task valueChange, EncoderAction action,
         string? overrideFunction, long sequence)
@@ -6571,6 +6602,7 @@ public partial class MainViewModel : ViewModelBase
         {
             EncoderAction.MainVolume => "main.volume",
             EncoderAction.SubVolume => "sub.volume",
+            EncoderAction.SsbSeek => "ssb.seek",
             _ => "encoder.tuning"
         };
         var value = function switch
@@ -6608,7 +6640,8 @@ public partial class MainViewModel : ViewModelBase
             _ => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Level, null)
         };
         var isTuning = isFilterOverride || overrideFunction is null
-            && action is EncoderAction.Normal or EncoderAction.Slow or EncoderAction.Fine or EncoderAction.Fast;
+            && action is EncoderAction.Normal or EncoderAction.Slow or EncoderAction.Fine
+                or EncoderAction.Fast or EncoderAction.SsbSeek;
         var osdVfo = TransmitVfo;
         var frequency = osdVfo is 0 or 1 ? GetRequestedFrequency(osdVfo.Value) : null;
         var mode = osdVfo == 0 ? _mainModeCode : osdVfo == 1 ? _subModeCode : null;
@@ -7238,6 +7271,32 @@ public partial class MainViewModel : ViewModelBase
                 SetStatusError($"Nie udało się ustawić {command}{vfo}: {exception.Message}");
             }
         }
+    }
+
+    private Task? OnSsbSeekMotion(int steps)
+    {
+        if (steps == 0 || IsTransmitting || !SdrSsbDetectionEnabled || !SdrSpectrumEnabled
+            || _ssbSeekResolver is null || TransmitVfo is not int vfo
+            || !CanTuneEncoderVfo(vfo))
+            return null;
+        var mode = GetReceiveModeCode();
+        if (mode is not ('1' or '2'))
+            return null;
+        if (GetRequestedFrequency(vfo) is not int frequencyHz)
+            return null;
+        var targetHz = frequencyHz;
+        var seekRight = steps > 0;
+        for (long remaining = Math.Abs((long)steps); remaining > 0; remaining--)
+        {
+            var target = _ssbSeekResolver(targetHz, seekRight, mode);
+            if (target is not long resolved || resolved < int.MinValue || resolved > int.MaxValue
+                || (seekRight ? resolved <= targetHz : resolved >= targetHz))
+                break;
+            targetHz = (int)resolved;
+        }
+        if (targetHz == frequencyHz)
+            return null;
+        return QueueFrequencyChange(vfo, targetHz, isEncoder: true);
     }
 
     private Task? OnEncoderMotion(int steps, int stepHz)

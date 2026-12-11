@@ -15,7 +15,7 @@ internal sealed class SsbDetectionWorker : IDisposable
     private SsbDiagnosticProfile? _profile;
     private SsbDetectorOptions _options = new();
     private bool _diagnostics;
-    private (uint Stream, ulong Center, uint Rate, ushort Fft, int Bins)? _geometry;
+    private (uint Stream, uint Rate, ushort Fft, int Bins)? _geometry;
     private SsbMode? _mode;
     private bool _enabled;
     private bool _transmitting;
@@ -37,18 +37,23 @@ internal sealed class SsbDetectionWorker : IDisposable
                 && _sensitivity == sensitivity && _transmitting == transmitting
                 && _timeoutMilliseconds == timeoutMilliseconds))
                 return;
+            var detectorConfigurationChanged = _enabled != enabled || _mode != mode
+                || _sensitivity != sensitivity || _timeoutMilliseconds != timeoutMilliseconds;
             _enabled = enabled;
             _mode = mode;
             _sensitivity = sensitivity;
             _transmitting = transmitting;
             _timeoutMilliseconds = timeoutMilliseconds;
-            _generation++;
-            _pending = null;
-            _snapshot = [];
-            _profile = null;
-            _geometry = null;
-            _lastFrameTimestamp = 0;
-            _faulted = false;
+            if (detectorConfigurationChanged)
+            {
+                _generation++;
+                _pending = null;
+                _snapshot = [];
+                _profile = null;
+                _geometry = null;
+                _lastFrameTimestamp = 0;
+                _faulted = false;
+            }
         }
     }
 
@@ -58,8 +63,15 @@ internal sealed class SsbDetectionWorker : IDisposable
         {
             if (_disposed)
                 return;
-            var detectionOptionsChanged = _options with { DiagnosticView = options.DiagnosticView }
-                != options with { DiagnosticView = _options.DiagnosticView };
+            var detectionOptionsChanged = _options with
+            {
+                DiagnosticView = _options.DiagnosticView,
+                FrequencyRasterHz = _options.FrequencyRasterHz
+            } != options with
+            {
+                DiagnosticView = _options.DiagnosticView,
+                FrequencyRasterHz = _options.FrequencyRasterHz
+            };
             if (detectionOptionsChanged)
             {
                 _options = options;
@@ -92,16 +104,10 @@ internal sealed class SsbDetectionWorker : IDisposable
                 return;
             if (!frame.FrequencyTrusted)
             {
-                _generation++;
                 _pending = null;
-                _snapshot = [];
-                _profile = null;
-                _geometry = null;
-                _lastFrameTimestamp = 0;
                 return;
             }
-            var geometry = (frame.StreamId, frame.CenterFrequencyHz, frame.SampleRateHz,
-                frame.FftSize, frame.SpectrumData.Length);
+            var geometry = (frame.StreamId, frame.SampleRateHz, frame.FftSize, frame.SpectrumData.Length);
             var now = Stopwatch.GetTimestamp();
             if (_geometry != geometry || (frame.Flags & 0x0006) != 0 || (_lastFrameTimestamp != 0
                 && Stopwatch.GetElapsedTime(_lastFrameTimestamp, now).TotalMilliseconds > _timeoutMilliseconds))
@@ -134,6 +140,40 @@ internal sealed class SsbDetectionWorker : IDisposable
             return _lastFrameTimestamp != 0
                 && Stopwatch.GetElapsedTime(_lastFrameTimestamp).TotalMilliseconds <= _timeoutMilliseconds
                 ? _snapshot : Array.Empty<SsbDetection>();
+    }
+
+    public long? FindNext(long frequencyHz, bool seekRight, char? mode)
+    {
+        SsbDetection? best = null;
+        var targets = new HashSet<long>();
+        foreach (var detection in GetSnapshot())
+        {
+            if (!targets.Add(detection.FrequencyHz))
+                continue;
+            var isMode = mode switch
+            {
+                '1' => detection.Mode == SsbMode.Lsb,
+                '2' => detection.Mode == SsbMode.Usb,
+                _ => true
+            };
+            if (!isMode)
+                continue;
+            var distance = seekRight
+                ? (double)detection.FrequencyHz - frequencyHz
+                : frequencyHz - (double)detection.FrequencyHz;
+            if (distance <= 250)
+                continue;
+            if (seekRight)
+            {
+                if (best is null || detection.FrequencyHz < best.FrequencyHz)
+                    best = detection;
+            }
+            else if (best is null || detection.FrequencyHz > best.FrequencyHz)
+            {
+                best = detection;
+            }
+        }
+        return best?.FrequencyHz;
     }
 
     public SsbDetection? FindNearest(long frequencyHz)

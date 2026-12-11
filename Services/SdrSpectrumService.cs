@@ -32,14 +32,14 @@ internal sealed record SdrSpectrumSettings(
     public double SsbHistorySeconds { get; init; } = 3;
     public double SsbHoldSeconds { get; init; } = 5;
     public bool SsbDiagnosticsEnabled { get; init; }
-    public SsbDetectorAlgorithm SsbAlgorithm { get; init; } = SsbDetectorAlgorithm.EdgeShape;
     public double SsbMinimumBandwidthHz { get; init; } = 2500;
     public double SsbMaximumBandwidthHz { get; init; } = 3500;
     public double SsbSmoothingHz { get; init; } = 200;
     public double SsbMinimumEdgeProminenceDb { get; init; } = 3;
     public double SsbRequiredAsymmetryDb { get; init; } = 2;
     public double SsbLeakageTolerancePercent { get; init; } = 60;
-    public double SsbCarrierOffsetHz { get; init; } = 300;
+    public double SsbCarrierOffsetHz { get; init; } = 0;
+    public int SsbFrequencyRasterHz { get; init; } = 100;
     public SsbDiagnosticView SsbDiagnosticView { get; init; } = SsbDiagnosticView.MatchScore;
 }
 
@@ -92,7 +92,6 @@ internal sealed class SdrSpectrumSettingsStore
         && settings.NoiseOffsetDb is >= 0 and <= 30
         && settings.SsbDetectionSensitivity is >= 0 and <= 100
         && Enum.IsDefined(settings.SsbAggregation)
-        && Enum.IsDefined(settings.SsbAlgorithm)
         && Enum.IsDefined(settings.SsbDiagnosticView)
         && double.IsFinite(settings.SsbHistorySeconds) && settings.SsbHistorySeconds is >= 0.5 and <= 5
         && double.IsFinite(settings.SsbHoldSeconds) && settings.SsbHoldSeconds is >= 1 and <= 15
@@ -103,7 +102,8 @@ internal sealed class SdrSpectrumSettingsStore
         && double.IsFinite(settings.SsbMinimumEdgeProminenceDb) && settings.SsbMinimumEdgeProminenceDb is >= 0.5 and <= 12
         && double.IsFinite(settings.SsbRequiredAsymmetryDb) && settings.SsbRequiredAsymmetryDb is >= 0 and <= 12
         && double.IsFinite(settings.SsbLeakageTolerancePercent) && settings.SsbLeakageTolerancePercent is >= 0 and <= 100
-        && double.IsFinite(settings.SsbCarrierOffsetHz) && settings.SsbCarrierOffsetHz is >= 0 and <= 1000;
+        && double.IsFinite(settings.SsbCarrierOffsetHz) && settings.SsbCarrierOffsetHz is >= 0 and <= 1000
+        && settings.SsbFrequencyRasterHz is 50 or 100 or 200 or 500 or 1000;
 }
 
 internal sealed class SdrSpectrumService : IDisposable
