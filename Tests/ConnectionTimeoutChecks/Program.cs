@@ -81,9 +81,9 @@ if (args.Contains("--ssb-chart-only"))
     };
     for (var i = 0; i < values.Length; i++)
         points.SetValue(Activator.CreateInstance(pointType,
-            new object[] { values[i].Item1, values[i].Item2, 0.4, values[i].Item3, values[i].Item4, values[i].Item4, values[i].Item2 }), i);
+            new object[] { values[i].Item1, values[i].Item2, 0.4, values[i].Item3, values[i].Item4, values[i].Item4, values[i].Item2, false }), i);
     var profile = Activator.CreateInstance(profileType,
-        new object?[] { points, Enum.Parse(viewType, "MatchScore"), null })!;
+        new object?[] { points, Enum.Parse(viewType, "MatchScore"), null, null })!;
     var control = (Control)Activator.CreateInstance(graphType, nonPublic: true)!;
     var window = new Window { Width = 216, Height = 55, Content = control };
     try
