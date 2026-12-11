@@ -19,6 +19,15 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+static byte[][] NonAlertWrites(SerialPort port)
+{
+    var writes = port.ByteWrites;
+    var initialClear = Array.FindIndex(writes, frame => frame.SequenceEqual(CallsignSerialConnection.CreateClearAlertFrame()));
+    return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
+}
+
+if (args.Contains("--display-protocol-only")) goto DisplayProtocolChecks;
+if (args.Contains("--display-extended-only")) goto DisplayExtendedChecks;
 if (args.Contains("--alert-reconnect-only"))
 {
     SerialPort.AvailablePorts = new[] { "COM12" };
@@ -1234,6 +1243,10 @@ static async Task TestWaterfallSerialIntegration()
         && configurationFrames[5][4] == 1,
         "Spectrum ASCII configuration frames are out of order or have incorrect lengths.");
 
+}
+
+DisplayProtocolChecks:
+{
     var expectedDeviceIdRequest = new byte[] { 0xA5, 0x01, 0x04, 0x00, 0x3F };
     var expected = new byte[] { 0xA5, 0x01, 0x01, 0x06, 0x53, 0x51, 0x38, 0x4D, 0x53, 0x58, 0x1F };
     var expectedFrequency = new byte[] { 0xA5, 0x01, 0x02, 0x0B, 0x31, 0x34, 0x34, 0x2E, 0x33, 0x30, 0x30, 0x20, 0x4D, 0x48, 0x7A, 0x87 };
@@ -1285,79 +1298,79 @@ static async Task TestWaterfallSerialIntegration()
     await WaitFor(() => errors.Any(error => error.Contains("COM12", StringComparison.Ordinal)));
     SerialPort.AvailablePorts = new[] { "COM12" };
     display.Update("COM12", 115200, "sq8msx", 144_300_000);
-    await WaitFor(() => SerialPort.Last is { PortName: "COM12" } && SerialPort.Last.ByteWrites.Length == 4);
+    await WaitFor(() => SerialPort.Last is { PortName: "COM12" } && NonAlertWrites(SerialPort.Last).Length == 4);
     var firstPort = SerialPort.Last;
-    Assert(firstPort.ByteWrites[0].SequenceEqual(expectedDeviceIdRequest),
+    Assert(NonAlertWrites(firstPort)[0].SequenceEqual(expectedDeviceIdRequest),
         "The device ID was not checked before sending display data.");
-    Assert(firstPort.ByteWrites[1].SequenceEqual(expected), "Incorrect callsign bytes were sent.");
-    Assert(firstPort.ByteWrites[2].SequenceEqual(expectedFrequency), "Incorrect frequency bytes were sent.");
-    Assert(firstPort.ByteWrites[3].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(FrequencyColor.Default)),
+    Assert(NonAlertWrites(firstPort)[1].SequenceEqual(expected), "Incorrect callsign bytes were sent.");
+    Assert(NonAlertWrites(firstPort)[2].SequenceEqual(expectedFrequency), "Incorrect frequency bytes were sent.");
+    Assert(NonAlertWrites(firstPort)[3].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(FrequencyColor.Default)),
         "Default frequency color was not sent after connecting.");
     display.Update("COM12", 115200, "K1ABC", 7_100_001);
-    await WaitFor(() => firstPort.ByteWrites.Length == 6);
-    Assert(firstPort.ByteWrites[4].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
-        && firstPort.ByteWrites[5].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_100_001)),
+    await WaitFor(() => NonAlertWrites(firstPort).Length == 6);
+    Assert(NonAlertWrites(firstPort)[4].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
+        && NonAlertWrites(firstPort)[5].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_100_001)),
         "Changing the selection did not send both current values.");
     display.Update("COM12", 115200, "BAD CALL", 7_200_000);
     await WaitFor(() => errors.Any(error => error.Contains("A-Z", StringComparison.Ordinal)));
-    Assert(firstPort.ByteWrites.Length == 7
-        && firstPort.ByteWrites[6].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_200_000)),
+    Assert(NonAlertWrites(firstPort).Length == 7
+        && NonAlertWrites(firstPort)[6].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_200_000)),
         "An invalid callsign prevented sending the frequency or was sent itself.");
     display.Update("COM12", 115200, null, 7_300_000);
-    await WaitFor(() => firstPort.ByteWrites.Length == 9);
-    Assert(firstPort.ByteWrites[7].SequenceEqual(CallsignSerialConnection.CreateFrame("--"))
-        && firstPort.ByteWrites[8].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_300_000)),
+    await WaitFor(() => NonAlertWrites(firstPort).Length == 9);
+    Assert(NonAlertWrites(firstPort)[7].SequenceEqual(CallsignSerialConnection.CreateFrame("--"))
+        && NonAlertWrites(firstPort)[8].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_300_000)),
         "Hiding the callsign did not show TUNE and the current frequency.");
     display.Update("COM12", 115200, null, 7_400_000);
-    await WaitFor(() => firstPort.ByteWrites.Length == 10);
-    Assert(firstPort.ByteWrites[9].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_400_000)),
+    await WaitFor(() => NonAlertWrites(firstPort).Length == 10);
+    Assert(NonAlertWrites(firstPort)[9].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_400_000)),
         "TUNE frequency updates were not displayed.");
     display.Update("COM12", 115200, "K1ABC", 7_100_001);
-    await WaitFor(() => firstPort.ByteWrites.Length == 12);
+    await WaitFor(() => NonAlertWrites(firstPort).Length == 12);
     SerialPort.AvailablePorts = Array.Empty<string>();
     display.Update("COM12", 115200, "K1ABC", 7_100_001);
     await WaitFor(() => !firstPort.IsOpen);
     SerialPort.AvailablePorts = new[] { "COM12" };
     display.Update("COM12", 115200, "K1ABC", 7_100_001);
-    await WaitFor(() => !ReferenceEquals(SerialPort.Last, firstPort) && SerialPort.Last.ByteWrites.Length == 4);
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, firstPort) && NonAlertWrites(SerialPort.Last).Length == 4);
     var secondPort = SerialPort.Last;
-    Assert(secondPort.ByteWrites[1].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
-        && secondPort.ByteWrites[2].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_100_001)),
+    Assert(NonAlertWrites(secondPort)[1].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
+        && NonAlertWrites(secondPort)[2].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_100_001)),
         "Current callsign and frequency were not resent after reconnecting.");
     display.Update("COM12", 115200, null, null);
-    await WaitFor(() => secondPort.ByteWrites.Length == 6);
-    Assert(secondPort.ByteWrites[4].SequenceEqual(CallsignSerialConnection.CreateFrame("--"))
-        && secondPort.ByteWrites[5].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("-- MHz")),
+    await WaitFor(() => NonAlertWrites(secondPort).Length == 6);
+    Assert(NonAlertWrites(secondPort)[4].SequenceEqual(CallsignSerialConnection.CreateFrame("--"))
+        && NonAlertWrites(secondPort)[5].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("-- MHz")),
         "Deselecting did not show TUNE with an unknown frequency.");
     SerialPort.AvailablePorts = Array.Empty<string>();
     display.Update("COM12", 115200, null, null);
     await WaitFor(() => !secondPort.IsOpen);
     SerialPort.AvailablePorts = new[] { "COM12" };
     display.Update("COM12", 115200, null, null);
-    await WaitFor(() => !ReferenceEquals(SerialPort.Last, secondPort) && SerialPort.Last.ByteWrites.Length == 4);
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, secondPort) && NonAlertWrites(SerialPort.Last).Length == 4);
     var thirdPort = SerialPort.Last;
-    Assert(thirdPort.ByteWrites[0].SequenceEqual(expectedDeviceIdRequest)
-        && thirdPort.ByteWrites[1].SequenceEqual(CallsignSerialConnection.CreateFrame("--"))
-        && thirdPort.ByteWrites[2].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("-- MHz")),
+    Assert(NonAlertWrites(thirdPort)[0].SequenceEqual(expectedDeviceIdRequest)
+        && NonAlertWrites(thirdPort)[1].SequenceEqual(CallsignSerialConnection.CreateFrame("--"))
+        && NonAlertWrites(thirdPort)[2].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("-- MHz")),
         "Reconnect did not restore the TUNE state.");
     display.Update("COM12", 115200, "K1ABC", 7_100_001);
-    await WaitFor(() => thirdPort.ByteWrites.Length == 6);
-    Assert(thirdPort.ByteWrites[4].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
-        && thirdPort.ByteWrites[5].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_100_001)),
+    await WaitFor(() => NonAlertWrites(thirdPort).Length == 6);
+    Assert(NonAlertWrites(thirdPort)[4].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
+        && NonAlertWrites(thirdPort)[5].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_100_001)),
         "Restoring the same selection after TUNE did not resend both entries.");
     display.RequestResend();
-    await WaitFor(() => thirdPort.ByteWrites.Length == 9);
-    Assert(thirdPort.ByteWrites[6].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
-        && thirdPort.ByteWrites[7].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_100_001)),
+    await WaitFor(() => NonAlertWrites(thirdPort).Length == 9);
+    Assert(NonAlertWrites(thirdPort)[6].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
+        && NonAlertWrites(thirdPort)[7].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_100_001)),
         "An explicit resend did not resend both unchanged entries.");
     thirdPort.BeforeByteWrite = _ => throw new System.IO.IOException("TUNE write failed");
     display.Update("COM12", 115200, null, null);
     await WaitFor(() => !thirdPort.IsOpen);
     display.Update("COM12", 115200, null, null);
-    await WaitFor(() => !ReferenceEquals(SerialPort.Last, thirdPort) && SerialPort.Last.ByteWrites.Length == 4);
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, thirdPort) && NonAlertWrites(SerialPort.Last).Length == 4);
     var fourthPort = SerialPort.Last;
-    Assert(fourthPort.ByteWrites[0].SequenceEqual(expectedDeviceIdRequest)
-        && fourthPort.ByteWrites[1].SequenceEqual(CallsignSerialConnection.CreateFrame("--")),
+    Assert(NonAlertWrites(fourthPort)[0].SequenceEqual(expectedDeviceIdRequest)
+        && NonAlertWrites(fourthPort)[1].SequenceEqual(CallsignSerialConnection.CreateFrame("--")),
         "Failed TUNE update was not retried after device verification.");
     display.Update(null, 115200, null, null);
     await WaitFor(() => !fourthPort.IsOpen);
@@ -1373,8 +1386,8 @@ static async Task TestWaterfallSerialIntegration()
     wrongDeviceDisplay.Update("COM12", 115200, "K1ABC", 7_100_000);
     await WaitFor(() => wrongDeviceErrors.Any(error => error.Contains("TANG-HDMI-RADIO-TEST", StringComparison.Ordinal)));
     var wrongDevicePort = SerialPort.Last;
-    Assert(!wrongDeviceConnected && wrongDevicePort.ByteWrites.Length == 1
-        && wrongDevicePort.ByteWrites[0].SequenceEqual(expectedDeviceIdRequest),
+    Assert(!wrongDeviceConnected && NonAlertWrites(wrongDevicePort).Length == 1
+        && NonAlertWrites(wrongDevicePort)[0].SequenceEqual(expectedDeviceIdRequest),
         "A different terminal was accepted or received display commands.");
     wrongDeviceDisplay.Dispose();
     SerialPort.DeviceIdResponse =
@@ -1407,18 +1420,24 @@ static async Task TestWaterfallSerialIntegration()
     SerialPort.AvailablePorts = Array.Empty<string>();
 }
 
+if (args.Contains("--display-protocol-only"))
+{
+    Console.WriteLine("LCD protocol and alert checks passed.");
+    return;
+}
+
 {
     SerialPort.AvailablePorts = new[] { "COM12" };
     using var display = new CallsignSerialConnection();
     var config = FpgaSpectrumProtocol.CreateConfiguration(false, '2', null);
     display.Update("COM12", 115200, "K1ABC", 7_100_000, spectrumConfiguration: config);
-    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length == 5);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true } && NonAlertWrites(SerialPort.Last).Length == 5);
     var port = SerialPort.Last;
-    Assert(port.ByteWrites[4].SequenceEqual(FpgaSpectrumProtocol.CreateAsciiFrame(0x0A, new byte[] { 0 })),
+    Assert(NonAlertWrites(port)[4].SequenceEqual(FpgaSpectrumProtocol.CreateAsciiFrame(0x0A, new byte[] { 0 })),
         "The spectrum disable command was not sent with the legacy UART speed.");
     display.SubmitSpectrum(Enumerable.Repeat(-50f, 2048).ToArray(), 48000, Stopwatch.GetTimestamp());
     await Task.Delay(100);
-    Assert(port.ByteWrites.Length == 5,
+    Assert(NonAlertWrites(port).Length == 5,
         "A spectrum packet was sent when the external spectrum setting was inactive at 115200 baud.");
     display.Update(null, 115200, null, null, spectrumConfiguration: config);
     await WaitFor(() => !port.IsOpen);
@@ -1430,20 +1449,20 @@ static async Task TestWaterfallSerialIntegration()
     SerialPort.AvailablePorts = new[] { "COM12" };
     var display = new CallsignSerialConnection();
     display.Update("COM12", 115200, "K1ABC", 7_100_000);
-    await WaitFor(() => SerialPort.Last is { PortName: "COM12", IsOpen: true } && SerialPort.Last.ByteWrites.Length == 4);
+    await WaitFor(() => SerialPort.Last is { PortName: "COM12", IsOpen: true } && NonAlertWrites(SerialPort.Last).Length == 4);
     var port = SerialPort.Last;
     display.Dispose();
-    Assert(!port.IsOpen && port.ByteWrites.Length == 5 && port.ByteWrites[4].SequenceEqual(clear),
+    Assert(!port.IsOpen && NonAlertWrites(port).Length == 5 && NonAlertWrites(port)[4].SequenceEqual(clear),
         "Closing did not send the clear frame before closing the port.");
     display.Dispose();
-    Assert(port.ByteWrites.Length == 5, "Disposing twice sent another clear frame.");
+    Assert(NonAlertWrites(port).Length == 5, "Disposing twice sent another clear frame.");
 
     var emptyDisplay = new CallsignSerialConnection();
     emptyDisplay.Update("COM12", 115200, null, null);
-    await WaitFor(() => !ReferenceEquals(SerialPort.Last, port) && SerialPort.Last.ByteWrites.Length == 4);
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, port) && NonAlertWrites(SerialPort.Last).Length == 4);
     var emptyPort = SerialPort.Last;
     emptyDisplay.Dispose();
-    Assert(!emptyPort.IsOpen && emptyPort.ByteWrites.Length == 5 && emptyPort.ByteWrites[4].SequenceEqual(clear),
+    Assert(!emptyPort.IsOpen && NonAlertWrites(emptyPort).Length == 5 && NonAlertWrites(emptyPort)[4].SequenceEqual(clear),
         "Closing a TUNE display did not send a clear frame.");
 
     var pendingDisplay = new CallsignSerialConnection();
@@ -1451,14 +1470,14 @@ static async Task TestWaterfallSerialIntegration()
     pendingDisplay.Dispose();
     var pendingPort = SerialPort.Last;
     Assert(!ReferenceEquals(pendingPort, emptyPort) && !pendingPort.IsOpen
-        && pendingPort.ByteWrites.Last().SequenceEqual(clear),
+        && NonAlertWrites(pendingPort).Last().SequenceEqual(clear),
         "Closing while connection was pending did not clear the display.");
 
     var failedDisplay = new CallsignSerialConnection();
     var errors = new ConcurrentQueue<string>();
     failedDisplay.ErrorChanged += errors.Enqueue;
     failedDisplay.Update("COM12", 115200, "K1ABC", 7_100_000);
-    await WaitFor(() => !ReferenceEquals(SerialPort.Last, pendingPort) && SerialPort.Last.ByteWrites.Length == 4);
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, pendingPort) && NonAlertWrites(SerialPort.Last).Length == 4);
     var failedPort = SerialPort.Last;
     failedPort.BeforeByteWrite = _ => throw new System.IO.IOException("Shutdown clear failed");
     failedDisplay.Dispose();
@@ -1467,6 +1486,7 @@ static async Task TestWaterfallSerialIntegration()
     SerialPort.AvailablePorts = Array.Empty<string>();
 }
 
+DisplayExtendedChecks:
 {
     var colors = new CallsignColors(0xE0, 0x1C, 0x03);
     var expected = new byte[] { 0xA5, 0x01, 0x05, 0x06, 0xE0, 0xE0, 0x1C, 0x03, 0x03, 0x03, 0x74 };
@@ -1489,39 +1509,39 @@ static async Task TestWaterfallSerialIntegration()
     SerialPort.AvailablePorts = new[] { "COM12" };
     using var display = new CallsignSerialConnection();
     display.Update("COM12", 115200, "SQ8MSX", 144_300_000, colors);
-    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length == 5);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true } && NonAlertWrites(SerialPort.Last).Length == 5);
     var port = SerialPort.Last;
-    Assert(port.ByteWrites[1].SequenceEqual(CallsignSerialConnection.CreateFrame("SQ8MSX"))
-        && port.ByteWrites[2].SequenceEqual(expected), "Colors were not sent after the callsign.");
+    Assert(NonAlertWrites(port)[1].SequenceEqual(CallsignSerialConnection.CreateFrame("SQ8MSX"))
+        && NonAlertWrites(port)[2].SequenceEqual(expected), "Colors were not sent after the callsign.");
 
     var updatedColors = colors with { Digits = 0xFF };
     display.Update("COM12", 115200, "SQ8MSX", 144_300_000, updatedColors);
-    await WaitFor(() => port.ByteWrites.Length == 6);
-    Assert(port.ByteWrites[5].SequenceEqual(CallsignSerialConnection.CreateColorFrame("SQ8MSX", updatedColors)),
+    await WaitFor(() => NonAlertWrites(port).Length == 6);
+    Assert(NonAlertWrites(port)[5].SequenceEqual(CallsignSerialConnection.CreateColorFrame("SQ8MSX", updatedColors)),
         "Changing a color did not update the terminal.");
     display.Update("COM12", 115200, "SQ8MSX", 144_300_000, CallsignColors.White);
-    await WaitFor(() => port.ByteWrites.Length == 7);
-    Assert(port.ByteWrites[6].SequenceEqual(CallsignSerialConnection.CreateColorFrame("SQ8MSX", CallsignColors.White)),
+    await WaitFor(() => NonAlertWrites(port).Length == 7);
+    Assert(NonAlertWrites(port)[6].SequenceEqual(CallsignSerialConnection.CreateColorFrame("SQ8MSX", CallsignColors.White)),
         "Changing back to white did not update the terminal.");
 
     display.Update("COM12", 115200, "K12ABC", 7_100_000, colors);
-    await WaitFor(() => port.ByteWrites.Length == 10);
-    Assert(port.ByteWrites[7].SequenceEqual(CallsignSerialConnection.CreateFrame("K12ABC"))
-        && port.ByteWrites[8].SequenceEqual(CallsignSerialConnection.CreateColorFrame("K12ABC", colors)),
+    await WaitFor(() => NonAlertWrites(port).Length == 10);
+    Assert(NonAlertWrites(port)[7].SequenceEqual(CallsignSerialConnection.CreateFrame("K12ABC"))
+        && NonAlertWrites(port)[8].SequenceEqual(CallsignSerialConnection.CreateColorFrame("K12ABC", colors)),
         "Changed callsign was not followed by its color frame.");
     display.RequestResend();
-    await WaitFor(() => port.ByteWrites.Length == 14);
-    Assert(port.ByteWrites[10].SequenceEqual(CallsignSerialConnection.CreateFrame("K12ABC"))
-        && port.ByteWrites[11].SequenceEqual(CallsignSerialConnection.CreateColorFrame("K12ABC", colors)),
+    await WaitFor(() => NonAlertWrites(port).Length == 14);
+    Assert(NonAlertWrites(port)[10].SequenceEqual(CallsignSerialConnection.CreateFrame("K12ABC"))
+        && NonAlertWrites(port)[11].SequenceEqual(CallsignSerialConnection.CreateColorFrame("K12ABC", colors)),
         "Resending a callsign did not restore its colors.");
     SerialPort.AvailablePorts = Array.Empty<string>();
     display.Update("COM12", 115200, "K12ABC", 7_100_000, colors);
     await WaitFor(() => !port.IsOpen);
     SerialPort.AvailablePorts = new[] { "COM12" };
     display.Update("COM12", 115200, "K12ABC", 7_100_000, colors);
-    await WaitFor(() => !ReferenceEquals(SerialPort.Last, port) && SerialPort.Last.ByteWrites.Length == 5);
-    Assert(SerialPort.Last.ByteWrites[1].SequenceEqual(CallsignSerialConnection.CreateFrame("K12ABC"))
-        && SerialPort.Last.ByteWrites[2].SequenceEqual(CallsignSerialConnection.CreateColorFrame("K12ABC", colors)),
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, port) && NonAlertWrites(SerialPort.Last).Length == 5);
+    Assert(NonAlertWrites(SerialPort.Last)[1].SequenceEqual(CallsignSerialConnection.CreateFrame("K12ABC"))
+        && NonAlertWrites(SerialPort.Last)[2].SequenceEqual(CallsignSerialConnection.CreateColorFrame("K12ABC", colors)),
         "Reconnecting did not restore callsign colors.");
     display.Update(null, 115200, null, null, colors);
     await WaitFor(() => !SerialPort.Last.IsOpen);
@@ -1565,16 +1585,16 @@ static async Task TestWaterfallSerialIntegration()
     var colors = new CallsignColors(0xE0, 0x1C, 0x03);
     var frequencyColor = new FrequencyColor(0xFF, 0, 0);
     display.Update("COM12", 115200, "K1ABC", null, colors, frequencyColor, "40m SSB");
-    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length == 5);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true } && NonAlertWrites(SerialPort.Last).Length == 5);
     var terminal = SerialPort.Last;
-    Assert(terminal.ByteWrites[1].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
-        && terminal.ByteWrites[2].SequenceEqual(CallsignSerialConnection.CreateColorFrame("K1ABC", colors))
-        && terminal.ByteWrites[3].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("40m SSB"))
-        && terminal.ByteWrites[4].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(frequencyColor)),
+    Assert(NonAlertWrites(terminal)[1].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
+        && NonAlertWrites(terminal)[2].SequenceEqual(CallsignSerialConnection.CreateColorFrame("K1ABC", colors))
+        && NonAlertWrites(terminal)[3].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("40m SSB"))
+        && NonAlertWrites(terminal)[4].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(frequencyColor)),
         "ADIF terminal data or its configured colors were not sent.");
     display.Update("COM12", 115200, "K1ABC", null, colors, frequencyColor, "20m FT8");
-    await WaitFor(() => terminal.ByteWrites.Length == 6);
-    Assert(terminal.ByteWrites[5].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("20m FT8")),
+    await WaitFor(() => NonAlertWrites(terminal).Length == 6);
+    Assert(NonAlertWrites(terminal)[5].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("20m FT8")),
         "Changing BAND/MODE did not update the terminal.");
     display.Update(null, 115200, null, null);
     await WaitFor(() => !terminal.IsOpen);
@@ -1589,37 +1609,37 @@ static async Task TestWaterfallSerialIntegration()
     var tuneFrequency = new FrequencyColor(0, 0xFF, 0);
     var normalFrequency = new FrequencyColor(0xFF, 0, 0);
     display.Update("COM12", 115200, "40M", 7_100_000, tuneColors, tuneFrequency, "7.100 000 MHz");
-    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length == 5);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true } && NonAlertWrites(SerialPort.Last).Length == 5);
     var terminal = SerialPort.Last;
-    Assert(terminal.ByteWrites[1].SequenceEqual(CallsignSerialConnection.CreateFrame("40M"))
-        && terminal.ByteWrites[2].SequenceEqual(CallsignSerialConnection.CreateColorFrame("40M", tuneColors))
-        && terminal.ByteWrites[3].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("7.100 000 MHz"))
-        && terminal.ByteWrites[4].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(tuneFrequency)),
+    Assert(NonAlertWrites(terminal)[1].SequenceEqual(CallsignSerialConnection.CreateFrame("40M"))
+        && NonAlertWrites(terminal)[2].SequenceEqual(CallsignSerialConnection.CreateColorFrame("40M", tuneColors))
+        && NonAlertWrites(terminal)[3].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("7.100 000 MHz"))
+        && NonAlertWrites(terminal)[4].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(tuneFrequency)),
         "TUNE text, frequency, or their independent colors were not sent.");
     display.Update("COM12", 115200, "K1ABC", 7_200_000, normalColors, normalFrequency);
-    await WaitFor(() => terminal.ByteWrites.Length == 9);
-    Assert(terminal.ByteWrites[5].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
-        && terminal.ByteWrites[6].SequenceEqual(CallsignSerialConnection.CreateColorFrame("K1ABC", normalColors))
-        && terminal.ByteWrites[7].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_200_000))
-        && terminal.ByteWrites[8].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(normalFrequency)),
+    await WaitFor(() => NonAlertWrites(terminal).Length == 9);
+    Assert(NonAlertWrites(terminal)[5].SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))
+        && NonAlertWrites(terminal)[6].SequenceEqual(CallsignSerialConnection.CreateColorFrame("K1ABC", normalColors))
+        && NonAlertWrites(terminal)[7].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_200_000))
+        && NonAlertWrites(terminal)[8].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(normalFrequency)),
         "A callsign did not replace TUNE with its own colors.");
     display.Update("COM12", 115200, "40M", 7_100_500, tuneColors, tuneFrequency, "7.100 500 MHz");
-    await WaitFor(() => terminal.ByteWrites.Length == 13);
-    Assert(terminal.ByteWrites[9].SequenceEqual(CallsignSerialConnection.CreateFrame("40M"))
-        && terminal.ByteWrites[10].SequenceEqual(CallsignSerialConnection.CreateColorFrame("40M", tuneColors))
-        && terminal.ByteWrites[11].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("7.100 500 MHz"))
-        && terminal.ByteWrites[12].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(tuneFrequency))
-        && terminal.ByteWrites.All(frame => frame[2] != 3),
+    await WaitFor(() => NonAlertWrites(terminal).Length == 13);
+    Assert(NonAlertWrites(terminal)[9].SequenceEqual(CallsignSerialConnection.CreateFrame("40M"))
+        && NonAlertWrites(terminal)[10].SequenceEqual(CallsignSerialConnection.CreateColorFrame("40M", tuneColors))
+        && NonAlertWrites(terminal)[11].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("7.100 500 MHz"))
+        && NonAlertWrites(terminal)[12].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(tuneFrequency))
+        && NonAlertWrites(terminal).All(frame => frame[2] != 3),
         "Returning to TUNE did not restore its colors or unexpectedly cleared the display.");
     display.Update("COM12", 115200, "70CM", 435_000_000, tuneColors, tuneFrequency, "435.000 000 MHz");
-    await WaitFor(() => terminal.ByteWrites.Length == 16);
-    Assert(terminal.ByteWrites[13].SequenceEqual(CallsignSerialConnection.CreateFrame("70CM"))
-        && terminal.ByteWrites[14].SequenceEqual(CallsignSerialConnection.CreateColorFrame("70CM", tuneColors))
-        && terminal.ByteWrites[14][3] == 4 && terminal.ByteWrites[14].Skip(4).Take(4).All(color => color == 0x1F)
-        && terminal.ByteWrites[15].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("435.000 000 MHz")),
+    await WaitFor(() => NonAlertWrites(terminal).Length == 16);
+    Assert(NonAlertWrites(terminal)[13].SequenceEqual(CallsignSerialConnection.CreateFrame("70CM"))
+        && NonAlertWrites(terminal)[14].SequenceEqual(CallsignSerialConnection.CreateColorFrame("70CM", tuneColors))
+        && NonAlertWrites(terminal)[14][3] == 4 && NonAlertWrites(terminal)[14].Skip(4).Take(4).All(color => color == 0x1F)
+        && NonAlertWrites(terminal)[15].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("435.000 000 MHz")),
         "Changing bands did not preserve the label case, color, and frequency.");
     display.Dispose();
-    Assert(terminal.ByteWrites.Last()[2] == 3, "Shutdown did not clear the TUNE display.");
+    Assert(NonAlertWrites(terminal).Last()[2] == 3, "Shutdown did not clear the TUNE display.");
     SerialPort.AvailablePorts = Array.Empty<string>();
 }
 
@@ -1672,46 +1692,52 @@ foreach (var sendDatagram in new[] { false, true })
     SerialPort.AvailablePorts = new[] { "COM12" };
     using var display = new CallsignSerialConnection();
     display.Update("COM12", 115200, "K1ABC", 7_100_000, frequencyColor: red);
-    await WaitFor(() => SerialPort.Last is { IsOpen: true } && SerialPort.Last.ByteWrites.Length >= 4);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true } && NonAlertWrites(SerialPort.Last).Length >= 4);
     var port = SerialPort.Last;
-    Assert(port.ByteWrites[3].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(red)),
+    Assert(NonAlertWrites(port)[3].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(red)),
         "The selected frequency color was not sent on connection.");
     display.Update("COM12", 115200, "K1ABC", 7_100_000, frequencyColor: green);
-    await WaitFor(() => port.ByteWrites.Length == 5);
-    Assert(port.ByteWrites[4].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(green)),
+    await WaitFor(() => NonAlertWrites(port).Length == 5);
+    Assert(NonAlertWrites(port)[4].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(green)),
         "Changing only the frequency color did not send its frame.");
     display.Update("COM12", 115200, "K2ABC", 7_200_000, frequencyColor: green);
-    await WaitFor(() => port.ByteWrites.Length == 7);
-    Assert(port.ByteWrites[5].SequenceEqual(CallsignSerialConnection.CreateFrame("K2ABC"))
-        && port.ByteWrites[6].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_200_000)),
+    await WaitFor(() => NonAlertWrites(port).Length == 7);
+    Assert(NonAlertWrites(port)[5].SequenceEqual(CallsignSerialConnection.CreateFrame("K2ABC"))
+        && NonAlertWrites(port)[6].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_200_000)),
         "Changing the callsign and frequency unexpectedly reset the frequency color.");
     display.Update("COM12", 115200, null, null, frequencyColor: green);
-    await WaitFor(() => port.ByteWrites.Length == 9);
+    await WaitFor(() => NonAlertWrites(port).Length == 9);
     display.Update("COM12", 115200, null, null, frequencyColor: red);
-    await WaitFor(() => port.ByteWrites.Length == 10);
-    Assert(port.ByteWrites[9].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(red)),
+    await WaitFor(() => NonAlertWrites(port).Length == 10);
+    Assert(NonAlertWrites(port)[9].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(red)),
         "Changing TUNE frequency color did not send its frame.");
     display.Update("COM12", 115200, "K2ABC", 7_200_000, frequencyColor: red);
-    await WaitFor(() => port.ByteWrites.Length == 12);
-    Assert(port.ByteWrites[10].SequenceEqual(CallsignSerialConnection.CreateFrame("K2ABC"))
-        && port.ByteWrites[11].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_200_000)),
+    await WaitFor(() => NonAlertWrites(port).Length == 12);
+    Assert(NonAlertWrites(port)[10].SequenceEqual(CallsignSerialConnection.CreateFrame("K2ABC"))
+        && NonAlertWrites(port)[11].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_200_000)),
         "The callsign and frequency were not restored after TUNE.");
     SerialPort.AvailablePorts = Array.Empty<string>();
     display.Update("COM12", 115200, "K2ABC", 7_200_000, frequencyColor: green);
     await WaitFor(() => !port.IsOpen);
     SerialPort.AvailablePorts = new[] { "COM12" };
     display.Update("COM12", 115200, "K2ABC", 7_200_000, frequencyColor: green);
-    await WaitFor(() => !ReferenceEquals(SerialPort.Last, port) && SerialPort.Last.ByteWrites.Length == 4);
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, port) && NonAlertWrites(SerialPort.Last).Length == 4);
     var reconnected = SerialPort.Last;
-    Assert(reconnected.ByteWrites[3].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(green)),
+    Assert(NonAlertWrites(reconnected)[3].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(green)),
         "The frequency color was not restored after reconnecting.");
     display.Update("COM12", 115200, "K2ABC", 7_200_000, frequencyColor: FrequencyColor.Default);
-    await WaitFor(() => reconnected.ByteWrites.Length == 5);
-    Assert(reconnected.ByteWrites[4].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(FrequencyColor.Default)),
+    await WaitFor(() => NonAlertWrites(reconnected).Length == 5);
+    Assert(NonAlertWrites(reconnected)[4].SequenceEqual(CallsignSerialConnection.CreateFrequencyColorFrame(FrequencyColor.Default)),
         "Restoring the default frequency color did not send its frame.");
     display.Update(null, 115200, null, null);
     await WaitFor(() => !reconnected.IsOpen);
     SerialPort.AvailablePorts = Array.Empty<string>();
+}
+
+if (args.Contains("--display-extended-only"))
+{
+    Console.WriteLine("LCD extended display checks passed.");
+    return;
 }
 
 {
