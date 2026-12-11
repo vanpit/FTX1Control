@@ -140,7 +140,7 @@ internal sealed class EncoderOsdService : IDisposable
         var tuningRefresh = refresh.EncoderAction == "Normal"
             && refresh.EncoderOverrideFunction is null
             && current.EncoderOverrideFunction is null
-            && current.EncoderAction is "Normal" or "Slow" or "Fine" or "Fast";
+            && current.EncoderAction is "Normal" or "Slow" or "Fine" or "Fast" or "SsbSeek";
         if (!sameFunction && !tuningRefresh)
             return current;
 

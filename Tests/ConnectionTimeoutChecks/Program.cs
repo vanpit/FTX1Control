@@ -7609,6 +7609,115 @@ if (args.Contains("--sdr-settings-only"))
     return;
 }
 
+if (args.Contains("--ssb-seek-osd-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The OSD frequency check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var path = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "encoder.json");
+    var type = typeof(MainViewModel);
+    var storeType = type.Assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!;
+    var model = CreateModelWithStores(null, Activator.CreateInstance(storeType, path)!);
+    var serviceType = type.Assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+    var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+    var input = type.GetMethod("OnEncoderInputAtTimestamp", PrivateInstance)!;
+    var radio = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
+    var writes = new ConcurrentQueue<int>();
+    using var firstWriteStarted = new ManualResetEventSlim();
+    using var releaseFirstWrite = new ManualResetEventSlim();
+    long time = Stopwatch.Frequency * 10;
+    void Turn(int pulses, bool seek) =>
+        input.Invoke(model, new object[] { pulses, 1, ++time, false, false, false, false, seek });
+    bool WaitFor(Func<bool> condition)
+    {
+        for (var i = 0; i < 300; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            if (condition()) return true;
+            Thread.Sleep(10);
+        }
+        return false;
+    }
+    string? FrequencyText()
+    {
+        Dispatcher.UIThread.RunJobs();
+        var window = (Window)serviceType.GetField("_window", PrivateInstance)!.GetValue(service)!;
+        return window.FindControl<TextBlock>("TuningFrequencyText")!.Text;
+    }
+    try
+    {
+        model.EncoderAutoCenterEnabled = false;
+        model.TuningEncoderDivider = 4;
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        type.GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
+        type.GetField("_sdrSsbDetectionEnabled", PrivateInstance)!.SetValue(model, true);
+        type.GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+        type.GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
+        type.GetField("_setEncoderFrequency", PrivateInstance)!.SetValue(model, new Action<int, int>((_, frequency) =>
+        {
+            writes.Enqueue(frequency);
+            if (writes.Count == 1)
+            {
+                firstWriteStarted.Set();
+                if (!releaseFirstWrite.Wait(TimeSpan.FromSeconds(5)))
+                    throw new TimeoutException("Timed out waiting to release the first encoder write.");
+            }
+        }));
+        var assignment = model.EncoderModifierAssignments[5];
+        var modifiersType = type.Assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
+        typeof(EncoderModifierAssignmentViewModel).GetMethod("UpdateCandidate", PrivateInstance)!
+            .Invoke(assignment, new[] { Enum.Parse(modifiersType, "Windows") });
+        typeof(EncoderModifierAssignmentViewModel).GetMethod("Assign", PrivateInstance)!.Invoke(assignment, null);
+        Assert(!model.HasEncoderModifiersError, "SSB SEEK modifier could not be assigned.");
+        type.GetMethod("SetSsbSeekResolver", PrivateInstance)!.Invoke(model,
+            new object[] { (Func<long, bool, char?, long?>)((frequency, right, _) => frequency + (right ? 1_000 : -1_000)) });
+
+        Turn(4, true);
+        Assert(firstWriteStarted.Wait(TimeSpan.FromSeconds(3)), "The first encoder CAT write did not start.");
+        Assert(FrequencyText() == "7.101 000", "SSB SEEK did not immediately display its first target frequency.");
+        Turn(8, true);
+        Assert(FrequencyText() == "7.103 000", "Rapid SSB SEEK did not display the latest target.");
+        radio.Invoke(model, new object[] { "FA007101000" });
+        Assert(FrequencyText() == "7.103 000", "A delayed CAT frame replaced the latest SSB SEEK target.");
+        Turn(1, false);
+        releaseFirstWrite.Set();
+        var running = type.GetField("_frequencyChangeRunning", PrivateInstance)!;
+        Assert(WaitFor(() => writes.Count == 2 && !(bool)running.GetValue(model)!),
+            "The latest SSB SEEK target was not sent.");
+        Assert(writes.SequenceEqual(new[] { 7_101_000, 7_103_000 })
+            && FrequencyText() == "7.103 000", "An older CAT completion replaced the latest target.");
+
+        model.TuningSpectrumEnabled = false;
+        radio.Invoke(model, new object[] { "FA007103020" });
+        Assert(FrequencyText() == "7.103 020",
+            "A confirmed radio frequency did not refresh SSB SEEK OSD after modifier release.");
+        Turn(3, false);
+        Assert(FrequencyText() == "7.103 500",
+            "Normal tuning did not display its new target after SSB SEEK.");
+        Assert(WaitFor(() => writes.Count == 3 && !(bool)running.GetValue(model)!),
+            "The normal tuning target was not sent.");
+        model.TransmitVfo = null;
+        var actionType = type.GetNestedType("EncoderAction", BindingFlags.NonPublic)!;
+        var content = type.GetMethod("CreateEncoderOsdContent", PrivateInstance)!.Invoke(model,
+            new object?[] { Enum.Parse(actionType, "SsbSeek"), null, 0, null, 99L, false })!;
+        var value = content.GetType().GetProperty("Value")!.GetValue(content)!;
+        Assert((string)value.GetType().GetProperty("Text")!.GetValue(value)! == "—",
+            "SSB SEEK displayed a stale frequency when the tuning VFO was unknown.");
+    }
+    finally
+    {
+        releaseFirstWrite.Set();
+        ((IDisposable)service).Dispose();
+        model.Dispose();
+        if (File.Exists(path)) File.Delete(path);
+        var directory = Path.GetDirectoryName(path)!;
+        if (Directory.Exists(directory)) Directory.Delete(directory);
+    }
+    Console.WriteLine("SSB SEEK OSD frequency checks passed.");
+    return;
+}
+
 if (args.Contains("--ssb-seek-divider-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();

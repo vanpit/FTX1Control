@@ -6637,7 +6637,7 @@ public partial class MainViewModel : ViewModelBase
         };
         var value = function switch
         {
-            "encoder.tuning" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Frequency,
+            "encoder.tuning" or "ssb.seek" => EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Frequency,
                 TransmitVfo is int vfo ? GetRequestedFrequency(vfo) : null),
             "filter.width" or "filter.shift" or "filter.notch" or "filter.contour" =>
                 EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Frequency,
