@@ -695,21 +695,22 @@ static void StabilizationDirectionalStrength()
         Feed(disabled, mode, 0, 20, t => Frame(t, original), options: disabledOptions);
         Feed(zero, mode, 21, 30, t => Frame(t, inward), options: zeroOptions);
         Feed(disabled, mode, 21, 30, t => Frame(t, inward), options: disabledOptions);
-        Require(Math.Abs(zero.GetSnapshot().Single().EstimatedFrequencyHz
-            - disabled.GetSnapshot().Single().EstimatedFrequencyHz) < 0.001,
-            $"{mode} zero strength retained directional hysteresis");
+        Require(zero.GetSnapshot().SequenceEqual(disabled.GetSnapshot()),
+            $"{mode} strength zero did not exactly match disabled stabilization");
 
-        var zeroDrift = new SsbSignalDetector();
-        Feed(zeroDrift, mode, 0, 20, t => Frame(t, original), options: zeroOptions);
-        var zeroBefore = zeroDrift.GetSnapshot().Single();
+        var zeroFar = new SsbSignalDetector();
+        var disabledFar = new SsbSignalDetector();
+        Feed(zeroFar, mode, 0, 20, t => Frame(t, original), options: zeroOptions);
+        Feed(disabledFar, mode, 0, 20, t => Frame(t, original), options: disabledOptions);
+        var zeroBefore = zeroFar.GetSnapshot().Single();
         var farOutward = original with { Carrier = original.Carrier - direction * 1400 };
-        Feed(zeroDrift, mode, 21, 25, t => Frame(t, farOutward), options: zeroOptions, diagnostics: true);
-        Require(zeroDrift.GetProfile()!.Edges!.Any(e => e.Accepted
-                && (e.EdgeFrequencyHz - zeroBefore.EstimatedFrequencyHz) * direction < -1000)
-            && Math.Abs(zeroDrift.GetSnapshot().Single().EstimatedFrequencyHz - zeroBefore.EstimatedFrequencyHz) < 100,
-            $"{mode} zero strength disabled protection against an unrelated outward jump: "
-            + $"{zeroBefore.EstimatedFrequencyHz:F1} -> {zeroDrift.GetSnapshot().Single().EstimatedFrequencyHz:F1}; "
-            + string.Join(", ", zeroDrift.GetProfile()!.Edges!.Where(e => e.Accepted).Select(e => e.EdgeFrequencyHz)));
+        Feed(zeroFar, mode, 21, 25, t => Frame(t, farOutward), options: zeroOptions);
+        Feed(disabledFar, mode, 21, 25, t => Frame(t, farOutward), options: disabledOptions);
+        Require(zeroFar.GetSnapshot().SequenceEqual(disabledFar.GetSnapshot())
+            && Math.Abs(zeroFar.GetSnapshot().Single().EstimatedFrequencyHz
+                - zeroBefore.EstimatedFrequencyHz) > 100,
+            $"{mode} strength zero must follow disabled tracking, including candidates farther than SameTransmission; "
+            + "the former hold expectation contradicted zero-strength equivalence");
 
         var weaker = new SsbSignalDetector();
         var strongerMargin = new SsbSignalDetector();
@@ -750,6 +751,92 @@ static void StabilizationDirectionalStrength()
     }
 }
 
+static void StabilizationTrackingRecovery()
+{
+    foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+    {
+        var direction = mode == SsbMode.Usb ? 1 : -1;
+        var original = new Signal(14_200_000, mode, Level: 22);
+        var neighbor = original with { Carrier = original.Carrier + direction * 6000, Level = 18 };
+        var relocatedSignal = original with { Carrier = original.Carrier + direction * 1400 };
+        var options = new SsbDetectorOptions(HistorySeconds: 0.5, HoldSeconds: 1,
+            DirectionalTrackingStrength: 100, MinimumSeparationHz: 2500);
+        var detector = new SsbSignalDetector();
+        Feed(detector, mode, 0, 20, t => Frame(t, original, neighbor), options: options);
+        var before = Near(detector, original.Carrier, 1000);
+        var neighborBefore = Near(detector, neighbor.Carrier, 1000);
+        var firstUntrustedTick = -1;
+        var relocationTick = -1;
+        for (int t = 21; t <= 60; t++)
+        {
+            detector.Process(Frame(t, relocatedSignal, neighbor), mode, 50,
+                Epoch().AddMilliseconds(250 * t), options, diagnostics: true);
+            var tracking = detector.GetProfile()?.Tracking ?? [];
+            if (firstUntrustedTick < 0 && tracking.Any(x => x.Reason == SsbTrackingReason.EdgeNotCredible))
+                firstUntrustedTick = t;
+            if (relocationTick < 0 && tracking.Any(x => x.Reason == SsbTrackingReason.Relocation))
+                relocationTick = t;
+        }
+        var recovered = Near(detector, relocatedSignal.Carrier, 1000);
+        var other = Near(detector, neighbor.Carrier, 1000);
+        Require(relocationTick >= 0 && firstUntrustedTick >= 0
+            && relocationTick - firstUntrustedTick <= 12
+            && recovered.FirstDetectedUtc == before.FirstDetectedUtc
+            && (recovered.EstimatedFrequencyHz - before.EstimatedFrequencyHz) * direction > 1000
+            && Math.Abs((recovered.EstimatedFrequencyHz - before.EstimatedFrequencyHz) - direction * 1400) < 400
+            && other.FirstDetectedUtc == neighborBefore.FirstDetectedUtc
+            && detector.GetSnapshot().Count == 2,
+            $"{mode} sustained invalid edge did not relocate within its confirmation bound or damaged its neighbor: "
+            + $"first={before.EstimatedFrequencyHz:F1}, final={recovered.EstimatedFrequencyHz:F1}, "
+            + $"untrusted={firstUntrustedTick}, relocated={relocationTick}, count={detector.GetSnapshot().Count}");
+        var targets = detector.GetSnapshot();
+        var left = targets[0].FrequencyHz;
+        var right = targets[1].FrequencyHz;
+        var modeCode = mode == SsbMode.Usb ? '2' : '1';
+        Require(SsbDetectionWorker.FindNext(targets, left, true, modeCode, options.FrequencyRasterHz) == right
+            && SsbDetectionWorker.FindNext(targets, right, false, modeCode, options.FrequencyRasterHz) == left,
+            $"{mode} relocation broke SSB SEEK or NMS");
+
+        var transient = new SsbSignalDetector();
+        Feed(transient, mode, 0, 20, t => Frame(t, original), options: options);
+        var stable = transient.GetSnapshot().Single();
+        Feed(transient, mode, 21, 25, t => Frame(t,
+            original with { Level = t % 2 == 0 ? 10 : 24, Irregular = true }), options: options);
+        Feed(transient, mode, 26, 34, t => Frame(t, original), options: options);
+        var resumed = transient.GetSnapshot().Single();
+        Require(resumed.FirstDetectedUtc == stable.FirstDetectedUtc
+            && Math.Abs(resumed.EstimatedFrequencyHz - stable.EstimatedFrequencyHz) < 100
+            && resumed.EdgeUntrustedSinceUtc is null,
+            $"{mode} short speech-spectrum changes destabilized a credible track");
+
+        var close = new SsbSignalDetector();
+        var closeNeighbor = original with { Carrier = original.Carrier + direction * 4000, Level = 20 };
+        Feed(close, mode, 0, 28, t => Frame(t, original, closeNeighbor),
+            options: options with { MinimumSeparationHz = 2500 });
+        Require(close.GetSnapshot().Count == 2
+            && Math.Abs(Near(close, original.Carrier, 500).FrequencyHz - original.Carrier) <= 500
+            && Math.Abs(Near(close, closeNeighbor.Carrier, 500).FrequencyHz - closeNeighbor.Carrier) <= 500,
+            $"{mode} two independent stations inside one bandwidth were merged");
+
+        var unavailable = new SsbSignalDetector();
+        Feed(unavailable, mode, 0, 20, t => Frame(t, original), options: options);
+        var unavailableOriginal = unavailable.GetSnapshot().Single();
+        var movedCenter = (ulong)(unavailableOriginal.EstimatedFrequencyHz + direction * 14_200);
+        var sawNoData = false;
+        var sawInvalidEdge = false;
+        for (int t = 21; t <= 30; t++)
+        {
+            unavailable.Process(MakeFrame(t, movedCenter, 48_000, 512, 512, 1, relocatedSignal),
+                mode, 50, Epoch().AddMilliseconds(250 * t), options, diagnostics: true);
+            var reasons = unavailable.GetProfile()?.Tracking ?? [];
+            sawNoData |= reasons.Any(x => x.Reason == SsbTrackingReason.NoData);
+            sawInvalidEdge |= reasons.Any(x => x.Reason == SsbTrackingReason.Relocation);
+        }
+        Require(sawNoData && !sawInvalidEdge,
+            $"{mode} missing old-edge RF data was treated as evidence for relocation");
+    }
+}
+
 var tests = new (string Name, Action Run)[]
 {
     ("USB and API", UsbAndApi),
@@ -769,6 +856,7 @@ var tests = new (string Name, Action Run)[]
     ("stabilization suppression and SEEK", StabilizationSuppressionAndSeek),
     ("stabilization directional tracking", StabilizationDirectionalTracking),
     ("stabilization directional strength", StabilizationDirectionalStrength),
+    ("stabilization tracking recovery", StabilizationTrackingRecovery),
     ("stabilization worker configuration", StabilizationWorker),
     ("edge and shape algorithm", EdgeShapeAlgorithm),
     ("symmetric LSB", SymmetricLsb),

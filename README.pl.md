@@ -256,6 +256,24 @@ jest korekta bez tej przewagi wyniku. Dla sił większych od zera potwierdzenia
 muszą też obejmować co najmniej połowę długości historii widma. Zmiana siły
 kasuje oczekujące potwierdzenia, ale zachowuje historię i istniejące ślady.
 
+Siła 0 jest równoważna wyłączeniu stabilizacji kierunkowej i nie dodaje osobnej
+blokady aktualizacji `SameTransmission`. Przy aktywnej stabilizacji energia
+w zapamiętanym paśmie oznacza tylko aktywność, a nie potwierdzenie poprawności
+starej krawędzi. Jeśli dane RF obejmują starą krawędź, ale nie spełnia ona
+aktualnych kryteriów, detektor potwierdza jej utratę przez 1,5 s. Wybrany,
+poprawnie sklasyfikowany kandydat może wtedy przenieść ślad niezależnie od
+kierunku, gdy jego pasmo pokrywa co najmniej 35% węższego pasma, a krawędź leży
+w odległości nie większej niż maksimum minimalnej separacji i trzykrotności
+wygładzania. Relokację potwierdza pięć kolejnych analiz obejmujących co najmniej
+1 s. Przy stale dostępnym kandydacie relokacja następuje najpóźniej 2,5 s od
+pierwszej analizy wskazującej nieprawidłowość starej krawędzi (dodatkowo może
+upłynąć czas wygaszania historii widma po zmianie sygnału RF). Bez powiązanego
+kandydata błędny ślad wygasa po tym samym okresie, a nowa detekcja przechodzi
+zwykłe potwierdzanie i NMS. Relokacja jednorazowo pomija zwykłe wygładzanie
+częstotliwości 0,15; zwykłe śledzenie nadal je zachowuje. Brak danych RF dla
+starej pozycji jest raportowany jako niedostępność danych, a nie dowód błędu
+krawędzi.
+
 Tolerancja przecieku 0% jest najbardziej restrykcyjna; przy 100% ilorazy do 1
 nie są karane, a większy przeciek nadal może być karany. Próg akceptacji zależy
 również od czułości. Asymetria 0 wyłącza jej progi i udział w wyniku dopasowania.

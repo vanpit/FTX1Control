@@ -236,6 +236,24 @@ proceed without that score advantage. At nonzero strength, confirmations must
 also span at least half the spectrum history. Changing strength clears pending
 confirmations without clearing spectrum history or existing tracks.
 
+Strength 0 is equivalent to disabling directional stabilization; it does not
+add a separate SameTransmission update gate. With stabilization active, energy
+in the remembered band only indicates activity and does not prove that the old
+edge is still valid. If RF data covering that edge is available but it fails
+the current edge criteria, the detector starts a 1.5-second loss confirmation.
+A selected, eligible candidate can then relocate the track regardless of
+direction when its band overlaps at least 35% of the narrower band and its
+edge is within the larger of the configured minimum separation and three
+smoothing widths. Five consecutive analyses spanning at least one second
+confirm relocation. Thus, with a persistent eligible candidate, relocation
+takes at most 2.5 seconds after the first available analysis marks the old
+edge invalid (plus up to the configured spectrum-history settling time after a
+change in the RF signal). If no related candidate exists, the invalid track
+expires after the same 1.5-second interval and a new detection proceeds through
+normal candidate confirmation and NMS. Relocation bypasses the normal 0.15
+frequency smoothing once; ordinary tracking retains it. Missing RF coverage is
+reported as unavailable data, not evidence that the old edge is invalid.
+
 Leakage tolerance 0% is most restrictive; at 100%, leakage ratios up to 1
 are unpenalized, while larger ratios may still be penalized. Sensitivity also
 affects the acceptance threshold. Setting asymmetry to 0 disables its dedicated
