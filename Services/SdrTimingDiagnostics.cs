@@ -156,8 +156,8 @@ internal static class SdrTimingDiagnostics
         var timing = frame.DiagnosticTiming!;
         var minHz = raster.CenterHz - raster.WidthHz / 2;
         var maxHz = raster.CenterHz + raster.WidthHz / 2;
-        var binWidth = frame.SampleRateHz / (double)frame.FftSize;
-        var packetMin = (double)frame.CenterFrequencyHz - frame.SpectrumData.Length / 2d * binWidth;
+        var binWidth = frame.BinSpacingHz;
+        var packetMin = frame.FirstBinCenterHz;
         var peak = -1;
         for (var i = 0; i < frame.SpectrumData.Length; i++)
         {

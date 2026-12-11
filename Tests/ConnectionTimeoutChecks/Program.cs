@@ -63,6 +63,63 @@ static object CreateOsdContent(Type assemblyType, string functionName, string va
         })!;
 }
 
+if (args.Contains("--ssb-chart-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseSkia()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+    var assembly = typeof(MainViewModel).Assembly;
+    var graphType = assembly.GetType("FTX1Control.Views.SsbDiagnosticControl")!;
+    var pointType = assembly.GetType("FTX1Control.Services.SsbDiagnosticPoint")!;
+    var profileType = assembly.GetType("FTX1Control.Services.SsbDiagnosticProfile")!;
+    var viewType = assembly.GetType("FTX1Control.Services.SsbDiagnosticView")!;
+    var points = Array.CreateInstance(pointType, 5);
+    var values = new[]
+    {
+        (14_195_000L, 0.1, false, false), (14_198_000L, 0.8, true, true),
+        (14_200_000L, 0.2, false, false), (14_202_000L, 0.6, true, false),
+        (14_205_000L, 0.1, false, false)
+    };
+    for (var i = 0; i < values.Length; i++)
+        points.SetValue(Activator.CreateInstance(pointType,
+            new object[] { values[i].Item1, values[i].Item2, 0.4, values[i].Item3, values[i].Item4, values[i].Item4, values[i].Item2 }), i);
+    var profile = Activator.CreateInstance(profileType,
+        new object?[] { points, Enum.Parse(viewType, "MatchScore"), null })!;
+    var control = (Control)Activator.CreateInstance(graphType, nonPublic: true)!;
+    var window = new Window { Width = 216, Height = 55, Content = control };
+    try
+    {
+        window.Show();
+        window.UpdateLayout();
+        graphType.GetMethod("Update", PrivateInstance)!.Invoke(control, new object[] { profile, 14_200_000d, 10_000d });
+        using var rendered = window.CaptureRenderedFrame()
+            ?? throw new InvalidOperationException("The SSB graph did not render.");
+        using var bitmap = new WriteableBitmap(rendered.PixelSize, new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Premul);
+        using var fb = bitmap.Lock();
+        rendered.CopyPixels(fb);
+        var image = new byte[fb.RowBytes * rendered.PixelSize.Height];
+        Marshal.Copy(fb.Address, image, 0, image.Length);
+        bool ColorNear(int centerX, int centerY, Func<byte, byte, byte, bool> predicate)
+        {
+            for (var y = Math.Max(0, centerY - 4); y <= Math.Min(rendered.PixelSize.Height - 1, centerY + 4); y++)
+            for (var x = Math.Max(0, centerX - 4); x <= Math.Min(rendered.PixelSize.Width - 1, centerX + 4); x++)
+            {
+                var p = y * fb.RowBytes + x * 4;
+                if (predicate(image[p + 2], image[p + 1], image[p])) return true;
+            }
+            return false;
+        }
+        Assert(ColorNear(68, 11, (r, g, b) => g > 170 && g > r + 30),
+            "The accepted maximum is missing or misaligned.");
+        Assert(ColorNear(148, 22, (r, g, b) => r > 190 && r > g + 50),
+            "The rejected maximum is missing or misaligned.");
+        Assert(Enumerable.Range(10, 196).Any(x => ColorNear(x, 32, (r, g, b) => r > 180 && g > 90 && b < 80)),
+            "The shape acceptance threshold is missing.");
+        Console.WriteLine("SSB diagnostic graph alignment, maxima and threshold checks passed.");
+    }
+    finally { window.Close(); }
+    return;
+}
+
 if (args.Contains("--pin-osd-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -906,6 +963,58 @@ if (args.Contains("--sdr-passband-only"))
                         "Changing RF passband intensity changed or invalidated the waterfall raster.");
                 }
             }
+            controlType.GetField("_viewportWidthHz", PrivateInstance)!.SetValue(control, 10_000d);
+            controlType.GetField("_renderedCenterHz", PrivateInstance)!.SetValue(control, 14_200_000d);
+            controlType.GetField("_viewportCenterHz", PrivateInstance)!.SetValue(control, 14_200_000d);
+            updateOverlay.Invoke(control, new object?[] { null, null });
+            var beforeMarkers = Capture();
+            var ssbType = assembly.GetType("FTX1Control.Services.SsbDetection")!;
+            var modeType = assembly.GetType("FTX1Control.Services.SsbMode")!;
+            var markerList = (System.Collections.IList)Activator.CreateInstance(typeof(List<>).MakeGenericType(ssbType))!;
+            foreach (var frequency in new[] { 14_198_000L, 14_200_000L })
+                markerList.Add(Activator.CreateInstance(ssbType,
+                    new object[] { frequency, Enum.Parse(modeType, "Usb"), 0.8d, 12d, 2200d, DateTime.UtcNow, DateTime.UtcNow })!);
+            controlType.GetMethod("SetSsbDetections", PrivateInstance)!.Invoke(control, new object[] { markerList });
+            var withMarkers = Capture();
+            var markerX = (int)((8 + (logicalWidth - 16) * 0.3) * scale);
+            var changedRows = 0;
+            for (var y = 0; y < (int)(100 * scale); y++)
+            {
+                var changed = false;
+                for (var x = markerX - 1; x <= markerX + 1; x++)
+                {
+                    var pixel = y * withMarkers.Stride + x * 4;
+                    changed |= !withMarkers.Pixels.AsSpan(pixel, 4)
+                        .SequenceEqual(beforeMarkers.Pixels.AsSpan(pixel, 4));
+                }
+                if (changed) changedRows++;
+            }
+            Assert(changedRows > 10 * scale && changedRows < 95 * scale,
+                "The SSB marker is not a dashed line spanning the waterfall.");
+            var markerPen = (Pen)controlType.GetField("SsbDetectionPen", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+            Assert(markerPen.Thickness == 2, "The SSB marker is not two DIP wide.");
+            bool Amber(int x, int y)
+            {
+                var p = y * withMarkers.Stride + x * 4;
+                return withMarkers.Pixels[p] <= 5 && Math.Abs(withMarkers.Pixels[p + 1] - 176) <= 5
+                    && withMarkers.Pixels[p + 2] >= 250;
+            }
+            Assert(Enumerable.Range(0, Math.Max(1, (int)(3 * scale))).Any(y =>
+                    Enumerable.Range(markerX - (int)(4 * scale), (int)(8 * scale) + 1)
+                        .Any(x => Math.Abs(x - markerX) >= 2 * scale && Amber(x, y))),
+                "The amber triangular SSB marker is missing at the waterfall top.");
+            var markerScaleOffset = (int)(100 * scale) * withMarkers.Stride;
+            Assert(withMarkers.Pixels.AsSpan(markerScaleOffset)
+                .SequenceEqual(beforeMarkers.Pixels.AsSpan(markerScaleOffset)),
+                "An SSB marker covered the frequency scale.");
+            var markerCenter = (int)(40 * scale) * withMarkers.Stride
+                + (int)((8 + (logicalWidth - 16) / 2d) * scale) * 4;
+            Assert(withMarkers.Pixels[markerCenter + 2] > withMarkers.Pixels[markerCenter + 1] + 40,
+                "The SSB marker obscured the central tuning line.");
+            Assert(ReferenceEquals(bitmap, controlType.GetField("_bitmap", PrivateInstance)!.GetValue(control))
+                && pixels.SequenceEqual(originalPixels)
+                && !(bool)controlType.GetField("_dirty", PrivateInstance)!.GetValue(control)!,
+                "SSB markers changed or invalidated the waterfall bitmap.");
             control.IsVisible = false;
             var hidden = Capture();
             updateOverlay.Invoke(control, new object?[] { null, null });
@@ -1107,6 +1216,175 @@ if (args.Contains("--sdr-timing-only"))
     return;
 }
 
+if (args.Contains("--ssb-worker-only"))
+{
+    var assembly = typeof(MainViewModel).Assembly;
+    var frameType = assembly.GetType("FTX1Control.Services.FtxSpectrumFrame")!;
+    var workerType = assembly.GetType("FTX1Control.Services.SsbDetectionWorker")!;
+    var modeType = assembly.GetType("FTX1Control.Services.SsbMode")!;
+    var worker = Activator.CreateInstance(workerType, nonPublic: true)!;
+    var configure = workerType.GetMethod("Configure")!;
+    var submit = workerType.GetMethod("Submit")!;
+    var getSnapshot = workerType.GetMethod("GetSnapshot")!;
+    var findNearest = workerType.GetMethod("FindNearest")!;
+    var usb = Enum.Parse(modeType, "Usb");
+    int Count() => ((System.Collections.IEnumerable)getSnapshot.Invoke(worker, null)!).Cast<object>().Count();
+    void Configure(bool enabled, bool tx) =>
+        configure.Invoke(worker, new object[] { enabled, usb, 50, tx, 2000 });
+    void Send(bool signal, int tick, bool trusted = true)
+    {
+        var data = new byte[512];
+        var random = new Random(tick + 1747);
+        for (var i = 0; i < data.Length; i++)
+        {
+            var offset = (i - 256) * 48000d / 512;
+            var db = -120 + random.NextDouble() * 2 - 1;
+            if (signal && offset is >= 300 and <= 2800)
+                db += 16 - 4 * (offset - 300) / 2500;
+            data[i] = (byte)Math.Clamp((int)Math.Round((db + 160) * 255 / 128), 0, 255);
+        }
+        var frame = Activator.CreateInstance(frameType, new object[]
+        {
+            (ushort)1, (ushort)(trusted ? 1 : 0), (uint)tick, (uint)1, 0UL, 14_200_000UL,
+            (uint)48000, (ushort)512, data, trusted
+        })!;
+        submit.Invoke(worker, new[] { frame });
+    }
+    try
+    {
+        Configure(true, true);
+        for (var i = 0; i < 5; i++)
+        {
+            Send(true, i);
+            Thread.Sleep(260);
+        }
+        Assert(Count() == 0, "TX produced SSB detections.");
+        Configure(true, false);
+        for (var i = 5; i < 9; i++)
+        {
+            Send(false, i);
+            Thread.Sleep(260);
+        }
+        Assert(Count() == 0, "TX spectra leaked into RX detector history.");
+        for (var i = 9; i < 27 && Count() == 0; i++)
+        {
+            Send(true, i);
+            Thread.Sleep(260);
+        }
+        Assert(Count() > 0, "The worker did not detect the synthetic RX signal.");
+        var nearest = findNearest.Invoke(worker, new object[] { 14_200_000L });
+        Assert(nearest is not null
+            && Math.Abs((long)nearest.GetType().GetProperty("FrequencyHz")!.GetValue(nearest)! - 14_200_000L) <= 600,
+            "The live worker did not expose the nearest detection.");
+        Configure(true, true);
+        Assert(Count() == 0 && findNearest.Invoke(worker, new object[] { 14_200_000L }) is null,
+            "Entering TX did not clear displayed detections.");
+        for (var i = 27; i < 31; i++) Send(true, i);
+        Configure(true, false);
+        for (var i = 31; i < 35; i++)
+        {
+            Send(false, i);
+            Thread.Sleep(260);
+        }
+        Assert(Count() == 0, "TX frames contaminated history after resuming RX.");
+        for (var i = 35; i < 53 && Count() == 0; i++)
+        {
+            Send(true, i);
+            Thread.Sleep(260);
+        }
+        Assert(Count() > 0, "Detector did not recover after TX.");
+        Send(true, 53, trusted: false);
+        Assert(Count() == 0 && findNearest.Invoke(worker, new object[] { 14_200_000L }) is null,
+            "An untrusted SDR frame did not invalidate detections.");
+        for (var i = 54; i < 72 && Count() == 0; i++)
+        {
+            Send(true, i);
+            Thread.Sleep(260);
+        }
+        Assert(Count() > 0, "Detector did not recover after untrusted data.");
+        Thread.Sleep(2100);
+        Assert(Count() == 0 && findNearest.Invoke(worker, new object[] { 14_200_000L }) is null,
+            "Stale SDR data remained available through the detector API.");
+        Configure(false, false);
+        Send(true, 73);
+        Assert(Count() == 0, "Disabled detection retained detections.");
+        Console.WriteLine("SSB worker TX isolation and RX recovery checks passed.");
+    }
+    finally { ((IDisposable)worker).Dispose(); }
+    return;
+}
+
+if (args.Contains("--ssb-stream-only"))
+{
+    var assembly = typeof(MainViewModel).Assembly;
+    var serviceType = assembly.GetType("FTX1Control.Services.SdrSpectrumService")!;
+    var settingsType = assembly.GetType("FTX1Control.Services.SdrSpectrumSettings")!;
+    using var reservation = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    var port = ((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
+    reservation.Close();
+    var service = Activator.CreateInstance(serviceType)!;
+    var count = 0;
+    Action countFrame = () => Interlocked.Increment(ref count);
+    var frameEvent = serviceType.GetEvent("FrameReceived")!;
+    var stateEvent = serviceType.GetEvent("StateChanged")!;
+    var stateChanges = 0;
+    Action countState = () => Interlocked.Increment(ref stateChanges);
+    var frameParameter = Expression.Parameter(frameEvent.EventHandlerType!.GenericTypeArguments[0]);
+    var listener = Expression.Lambda(frameEvent.EventHandlerType,
+        Expression.Invoke(Expression.Constant(countFrame)), frameParameter).Compile();
+    frameEvent.AddEventHandler(service, listener);
+    stateEvent.AddEventHandler(service, countState);
+    try
+    {
+        var settings = Activator.CreateInstance(settingsType, new object[]
+        {
+            true, "127.0.0.1", port, 2000, 10_000, 120, 8, 25,
+            true, 60, 10, -120d, -40d, true, false, false
+        })!;
+        serviceType.GetMethod("Configure")!.Invoke(service, new[] { settings });
+        Assert(SpinWait.SpinUntil(() => (bool)serviceType.GetProperty("IsListening")!.GetValue(service)!,
+            TimeSpan.FromSeconds(2)), "The SDR test receiver did not start.");
+        var packet = new byte[40 + 2048];
+        "FTXS"u8.CopyTo(packet);
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(4), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(6), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(12), 1);
+        BinaryPrimitives.WriteUInt64LittleEndian(packet.AsSpan(24), 14_200_000);
+        BinaryPrimitives.WriteUInt32LittleEndian(packet.AsSpan(32), 388_888);
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(36), 16384);
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(38), 2048);
+        using var sender = new UdpClient();
+        void Send() => sender.Send(packet, packet.Length, new IPEndPoint(IPAddress.Loopback, port));
+        Send();
+        Assert(SpinWait.SpinUntil(() => Volatile.Read(ref count) == 1, TimeSpan.FromSeconds(2)),
+            "The detector did not receive an RX frame.");
+        Assert(SpinWait.SpinUntil(() => Volatile.Read(ref stateChanges) >= 2, TimeSpan.FromSeconds(2)),
+            "The RX frame notification did not complete.");
+        serviceType.GetMethod("SetTransmitting")!.Invoke(service, new object[] { true });
+        var stateBeforeTx = Volatile.Read(ref stateChanges);
+        Send();
+        Assert(SpinWait.SpinUntil(() => Volatile.Read(ref stateChanges) > stateBeforeTx,
+            TimeSpan.FromSeconds(2)), "The TX frame was not processed by the SDR receiver.");
+        Assert(Volatile.Read(ref count) == 1, "A TX frame reached the detector input.");
+        serviceType.GetMethod("SetTransmitting")!.Invoke(service, new object[] { false });
+        Send();
+        Assert(SpinWait.SpinUntil(() => Volatile.Read(ref count) == 2, TimeSpan.FromSeconds(2)),
+            "Detector input did not resume after TX.");
+        BinaryPrimitives.WriteUInt16LittleEndian(packet.AsSpan(6), 0);
+        Send();
+        Assert(SpinWait.SpinUntil(() => Volatile.Read(ref count) == 3, TimeSpan.FromSeconds(2)),
+            "The detector was not informed of an untrusted SDR frame.");
+        Console.WriteLine("SSB detector RX/TX input gating checks passed.");
+    }
+    finally
+    {
+        frameEvent.RemoveEventHandler(service, listener);
+        stateEvent.RemoveEventHandler(service, countState);
+        ((IDisposable)service).Dispose();
+    }
+    return;
+}
+
 if (args.Contains("--sdr-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -1121,6 +1399,9 @@ if (args.Contains("--sdr-only"))
         "SDR default data timeout is not 2000 ms.");
     Assert((int)settingsType.GetProperty("DynamicRangeDb")!.GetValue(settings)! == 60,
         "SDR default dynamic range is not 60 dB.");
+    Assert(!(bool)settingsType.GetProperty("SsbDetectionEnabled")!.GetValue(settings)!
+        && (int)settingsType.GetProperty("SsbDetectionSensitivity")!.GetValue(settings)! == 50,
+        "SSB detection defaults are incorrect.");
 
     var model = CreateIsolatedModel();
     var options = (IReadOnlyList<int>)model.GetType().GetProperty("SdrViewWidthOptions")!.GetValue(model)!;
@@ -1227,6 +1508,19 @@ if (args.Contains("--sdr-only"))
     var parseSucceeded = (bool)tryParse.Invoke(null, arguments)!;
     Assert(parseSucceeded, "SDR protocol parser rejected a valid FTXS v1 frame.");
 
+    var rfMarker = assembly.GetType("FTX1Control.Views.RfSpectrumControl")!
+        .GetMethod("SsbMarkerPosition", BindingFlags.Static | BindingFlags.NonPublic)!;
+    foreach (var (frequency, expectedRatio) in new[]
+    {
+        (14_195_000L, 0d), (14_200_000L, 0.5d), (14_205_000L, 1d),
+        (14_206_000L, 1.1d)
+    })
+    {
+        var actual = (double)rfMarker.Invoke(null, new object[] { frequency, 14_200_000d, 10_000d })!;
+        Assert(Math.Abs(actual - expectedRatio) < 0.000001,
+            "SSB marker position does not follow the absolute RF viewport.");
+    }
+
     var windowSource = File.ReadAllText(Path.Combine("Views", "EncoderOsdWindow.axaml.cs"));
     var tuningMethodStart = windowSource.IndexOf("private void SetTuningContent(", StringComparison.Ordinal);
     var tuningMethodEnd = windowSource.IndexOf("internal void SetRfSpectrumVisible(", tuningMethodStart, StringComparison.Ordinal);
@@ -1320,6 +1614,19 @@ if (args.Contains("--sdr-only"))
     byte[] RenderFrames(Array frames, double center, double width, int pixelWidth, int pixelHeight) =>
         (byte[])generatePixels.Invoke(null, new object[]
             { frames, center, width, pixelWidth, pixelHeight, testPalette })!;
+
+    foreach (var binCount in new[] { 4, 5 })
+    {
+        var bins = new byte[binCount];
+        bins[binCount / 2] = 255;
+        var frames = Array.CreateInstance(frameType, 1);
+        frames.SetValue(MakeFrame(1, 14_000_000, bins), 0);
+        var pixels = RenderFrames(frames, 14_000_000, 100, 1000, 1);
+        var peak = Enumerable.Range(0, 1000).Where(x => pixels[x * 4] == 255).ToArray();
+        Assert(peak.Length > 0 && peak[0] is >= 449 and <= 451
+            && peak[^1] is >= 549 and <= 550,
+            $"The central FFT bin is not centered on its RF frequency for {binCount} bins.");
+    }
 
     foreach (var count in new[] { 0, 1, 5, 10, 50, 51 })
     {
@@ -4651,6 +4958,18 @@ if (args.Contains("--encoder-osd-geometry-only"))
 
         SetContent(tuningContent);
         window.Show();
+        SetRfVisible(true);
+        windowType.GetMethod("SetSsbDiagnosticsEnabled", PrivateInstance)!.Invoke(window, new object[] { true });
+        window.UpdateLayout();
+        var ssbGraph = window.FindControl<Control>("SsbDiagnostics")!;
+        Assert(Math.Abs(window.Height - 439) <= 1 && ssbGraph.IsVisible && ssbGraph.Bounds.Height == 55
+            && tuning.RowDefinitions[2].Height == new GridLength(55)
+            && rf.Bounds.Bottom == ssbGraph.Bounds.Top && ssbGraph.Bounds.Bottom == audio.Bounds.Top
+            && rf.Bounds.Width == ssbGraph.Bounds.Width,
+            $"The SSB diagnostic graph is not aligned: height={window.Height}, visible={ssbGraph.IsVisible}, "
+            + $"row={tuning.RowDefinitions[2].Height}, RF={rf.Bounds}, graph={ssbGraph.Bounds}, audio={audio.Bounds}.");
+        windowType.GetMethod("SetSsbDiagnosticsEnabled", PrivateInstance)!.Invoke(window, new object[] { false });
+        SetRfVisible(false);
         foreach (var state in new[]
         {
             (Name: "Strojenie precyzyjne", Locked: false, Mode: 'A'),
@@ -7109,8 +7428,28 @@ if (args.Contains("--sdr-settings-only"))
     var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-sdr-settings-" + Guid.NewGuid().ToString("N"));
     var settingsPath = Path.Combine(directory, "sdr.json");
     var storeType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.SdrSpectrumSettingsStore")!;
+    Directory.CreateDirectory(directory);
+    File.WriteAllText(settingsPath, "{\"Enabled\":true}");
+    var store = Activator.CreateInstance(storeType, settingsPath)!;
+    var oldSettings = storeType.GetMethod("Load")!.Invoke(store, null)!;
+    Assert(!(bool)oldSettings.GetType().GetProperty("SsbDetectionEnabled")!.GetValue(oldSettings)!
+        && (int)oldSettings.GetType().GetProperty("SsbDetectionSensitivity")!.GetValue(oldSettings)! == 50
+        && oldSettings.GetType().GetProperty("SsbAggregation")!.GetValue(oldSettings)!.ToString() == "Percentile75"
+        && (double)oldSettings.GetType().GetProperty("SsbHistorySeconds")!.GetValue(oldSettings)! == 3
+        && (double)oldSettings.GetType().GetProperty("SsbHoldSeconds")!.GetValue(oldSettings)! == 5
+        && !(bool)oldSettings.GetType().GetProperty("SsbDiagnosticsEnabled")!.GetValue(oldSettings)!
+        && oldSettings.GetType().GetProperty("SsbAlgorithm")!.GetValue(oldSettings)!.ToString() == "EdgeShape"
+        && (double)oldSettings.GetType().GetProperty("SsbMinimumBandwidthHz")!.GetValue(oldSettings)! == 2500
+        && (double)oldSettings.GetType().GetProperty("SsbMaximumBandwidthHz")!.GetValue(oldSettings)! == 3500
+        && (double)oldSettings.GetType().GetProperty("SsbSmoothingHz")!.GetValue(oldSettings)! == 200
+        && (double)oldSettings.GetType().GetProperty("SsbMinimumEdgeProminenceDb")!.GetValue(oldSettings)! == 3
+        && (double)oldSettings.GetType().GetProperty("SsbRequiredAsymmetryDb")!.GetValue(oldSettings)! == 2
+        && (double)oldSettings.GetType().GetProperty("SsbLeakageTolerancePercent")!.GetValue(oldSettings)! == 60
+        && (double)oldSettings.GetType().GetProperty("SsbCarrierOffsetHz")!.GetValue(oldSettings)! == 300
+        && oldSettings.GetType().GetProperty("SsbDiagnosticView")!.GetValue(oldSettings)!.ToString() == "MatchScore",
+        "Existing SDR settings did not retain the default SSB detection settings.");
     typeof(MainViewModel).GetField("_sdrSpectrumSettingsStore", PrivateInstance)!
-        .SetValue(model, Activator.CreateInstance(storeType, settingsPath));
+        .SetValue(model, store);
     var window = new SettingsWindow(model);
     var language = LanguageService.IsEnglish ? 1 : 0;
     try
@@ -7139,11 +7478,33 @@ if (args.Contains("--sdr-settings-only"))
                 && GetSdrView().GetVisualDescendants().OfType<TextBlock>()
                     .Any(text => text.Text == "SDRUno FTX1SpectrumBridge"),
                 "The SDR category did not navigate to the correctly titled and bound bridge page.");
+            Assert(Equals(GetSdrView().FindControl<CheckBox>("SdrSsbDetectionEnabledCheckBox")!.Content,
+                languageIndex == 0 ? "Wykrywanie transmisji SSB" : "Detect SSB transmissions"),
+                "The SSB detection setting is not localized.");
+            Assert(Equals(GetSdrView().FindControl<CheckBox>("SdrSsbDiagnosticsCheckBox")!.Content,
+                languageIndex == 0 ? "Wykres diagnostyczny SSB" : "SSB diagnostic graph"),
+                "The SSB diagnostic setting is not localized.");
         }
 
         var sdr = GetSdrView();
         var enabled = sdr.FindControl<CheckBox>("SdrSpectrumEnabledCheckBox")!;
         var absoluteScale = sdr.FindControl<CheckBox>("SdrAbsoluteFrequencyScaleCheckBox")!;
+        var ssbEnabled = sdr.FindControl<CheckBox>("SdrSsbDetectionEnabledCheckBox")!;
+        ssbEnabled.IsChecked = true;
+        sdr.FindControl<NumericUpDown>("SdrSsbDetectionSensitivityInput")!.Value = 72;
+        sdr.FindControl<ComboBox>("SdrSsbAggregationInput")!.SelectedIndex = 4;
+        sdr.FindControl<NumericUpDown>("SdrSsbHistoryInput")!.Value = 1.5m;
+        sdr.FindControl<NumericUpDown>("SdrSsbHoldInput")!.Value = 12m;
+        sdr.FindControl<CheckBox>("SdrSsbDiagnosticsCheckBox")!.IsChecked = true;
+        sdr.FindControl<ComboBox>("SdrSsbAlgorithmInput")!.SelectedIndex = 0;
+        sdr.FindControl<NumericUpDown>("SdrSsbMinimumBandwidthInput")!.Value = 3000m;
+        sdr.FindControl<NumericUpDown>("SdrSsbMaximumBandwidthInput")!.Value = 3200m;
+        sdr.FindControl<NumericUpDown>("SdrSsbSmoothingInput")!.Value = 400m;
+        sdr.FindControl<NumericUpDown>("SdrSsbEdgeProminenceInput")!.Value = 4.5m;
+        sdr.FindControl<NumericUpDown>("SdrSsbAsymmetryInput")!.Value = 3m;
+        sdr.FindControl<NumericUpDown>("SdrSsbLeakageInput")!.Value = 75m;
+        sdr.FindControl<NumericUpDown>("SdrSsbCarrierOffsetInput")!.Value = 425m;
+        sdr.FindControl<ComboBox>("SdrSsbDiagnosticViewInput")!.SelectedIndex = 1;
         enabled.IsChecked = !model.SdrSpectrumEnabled;
         absoluteScale.IsChecked = !model.SdrAbsoluteFrequencyScale;
         sdr.FindControl<TextBox>("SdrListenAddressInput")!.Text = "127.0.0.2";
@@ -7154,8 +7515,60 @@ if (args.Contains("--sdr-settings-only"))
         Assert(model.SdrSpectrumEnabled == enabled.IsChecked
             && model.SdrAbsoluteFrequencyScale == absoluteScale.IsChecked
             && model.SdrListenAddress == "127.0.0.2" && model.SdrUdpPort == 49234
-            && model.SdrDataTimeoutMilliseconds == 1700 && model.SdrViewWidthHz == 24_000,
+            && model.SdrDataTimeoutMilliseconds == 1700 && model.SdrViewWidthHz == 24_000
+            && model.SdrSsbDetectionEnabled && model.SdrSsbDetectionSensitivity == 72
+            && model.SdrSsbAggregationIndex == 4 && model.SdrSsbHistorySeconds == 1.5
+            && model.SdrSsbHoldSeconds == 12 && model.SdrSsbDiagnosticsEnabled
+            && model.SdrSsbAlgorithmIndex == 0 && model.SdrSsbMinimumBandwidthHz == 3000
+            && model.SdrSsbMaximumBandwidthHz == 3200 && model.SdrSsbSmoothingHz == 400
+            && model.SdrSsbMinimumEdgeProminenceDb == 4.5 && model.SdrSsbRequiredAsymmetryDb == 3
+            && model.SdrSsbLeakageTolerancePercent == 75 && model.SdrSsbCarrierOffsetHz == 425
+            && model.SdrSsbDiagnosticViewIndex == 1,
             "The moved SDR controls lost their two-way settings bindings.");
+        using (var saved = JsonDocument.Parse(File.ReadAllText(settingsPath)))
+            Assert(saved.RootElement.GetProperty("SsbDetectionEnabled").GetBoolean()
+                && saved.RootElement.GetProperty("SsbDetectionSensitivity").GetInt32() == 72
+                && saved.RootElement.GetProperty("SsbAggregation").GetInt32() == 4
+                && saved.RootElement.GetProperty("SsbHistorySeconds").GetDouble() == 1.5
+                && saved.RootElement.GetProperty("SsbHoldSeconds").GetDouble() == 12
+                && saved.RootElement.GetProperty("SsbDiagnosticsEnabled").GetBoolean()
+                && saved.RootElement.GetProperty("SsbAlgorithm").GetInt32() == 0
+                && saved.RootElement.GetProperty("SsbMinimumBandwidthHz").GetDouble() == 3000
+                && saved.RootElement.GetProperty("SsbMaximumBandwidthHz").GetDouble() == 3200
+                && saved.RootElement.GetProperty("SsbSmoothingHz").GetDouble() == 400
+                && saved.RootElement.GetProperty("SsbMinimumEdgeProminenceDb").GetDouble() == 4.5
+                && saved.RootElement.GetProperty("SsbRequiredAsymmetryDb").GetDouble() == 3
+                && saved.RootElement.GetProperty("SsbLeakageTolerancePercent").GetDouble() == 75
+                && saved.RootElement.GetProperty("SsbCarrierOffsetHz").GetDouble() == 425
+                && saved.RootElement.GetProperty("SsbDiagnosticView").GetInt32() == 1,
+                "SSB detection settings were not persisted.");
+        var loadedSettings = storeType.GetMethod("Load")!.Invoke(store, null)!;
+        Assert((bool)loadedSettings.GetType().GetProperty("SsbDetectionEnabled")!.GetValue(loadedSettings)!
+            && (int)loadedSettings.GetType().GetProperty("SsbDetectionSensitivity")!.GetValue(loadedSettings)! == 72
+            && loadedSettings.GetType().GetProperty("SsbAggregation")!.GetValue(loadedSettings)!.ToString() == "Percentile90"
+            && (double)loadedSettings.GetType().GetProperty("SsbHistorySeconds")!.GetValue(loadedSettings)! == 1.5
+            && (double)loadedSettings.GetType().GetProperty("SsbHoldSeconds")!.GetValue(loadedSettings)! == 12
+            && (bool)loadedSettings.GetType().GetProperty("SsbDiagnosticsEnabled")!.GetValue(loadedSettings)!
+            && loadedSettings.GetType().GetProperty("SsbAlgorithm")!.GetValue(loadedSettings)!.ToString() == "TemplateMatching"
+            && (double)loadedSettings.GetType().GetProperty("SsbMinimumBandwidthHz")!.GetValue(loadedSettings)! == 3000
+            && (double)loadedSettings.GetType().GetProperty("SsbMaximumBandwidthHz")!.GetValue(loadedSettings)! == 3200
+            && (double)loadedSettings.GetType().GetProperty("SsbSmoothingHz")!.GetValue(loadedSettings)! == 400
+            && (double)loadedSettings.GetType().GetProperty("SsbMinimumEdgeProminenceDb")!.GetValue(loadedSettings)! == 4.5
+            && (double)loadedSettings.GetType().GetProperty("SsbRequiredAsymmetryDb")!.GetValue(loadedSettings)! == 3
+            && (double)loadedSettings.GetType().GetProperty("SsbLeakageTolerancePercent")!.GetValue(loadedSettings)! == 75
+            && (double)loadedSettings.GetType().GetProperty("SsbCarrierOffsetHz")!.GetValue(loadedSettings)! == 425
+            && loadedSettings.GetType().GetProperty("SsbDiagnosticView")!.GetValue(loadedSettings)!.ToString() == "Gradient",
+            "SSB detection settings were not restored.");
+        sdr.FindControl<Button>("SdrSsbRestoreDefaultsButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.SdrSsbAlgorithmIndex == 1 && model.SdrSsbMinimumBandwidthHz == 2500
+            && model.SdrSsbMaximumBandwidthHz == 3500 && model.SdrSsbSmoothingHz == 200
+            && model.SdrSsbMinimumEdgeProminenceDb == 3 && model.SdrSsbRequiredAsymmetryDb == 2
+            && model.SdrSsbLeakageTolerancePercent == 60 && model.SdrSsbCarrierOffsetHz == 300
+            && model.SdrSsbDiagnosticViewIndex == 2 && model.SdrSsbHistorySeconds == 3
+            && model.SdrSsbHoldSeconds == 5 && model.SdrSsbAggregationIndex == 2
+            && model.SdrSsbDetectionSensitivity == 50,
+            "The detector restore-defaults button did not reset its experimental parameters.");
         model.SdrLastHideReason = "SDR settings regression";
         Dispatcher.UIThread.RunJobs();
         Assert(sdr.GetVisualDescendants().OfType<TextBlock>()

@@ -213,6 +213,55 @@ Powrót z OSD regulacji parametru przywraca wysokość ramki strojenia (244 DIP
 lub 384 DIP z waterfall RF); aktualizacje SDR nie zmieniają wysokości małej ramki (116 DIP).
 Opcje połączenia SDR, wodospadu i diagnostyki znajdują się na osobnej stronie
 **Ustawienia → Integracja z SDR → SDRUno FTX1SpectrumBridge**.
+Opcjonalne, domyślnie wyłączone wykrywanie transmisji SSB dodaje na wodospadzie
+przerywane bursztynowe znaczniki hipotetycznych nośnych. W tej samej sekcji można
+ustawić czułość, agregację czasową (medianę, P70/P75/P80/P90 lub średnią mocy
+liniowej), historię (0,5–5 s) oraz podtrzymanie (1–15 s). Domyślne wartości to
+P75, 3 s i 5 s; zmiany działają od razu i resetują historię detektora.
+Detektor działa w USB/LSB także przy ukrytym OSD, ale jest
+wstrzymywany podczas nadawania; nie przestraja radia. Wyniki są eksperymentalne,
+mogą zawierać pominięcia i fałszywe detekcje oraz wymagają sprawdzenia na
+rzeczywistych transmisjach. Wskazania zależą również od zgodności skali RF SDR.
+
+Domyślnie wybrany jest algorytm **Krawędź i kształt**; dotychczasowe
+**Dopasowanie wzorca** pozostaje dostępne do porównania. Nowy algorytm wygładza
+zagregowane widmo (domyślnie 200 Hz), wyszukuje narastające krawędzie na rastrze
+nośnej 100 Hz, korzystając ze skal gradientu 100/200/400 Hz, i ocenia trend
+energii w początkowej, środkowej i dalszej części pasma, zajętość, asymetrię
+krawędzi oraz miękkie kary za przecieki. Sprawdza nominalne szerokości 2500–3500
+Hz. Nośna jest szacowana jako krawędź minus skonfigurowany offset dla USB lub
+plus dla LSB; domyślny offset to 300 Hz. Parametry można zmieniać bez restartu
+lub przywrócić domyślne. Sam gradient nie wystarcza do akceptacji; kryteria
+kształtu odrzucają m.in. CW i widma symetryczne. Heurystyczny wynik nie jest
+prawdopodobieństwem, a sąsiednie/nakładające się stacje oraz szerokie przecieki
+mogą pozostać niejednoznaczne.
+
+Opcja **Wykres diagnostyczny SSB** pokazuje między wodospadem RF i widmem audio
+wykres wyrównany do skali częstotliwości. Można wybrać wygładzone widmo RF,
+gradient krawędzi lub końcowy współczynnik dopasowania. Zielone i czerwone
+oznaczenia wskazują odpowiednio zaakceptowane i odrzucone maksima krawędzi;
+przerywane granice pokazują oszacowane główne pasma transmisji. Dla algorytmu
+Dopasowania wzorca niebieska linia pokazuje wynik kształtu, bursztynowa próg
+akceptacji. Wykres nie zmienia detekcji. Żaden wynik nie jest skalibrowanym
+prawdopodobieństwem.
+
+Przycisk **Zapisz 15 sekund widma RF** zapisuje w JSON surowe ramki SDR i ich
+metadane, w tym czasy odbioru i źródła, mapowanie RF, stan TX, częstotliwość i
+emisję radia oraz parametry detektora dla każdej ramki. Zapis obejmuje również
+TX i niewiarygodne ramki; działa niezależnie od OSD i zgłasza błędy lub
+przekroczenie limitu pamięci. Plik zawiera częstotliwości pracy i potencjalnie
+wrażliwe dane aktywności, dlatego należy go udostępniać świadomie. Odtwarzanie
+bez radia i SDR:
+
+```powershell
+dotnet run --project .\Tests\SsbSignalDetectorChecks\SsbSignalDetectorChecks.csproj -c Release -- --replay <plik.json>
+```
+
+Odtwarzanie pomija TX i resetuje detektor przy nieciągłościach. Testy syntetyczne
+i zapisane dane nie potwierdzają skuteczności na rzeczywistych transmisjach ani
+kalibracji skali częstotliwości SDR.
+Do porównania obu algorytmów na tych samych ramkach użyj `--compare` zamiast
+`--replay`.
 
 ## Terminal LCD HDMI
 

@@ -34,6 +34,9 @@ internal sealed class RfSpectrumControl : Control
     private IBrush _passbandFillBrush = Brushes.Transparent;
     private Pen _passbandBoundaryPen = null!;
     private Pen _tuningPen = null!;
+    private static readonly IBrush SsbDetectionBrush = new SolidColorBrush(Color.Parse("#FFB000"));
+    private static readonly Pen SsbDetectionPen = new(SsbDetectionBrush, 2, dashStyle: DashStyle.Dash);
+    private IReadOnlyList<SsbDetection> _ssbDetections = [];
     private SdrWaterfallLevels? _levels;
     private WriteableBitmap? _bitmap;
     private byte[] _frontPixels = [];
@@ -68,6 +71,18 @@ internal sealed class RfSpectrumControl : Control
         _filters = filters;
         InvalidateVisual();
     }
+
+    internal void SetSsbDetections(IReadOnlyList<SsbDetection> detections)
+    {
+        _ssbDetections = detections;
+        InvalidateVisual();
+    }
+
+    internal static double SsbMarkerPosition(long frequencyHz, double centerHz, double widthHz) =>
+        0.5 + (frequencyHz - centerHz) / widthHz;
+
+    internal bool HasRenderedViewport(double centerHz, double widthHz) =>
+        _hasRenderedBitmap && _renderedCenterHz == centerHz && _renderedWidthHz == widthHz;
 
     internal void SetPassbandHighlightIntensity(int intensity)
     {
@@ -149,13 +164,13 @@ internal sealed class RfSpectrumControl : Control
             var binCount = frame.SpectrumData.Length;
             if (binCount == 0)
                 continue;
-            var binWidth = frame.SampleRateHz / (double)frame.FftSize;
-            var packetMin = (double)frame.CenterFrequencyHz - (binCount / 2d) * binWidth;
+            var binWidth = frame.BinSpacingHz;
+            var packetMin = frame.LowerEdgeHz;
             var y0 = rows - 1 - row;
             var y1 = y0 + 1;
 
             var xStart = (int)Math.Floor((packetMin - viewportMin) * pixelsPerHz);
-            var xEnd = (int)Math.Ceiling(((double)frame.CenterFrequencyHz + (binCount / 2d) * binWidth - viewportMin) * pixelsPerHz);
+            var xEnd = (int)Math.Ceiling((frame.UpperEdgeHz - viewportMin) * pixelsPerHz);
             xStart = Math.Clamp(xStart, 0, width);
             xEnd = Math.Clamp(xEnd, 0, width);
 
@@ -215,6 +230,29 @@ internal sealed class RfSpectrumControl : Control
                 new Rect(left, top, width, height));
             if (SdrTimingDiagnostics.Enabled && _diagnosticRaster is { } raster)
                 SdrTimingDiagnostics.Draw(raster, left, top, width, height, left + width * 0.5);
+        }
+
+        if (_hasRenderedBitmap && _renderedCenterHz == _viewportCenterHz
+            && _renderedWidthHz == _viewportWidthHz)
+        {
+            using var clip = context.PushClip(new Rect(left, top, width, height));
+            foreach (var detection in _ssbDetections)
+            {
+                var ratio = SsbMarkerPosition(detection.FrequencyHz, _renderedCenterHz, _renderedWidthHz);
+                if (ratio is < 0 or > 1)
+                    continue;
+                var x = left + width * ratio;
+                context.DrawLine(SsbDetectionPen, new Point(x, top), new Point(x, bottom));
+                var triangle = new StreamGeometry();
+                using (var shape = triangle.Open())
+                {
+                    shape.BeginFigure(new Point(x - 4, top), true);
+                    shape.LineTo(new Point(x + 4, top));
+                    shape.LineTo(new Point(x, top + 6));
+                    shape.EndFigure(true);
+                }
+                context.DrawGeometry(SsbDetectionBrush, null, triangle);
+            }
         }
 
         if (SpectrumFilterMapping.GetRfPassbandOffsets(_filters, _modeCode) is { } passband)

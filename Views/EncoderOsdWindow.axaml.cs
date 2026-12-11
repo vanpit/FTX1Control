@@ -19,6 +19,8 @@ internal sealed partial class EncoderOsdWindow : Window
     private const double TuningFrameHeight = 244;
     private const double TransmitFrameHeight = 280;
     private const double RfSectionHeight = 140;
+    private const double SsbDiagnosticsHeight = 55;
+    private bool _ssbDiagnosticsEnabled;
     private const double HorizontalChromeWidth = 116;
     private const double InitialValueReserve = 42;
     private const double LayoutRoundingReserve = 4;
@@ -376,13 +378,16 @@ internal sealed partial class EncoderOsdWindow : Window
     private void UpdateTuningGeometry()
     {
         var rfHeight = RfSpectrumBorder.IsVisible ? RfSectionHeight : 0;
+        var diagnosticsHeight = RfSpectrumBorder.IsVisible && _ssbDiagnosticsEnabled ? SsbDiagnosticsHeight : 0;
+        SsbDiagnostics.IsVisible = diagnosticsHeight > 0;
+        TuningContent.RowDefinitions[2].Height = new GridLength(diagnosticsHeight);
         var rowHeight = new GridLength(rfHeight);
         if (TuningContent.RowDefinitions[1].Height != rowHeight)
             TuningContent.RowDefinitions[1].Height = rowHeight;
         if (!TuningContent.IsVisible)
             return;
 
-        var height = TuningFrameHeight + rfHeight;
+        var height = TuningFrameHeight + rfHeight + diagnosticsHeight;
         if (Width == 820 && Height == height)
             return;
         if (Width != 820)
@@ -397,6 +402,20 @@ internal sealed partial class EncoderOsdWindow : Window
     {
         RfSpectrum.Update(history, viewportCenterHz, viewportWidthHz, absoluteScale, levels);
     }
+
+    internal void SetRfSsbDetections(IReadOnlyList<SsbDetection> detections) =>
+        RfSpectrum.SetSsbDetections(detections);
+
+    internal void SetSsbDiagnosticsEnabled(bool enabled)
+    {
+        if (_ssbDiagnosticsEnabled == enabled)
+            return;
+        _ssbDiagnosticsEnabled = enabled;
+        UpdateTuningGeometry();
+    }
+
+    internal void UpdateSsbDiagnostics(SsbDiagnosticProfile? profile, long centerHz, int widthHz) =>
+        SsbDiagnostics.Update(RfSpectrum.HasRenderedViewport(centerHz, widthHz) ? profile : null, centerHz, widthHz);
 
     internal void SetRfPassbandHighlightIntensity(int intensity) =>
         RfSpectrum.SetPassbandHighlightIntensity(intensity);

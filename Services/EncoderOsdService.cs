@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Threading;
@@ -24,6 +25,8 @@ internal sealed class EncoderOsdService : IDisposable
     private readonly TransmitPeakHold _transmitPeak = new();
     private readonly AudioSpectrumService _audio = new();
     private readonly SdrSpectrumService _sdr = new();
+    private readonly SsbDetectionWorker _ssbDetector = new();
+    private readonly SsbSpectrumRecorder _ssbRecorder = new();
     private readonly object _pendingContentGate = new();
     private EncoderOsdContent? _pendingContent;
     private EncoderOsdContent? _pendingFilterOverrideEnd;
@@ -74,6 +77,10 @@ internal sealed class EncoderOsdService : IDisposable
         _audio.StateChanged += OnAudioStateChanged;
         _audio.AvailableChannelsChanged += OnAvailableChannelsChanged;
         _sdr.StateChanged += OnSdrStateChanged;
+        _sdr.FrameReceived += OnSdrDetectionFrame;
+        _sdr.RecordingFrameReceived += _ssbRecorder.Observe;
+        _model.SsbCaptureRequested += OnSsbCaptureRequested;
+        _ssbRecorder.StatusChanged += OnSsbCaptureStatusChanged;
         EncoderKeyboardStateTracker.EscapePressed += OnEscapePressed;
         EncoderKeyboardStateTracker.TuningOsdShortcutPressed += OnTuningOsdShortcutPressed;
         EncoderKeyboardStateTracker.TuningOsdShortcutHoldChanged += OnTuningOsdShortcutHoldChanged;
@@ -95,6 +102,8 @@ internal sealed class EncoderOsdService : IDisposable
         UpdateSdrConfiguration();
         UpdateSdrDataAlert();
         _sdr.SetTransmitting(_model.IsTransmitting);
+        UpdateSsbDetectionConfiguration();
+        UpdateSsbRecordingRadioState();
     }
 
     private long _lastSequence;
@@ -265,6 +274,7 @@ internal sealed class EncoderOsdService : IDisposable
                 _window.SetRfPassbandHighlightIntensity(_model.RfPassbandHighlightIntensity);
                 _window.SetRfPassbandBoundaryLinesEnabled(_model.RfPassbandBoundaryLinesEnabled);
                 _window.SetRfPassbandColorScheme(_model.RfPassbandColorScheme);
+                _window.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
                 Trace.TraceInformation("Encoder OSD window and spectrum component created.");
             }
             var resizeToContent = !_window.IsVisible || _lastContent is null
@@ -455,6 +465,7 @@ internal sealed class EncoderOsdService : IDisposable
                 _window.SetRfPassbandHighlightIntensity(_model.RfPassbandHighlightIntensity);
                 _window.SetRfPassbandBoundaryLinesEnabled(_model.RfPassbandBoundaryLinesEnabled);
                 _window.SetRfPassbandColorScheme(_model.RfPassbandColorScheme);
+                _window.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
             }
             _transmitFrameVisible = true;
             _window.ShowTransmitFrame(_model, _transmitPeak.GetValue(_transmitStartTimestamp, _model.TransmitPeakHoldMilliseconds));
@@ -694,6 +705,58 @@ internal sealed class EncoderOsdService : IDisposable
                 OnTransmitEnded();
         }
 
+        if (e.PropertyName is nameof(MainViewModel.IsTransmitting)
+            or nameof(MainViewModel.IsConnected)
+            or nameof(MainViewModel.MainModeCode)
+            or nameof(MainViewModel.SubModeCode)
+            or nameof(MainViewModel.TransmitVfo)
+            or nameof(MainViewModel.IsSplitActive)
+            or nameof(MainViewModel.SdrSpectrumEnabled)
+            or nameof(MainViewModel.SdrDataTimeoutMilliseconds)
+            or nameof(MainViewModel.SdrSsbDetectionEnabled)
+            or nameof(MainViewModel.SdrSsbDetectionSensitivity)
+            or nameof(MainViewModel.SdrSsbAggregationIndex)
+            or nameof(MainViewModel.SdrSsbHistorySeconds)
+            or nameof(MainViewModel.SdrSsbHoldSeconds)
+            or nameof(MainViewModel.SdrSsbAlgorithmIndex)
+            or nameof(MainViewModel.SdrSsbMinimumBandwidthHz)
+            or nameof(MainViewModel.SdrSsbMaximumBandwidthHz)
+            or nameof(MainViewModel.SdrSsbSmoothingHz)
+            or nameof(MainViewModel.SdrSsbMinimumEdgeProminenceDb)
+            or nameof(MainViewModel.SdrSsbRequiredAsymmetryDb)
+            or nameof(MainViewModel.SdrSsbLeakageTolerancePercent)
+            or nameof(MainViewModel.SdrSsbCarrierOffsetHz)
+            or nameof(MainViewModel.SdrSsbDiagnosticViewIndex)
+            or nameof(MainViewModel.SdrSsbDiagnosticsEnabled))
+        {
+            UpdateSsbDetectionConfiguration();
+            EnqueueRfPresentation();
+        }
+        if (e.PropertyName is nameof(MainViewModel.IsConnected)
+            or nameof(MainViewModel.MainFrequencyHz)
+            or nameof(MainViewModel.SubFrequencyHz)
+            or nameof(MainViewModel.MainModeCode)
+            or nameof(MainViewModel.SubModeCode)
+            or nameof(MainViewModel.TransmitVfo)
+            or nameof(MainViewModel.IsSplitActive)
+            or nameof(MainViewModel.SdrSsbDetectionEnabled)
+            or nameof(MainViewModel.SdrSsbDetectionSensitivity)
+            or nameof(MainViewModel.SdrDataTimeoutMilliseconds)
+            or nameof(MainViewModel.SdrSsbAggregationIndex)
+            or nameof(MainViewModel.SdrSsbHistorySeconds)
+            or nameof(MainViewModel.SdrSsbHoldSeconds)
+            or nameof(MainViewModel.SdrSsbAlgorithmIndex)
+            or nameof(MainViewModel.SdrSsbMinimumBandwidthHz)
+            or nameof(MainViewModel.SdrSsbMaximumBandwidthHz)
+            or nameof(MainViewModel.SdrSsbSmoothingHz)
+            or nameof(MainViewModel.SdrSsbMinimumEdgeProminenceDb)
+            or nameof(MainViewModel.SdrSsbRequiredAsymmetryDb)
+            or nameof(MainViewModel.SdrSsbLeakageTolerancePercent)
+            or nameof(MainViewModel.SdrSsbCarrierOffsetHz)
+            or nameof(MainViewModel.SdrSsbDiagnosticViewIndex)
+            or nameof(MainViewModel.SdrSsbDiagnosticsEnabled))
+            UpdateSsbRecordingRadioState();
+
         if (e.PropertyName == nameof(MainViewModel.IsConnected) && !_model.IsConnected && _transmitFrameVisible)
         {
             _transmitTimer.Stop();
@@ -877,6 +940,77 @@ internal sealed class EncoderOsdService : IDisposable
             _model.SdrAbsoluteFrequencyScale));
     }
 
+    private void UpdateSsbDetectionConfiguration()
+    {
+        var mode = _model.IsConnected ? _model.GetReceiveModeCode() : null;
+        SsbMode? sideband = mode switch
+        {
+            '1' => SsbMode.Lsb,
+            '2' => SsbMode.Usb,
+            _ => null
+        };
+        _ssbDetector.Configure(_model.SdrSpectrumEnabled && _model.SdrSsbDetectionEnabled,
+            sideband, _model.SdrSsbDetectionSensitivity, _model.IsTransmitting,
+            _model.SdrDataTimeoutMilliseconds);
+        _ssbDetector.ConfigureDetector(new SsbDetectorOptions(
+            (SsbAggregationMethod)_model.SdrSsbAggregationIndex,
+            _model.SdrSsbHistorySeconds, _model.SdrSsbHoldSeconds,
+            (SsbDetectorAlgorithm)_model.SdrSsbAlgorithmIndex,
+            _model.SdrSsbMinimumBandwidthHz, _model.SdrSsbMaximumBandwidthHz,
+            _model.SdrSsbSmoothingHz, _model.SdrSsbMinimumEdgeProminenceDb,
+            _model.SdrSsbRequiredAsymmetryDb, _model.SdrSsbLeakageTolerancePercent,
+            _model.SdrSsbCarrierOffsetHz, (SsbDiagnosticView)_model.SdrSsbDiagnosticViewIndex),
+            _model.SdrSsbDiagnosticsEnabled);
+        _window?.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
+    }
+
+    internal IReadOnlyList<SsbDetection> GetSsbDetections() => _ssbDetector.GetSnapshot();
+
+    internal SsbDetection? FindNearestSsbDetection(long frequencyHz) =>
+        _ssbDetector.FindNearest(frequencyHz);
+
+    private void OnSdrDetectionFrame(FtxSpectrumFrame frame)
+    {
+        _ssbDetector.Submit(frame);
+        if (!frame.FrequencyTrusted)
+            EnqueueRfPresentation();
+    }
+
+    private void UpdateSsbRecordingRadioState()
+    {
+        var modeCode = _model.IsConnected ? _model.GetReceiveModeCode() : null;
+        var mode = modeCode switch { '1' => "LSB", '2' => "USB", var code => code?.ToString() };
+        _ssbRecorder.UpdateRadio(new SsbRecordingRadioState(mode, _model.GetReceiveFrequencyHz(),
+            _model.SdrSsbDetectionEnabled, _model.SdrSsbDetectionSensitivity,
+            new SsbDetectorOptions((SsbAggregationMethod)_model.SdrSsbAggregationIndex,
+                _model.SdrSsbHistorySeconds, _model.SdrSsbHoldSeconds,
+                (SsbDetectorAlgorithm)_model.SdrSsbAlgorithmIndex,
+                _model.SdrSsbMinimumBandwidthHz, _model.SdrSsbMaximumBandwidthHz,
+                _model.SdrSsbSmoothingHz, _model.SdrSsbMinimumEdgeProminenceDb,
+                _model.SdrSsbRequiredAsymmetryDb, _model.SdrSsbLeakageTolerancePercent,
+                _model.SdrSsbCarrierOffsetHz, (SsbDiagnosticView)_model.SdrSsbDiagnosticViewIndex),
+            _model.SdrSsbDiagnosticsEnabled, _model.SdrDataTimeoutMilliseconds));
+    }
+
+    private void OnSsbCaptureRequested(string path)
+    {
+        if (!_model.SdrSpectrumEnabled)
+        {
+            _model.SetSsbCaptureStatus("Nie można zapisać widma: integracja SDR jest wyłączona.");
+            return;
+        }
+        _model.SetSsbCaptureStatus(_ssbRecorder.Start(path)
+            ? "Trwa 15-sekundowy zapis widma."
+            : "Nie można zapisać widma: zapis jest już aktywny.");
+    }
+
+    private void OnSsbCaptureStatusChanged(string status) =>
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+                _model.SetSsbCaptureStatus(status);
+        });
+
     private void OnSdrStateChanged()
     {
         EnqueueRfPresentation();
@@ -976,9 +1110,8 @@ internal sealed class EncoderOsdService : IDisposable
             : _model.GetReceiveFrequencyHz();
         if (_sdr.LastValidFrame is { } frame && radioFrequencyHz is long centerHz)
         {
-            var binWidth = frame.SampleRateHz / (double)frame.FftSize;
-            var packetMin = frame.CenterFrequencyHz - frame.SpectrumData.Length / 2d * binWidth;
-            var packetMax = frame.CenterFrequencyHz + frame.SpectrumData.Length / 2d * binWidth;
+            var packetMin = frame.LowerEdgeHz;
+            var packetMax = frame.UpperEdgeHz;
             var viewportMin = centerHz - _model.SdrViewWidthHz / 2d;
             var viewportMax = centerHz + _model.SdrViewWidthHz / 2d;
             _model.SdrViewportCoverageText = packetMax >= viewportMin && packetMin <= viewportMax
@@ -1053,6 +1186,7 @@ internal sealed class EncoderOsdService : IDisposable
         if (!_model.SdrSpectrumEnabled)
         {
             _rfCoverageTimer.Stop();
+            _window.SetRfSsbDetections([]);
             SetRfVisible(false, "integracja wyłączona", prepareGeometry);
             UpdateSdrDiagnostics();
             return;
@@ -1064,10 +1198,13 @@ internal sealed class EncoderOsdService : IDisposable
         {
             var viewportMin = centerHz - _model.SdrViewWidthHz / 2d;
             var viewportMax = centerHz + _model.SdrViewWidthHz / 2d;
-            var binWidth = frame.SampleRateHz / (double)frame.FftSize;
-            var packetMin = frame.CenterFrequencyHz - frame.SpectrumData.Length / 2d * binWidth;
-            var packetMax = frame.CenterFrequencyHz + frame.SpectrumData.Length / 2d * binWidth;
+            var packetMin = frame.LowerEdgeHz;
+            var packetMax = frame.UpperEdgeHz;
             var coverage = packetMin <= viewportMin && packetMax >= viewportMax;
+            _window.SetRfSsbDetections(coverage && !_model.IsTransmitting
+                ? GetSsbDetections() : []);
+            _window.UpdateSsbDiagnostics(coverage && !_model.IsTransmitting
+                ? _ssbDetector.GetProfile() : null, centerHz, _model.SdrViewWidthHz);
             if (SdrTimingDiagnostics.Enabled)
             {
                 var snapshot = Stopwatch.GetTimestamp();
@@ -1101,6 +1238,7 @@ internal sealed class EncoderOsdService : IDisposable
         }
 
         _rfCoverageTimer.Stop();
+        _window.SetRfSsbDetections([]);
         SetRfVisible(false, "brak prawidłowych danych", prepareGeometry);
         UpdateSdrDiagnostics();
     }
@@ -1222,6 +1360,10 @@ internal sealed class EncoderOsdService : IDisposable
         _audio.StateChanged -= OnAudioStateChanged;
         _audio.SpectrumUpdated -= OnSpectrumUpdated;
         _sdr.StateChanged -= OnSdrStateChanged;
+        _sdr.FrameReceived -= OnSdrDetectionFrame;
+        _sdr.RecordingFrameReceived -= _ssbRecorder.Observe;
+        _model.SsbCaptureRequested -= OnSsbCaptureRequested;
+        _ssbRecorder.StatusChanged -= OnSsbCaptureStatusChanged;
         _idleTimer.Stop();
         _shortcutHoldTimer.Stop();
         _audioRefreshTimer.Stop();
@@ -1237,5 +1379,7 @@ internal sealed class EncoderOsdService : IDisposable
         _window = null;
         _audio.Dispose();
         _sdr.Dispose();
+        _ssbDetector.Dispose();
+        _ssbRecorder.Dispose();
     }
 }

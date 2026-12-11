@@ -193,6 +193,52 @@ Switching back from a parameter OSD restores the tuning frame height (244 DIP,
 or 384 DIP with RF waterfall); SDR updates keep the parameter frame at 116 DIP.
 SDR connection, waterfall and diagnostic options are available separately in
 **Settings → SDR integration → SDRUno FTX1SpectrumBridge**.
+Optional SSB detection, disabled by default, adds dashed amber markers for
+hypothetical carriers to the waterfall. The same section offers sensitivity,
+temporal aggregation (median, P70/P75/P80/P90 or linear-power mean), history
+length (0.5–5 s) and hold time (1–15 s). Defaults are P75, 3 s and 5 s; changes
+apply immediately and reset the detector history. The detector runs in USB/LSB
+even while the OSD is hidden and pauses
+during transmission; it does not tune the radio. Results are experimental and
+may include missed or false detections. On-air validation and a correctly aligned
+SDR RF scale are required.
+
+**Edge & Shape Detection** is the default; **Template Matching** keeps the
+previous algorithm available for side-by-side testing. The edge detector smooths
+the aggregated linear-power spectrum (default 200 Hz), searches rising edges at
+100 Hz carrier steps using 100/200/400 Hz gradient scales, and scores the
+initial/middle/far-band energy trend, occupancy, opposite-side edge asymmetry,
+and soft leakage. It evaluates nominal widths from 2500 to 3500 Hz and estimates
+the suppressed carrier as the detected edge minus the configured offset for USB
+or plus it for LSB. The default offset is 300 Hz. Detection parameters can be
+changed live or restored to defaults in SDR settings. Edge strength alone does
+not qualify a signal; CW and symmetric spectra are rejected by shape criteria.
+These heuristic scores are not probabilities, and adjacent/overlapping signals
+or unusually broad leakage can still be ambiguous.
+
+Enable **SSB diagnostic graph** to display a frequency-aligned plot between the RF
+waterfall and audio spectrum. Select smoothed RF level, edge gradient, or final
+match score. Accepted and rejected edge maxima use green and red; dashed bounds
+show their estimated main passbands. For Template Matching, blue shows the
+template shape score and amber its acceptance threshold. For Edge & Shape, the
+displayed metric does not alter detection. Neither algorithm's score is a
+calibrated probability.
+
+**Record 15 seconds of RF spectrum** saves raw SDR frames and metadata as JSON,
+including receive/source timestamps, RF mapping, TX state, radio frequency and
+mode, and per-frame detector settings. Recording also captures TX and untrusted
+frames; it runs independently of the OSD and reports failures or memory limits.
+The file contains operating frequencies and potentially sensitive activity data:
+share it only deliberately. To replay it without radio or SDR:
+
+```powershell
+dotnet run --project .\Tests\SsbSignalDetectorChecks\SsbSignalDetectorChecks.csproj -c Release -- --replay <recording.json>
+```
+
+Replay skips TX and resets on discontinuities; synthetic and recorded-data tests
+do not establish on-air accuracy or calibrate the SDR frequency scale.
+To compare both algorithms on identical recorded frames, replace `--replay` with
+`--compare`.
 
 ## HDMI LCD terminal
 

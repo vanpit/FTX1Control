@@ -24,7 +24,24 @@ internal sealed record SdrSpectrumSettings(
     double MaximumDbFs = -40,
     bool ShowFilter = true,
     bool FreezeDuringTx = true,
-    bool AbsoluteFrequencyScale = false);
+    bool AbsoluteFrequencyScale = false)
+{
+    public bool SsbDetectionEnabled { get; init; }
+    public int SsbDetectionSensitivity { get; init; } = 50;
+    public SsbAggregationMethod SsbAggregation { get; init; } = SsbAggregationMethod.Percentile75;
+    public double SsbHistorySeconds { get; init; } = 3;
+    public double SsbHoldSeconds { get; init; } = 5;
+    public bool SsbDiagnosticsEnabled { get; init; }
+    public SsbDetectorAlgorithm SsbAlgorithm { get; init; } = SsbDetectorAlgorithm.EdgeShape;
+    public double SsbMinimumBandwidthHz { get; init; } = 2500;
+    public double SsbMaximumBandwidthHz { get; init; } = 3500;
+    public double SsbSmoothingHz { get; init; } = 200;
+    public double SsbMinimumEdgeProminenceDb { get; init; } = 3;
+    public double SsbRequiredAsymmetryDb { get; init; } = 2;
+    public double SsbLeakageTolerancePercent { get; init; } = 60;
+    public double SsbCarrierOffsetHz { get; init; } = 300;
+    public SsbDiagnosticView SsbDiagnosticView { get; init; } = SsbDiagnosticView.MatchScore;
+}
 
 internal sealed class SdrSpectrumSettingsStore
 {
@@ -72,7 +89,21 @@ internal sealed class SdrSpectrumSettingsStore
         && settings.HistorySeconds is >= 2 and <= 20
         && settings.MaxFps is >= 1 and <= 60
         && settings.DynamicRangeDb is >= 10 and <= 100
-        && settings.NoiseOffsetDb is >= 0 and <= 30;
+        && settings.NoiseOffsetDb is >= 0 and <= 30
+        && settings.SsbDetectionSensitivity is >= 0 and <= 100
+        && Enum.IsDefined(settings.SsbAggregation)
+        && Enum.IsDefined(settings.SsbAlgorithm)
+        && Enum.IsDefined(settings.SsbDiagnosticView)
+        && double.IsFinite(settings.SsbHistorySeconds) && settings.SsbHistorySeconds is >= 0.5 and <= 5
+        && double.IsFinite(settings.SsbHoldSeconds) && settings.SsbHoldSeconds is >= 1 and <= 15
+        && double.IsFinite(settings.SsbMinimumBandwidthHz) && settings.SsbMinimumBandwidthHz is >= 2000 and <= 3500
+        && double.IsFinite(settings.SsbMaximumBandwidthHz) && settings.SsbMaximumBandwidthHz is >= 2500 and <= 4000
+        && settings.SsbMinimumBandwidthHz <= settings.SsbMaximumBandwidthHz
+        && double.IsFinite(settings.SsbSmoothingHz) && settings.SsbSmoothingHz is >= 50 and <= 800
+        && double.IsFinite(settings.SsbMinimumEdgeProminenceDb) && settings.SsbMinimumEdgeProminenceDb is >= 0.5 and <= 12
+        && double.IsFinite(settings.SsbRequiredAsymmetryDb) && settings.SsbRequiredAsymmetryDb is >= 0 and <= 12
+        && double.IsFinite(settings.SsbLeakageTolerancePercent) && settings.SsbLeakageTolerancePercent is >= 0 and <= 100
+        && double.IsFinite(settings.SsbCarrierOffsetHz) && settings.SsbCarrierOffsetHz is >= 0 and <= 1000;
 }
 
 internal sealed class SdrSpectrumService : IDisposable
@@ -92,6 +123,8 @@ internal sealed class SdrSpectrumService : IDisposable
     private bool _disposed;
 
     public event Action? StateChanged;
+    public event Action<FtxSpectrumFrame>? FrameReceived;
+    public event Action<FtxSpectrumFrame, bool>? RecordingFrameReceived;
 
     public bool IsListening { get; private set; }
     public string LastError { get; private set; } = string.Empty;
@@ -193,6 +226,14 @@ internal sealed class SdrSpectrumService : IDisposable
                 {
                     Trace.TraceInformation(
                         $"SDR frame ignored: sequence={frame.SequenceNumber}; stream={frame.StreamId}; reason=frequency-untrusted");
+                    lock (_gate)
+                    {
+                        if (cancellation.IsCancellationRequested)
+                            break;
+                        PublishRecordingFrame(frame);
+                        if (!_isTransmitting)
+                            PublishDetectionFrame(frame);
+                    }
                     continue;
                 }
 
@@ -200,6 +241,7 @@ internal sealed class SdrSpectrumService : IDisposable
                 {
                     if (cancellation.IsCancellationRequested)
                         break;
+                    PublishRecordingFrame(frame);
                     _dataAvailabilityTimestamp = Stopwatch.GetTimestamp();
                     if (_streamId != 0 && _streamId != frame.StreamId)
                     {
@@ -224,11 +266,14 @@ internal sealed class SdrSpectrumService : IDisposable
                         if (SdrTimingDiagnostics.Enabled)
                             SdrTimingDiagnostics.Stored(frame);
                     }
+                    if (!_isTransmitting)
+                        PublishDetectionFrame(frame);
                 }
                 if (!_isTransmitting || !_settings.FreezeDuringTx)
                     _levels.Observe(frame);
                 StateChanged?.Invoke();
             }
+
         }
         catch (OperationCanceledException) { }
         catch (Exception exception)
@@ -242,6 +287,24 @@ internal sealed class SdrSpectrumService : IDisposable
             client?.Dispose();
             lock (_gate) IsListening = false;
             StateChanged?.Invoke();
+        }
+    }
+
+    private void PublishDetectionFrame(FtxSpectrumFrame frame)
+    {
+        try { FrameReceived?.Invoke(frame); }
+        catch (Exception exception)
+        {
+            Trace.TraceError($"SDR frame subscriber failed: {exception}");
+        }
+    }
+
+    private void PublishRecordingFrame(FtxSpectrumFrame frame)
+    {
+        try { RecordingFrameReceived?.Invoke(frame, _isTransmitting); }
+        catch (Exception exception)
+        {
+            Trace.TraceError($"SDR recording subscriber failed: {exception}");
         }
     }
 

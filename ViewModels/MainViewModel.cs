@@ -82,6 +82,23 @@ public partial class MainViewModel : ViewModelBase
 
     internal event Action<EncoderOsdContent>? EncoderFunctionUsed;
     internal event Action<string, bool, long>? EncoderFunctionChanged;
+    internal event Action<string>? SsbCaptureRequested;
+    private string _ssbCaptureStatus = string.Empty;
+    public string SdrSsbCaptureStatus => LanguageService.TranslateStatus(_ssbCaptureStatus);
+
+    internal void SetSsbCaptureStatus(string status)
+    {
+        _ssbCaptureStatus = status;
+        OnPropertyChanged(nameof(SdrSsbCaptureStatus));
+    }
+
+    internal void RequestSsbCapture(string path)
+    {
+        if (SsbCaptureRequested is null)
+            SetSsbCaptureStatus("Nie można zapisać widma: odbiornik SDR jest niedostępny.");
+        else
+            SsbCaptureRequested(path);
+    }
     private long _encoderOsdSequence;
 
     internal void RequestTuningOsd()
@@ -218,6 +235,51 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _sdrAbsoluteFrequencyScale;
+
+    [ObservableProperty]
+    private bool _sdrSsbDetectionEnabled;
+
+    [ObservableProperty]
+    private int _sdrSsbDetectionSensitivity = 50;
+
+    [ObservableProperty]
+    private int _sdrSsbAggregationIndex = 2;
+
+    [ObservableProperty]
+    private double _sdrSsbHistorySeconds = 3;
+
+    [ObservableProperty]
+    private double _sdrSsbHoldSeconds = 5;
+
+    [ObservableProperty]
+    private bool _sdrSsbDiagnosticsEnabled;
+
+    [ObservableProperty]
+    private int _sdrSsbAlgorithmIndex = 1;
+
+    [ObservableProperty]
+    private double _sdrSsbMinimumBandwidthHz = 2500;
+
+    [ObservableProperty]
+    private double _sdrSsbMaximumBandwidthHz = 3500;
+
+    [ObservableProperty]
+    private double _sdrSsbSmoothingHz = 200;
+
+    [ObservableProperty]
+    private double _sdrSsbMinimumEdgeProminenceDb = 3;
+
+    [ObservableProperty]
+    private double _sdrSsbRequiredAsymmetryDb = 2;
+
+    [ObservableProperty]
+    private double _sdrSsbLeakageTolerancePercent = 60;
+
+    [ObservableProperty]
+    private double _sdrSsbCarrierOffsetHz = 300;
+
+    [ObservableProperty]
+    private int _sdrSsbDiagnosticViewIndex = 2;
 
     [ObservableProperty]
     private bool _sdrWaterfallVisible;
@@ -1409,6 +1471,21 @@ public partial class MainViewModel : ViewModelBase
             _sdrDataTimeoutMilliseconds = _sdrSpectrumSettings.DataTimeoutMilliseconds;
             _sdrViewWidthHz = _sdrSpectrumSettings.ViewWidthHz;
             _sdrAbsoluteFrequencyScale = _sdrSpectrumSettings.AbsoluteFrequencyScale;
+            _sdrSsbDetectionEnabled = _sdrSpectrumSettings.SsbDetectionEnabled;
+            _sdrSsbDetectionSensitivity = _sdrSpectrumSettings.SsbDetectionSensitivity;
+            _sdrSsbAggregationIndex = (int)_sdrSpectrumSettings.SsbAggregation;
+            _sdrSsbHistorySeconds = _sdrSpectrumSettings.SsbHistorySeconds;
+            _sdrSsbHoldSeconds = _sdrSpectrumSettings.SsbHoldSeconds;
+            _sdrSsbDiagnosticsEnabled = _sdrSpectrumSettings.SsbDiagnosticsEnabled;
+            _sdrSsbAlgorithmIndex = (int)_sdrSpectrumSettings.SsbAlgorithm;
+            _sdrSsbMinimumBandwidthHz = _sdrSpectrumSettings.SsbMinimumBandwidthHz;
+            _sdrSsbMaximumBandwidthHz = _sdrSpectrumSettings.SsbMaximumBandwidthHz;
+            _sdrSsbSmoothingHz = _sdrSpectrumSettings.SsbSmoothingHz;
+            _sdrSsbMinimumEdgeProminenceDb = _sdrSpectrumSettings.SsbMinimumEdgeProminenceDb;
+            _sdrSsbRequiredAsymmetryDb = _sdrSpectrumSettings.SsbRequiredAsymmetryDb;
+            _sdrSsbLeakageTolerancePercent = _sdrSpectrumSettings.SsbLeakageTolerancePercent;
+            _sdrSsbCarrierOffsetHz = _sdrSpectrumSettings.SsbCarrierOffsetHz;
+            _sdrSsbDiagnosticViewIndex = (int)_sdrSpectrumSettings.SsbDiagnosticView;
             _tuningOsdDurationSeconds = _encoderTuningSettings.TuningOsdDurationSeconds;
             _rfPassbandHighlightIntensity = _encoderTuningSettings.RfPassbandHighlightIntensity;
             _rfPassbandBoundaryLinesEnabled = _encoderTuningSettings.RfPassbandBoundaryLinesEnabled;
@@ -1641,6 +1718,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(EncoderDialText));
         OnPropertyChanged(nameof(CallsignSerialSettingsError));
         OnPropertyChanged(nameof(CallsignSerialConnectionError));
+        OnPropertyChanged(nameof(SdrSsbCaptureStatus));
         OnPropertyChanged(nameof(ConnectButtonText));
         OnPropertyChanged(nameof(CatLogAutoScrollButtonText));
         OnPropertyChanged(nameof(TransmitStatusText));
@@ -1726,6 +1804,48 @@ public partial class MainViewModel : ViewModelBase
         SaveSdrSpectrumSettings();
     }
     partial void OnSdrAbsoluteFrequencyScaleChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbDetectionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbDetectionSensitivityChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbAggregationIndexChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbHistorySecondsChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbHoldSecondsChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbDiagnosticsEnabledChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbAlgorithmIndexChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbMinimumBandwidthHzChanged(double value)
+    {
+        if (value > SdrSsbMaximumBandwidthHz)
+            SdrSsbMaximumBandwidthHz = value;
+        SaveSdrSpectrumSettings();
+    }
+    partial void OnSdrSsbMaximumBandwidthHzChanged(double value)
+    {
+        if (value < SdrSsbMinimumBandwidthHz)
+            SdrSsbMinimumBandwidthHz = value;
+        SaveSdrSpectrumSettings();
+    }
+    partial void OnSdrSsbSmoothingHzChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbMinimumEdgeProminenceDbChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbRequiredAsymmetryDbChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbLeakageTolerancePercentChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbCarrierOffsetHzChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbDiagnosticViewIndexChanged(int value) => SaveSdrSpectrumSettings();
+
+    internal void ResetSsbDetectorSettings()
+    {
+        SdrSsbDetectionSensitivity = 50;
+        SdrSsbAggregationIndex = (int)SsbAggregationMethod.Percentile75;
+        SdrSsbHistorySeconds = 3;
+        SdrSsbHoldSeconds = 5;
+        SdrSsbAlgorithmIndex = (int)SsbDetectorAlgorithm.EdgeShape;
+        SdrSsbMinimumBandwidthHz = 2500;
+        SdrSsbMaximumBandwidthHz = 3500;
+        SdrSsbSmoothingHz = 200;
+        SdrSsbMinimumEdgeProminenceDb = 3;
+        SdrSsbRequiredAsymmetryDb = 2;
+        SdrSsbLeakageTolerancePercent = 60;
+        SdrSsbCarrierOffsetHz = 300;
+        SdrSsbDiagnosticViewIndex = (int)SsbDiagnosticView.MatchScore;
+    }
 
     private void SaveSdrSpectrumSettings()
     {
@@ -1745,7 +1865,24 @@ public partial class MainViewModel : ViewModelBase
             -40,
             true,
             true,
-            SdrAbsoluteFrequencyScale);
+            SdrAbsoluteFrequencyScale)
+        {
+            SsbDetectionEnabled = SdrSsbDetectionEnabled,
+            SsbDetectionSensitivity = SdrSsbDetectionSensitivity,
+            SsbAggregation = (SsbAggregationMethod)SdrSsbAggregationIndex,
+            SsbHistorySeconds = SdrSsbHistorySeconds,
+            SsbHoldSeconds = SdrSsbHoldSeconds,
+            SsbDiagnosticsEnabled = SdrSsbDiagnosticsEnabled,
+            SsbAlgorithm = (SsbDetectorAlgorithm)SdrSsbAlgorithmIndex,
+            SsbMinimumBandwidthHz = SdrSsbMinimumBandwidthHz,
+            SsbMaximumBandwidthHz = SdrSsbMaximumBandwidthHz,
+            SsbSmoothingHz = SdrSsbSmoothingHz,
+            SsbMinimumEdgeProminenceDb = SdrSsbMinimumEdgeProminenceDb,
+            SsbRequiredAsymmetryDb = SdrSsbRequiredAsymmetryDb,
+            SsbLeakageTolerancePercent = SdrSsbLeakageTolerancePercent,
+            SsbCarrierOffsetHz = SdrSsbCarrierOffsetHz,
+            SsbDiagnosticView = (SsbDiagnosticView)SdrSsbDiagnosticViewIndex
+        };
         if (!SdrSpectrumSettingsStore.IsValid(settings))
             return;
         try
