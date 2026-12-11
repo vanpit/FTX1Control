@@ -682,6 +682,8 @@ public partial class MainViewModel : ViewModelBase
     private long _receiverFilterAutoInfoGuardUntil;
     private (bool Connected, int? Vfo, char? Mode, int? Nb, int? Dnr)? _dismissedNoiseWarning;
     private (bool Active, int? Vfo, int? Watts, int Limit)? _dismissedPowerWarning;
+    private bool _startupTransmitVfoChecked;
+    private bool _startupSubWarningPending;
     private bool _mainIsMemoryMode;
     private bool _subIsMemoryMode;
     private bool _isApplyingRadioAudioGain;
@@ -1265,10 +1267,12 @@ public partial class MainViewModel : ViewModelBase
         && (NoiseBlankerLevel is > 0 || DigitalNoiseReductionLevel is > 0);
     public bool IsMainPowerWarning => IsRfPowerWarning && TransmitVfo == 0 && _dismissedPowerWarning is null;
     public bool IsSubPowerWarning => IsRfPowerWarning && TransmitVfo == 1 && _dismissedPowerWarning is null;
+    public bool IsSubStartupWarning => IsConnected && TransmitVfo == 1 && _startupSubWarningPending;
     public bool IsMainVfoWarning => IsMainNoiseWarning || IsMainPowerWarning;
-    public bool IsSubVfoWarning => IsSubNoiseWarning || IsSubPowerWarning;
+    public bool IsSubVfoWarning => IsSubNoiseWarning || IsSubPowerWarning || IsSubStartupWarning;
     public bool ShowMainPowerWarning => IsMainPowerWarning && !IsMainNoiseWarning;
     public bool ShowSubPowerWarning => IsSubPowerWarning && !IsSubNoiseWarning;
+    public bool ShowSubStartupWarning => IsSubStartupWarning && !IsSubNoiseWarning && !IsSubPowerWarning;
     public bool IsRfPower5Selected => _rfPowerWatts == 5;
     public bool IsRfPower10Selected => _rfPowerWatts == 10;
     public bool IsRfPower15Selected => _rfPowerWatts == 15;
@@ -3047,6 +3051,7 @@ public partial class MainViewModel : ViewModelBase
                     await RunCatAsync(_cat.RequestInitialSplitState);
                     IsConnected = true;
                     _isInitializingSplit = false;
+                    InitializeStartupTransmitVfoWarning();
                     _hadCatConnection = true;
                     _catDisconnectAlertActive = false;
                     _catErrorAlertActive = false;
@@ -5515,6 +5520,10 @@ public partial class MainViewModel : ViewModelBase
         else if (_activeSwrAlarmLevel == SwrAlarmLevel.Orange)
         {
             alarm = ("HI-SWR", orange, false);
+        }
+        else if (IsSubStartupWarning)
+        {
+            alarm = ("TRX ON SUB", orange, false);
         }
         else if (_sdrDataAlertActive)
         {
@@ -9250,8 +9259,26 @@ public partial class MainViewModel : ViewModelBase
         }
         OnPropertyChanged(nameof(IsMainVfoWarning));
         OnPropertyChanged(nameof(IsSubVfoWarning));
+        OnPropertyChanged(nameof(IsSubStartupWarning));
         OnPropertyChanged(nameof(ShowMainPowerWarning));
         OnPropertyChanged(nameof(ShowSubPowerWarning));
+        OnPropertyChanged(nameof(ShowSubStartupWarning));
+    }
+
+    private void InitializeStartupTransmitVfoWarning()
+    {
+        if (_startupTransmitVfoChecked) return;
+        _startupTransmitVfoChecked = true;
+        _startupSubWarningPending = TransmitVfo == 1;
+        RefreshNoiseWarnings();
+    }
+
+    [RelayCommand]
+    private void DismissSubStartupWarning()
+    {
+        if (!_startupSubWarningPending) return;
+        _startupSubWarningPending = false;
+        RefreshNoiseWarnings();
     }
 
     private (bool Active, int? Vfo, int? Watts, int Limit) GetPowerWarningState() =>
@@ -9377,6 +9404,7 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnTransmitVfoChanged(int? value)
     {
+        if (value == 0) _startupSubWarningPending = false;
         Interlocked.Increment(ref _dspSelectionVersion);
         InvalidateEncoderMotion();
         CancelPendingReceiverFilterAdjustment();
