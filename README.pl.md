@@ -239,7 +239,8 @@ albo 1000, 1500, 2000, 2500 lub 3000 Hz. Większy odstęp może ukryć sąsiedni
 stacje, a mniejszy pozostawić duplikaty. Sam gradient nie wystarcza do akceptacji;
 kryteria kształtu pomagają odrzucać CW i widma symetryczne. Heurystyczny wynik nie jest
 prawdopodobieństwem, a sąsiednie/nakładające się stacje oraz szerokie przecieki
-mogą pozostać niejednoznaczne.
+mogą pozostać niejednoznaczne. Symetryczne widmo może mimo to zostać błędnie
+zaklasyfikowane jako SSB; jest to znane i zaakceptowane ograniczenie.
 
 Tolerancja przecieku 0% jest najbardziej restrykcyjna; przy 100% ilorazy do 1
 nie są karane, a większy przeciek nadal może być karany. Próg akceptacji zależy

@@ -219,7 +219,8 @@ separation can be Auto (the minimum nominal bandwidth, default) or 1000, 1500,
 smaller ones can leave duplicate detections. Edge strength alone does
 not qualify a signal; shape criteria help reject CW and symmetric spectra.
 These heuristic scores are not probabilities, and adjacent/overlapping signals
-or unusually broad leakage can still be ambiguous.
+or unusually broad leakage can still be ambiguous. A symmetric spectrum may
+still be misclassified as SSB; this is a known, accepted limitation.
 
 Leakage tolerance 0% is most restrictive; at 100%, leakage ratios up to 1
 are unpenalized, while larger ratios may still be penalized. Sensitivity also
