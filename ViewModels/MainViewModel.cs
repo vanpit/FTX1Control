@@ -287,6 +287,24 @@ public partial class MainViewModel : ViewModelBase
     private int _sdrSsbFrequencyRasterIndex = 1;
 
     [ObservableProperty]
+    private bool _sdrSsbSuppressionEnabled = true;
+
+    [ObservableProperty]
+    private int _sdrSsbMinimumSeparationHz;
+
+    private static readonly int[] SsbMinimumSeparationsHz = [0, 1000, 1500, 2000, 2500, 3000];
+
+    public int SdrSsbMinimumSeparationIndex
+    {
+        get => Array.IndexOf(SsbMinimumSeparationsHz, SdrSsbMinimumSeparationHz);
+        set
+        {
+            if (value >= 0 && value < SsbMinimumSeparationsHz.Length)
+                SdrSsbMinimumSeparationHz = SsbMinimumSeparationsHz[value];
+        }
+    }
+
+    [ObservableProperty]
     private int _sdrSsbDiagnosticViewIndex = 2;
 
     [ObservableProperty]
@@ -1494,6 +1512,8 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbCarrierOffsetHz = _sdrSpectrumSettings.SsbCarrierOffsetHz;
             _sdrSsbFrequencyRasterHz = _sdrSpectrumSettings.SsbFrequencyRasterHz;
             _sdrSsbFrequencyRasterIndex = Array.IndexOf(new[] { 50, 100, 200, 500, 1000 }, _sdrSsbFrequencyRasterHz);
+            _sdrSsbSuppressionEnabled = _sdrSpectrumSettings.SsbSuppressionEnabled;
+            _sdrSsbMinimumSeparationHz = _sdrSpectrumSettings.SsbMinimumSeparationHz;
             _sdrSsbDiagnosticViewIndex = (int)_sdrSpectrumSettings.SsbDiagnosticView;
             _tuningOsdDurationSeconds = _encoderTuningSettings.TuningOsdDurationSeconds;
             _rfPassbandHighlightIntensity = _encoderTuningSettings.RfPassbandHighlightIntensity;
@@ -1853,6 +1873,12 @@ public partial class MainViewModel : ViewModelBase
         if (value >= 0 && value < rasters.Length)
             SdrSsbFrequencyRasterHz = rasters[value];
     }
+    partial void OnSdrSsbSuppressionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbMinimumSeparationHzChanged(int value)
+    {
+        OnPropertyChanged(nameof(SdrSsbMinimumSeparationIndex));
+        SaveSdrSpectrumSettings();
+    }
     partial void OnSdrSsbDiagnosticViewIndexChanged(int value) => SaveSdrSpectrumSettings();
 
     internal void ResetSsbDetectorSettings()
@@ -1870,6 +1896,8 @@ public partial class MainViewModel : ViewModelBase
         SdrSsbCarrierOffsetHz = 0;
         SdrSsbFrequencyRasterHz = 100;
         SdrSsbFrequencyRasterIndex = 1;
+        SdrSsbSuppressionEnabled = true;
+        SdrSsbMinimumSeparationHz = 0;
         SdrSsbDiagnosticViewIndex = (int)SsbDiagnosticView.MatchScore;
     }
 
@@ -1907,6 +1935,8 @@ public partial class MainViewModel : ViewModelBase
             SsbLeakageTolerancePercent = SdrSsbLeakageTolerancePercent,
             SsbCarrierOffsetHz = SdrSsbCarrierOffsetHz,
             SsbFrequencyRasterHz = SdrSsbFrequencyRasterHz,
+            SsbSuppressionEnabled = SdrSsbSuppressionEnabled,
+            SsbMinimumSeparationHz = SdrSsbMinimumSeparationHz,
             SsbDiagnosticView = (SsbDiagnosticView)SdrSsbDiagnosticViewIndex
         };
         if (!SdrSpectrumSettingsStore.IsValid(settings))

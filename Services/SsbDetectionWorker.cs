@@ -27,6 +27,7 @@ internal sealed class SsbDetectionWorker : IDisposable
     private long _lastFrameTimestamp;
     private long _generation;
     private long _workerGeneration = -1;
+    private long _settingsRevision;
 
     public void Configure(bool enabled, SsbMode? mode, int sensitivity, bool transmitting,
         int timeoutMilliseconds)
@@ -37,13 +38,13 @@ internal sealed class SsbDetectionWorker : IDisposable
                 && _sensitivity == sensitivity && _transmitting == transmitting
                 && _timeoutMilliseconds == timeoutMilliseconds))
                 return;
-            var detectorConfigurationChanged = _enabled != enabled || _mode != mode
-                || _sensitivity != sensitivity || _timeoutMilliseconds != timeoutMilliseconds;
+            var detectorConfigurationChanged = _enabled != enabled || _mode != mode;
             _enabled = enabled;
             _mode = mode;
             _sensitivity = sensitivity;
             _transmitting = transmitting;
             _timeoutMilliseconds = timeoutMilliseconds;
+            _settingsRevision++;
             if (detectorConfigurationChanged)
             {
                 _generation++;
@@ -63,34 +64,19 @@ internal sealed class SsbDetectionWorker : IDisposable
         {
             if (_disposed)
                 return;
-            var detectionOptionsChanged = _options with
-            {
-                DiagnosticView = _options.DiagnosticView,
-                FrequencyRasterHz = _options.FrequencyRasterHz
-            } != options with
-            {
-                DiagnosticView = _options.DiagnosticView,
-                FrequencyRasterHz = _options.FrequencyRasterHz
-            };
-            if (detectionOptionsChanged)
+            if (_options != options)
             {
                 _options = options;
-                _generation++;
-                _pending = null;
-                _snapshot = [];
+                _settingsRevision++;
                 _profile = null;
-                _geometry = null;
-                _lastFrameTimestamp = 0;
-                _faulted = false;
-            }
-            else if (_options != options)
-            {
-                _options = options;
-                _profile = null;
+                _detector.ConfigureOutput(options, DateTime.UtcNow);
+                if (_workerGeneration == _generation)
+                    _snapshot = _detector.GetSnapshot();
             }
             if (_diagnostics != diagnostics)
             {
                 _diagnostics = diagnostics;
+                _settingsRevision++;
                 _profile = null;
             }
         }
@@ -144,24 +130,35 @@ internal sealed class SsbDetectionWorker : IDisposable
 
     public long? FindNext(long frequencyHz, bool seekRight, char? mode)
     {
+        int raster;
+        lock (_gate) raster = _options.FrequencyRasterHz;
+        return FindNext(GetSnapshot(), frequencyHz, seekRight, mode, raster);
+    }
+
+    internal static long? FindNext(IReadOnlyList<SsbDetection> detections, long frequencyHz,
+        bool seekRight, char? mode, int raster)
+    {
+        var snapshot = detections.Where(detection => mode switch
+        {
+            '1' => detection.Mode == SsbMode.Lsb,
+            '2' => detection.Mode == SsbMode.Usb,
+            _ => true
+        }).ToArray();
+        var current = snapshot.OrderBy(d => Math.Abs((double)d.FrequencyHz - frequencyHz))
+            .ThenBy(d => d.FrequencyHz).FirstOrDefault();
+        var currentFrequency = current is not null
+            && Math.Abs((double)current.FrequencyHz - frequencyHz) <= raster / 2d
+                ? (long?)current.FrequencyHz : null;
         SsbDetection? best = null;
         var targets = new HashSet<long>();
-        foreach (var detection in GetSnapshot())
+        foreach (var detection in snapshot)
         {
-            if (!targets.Add(detection.FrequencyHz))
-                continue;
-            var isMode = mode switch
-            {
-                '1' => detection.Mode == SsbMode.Lsb,
-                '2' => detection.Mode == SsbMode.Usb,
-                _ => true
-            };
-            if (!isMode)
+            if (!targets.Add(detection.FrequencyHz) || detection.FrequencyHz == currentFrequency)
                 continue;
             var distance = seekRight
                 ? (double)detection.FrequencyHz - frequencyHz
                 : frequencyHz - (double)detection.FrequencyHz;
-            if (distance <= 250)
+            if (distance <= 0)
                 continue;
             if (seekRight)
             {
@@ -200,6 +197,7 @@ internal sealed class SsbDetectionWorker : IDisposable
             SsbMode mode;
             int sensitivity;
             long generation;
+            long settingsRevision;
             SsbDetectorOptions options;
             bool diagnostics;
             lock (_gate)
@@ -214,26 +212,24 @@ internal sealed class SsbDetectionWorker : IDisposable
                 mode = currentMode;
                 sensitivity = _sensitivity;
                 generation = _generation;
+                settingsRevision = _settingsRevision;
                 options = _options;
                 diagnostics = _diagnostics;
             }
             try
             {
-                if (_workerGeneration != generation)
-                {
-                    _detector.Reset();
-                    _workerGeneration = generation;
-                }
-                _detector.Process(frame, mode, sensitivity, DateTime.UtcNow, options, diagnostics);
-                var result = _detector.GetSnapshot().ToArray();
-                var profile = _detector.GetProfile();
                 lock (_gate)
                 {
-                    if (!_disposed && generation == _generation)
+                    if (_disposed || generation != _generation || settingsRevision != _settingsRevision)
+                        continue;
+                    if (_workerGeneration != generation)
                     {
-                        _snapshot = Array.AsReadOnly(result);
-                        _profile = _diagnostics && diagnostics ? profile : null;
+                        _detector.Reset();
+                        _workerGeneration = generation;
                     }
+                    _detector.Process(frame, mode, sensitivity, DateTime.UtcNow, options, diagnostics);
+                    _snapshot = _detector.GetSnapshot();
+                    _profile = _diagnostics && diagnostics ? _detector.GetProfile() : null;
                 }
             }
             catch (Exception exception)

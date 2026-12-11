@@ -217,13 +217,13 @@ Opcjonalne, domyślnie wyłączone wykrywanie transmisji SSB dodaje na wodospadz
 przerywane bursztynowe znaczniki hipotetycznych nośnych. W tej samej sekcji można
 ustawić czułość, agregację czasową (medianę, P70/P75/P80/P90 lub średnią mocy
 liniowej), historię (0,5–5 s) oraz podtrzymanie (1–15 s). Domyślne wartości to
-P75, 3 s i 5 s; zmiany działają od razu i resetują historię detektora.
-Detektor działa w USB/LSB także przy ukrytym OSD, ale jest
-wstrzymywany podczas nadawania; nie przestraja radia. Wyniki są eksperymentalne,
+P75, 3 s i 5 s. Zmiany zachowują zgromadzone widmo; parametry klasyfikacji
+obowiązują od następnej analizy, a offset i raster aktualizują wyniki natychmiast.
+Detektor działa w USB/LSB także przy ukrytym OSD, ale jest wstrzymywany podczas
+nadawania; SSB SEEK może przestroić radio na wykryty cel. Wyniki są eksperymentalne,
 mogą zawierać pominięcia i fałszywe detekcje oraz wymagają sprawdzenia na
 rzeczywistych transmisjach. Wskazania zależą również od zgodności skali RF SDR.
 
-Domyślnie wybrany jest algorytm **Krawędź i kształt**; dotychczasowe
 Detektor **Krawędź i kształt** wygładza
 zagregowane widmo (domyślnie 200 Hz), wyszukuje narastające krawędzie na rastrze
 nośnej 100 Hz, korzystając ze skal gradientu 100/200/400 Hz, i ocenia trend
@@ -233,19 +233,25 @@ Hz. Nośna jest szacowana jako krawędź minus skonfigurowany offset dla USB lub
 plus dla LSB; domyślny offset to 0 Hz. Wynik nośnej można wyświetlać i stroić
 na rastrze 50, 100, 200, 500 lub 1000 Hz (domyślnie 100 Hz), niezależnie od
 rozdzielczości DSP. Parametry można zmieniać bez restartu lub przywrócić domyślne.
-Sam gradient nie wystarcza do akceptacji; kryteria
-kształtu odrzucają m.in. CW i widma symetryczne. Heurystyczny wynik nie jest
+Tłumienie bliskich detekcji jest domyślnie włączone; minimalny odstęp można
+ustawić na Automatycznie (domyślnie, równe minimalnej szerokości nominalnej)
+albo 1000, 1500, 2000, 2500 lub 3000 Hz. Większy odstęp może ukryć sąsiednie
+stacje, a mniejszy pozostawić duplikaty. Sam gradient nie wystarcza do akceptacji;
+kryteria kształtu pomagają odrzucać CW i widma symetryczne. Heurystyczny wynik nie jest
 prawdopodobieństwem, a sąsiednie/nakładające się stacje oraz szerokie przecieki
 mogą pozostać niejednoznaczne.
 
+Tolerancja przecieku 0% jest najbardziej restrykcyjna; przy 100% ilorazy do 1
+nie są karane, a większy przeciek nadal może być karany. Próg akceptacji zależy
+również od czułości. Asymetria 0 wyłącza jej progi i udział w wyniku dopasowania.
+
 Opcja **Wykres diagnostyczny SSB** pokazuje między wodospadem RF i widmem audio
 wykres wyrównany do skali częstotliwości. Można wybrać wygładzone widmo RF,
-gradient krawędzi lub końcowy współczynnik dopasowania. Zielone i czerwone
-oznaczenia wskazują odpowiednio zaakceptowane i odrzucone maksima krawędzi;
-przerywane granice pokazują oszacowane główne pasma transmisji. Dla algorytmu
-Dopasowania wzorca niebieska linia pokazuje wynik kształtu, bursztynowa próg
-akceptacji. Wykres nie zmienia detekcji. Żaden wynik nie jest skalibrowanym
-prawdopodobieństwem.
+gradient krawędzi lub końcowy współczynnik dopasowania. Zielone, czerwone i
+bursztynowe oznaczenia wskazują maksima zaakceptowane, odrzucone przez DSP i
+wyeliminowane przez separację;
+przerywane granice pokazują oszacowane główne pasma transmisji. Wykres nie zmienia
+detekcji, a wynik nie jest skalibrowanym prawdopodobieństwem.
 
 Przycisk **Zapisz 15 sekund widma RF** zapisuje w JSON surowe ramki SDR i ich
 metadane, w tym czasy odbioru i źródła, mapowanie RF, stan TX, częstotliwość i
@@ -262,8 +268,6 @@ dotnet run --project .\Tests\SsbSignalDetectorChecks\SsbSignalDetectorChecks.csp
 Odtwarzanie pomija TX i resetuje detektor przy nieciągłościach. Testy syntetyczne
 i zapisane dane nie potwierdzają skuteczności na rzeczywistych transmisjach ani
 kalibracji skali częstotliwości SDR.
-Do porównania obu algorytmów na tych samych ramkach użyj `--compare` zamiast
-`--replay`.
 
 ## Terminal LCD HDMI
 

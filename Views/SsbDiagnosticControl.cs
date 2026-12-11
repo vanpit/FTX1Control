@@ -11,6 +11,7 @@ internal sealed class SsbDiagnosticControl : Control
     private static readonly IBrush BackgroundBrush = new SolidColorBrush(Color.Parse("#10253A"));
     private static readonly IBrush AcceptedBrush = new SolidColorBrush(Color.Parse("#52E08A"));
     private static readonly IBrush RejectedBrush = new SolidColorBrush(Color.Parse("#FF6D69"));
+    private static readonly IBrush SuppressedBrush = new SolidColorBrush(Color.Parse("#FFB000"));
     private static readonly Pen ScorePen = new(new SolidColorBrush(Color.Parse("#6DCAFF")), 1);
     private static readonly Pen ThresholdPen = new(new SolidColorBrush(Color.Parse("#FFB000")), 1, dashStyle: DashStyle.Dash);
     private SsbDiagnosticProfile? _profile;
@@ -74,9 +75,11 @@ internal sealed class SsbDiagnosticControl : Control
             {
                 var acceptedBoundaryPen = new Pen(AcceptedBrush, 1, dashStyle: DashStyle.Dash);
                 var rejectedBoundaryPen = new Pen(RejectedBrush, 1, dashStyle: DashStyle.Dot);
+                var suppressedBoundaryPen = new Pen(SuppressedBrush, 1, dashStyle: DashStyle.Dot);
                 foreach (var edge in edges)
                 {
-                    var pen = edge.Accepted ? acceptedBoundaryPen : rejectedBoundaryPen;
+                    var pen = edge.Accepted ? acceptedBoundaryPen
+                        : edge.SuppressedBySeparation ? suppressedBoundaryPen : rejectedBoundaryPen;
                     foreach (var frequency in new[] { edge.BandStartFrequencyHz, edge.BandEndFrequencyHz })
                     {
                         var x = left + width * (0.5 + (frequency - _center) / _width);
@@ -94,7 +97,8 @@ internal sealed class SsbDiagnosticControl : Control
                     continue;
                 var value = double.IsFinite(point.Value) ? point.Value : point.Shape;
                 var y = (1 - Math.Clamp(value, 0, 1)) * (height - 1);
-                context.DrawEllipse(point.Accepted ? AcceptedBrush : RejectedBrush, null, new Point(x, y), 2.5, 2.5);
+                var brush = point.Accepted ? AcceptedBrush : point.SuppressedBySeparation ? SuppressedBrush : RejectedBrush;
+                context.DrawEllipse(brush, null, new Point(x, y), 2.5, 2.5);
             }
         }
     }

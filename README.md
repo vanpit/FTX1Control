@@ -196,14 +196,15 @@ SDR connection, waterfall and diagnostic options are available separately in
 Optional SSB detection, disabled by default, adds dashed amber markers for
 hypothetical carriers to the waterfall. The same section offers sensitivity,
 temporal aggregation (median, P70/P75/P80/P90 or linear-power mean), history
-length (0.5–5 s) and hold time (1–15 s). Defaults are P75, 3 s and 5 s; changes
-apply immediately and reset the detector history. The detector runs in USB/LSB
-even while the OSD is hidden and pauses
-during transmission; it does not tune the radio. Results are experimental and
+length (0.5–5 s) and hold time (1–15 s). Defaults are P75, 3 s and 5 s. Settings
+preserve the accumulated spectrum; classification changes take effect at the
+next analysis, while offset and grid update existing results immediately. The
+detector runs in USB/LSB even while the OSD is hidden and pauses during
+transmission; SSB SEEK can tune the radio to a detected target. Results are experimental and
 may include missed or false detections. On-air validation and a correctly aligned
 SDR RF scale are required.
 
-previous algorithm available for side-by-side testing. The edge detector smooths
+The edge detector smooths
 the aggregated linear-power spectrum (default 200 Hz), searches rising edges at
 100 Hz carrier steps using 100/200/400 Hz gradient scales, and scores the
 initial/middle/far-band energy trend, occupancy, opposite-side edge asymmetry,
@@ -212,17 +213,25 @@ the suppressed carrier as the detected edge minus the configured offset for USB
 or plus it for LSB. The default offset is 0 Hz. The displayed/tuning carrier grid
 can be 50, 100, 200, 500, or 1000 Hz (default 100 Hz), independently of DSP
 resolution. Detection parameters can be changed live or restored to defaults in
-SDR settings. Edge strength alone does
-not qualify a signal; CW and symmetric spectra are rejected by shape criteria.
+SDR settings. Nearby-detection suppression is enabled by default; its minimum
+separation can be Auto (the minimum nominal bandwidth, default) or 1000, 1500,
+2000, 2500 or 3000 Hz. Larger separations can hide neighboring stations, while
+smaller ones can leave duplicate detections. Edge strength alone does
+not qualify a signal; shape criteria help reject CW and symmetric spectra.
 These heuristic scores are not probabilities, and adjacent/overlapping signals
 or unusually broad leakage can still be ambiguous.
 
+Leakage tolerance 0% is most restrictive; at 100%, leakage ratios up to 1
+are unpenalized, while larger ratios may still be penalized. Sensitivity also
+affects the acceptance threshold. Setting asymmetry to 0 disables its dedicated
+thresholds and contribution to the score.
+
 Enable **SSB diagnostic graph** to display a frequency-aligned plot between the RF
 waterfall and audio spectrum. Select smoothed RF level, edge gradient, or final
-match score. Accepted and rejected edge maxima use green and red; dashed bounds
-show their estimated main passbands. In Edge & Shape mode, the
-displayed metric does not alter detection. Neither algorithm's score is a
-calibrated probability.
+match score. Accepted, DSP-rejected and separation-suppressed edge maxima use
+green, red and amber respectively; dashed bounds
+show their estimated main passbands. The displayed metric does not alter
+detection, and the score is not a calibrated probability.
 
 **Record 15 seconds of RF spectrum** saves raw SDR frames and metadata as JSON,
 including receive/source timestamps, RF mapping, TX state, radio frequency and
@@ -237,8 +246,6 @@ dotnet run --project .\Tests\SsbSignalDetectorChecks\SsbSignalDetectorChecks.csp
 
 Replay skips TX and resets on discontinuities; synthetic and recorded-data tests
 do not establish on-air accuracy or calibrate the SDR frequency scale.
-To compare both algorithms on identical recorded frames, replace `--replay` with
-`--compare`.
 
 ## HDMI LCD terminal
 

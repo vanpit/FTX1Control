@@ -40,6 +40,7 @@
                                Minimum="0" Maximum="100" Increment="1" FormatString="0"
                                Value="{Binding SdrSsbDetectionSensitivity, Mode=TwoWay}" />
             </Grid>
+            <TextBlock Text="{DynamicResource SsbDetectionSensitivityHint}" TextWrapping="Wrap" Classes="settings-hint" />
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                 <TextBlock Text="{DynamicResource SsbAggregation}" VerticalAlignment="Center" />
                 <ComboBox x:Name="SdrSsbAggregationInput" Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="{Binding SdrSsbAggregationIndex, Mode=TwoWay}">
@@ -115,6 +116,23 @@
                     <ComboBoxItem Content="1000 Hz" />
                 </ComboBox>
             </Grid>
+            <TextBlock Text="{DynamicResource SsbFrequencyRasterHint}" TextWrapping="Wrap" Classes="settings-hint" />
+            <CheckBox x:Name="SdrSsbSuppressionEnabledCheckBox" Content="{DynamicResource SsbSuppressionEnabled}"
+                      IsChecked="{Binding SdrSsbSuppressionEnabled, Mode=TwoWay}" />
+            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                <TextBlock Text="{DynamicResource SsbMinimumSeparation}" VerticalAlignment="Center" />
+                <ComboBox x:Name="SdrSsbMinimumSeparationInput" Grid.Column="1" HorizontalAlignment="Stretch"
+                          IsEnabled="{Binding SdrSsbSuppressionEnabled}"
+                          SelectedIndex="{Binding SdrSsbMinimumSeparationIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="{DynamicResource SsbMinimumSeparationAuto}" />
+                    <ComboBoxItem Content="1000 Hz" />
+                    <ComboBoxItem Content="1500 Hz" />
+                    <ComboBoxItem Content="2000 Hz" />
+                    <ComboBoxItem Content="2500 Hz" />
+                    <ComboBoxItem Content="3000 Hz" />
+                </ComboBox>
+            </Grid>
+            <TextBlock Text="{DynamicResource SsbMinimumSeparationHint}" TextWrapping="Wrap" Classes="settings-hint" />
             <CheckBox x:Name="SdrSsbDiagnosticsCheckBox" Content="{DynamicResource SsbDiagnosticsEnabled}"
                       IsChecked="{Binding SdrSsbDiagnosticsEnabled, Mode=TwoWay}" />
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">

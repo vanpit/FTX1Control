@@ -7445,6 +7445,8 @@ if (args.Contains("--sdr-settings-only"))
         && (double)oldSettings.GetType().GetProperty("SsbRequiredAsymmetryDb")!.GetValue(oldSettings)! == 2
         && (double)oldSettings.GetType().GetProperty("SsbLeakageTolerancePercent")!.GetValue(oldSettings)! == 60
         && (double)oldSettings.GetType().GetProperty("SsbCarrierOffsetHz")!.GetValue(oldSettings)! == 0
+        && (bool)oldSettings.GetType().GetProperty("SsbSuppressionEnabled")!.GetValue(oldSettings)!
+        && (int)oldSettings.GetType().GetProperty("SsbMinimumSeparationHz")!.GetValue(oldSettings)! == 0
         && oldSettings.GetType().GetProperty("SsbDiagnosticView")!.GetValue(oldSettings)!.ToString() == "MatchScore",
         "Existing SDR settings did not retain the default SSB detection settings.");
     typeof(MainViewModel).GetField("_sdrSpectrumSettingsStore", PrivateInstance)!
@@ -7502,6 +7504,8 @@ if (args.Contains("--sdr-settings-only"))
         sdr.FindControl<NumericUpDown>("SdrSsbAsymmetryInput")!.Value = 3m;
         sdr.FindControl<NumericUpDown>("SdrSsbLeakageInput")!.Value = 75m;
         sdr.FindControl<NumericUpDown>("SdrSsbCarrierOffsetInput")!.Value = 425m;
+        sdr.FindControl<ComboBox>("SdrSsbMinimumSeparationInput")!.SelectedIndex = 3;
+        sdr.FindControl<CheckBox>("SdrSsbSuppressionEnabledCheckBox")!.IsChecked = false;
         sdr.FindControl<ComboBox>("SdrSsbDiagnosticViewInput")!.SelectedIndex = 1;
         enabled.IsChecked = !model.SdrSpectrumEnabled;
         absoluteScale.IsChecked = !model.SdrAbsoluteFrequencyScale;
@@ -7521,6 +7525,7 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrSsbMaximumBandwidthHz == 3200 && model.SdrSsbSmoothingHz == 400
             && model.SdrSsbMinimumEdgeProminenceDb == 4.5 && model.SdrSsbRequiredAsymmetryDb == 3
             && model.SdrSsbLeakageTolerancePercent == 75 && model.SdrSsbCarrierOffsetHz == 425
+            && !model.SdrSsbSuppressionEnabled && model.SdrSsbMinimumSeparationHz == 2000
             && model.SdrSsbDiagnosticViewIndex == 1,
             "The moved SDR controls lost their two-way settings bindings.");
         using (var saved = JsonDocument.Parse(File.ReadAllText(settingsPath)))
@@ -7537,6 +7542,8 @@ if (args.Contains("--sdr-settings-only"))
                 && saved.RootElement.GetProperty("SsbRequiredAsymmetryDb").GetDouble() == 3
                 && saved.RootElement.GetProperty("SsbLeakageTolerancePercent").GetDouble() == 75
                 && saved.RootElement.GetProperty("SsbCarrierOffsetHz").GetDouble() == 425
+                && !saved.RootElement.GetProperty("SsbSuppressionEnabled").GetBoolean()
+                && saved.RootElement.GetProperty("SsbMinimumSeparationHz").GetInt32() == 2000
                 && saved.RootElement.GetProperty("SsbDiagnosticView").GetInt32() == 1,
                 "SSB detection settings were not persisted.");
         var loadedSettings = storeType.GetMethod("Load")!.Invoke(store, null)!;
@@ -7553,6 +7560,8 @@ if (args.Contains("--sdr-settings-only"))
             && (double)loadedSettings.GetType().GetProperty("SsbRequiredAsymmetryDb")!.GetValue(loadedSettings)! == 3
             && (double)loadedSettings.GetType().GetProperty("SsbLeakageTolerancePercent")!.GetValue(loadedSettings)! == 75
             && (double)loadedSettings.GetType().GetProperty("SsbCarrierOffsetHz")!.GetValue(loadedSettings)! == 425
+            && !(bool)loadedSettings.GetType().GetProperty("SsbSuppressionEnabled")!.GetValue(loadedSettings)!
+            && (int)loadedSettings.GetType().GetProperty("SsbMinimumSeparationHz")!.GetValue(loadedSettings)! == 2000
             && loadedSettings.GetType().GetProperty("SsbDiagnosticView")!.GetValue(loadedSettings)!.ToString() == "Gradient",
             "SSB detection settings were not restored.");
         sdr.FindControl<Button>("SdrSsbRestoreDefaultsButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
@@ -7561,6 +7570,7 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrSsbMaximumBandwidthHz == 3500 && model.SdrSsbSmoothingHz == 200
             && model.SdrSsbMinimumEdgeProminenceDb == 3 && model.SdrSsbRequiredAsymmetryDb == 2
             && model.SdrSsbLeakageTolerancePercent == 60 && model.SdrSsbCarrierOffsetHz == 0
+            && model.SdrSsbSuppressionEnabled && model.SdrSsbMinimumSeparationHz == 0
             && model.SdrSsbDiagnosticViewIndex == 2 && model.SdrSsbHistorySeconds == 3
             && model.SdrSsbHoldSeconds == 5 && model.SdrSsbAggregationIndex == 2
             && model.SdrSsbDetectionSensitivity == 50,

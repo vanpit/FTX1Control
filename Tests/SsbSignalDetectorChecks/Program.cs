@@ -3,16 +3,17 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.IO;
+using System.Reflection;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Services;
 
-if (args.Length > 0 && args[0] is "--replay" or "--compare")
+if (args.Length > 0 && args[0] == "--replay")
 {
     if (args.Length != 2)
     {
-        Console.Error.WriteLine("Usage: --replay|--compare <recording.json>");
+        Console.Error.WriteLine("Usage: --replay <recording.json>");
         return 2;
     }
     try
@@ -21,13 +22,8 @@ if (args.Length > 0 && args[0] is "--replay" or "--compare")
             ?? throw new InvalidDataException("Empty recording.");
         if (recording.FormatVersion != 1)
             throw new InvalidDataException("Unsupported recording version.");
-        if (args[0] == "--compare")
-            Console.WriteLine($"Edge & Shape: {string.Join(", ", Replay(recording))} Hz");
-        else
-        {
-            var replay = Replay(recording);
-            Console.WriteLine($"Replayed {recording.Frames.Count} frames; detected RF carriers: {string.Join(", ", replay)} Hz");
-        }
+        var replay = Replay(recording);
+        Console.WriteLine($"Replayed {recording.Frames.Count} frames; detected RF carriers: {string.Join(", ", replay)} Hz");
         return 0;
     }
     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
@@ -36,6 +32,13 @@ if (args.Length > 0 && args[0] is "--replay" or "--compare")
         Console.Error.WriteLine($"Replay failed: {exception.Message}");
         return 1;
     }
+}
+
+if (args.Length > 0 && (args.Length != 1 || args[0] is not
+    ("--stabilization-only" or "--edge-only" or "--leakage-only" or "--symmetry-only")))
+{
+    Console.Error.WriteLine("Usage: --replay <recording.json>");
+    return 2;
 }
 
 static SsbDetectorOptions EdgeOptions(double offset = 300, SsbDiagnosticView view = SsbDiagnosticView.MatchScore) =>
@@ -131,7 +134,6 @@ static void EdgeShapeAlgorithm()
         + string.Join(";", symmetric.GetSnapshot().Select(x => $"{x.FrequencyHz} {x.MatchScore:F2} edge={x.EdgeFrequencyHz:F0}"))
         + "; " + string.Join(";", symmetric.GetProfile()!.Edges!.Select(e =>
             $"{e.EdgeFrequencyHz:F0} score={e.Score:F2} asym={e.AsymmetryDb:F1} contrast={e.EdgeContrastDb:F1} trend={e.TrendDb:F1} eligible={e.Eligible} accepted={e.Accepted}")));
-
     var noise = new SsbSignalDetector();
     Feed(noise, SsbMode.Usb, 0, 24, t => Frame(t), options: EdgeOptions());
     Require(noise.GetSnapshot().Count == 0, "noise was accepted as an edge");
@@ -153,6 +155,33 @@ static void EdgeShapeAlgorithm()
         "changing diagnostic graph metric altered detections");
 }
 
+static void SymmetricLsb()
+{
+    var detector = new SsbSignalDetector();
+    Feed(detector, SsbMode.Lsb, 0, 24, t => Frame(t,
+        new Signal(14_200_000, SsbMode.Lsb, Level: 22, Symmetric: true)),
+        options: EdgeOptions(), diagnostics: true);
+    Require(detector.GetSnapshot().Count == 0, "symmetric spectrum was accepted as LSB: "
+        + string.Join(", ", detector.GetSnapshot().Select(d => $"{d.FrequencyHz} (edge {d.EdgeFrequencyHz:F0})")));
+}
+
+static void LeakageStrengths()
+{
+    foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+    foreach (var leak in new[] { -20, -10, -7, -3, -1 })
+    foreach (var irregular in new[] { false, true })
+    {
+        var detector = new SsbSignalDetector();
+        var signal = new Signal(14_200_000, mode, Level: 28, BandwidthHz: 3500,
+            LeakageDb: leak, Irregular: irregular);
+        Feed(detector, mode, 0, 20, t => Frame(t, signal), options: EdgeOptions());
+        var detections = detector.GetSnapshot();
+        Require(detections.Count == 1 && Math.Abs(detections[0].FrequencyHz - signal.Carrier) <= 250,
+            $"missed {mode} with leakage {leak} dB and irregular={irregular}: "
+            + string.Join(", ", detections.Select(d => d.FrequencyHz)));
+    }
+}
+
 static void FrequencyRaster()
 {
     Require(SsbSignalDetector.RoundAbsoluteFrequency(14_200_049, 50) == 14_200_050,
@@ -161,6 +190,253 @@ static void FrequencyRaster()
         "200 Hz raster rounding is incorrect");
     Require(SsbSignalDetector.RoundAbsoluteFrequency(14_200_499, 1000) == 14_200_000,
         "1000 Hz raster rounding is incorrect");
+}
+
+static void StabilizationParameters()
+{
+    Require(new SsbDetectorOptions().CarrierOffsetHz == 0, "internal default carrier offset is not zero");
+    var legacyOptions = JsonSerializer.Deserialize<SsbDetectorOptions>(
+        "{\"Aggregation\":2,\"Algorithm\":0,\"CarrierOffsetHz\":300}")!;
+    Require(legacyOptions.CarrierOffsetHz == 300 && legacyOptions.SuppressionEnabled
+        && legacyOptions.MinimumSeparationHz == 0, "legacy recorded options were not preserved");
+    Require(SsbSignalDetector.CandidateWidths(2500, 3200).SequenceEqual(new double[] { 2500, 2750, 3000, 3200 }),
+        "non-aligned maximum bandwidth was omitted");
+    Require(SsbSignalDetector.CandidateWidths(2500, 2500).SequenceEqual(new double[] { 2500 }),
+        "equal minimum and maximum bandwidth was duplicated");
+    Require(SsbSignalDetector.MeetsAsymmetry(-10, 0, 0, 0, 50)
+        && !SsbSignalDetector.MeetsAsymmetry(-10, 0, 2, 0.36, 50),
+        "zero asymmetry did not disable both threshold conditions");
+    var shape0 = SsbSignalDetector.ShapeScore(0.7, 0.8, 0.6, 0.5, 0, 0.7, 0.9, 0.8, false);
+    var shape1 = SsbSignalDetector.ShapeScore(0.7, 0.8, 0.6, 0.5, 1, 0.7, 0.9, 0.8, false);
+    Require(shape0 == shape1 && Math.Abs(SsbSignalDetector.ShapeScore(1, 1, 1, 1, 0, 1, 1, 1, false) - 1) < 1e-12,
+        "zero asymmetry affected the shape score or its normalization");
+    foreach (var ratio in new[] { 0d, 0.1, 0.6, 0.8, 1, 1.02, 1.5, 4 })
+    {
+        double previous = 0;
+        for (int tolerance = 0; tolerance <= 100; tolerance++)
+        {
+            double value = SsbSignalDetector.LeakagePenalty(ratio, tolerance);
+            Require(double.IsFinite(value) && value >= previous && value >= 0.25 && value <= 1,
+                $"leakage penalty is non-monotonic for ratio {ratio}, tolerance {tolerance}");
+            previous = value;
+        }
+    }
+
+    foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+    {
+        var detector = new SsbSignalDetector();
+        var signal = new Signal(14_200_000, mode);
+        var options = new SsbDetectorOptions(SuppressionEnabled: false);
+        Feed(detector, mode, 0, 16, t => Frame(t, signal), options: options);
+        var original = Near(detector, signal.Carrier);
+        foreach (var grid in new[] { 50, 100, 200, 500, 1000 })
+        {
+            var changed = options with { CarrierOffsetHz = 525, FrequencyRasterHz = grid };
+            detector.ConfigureOutput(changed);
+            var updated = detector.GetSnapshot().Single();
+            var expected = SsbSignalDetector.RoundAbsoluteFrequency(original.EstimatedFrequencyHz
+                + (mode == SsbMode.Usb ? -525 : 525), grid);
+            Require(updated.FrequencyHz == expected && updated.EstimatedFrequencyHz == original.EstimatedFrequencyHz
+                && updated.MatchScore == original.MatchScore && updated.BandwidthHz == original.BandwidthHz
+                && updated.FirstDetectedUtc == original.FirstDetectedUtc && updated.LastDetectedUtc == original.LastDetectedUtc
+                && updated.LastActivityUtc == original.LastActivityUtc,
+                $"offset/grid changed classification or did not update immediately: {mode}/{grid}");
+        }
+
+        var other = new SsbSignalDetector();
+        Feed(other, mode, 0, 16, t => Frame(t, signal),
+            options: options with { CarrierOffsetHz = 1000, FrequencyRasterHz = 50 });
+        var independent = other.GetSnapshot().Single();
+        Require(independent.EstimatedFrequencyHz == original.EstimatedFrequencyHz
+            && independent.MatchScore == original.MatchScore && independent.BandwidthHz == original.BandwidthHz,
+            "offset or grid changed the DSP classification");
+    }
+
+    var weak = new Signal(14_200_000, SsbMode.Usb, Level: 5);
+    var reclassified = new SsbSignalDetector();
+    Feed(reclassified, SsbMode.Usb, 0, 20, t => Frame(t, weak), sensitivity: 100);
+    Near(reclassified, weak.Carrier, 600);
+    reclassified.Process(Frame(21, weak), SsbMode.Usb, 0, Epoch().AddMilliseconds(21 * 250));
+    Require(reclassified.GetSnapshot().Count == 0,
+        "a track failing updated classification continued to be renewed by live energy");
+}
+
+static void StabilizationHistoryAndActivity()
+{
+    foreach (var method in Enum.GetValues<SsbAggregationMethod>())
+    {
+        var actual = SsbSignalDetector.AggregateValid(new byte[] { 10, 0, 180 },
+            new[] { true, false, true }, method);
+        var expectedAggregate = SsbSignalDetector.Aggregate(new byte[] { 10, 180 }, method);
+        Require(Math.Abs(actual - expectedAggregate) < 1e-10,
+            $"{method} included missing data in the temporal aggregation");
+        Require(double.IsNaN(SsbSignalDetector.AggregateValid(new byte[] { 0 },
+            new[] { false }, method)), $"{method} turned missing data into a measurement");
+    }
+    var signal = new Signal(14_200_000, SsbMode.Usb);
+    foreach (double seconds in new[] { 0.5, 5.0 })
+    {
+        var detector = new SsbSignalDetector();
+        var options = new SsbDetectorOptions(HistorySeconds: seconds);
+        Feed(detector, SsbMode.Usb, 0, 20, t => Frame(t, signal), options: options);
+        Near(detector, signal.Carrier);
+    }
+
+    var shifting = new SsbSignalDetector();
+    Feed(shifting, SsbMode.Usb, 0, 16, t => Frame(t, signal));
+    var first = Near(shifting, signal.Carrier).FirstDetectedUtc;
+    for (int t = 17; t <= 36; t++)
+    {
+        int[] shifts = [47, -47, 140, -140];
+        var center = (ulong)(14_200_000 + shifts[(t - 17) % shifts.Length]);
+        shifting.Process(MakeFrame(t, center, 48_000, 512, 512, 1, signal),
+            SsbMode.Usb, 50, Epoch().AddMilliseconds(250 * t));
+        Require(Near(shifting, signal.Carrier).FirstDetectedUtc == first,
+            "repeated fractional-bin shifts reset a common-range track");
+    }
+    var quiet = new SsbSignalDetector();
+    for (int t = 0; t < 32; t++)
+    {
+        var center = (ulong)(14_200_000 + (t % 2 == 0 ? 5000 : -5000));
+        quiet.Process(MakeFrame(t, center, 48_000, 512, 512, 1),
+            SsbMode.Usb, 50, Epoch().AddMilliseconds(250 * t));
+        Require(quiet.GetSnapshot().Count == 0, "missing history created a false RF edge");
+    }
+
+    var tracked = new SsbSignalDetector();
+    var config = new SsbDetectorOptions(Aggregation: SsbAggregationMethod.Percentile90,
+        HistorySeconds: 5, HoldSeconds: 1);
+    Feed(tracked, SsbMode.Usb, 0, 20, t => Frame(t, signal), options: config);
+    var original = Near(tracked, signal.Carrier);
+    for (int t = 21; t <= 23; t++)
+    {
+        tracked.Process(MakeFrame(t, (ulong)(14_200_000 + (t % 2 == 0 ? 47 : -47)),
+            48_000, 512, 512, 1), SsbMode.Usb, 50, Epoch().AddMilliseconds(250 * t), config);
+        var held = Near(tracked, signal.Carrier);
+        Require(held.FirstDetectedUtc == original.FirstDetectedUtc
+            && held.LastActivityUtc == original.LastActivityUtc, "history prolonged activity or replaced the track");
+    }
+    Feed(tracked, SsbMode.Usb, 24, 24, t => Frame(t, signal), options: config);
+    var resumed = Near(tracked, signal.Carrier);
+    Require(resumed.FirstDetectedUtc == original.FirstDetectedUtc && resumed.LastActivityUtc > original.LastActivityUtc,
+        "short speech pause lost the track or activity did not resume");
+    Feed(tracked, SsbMode.Usb, 25, 36, t => Frame(t), options: config);
+    Require(tracked.GetSnapshot().Count == 0, "historical P90 energy renewed or recreated an expired track");
+
+    var remapped = new SsbSignalDetector();
+    var alternating = Enumerable.Range(0, 512).Select(i => (byte)(i % 2 == 0 ? 60 : 100)).ToArray();
+    remapped.Process(Frame(0) with { SpectrumData = alternating }, SsbMode.Usb, 50, Epoch());
+    var shiftedFrame = Frame(1) with { CenterFrequencyHz = 14_200_047 };
+    remapped.Process(shiftedFrame, SsbMode.Usb, 50, Epoch().AddMilliseconds(250));
+    var history = (System.Collections.IList)typeof(SsbSignalDetector)
+        .GetField("_history", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(remapped)!;
+    var originalSample = history[0]!;
+    var originalData = (byte[])originalSample.GetType().GetProperty("Data")!.GetValue(originalSample)!;
+    Require(originalData.SequenceEqual(alternating), "remapping changed the original stored history");
+    var aligned = (System.Collections.IList)typeof(SsbSignalDetector)
+        .GetMethod("RemapHistoryForFrame", BindingFlags.NonPublic | BindingFlags.Instance)!
+        .Invoke(remapped, new object[] { shiftedFrame })!;
+    var sample = aligned[0]!;
+    var valid = (bool[])sample.GetType().GetProperty("Valid")!.GetValue(sample)!;
+    var data = (byte[])sample.GetType().GetProperty("Data")!.GetValue(sample)!;
+    Require(valid[0] && !valid[511], "remapped sample validity is wrong");
+    var fraction = 47 / (48000d / 512);
+    var low = Math.Pow(10, (-160 + 60 * 128d / 255) / 10);
+    var high = Math.Pow(10, (-160 + 100 * 128d / 255) / 10);
+    var expected = (byte)Math.Round((10 * Math.Log10(low * (1 - fraction) + high * fraction) + 160) * 255 / 128);
+    Require(data[0] == expected, "fractional-bin remapping did not interpolate linear power");
+}
+
+static void StabilizationWorker()
+{
+    using var worker = new SsbDetectionWorker();
+    var signal = new Signal(14_200_000, SsbMode.Usb);
+    var options = new SsbDetectorOptions();
+    worker.Configure(true, SsbMode.Usb, 50, false, 5000);
+    worker.ConfigureDetector(options, false);
+    for (int t = 0; t < 18; t++)
+    {
+        worker.Submit(Frame(t, signal));
+        Thread.Sleep(125);
+    }
+    var original = worker.GetSnapshot().Single();
+    worker.ConfigureDetector(options with { CarrierOffsetHz = 500, FrequencyRasterHz = 50 }, false);
+    var updated = worker.GetSnapshot().Single();
+    Require(updated.FrequencyHz == SsbSignalDetector.RoundAbsoluteFrequency(original.EstimatedFrequencyHz - 500, 50)
+        && updated.FirstDetectedUtc == original.FirstDetectedUtc && updated.LastDetectedUtc == original.LastDetectedUtc,
+        "worker did not immediately update the existing snapshot");
+    worker.Configure(true, SsbMode.Usb, 70, false, 5000);
+    worker.ConfigureDetector(options with { HistorySeconds = 4, HoldSeconds = 6, CarrierOffsetHz = 500,
+        FrequencyRasterHz = 50 }, false);
+    Require(worker.GetSnapshot().Single().FirstDetectedUtc == original.FirstDetectedUtc,
+        "live classification or aggregation changes cleared the track");
+    for (int t = 18; t < 25; t++)
+    {
+        worker.Submit(Frame(t, signal));
+        Thread.Sleep(125);
+    }
+    Require(worker.GetSnapshot().Single().FirstDetectedUtc == original.FirstDetectedUtc,
+        "live option changes reset the detector on the next frame");
+}
+
+static void StabilizationSuppressionAndSeek()
+{
+    var competing = new[]
+    {
+        (Index: 0, Edge: 14_200_000d, Score: 0.80, Tracked: true),
+        (Index: 1, Edge: 14_201_000d, Score: 0.81, Tracked: false),
+        (Index: 2, Edge: 14_202_500d, Score: 0.70, Tracked: false)
+    };
+    var selected = SsbSignalDetector.SelectBySeparation(competing, 2500);
+    Require(selected.SequenceEqual(new[] { 0, 2 })
+        && SsbSignalDetector.SelectBySeparation(competing.Reverse(), 2500).SequenceEqual(selected),
+        "candidate suppression was unstable, direction-dependent or rejected exact separation");
+    competing[1].Score = 0.83;
+    Require(SsbSignalDetector.SelectBySeparation(competing, 2500)[0] == 1,
+        "suppression retained a substantially worse existing estimate");
+
+    static SsbDetection Track(long edge, double quality) => new(edge, SsbMode.Usb, quality, 10, 2500, Epoch(), Epoch())
+    {
+        EdgeFrequencyHz = edge, EstimatedFrequencyHz = edge, LastActivityUtc = Epoch()
+    };
+    var detector = new SsbSignalDetector();
+    var tracks = (List<SsbDetection>)typeof(SsbSignalDetector)
+        .GetField("_detections", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(detector)!;
+    tracks.AddRange(new[] { Track(14_200_000, 0.9), Track(14_202_000, 0.5), Track(14_202_500, 0.8) });
+    detector.ConfigureOutput(new SsbDetectorOptions(SuppressionEnabled: false));
+    Require(detector.GetSnapshot().Count == 3, "disabled suppression removed tracks");
+    detector.ConfigureOutput(new SsbDetectorOptions(SuppressionEnabled: true, MinimumSeparationHz: 0));
+    var remaining = detector.GetSnapshot();
+    Require(remaining.Select(x => x.EstimatedFrequencyHz).SequenceEqual(new double[] { 14_200_000, 14_202_500 }),
+        "automatic suppression failed to remove a held duplicate or rejected exact minimum separation");
+
+    foreach (var grid in new[] { 50, 100, 200, 500, 1000 })
+    {
+        var duplicate = new SsbSignalDetector();
+        var list = (List<SsbDetection>)typeof(SsbSignalDetector)
+            .GetField("_detections", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(duplicate)!;
+        list.Add(Track(14_200_001, 0.8));
+        list.Add(Track(14_200_002, 0.7));
+        duplicate.ConfigureOutput(new SsbDetectorOptions(FrequencyRasterHz: grid, SuppressionEnabled: false));
+        Require(duplicate.GetSnapshot().Count == 1, $"duplicate rounded output with grid {grid}");
+    }
+
+    var targets = new[] { Track(14_200_000, 0.9), Track(14_200_100, 0.8), Track(14_200_200, 0.7) };
+    Require(SsbDetectionWorker.FindNext(targets, 14_200_000, true, '2', 100) == 14_200_100
+        && SsbDetectionWorker.FindNext(targets, 14_200_200, false, '2', 100) == 14_200_100
+        && SsbDetectionWorker.FindNext(targets, 14_200_020, true, '2', 100) == 14_200_100,
+        "SEEK skipped a nearby independent target or selected the current target");
+
+    var separate = new SsbSignalDetector();
+    Signal[] independent =
+    [
+        new(14_197_500, SsbMode.Usb, Level: 20, BandwidthHz: 2500),
+        new(14_202_000, SsbMode.Usb, Level: 20, BandwidthHz: 2500)
+    ];
+    Feed(separate, SsbMode.Usb, 0, 24, t => Frame(t, independent), options: EdgeOptions());
+    Require(separate.GetSnapshot().Count == 2, "symmetric-band rejection suppressed independent similar stations");
+    foreach (var signal in independent)
+        Near(separate, signal.Carrier, 400);
 }
 
 var tests = new (string Name, Action Run)[]
@@ -177,7 +453,13 @@ var tests = new (string Name, Action Run)[]
     ("concurrent snapshots and reset", Concurrency),
     ("time aggregation and linear power", Aggregation),
     ("frequency raster", FrequencyRaster),
+    ("stabilization parameters", StabilizationParameters),
+    ("stabilization history and activity", StabilizationHistoryAndActivity),
+    ("stabilization suppression and SEEK", StabilizationSuppressionAndSeek),
+    ("stabilization worker configuration", StabilizationWorker),
     ("edge and shape algorithm", EdgeShapeAlgorithm),
+    ("symmetric LSB", SymmetricLsb),
+    ("SSB leakage strengths", LeakageStrengths),
     ("recording and offline replay", RecordingRoundtrip),
     ("recording failure handling", RecordingFailures),
     ("benchmark", Benchmark)
@@ -185,8 +467,13 @@ var tests = new (string Name, Action Run)[]
 int failures = 0;
 foreach (var (name, run) in tests)
 {
+    if (args.Length == 1 && ((args[0] == "--stabilization-only" && !name.StartsWith("stabilization", StringComparison.Ordinal))
+        || (args[0] == "--edge-only" && name != "edge and shape algorithm")
+        || (args[0] == "--symmetry-only" && name is not ("edge and shape algorithm" or "symmetric LSB"))
+        || (args[0] == "--leakage-only" && name != "SSB leakage strengths")))
+        continue;
     try { run(); Console.WriteLine("PASS " + name); }
-    catch (Exception e) { failures++; Console.Error.WriteLine("FAIL " + name + ": " + e.Message); }
+    catch (Exception e) { failures++; Console.Error.WriteLine("FAIL " + name + ": " + e); }
 }
 return failures == 0 ? 0 : 1;
 
@@ -256,7 +543,8 @@ static SsbDetection Near(SsbSignalDetector detector, long frequency, int toleran
 {
     var nearest = detector.FindNearest(frequency);
     Require(nearest != null && Math.Abs(nearest.FrequencyHz - frequency) <= tolerance,
-        $"missing {frequency}; found: {string.Join(", ", detector.GetSnapshot().Select(x => $"{x.FrequencyHz} (shape {x.MatchScore:F2}, SNR {x.SignalToNoiseDb:F1})"))}");
+        $"missing {frequency}; found: {string.Join(", ", detector.GetSnapshot().Select(x => $"{x.FrequencyHz} (shape {x.MatchScore:F2}, SNR {x.SignalToNoiseDb:F1})"))}; "
+        + $"edges: {string.Join("; ", detector.GetProfile()?.Edges?.Select(e => $"{e.EdgeFrequencyHz:F0} score={e.Score:F2} asym={e.AsymmetryDb:F1} contrast={e.EdgeContrastDb:F1} eligible={e.Eligible}") ?? [])}");
     return nearest!;
 }
 
@@ -578,7 +866,7 @@ static IReadOnlyList<long> Replay(SsbRecording recording)
     DateTime? lastTime = null;
     foreach (var item in recording.Frames)
     {
-        if (item.IsTransmitting || !item.Radio.DetectionEnabled
+        if (!item.Radio.DetectionEnabled
             || !Enum.TryParse<SsbMode>(item.Radio.Mode, true, out var mode))
         {
             detector.Reset();
@@ -586,9 +874,9 @@ static IReadOnlyList<long> Replay(SsbRecording recording)
             lastTime = null;
             continue;
         }
+        if (item.IsTransmitting || !item.FrequencyTrusted)
+            continue;
         if (previous is null || previous.Mode != item.Radio.Mode
-            || previous.Sensitivity != item.Radio.Sensitivity || previous.Options != item.Radio.Options
-            || previous.DataTimeoutMilliseconds != item.Radio.DataTimeoutMilliseconds
             || (lastTime.HasValue && (item.ReceivedUtc - lastTime.Value).TotalMilliseconds > item.Radio.DataTimeoutMilliseconds))
             detector.Reset();
         previous = item.Radio;

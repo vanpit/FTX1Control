@@ -23,9 +23,11 @@ internal sealed record SsbDetectorOptions(
     double MinimumEdgeProminenceDb = 3,
     double RequiredAsymmetryDb = 2,
     double LeakageTolerancePercent = 60,
-    double CarrierOffsetHz = 300,
+    double CarrierOffsetHz = 0,
     int FrequencyRasterHz = 100,
-    SsbDiagnosticView DiagnosticView = SsbDiagnosticView.MatchScore);
+    SsbDiagnosticView DiagnosticView = SsbDiagnosticView.MatchScore,
+    bool SuppressionEnabled = true,
+    int MinimumSeparationHz = 0);
 
 internal sealed record SsbDetection(
     long FrequencyHz, SsbMode Mode, double MatchScore, double SignalToNoiseDb,
@@ -35,16 +37,18 @@ internal sealed record SsbDetection(
     internal double BandEndFrequencyHz { get; init; }
     internal double EdgeFrequencyHz { get; init; }
     internal double EstimatedFrequencyHz { get; init; }
+    internal DateTime LastActivityUtc { get; init; }
 }
 
 internal readonly record struct SsbDiagnosticPoint(
     long FrequencyHz, double Shape, double Threshold, bool LocalMaximum, bool Accepted, bool Eligible,
-    double Value = double.NaN);
+    double Value = double.NaN, bool SuppressedBySeparation = false);
 
 internal readonly record struct SsbDiagnosticEdge(
     double EdgeFrequencyHz, double BandStartFrequencyHz, double BandEndFrequencyHz,
     double Score, double EdgeContrastDb, double GradientDb, double SignalToNoiseDb,
-    double AsymmetryDb, double OccupiedFraction, double TrendDb, bool Eligible, bool Accepted);
+    double AsymmetryDb, double OccupiedFraction, double TrendDb, bool Eligible, bool Accepted,
+    bool SuppressedBySeparation = false);
 
 internal sealed record SsbDiagnosticProfile(
     IReadOnlyList<SsbDiagnosticPoint> Points,
@@ -59,35 +63,17 @@ internal sealed class SsbSignalDetector
     {
         internal const int RasterHz = 100;
         internal const int LocalNoiseRadiusHz = 6500;
-        internal const int MergeDistanceHz = 600;
-        internal const double PeakProminence = 0.04;
-        internal const double MinIndependentOccupiedFraction = 0.5;
         internal const double MinBandwidthHz = 900;
         internal const double EdgeMinOccupiedFraction = 0.25;
-        internal const double MinOccupiedFraction = 0.42;
-        internal const double OccupiedAboveNoiseDb = 3;
-        internal const double EnterSnrDb = 9;
-        internal const double SensitivitySnrScale = 0.05;
-        internal const double EnterShape = 0.48;
-        internal const double SensitivityShapeScale = 0.0015;
-        internal const double HoldSnrMarginDb = 1.5;
-        internal const double HoldShapeMargin = 0.08;
-        internal const double LiveSnrFactor = 0.65;
-        internal const double LiveOccupiedFactor = 0.7;
-        internal const double OppositePenaltyLimit = 0.25;
-        internal const double FrequencyTrackingWeight = 0.25;
-        internal const double QualitySnrLimitDb = 20;
         internal const int NoisePercentileDivisor = 4;
         internal const ushort DiscontinuityFlags = 0x0006;
-        internal const double PositiveStartHz = 300;
-        internal const double PositiveEndHz = 2800;
         // Keep sub-Hz bin arithmetic and the 100 Hz raster exactly representable in doubles.
         internal const ulong MaxCenterHz = 1UL << 52;
         internal const int MinHistoryFrames = 3;
         internal static readonly TimeSpan SampleInterval = TimeSpan.FromMilliseconds(250);
     }
 
-    private sealed record Sample(DateTime Time, byte[] Data, ulong Center, uint Rate, ushort Fft, int Bins);
+    private sealed record Sample(DateTime Time, byte[] Data, bool[]? Valid, ulong Center, uint Rate, ushort Fft, int Bins);
     private readonly record struct EdgeCandidate(
         long Frequency, double EdgeFrequency, double BandStart, double BandEnd, double Shape,
         double Snr, double Bandwidth, double Noise, double Threshold, double Contrast,
@@ -105,6 +91,10 @@ internal sealed class SsbSignalDetector
     private DateTime? _lastAnalysis;
     private SsbDiagnosticProfile? _profile;
     private int _frequencyRasterHz = 100;
+    private double _carrierOffsetHz;
+    private SsbDetectorOptions? _lastClassificationOptions;
+    private int? _lastSensitivity;
+    private bool _needsReclassification;
     private static readonly double[] LinearPowers = CreateLinearPowers();
 
     /// <summary>
@@ -129,23 +119,10 @@ internal sealed class SsbSignalDetector
                 || !double.IsFinite(options.RequiredAsymmetryDb) || options.RequiredAsymmetryDb is < 0 or > 12
                 || !double.IsFinite(options.LeakageTolerancePercent) || options.LeakageTolerancePercent is < 0 or > 100
                 || !double.IsFinite(options.CarrierOffsetHz) || options.CarrierOffsetHz is < 0 or > 1000
-                || options.FrequencyRasterHz is not (50 or 100 or 200 or 500 or 1000))
+                || options.FrequencyRasterHz is not (50 or 100 or 200 or 500 or 1000)
+                || options.MinimumSeparationHz is not (0 or 1000 or 1500 or 2000 or 2500 or 3000))
                 throw new ArgumentOutOfRangeException(nameof(options));
-            if (_frequencyRasterHz != options.FrequencyRasterHz)
-            {
-                _frequencyRasterHz = options.FrequencyRasterHz;
-                for (int i = 0; i < _detections.Count; i++)
-                {
-                    var detection = _detections[i];
-                    var estimated = detection.EstimatedFrequencyHz;
-                    if (!double.IsFinite(estimated) || estimated == 0)
-                        estimated = detection.FrequencyHz;
-                    _detections[i] = detection with
-                    {
-                        FrequencyHz = RoundAbsoluteFrequency(estimated, _frequencyRasterHz)
-                    };
-                }
-            }
+            ConfigureOutput(options);
             now = now.Kind == DateTimeKind.Local ? now.ToUniversalTime() :
                 DateTime.SpecifyKind(now, DateTimeKind.Utc);
             if (!frame.FrequencyTrusted || frame.SpectrumData == null || frame.SpectrumData.Length == 0 ||
@@ -164,15 +141,27 @@ internal sealed class SsbSignalDetector
             _configuration = configuration;
             _mode = mode;
             _lastTime = now;
-            _detections.RemoveAll(d => now - d.LastDetectedUtc > TimeSpan.FromSeconds(options.HoldSeconds));
+            var classificationOptions = options with
+            {
+                HoldSeconds = 0, CarrierOffsetHz = 0, FrequencyRasterHz = 100,
+                DiagnosticView = SsbDiagnosticView.MatchScore, SuppressionEnabled = false, MinimumSeparationHz = 0
+            };
+            if (_lastClassificationOptions is not null
+                && (_lastClassificationOptions != classificationOptions || _lastSensitivity != sensitivity))
+            {
+                _needsReclassification = true;
+                _pendingEdges.Clear();
+            }
+            _lastClassificationOptions = classificationOptions;
+            _lastSensitivity = sensitivity;
+            _detections.RemoveAll(d => now - d.LastActivityUtc > TimeSpan.FromSeconds(options.HoldSeconds));
 
             var sampleInterval = TimeSpan.FromSeconds(Math.Min(Settings.SampleInterval.TotalSeconds,
-                options.HistorySeconds / 4));
+                options.HistorySeconds / 5));
             if (_lastSample.HasValue && now - _lastSample.Value < sampleInterval)
                 return;
             _lastSample = now;
-            RemapHistoryForFrame(frame);
-            _history.Add(new Sample(now, (byte[])frame.SpectrumData.Clone(), frame.CenterFrequencyHz,
+            _history.Add(new Sample(now, (byte[])frame.SpectrumData.Clone(), null, frame.CenterFrequencyHz,
                 frame.SampleRateHz, frame.FftSize, frame.SpectrumData.Length));
             _history.RemoveAll(s => now - s.Time > TimeSpan.FromSeconds(options.HistorySeconds));
             if (_history.Count < Settings.MinHistoryFrames)
@@ -183,44 +172,60 @@ internal sealed class SsbSignalDetector
 
             int count = frame.SpectrumData.Length;
             var aggregated = new double[count];
-            var current = new double[count];
-            var temporal = new byte[_history.Count];
+            var valid = new bool[count];
+            var alignedHistory = RemapHistoryForFrame(frame);
+            var temporal = new byte[alignedHistory.Count];
+            var temporalValid = new bool[alignedHistory.Count];
+            var requiredEdgeDuration = TimeSpan.FromSeconds(Math.Min(0.75, options.HistorySeconds / 2));
             for (int i = 0; i < count; i++)
             {
-                for (int j = 0; j < _history.Count; j++)
-                    temporal[j] = _history[j].Data[i];
-                aggregated[i] = Aggregate(temporal, options.Aggregation);
-                current[i] = ToDb(_history[_history.Count - 1].Data[i]);
+                var samples = 0;
+                var firstTime = now;
+                for (int j = 0; j < alignedHistory.Count; j++)
+                {
+                    var sample = alignedHistory[j];
+                    temporal[j] = sample.Data[i];
+                    temporalValid[j] = sample.Valid is null || sample.Valid[i];
+                    if (!temporalValid[j])
+                        continue;
+                    if (samples == 0)
+                        firstTime = sample.Time;
+                    samples++;
+                }
+                valid[i] = samples >= Settings.MinHistoryFrames && now - firstTime >= requiredEdgeDuration;
+                aggregated[i] = AggregateValid(temporal, temporalValid, options.Aggregation);
             }
 
             double spacing = frame.BinSpacingHz;
             double firstCenter = frame.FirstBinCenterHz;
-            var requiredEdgeHistory = Math.Min(4, (int)Math.Ceiling(options.HistorySeconds / sampleInterval.TotalSeconds));
-            var requiredEdgeDuration = TimeSpan.FromSeconds(Math.Min(0.75, options.HistorySeconds / 2));
-            if (_history.Count < requiredEdgeHistory || now - _history[0].Time < requiredEdgeDuration)
+            if (now - _history[0].Time < requiredEdgeDuration)
             {
                 _profile = null;
                 return;
             }
-            ProcessEdgeShape(aggregated, firstCenter, spacing, mode, sensitivity, now, options, diagnostics);
+            ProcessEdgeShape(aggregated, valid, frame.SpectrumData, firstCenter, spacing, mode, sensitivity, now, options, diagnostics);
             return;
         }
     }
 
-    private void ProcessEdgeShape(double[] aggregated, double firstCenter, double spacing,
+    private void ProcessEdgeShape(double[] aggregated, bool[] valid, byte[] live, double firstCenter, double spacing,
             SsbMode mode, int sensitivity, DateTime now, SsbDetectorOptions options, bool diagnostics)
         {
             var availableMin = firstCenter - spacing / 2d;
             var availableMax = firstCenter + (aggregated.Length - 0.5) * spacing;
-            _detections.RemoveAll(d => d.FrequencyHz < availableMin || d.FrequencyHz > availableMax);
+            _detections.RemoveAll(d => d.EstimatedFrequencyHz < availableMin || d.EstimatedFrequencyHz > availableMax);
             _pendingEdges.RemoveAll(p => p.Candidate.Frequency < availableMin || p.Candidate.Frequency > availableMax);
             const int radiusHz = Settings.LocalNoiseRadiusHz;
-            const int widthStepHz = 250;
             var smoothed = SmoothSpectrum(aggregated, spacing, options.SmoothingHz);
+            var liveDb = Array.ConvertAll(live, ToDb);
+            var liveSmoothed = SmoothSpectrum(liveDb, spacing, options.SmoothingHz);
+            var invalidPrefix = new int[valid.Length + 1];
+            for (int i = 0; i < valid.Length; i++)
+                invalidPrefix[i + 1] = invalidPrefix[i] + (valid[i] ? 0 : 1);
             var noiseBuffer = new double[aggregated.Length];
             var candidates = new List<EdgeCandidate>();
             var direction = mode == SsbMode.Usb ? 1d : -1d;
-            var fullExtent = radiusHz + options.MaximumBandwidthHz + options.CarrierOffsetHz + options.SmoothingHz;
+            var fullExtent = radiusHz + options.MaximumBandwidthHz + options.SmoothingHz;
             var firstCarrier = Math.Ceiling((firstCenter + fullExtent) / Settings.RasterHz) * Settings.RasterHz;
             var lastCarrier = Math.Floor((firstCenter + (aggregated.Length - 1) * spacing - fullExtent)
                 / Settings.RasterHz) * Settings.RasterHz;
@@ -230,7 +235,11 @@ internal sealed class SsbSignalDetector
 
             for (long carrier = (long)firstCarrier; carrier <= (long)lastCarrier; carrier += Settings.RasterHz)
             {
-                var edge = carrier + direction * options.CarrierOffsetHz;
+                var edge = (double)carrier;
+                var validLo = Math.Max(0, (int)Math.Floor((edge - fullExtent - firstCenter) / spacing));
+                var validHi = Math.Min(valid.Length - 1, (int)Math.Ceiling((edge + fullExtent - firstCenter) / spacing));
+                if (invalidPrefix[validHi + 1] != invalidPrefix[validLo])
+                    continue;
                 int lo = Math.Max(0, (int)Math.Ceiling((carrier - radiusHz - firstCenter) / spacing));
                 int hi = Math.Min(aggregated.Length - 1, (int)Math.Floor((carrier + radiusHz - firstCenter) / spacing));
                 var length = hi - lo + 1;
@@ -252,9 +261,8 @@ internal sealed class SsbSignalDetector
                 var best = default(EdgeCandidate);
                 var bestWidthScore = double.NegativeInfinity;
                 var bestEligible = false;
-                for (var width = options.MinimumBandwidthHz; width <= options.MaximumBandwidthHz + 0.1; width += widthStepHz)
+                foreach (var width in CandidateWidths(options.MinimumBandwidthHz, options.MaximumBandwidthHz))
                 {
-                    width = Math.Min(width, options.MaximumBandwidthHz);
                     var start = edge;
                     var end = edge + direction * width;
                     var low = Math.Min(start, end);
@@ -270,7 +278,7 @@ internal sealed class SsbSignalDetector
                     var oppositeMean = MeanOriented(smoothed, firstCenter, spacing, carrier, -direction, 300, 3000);
                     var preEdgeMean = MeanOriented(smoothed, firstCenter, spacing, edge, direction, -420, -80);
                     var signalSnr = Math.Max(0, mainMean - noise);
-                    var mirrorEdge = carrier - direction * options.CarrierOffsetHz;
+                    var mirrorEdge = (double)carrier;
                     var mirrorRise = MeanOriented(smoothed, firstCenter, spacing, mirrorEdge, -direction, 80, 480)
                         - MeanOriented(smoothed, firstCenter, spacing, mirrorEdge, -direction, -420, -80);
                     var asymmetry = edgeContrast - Math.Max(0, mirrorRise);
@@ -287,25 +295,18 @@ internal sealed class SsbSignalDetector
                     var oppositeLeakRatio = ExcessPowerRatio(oppositeMean, mainMean, noise);
                     var preEdgeLeakRatio = ExcessPowerRatio(preEdgeMean, mainMean, noise);
                     var tailLeakRatio = ExcessPowerRatio(tail, mainMean, noise);
-                    var toleratedLeak = options.LeakageTolerancePercent / 100;
                     var leakRatio = Math.Max(oppositeLeakRatio, tailLeakRatio);
-                    var leakagePenalty = leakRatio <= toleratedLeak || leakRatio <= 0
-                        ? 1
-                        : Math.Clamp(1 - 0.7 * (leakRatio - toleratedLeak) / Math.Max(0.01, 1 - toleratedLeak), 0.25, 1);
+                    var leakagePenalty = LeakagePenalty(leakRatio, options.LeakageTolerancePercent);
                     var onsetPenalty = Math.Clamp(1.15 - preEdgeLeakRatio, 0.2, 1);
                     var onsetScore = onsetPenalty;
                     var occupiedScore = Math.Clamp(occupied / 0.45, 0, 1);
                     var leakageScore = (leakagePenalty + onsetScore) / 2;
-                    var shape = levelScore * (
-                        0.30 * edgeScore
-                        + 0.18 * trendScore
-                        + 0.15 * returnScore
-                        + 0.20 * asymmetryScore
-                        + 0.10 * occupiedScore
-                        + 0.07 * leakageScore) * onsetScore;
+                    var asymmetryEnabled = options.RequiredAsymmetryDb > 0;
+                    var shape = ShapeScore(levelScore, edgeScore, trendScore, returnScore, asymmetryScore,
+                        occupiedScore, leakageScore, onsetScore, asymmetryEnabled);
                     var eligible = edgeContrast >= minProminence && gradient >= minProminence * 0.65
-                        && signalSnr >= minSnr && asymmetryScore >= requiredAsymmetryScore
-                        && asymmetry >= options.RequiredAsymmetryDb * (1 - sensitivity * 0.003)
+                        && signalSnr >= minSnr && MeetsAsymmetry(asymmetry, asymmetryScore,
+                            options.RequiredAsymmetryDb, requiredAsymmetryScore, sensitivity)
                         && trend >= -0.5 - sensitivity * 0.005
                         && occupied >= Settings.EdgeMinOccupiedFraction
                         && width * occupied >= Settings.MinBandwidthHz
@@ -321,12 +322,18 @@ internal sealed class SsbSignalDetector
                             edgeContrast, gradient, ToDisplayLevel(SpectrumAt(smoothed, firstCenter, spacing, edge)),
                             asymmetry, occupied, trend, eligible);
                     }
-                    if (width >= options.MaximumBandwidthHz)
-                        break;
                 }
                 candidates.Add(best with { Eligible = bestEligible });
                 if (carrier > long.MaxValue - Settings.RasterHz)
                     break;
+            }
+
+            for (int i = 0; i < _detections.Count; i++)
+            {
+                var detection = _detections[i];
+                if (HasLiveActivity(liveSmoothed, firstCenter, spacing, detection.EstimatedFrequencyHz,
+                    direction, detection.BandStartFrequencyHz, detection.BandEndFrequencyHz, minSnr))
+                    _detections[i] = detection with { LastActivityUtc = now };
             }
 
             var maxima = new List<int>();
@@ -363,6 +370,19 @@ internal sealed class SsbSignalDetector
                     selected.Add(index);
             }
 
+            var suppressed = new HashSet<int>();
+            if (options.SuppressionEnabled)
+            {
+                var separation = MinimumSeparation(options);
+                var ranked = selected.Select(index => (
+                    Index: index, Edge: candidates[index].EdgeFrequency, Score: candidates[index].Shape,
+                    Tracked: _detections.Any(d => Math.Abs(d.EstimatedFrequencyHz - candidates[index].EdgeFrequency)
+                        <= Math.Max(600, options.SmoothingHz * 3))));
+                var kept = SelectBySeparation(ranked, separation);
+                suppressed.UnionWith(selected.Except(kept));
+                selected = kept;
+            }
+
             if (diagnostics)
             {
                 var accepted = new HashSet<int>(selected);
@@ -380,12 +400,13 @@ internal sealed class SsbSignalDetector
                         _ => candidate.Shape
                     };
                     points[i] = new SsbDiagnosticPoint((long)Math.Round(candidate.EdgeFrequency),
-                        candidate.Shape, candidate.Threshold, local, isAccepted, candidate.Eligible, value);
+                        candidate.Shape, candidate.Threshold, local, isAccepted, candidate.Eligible, value,
+                        suppressed.Contains(i));
                     if (local)
                         edges.Add(new SsbDiagnosticEdge(candidate.EdgeFrequency, candidate.BandStart,
                             candidate.BandEnd, candidate.Shape, candidate.Contrast, candidate.Gradient,
                             candidate.Snr, candidate.Asymmetry, candidate.Occupied, candidate.Trend,
-                            candidate.Eligible, isAccepted));
+                            candidate.Eligible, isAccepted, suppressed.Contains(i)));
                 }
                 _profile = new SsbDiagnosticProfile(Array.AsReadOnly(points), options.DiagnosticView,
                     Array.AsReadOnly(edges.ToArray()));
@@ -407,14 +428,15 @@ internal sealed class SsbSignalDetector
                         continue;
                     var previous = _detections[i];
                     var oldEdge = previous.EdgeFrequencyHz == 0 ? previous.FrequencyHz
-                        + (mode == SsbMode.Usb ? 300 : -300) : previous.EdgeFrequencyHz;
+                        : previous.EstimatedFrequencyHz;
                     var edgeDistance = Math.Abs(candidate.EdgeFrequency - oldEdge);
                     var overlap = IntervalOverlap(candidate.BandStart, candidate.BandEnd,
                         previous.BandStartFrequencyHz, previous.BandEndFrequencyHz);
                     var oldWidth = Math.Max(1, previous.BandEndFrequencyHz - previous.BandStartFrequencyHz);
-                    if (edgeDistance <= Math.Max(600, options.SmoothingHz * 3)
+                    if ((options.SuppressionEnabled && edgeDistance < MinimumSeparation(options))
+                        || (edgeDistance <= Math.Max(600, options.SmoothingHz * 3)
                         && (overlap / Math.Max(1, Math.Min(oldWidth, candidate.BandEnd - candidate.BandStart)) >= 0.35
-                            || edgeDistance <= options.SmoothingHz))
+                            || edgeDistance <= options.SmoothingHz)))
                     {
                         if (edgeDistance < bestDistance)
                         {
@@ -423,10 +445,13 @@ internal sealed class SsbSignalDetector
                         }
                     }
                 }
-                var estimatedCarrier = candidate.Frequency;
-                var carrier = RoundAbsoluteFrequency(estimatedCarrier, _frequencyRasterHz);
+                var estimatedCarrier = candidate.EdgeFrequency;
+                var carrier = OutputFrequency(estimatedCarrier, mode);
                 if (bestTrack < 0)
                 {
+                    if (!HasLiveActivity(liveSmoothed, firstCenter, spacing, candidate.EdgeFrequency,
+                        direction, candidate.BandStart, candidate.BandEnd, minSnr))
+                        continue;
                     int bestPending = -1;
                     double pendingDistance = double.PositiveInfinity;
                     for (int i = 0; i < _pendingEdges.Count; i++)
@@ -466,7 +491,8 @@ internal sealed class SsbSignalDetector
                                 BandStartFrequencyHz = candidate.BandStart,
                                 BandEndFrequencyHz = candidate.BandEnd,
                                 EdgeFrequencyHz = candidate.EdgeFrequency,
-                                EstimatedFrequencyHz = estimatedCarrier
+                                EstimatedFrequencyHz = estimatedCarrier,
+                                LastActivityUtc = now
                             });
                             matchedTracks.Add(_detections.Count - 1);
                             _pendingEdges[bestPending] = pending with { Confirmations = 0 };
@@ -486,7 +512,7 @@ internal sealed class SsbSignalDetector
                     var previousEstimated = previous.EstimatedFrequencyHz != 0
                         ? previous.EstimatedFrequencyHz : previous.FrequencyHz;
                     var estimated = previousEstimated * 0.85 + estimatedCarrier * 0.15;
-                    var stable = RoundAbsoluteFrequency(estimated, _frequencyRasterHz);
+                    var stable = OutputFrequency(estimated, mode);
                     _detections[bestTrack] = previous with
                     {
                         FrequencyHz = stable,
@@ -497,26 +523,106 @@ internal sealed class SsbSignalDetector
                         LastDetectedUtc = now,
                         BandStartFrequencyHz = candidate.BandStart,
                         BandEndFrequencyHz = candidate.BandEnd,
-                        EdgeFrequencyHz = candidate.EdgeFrequency
+                        EdgeFrequencyHz = estimated
                     };
                     matchedTracks.Add(bestTrack);
                 }
             }
             _pendingEdges.RemoveAll(p => p.Confirmations == 0);
+            if (_needsReclassification)
+            {
+                var deferred = false;
+                for (int i = _detections.Count - 1; i >= 0; i--)
+                {
+                    if (matchedTracks.Contains(i))
+                        continue;
+                    var edge = _detections[i].EstimatedFrequencyHz;
+                    if (edge < firstCarrier || edge > lastCarrier)
+                    {
+                        deferred = true;
+                        continue;
+                    }
+                    var lo = Math.Max(0, (int)Math.Floor((edge - fullExtent - firstCenter) / spacing));
+                    var hi = Math.Min(valid.Length - 1, (int)Math.Ceiling((edge + fullExtent - firstCenter) / spacing));
+                    if (invalidPrefix[hi + 1] == invalidPrefix[lo])
+                        _detections.RemoveAt(i);
+                    else
+                        deferred = true;
+                }
+                _needsReclassification = deferred;
+            }
+            SuppressTracks(options);
+        }
+
+        internal static double LeakagePenalty(double ratio, double tolerancePercent) =>
+            Math.Clamp(1 - 0.7 * Math.Max(0, ratio - tolerancePercent / 100) / 0.4, 0.25, 1);
+
+        internal static bool MeetsAsymmetry(double asymmetry, double score, double required,
+            double requiredScore, int sensitivity) =>
+            required == 0 || (score >= requiredScore && asymmetry >= required * (1 - sensitivity * 0.003));
+
+        internal static double ShapeScore(double level, double edge, double trend, double returnScore,
+            double asymmetry, double occupied, double leakage, double onset, bool asymmetryEnabled) =>
+            level * (0.30 * edge + 0.18 * trend + 0.15 * returnScore
+                + (asymmetryEnabled ? 0.20 * asymmetry : 0)
+                + 0.10 * occupied + 0.07 * leakage) / (asymmetryEnabled ? 1 : 0.8) * onset;
+
+        internal static IEnumerable<double> CandidateWidths(double minimum, double maximum)
+        {
+            for (var width = minimum; ; width = Math.Min(width + 250, maximum))
+            {
+                yield return width;
+                if (width >= maximum)
+                    yield break;
+            }
+        }
+
+        internal static List<int> SelectBySeparation(
+            IEnumerable<(int Index, double Edge, double Score, bool Tracked)> candidates, double separation)
+        {
+            var kept = new List<(int Index, double Edge)>();
+            foreach (var candidate in candidates.OrderByDescending(c => c.Score + (c.Tracked ? 0.02 : 0))
+                .ThenBy(c => c.Edge))
+                if (!kept.Any(other => Math.Abs(candidate.Edge - other.Edge) < separation))
+                    kept.Add((candidate.Index, candidate.Edge));
+            return kept.Select(candidate => candidate.Index).ToList();
+        }
+
+        private static bool HasLiveActivity(double[] live, double firstCenter, double spacing,
+            double edge, double direction, double bandStart, double bandEnd, double minSnr)
+        {
+            var lo = Math.Max(0, (int)Math.Ceiling((edge - Settings.LocalNoiseRadiusHz - firstCenter) / spacing));
+            var hi = Math.Min(live.Length - 1, (int)Math.Floor((edge + Settings.LocalNoiseRadiusHz - firstCenter) / spacing));
+            if (hi < lo || bandEnd <= bandStart)
+                return false;
+            var noiseSamples = new double[hi - lo + 1];
+            Array.Copy(live, lo, noiseSamples, 0, noiseSamples.Length);
+            Array.Sort(noiseSamples);
+            var noise = noiseSamples[(noiseSamples.Length - 1) / Settings.NoisePercentileDivisor];
+            var width = bandEnd - bandStart;
+            return MeanOriented(live, firstCenter, spacing, edge, direction, 0, width) - noise >= Math.Max(2, minSnr * 0.65)
+                && OccupiedFraction(live, firstCenter, spacing, edge, direction, width, noise + 2) >= 0.12;
         }
 
         private static double[] SmoothSpectrum(double[] spectrum, double spacing, double widthHz)
         {
             var powers = new double[spectrum.Length + 1];
+            var counts = new int[spectrum.Length + 1];
             for (int i = 0; i < spectrum.Length; i++)
-                powers[i + 1] = powers[i] + Math.Pow(10, spectrum[i] / 10);
+            {
+                var valid = double.IsFinite(spectrum[i]);
+                powers[i + 1] = powers[i] + (valid ? Math.Pow(10, spectrum[i] / 10) : 0);
+                counts[i + 1] = counts[i] + (valid ? 1 : 0);
+            }
             var result = new double[spectrum.Length];
             var radius = Math.Max(spacing, widthHz / 2);
             for (int i = 0; i < spectrum.Length; i++)
             {
                 var first = Math.Max(0, (int)Math.Floor(i - radius / spacing));
                 var last = Math.Min(spectrum.Length - 1, (int)Math.Ceiling(i + radius / spacing));
-                result[i] = 10 * Math.Log10(Math.Max(1e-30, (powers[last + 1] - powers[first]) / (last - first + 1)));
+                var count = counts[last + 1] - counts[first];
+                result[i] = count == 0 ? double.NaN
+                    : 10 * Math.Log10(Math.Max(1e-30, (powers[last + 1] - powers[first]) / count));
             }
             return result;
         }
@@ -592,15 +698,29 @@ internal sealed class SsbSignalDetector
     }
 
     internal static double Aggregate(byte[] samples, SsbAggregationMethod method)
+        => Aggregate(samples, samples.Length, method);
+
+    internal static double AggregateValid(byte[] samples, bool[] valid, SsbAggregationMethod method)
     {
-        if (samples.Length == 0)
+        if (samples.Length != valid.Length)
+            throw new ArgumentException("Spectrum sample and validity counts must match.");
+        var count = 0;
+        for (int i = 0; i < samples.Length; i++)
+            if (valid[i])
+                samples[count++] = samples[i];
+        return count == 0 ? double.NaN : Aggregate(samples, count, method);
+    }
+
+    private static double Aggregate(byte[] samples, int count, SsbAggregationMethod method)
+    {
+        if (count == 0)
             throw new ArgumentException("At least one spectrum sample is required.", nameof(samples));
         if (method == SsbAggregationMethod.MeanPower)
         {
             double sum = 0;
-            foreach (byte value in samples)
-                sum += LinearPowers[value];
-            return 10 * Math.Log10(sum / samples.Length);
+            for (int i = 0; i < count; i++)
+                sum += LinearPowers[samples[i]];
+            return 10 * Math.Log10(sum / count);
         }
         double percentile = method switch
         {
@@ -611,15 +731,57 @@ internal sealed class SsbSignalDetector
             SsbAggregationMethod.Percentile90 => 0.90,
             _ => throw new ArgumentOutOfRangeException(nameof(method))
         };
-        Array.Sort(samples);
-        return ToDb(samples[(int)Math.Floor((samples.Length - 1) * percentile)]);
+        Array.Sort(samples, 0, count);
+        return ToDb(samples[(int)Math.Floor((count - 1) * percentile)]);
     }
+
+    private static double MinimumSeparation(SsbDetectorOptions options) =>
+        options.MinimumSeparationHz == 0 ? options.MinimumBandwidthHz : options.MinimumSeparationHz;
+
+    private long OutputFrequency(double edge, SsbMode mode) =>
+        RoundAbsoluteFrequency(edge + (mode == SsbMode.Usb ? -_carrierOffsetHz : _carrierOffsetHz), _frequencyRasterHz);
+
+    internal void ConfigureOutput(SsbDetectorOptions options, DateTime? now = null)
+    {
+        lock (_gate)
+        {
+            _frequencyRasterHz = options.FrequencyRasterHz;
+            _carrierOffsetHz = options.CarrierOffsetHz;
+            for (int i = 0; i < _detections.Count; i++)
+            {
+                var detection = _detections[i];
+                _detections[i] = detection with
+                {
+                    FrequencyHz = OutputFrequency(detection.EstimatedFrequencyHz, detection.Mode)
+                };
+            }
+            if (now.HasValue)
+                _detections.RemoveAll(d => now.Value - d.LastActivityUtc > TimeSpan.FromSeconds(options.HoldSeconds));
+            SuppressTracks(options);
+        }
+    }
+
+    private void SuppressTracks(SsbDetectorOptions options)
+    {
+        if (!options.SuppressionEnabled)
+            return;
+        var separation = MinimumSeparation(options);
+        var kept = new List<SsbDetection>();
+        foreach (var detection in _detections.OrderByDescending(d => d.LastActivityUtc)
+            .ThenByDescending(d => d.MatchScore).ThenBy(d => d.EstimatedFrequencyHz))
+            if (!kept.Any(d => Math.Abs(d.EstimatedFrequencyHz - detection.EstimatedFrequencyHz) < separation))
+                kept.Add(detection);
+        _detections.Clear();
+        _detections.AddRange(kept);
+    }
+
     /// <summary>Returns a detached, frequency-ordered snapshot; held detections expire on Process.</summary>
     internal IReadOnlyList<SsbDetection> GetSnapshot()
     {
         lock (_gate)
         {
-            var result = _detections.ToArray();
+            var result = _detections.GroupBy(d => d.FrequencyHz)
+                .Select(group => group.OrderByDescending(d => d.MatchScore).First()).ToArray();
             Array.Sort(result, (a, b) => a.FrequencyHz.CompareTo(b.FrequencyHz));
             return Array.AsReadOnly(result);
         }
@@ -655,42 +817,46 @@ internal sealed class SsbSignalDetector
 
     internal void Reset() { lock (_gate) Clear(); }
 
-    private void RemapHistoryForFrame(FtxSpectrumFrame frame)
+    private List<Sample> RemapHistoryForFrame(FtxSpectrumFrame frame)
     {
-        if (_history.Count == 0)
-            return;
+        var aligned = new List<Sample>(_history.Count);
         var targetSpacing = (double)frame.SampleRateHz / frame.FftSize;
-        var targetFirst = (double)frame.CenterFrequencyHz - frame.SpectrumData.Length * targetSpacing / 2d;
-        for (int h = 0; h < _history.Count; h++)
+        var targetFirst = frame.FirstBinCenterHz;
+        foreach (var old in _history)
         {
-            var old = _history[h];
             if (old.Center == frame.CenterFrequencyHz && old.Rate == frame.SampleRateHz
                 && old.Fft == frame.FftSize && old.Bins == frame.SpectrumData.Length)
+            {
+                aligned.Add(old);
                 continue;
+            }
             var oldSpacing = (double)old.Rate / old.Fft;
-            var oldFirst = (double)old.Center - old.Bins * oldSpacing / 2d;
+            var oldFirst = (double)old.Center - (old.Bins / 2) * oldSpacing;
             if (oldSpacing != targetSpacing || old.Bins != frame.SpectrumData.Length)
-                continue;
+                throw new InvalidOperationException("Spectrum history geometry changed without a reset.");
             var remapped = new byte[frame.SpectrumData.Length];
+            var valid = new bool[remapped.Length];
             for (int i = 0; i < remapped.Length; i++)
             {
                 var frequency = targetFirst + i * targetSpacing;
                 var oldIndex = (frequency - oldFirst) / oldSpacing;
-                if (oldIndex < 0 || oldIndex >= old.Bins - 1)
-                {
-                    remapped[i] = 0;
+                if (oldIndex < 0 || oldIndex > old.Bins - 1)
                     continue;
-                }
                 var low = (int)Math.Floor(oldIndex);
                 var fraction = oldIndex - low;
+                var high = fraction < 1e-9 ? low : low + 1;
+                if (high >= old.Bins || (old.Valid is not null && (!old.Valid[low] || !old.Valid[high])))
+                    continue;
                 var linear = LinearPowers[old.Data[low]] * (1 - fraction)
-                    + LinearPowers[old.Data[Math.Min(low + 1, old.Bins - 1)]] * fraction;
+                    + LinearPowers[old.Data[high]] * fraction;
                 var db = 10 * Math.Log10(linear);
                 remapped[i] = (byte)Math.Clamp(Math.Round((db + 160) * 255 / 128), 0, 255);
+                valid[i] = true;
             }
-            _history[h] = old with { Data = remapped, Center = frame.CenterFrequencyHz,
-                Rate = frame.SampleRateHz, Fft = frame.FftSize, Bins = frame.SpectrumData.Length };
+            aligned.Add(old with { Data = remapped, Valid = valid, Center = frame.CenterFrequencyHz,
+                Rate = frame.SampleRateHz, Fft = frame.FftSize, Bins = frame.SpectrumData.Length });
         }
+        return aligned;
     }
 
     private void Clear()
@@ -703,6 +869,9 @@ internal sealed class SsbSignalDetector
         _lastTime = null;
         _lastSample = null;
         _lastAnalysis = null;
+        _lastClassificationOptions = null;
+        _lastSensitivity = null;
+        _needsReclassification = false;
         _profile = null;
     }
 }

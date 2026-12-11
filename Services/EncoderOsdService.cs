@@ -728,6 +728,8 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbLeakageTolerancePercent)
             or nameof(MainViewModel.SdrSsbCarrierOffsetHz)
             or nameof(MainViewModel.SdrSsbFrequencyRasterHz)
+            or nameof(MainViewModel.SdrSsbSuppressionEnabled)
+            or nameof(MainViewModel.SdrSsbMinimumSeparationHz)
             or nameof(MainViewModel.SdrSsbDiagnosticViewIndex)
             or nameof(MainViewModel.SdrSsbDiagnosticsEnabled))
         {
@@ -755,6 +757,8 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbLeakageTolerancePercent)
             or nameof(MainViewModel.SdrSsbCarrierOffsetHz)
             or nameof(MainViewModel.SdrSsbFrequencyRasterHz)
+            or nameof(MainViewModel.SdrSsbSuppressionEnabled)
+            or nameof(MainViewModel.SdrSsbMinimumSeparationHz)
             or nameof(MainViewModel.SdrSsbDiagnosticViewIndex)
             or nameof(MainViewModel.SdrSsbDiagnosticsEnabled))
             UpdateSsbRecordingRadioState();
@@ -961,7 +965,8 @@ internal sealed class EncoderOsdService : IDisposable
             _model.SdrSsbSmoothingHz, _model.SdrSsbMinimumEdgeProminenceDb,
             _model.SdrSsbRequiredAsymmetryDb, _model.SdrSsbLeakageTolerancePercent,
             _model.SdrSsbCarrierOffsetHz, _model.SdrSsbFrequencyRasterHz,
-            (SsbDiagnosticView)_model.SdrSsbDiagnosticViewIndex),
+            (SsbDiagnosticView)_model.SdrSsbDiagnosticViewIndex,
+            _model.SdrSsbSuppressionEnabled, _model.SdrSsbMinimumSeparationHz),
             _model.SdrSsbDiagnosticsEnabled);
         _window?.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
     }
@@ -990,7 +995,8 @@ internal sealed class EncoderOsdService : IDisposable
                 _model.SdrSsbSmoothingHz, _model.SdrSsbMinimumEdgeProminenceDb,
                 _model.SdrSsbRequiredAsymmetryDb, _model.SdrSsbLeakageTolerancePercent,
                 _model.SdrSsbCarrierOffsetHz, _model.SdrSsbFrequencyRasterHz,
-                (SsbDiagnosticView)_model.SdrSsbDiagnosticViewIndex),
+                (SsbDiagnosticView)_model.SdrSsbDiagnosticViewIndex,
+                _model.SdrSsbSuppressionEnabled, _model.SdrSsbMinimumSeparationHz),
             _model.SdrSsbDiagnosticsEnabled, _model.SdrDataTimeoutMilliseconds));
     }
 
