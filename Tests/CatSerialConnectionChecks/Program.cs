@@ -30,31 +30,36 @@ if (args.Contains("--display-protocol-only")) goto DisplayProtocolChecks;
 if (args.Contains("--display-extended-only")) goto DisplayExtendedChecks;
 if (args.Contains("--alert-reconnect-only"))
 {
-    SerialPort.AvailablePorts = new[] { "COM12" };
-    using var display = new CallsignSerialConnection();
-    display.Update("COM12", 115200, "K1ABC", 7_100_000);
-    await WaitFor(() => SerialPort.Last is { IsOpen: true }
-        && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateClearAlertFrame())));
-    var firstPort = SerialPort.Last;
-    SerialPort.AvailablePorts = Array.Empty<string>();
-    display.Update("COM12", 115200, "K1ABC", 7_100_000);
-    await WaitFor(() => !firstPort.IsOpen);
-    SerialPort.AvailablePorts = new[] { "COM12" };
-    display.Update("COM12", 115200, "K1ABC", 7_100_000);
-    await WaitFor(() => !ReferenceEquals(SerialPort.Last, firstPort) && SerialPort.Last.IsOpen
-        && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateClearAlertFrame())));
-    display.SetAlert("HI-SWR", new FrequencyColor(0xFF, 0x40, 0x40), true);
-    await WaitFor(() => SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateAlertFrame("HI-SWR"))));
-    var secondPort = SerialPort.Last;
-    SerialPort.AvailablePorts = Array.Empty<string>();
-    display.Update("COM12", 115200, "K1ABC", 7_100_000);
-    await WaitFor(() => !secondPort.IsOpen);
-    SerialPort.AvailablePorts = new[] { "COM12" };
-    display.Update("COM12", 115200, "K1ABC", 7_100_000);
-    await WaitFor(() => !ReferenceEquals(SerialPort.Last, secondPort) && SerialPort.Last.IsOpen
-        && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateAlertFrame("HI-SWR"))));
-    Assert(!SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateClearAlertFrame())),
-        "Reconnecting with an active alert unexpectedly cleared it.");
+    foreach (var baudRate in new[] { 115200, 3000000 })
+    {
+        SerialPort.AvailablePorts = new[] { "COM12" };
+        using var display = new CallsignSerialConnection();
+        display.Update("COM12", baudRate, "K1ABC", 7_100_000);
+        await WaitFor(() => SerialPort.Last is { IsOpen: true }
+            && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateClearAlertFrame())));
+        var firstPort = SerialPort.Last;
+        SerialPort.AvailablePorts = Array.Empty<string>();
+        display.Update("COM12", baudRate, "K1ABC", 7_100_000);
+        await WaitFor(() => !firstPort.IsOpen);
+        SerialPort.AvailablePorts = new[] { "COM12" };
+        display.Update("COM12", baudRate, "K1ABC", 7_100_000);
+        await WaitFor(() => !ReferenceEquals(SerialPort.Last, firstPort) && SerialPort.Last.IsOpen
+            && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateClearAlertFrame())));
+        var alertColor = new FrequencyColor(0xFF, 0x40, 0x40);
+        display.SetAlert("HI-SWR", alertColor, true);
+        await WaitFor(() => SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateAlertFrame("HI-SWR"))));
+        var secondPort = SerialPort.Last;
+        SerialPort.AvailablePorts = Array.Empty<string>();
+        display.Update("COM12", baudRate, "K1ABC", 7_100_000);
+        await WaitFor(() => !secondPort.IsOpen);
+        SerialPort.AvailablePorts = new[] { "COM12" };
+        display.Update("COM12", baudRate, "K1ABC", 7_100_000);
+        await WaitFor(() => !ReferenceEquals(SerialPort.Last, secondPort) && SerialPort.Last.IsOpen
+            && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateAlertFrame("HI-SWR")))
+            && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateAlertStyleFrame(alertColor, true))));
+        Assert(!SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateClearAlertFrame())),
+            $"Reconnecting at {baudRate} baud with an active alert unexpectedly cleared it.");
+    }
     Console.WriteLine("LCD alert reconnect checks passed.");
     return;
 }
@@ -973,6 +978,7 @@ static async Task TestWaterfallSerialIntegration()
         "50 W", "USB", true, 8, true, 25, 45, 0.5m, 0,
         30, 20, 5, 4, 2400, 100, true, 200,
         true, 300, false, null, null);
+    var spectrumConfiguration = FpgaSpectrumProtocol.CreateConfiguration(true, '2', null);
     bool IsVisibleStatusFrame(byte[] frame)
     {
         if (frame.Length < 4 || frame[0] != 0 || frame[^1] != 0) return false;
@@ -983,42 +989,47 @@ static async Task TestWaterfallSerialIntegration()
 
     try
     {
+        display.SetAlert("HI-SWR", new FrequencyColor(0xFF, 0x40, 0x40), true);
         display.Update("COM12", 3_000_000, "K1ABC", 7_100_000,
+            spectrumConfiguration: spectrumConfiguration,
             statusPanelSettings: statusSettings, statusPanelSnapshot: snapshot);
         await WaitFor(() => SerialPort.Last is { IsOpen: true }
-            && SerialPort.Last.ByteWrites.Any(IsVisibleStatusFrame));
+            && SerialPort.Last.ByteWrites.Any(IsVisibleStatusFrame)
+            && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateAlertFrame("HI-SWR"))));
         var port = SerialPort.Last;
-        var clearFrame = new byte[] { 0xA5, 0x01, 0x03, 0x00, 0x54 };
+        var clearFrame = Convert.FromHexString("A501140068");
+        Assert(CallsignSerialConnection.CreateClearAllFrame().SequenceEqual(clearFrame),
+            "CLEAR_ALL does not match the command and CRC expected by the protocol.");
+        var lifecycle = new ConcurrentQueue<string>();
+        port.LifecycleEvent = operation =>
+        {
+            lifecycle.Enqueue(operation + (port.IsOpen ? ":open" : ":closed"));
+            if (operation == "write" && port.ByteWrites[^1].SequenceEqual(clearFrame))
+            {
+                display.Update("COM12", 3_000_000, "K2XYZ", 14_200_000,
+                    statusPanelSettings: statusSettings, statusPanelSnapshot: snapshot);
+                display.SetAlert("NEW ALERT", new FrequencyColor(0xFF, 0, 0), true);
+                display.RequestResend();
+                display.SubmitSpectrum(new float[2048], 48000, Stopwatch.GetTimestamp());
+                display.SubmitWaterfallFrame(CreateSdrFrame(7_100_000, 2304, 1000, new byte[2304]),
+                    new SdrWaterfallLevels());
+            }
+        };
         display.Dispose();
         var writes = port.ByteWrites;
-        var clearIndex = Array.FindIndex(writes, frame => frame.SequenceEqual(clearFrame));
-        Assert(!port.IsOpen && clearIndex >= 0
-            && writes.Count(frame => frame.SequenceEqual(clearFrame)) == 1,
-            "Shutdown did not send exactly one display clear before closing the port.");
-        var shutdownFrames = writes.Skip(clearIndex).ToArray();
-        Assert(shutdownFrames.Length == 6
-            && shutdownFrames[1].SequenceEqual(FpgaSpectrumProtocol.CreateAsciiFrame(0x0A, new byte[] { 0 }))
-            && shutdownFrames[2].SequenceEqual(FpgaWaterfallProtocol.CreateOverlayFrame(0, 0, 0, 0, 0))
-            && shutdownFrames[3].SequenceEqual(FpgaWaterfallProtocol.CreateScaleFrame(0, "", "", ""))
-            && shutdownFrames[4].SequenceEqual(FpgaWaterfallProtocol.CreateClearFrame()),
-            "Shutdown did not clear spectrum, waterfall overlay, scale, and history in order.");
-        var emptyFrame = shutdownFrames[5];
-        Assert(emptyFrame.Length >= 4 && emptyFrame[0] == 0 && emptyFrame[^1] == 0,
-            "Shutdown did not send a framed empty status panel.");
-        var emptyPanel = DecodeCobs(emptyFrame.AsSpan(1, emptyFrame.Length - 2));
-        Assert(emptyPanel.Length == 12 && emptyPanel[0] == 1 && emptyPanel[1] == 0x20
-            && emptyPanel[2] == 4 && emptyPanel[3] == 0 && emptyPanel[6] == 1
-            && emptyPanel[7] == 0 && emptyPanel[8] == 0 && emptyPanel[9] == 0,
-            "Shutdown status panel was not empty and hidden.");
-        var crc = FpgaSpectrumProtocol.CalculateCrc16(emptyPanel.AsSpan(0, emptyPanel.Length - 2));
-        Assert(emptyPanel[^2] == (byte)crc && emptyPanel[^1] == (byte)(crc >> 8),
-            "Shutdown status panel CRC was invalid.");
+        Assert(!port.IsOpen && writes.Count(frame => frame.SequenceEqual(clearFrame)) == 1
+            && writes[^1].SequenceEqual(clearFrame),
+            "Shutdown did not end with exactly one CLEAR_ALL frame.");
+        Assert(lifecycle.TakeLast(3).SequenceEqual(new[] { "write:open", "flush:open", "close:open" }),
+            "CLEAR_ALL was not written and flushed before closing the open port.");
+        var worker = (Task)typeof(CallsignSerialConnection).GetField("_worker",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(display)!;
+        Assert(worker.IsCompletedSuccessfully, "Shutdown returned before the transport worker stopped.");
 
         display.Dispose();
         display.Update("COM12", 3_000_000, "K1ABC", 7_100_000,
             statusPanelSettings: statusSettings, statusPanelSnapshot: snapshot);
-        await Task.Delay(2300);
-        Assert(port.ByteWrites.Length == writes.Length,
+        Assert(port.ByteWrites.Length == writes.Length && lifecycle.Last() == "close:open",
             "Repeated shutdown or an update restarted status-panel output.");
 
         using var reactivated = new CallsignSerialConnection();
@@ -1034,8 +1045,7 @@ static async Task TestWaterfallSerialIntegration()
         var reactivatedWrites = reactivatedPort.ByteWrites;
         Assert(!reactivatedPort.IsOpen
             && reactivatedWrites.Count(frame => frame.SequenceEqual(clearFrame)) == 1
-            && reactivatedWrites[^1].Length > 0 && reactivatedWrites[^1][0] == 0
-            && DecodeCobs(reactivatedWrites[^1].AsSpan(1, reactivatedWrites[^1].Length - 2))[8] == 0,
+            && reactivatedWrites[^1].SequenceEqual(clearFrame),
             "Reactivated display did not clear once on shutdown.");
         reactivated.Dispose();
         Assert(reactivatedPort.ByteWrites.Length == reactivatedWrites.Length,
@@ -1449,11 +1459,17 @@ if (args.Contains("--display-protocol-only"))
     SerialPort.AvailablePorts = new[] { "COM12" };
     var display = new CallsignSerialConnection();
     display.Update("COM12", 115200, "K1ABC", 7_100_000);
-    await WaitFor(() => SerialPort.Last is { PortName: "COM12", IsOpen: true } && NonAlertWrites(SerialPort.Last).Length == 4);
+    await WaitFor(() => SerialPort.Last is { PortName: "COM12", IsOpen: true }
+        && NonAlertWrites(SerialPort.Last).Length == 4
+        && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateClearAlertFrame())));
     var port = SerialPort.Last;
+    var lifecycle = new ConcurrentQueue<string>();
+    port.LifecycleEvent = operation => lifecycle.Enqueue(operation + (port.IsOpen ? ":open" : ":closed"));
     display.Dispose();
     Assert(!port.IsOpen && NonAlertWrites(port).Length == 5 && NonAlertWrites(port)[4].SequenceEqual(clear),
         "Closing did not send the clear frame before closing the port.");
+    Assert(lifecycle.SequenceEqual(new[] { "write:open", "flush:open", "close:open" }),
+        "Legacy clear was not written and flushed before closing the open port.");
     display.Dispose();
     Assert(NonAlertWrites(port).Length == 5, "Disposing twice sent another clear frame.");
 
@@ -1469,9 +1485,9 @@ if (args.Contains("--display-protocol-only"))
     pendingDisplay.Update("COM12", 115200, "K1ABC", 7_100_000);
     pendingDisplay.Dispose();
     var pendingPort = SerialPort.Last;
-    Assert(!ReferenceEquals(pendingPort, emptyPort) && !pendingPort.IsOpen
-        && NonAlertWrites(pendingPort).Last().SequenceEqual(clear),
-        "Closing while connection was pending did not clear the display.");
+    Assert(ReferenceEquals(pendingPort, emptyPort)
+        || (!pendingPort.IsOpen && NonAlertWrites(pendingPort).Last().SequenceEqual(clear)),
+        "Closing while connection was pending left an opened display uncleared.");
 
     var failedDisplay = new CallsignSerialConnection();
     var errors = new ConcurrentQueue<string>();

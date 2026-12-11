@@ -27,6 +27,7 @@ public sealed class SerialPort : IDisposable
         Parity = parity;
         DataBits = bits;
         StopBits = stopBits;
+        BaseStream = new RecordingStream(() => LifecycleEvent?.Invoke("flush"));
         Last = this;
     }
     public static SerialPort Last { get; private set; } = null!;
@@ -45,10 +46,11 @@ public sealed class SerialPort : IDisposable
     public bool RtsEnable { get; set; }
     public int ReadTimeout { get; set; }
     public int WriteTimeout { get; set; }
-    public Stream BaseStream { get; } = new MemoryStream();
+    public Stream BaseStream { get; }
     public bool IsOpen { get; private set; }
     public Action<string>? AfterWrite { get; set; }
     public Action<byte[]>? BeforeByteWrite { get; set; }
+    public Action<string>? LifecycleEvent { get; set; }
     private readonly List<byte[]> _byteWrites = new();
     public byte[][] ByteWrites { get { lock (_gate) return _byteWrites.ToArray(); } }
     public event SerialDataReceivedEventHandler? DataReceived;
@@ -61,6 +63,7 @@ public sealed class SerialPort : IDisposable
     }
     public void Dispose()
     {
+        LifecycleEvent?.Invoke("close");
         IsOpen = false;
         BaseStream.Dispose();
     }
@@ -83,11 +86,21 @@ public sealed class SerialPort : IDisposable
         {
             _byteWrites.Add(bytes);
         }
+        LifecycleEvent?.Invoke("write");
 
         if (bytes.SequenceEqual(new byte[] { 0xA5, 0x01, 0x04, 0x00, 0x3F })
             && DeviceIdResponse is byte[] response)
         {
             Inject(response);
+        }
+    }
+
+    sealed class RecordingStream(Action onFlush) : MemoryStream
+    {
+        public override void Flush()
+        {
+            onFlush();
+            base.Flush();
         }
     }
 
