@@ -7642,6 +7642,115 @@ if (args.Contains("--sdr-settings-only"))
     return;
 }
 
+if (args.Contains("--ssb-seek-osd-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The OSD frequency check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var path = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "encoder.json");
+    var type = typeof(MainViewModel);
+    var storeType = type.Assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!;
+    var model = CreateModelWithStores(null, Activator.CreateInstance(storeType, path)!);
+    var serviceType = type.Assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+    var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+    var input = type.GetMethod("OnEncoderInputAtTimestamp", PrivateInstance)!;
+    var radio = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
+    var writes = new ConcurrentQueue<int>();
+    using var firstWriteStarted = new ManualResetEventSlim();
+    using var releaseFirstWrite = new ManualResetEventSlim();
+    long time = Stopwatch.Frequency * 10;
+    void Turn(int pulses, bool seek) =>
+        input.Invoke(model, new object[] { pulses, 1, ++time, false, false, false, false, seek });
+    bool WaitFor(Func<bool> condition)
+    {
+        for (var i = 0; i < 300; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            if (condition()) return true;
+            Thread.Sleep(10);
+        }
+        return false;
+    }
+    string? FrequencyText()
+    {
+        Dispatcher.UIThread.RunJobs();
+        var window = (Window)serviceType.GetField("_window", PrivateInstance)!.GetValue(service)!;
+        return window.FindControl<TextBlock>("TuningFrequencyText")!.Text;
+    }
+    try
+    {
+        model.EncoderAutoCenterEnabled = false;
+        model.TuningEncoderDivider = 4;
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        type.GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
+        type.GetField("_sdrSsbDetectionEnabled", PrivateInstance)!.SetValue(model, true);
+        type.GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+        type.GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
+        type.GetField("_setEncoderFrequency", PrivateInstance)!.SetValue(model, new Action<int, int>((_, frequency) =>
+        {
+            writes.Enqueue(frequency);
+            if (writes.Count == 1)
+            {
+                firstWriteStarted.Set();
+                if (!releaseFirstWrite.Wait(TimeSpan.FromSeconds(5)))
+                    throw new TimeoutException("Timed out waiting to release the first encoder write.");
+            }
+        }));
+        var assignment = model.EncoderModifierAssignments[5];
+        var modifiersType = type.Assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
+        typeof(EncoderModifierAssignmentViewModel).GetMethod("UpdateCandidate", PrivateInstance)!
+            .Invoke(assignment, new[] { Enum.Parse(modifiersType, "Windows") });
+        typeof(EncoderModifierAssignmentViewModel).GetMethod("Assign", PrivateInstance)!.Invoke(assignment, null);
+        Assert(!model.HasEncoderModifiersError, "SSB SEEK modifier could not be assigned.");
+        type.GetMethod("SetSsbSeekResolver", PrivateInstance)!.Invoke(model,
+            new object[] { (Func<long, bool, char?, long?>)((frequency, right, _) => frequency + (right ? 1_000 : -1_000)) });
+
+        Turn(4, true);
+        Assert(firstWriteStarted.Wait(TimeSpan.FromSeconds(3)), "The first encoder CAT write did not start.");
+        Assert(FrequencyText() == "7.101 000", "SSB SEEK did not immediately display its first target frequency.");
+        Turn(8, true);
+        Assert(FrequencyText() == "7.103 000", "Rapid SSB SEEK did not display the latest target.");
+        radio.Invoke(model, new object[] { "FA007101000" });
+        Assert(FrequencyText() == "7.103 000", "A delayed CAT frame replaced the latest SSB SEEK target.");
+        Turn(1, false);
+        releaseFirstWrite.Set();
+        var running = type.GetField("_frequencyChangeRunning", PrivateInstance)!;
+        Assert(WaitFor(() => writes.Count == 2 && !(bool)running.GetValue(model)!),
+            "The latest SSB SEEK target was not sent.");
+        Assert(writes.SequenceEqual(new[] { 7_101_000, 7_103_000 })
+            && FrequencyText() == "7.103 000", "An older CAT completion replaced the latest target.");
+
+        model.TuningSpectrumEnabled = false;
+        radio.Invoke(model, new object[] { "FA007103020" });
+        Assert(FrequencyText() == "7.103 020",
+            "A confirmed radio frequency did not refresh SSB SEEK OSD after modifier release.");
+        Turn(3, false);
+        Assert(FrequencyText() == "7.103 500",
+            "Normal tuning did not display its new target after SSB SEEK.");
+        Assert(WaitFor(() => writes.Count == 3 && !(bool)running.GetValue(model)!),
+            "The normal tuning target was not sent.");
+        model.TransmitVfo = null;
+        var actionType = type.GetNestedType("EncoderAction", BindingFlags.NonPublic)!;
+        var content = type.GetMethod("CreateEncoderOsdContent", PrivateInstance)!.Invoke(model,
+            new object?[] { Enum.Parse(actionType, "SsbSeek"), null, 0, null, 99L, false })!;
+        var value = content.GetType().GetProperty("Value")!.GetValue(content)!;
+        Assert((string)value.GetType().GetProperty("Text")!.GetValue(value)! == "—",
+            "SSB SEEK displayed a stale frequency when the tuning VFO was unknown.");
+    }
+    finally
+    {
+        releaseFirstWrite.Set();
+        ((IDisposable)service).Dispose();
+        model.Dispose();
+        if (File.Exists(path)) File.Delete(path);
+        var directory = Path.GetDirectoryName(path)!;
+        if (Directory.Exists(directory)) Directory.Delete(directory);
+    }
+    Console.WriteLine("SSB SEEK OSD frequency checks passed.");
+    return;
+}
+
 if (args.Contains("--ssb-seek-divider-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -9179,6 +9288,127 @@ if (args.Contains("--encoder-only"))
         }
     }
     Console.WriteLine("Rotary encoder checks passed.");
+    return;
+}
+
+if (args.Contains("--startup-sub-warning-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var initialize = typeof(MainViewModel).GetMethod("InitializeStartupTransmitVfoWarning", PrivateInstance)!;
+    var applyAutoInformation = typeof(MainViewModel).GetMethod("ApplyAutoInformation", PrivateInstance)!;
+    var updateMode = typeof(MainViewModel).GetMethod("UpdateMode", PrivateInstance)!;
+    var updateFrequency = typeof(MainViewModel).GetMethod("UpdateFrequency", PrivateInstance)!;
+    var applyPower = typeof(MainViewModel).GetMethod("ApplyRfPowerFromRadio", PrivateInstance)!;
+
+    void CheckStartup(int initialVfo, bool dismissWithButton)
+    {
+        var model = CreateIsolatedModel();
+        var window = new MainWindow { DataContext = model };
+        try
+        {
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            var subFrame = window.FindControl<Border>("SubVfoFrame")!;
+            var mainFrame = window.FindControl<Border>("MainVfoFrame")!;
+            var subWarning = window.FindControl<Grid>("SubNoiseWarning")!;
+            var label = window.FindControl<TextBlock>("SubStartupWarningLabel")!;
+            var close = window.FindControl<Button>("SubStartupWarningClose")!;
+            var serial = typeof(MainViewModel).GetField("_callsignSerial", PrivateInstance)!.GetValue(model)!;
+            var alertText = serial.GetType().GetField("_alertText", PrivateInstance)!;
+
+            model.TransmitVfo = initialVfo;
+            model.IsConnected = true;
+            Assert(!model.IsSubStartupWarning, "The startup warning appeared before successful initialization.");
+            initialize.Invoke(model, null);
+            if (initialVfo == 0)
+            {
+                model.TransmitVfo = 1;
+                initialize.Invoke(model, null);
+                Assert(!model.IsSubStartupWarning && !subWarning.IsVisible && alertText.GetValue(serial) is null,
+                    "Switching to SUB after a MAIN startup showed a startup warning.");
+                return;
+            }
+
+            Assert(model.IsSubStartupWarning && subWarning.IsVisible && label.IsVisible
+                && label.Text == "TRX ON SUB" && close.IsVisible
+                && subFrame.Effect is BlurEffect && !subFrame.IsEnabled
+                && mainFrame.Effect is null && mainFrame.IsEnabled
+                && (string?)alertText.GetValue(serial) == "TRX ON SUB",
+                "Startup on SUB did not show the warning on SUB and HDMI.");
+
+            updateMode.Invoke(model, new object[] { 1, 'C', "DATA-U" });
+            model.NoiseBlankerLevel = 1;
+            Assert(model.IsSubNoiseWarning && !label.IsVisible
+                && (string?)alertText.GetValue(serial) == " Digi NB DNR",
+                "The DATA-U warning did not take priority over the startup warning.");
+            model.DismissNoiseWarningCommand.Execute(null);
+            Assert(label.IsVisible && model.IsSubStartupWarning
+                && (string?)alertText.GetValue(serial) == " Digi NB DNR",
+                "Dismissing the noise overlay did not reveal the pending startup warning.");
+            model.NoiseBlankerLevel = 0;
+            Assert((string?)alertText.GetValue(serial) == "TRX ON SUB",
+                "The HDMI startup warning did not return after the higher-priority alarm cleared.");
+
+            updateFrequency.Invoke(model, new object[] { 1, 7_100_000 });
+            applyPower.Invoke(model, new object[] { 26 });
+            Assert(model.IsSubPowerWarning && !label.IsVisible
+                && (string?)alertText.GetValue(serial) == "DATA-U TX Power",
+                "The HF power warning did not take priority over the startup warning.");
+            model.DismissPowerWarningCommand.Execute(null);
+            Assert(label.IsVisible && (string?)alertText.GetValue(serial) == "DATA-U TX Power",
+                "Dismissing the power overlay did not reveal the pending startup warning.");
+            applyPower.Invoke(model, new object[] { 25 });
+            Assert((string?)alertText.GetValue(serial) == "TRX ON SUB",
+                "The HDMI startup warning did not return after the power alarm cleared.");
+
+            model.TransmitVfo = null;
+            Assert(!model.IsSubStartupWarning && alertText.GetValue(serial) is null,
+                "Unknown TX VFO did not hide the warning.");
+            model.TransmitVfo = 1;
+            Assert(model.IsSubStartupWarning && (string?)alertText.GetValue(serial) == "TRX ON SUB",
+                "A transient unknown TX VFO discarded the pending warning.");
+
+            model.IsConnected = false;
+            Assert(!subWarning.IsVisible && alertText.GetValue(serial) is null,
+                "The warning remained visible while disconnected.");
+            model.IsConnected = true;
+            initialize.Invoke(model, null);
+            Assert(model.IsSubStartupWarning, "Reconnecting on SUB discarded the pending warning.");
+
+            if (dismissWithButton)
+            {
+                window.UpdateLayout();
+                var position = close.TranslatePoint(new Point(close.Bounds.Width / 2, close.Bounds.Height / 2), window)!.Value;
+                window.MouseDown(position, MouseButton.Left, RawInputModifiers.None);
+                window.MouseUp(position, MouseButton.Left, RawInputModifiers.None);
+            }
+            else
+            {
+                applyAutoInformation.Invoke(model, new object[] { "FT0" });
+                Assert(model.TransmitVfo == 0, "The FT Auto Information frame did not select MAIN.");
+            }
+            Assert(!model.IsSubStartupWarning && !subWarning.IsVisible
+                && subFrame.Effect is null && subFrame.IsEnabled && alertText.GetValue(serial) is null,
+                "Closing the warning did not restore the SUB panel and clear HDMI.");
+            model.TransmitVfo = 0;
+            model.TransmitVfo = 1;
+            model.IsConnected = false;
+            model.IsConnected = true;
+            initialize.Invoke(model, null);
+            Assert(!model.IsSubStartupWarning && !subWarning.IsVisible && alertText.GetValue(serial) is null,
+                "The dismissed startup warning returned later in the session.");
+        }
+        finally
+        {
+            window.Close();
+            model.Dispose();
+        }
+    }
+
+    CheckStartup(1, dismissWithButton: true);
+    CheckStartup(1, dismissWithButton: false);
+    CheckStartup(0, dismissWithButton: false);
+    Console.WriteLine("Startup SUB warning checks passed.");
     return;
 }
 

@@ -3,6 +3,13 @@
              xmlns:vm="using:FTX1Control.ViewModels"
              x:Class="FTX1Control.Views.SdrSettingsView"
              x:DataType="vm:MainViewModel">
+    <UserControl.Styles>
+        <Style Selector="TextBlock.settings-hint">
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Foreground" Value="#8B9BA8" />
+        </Style>
+    </UserControl.Styles>
+
     <Border Classes="settings-section">
         <StackPanel Spacing="12">
             <TextBlock Text="SDRUno FTX1SpectrumBridge" Classes="section-title" />
@@ -34,25 +41,29 @@
                       IsChecked="{Binding SdrAbsoluteFrequencyScale, Mode=TwoWay}" />
             <CheckBox x:Name="SdrSsbDetectionEnabledCheckBox" Content="{DynamicResource SsbDetectionEnabled}"
                       IsChecked="{Binding SdrSsbDetectionEnabled, Mode=TwoWay}" />
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="{DynamicResource SsbDetectionSensitivity}" VerticalAlignment="Center" />
-                <NumericUpDown x:Name="SdrSsbDetectionSensitivityInput" Grid.Column="1"
-                               Minimum="0" Maximum="100" Increment="1" FormatString="0"
-                               Value="{Binding SdrSsbDetectionSensitivity, Mode=TwoWay}" />
-            </Grid>
-            <TextBlock Text="{DynamicResource SsbDetectionSensitivityHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="{DynamicResource SsbAggregation}" VerticalAlignment="Center" />
-                <ComboBox x:Name="SdrSsbAggregationInput" Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="{Binding SdrSsbAggregationIndex, Mode=TwoWay}">
-                    <ComboBoxItem Content="{DynamicResource SsbMedian}" />
-                    <ComboBoxItem Content="P70" />
-                    <ComboBoxItem Content="P75" />
-                    <ComboBoxItem Content="P80" />
-                    <ComboBoxItem Content="P90" />
-                    <ComboBoxItem Content="{DynamicResource SsbMeanPower}" />
-                </ComboBox>
-            </Grid>
-            <TextBlock Text="{DynamicResource SsbEdgeAlgorithmHint}" TextWrapping="Wrap" Classes="settings-hint" />
+            <StackPanel Spacing="4">
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SsbDetectionSensitivity}" VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="SdrSsbDetectionSensitivityInput" Grid.Column="1"
+                                   Minimum="0" Maximum="100" Increment="1" FormatString="0"
+                                   Value="{Binding SdrSsbDetectionSensitivity, Mode=TwoWay}" />
+                </Grid>
+                <TextBlock Text="{DynamicResource SsbDetectionSensitivityHint}" TextWrapping="Wrap" Classes="settings-hint" />
+            </StackPanel>
+            <StackPanel Spacing="4">
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SsbAggregation}" VerticalAlignment="Center" />
+                    <ComboBox x:Name="SdrSsbAggregationInput" Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="{Binding SdrSsbAggregationIndex, Mode=TwoWay}">
+                        <ComboBoxItem Content="{DynamicResource SsbMedian}" />
+                        <ComboBoxItem Content="P70" />
+                        <ComboBoxItem Content="P75" />
+                        <ComboBoxItem Content="P80" />
+                        <ComboBoxItem Content="P90" />
+                        <ComboBoxItem Content="{DynamicResource SsbMeanPower}" />
+                    </ComboBox>
+                </Grid>
+                <TextBlock Text="{DynamicResource SsbEdgeAlgorithmHint}" TextWrapping="Wrap" Classes="settings-hint" />
+            </StackPanel>
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                 <TextBlock Text="{DynamicResource SsbHistorySeconds}" VerticalAlignment="Center" />
                 <NumericUpDown x:Name="SdrSsbHistoryInput" Grid.Column="1" Minimum="0.5" Maximum="5" Increment="0.5" FormatString="0.0"
@@ -63,60 +74,76 @@
                 <NumericUpDown x:Name="SdrSsbHoldInput" Grid.Column="1" Minimum="1" Maximum="15" Increment="1" FormatString="0.0"
                                Value="{Binding SdrSsbHoldSeconds, Mode=TwoWay}" />
             </Grid>
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="{DynamicResource SsbNominalMinimumWidth}" VerticalAlignment="Center" />
-                <NumericUpDown x:Name="SdrSsbMinimumBandwidthInput" Grid.Column="1" Minimum="2000" Maximum="3500" Increment="100" FormatString="0"
-                               Value="{Binding SdrSsbMinimumBandwidthHz, Mode=TwoWay}" />
-            </Grid>
-            <TextBlock Text="{DynamicResource SsbNominalMinimumWidthHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="{DynamicResource SsbNominalMaximumWidth}" VerticalAlignment="Center" />
-                <NumericUpDown x:Name="SdrSsbMaximumBandwidthInput" Grid.Column="1" Minimum="2500" Maximum="4000" Increment="100" FormatString="0"
-                               Value="{Binding SdrSsbMaximumBandwidthHz, Mode=TwoWay}" />
-            </Grid>
-            <TextBlock Text="{DynamicResource SsbNominalMaximumWidthHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="{DynamicResource SsbSmoothingWidth}" VerticalAlignment="Center" />
-                <NumericUpDown x:Name="SdrSsbSmoothingInput" Grid.Column="1" Minimum="50" Maximum="800" Increment="50" FormatString="0"
-                               Value="{Binding SdrSsbSmoothingHz, Mode=TwoWay}" />
-            </Grid>
-            <TextBlock Text="{DynamicResource SsbSmoothingWidthHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="{DynamicResource SsbEdgeProminence}" VerticalAlignment="Center" />
-                <NumericUpDown x:Name="SdrSsbEdgeProminenceInput" Grid.Column="1" Minimum="0.5" Maximum="12" Increment="0.5" FormatString="0.0"
-                               Value="{Binding SdrSsbMinimumEdgeProminenceDb, Mode=TwoWay}" />
-            </Grid>
-            <TextBlock Text="{DynamicResource SsbEdgeProminenceHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="{DynamicResource SsbRequiredAsymmetry}" VerticalAlignment="Center" />
-                <NumericUpDown x:Name="SdrSsbAsymmetryInput" Grid.Column="1" Minimum="0" Maximum="12" Increment="0.5" FormatString="0.0"
-                               Value="{Binding SdrSsbRequiredAsymmetryDb, Mode=TwoWay}" />
-            </Grid>
-            <TextBlock Text="{DynamicResource SsbRequiredAsymmetryHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="{DynamicResource SsbLeakageTolerance}" VerticalAlignment="Center" />
-                <NumericUpDown x:Name="SdrSsbLeakageInput" Grid.Column="1" Minimum="0" Maximum="100" Increment="5" FormatString="0"
-                               Value="{Binding SdrSsbLeakageTolerancePercent, Mode=TwoWay}" />
-            </Grid>
-            <TextBlock Text="{DynamicResource SsbLeakageToleranceHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="{DynamicResource SsbCarrierOffset}" VerticalAlignment="Center" />
-                <NumericUpDown x:Name="SdrSsbCarrierOffsetInput" Grid.Column="1" Minimum="0" Maximum="1000" Increment="25" FormatString="0"
-                               Value="{Binding SdrSsbCarrierOffsetHz, Mode=TwoWay}" />
-            </Grid>
-            <TextBlock Text="{DynamicResource SsbCarrierOffsetHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="{DynamicResource SsbFrequencyRaster}" VerticalAlignment="Center" />
-                <ComboBox x:Name="SdrSsbFrequencyRasterInput" Grid.Column="1" HorizontalAlignment="Stretch"
-                          SelectedIndex="{Binding SdrSsbFrequencyRasterIndex, Mode=TwoWay}">
-                    <ComboBoxItem Content="50 Hz" />
-                    <ComboBoxItem Content="100 Hz" />
-                    <ComboBoxItem Content="200 Hz" />
-                    <ComboBoxItem Content="500 Hz" />
-                    <ComboBoxItem Content="1000 Hz" />
-                </ComboBox>
-            </Grid>
-            <TextBlock Text="{DynamicResource SsbFrequencyRasterHint}" TextWrapping="Wrap" Classes="settings-hint" />
+            <StackPanel Spacing="4">
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SsbNominalMinimumWidth}" VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="SdrSsbMinimumBandwidthInput" Grid.Column="1" Minimum="2000" Maximum="3500" Increment="100" FormatString="0"
+                                   Value="{Binding SdrSsbMinimumBandwidthHz, Mode=TwoWay}" />
+                </Grid>
+                <TextBlock Text="{DynamicResource SsbNominalMinimumWidthHint}" TextWrapping="Wrap" Classes="settings-hint" />
+            </StackPanel>
+            <StackPanel Spacing="4">
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SsbNominalMaximumWidth}" VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="SdrSsbMaximumBandwidthInput" Grid.Column="1" Minimum="2500" Maximum="4000" Increment="100" FormatString="0"
+                                   Value="{Binding SdrSsbMaximumBandwidthHz, Mode=TwoWay}" />
+                </Grid>
+                <TextBlock Text="{DynamicResource SsbNominalMaximumWidthHint}" TextWrapping="Wrap" Classes="settings-hint" />
+            </StackPanel>
+            <StackPanel Spacing="4">
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SsbSmoothingWidth}" VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="SdrSsbSmoothingInput" Grid.Column="1" Minimum="50" Maximum="800" Increment="50" FormatString="0"
+                                   Value="{Binding SdrSsbSmoothingHz, Mode=TwoWay}" />
+                </Grid>
+                <TextBlock Text="{DynamicResource SsbSmoothingWidthHint}" TextWrapping="Wrap" Classes="settings-hint" />
+            </StackPanel>
+            <StackPanel Spacing="4">
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SsbEdgeProminence}" VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="SdrSsbEdgeProminenceInput" Grid.Column="1" Minimum="0.5" Maximum="12" Increment="0.5" FormatString="0.0"
+                                   Value="{Binding SdrSsbMinimumEdgeProminenceDb, Mode=TwoWay}" />
+                </Grid>
+                <TextBlock Text="{DynamicResource SsbEdgeProminenceHint}" TextWrapping="Wrap" Classes="settings-hint" />
+            </StackPanel>
+            <StackPanel Spacing="4">
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SsbRequiredAsymmetry}" VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="SdrSsbAsymmetryInput" Grid.Column="1" Minimum="0" Maximum="12" Increment="0.5" FormatString="0.0"
+                                   Value="{Binding SdrSsbRequiredAsymmetryDb, Mode=TwoWay}" />
+                </Grid>
+                <TextBlock Text="{DynamicResource SsbRequiredAsymmetryHint}" TextWrapping="Wrap" Classes="settings-hint" />
+            </StackPanel>
+            <StackPanel Spacing="4">
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SsbLeakageTolerance}" VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="SdrSsbLeakageInput" Grid.Column="1" Minimum="0" Maximum="100" Increment="5" FormatString="0"
+                                   Value="{Binding SdrSsbLeakageTolerancePercent, Mode=TwoWay}" />
+                </Grid>
+                <TextBlock Text="{DynamicResource SsbLeakageToleranceHint}" TextWrapping="Wrap" Classes="settings-hint" />
+            </StackPanel>
+            <StackPanel Spacing="4">
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SsbCarrierOffset}" VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="SdrSsbCarrierOffsetInput" Grid.Column="1" Minimum="0" Maximum="1000" Increment="25" FormatString="0"
+                                   Value="{Binding SdrSsbCarrierOffsetHz, Mode=TwoWay}" />
+                </Grid>
+                <TextBlock Text="{DynamicResource SsbCarrierOffsetHint}" TextWrapping="Wrap" Classes="settings-hint" />
+            </StackPanel>
+            <StackPanel Spacing="4">
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SsbFrequencyRaster}" VerticalAlignment="Center" />
+                    <ComboBox x:Name="SdrSsbFrequencyRasterInput" Grid.Column="1" HorizontalAlignment="Stretch"
+                              SelectedIndex="{Binding SdrSsbFrequencyRasterIndex, Mode=TwoWay}">
+                        <ComboBoxItem Content="50 Hz" />
+                        <ComboBoxItem Content="100 Hz" />
+                        <ComboBoxItem Content="200 Hz" />
+                        <ComboBoxItem Content="500 Hz" />
+                        <ComboBoxItem Content="1000 Hz" />
+                    </ComboBox>
+                </Grid>
+                <TextBlock Text="{DynamicResource SsbFrequencyRasterHint}" TextWrapping="Wrap" Classes="settings-hint" />
+            </StackPanel>
             <CheckBox x:Name="SdrSsbSuppressionEnabledCheckBox" Content="{DynamicResource SsbSuppressionEnabled}"
                       IsChecked="{Binding SdrSsbSuppressionEnabled, Mode=TwoWay}" />
             <CheckBox x:Name="SdrSsbDirectionalTrackingEnabledCheckBox" Content="{DynamicResource SsbDirectionalTrackingEnabled}"
@@ -131,20 +158,22 @@
                         TickFrequency="5" IsSnapToTickEnabled="True" SmallChange="5" LargeChange="5"
                         Value="{Binding SdrSsbDirectionalTrackingStrength, Mode=TwoWay}" />
             </StackPanel>
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="{DynamicResource SsbMinimumSeparation}" VerticalAlignment="Center" />
-                <ComboBox x:Name="SdrSsbMinimumSeparationInput" Grid.Column="1" HorizontalAlignment="Stretch"
-                          IsEnabled="{Binding SdrSsbSuppressionEnabled}"
-                          SelectedIndex="{Binding SdrSsbMinimumSeparationIndex, Mode=TwoWay}">
-                    <ComboBoxItem Content="{DynamicResource SsbMinimumSeparationAuto}" />
-                    <ComboBoxItem Content="1000 Hz" />
-                    <ComboBoxItem Content="1500 Hz" />
-                    <ComboBoxItem Content="2000 Hz" />
-                    <ComboBoxItem Content="2500 Hz" />
-                    <ComboBoxItem Content="3000 Hz" />
-                </ComboBox>
-            </Grid>
-            <TextBlock Text="{DynamicResource SsbMinimumSeparationHint}" TextWrapping="Wrap" Classes="settings-hint" />
+            <StackPanel Spacing="4">
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SsbMinimumSeparation}" VerticalAlignment="Center" />
+                    <ComboBox x:Name="SdrSsbMinimumSeparationInput" Grid.Column="1" HorizontalAlignment="Stretch"
+                              IsEnabled="{Binding SdrSsbSuppressionEnabled}"
+                              SelectedIndex="{Binding SdrSsbMinimumSeparationIndex, Mode=TwoWay}">
+                        <ComboBoxItem Content="{DynamicResource SsbMinimumSeparationAuto}" />
+                        <ComboBoxItem Content="1000 Hz" />
+                        <ComboBoxItem Content="1500 Hz" />
+                        <ComboBoxItem Content="2000 Hz" />
+                        <ComboBoxItem Content="2500 Hz" />
+                        <ComboBoxItem Content="3000 Hz" />
+                    </ComboBox>
+                </Grid>
+                <TextBlock Text="{DynamicResource SsbMinimumSeparationHint}" TextWrapping="Wrap" Classes="settings-hint" />
+            </StackPanel>
             <CheckBox x:Name="SdrSsbDiagnosticsCheckBox" Content="{DynamicResource SsbDiagnosticsEnabled}"
                       IsChecked="{Binding SdrSsbDiagnosticsEnabled, Mode=TwoWay}" />
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">

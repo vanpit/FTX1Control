@@ -324,6 +324,10 @@ DATA-U also shows steady orange `DATA-U TX Power` when transmit power exceeds
 the configured HF limit, and ` Digi NB DNR` while noise blanker or digital noise
 reduction is enabled. These alerts clear immediately when their conditions end;
 blinking red `HI-SWR` always takes priority.
+If TRX is on SUB when the first CAT connection succeeds after application startup,
+the SUB panel and HDMI display show `TRX ON SUB`. Dismiss it with the button or
+switch TRX to MAIN. It does not reappear when switching back to SUB during the
+same session. CAT, SWR, and DATA-U alerts take priority on HDMI.
 When SDR integration is enabled, `NO SDR DATA` appears in orange after three
 seconds without valid SDR data, including at startup. It clears when data
 resumes or SDR integration is disabled. Other alerts take priority.
