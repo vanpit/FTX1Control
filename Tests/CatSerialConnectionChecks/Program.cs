@@ -19,6 +19,37 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+if (args.Contains("--alert-reconnect-only"))
+{
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    using var display = new CallsignSerialConnection();
+    display.Update("COM12", 115200, "K1ABC", 7_100_000);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true }
+        && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateClearAlertFrame())));
+    var firstPort = SerialPort.Last;
+    SerialPort.AvailablePorts = Array.Empty<string>();
+    display.Update("COM12", 115200, "K1ABC", 7_100_000);
+    await WaitFor(() => !firstPort.IsOpen);
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    display.Update("COM12", 115200, "K1ABC", 7_100_000);
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, firstPort) && SerialPort.Last.IsOpen
+        && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateClearAlertFrame())));
+    display.SetAlert("HI-SWR", new FrequencyColor(0xFF, 0x40, 0x40), true);
+    await WaitFor(() => SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateAlertFrame("HI-SWR"))));
+    var secondPort = SerialPort.Last;
+    SerialPort.AvailablePorts = Array.Empty<string>();
+    display.Update("COM12", 115200, "K1ABC", 7_100_000);
+    await WaitFor(() => !secondPort.IsOpen);
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    display.Update("COM12", 115200, "K1ABC", 7_100_000);
+    await WaitFor(() => !ReferenceEquals(SerialPort.Last, secondPort) && SerialPort.Last.IsOpen
+        && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateAlertFrame("HI-SWR"))));
+    Assert(!SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateClearAlertFrame())),
+        "Reconnecting with an active alert unexpectedly cleared it.");
+    Console.WriteLine("LCD alert reconnect checks passed.");
+    return;
+}
+
 await VerifyTransmitMeterAutoInformation();
 if (args.Contains("--transmit-meter-ai-only"))
 {

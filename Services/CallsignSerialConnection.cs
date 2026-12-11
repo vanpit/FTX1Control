@@ -556,6 +556,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                                     exception);
                             }
                             VerifyDeviceIdentity(port);
+                            if (alertText is null) clearAlertRequested = true;
                             SetConnectionState(ref isConnected, true);
                             lastSent = null;
                             lastSentFrequencyText = null;

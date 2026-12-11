@@ -5495,8 +5495,13 @@ public partial class MainViewModel : ViewModelBase
         }
 
         _swrAlarmClearTimer.Stop();
+        var wasActive = _isSwrAlarmConditionActive;
         _isSwrAlarmConditionActive = true;
-        if (_activeSwrAlarmLevel == level) return;
+        if (_activeSwrAlarmLevel == level)
+        {
+            if (!wasActive) RefreshDisplayAlarm();
+            return;
+        }
         _activeSwrAlarmLevel = level;
         OnPropertyChanged(nameof(IsSwrProgramAlarm));
         RefreshDisplayAlarm();

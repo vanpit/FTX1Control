@@ -10952,6 +10952,12 @@ try
             && ((ISolidColorBrush)meterModel.SwrIndicatorBrush).Color == Color.FromRgb(213, 154, 66)
             && (string?)alertTextField.GetValue(callsignSerial) == "HI-SWR",
             "SWR above 1.5 should be orange.");
+        updateSwr.Invoke(meterModel, new object[] { 65 });
+        Assert((string?)alertTextField.GetValue(callsignSerial) == " Digi NB DNR",
+            "The noise warning should precede orange SWR during its hold period.");
+        updateSwr.Invoke(meterModel, new object[] { 66 });
+        Assert((string?)alertTextField.GetValue(callsignSerial) == "HI-SWR",
+            "Reactivated orange SWR did not regain its LCD priority.");
         updateSwr.Invoke(meterModel, new object[] { 113 });
         Assert(meterModel.SwrMeterValue == 2.0
             && ((ISolidColorBrush)meterModel.SwrIndicatorBrush).Color == Color.FromRgb(213, 154, 66),
