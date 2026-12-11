@@ -800,6 +800,9 @@ internal sealed class EncoderOsdService : IDisposable
             }
         }
 
+        if (_transmitFrameVisible && e.PropertyName == nameof(MainViewModel.ShowSwrOsdAlert))
+            _window?.UpdateTransmitSwr(_model);
+
         if (_transmitFrameVisible && _model.IsTransmitting && e.PropertyName is
             nameof(MainViewModel.PowerOutputMeterValue)
             or nameof(MainViewModel.SwrMeterValue)

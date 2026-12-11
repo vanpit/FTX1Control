@@ -4024,6 +4024,21 @@ if (args.Contains("--transmit-osd-only"))
         Frame("RM6145000");
         Assert(swrState.Text == "HIGH SWR" && swr.IsSwrProgramAlarm,
             "The software SWR alarm was not presented without claiming a radio HI-SWR alert.");
+        var txPanel = window.FindControl<Border>("OsdPanel")!;
+        model.AlertSettings.Swr.Osd = false;
+        Dispatcher.UIThread.RunJobs();
+        Assert(swrState.Text == "—" && swrText.Text == model.SwrReading && swr.Value == model.SwrMeterValue
+            && swr.IsSwrProgramAlarm && ((ISolidColorBrush)txPanel.BorderBrush!).Color == Color.Parse("#73879B"),
+            "Disabling the SWR OSD alert changed telemetry or left its border visible.");
+        model.AlertSettings.Swr.Osd = true;
+        Dispatcher.UIThread.RunJobs();
+        Assert(swrState.Text == "HIGH SWR" && ((ISolidColorBrush)txPanel.BorderBrush!).Color == Color.Parse("#E53935"),
+            "Re-enabling the SWR OSD alert did not restore the active alert.");
+        model.TransmitHiSwrBorderEnabled = false;
+        Dispatcher.UIThread.RunJobs();
+        Assert(swrState.Text == "HIGH SWR" && ((ISolidColorBrush)txPanel.BorderBrush!).Color == Color.Parse("#73879B"),
+            "The existing SWR border setting no longer controls the OSD border.");
+        model.TransmitHiSwrBorderEnabled = true;
         Frame("RM6065000");
         Frame("PC2025");
         Frame("FA007145000");
@@ -9286,6 +9301,132 @@ if (args.Contains("--encoder-only"))
     return;
 }
 
+if (args.Contains("--alert-settings-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var path = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "alerts.json");
+    var storeType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.AlertSettingsStore")!;
+    var store = Activator.CreateInstance(storeType, path)!;
+    var model = CreateIsolatedModel(store);
+    var type = typeof(MainViewModel);
+    var serial = type.GetField("_callsignSerial", PrivateInstance)!.GetValue(model)!;
+    var text = serial.GetType().GetField("_alertText", PrivateInstance)!;
+    var color = serial.GetType().GetField("_alertColor", PrivateInstance)!;
+    var blinking = serial.GetType().GetField("_alertBlinking", PrivateInstance)!;
+    var refresh = type.GetMethod("RefreshDisplayAlarm", PrivateInstance)!;
+    var swr = type.GetMethod("UpdateSwrReading", PrivateInstance)!;
+    var catError = type.GetField("_catErrorAlertActive", PrivateInstance)!;
+    var catDisconnect = type.GetField("_catDisconnectAlertActive", PrivateInstance)!;
+    var settings = model.AlertSettings;
+    var window = new MainWindow { DataContext = model };
+    try
+    {
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        var settingsView = new AlertSettingsView { DataContext = model };
+        var settingsWindow = new Window { Content = settingsView };
+        settingsWindow.Show();
+        Dispatcher.UIThread.RunJobs();
+        settingsWindow.Close();
+        Assert(settings.Options.All(option => option.Lcd)
+            && settings.Power.Trx && settings.Noise.Trx && settings.Sub.Trx && settings.Swr.Osd
+            && settings.CatDisconnect.Priority == 1
+            && settings.Options.Skip(1).All(option => option.Priority == 0),
+            "Alert presentation defaults are incorrect.");
+
+        catError.SetValue(model, true);
+        refresh.Invoke(model, null);
+        Assert((string?)text.GetValue(serial) == "CAT Error", "CAT error missing.");
+        swr.Invoke(model, new object[] { 145 });
+        Assert((string?)text.GetValue(serial) == "HI-SWR" && (bool)blinking.GetValue(serial)!,
+            "Critical SWR did not precede orange CAT error.");
+        settings.CatError.Priority = 1;
+        Assert((string?)text.GetValue(serial) == "CAT Error" && !(bool)blinking.GetValue(serial)!,
+            "Equal high priorities did not retain the old order or incorrectly enabled blinking.");
+        settings.CatError.Lcd = false;
+        Assert((string?)text.GetValue(serial) == "HI-SWR", "Disabling LCD did not reveal the next alert.");
+        settings.Swr.Lcd = false;
+        Assert(text.GetValue(serial) is null && model.SwrMeterValue is > 2.5,
+            "Disabling LCD did not clear it or changed SWR telemetry.");
+        settings.CatError.Lcd = true;
+        Assert((string?)text.GetValue(serial) == "CAT Error", "An active alert did not return after enabling LCD.");
+        settings.CatError.Priority = 0;
+        settings.Swr.Lcd = true;
+        swr.Invoke(model, new object[] { 66 });
+        Assert((string?)text.GetValue(serial) == "CAT Error",
+            "Orange SWR incorrectly preceded equal-priority CAT error.");
+        catError.SetValue(model, false);
+        refresh.Invoke(model, null);
+        var orange = color.GetValue(serial)!;
+        Assert((string?)text.GetValue(serial) == "HI-SWR" && !(bool)blinking.GetValue(serial)!
+            && (byte)orange.GetType().GetProperty("Green")!.GetValue(orange)! == 0xA5,
+            "Orange SWR level or blinking changed.");
+        catDisconnect.SetValue(model, true);
+        refresh.Invoke(model, null);
+        Assert((string?)text.GetValue(serial) == "CAT Disconnect", "High CAT disconnect did not take priority.");
+        catDisconnect.SetValue(model, false);
+        refresh.Invoke(model, null);
+
+        settings.Swr.Lcd = false;
+        model.TransmitVfo = 0;
+        model.IsConnected = true;
+        type.GetMethod("UpdateMode", PrivateInstance)!.Invoke(model, new object[] { 0, 'C', "DATA-U" });
+        model.NoiseBlankerLevel = 1;
+        Assert(model.ShowMainNoiseWarning && (string?)text.GetValue(serial) == " Digi NB DNR",
+            "DATA-U noise alert was not presented.");
+        settings.Noise.Trx = false;
+        Assert(!model.ShowMainNoiseWarning && (string?)text.GetValue(serial) == " Digi NB DNR",
+            "Disabling the TRX overlay affected the LCD alert.");
+        settings.Noise.Trx = true;
+        Assert(model.ShowMainNoiseWarning, "Re-enabling the TRX overlay did not restore the active warning.");
+        model.DismissNoiseWarningCommand.Execute(null);
+        Assert(!model.ShowMainNoiseWarning && (string?)text.GetValue(serial) == " Digi NB DNR",
+            "Dismissing the noise overlay cleared its LCD alert.");
+        model.NoiseBlankerLevel = 0;
+        model.TransmitVfo = 1;
+        type.GetMethod("InitializeStartupTransmitVfoWarning", PrivateInstance)!.Invoke(model, null);
+        settings.Sub.Trx = false;
+        Assert(model.IsSubStartupWarning && model.ShowSubStartupLcdAcknowledgement && !model.IsSubVfoWarning
+            && (string?)text.GetValue(serial) == "TRX ON SUB", "LCD-only SUB warning was not accessible.");
+        var acknowledge = window.FindControl<Button>("SubLcdAcknowledgeButton")!;
+        Assert(acknowledge.IsVisible && acknowledge.IsEffectivelyEnabled,
+            "The LCD-only SUB acknowledgment button was not accessible.");
+        window.UpdateLayout();
+        var position = acknowledge.TranslatePoint(new Point(acknowledge.Bounds.Width / 2, acknowledge.Bounds.Height / 2), window)!.Value;
+        window.MouseDown(position, MouseButton.Left, RawInputModifiers.None);
+        window.MouseUp(position, MouseButton.Left, RawInputModifiers.None);
+        Assert(!model.IsSubStartupWarning && !model.ShowSubStartupLcdAcknowledgement && text.GetValue(serial) is null,
+            "LCD-only SUB confirmation did not clear the shared state.");
+        model.TransmitVfo = 0;
+        model.TransmitVfo = 1;
+        type.GetMethod("InitializeStartupTransmitVfoWarning", PrivateInstance)!.Invoke(model, null);
+        Assert(!model.IsSubStartupWarning, "SUB startup warning incorrectly rearmed in the same session.");
+
+        settings.Swr.Osd = false;
+        Assert(!model.ShowSwrOsdAlert && model.SwrMeterValue is not null,
+            "Disabling TX OSD changed telemetry.");
+        var saved = CreateIsolatedModel(store);
+        try
+        {
+            Assert(!saved.AlertSettings.Sub.Trx && !saved.AlertSettings.Swr.Lcd && !saved.AlertSettings.Swr.Osd,
+                "Independent alert destinations were not persisted.");
+            saved.AlertSettings.RestoreDefaultsCommand.Execute(null);
+            Assert(saved.AlertSettings.Sub.Trx && saved.AlertSettings.Swr.Lcd && saved.AlertSettings.Swr.Osd
+                && saved.AlertSettings.CatDisconnect.Priority == 1, "Restoring defaults failed.");
+        }
+        finally { saved.Dispose(); }
+    }
+    finally
+    {
+        window.Close();
+        model.Dispose();
+        File.Delete(path);
+        Directory.Delete(Path.GetDirectoryName(path)!);
+    }
+    Console.WriteLine("Alert settings checks passed.");
+    return;
+}
+
 if (args.Contains("--startup-sub-warning-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -9993,7 +10134,7 @@ static MainViewModel CreateModelWithStores(object? callsignStore, object? encode
 {
     var assembly = typeof(MainViewModel).Assembly;
     var names = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore", "CloseAfterPowerOffSettingsStore" };
-    var args = new object?[14];
+    var args = new object?[15];
     for (var i = 0; i < names.Length; i++)
     {
         var type = assembly.GetType("FTX1Control.Services." + names[i])!;
@@ -10019,6 +10160,10 @@ static MainViewModel CreateModelWithStores(object? callsignStore, object? encode
     args[12] = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.ConnectionSettingsStore")!,
         Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "connection.json"))!;
     args[13] = false;
+    var alertStoreType = assembly.GetType("FTX1Control.Services.AlertSettingsStore")!;
+    args[14] = stores.FirstOrDefault(store => alertStoreType.IsInstanceOfType(store))
+        ?? Activator.CreateInstance(alertStoreType,
+            Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "alerts.json"))!;
     return (MainViewModel)Activator.CreateInstance(
         typeof(MainViewModel), PrivateInstance, null, args, null)!;
 }

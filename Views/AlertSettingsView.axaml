@@ -1,0 +1,39 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FTX1Control.ViewModels"
+             x:Class="FTX1Control.Views.AlertSettingsView"
+             x:DataType="vm:MainViewModel">
+    <Border Classes="settings-section">
+        <StackPanel Spacing="12">
+            <Grid ColumnDefinitions="*,50,75,60,130" ColumnSpacing="8">
+                <TextBlock Text="{DynamicResource SettingsCategoryAlerts}" Classes="section-title" />
+                <TextBlock Grid.Column="1" Text="{DynamicResource AlertLcd}" HorizontalAlignment="Center" />
+                <TextBlock Grid.Column="2" Text="{DynamicResource AlertTrx}" HorizontalAlignment="Center" />
+                <TextBlock Grid.Column="3" Text="{DynamicResource AlertOsd}" HorizontalAlignment="Center" />
+                <TextBlock Grid.Column="4" Text="{DynamicResource AlertPriority}" HorizontalAlignment="Center" />
+            </Grid>
+            <ItemsControl ItemsSource="{Binding AlertSettings.Options}">
+                <ItemsControl.ItemTemplate>
+                    <DataTemplate x:DataType="vm:AlertOptionViewModel">
+                        <Grid ColumnDefinitions="*,50,75,60,130" ColumnSpacing="8" Margin="0,3">
+                            <TextBlock Text="{Binding Name}" VerticalAlignment="Center" />
+                            <CheckBox Grid.Column="1" IsChecked="{Binding Lcd}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <CheckBox Grid.Column="2" IsChecked="{Binding Trx}" IsEnabled="{Binding TrxSupported}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <CheckBox Grid.Column="3" IsChecked="{Binding Osd}" IsEnabled="{Binding OsdSupported}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            <ComboBox Grid.Column="4" SelectedIndex="{Binding Priority}" IsVisible="{Binding FixedPriority}" HorizontalAlignment="Stretch">
+                                <ComboBoxItem Content="{DynamicResource AlertNormal}" />
+                                <ComboBoxItem Content="{DynamicResource AlertHigh}" />
+                            </ComboBox>
+                            <TextBlock Grid.Column="4" Text="{DynamicResource AlertDynamic}" IsVisible="{Binding DynamicPriority}" VerticalAlignment="Center" />
+                        </Grid>
+                    </DataTemplate>
+                </ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <Button Content="{DynamicResource AlertRestoreDefaults}" Command="{Binding AlertSettings.RestoreDefaultsCommand}" />
+            <StackPanel IsVisible="{Binding AlertSettings.HasError}" Orientation="Horizontal" Spacing="5">
+                <TextBlock Text="{DynamicResource AlertSettingsError}" Foreground="#E74C3C" />
+                <TextBlock Text="{Binding AlertSettings.Error}" Foreground="#E74C3C" TextWrapping="Wrap" />
+            </StackPanel>
+        </StackPanel>
+    </Border>
+</UserControl>

@@ -349,16 +349,22 @@ ustawiony w ustawieniach (5–30 sekund, domyślnie 15).
 W trybie DATA-U wyświetlany jest również ciągły pomarańczowy komunikat
 `DATA-U TX Power`, gdy moc nadawania przekracza ustawiony limit HF, oraz
 ` Digi NB DNR`, gdy włączony jest NB lub DNR. Alerty te znikają natychmiast
-po ustaniu ich przyczyn; migający czerwony `HI-SWR` ma zawsze pierwszeństwo.
+po ustaniu ich przyczyn.
 Jeśli przy pierwszym połączeniu CAT po uruchomieniu aplikacji TRX jest na SUB,
 panel SUB wyświetla ostrzeżenie `TRX ON SUB`, podobnie jak wyświetlacz HDMI.
 Można je zamknąć przyciskiem albo przełączyć TRX na MAIN. Ostrzeżenie nie
 pojawia się ponownie przy późniejszym przełączeniu na SUB w tej samej sesji.
-Alerty CAT, SWR i DATA-U mają pierwszeństwo na HDMI.
 Gdy integracja SDR jest włączona, po trzech sekundach bez prawidłowych danych
 SDR pojawia się pomarańczowy `NO SDR DATA`, również jeśli od uruchomienia nie
 otrzymano jeszcze danych. Alert znika po wznowieniu odbioru lub wyłączeniu
-integracji; pozostałe alerty mają pierwszeństwo.
+integracji.
+
+W **Ustawienia → Alerty** można niezależnie wybrać obsługiwane miejsca
+prezentacji i priorytety LCD. Czerwone alerty wyprzedzają pomarańczowe, a przy
+tym samym priorytecie zachowana jest dotychczasowa kolejność. Priorytet HI-SWR
+pozostaje dynamiczny. Wyłączenie alertu w OSD TX ukrywa ostrzeżenie i opcjonalne
+czerwone obramowanie, ale nie telemetrię SWR. Przy prezentacji TRX ON SUB tylko
+na LCD ostrzeżenie można potwierdzić przyciskiem w głównym oknie.
 
 ## Integracja z Log4OM 2
 

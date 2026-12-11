@@ -1274,11 +1274,18 @@ public partial class MainViewModel : ViewModelBase
     public bool IsMainPowerWarning => IsRfPowerWarning && TransmitVfo == 0 && _dismissedPowerWarning is null;
     public bool IsSubPowerWarning => IsRfPowerWarning && TransmitVfo == 1 && _dismissedPowerWarning is null;
     public bool IsSubStartupWarning => IsConnected && TransmitVfo == 1 && _startupSubWarningPending;
-    public bool IsMainVfoWarning => IsMainNoiseWarning || IsMainPowerWarning;
-    public bool IsSubVfoWarning => IsSubNoiseWarning || IsSubPowerWarning || IsSubStartupWarning;
-    public bool ShowMainPowerWarning => IsMainPowerWarning && !IsMainNoiseWarning;
-    public bool ShowSubPowerWarning => IsSubPowerWarning && !IsSubNoiseWarning;
-    public bool ShowSubStartupWarning => IsSubStartupWarning && !IsSubNoiseWarning && !IsSubPowerWarning;
+    public AlertSettingsViewModel AlertSettings { get; }
+    public bool ShowMainNoiseWarning => AlertSettings.Noise.Trx && IsMainNoiseWarning;
+    public bool ShowSubNoiseWarning => AlertSettings.Noise.Trx && IsSubNoiseWarning;
+    public bool IsMainVfoWarning => ShowMainNoiseWarning || (AlertSettings.Power.Trx && IsMainPowerWarning);
+    public bool IsSubVfoWarning => ShowSubNoiseWarning || (AlertSettings.Power.Trx && IsSubPowerWarning)
+        || (AlertSettings.Sub.Trx && IsSubStartupWarning);
+    public bool ShowMainPowerWarning => AlertSettings.Power.Trx && IsMainPowerWarning && !ShowMainNoiseWarning;
+    public bool ShowSubPowerWarning => AlertSettings.Power.Trx && IsSubPowerWarning && !ShowSubNoiseWarning;
+    public bool ShowSubStartupWarning => AlertSettings.Sub.Trx && IsSubStartupWarning && !ShowSubNoiseWarning
+        && !(AlertSettings.Power.Trx && IsSubPowerWarning);
+    public bool ShowSubStartupLcdAcknowledgement => IsSubStartupWarning && AlertSettings.Sub.Lcd && !AlertSettings.Sub.Trx;
+    public bool ShowSwrOsdAlert => AlertSettings.Swr.Osd;
     public bool IsRfPower5Selected => _rfPowerWatts == 5;
     public bool IsRfPower10Selected => _rfPowerWatts == 10;
     public bool IsRfPower15Selected => _rfPowerWatts == 15;
@@ -1446,8 +1453,11 @@ public partial class MainViewModel : ViewModelBase
         EncoderTuningSettingsStore encoderTuningSettingsStore, Action<int, int>? setAudioGain,
         LocalApiSettingsStore localApiSettingsStore, bool startLocalApiServer,
         SwrAlarmSettingsStore? swrAlarmSettingsStore, SdrSpectrumSettingsStore? sdrSpectrumSettingsStore,
-        ConnectionSettingsStore? connectionSettingsStore, bool startEncoderMonitor)
+        ConnectionSettingsStore? connectionSettingsStore, bool startEncoderMonitor,
+        AlertSettingsStore? alertSettingsStore = null)
     {
+        AlertSettings = new AlertSettingsViewModel(alertSettingsStore ?? AlertSettingsStore.CreateDefault());
+        AlertSettings.PresentationChanged += OnAlertPresentationChanged;
         _sdrSpectrumSettingsStore = sdrSpectrumSettingsStore ?? SdrSpectrumSettingsStore.CreateDefault();
         _connectionSettingsStore = connectionSettingsStore ?? ConnectionSettingsStore.CreateDefault();
         _requestTransmitMeterReading = _cat.RequestTransmitMeterReading;
@@ -5512,41 +5522,27 @@ public partial class MainViewModel : ViewModelBase
         var orange = new FrequencyColor(0xFF, 0xA5, 0x00);
         var red = new FrequencyColor(0xFF, 0x40, 0x40);
         (string Text, FrequencyColor Color, bool Blinking)? alarm = null;
-        if (_catDisconnectAlertActive)
+        var candidates = new (bool Active, AlertOptionViewModel Option, string Text, bool High, bool Blinking)[]
         {
-            alarm = ("CAT Disconnect", red, true);
-        }
-        else if (_catErrorAlertActive)
+            (_catDisconnectAlertActive, AlertSettings.CatDisconnect, "CAT Disconnect", AlertSettings.CatDisconnect.Priority == 1, true),
+            (_catErrorAlertActive, AlertSettings.CatError, "CAT Error", AlertSettings.CatError.Priority == 1, false),
+            (_activeSwrAlarmLevel == SwrAlarmLevel.Red, AlertSettings.Swr, "HI-SWR", true, true),
+            (_activeSwrAlarmLevel == SwrAlarmLevel.Orange && _isSwrAlarmConditionActive, AlertSettings.Swr, "HI-SWR", false, false),
+            (IsRfPowerWarning, AlertSettings.Power, "DATA-U TX Power", AlertSettings.Power.Priority == 1, false),
+            (IsDataUNoiseAlarmActive, AlertSettings.Noise, " Digi NB DNR", AlertSettings.Noise.Priority == 1, false),
+            (_activeSwrAlarmLevel == SwrAlarmLevel.Orange && !_isSwrAlarmConditionActive, AlertSettings.Swr, "HI-SWR", false, false),
+            (IsSubStartupWarning, AlertSettings.Sub, "TRX ON SUB", AlertSettings.Sub.Priority == 1, false),
+            (_sdrDataAlertActive, AlertSettings.Sdr, "NO SDR DATA", AlertSettings.Sdr.Priority == 1, false)
+        };
+        foreach (var high in new[] { true, false })
         {
-            alarm = ("CAT Error", orange, false);
-        }
-        else if (_activeSwrAlarmLevel == SwrAlarmLevel.Red)
-        {
-            alarm = ("HI-SWR", red, true);
-        }
-        else if (_activeSwrAlarmLevel == SwrAlarmLevel.Orange && _isSwrAlarmConditionActive)
-        {
-            alarm = ("HI-SWR", orange, false);
-        }
-        else if (IsRfPowerWarning)
-        {
-            alarm = ("DATA-U TX Power", orange, false);
-        }
-        else if (IsDataUNoiseAlarmActive)
-        {
-            alarm = (" Digi NB DNR", orange, false);
-        }
-        else if (_activeSwrAlarmLevel == SwrAlarmLevel.Orange)
-        {
-            alarm = ("HI-SWR", orange, false);
-        }
-        else if (IsSubStartupWarning)
-        {
-            alarm = ("TRX ON SUB", orange, false);
-        }
-        else if (_sdrDataAlertActive)
-        {
-            alarm = ("NO SDR DATA", orange, false);
+            foreach (var candidate in candidates)
+            {
+                if (!candidate.Active || !candidate.Option.Lcd || candidate.High != high) continue;
+                alarm = (candidate.Text, high ? red : orange, candidate.Blinking);
+                break;
+            }
+            if (alarm is not null) break;
         }
 
         if (_displayedAlarm == alarm) return;
@@ -6461,8 +6457,8 @@ public partial class MainViewModel : ViewModelBase
     private bool CanTuneEncoderVfo(int vfo) =>
         !_isDisposed && IsConnected && TransmitVfo == vfo
         && (!DisableEncoderTuningForDataU || (vfo == 0 ? _mainModeCode : _subModeCode) != 'C')
-        && (vfo == 0 ? IsMainFrequencyEditable && !IsMainVfoWarning
-                     : IsSubFrequencyEditable && !IsSubVfoWarning)
+        && (vfo == 0 ? IsMainFrequencyEditable && !HasMainVfoWarning
+                     : IsSubFrequencyEditable && !HasSubVfoWarning)
         && (vfo == 0 ? _mainFrequencyHz : _subFrequencyHz).HasValue;
 
     private void InvalidateEncoderMotion()
@@ -9270,18 +9266,32 @@ public partial class MainViewModel : ViewModelBase
         RefreshDisplayAlarm();
     }
 
-    private void NotifyVfoWarnings()
+    private void NotifyVfoWarnings(bool invalidateEncoder = true)
     {
-        if (IsMainVfoWarning || IsSubVfoWarning)
+        if (invalidateEncoder && (HasMainVfoWarning || HasSubVfoWarning))
         {
             InvalidateEncoderMotion();
         }
+
         OnPropertyChanged(nameof(IsMainVfoWarning));
         OnPropertyChanged(nameof(IsSubVfoWarning));
         OnPropertyChanged(nameof(IsSubStartupWarning));
+        OnPropertyChanged(nameof(ShowMainNoiseWarning));
+        OnPropertyChanged(nameof(ShowSubNoiseWarning));
+        OnPropertyChanged(nameof(ShowSubStartupLcdAcknowledgement));
         OnPropertyChanged(nameof(ShowMainPowerWarning));
         OnPropertyChanged(nameof(ShowSubPowerWarning));
         OnPropertyChanged(nameof(ShowSubStartupWarning));
+    }
+
+    private bool HasMainVfoWarning => IsMainNoiseWarning || IsMainPowerWarning;
+    private bool HasSubVfoWarning => IsSubNoiseWarning || IsSubPowerWarning || IsSubStartupWarning;
+
+    private void OnAlertPresentationChanged()
+    {
+        NotifyVfoWarnings(invalidateEncoder: false);
+        OnPropertyChanged(nameof(ShowSwrOsdAlert));
+        RefreshDisplayAlarm();
     }
 
     private void InitializeStartupTransmitVfoWarning()

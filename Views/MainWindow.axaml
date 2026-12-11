@@ -1101,10 +1101,10 @@
                     </Canvas>
                 </Viewbox>
                 <StackPanel Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Top" Spacing="4" Margin="0,4,0,0">
-                    <TextBlock x:Name="SubNoiseWarningLabel" Text="{DynamicResource NoiseWarningLabel}" IsVisible="{Binding IsSubNoiseWarning}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
+                    <TextBlock x:Name="SubNoiseWarningLabel" Text="{DynamicResource NoiseWarningLabel}" IsVisible="{Binding ShowSubNoiseWarning}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
                     <TextBlock x:Name="SubPowerWarningLabel" Text="{DynamicResource HfPowerWarningLabel}" IsVisible="{Binding ShowSubPowerWarning}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
                     <TextBlock x:Name="SubStartupWarningLabel" Text="TRX ON SUB" IsVisible="{Binding ShowSubStartupWarning}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
-                    <Button x:Name="SubNoiseWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissNoiseWarningCommand}" IsVisible="{Binding IsSubNoiseWarning}" HorizontalAlignment="Center" />
+                    <Button x:Name="SubNoiseWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissNoiseWarningCommand}" IsVisible="{Binding ShowSubNoiseWarning}" HorizontalAlignment="Center" />
                     <Button x:Name="SubPowerWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissPowerWarningCommand}" IsVisible="{Binding ShowSubPowerWarning}" HorizontalAlignment="Center" />
                     <Button x:Name="SubStartupWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissSubStartupWarningCommand}" IsVisible="{Binding ShowSubStartupWarning}" HorizontalAlignment="Center" />
                 </StackPanel>
@@ -1118,9 +1118,9 @@
                     </Canvas>
                 </Viewbox>
                 <StackPanel Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Top" Spacing="4" Margin="0,4,0,0">
-                    <TextBlock x:Name="MainNoiseWarningLabel" Text="{DynamicResource NoiseWarningLabel}" IsVisible="{Binding IsMainNoiseWarning}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
+                    <TextBlock x:Name="MainNoiseWarningLabel" Text="{DynamicResource NoiseWarningLabel}" IsVisible="{Binding ShowMainNoiseWarning}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
                     <TextBlock x:Name="MainPowerWarningLabel" Text="{DynamicResource HfPowerWarningLabel}" IsVisible="{Binding ShowMainPowerWarning}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
-                    <Button x:Name="MainNoiseWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissNoiseWarningCommand}" IsVisible="{Binding IsMainNoiseWarning}" HorizontalAlignment="Center" />
+                    <Button x:Name="MainNoiseWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissNoiseWarningCommand}" IsVisible="{Binding ShowMainNoiseWarning}" HorizontalAlignment="Center" />
                     <Button x:Name="MainPowerWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissPowerWarningCommand}" IsVisible="{Binding ShowMainPowerWarning}" HorizontalAlignment="Center" />
                 </StackPanel>
             </Grid>
@@ -1133,6 +1133,8 @@
     <Border Grid.Row="1" Background="#0CFFFFFF" BorderBrush="#34434F" BorderThickness="0,1,0,0" Padding="22.5,8">
         <Grid ColumnDefinitions="*,Auto,*">
             <TextBlock Text="{Binding BuildInfo}" FontSize="10" Foreground="#98A8A2" VerticalAlignment="Center" />
+            <Button x:Name="SubLcdAcknowledgeButton" Content="{DynamicResource AcknowledgeSubLcdWarning}" Command="{Binding DismissSubStartupWarningCommand}"
+                    IsVisible="{Binding ShowSubStartupLcdAcknowledgement}" HorizontalAlignment="Center" />
             <TextBlock x:Name="EncoderDialText" Grid.Column="1" Text="{Binding EncoderDialText}"
                        IsVisible="{Binding IsEncoderAvailable}" FontSize="14" FontWeight="Normal"
                        VerticalAlignment="Center" Margin="0,-8,0,-8" />

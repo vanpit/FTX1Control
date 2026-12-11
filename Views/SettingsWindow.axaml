@@ -65,6 +65,8 @@
                                 Tag="General" Content="{DynamicResource SettingsCategoryGeneral}" Click="OnCategoryClick" />
                         <Button x:Name="RadioCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Radio}}"
                                 Tag="Radio" Content="{DynamicResource SettingsCategoryRadio}" Click="OnCategoryClick" />
+                        <Button x:Name="AlertsCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Alerts}}"
+                                Tag="Alerts" Content="{DynamicResource SettingsCategoryAlerts}" Click="OnCategoryClick" />
                         <Button x:Name="EncoderCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Encoder}}"
                                 Tag="Encoder" Content="{DynamicResource SettingsCategoryEncoder}" Click="OnCategoryClick" />
                         <Button x:Name="KeyboardCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Keyboard}}"

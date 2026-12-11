@@ -212,6 +212,8 @@ internal sealed partial class EncoderOsdWindow : Window
                 TransmitSwrStateText.Text = "NORMAL";
                 TransmitSwrStateText.Foreground = new SolidColorBrush(Color.Parse("#78B855"));
             }
+            if (!model.ShowSwrOsdAlert && (swrValue > MainViewModel.SwrWarningThreshold || model.IsSwrProgramAlarm))
+                TransmitSwrStateText.Text = "—";
         }
         else
         {
@@ -222,7 +224,7 @@ internal sealed partial class EncoderOsdWindow : Window
         }
         TransmitSwrMeter.Value = swr;
         TransmitSwrMeter.IsSwrProgramAlarm = model.IsSwrProgramAlarm;
-        var swrBorder = model.IsSwrProgramAlarm && model.TransmitHiSwrBorderEnabled;
+        var swrBorder = model.IsSwrProgramAlarm && model.ShowSwrOsdAlert && model.TransmitHiSwrBorderEnabled;
         OsdPanel.BorderBrush = new SolidColorBrush(Color.Parse(swrBorder ? "#E53935" : "#73879B"));
     }
 

@@ -17,6 +17,7 @@ public static class SettingsCategoryConverters
 {
     public static SettingsCategoryConverter General { get; } = new("General");
     public static SettingsCategoryConverter Radio { get; } = new("Radio");
+    public static SettingsCategoryConverter Alerts { get; } = new("Alerts");
     public static SettingsCategoryConverter Encoder { get; } = new("Encoder");
     public static SettingsCategoryConverter Keyboard { get; } = new("Keyboard");
     public static SettingsCategoryConverter Osd { get; } = new("Osd");
