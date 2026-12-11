@@ -27,7 +27,11 @@ internal sealed record SsbDetectorOptions(
     int FrequencyRasterHz = 100,
     SsbDiagnosticView DiagnosticView = SsbDiagnosticView.MatchScore,
     bool SuppressionEnabled = true,
-    int MinimumSeparationHz = 0);
+    int MinimumSeparationHz = 0,
+    bool DirectionalTrackingEnabled = true,
+    int DirectionalTrackingStrength = 50);
+
+internal sealed record SsbEdgeConfirmation(double FrequencyHz, DateTime FirstUtc, DateTime LastUtc, int Count);
 
 internal sealed record SsbDetection(
     long FrequencyHz, SsbMode Mode, double MatchScore, double SignalToNoiseDb,
@@ -38,6 +42,7 @@ internal sealed record SsbDetection(
     internal double EdgeFrequencyHz { get; init; }
     internal double EstimatedFrequencyHz { get; init; }
     internal DateTime LastActivityUtc { get; init; }
+    internal SsbEdgeConfirmation? EdgeConfirmation { get; init; }
 }
 
 internal readonly record struct SsbDiagnosticPoint(
@@ -71,6 +76,10 @@ internal sealed class SsbSignalDetector
         internal const ulong MaxCenterHz = 1UL << 52;
         internal const int MinHistoryFrames = 3;
         internal static readonly TimeSpan SampleInterval = TimeSpan.FromMilliseconds(250);
+        internal const double DirectionalConsistencyHz = 200;
+        internal const double DirectionalMaximumScoreImprovement = 0.16;
+        internal const double DirectionalHistoryFraction = 0.5;
+        internal const double DirectionalDeadbandHz = 0.001;
     }
 
     private sealed record Sample(DateTime Time, byte[] Data, bool[]? Valid, ulong Center, uint Rate, ushort Fft, int Bins);
@@ -92,6 +101,8 @@ internal sealed class SsbSignalDetector
     private SsbDiagnosticProfile? _profile;
     private int _frequencyRasterHz = 100;
     private double _carrierOffsetHz;
+    private bool _directionalTrackingEnabled = true;
+    private int _directionalTrackingStrength = 50;
     private SsbDetectorOptions? _lastClassificationOptions;
     private int? _lastSensitivity;
     private bool _needsReclassification;
@@ -120,7 +131,8 @@ internal sealed class SsbSignalDetector
                 || !double.IsFinite(options.LeakageTolerancePercent) || options.LeakageTolerancePercent is < 0 or > 100
                 || !double.IsFinite(options.CarrierOffsetHz) || options.CarrierOffsetHz is < 0 or > 1000
                 || options.FrequencyRasterHz is not (50 or 100 or 200 or 500 or 1000)
-                || options.MinimumSeparationHz is not (0 or 1000 or 1500 or 2000 or 2500 or 3000))
+                || options.MinimumSeparationHz is not (0 or 1000 or 1500 or 2000 or 2500 or 3000)
+                || options.DirectionalTrackingStrength is < 0 or > 100)
                 throw new ArgumentOutOfRangeException(nameof(options));
             ConfigureOutput(options);
             now = now.Kind == DateTimeKind.Local ? now.ToUniversalTime() :
@@ -144,13 +156,16 @@ internal sealed class SsbSignalDetector
             var classificationOptions = options with
             {
                 HoldSeconds = 0, CarrierOffsetHz = 0, FrequencyRasterHz = 100,
-                DiagnosticView = SsbDiagnosticView.MatchScore, SuppressionEnabled = false, MinimumSeparationHz = 0
+                DiagnosticView = SsbDiagnosticView.MatchScore, SuppressionEnabled = false, MinimumSeparationHz = 0,
+                DirectionalTrackingEnabled = true, DirectionalTrackingStrength = 50
             };
             if (_lastClassificationOptions is not null
                 && (_lastClassificationOptions != classificationOptions || _lastSensitivity != sensitivity))
             {
                 _needsReclassification = true;
                 _pendingEdges.Clear();
+                for (int i = 0; i < _detections.Count; i++)
+                    _detections[i] = _detections[i] with { EdgeConfirmation = null };
             }
             _lastClassificationOptions = classificationOptions;
             _lastSensitivity = sensitivity;
@@ -168,6 +183,7 @@ internal sealed class SsbSignalDetector
                 return;
             if (_lastAnalysis.HasValue && now - _lastAnalysis.Value < Settings.SampleInterval)
                 return;
+            var previousAnalysis = _lastAnalysis;
             _lastAnalysis = now;
 
             int count = frame.SpectrumData.Length;
@@ -203,13 +219,15 @@ internal sealed class SsbSignalDetector
                 _profile = null;
                 return;
             }
-            ProcessEdgeShape(aggregated, valid, frame.SpectrumData, firstCenter, spacing, mode, sensitivity, now, options, diagnostics);
+            ProcessEdgeShape(aggregated, valid, frame.SpectrumData, firstCenter, spacing, mode, sensitivity, now,
+                previousAnalysis, options, diagnostics);
             return;
         }
     }
 
     private void ProcessEdgeShape(double[] aggregated, bool[] valid, byte[] live, double firstCenter, double spacing,
-            SsbMode mode, int sensitivity, DateTime now, SsbDetectorOptions options, bool diagnostics)
+            SsbMode mode, int sensitivity, DateTime now, DateTime? previousAnalysis,
+            SsbDetectorOptions options, bool diagnostics)
         {
             var availableMin = firstCenter - spacing / 2d;
             var availableMax = firstCenter + (aggregated.Length - 0.5) * spacing;
@@ -430,13 +448,9 @@ internal sealed class SsbSignalDetector
                     var oldEdge = previous.EdgeFrequencyHz == 0 ? previous.FrequencyHz
                         : previous.EstimatedFrequencyHz;
                     var edgeDistance = Math.Abs(candidate.EdgeFrequency - oldEdge);
-                    var overlap = IntervalOverlap(candidate.BandStart, candidate.BandEnd,
-                        previous.BandStartFrequencyHz, previous.BandEndFrequencyHz);
-                    var oldWidth = Math.Max(1, previous.BandEndFrequencyHz - previous.BandStartFrequencyHz);
                     if ((options.SuppressionEnabled && edgeDistance < MinimumSeparation(options))
-                        || (edgeDistance <= Math.Max(600, options.SmoothingHz * 3)
-                        && (overlap / Math.Max(1, Math.Min(oldWidth, candidate.BandEnd - candidate.BandStart)) >= 0.35
-                            || edgeDistance <= options.SmoothingHz)))
+                        || SameTransmission(candidate, oldEdge, previous.BandStartFrequencyHz,
+                            previous.BandEndFrequencyHz, options.SmoothingHz))
                     {
                         if (edgeDistance < bestDistance)
                         {
@@ -460,13 +474,8 @@ internal sealed class SsbSignalDetector
                             continue;
                         var pending = _pendingEdges[i].Candidate;
                         var edgeDistance = Math.Abs(candidate.EdgeFrequency - pending.EdgeFrequency);
-                        var overlap = IntervalOverlap(candidate.BandStart, candidate.BandEnd,
-                            pending.BandStart, pending.BandEnd);
-                        var smallerBand = Math.Min(candidate.BandEnd - candidate.BandStart,
-                            pending.BandEnd - pending.BandStart);
-                        if (edgeDistance <= Math.Max(600, options.SmoothingHz * 3)
-                            && (overlap / Math.Max(1, smallerBand) >= 0.35
-                                || edgeDistance <= options.SmoothingHz)
+                        if (SameTransmission(candidate, pending.EdgeFrequency, pending.BandStart,
+                                pending.BandEnd, options.SmoothingHz)
                             && edgeDistance < pendingDistance)
                         {
                             bestPending = i;
@@ -511,6 +520,48 @@ internal sealed class SsbSignalDetector
                     var previous = _detections[bestTrack];
                     var previousEstimated = previous.EstimatedFrequencyHz != 0
                         ? previous.EstimatedFrequencyHz : previous.FrequencyHz;
+                    SsbEdgeConfirmation? confirmation = null;
+                    var accept = true;
+                    var sameTransmission = true;
+                    if (options.DirectionalTrackingEnabled)
+                    {
+                        sameTransmission = SameTransmission(candidate, previousEstimated,
+                            previous.BandStartFrequencyHz, previous.BandEndFrequencyHz, options.SmoothingHz);
+                        accept = sameTransmission;
+                    }
+                    if (accept && options.DirectionalTrackingEnabled && options.DirectionalTrackingStrength > 0
+                        && (estimatedCarrier - previousEstimated) * direction > Settings.DirectionalDeadbandHz)
+                    {
+                        var oldCandidate = candidates.MinBy(c => Math.Abs(c.EdgeFrequency - previousEstimated));
+                        var oldAvailable = candidates.Count > 0
+                            && Math.Abs(oldCandidate.EdgeFrequency - previousEstimated) <= Settings.RasterHz;
+                        var stronger = HasDirectionalEvidence(oldAvailable, oldCandidate.Eligible,
+                            oldCandidate.Shape, candidate.Shape, options.DirectionalTrackingStrength);
+                        if (stronger)
+                        {
+                            var pending = previous.EdgeConfirmation;
+                            confirmation = pending is not null && pending.LastUtc == previousAnalysis
+                                && Math.Abs(pending.FrequencyHz - estimatedCarrier) <= Settings.DirectionalConsistencyHz
+                                ? pending with { LastUtc = now, Count = pending.Count + 1 }
+                                : new SsbEdgeConfirmation(estimatedCarrier, now, now, 1);
+                            // Successive analyses reuse spectrum history and are not independent samples.
+                            accept = confirmation.Count >= DirectionalConfirmations(options.DirectionalTrackingStrength)
+                                && now - confirmation.FirstUtc >= TimeSpan.FromSeconds(
+                                    options.HistorySeconds * Settings.DirectionalHistoryFraction);
+                        }
+                        else
+                            accept = false;
+                    }
+                    if (!accept)
+                    {
+                        _detections[bestTrack] = previous with
+                        {
+                            LastDetectedUtc = sameTransmission ? now : previous.LastDetectedUtc,
+                            EdgeConfirmation = confirmation
+                        };
+                        matchedTracks.Add(bestTrack);
+                        continue;
+                    }
                     var estimated = previousEstimated * 0.85 + estimatedCarrier * 0.15;
                     var stable = OutputFrequency(estimated, mode);
                     _detections[bestTrack] = previous with
@@ -523,7 +574,8 @@ internal sealed class SsbSignalDetector
                         LastDetectedUtc = now,
                         BandStartFrequencyHz = candidate.BandStart,
                         BandEndFrequencyHz = candidate.BandEnd,
-                        EdgeFrequencyHz = estimated
+                        EdgeFrequencyHz = estimated,
+                        EdgeConfirmation = confirmation
                     };
                     matchedTracks.Add(bestTrack);
                 }
@@ -552,6 +604,26 @@ internal sealed class SsbSignalDetector
                 _needsReclassification = deferred;
             }
             SuppressTracks(options);
+        }
+
+        internal static int DirectionalConfirmations(int strength) =>
+            strength == 0 ? 0 : Math.Max(2, 1 + (strength + 12) / 25);
+
+        internal static double DirectionalScoreImprovement(int strength) =>
+            Settings.DirectionalMaximumScoreImprovement * strength / 100;
+
+        internal static bool HasDirectionalEvidence(bool oldAvailable, bool oldEligible,
+            double oldScore, double newScore, int strength) =>
+            oldAvailable && (!oldEligible || newScore >= oldScore + DirectionalScoreImprovement(strength));
+
+        private static bool SameTransmission(EdgeCandidate candidate, double edge, double bandStart,
+            double bandEnd, double smoothingHz)
+        {
+            var distance = Math.Abs(candidate.EdgeFrequency - edge);
+            var overlap = IntervalOverlap(candidate.BandStart, candidate.BandEnd, bandStart, bandEnd);
+            var smallerBand = Math.Min(candidate.BandEnd - candidate.BandStart, bandEnd - bandStart);
+            return distance <= Math.Max(600, smoothingHz * 3)
+                && (overlap / Math.Max(1, smallerBand) >= 0.35 || distance <= smoothingHz);
         }
 
         internal static double LeakagePenalty(double ratio, double tolerancePercent) =>
@@ -745,6 +817,10 @@ internal sealed class SsbSignalDetector
     {
         lock (_gate)
         {
+            var trackingChanged = _directionalTrackingEnabled != options.DirectionalTrackingEnabled
+                || _directionalTrackingStrength != options.DirectionalTrackingStrength;
+            _directionalTrackingEnabled = options.DirectionalTrackingEnabled;
+            _directionalTrackingStrength = options.DirectionalTrackingStrength;
             _frequencyRasterHz = options.FrequencyRasterHz;
             _carrierOffsetHz = options.CarrierOffsetHz;
             for (int i = 0; i < _detections.Count; i++)
@@ -752,7 +828,8 @@ internal sealed class SsbSignalDetector
                 var detection = _detections[i];
                 _detections[i] = detection with
                 {
-                    FrequencyHz = OutputFrequency(detection.EstimatedFrequencyHz, detection.Mode)
+                    FrequencyHz = OutputFrequency(detection.EstimatedFrequencyHz, detection.Mode),
+                    EdgeConfirmation = trackingChanged ? null : detection.EdgeConfirmation
                 };
             }
             if (now.HasValue)

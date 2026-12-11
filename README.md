@@ -222,6 +222,20 @@ These heuristic scores are not probabilities, and adjacent/overlapping signals
 or unusually broad leakage can still be ambiguous. A symmetric spectrum may
 still be misclassified as SSB; this is a known, accepted limitation.
 
+**Directional SSB carrier stabilization** is enabled by default. It limits
+inward movement of an existing marker unless the old edge loses credibility or
+the new fit is clearly better, confirmed by consecutive analyses spread over
+time relative to the history length. It does not change detection of new
+transmissions. Disable it to restore the previous tracking behavior.
+**Directional Tracking Strength** (0–100 in steps of 5, default 50) sets the
+minimum number of consistent analyses: 0 disables directional hysteresis;
+5–35 requires 2 analyses, 40–60: 3, 65–85: 4, and 90–100: 5. When the old
+edge is still eligible, the additional match-score margin rises linearly from
+0 to 0.16 on the 0–1 scale; if it is no longer eligible, a correction can
+proceed without that score advantage. At nonzero strength, confirmations must
+also span at least half the spectrum history. Changing strength clears pending
+confirmations without clearing spectrum history or existing tracks.
+
 Leakage tolerance 0% is most restrictive; at 100%, leakage ratios up to 1
 are unpenalized, while larger ratios may still be penalized. Sensitivity also
 affects the acceptance threshold. Setting asymmetry to 0 disables its dedicated

@@ -290,6 +290,12 @@ public partial class MainViewModel : ViewModelBase
     private bool _sdrSsbSuppressionEnabled = true;
 
     [ObservableProperty]
+    private bool _sdrSsbDirectionalTrackingEnabled = true;
+
+    [ObservableProperty]
+    private int _sdrSsbDirectionalTrackingStrength = 50;
+
+    [ObservableProperty]
     private int _sdrSsbMinimumSeparationHz;
 
     private static readonly int[] SsbMinimumSeparationsHz = [0, 1000, 1500, 2000, 2500, 3000];
@@ -1513,6 +1519,8 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbFrequencyRasterHz = _sdrSpectrumSettings.SsbFrequencyRasterHz;
             _sdrSsbFrequencyRasterIndex = Array.IndexOf(new[] { 50, 100, 200, 500, 1000 }, _sdrSsbFrequencyRasterHz);
             _sdrSsbSuppressionEnabled = _sdrSpectrumSettings.SsbSuppressionEnabled;
+            _sdrSsbDirectionalTrackingEnabled = _sdrSpectrumSettings.SsbDirectionalTrackingEnabled;
+            _sdrSsbDirectionalTrackingStrength = _sdrSpectrumSettings.SsbDirectionalTrackingStrength;
             _sdrSsbMinimumSeparationHz = _sdrSpectrumSettings.SsbMinimumSeparationHz;
             _sdrSsbDiagnosticViewIndex = (int)_sdrSpectrumSettings.SsbDiagnosticView;
             _tuningOsdDurationSeconds = _encoderTuningSettings.TuningOsdDurationSeconds;
@@ -1874,6 +1882,8 @@ public partial class MainViewModel : ViewModelBase
             SdrSsbFrequencyRasterHz = rasters[value];
     }
     partial void OnSdrSsbSuppressionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbDirectionalTrackingEnabledChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbDirectionalTrackingStrengthChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbMinimumSeparationHzChanged(int value)
     {
         OnPropertyChanged(nameof(SdrSsbMinimumSeparationIndex));
@@ -1897,6 +1907,8 @@ public partial class MainViewModel : ViewModelBase
         SdrSsbFrequencyRasterHz = 100;
         SdrSsbFrequencyRasterIndex = 1;
         SdrSsbSuppressionEnabled = true;
+        SdrSsbDirectionalTrackingEnabled = true;
+        SdrSsbDirectionalTrackingStrength = 50;
         SdrSsbMinimumSeparationHz = 0;
         SdrSsbDiagnosticViewIndex = (int)SsbDiagnosticView.MatchScore;
     }
@@ -1936,6 +1948,8 @@ public partial class MainViewModel : ViewModelBase
             SsbCarrierOffsetHz = SdrSsbCarrierOffsetHz,
             SsbFrequencyRasterHz = SdrSsbFrequencyRasterHz,
             SsbSuppressionEnabled = SdrSsbSuppressionEnabled,
+            SsbDirectionalTrackingEnabled = SdrSsbDirectionalTrackingEnabled,
+            SsbDirectionalTrackingStrength = SdrSsbDirectionalTrackingStrength,
             SsbMinimumSeparationHz = SdrSsbMinimumSeparationHz,
             SsbDiagnosticView = (SsbDiagnosticView)SdrSsbDiagnosticViewIndex
         };

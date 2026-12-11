@@ -7446,9 +7446,19 @@ if (args.Contains("--sdr-settings-only"))
         && (double)oldSettings.GetType().GetProperty("SsbLeakageTolerancePercent")!.GetValue(oldSettings)! == 60
         && (double)oldSettings.GetType().GetProperty("SsbCarrierOffsetHz")!.GetValue(oldSettings)! == 0
         && (bool)oldSettings.GetType().GetProperty("SsbSuppressionEnabled")!.GetValue(oldSettings)!
+        && (bool)oldSettings.GetType().GetProperty("SsbDirectionalTrackingEnabled")!.GetValue(oldSettings)!
+        && (int)oldSettings.GetType().GetProperty("SsbDirectionalTrackingStrength")!.GetValue(oldSettings)! == 50
         && (int)oldSettings.GetType().GetProperty("SsbMinimumSeparationHz")!.GetValue(oldSettings)! == 0
         && oldSettings.GetType().GetProperty("SsbDiagnosticView")!.GetValue(oldSettings)!.ToString() == "MatchScore",
         "Existing SDR settings did not retain the default SSB detection settings.");
+    foreach (var invalidStrength in new[] { -1, 101 })
+    {
+        File.WriteAllText(settingsPath, $"{{\"Enabled\":true,\"SsbDirectionalTrackingStrength\":{invalidStrength}}}");
+        var invalidSettings = storeType.GetMethod("Load")!.Invoke(store, null)!;
+        Assert(!(bool)invalidSettings.GetType().GetProperty("Enabled")!.GetValue(invalidSettings)!
+            && (int)invalidSettings.GetType().GetProperty("SsbDirectionalTrackingStrength")!.GetValue(invalidSettings)! == 50,
+            "Out-of-range directional strength was accepted from settings.");
+    }
     typeof(MainViewModel).GetField("_sdrSpectrumSettingsStore", PrivateInstance)!
         .SetValue(model, store);
     var window = new SettingsWindow(model);
@@ -7485,6 +7495,12 @@ if (args.Contains("--sdr-settings-only"))
             Assert(Equals(GetSdrView().FindControl<CheckBox>("SdrSsbDiagnosticsCheckBox")!.Content,
                 languageIndex == 0 ? "Wykres diagnostyczny SSB" : "SSB diagnostic graph"),
                 "The SSB diagnostic setting is not localized.");
+            Assert(Equals(GetSdrView().FindControl<CheckBox>("SdrSsbDirectionalTrackingEnabledCheckBox")!.Content,
+                languageIndex == 0 ? "Kierunkowa stabilizacja nośnej SSB" : "Directional SSB carrier stabilization"),
+                "The directional tracking setting is not localized.");
+            Assert(GetSdrView().FindControl<TextBlock>("SdrSsbDirectionalTrackingStrengthLabel")!.Text
+                == (languageIndex == 0 ? "Siła stabilizacji kierunkowej" : "Directional Tracking Strength"),
+                "The directional tracking strength setting is not localized.");
         }
 
         var sdr = GetSdrView();
@@ -7506,6 +7522,15 @@ if (args.Contains("--sdr-settings-only"))
         sdr.FindControl<NumericUpDown>("SdrSsbCarrierOffsetInput")!.Value = 425m;
         sdr.FindControl<ComboBox>("SdrSsbMinimumSeparationInput")!.SelectedIndex = 3;
         sdr.FindControl<CheckBox>("SdrSsbSuppressionEnabledCheckBox")!.IsChecked = false;
+        var strengthInput = sdr.FindControl<Slider>("SdrSsbDirectionalTrackingStrengthInput")!;
+        Assert(strengthInput.Minimum == 0 && strengthInput.Maximum == 100 && strengthInput.TickFrequency == 5
+            && strengthInput.IsSnapToTickEnabled && strengthInput.SmallChange == 5 && strengthInput.LargeChange == 5
+            && strengthInput.Value == 50 && strengthInput.IsEffectivelyEnabled,
+            "The directional strength control has incorrect bounds, step, default or enabled state.");
+        strengthInput.Value = 75;
+        sdr.FindControl<CheckBox>("SdrSsbDirectionalTrackingEnabledCheckBox")!.IsChecked = false;
+        Dispatcher.UIThread.RunJobs();
+        Assert(!strengthInput.IsEffectivelyEnabled, "Directional strength remained enabled when tracking was disabled.");
         sdr.FindControl<ComboBox>("SdrSsbDiagnosticViewInput")!.SelectedIndex = 1;
         enabled.IsChecked = !model.SdrSpectrumEnabled;
         absoluteScale.IsChecked = !model.SdrAbsoluteFrequencyScale;
@@ -7525,7 +7550,9 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrSsbMaximumBandwidthHz == 3200 && model.SdrSsbSmoothingHz == 400
             && model.SdrSsbMinimumEdgeProminenceDb == 4.5 && model.SdrSsbRequiredAsymmetryDb == 3
             && model.SdrSsbLeakageTolerancePercent == 75 && model.SdrSsbCarrierOffsetHz == 425
-            && !model.SdrSsbSuppressionEnabled && model.SdrSsbMinimumSeparationHz == 2000
+            && !model.SdrSsbSuppressionEnabled && !model.SdrSsbDirectionalTrackingEnabled
+            && model.SdrSsbDirectionalTrackingStrength == 75
+            && model.SdrSsbMinimumSeparationHz == 2000
             && model.SdrSsbDiagnosticViewIndex == 1,
             "The moved SDR controls lost their two-way settings bindings.");
         using (var saved = JsonDocument.Parse(File.ReadAllText(settingsPath)))
@@ -7543,6 +7570,8 @@ if (args.Contains("--sdr-settings-only"))
                 && saved.RootElement.GetProperty("SsbLeakageTolerancePercent").GetDouble() == 75
                 && saved.RootElement.GetProperty("SsbCarrierOffsetHz").GetDouble() == 425
                 && !saved.RootElement.GetProperty("SsbSuppressionEnabled").GetBoolean()
+                && !saved.RootElement.GetProperty("SsbDirectionalTrackingEnabled").GetBoolean()
+                && saved.RootElement.GetProperty("SsbDirectionalTrackingStrength").GetInt32() == 75
                 && saved.RootElement.GetProperty("SsbMinimumSeparationHz").GetInt32() == 2000
                 && saved.RootElement.GetProperty("SsbDiagnosticView").GetInt32() == 1,
                 "SSB detection settings were not persisted.");
@@ -7561,6 +7590,8 @@ if (args.Contains("--sdr-settings-only"))
             && (double)loadedSettings.GetType().GetProperty("SsbLeakageTolerancePercent")!.GetValue(loadedSettings)! == 75
             && (double)loadedSettings.GetType().GetProperty("SsbCarrierOffsetHz")!.GetValue(loadedSettings)! == 425
             && !(bool)loadedSettings.GetType().GetProperty("SsbSuppressionEnabled")!.GetValue(loadedSettings)!
+            && !(bool)loadedSettings.GetType().GetProperty("SsbDirectionalTrackingEnabled")!.GetValue(loadedSettings)!
+            && (int)loadedSettings.GetType().GetProperty("SsbDirectionalTrackingStrength")!.GetValue(loadedSettings)! == 75
             && (int)loadedSettings.GetType().GetProperty("SsbMinimumSeparationHz")!.GetValue(loadedSettings)! == 2000
             && loadedSettings.GetType().GetProperty("SsbDiagnosticView")!.GetValue(loadedSettings)!.ToString() == "Gradient",
             "SSB detection settings were not restored.");
@@ -7570,7 +7601,9 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrSsbMaximumBandwidthHz == 3500 && model.SdrSsbSmoothingHz == 200
             && model.SdrSsbMinimumEdgeProminenceDb == 3 && model.SdrSsbRequiredAsymmetryDb == 2
             && model.SdrSsbLeakageTolerancePercent == 60 && model.SdrSsbCarrierOffsetHz == 0
-            && model.SdrSsbSuppressionEnabled && model.SdrSsbMinimumSeparationHz == 0
+            && model.SdrSsbSuppressionEnabled && model.SdrSsbDirectionalTrackingEnabled
+            && model.SdrSsbDirectionalTrackingStrength == 50 && strengthInput.IsEffectivelyEnabled
+            && model.SdrSsbMinimumSeparationHz == 0
             && model.SdrSsbDiagnosticViewIndex == 2 && model.SdrSsbHistorySeconds == 3
             && model.SdrSsbHoldSeconds == 5 && model.SdrSsbAggregationIndex == 2
             && model.SdrSsbDetectionSensitivity == 50,

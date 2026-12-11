@@ -242,6 +242,20 @@ prawdopodobieństwem, a sąsiednie/nakładające się stacje oraz szerokie przec
 mogą pozostać niejednoznaczne. Symetryczne widmo może mimo to zostać błędnie
 zaklasyfikowane jako SSB; jest to znane i zaakceptowane ograniczenie.
 
+Domyślnie włączona **Kierunkowa stabilizacja nośnej SSB** ogranicza przesuwanie
+istniejącego znacznika w głąb pasma: w tym kierunku wymaga wyraźnie lepszego
+dopasowania lub utraty wiarygodności starej krawędzi oraz kolejnych zgodnych
+analiz rozłożonych w czasie względem długości historii. Nie zmienia wykrywania
+nowych transmisji. Wyłączenie przywraca wcześniejsze śledzenie.
+**Siła stabilizacji kierunkowej** (0–100, krok 5, domyślnie 50) określa
+minimalną liczbę zgodnych analiz: 0 wyłącza histerezę kierunkową, 5–35
+wymaga 2 analiz, 40–60: 3, 65–85: 4, a 90–100: 5. Przy wiarygodnej starej
+krawędzi wymagany dodatkowy margines dopasowania rośnie liniowo od 0 do 0,16
+na skali wyniku 0–1. Gdy stara krawędź przestaje spełniać kryteria, możliwa
+jest korekta bez tej przewagi wyniku. Dla sił większych od zera potwierdzenia
+muszą też obejmować co najmniej połowę długości historii widma. Zmiana siły
+kasuje oczekujące potwierdzenia, ale zachowuje historię i istniejące ślady.
+
 Tolerancja przecieku 0% jest najbardziej restrykcyjna; przy 100% ilorazy do 1
 nie są karane, a większy przeciek nadal może być karany. Próg akceptacji zależy
 również od czułości. Asymetria 0 wyłącza jej progi i udział w wyniku dopasowania.

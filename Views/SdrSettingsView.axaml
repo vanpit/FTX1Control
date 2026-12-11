@@ -119,6 +119,18 @@
             <TextBlock Text="{DynamicResource SsbFrequencyRasterHint}" TextWrapping="Wrap" Classes="settings-hint" />
             <CheckBox x:Name="SdrSsbSuppressionEnabledCheckBox" Content="{DynamicResource SsbSuppressionEnabled}"
                       IsChecked="{Binding SdrSsbSuppressionEnabled, Mode=TwoWay}" />
+            <CheckBox x:Name="SdrSsbDirectionalTrackingEnabledCheckBox" Content="{DynamicResource SsbDirectionalTrackingEnabled}"
+                      IsChecked="{Binding SdrSsbDirectionalTrackingEnabled, Mode=TwoWay}" />
+            <StackPanel Spacing="3" IsEnabled="{Binding SdrSsbDirectionalTrackingEnabled}">
+                <Grid ColumnDefinitions="*,60" ColumnSpacing="8">
+                    <TextBlock x:Name="SdrSsbDirectionalTrackingStrengthLabel" Text="{DynamicResource SsbDirectionalTrackingStrength}"
+                               VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <TextBlock Grid.Column="1" Text="{Binding SdrSsbDirectionalTrackingStrength}" TextAlignment="Right" />
+                </Grid>
+                <Slider x:Name="SdrSsbDirectionalTrackingStrengthInput" Minimum="0" Maximum="100"
+                        TickFrequency="5" IsSnapToTickEnabled="True" SmallChange="5" LargeChange="5"
+                        Value="{Binding SdrSsbDirectionalTrackingStrength, Mode=TwoWay}" />
+            </StackPanel>
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                 <TextBlock Text="{DynamicResource SsbMinimumSeparation}" VerticalAlignment="Center" />
                 <ComboBox x:Name="SdrSsbMinimumSeparationInput" Grid.Column="1" HorizontalAlignment="Stretch"

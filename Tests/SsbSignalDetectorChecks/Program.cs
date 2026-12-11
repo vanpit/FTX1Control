@@ -198,6 +198,8 @@ static void StabilizationParameters()
     var legacyOptions = JsonSerializer.Deserialize<SsbDetectorOptions>(
         "{\"Aggregation\":2,\"Algorithm\":0,\"CarrierOffsetHz\":300}")!;
     Require(legacyOptions.CarrierOffsetHz == 300 && legacyOptions.SuppressionEnabled
+        && legacyOptions.DirectionalTrackingEnabled
+        && legacyOptions.DirectionalTrackingStrength == 50
         && legacyOptions.MinimumSeparationHz == 0, "legacy recorded options were not preserved");
     Require(SsbSignalDetector.CandidateWidths(2500, 3200).SequenceEqual(new double[] { 2500, 2750, 3000, 3200 }),
         "non-aligned maximum bandwidth was omitted");
@@ -439,6 +441,315 @@ static void StabilizationSuppressionAndSeek()
         Near(separate, signal.Carrier, 400);
 }
 
+static void StabilizationDirectionalTracking()
+{
+    foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+    {
+        var direction = mode == SsbMode.Usb ? 1 : -1;
+        var options = new SsbDetectorOptions(HistorySeconds: 0.5, HoldSeconds: 1,
+            FrequencyRasterHz: 50, CarrierOffsetHz: 400);
+        var stable = new SsbSignalDetector();
+        var legacy = new SsbSignalDetector();
+        var original = new Signal(14_200_000, mode, Level: 22);
+        var inward = original with { Carrier = original.Carrier + direction * 500 };
+        Feed(stable, mode, 0, 20, t => Frame(t, original), options: options);
+        Feed(legacy, mode, 0, 20, t => Frame(t, original),
+            options: options with { DirectionalTrackingEnabled = false });
+        var before = stable.GetSnapshot().Single();
+        for (int t = 21; t <= 23; t++)
+        {
+            stable.Process(Frame(t, inward), mode, 50, Epoch().AddMilliseconds(250 * t), options, true);
+            legacy.Process(Frame(t, inward), mode, 50, Epoch().AddMilliseconds(250 * t),
+                options with { DirectionalTrackingEnabled = false }, true);
+        }
+        var after = stable.GetSnapshot().Single();
+        var legacyAfter = legacy.GetSnapshot().Single();
+        Require(after.FirstDetectedUtc == before.FirstDetectedUtc
+            && after.LastActivityUtc > before.LastActivityUtc
+            && after.EdgeConfirmation is not null
+            && Math.Abs(after.EstimatedFrequencyHz - before.EstimatedFrequencyHz) < 1
+            && Math.Abs(legacyAfter.EstimatedFrequencyHz - before.EstimatedFrequencyHz) > 10,
+            $"{mode} transient inward edge was not held while legacy tracking moved: "
+            + $"{before.EstimatedFrequencyHz:F1} -> {after.EstimatedFrequencyHz:F1}, legacy {legacyAfter.EstimatedFrequencyHz:F1}");
+        Feed(stable, mode, 24, 40, t => Frame(t, inward), options: options);
+        var corrected = stable.GetSnapshot().Single();
+        Require((corrected.EstimatedFrequencyHz - before.EstimatedFrequencyHz) * direction > 100
+            && corrected.FirstDetectedUtc == before.FirstDetectedUtc,
+            $"{mode} sustained inward change did not correct the existing track: {corrected.EstimatedFrequencyHz:F1}");
+
+        var interrupted = new SsbSignalDetector();
+        Feed(interrupted, mode, 0, 20, t => Frame(t, original), options: options);
+        Feed(interrupted, mode, 21, 23, t => Frame(t, inward), options: options);
+        Require(interrupted.GetSnapshot().Single().EdgeConfirmation is not null,
+            $"{mode} did not start an inward confirmation");
+        Feed(interrupted, mode, 24, 30, t => Frame(t, original), options: options);
+        var resetBefore = interrupted.GetSnapshot().Single();
+        Feed(interrupted, mode, 31, 33, t => Frame(t, inward), options: options);
+        var resetAfter = interrupted.GetSnapshot().Single();
+        Require(resetAfter.EdgeConfirmation is not null
+            && Math.Abs(resetAfter.EstimatedFrequencyHz - resetBefore.EstimatedFrequencyHz) < 1,
+            $"{mode} reused interrupted confirmations");
+        var disabled = options with { DirectionalTrackingEnabled = false };
+        interrupted.ConfigureOutput(disabled);
+        Require(interrupted.GetSnapshot().Single().EdgeConfirmation is null,
+            $"{mode} disabling stabilization retained pending evidence");
+        Feed(interrupted, mode, 34, 34, t => Frame(t, inward), options: disabled);
+        Require((interrupted.GetSnapshot().Single().EstimatedFrequencyHz - resetAfter.EstimatedFrequencyHz) * direction > 10,
+            $"{mode} disabling stabilization did not immediately restore legacy tracking");
+
+        var outward = original with { Carrier = original.Carrier - direction * 500 };
+        var preferred = new SsbSignalDetector();
+        Feed(preferred, mode, 0, 20, t => Frame(t, original), options: options);
+        var first = preferred.GetSnapshot().Single();
+        Feed(preferred, mode, 21, 23, t => Frame(t, outward), options: options);
+        var moved = preferred.GetSnapshot().Single();
+        Require((moved.EstimatedFrequencyHz - first.EstimatedFrequencyHz) * direction < -10,
+            $"{mode} preferred correction was unexpectedly delayed: {first.EstimatedFrequencyHz:F1} -> {moved.EstimatedFrequencyHz:F1}");
+
+        var noDrift = new SsbSignalDetector();
+        Feed(noDrift, mode, 0, 20, t => Frame(t, original), options: options);
+        var initial = noDrift.GetSnapshot().Single();
+        Feed(noDrift, mode, 21, 100, t => Frame(t, original), options: options);
+        var final = noDrift.GetSnapshot().Single();
+        Require(Math.Abs(final.EstimatedFrequencyHz - initial.EstimatedFrequencyHz) <= 150
+            && final.FirstDetectedUtc == initial.FirstDetectedUtc,
+            $"{mode} stationary transmission drifted outward: {initial.EstimatedFrequencyHz:F1} -> {final.EstimatedFrequencyHz:F1}");
+        Require(final.FrequencyHz == SsbSignalDetector.RoundAbsoluteFrequency(final.EstimatedFrequencyHz
+            + (mode == SsbMode.Usb ? -options.CarrierOffsetHz : options.CarrierOffsetHz), options.FrequencyRasterHz),
+            $"{mode} tracking did not precede the output offset and raster");
+
+        var distant = new SsbSignalDetector();
+        Feed(distant, mode, 0, 20, t => Frame(t, original), options: options);
+        var distantBefore = distant.GetSnapshot().Single();
+        var farOutward = original with { Carrier = original.Carrier - direction * 1400 };
+        Feed(distant, mode, 21, 25, t => Frame(t, farOutward), options: options, diagnostics: true);
+        var distantAfter = distant.GetSnapshot().Single();
+        Require(distant.GetProfile()!.Edges!.Any(e => e.Accepted
+                && (e.EdgeFrequencyHz - distantBefore.EstimatedFrequencyHz) * direction < -1000)
+            && Math.Abs(distantAfter.EstimatedFrequencyHz - distantBefore.EstimatedFrequencyHz) < 1
+            && distantAfter.FirstDetectedUtc == distantBefore.FirstDetectedUtc,
+            $"{mode} NMS proximity alone allowed an unrelated outward jump");
+
+        var overlap = new SsbSignalDetector();
+        var longHistory = options with { HistorySeconds = 3, HoldSeconds = 5 };
+        Feed(overlap, mode, 0, 30, t => Frame(t, original), options: longHistory);
+        var historyBefore = overlap.GetSnapshot().Single();
+        var sawOverlappingConfirmations = false;
+        for (int t = 31; t <= 54; t++)
+        {
+            overlap.Process(Frame(t, inward), mode, 50, Epoch().AddMilliseconds(250 * t), longHistory);
+            var current = overlap.GetSnapshot().Single();
+            if (current.EdgeConfirmation is { Count: >= 3 } pending
+                && pending.LastUtc - pending.FirstUtc < TimeSpan.FromSeconds(1.5))
+            {
+                sawOverlappingConfirmations = true;
+                Require(Math.Abs(current.EstimatedFrequencyHz - historyBefore.EstimatedFrequencyHz) < 1,
+                    $"{mode} overlapping history was counted as independent confirmation");
+            }
+        }
+        Require(sawOverlappingConfirmations
+            && (overlap.GetSnapshot().Single().EstimatedFrequencyHz - historyBefore.EstimatedFrequencyHz) * direction > 50,
+            $"{mode} did not confirm a persistent change after the history-aware delay");
+
+        var competingEdge = new SsbSignalDetector();
+        Feed(competingEdge, mode, 0, 20, t => Frame(t, original), options: options);
+        var heldBefore = competingEdge.GetSnapshot().Single();
+        var innerPeak = inward with { Level = 28 };
+        Feed(competingEdge, mode, 21, 40, t => Frame(t, original, innerPeak), options: options, diagnostics: true);
+        var heldAfter = competingEdge.GetSnapshot().Single();
+        var profile = competingEdge.GetProfile()!;
+        var oldFit = profile.Points.MinBy(p => Math.Abs(p.FrequencyHz - heldBefore.EstimatedFrequencyHz));
+        var chosen = profile.Edges!.Where(e => e.Accepted).OrderBy(e => Math.Abs(e.EdgeFrequencyHz - heldBefore.EstimatedFrequencyHz))
+            .First();
+        Require(oldFit.Eligible && (chosen.EdgeFrequencyHz - heldBefore.EstimatedFrequencyHz) * direction > 100
+            && Math.Abs(heldAfter.EstimatedFrequencyHz - heldBefore.EstimatedFrequencyHz) < 10
+            && heldAfter.FirstDetectedUtc == heldBefore.FirstDetectedUtc
+            && heldAfter.LastActivityUtc > heldBefore.LastActivityUtc,
+            $"{mode} credible edge was not retained during an interior maximum: "
+            + $"old={heldBefore.EstimatedFrequencyHz:F1}, new={heldAfter.EstimatedFrequencyHz:F1}, "
+            + $"old fit={oldFit.Eligible}/{oldFit.Shape:F2}, peak={chosen.EdgeFrequencyHz:F0}/{chosen.Score:F2}");
+
+        var neighbors = new SsbSignalDetector();
+        var other = original with { Carrier = original.Carrier + direction * 6000, Level = 18 };
+        Feed(neighbors, mode, 0, 20, t => Frame(t, original, other), options: options);
+        var originalTrack = Near(neighbors, original.Carrier, 1000);
+        Feed(neighbors, mode, 21, 40, t => Frame(t, original, innerPeak, other), options: options, diagnostics: true);
+        var targets = neighbors.GetSnapshot();
+        Require(targets.Count == 2 && Near(neighbors, original.Carrier, 1000).FirstDetectedUtc == originalTrack.FirstDetectedUtc,
+            $"{mode} NMS lost or duplicated a track while rejecting an interior edge");
+        var left = targets[0].FrequencyHz;
+        var right = targets[1].FrequencyHz;
+        var modeCode = mode == SsbMode.Usb ? '2' : '1';
+        Require(SsbDetectionWorker.FindNext(targets, left, true, modeCode, options.FrequencyRasterHz) == right
+            && SsbDetectionWorker.FindNext(targets, right, false, modeCode, options.FrequencyRasterHz) == left,
+            $"{mode} SEEK did not navigate both stabilized neighboring transmissions");
+    }
+}
+
+static void StabilizationDirectionalStrength()
+{
+    foreach (var invalid in new[] { -1, 101 })
+    {
+        var rejected = false;
+        try
+        {
+            new SsbSignalDetector().Process(Frame(0), SsbMode.Usb, 50, Epoch(),
+                new SsbDetectorOptions(DirectionalTrackingStrength: invalid));
+        }
+        catch (ArgumentOutOfRangeException) { rejected = true; }
+        Require(rejected, $"out-of-range directional strength {invalid} was accepted");
+    }
+    var levels = new (int Strength, int Confirmations, double Margin)[]
+    {
+        (0, 0, 0), (25, 2, 0.04), (50, 3, 0.08), (75, 4, 0.12), (100, 5, 0.16)
+    };
+    foreach (var (strength, confirmations, margin) in levels)
+    {
+        Require(SsbSignalDetector.DirectionalConfirmations(strength) == confirmations
+            && Math.Abs(SsbSignalDetector.DirectionalScoreImprovement(strength) - margin) < 1e-10,
+            $"incorrect directional characteristic at {strength}");
+        if (strength > 0)
+        {
+            Require(!SsbSignalDetector.HasDirectionalEvidence(true, true, 0.5, 0.5 + margin - 0.001, strength)
+                && SsbSignalDetector.HasDirectionalEvidence(true, true, 0.5, 0.5 + margin + 0.001, strength)
+                && SsbSignalDetector.HasDirectionalEvidence(true, false, 0.9, 0.5, strength)
+                && !SsbSignalDetector.HasDirectionalEvidence(false, false, 0.9, 0.5, strength),
+                $"incorrect directional evidence at {strength}");
+        }
+    }
+    for (int strength = 5; strength <= 100; strength += 5)
+        Require(SsbSignalDetector.DirectionalConfirmations(strength) >= SsbSignalDetector.DirectionalConfirmations(strength - 5)
+            && SsbSignalDetector.DirectionalScoreImprovement(strength) > SsbSignalDetector.DirectionalScoreImprovement(strength - 5),
+            $"directional characteristic is not monotonic at {strength}");
+
+    using (var worker = new SsbDetectionWorker())
+    {
+        var detector = (SsbSignalDetector)typeof(SsbDetectionWorker)
+            .GetField("_detector", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(worker)!;
+        var tracks = (List<SsbDetection>)typeof(SsbSignalDetector)
+            .GetField("_detections", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(detector)!;
+        tracks.Add(new SsbDetection(14_200_000, SsbMode.Usb, 0.8, 10, 2500, Epoch(), Epoch())
+        {
+            EstimatedFrequencyHz = 14_200_000, EdgeFrequencyHz = 14_200_000, LastActivityUtc = Epoch()
+        });
+        worker.ConfigureDetector(new SsbDetectorOptions(DirectionalTrackingStrength: 100), false);
+        Require(detector.GetSnapshot().Count == 1,
+            "changing only strength expired a track during worker reconfiguration");
+    }
+
+    foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+    {
+        var direction = mode == SsbMode.Usb ? 1 : -1;
+        var original = new Signal(14_200_000, mode, Level: 22);
+        var inward = original with { Carrier = original.Carrier + direction * 500 };
+        var outward = original with { Carrier = original.Carrier - direction * 500 };
+        var options = new SsbDetectorOptions(HistorySeconds: 0.5, HoldSeconds: 1);
+        double? preferredFrequency = null;
+        SsbDiagnosticProfile? firstProfile = null;
+        foreach (var (strength, confirmations, _) in levels)
+        {
+            var config = options with { DirectionalTrackingStrength = strength };
+            var detector = new SsbSignalDetector();
+            Feed(detector, mode, 0, 3, t => Frame(t, original), options: config, diagnostics: true);
+            var profile = detector.GetProfile()!;
+            firstProfile ??= profile;
+            Require(profile.Points.SequenceEqual(firstProfile.Points)
+                && profile.Edges!.SequenceEqual(firstProfile.Edges!),
+                $"{mode} strength changed classification or NMS for a new transmission");
+            Feed(detector, mode, 4, 20, t => Frame(t, original), options: config);
+            var before = detector.GetSnapshot().Single();
+            SsbDetection? firstCorrection = null;
+            for (int t = 21; t <= 40; t++)
+            {
+                detector.Process(Frame(t, inward), mode, 50, Epoch().AddMilliseconds(250 * t), config);
+                var current = detector.GetSnapshot().Single();
+                if ((current.EstimatedFrequencyHz - before.EstimatedFrequencyHz) * direction > 1)
+                {
+                    firstCorrection = current;
+                    break;
+                }
+            }
+            Require(firstCorrection is not null && firstCorrection.FirstDetectedUtc == before.FirstDetectedUtc
+                && (strength == 0 ? firstCorrection.EdgeConfirmation is null
+                    : firstCorrection.EdgeConfirmation?.Count == confirmations),
+                $"{mode} strength {strength} did not accept sustained inward correction after {confirmations} confirmations: "
+                + $"{firstCorrection?.EdgeConfirmation?.Count}");
+
+            var preferred = new SsbSignalDetector();
+            Feed(preferred, mode, 0, 20, t => Frame(t, original), options: options);
+            Feed(preferred, mode, 21, 22, t => Frame(t, outward), options: options);
+            var beforePreferred = preferred.GetSnapshot().Single();
+            Feed(preferred, mode, 23, 23, t => Frame(t, outward), options: config);
+            var preferredTrack = preferred.GetSnapshot().Single();
+            preferredFrequency ??= preferredTrack.EstimatedFrequencyHz;
+            Require((preferredTrack.EstimatedFrequencyHz - beforePreferred.EstimatedFrequencyHz) * direction < -1
+                && Math.Abs(preferredTrack.EstimatedFrequencyHz - preferredFrequency.Value) < 0.001,
+                $"{mode} preferred correction changed with strength {strength}");
+        }
+
+        var zero = new SsbSignalDetector();
+        var disabled = new SsbSignalDetector();
+        var zeroOptions = options with { DirectionalTrackingStrength = 0 };
+        var disabledOptions = options with { DirectionalTrackingEnabled = false };
+        Feed(zero, mode, 0, 20, t => Frame(t, original), options: zeroOptions);
+        Feed(disabled, mode, 0, 20, t => Frame(t, original), options: disabledOptions);
+        Feed(zero, mode, 21, 30, t => Frame(t, inward), options: zeroOptions);
+        Feed(disabled, mode, 21, 30, t => Frame(t, inward), options: disabledOptions);
+        Require(Math.Abs(zero.GetSnapshot().Single().EstimatedFrequencyHz
+            - disabled.GetSnapshot().Single().EstimatedFrequencyHz) < 0.001,
+            $"{mode} zero strength retained directional hysteresis");
+
+        var zeroDrift = new SsbSignalDetector();
+        Feed(zeroDrift, mode, 0, 20, t => Frame(t, original), options: zeroOptions);
+        var zeroBefore = zeroDrift.GetSnapshot().Single();
+        var farOutward = original with { Carrier = original.Carrier - direction * 1400 };
+        Feed(zeroDrift, mode, 21, 25, t => Frame(t, farOutward), options: zeroOptions, diagnostics: true);
+        Require(zeroDrift.GetProfile()!.Edges!.Any(e => e.Accepted
+                && (e.EdgeFrequencyHz - zeroBefore.EstimatedFrequencyHz) * direction < -1000)
+            && Math.Abs(zeroDrift.GetSnapshot().Single().EstimatedFrequencyHz - zeroBefore.EstimatedFrequencyHz) < 100,
+            $"{mode} zero strength disabled protection against an unrelated outward jump: "
+            + $"{zeroBefore.EstimatedFrequencyHz:F1} -> {zeroDrift.GetSnapshot().Single().EstimatedFrequencyHz:F1}; "
+            + string.Join(", ", zeroDrift.GetProfile()!.Edges!.Where(e => e.Accepted).Select(e => e.EdgeFrequencyHz)));
+
+        var weaker = new SsbSignalDetector();
+        var strongerMargin = new SsbSignalDetector();
+        Feed(weaker, mode, 0, 20, t => Frame(t, original), options: options);
+        Feed(strongerMargin, mode, 0, 20, t => Frame(t, original), options: options);
+        var credibleEdge = weaker.GetSnapshot().Single();
+        var innerPeak = inward with { Level = 28 };
+        Feed(weaker, mode, 21, 40, t => Frame(t, original, innerPeak),
+            options: options with { DirectionalTrackingStrength = 25 });
+        Feed(strongerMargin, mode, 21, 40, t => Frame(t, original, innerPeak),
+            options: options with { DirectionalTrackingStrength = 100 });
+        Require((weaker.GetSnapshot().Single().EstimatedFrequencyHz - credibleEdge.EstimatedFrequencyHz) * direction > 10
+            && Math.Abs(strongerMargin.GetSnapshot().Single().EstimatedFrequencyHz - credibleEdge.EstimatedFrequencyHz) < 1,
+            $"{mode} score margin did not affect a competing credible edge");
+
+        var live = new SsbSignalDetector();
+        Feed(live, mode, 0, 20, t => Frame(t, original), options: options);
+        Feed(live, mode, 21, 23, t => Frame(t, inward), options: options);
+        var pending = live.GetSnapshot().Single();
+        Require(pending.EdgeConfirmation is not null, $"{mode} did not prepare pending evidence");
+        var history = (System.Collections.IList)typeof(SsbSignalDetector)
+            .GetField("_history", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(live)!;
+        var firstSample = history[0];
+        var count = history.Count;
+        var stronger = options with { DirectionalTrackingStrength = 100 };
+        live.ConfigureOutput(stronger);
+        var held = live.GetSnapshot().Single();
+        Require(held.EdgeConfirmation is null && held.EstimatedFrequencyHz == pending.EstimatedFrequencyHz
+            && held.FrequencyHz == pending.FrequencyHz && held.FirstDetectedUtc == pending.FirstDetectedUtc
+            && history.Count == count && ReferenceEquals(history[0], firstSample),
+            $"{mode} strength change reset track or spectrum history");
+        Feed(live, mode, 24, 24, t => Frame(t, inward), options: stronger);
+        var resumed = live.GetSnapshot().Single();
+        Require(resumed.FirstDetectedUtc == pending.FirstDetectedUtc
+            && resumed.EstimatedFrequencyHz == pending.EstimatedFrequencyHz
+            && resumed.EdgeConfirmation?.Count == 1,
+            $"{mode} strength change reused confirmations or reclassified the track");
+    }
+}
+
 var tests = new (string Name, Action Run)[]
 {
     ("USB and API", UsbAndApi),
@@ -456,6 +767,8 @@ var tests = new (string Name, Action Run)[]
     ("stabilization parameters", StabilizationParameters),
     ("stabilization history and activity", StabilizationHistoryAndActivity),
     ("stabilization suppression and SEEK", StabilizationSuppressionAndSeek),
+    ("stabilization directional tracking", StabilizationDirectionalTracking),
+    ("stabilization directional strength", StabilizationDirectionalStrength),
     ("stabilization worker configuration", StabilizationWorker),
     ("edge and shape algorithm", EdgeShapeAlgorithm),
     ("symmetric LSB", SymmetricLsb),

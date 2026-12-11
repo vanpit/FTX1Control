@@ -66,10 +66,11 @@ internal sealed class SsbDetectionWorker : IDisposable
                 return;
             if (_options != options)
             {
+                var strengthOnly = _options with { DirectionalTrackingStrength = options.DirectionalTrackingStrength } == options;
                 _options = options;
                 _settingsRevision++;
                 _profile = null;
-                _detector.ConfigureOutput(options, DateTime.UtcNow);
+                _detector.ConfigureOutput(options, strengthOnly ? null : DateTime.UtcNow);
                 if (_workerGeneration == _generation)
                     _snapshot = _detector.GetSnapshot();
             }

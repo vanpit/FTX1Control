@@ -90,6 +90,8 @@ public static class LanguageService
         ("SsbFrequencyRaster", "Raster częstotliwości SSB", "SSB Frequency Grid"),
         ("SsbFrequencyRasterHint", "Zaokrągla wyświetlaną i strojoną częstotliwość nośnej; nie zmienia kroku wyszukiwania DSP 100 Hz.", "Rounds the displayed and tuning carrier frequency; it does not change the 100 Hz DSP search step."),
         ("SsbSuppressionEnabled", "Eliminacja blisko położonych detekcji", "Suppress nearby detections"),
+        ("SsbDirectionalTrackingEnabled", "Kierunkowa stabilizacja nośnej SSB", "Directional SSB carrier stabilization"),
+        ("SsbDirectionalTrackingStrength", "Siła stabilizacji kierunkowej", "Directional Tracking Strength"),
         ("SsbMinimumSeparation", "Minimalna separacja detekcji SSB (Hz)", "Minimum SSB detection separation (Hz)"),
         ("SsbMinimumSeparationAuto", "Automatycznie", "Auto"),
         ("SsbMinimumSeparationHint", "Automatycznie używa minimalnej szerokości nominalnej. Większy odstęp może ukryć sąsiednie stacje; mniejszy może pozostawić duplikaty. Odstęp ma znaczenie tylko przy włączonym tłumieniu.", "Auto uses the minimum nominal bandwidth. A larger separation can hide neighboring stations; a smaller one can leave duplicates. Separation applies only when suppression is enabled."),
