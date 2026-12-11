@@ -381,6 +381,160 @@ static void StabilizationWorker()
         "live option changes reset the detector on the next frame");
 }
 
+static void StabilizationWorkerTransmitTransitions()
+{
+    const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+    using var worker = new SsbDetectionWorker();
+    var type = typeof(SsbDetectionWorker);
+    var detectorType = typeof(SsbSignalDetector);
+    var gate = type.GetField("_gate", privateInstance)!.GetValue(worker)!;
+    var detector = (SsbSignalDetector)type.GetField("_detector", privateInstance)!.GetValue(worker)!;
+    var pending = type.GetField("_pending", privateInstance)!;
+    var running = type.GetField("_running", privateInstance)!;
+    var generation = type.GetField("_generation", privateInstance)!;
+    var revision = type.GetField("_settingsRevision", privateInstance)!;
+    var lastFrame = type.GetField("_lastFrameTimestamp", privateInstance)!;
+    var lastSample = detectorType.GetField("_lastSample", privateInstance)!;
+    var lastAnalysis = detectorType.GetField("_lastAnalysis", privateInstance)!;
+    var lastTime = detectorType.GetField("_lastTime", privateInstance)!;
+    var history = detectorType.GetField("_history", privateInstance)!;
+    var processFrame = type.GetMethod("ProcessFrame", privateInstance)!;
+    var signal = new Signal(14_200_000, SsbMode.Usb);
+    var options = new SsbDetectorOptions();
+    void Configure(bool transmitting) => worker.Configure(true, SsbMode.Usb, 50, transmitting, 5000);
+    void WaitIdle() => Require(SpinWait.SpinUntil(() =>
+    {
+        lock (gate) return !(bool)running.GetValue(worker)!;
+    }, TimeSpan.FromSeconds(5)), "SSB worker did not become idle");
+    void PopulateDetector()
+    {
+        var start = DateTime.UtcNow.AddSeconds(-4.5);
+        for (var i = 0; i <= 16; i++)
+            detector.Process(Frame(i, signal), SsbMode.Usb, 50, start.AddMilliseconds(i * 250), options, true);
+        Require(detector.GetSnapshot().Count == 1, "failed to prepare a tracked RX signal");
+    }
+
+    Configure(false);
+    worker.ConfigureDetector(options, true);
+    PopulateDetector();
+    type.GetField("_geometry", privateInstance)!.SetValue(worker, (1u, 48000u, (ushort)512, 512));
+    type.GetField("_workerGeneration", privateInstance)!.SetValue(worker, generation.GetValue(worker));
+    lastFrame.SetValue(worker, Stopwatch.GetTimestamp());
+    worker.Submit(Frame(17, signal));
+    WaitIdle();
+    var initial = worker.GetSnapshot().Single();
+    var internalTrack = detector.GetSnapshot().Single();
+    var historyCount = ((System.Collections.ICollection)history.GetValue(detector)!).Count;
+    Require(worker.FindNext(14_199_000, true, '2') is not null && worker.GetProfile() is not null,
+        "fresh RX results were not available to SEEK and diagnostics");
+
+    long oldGeneration;
+    long oldRevision;
+    lock (gate)
+    {
+        worker.Submit(Frame(18, signal));
+        Require(pending.GetValue(worker) is not null, "RX frame was not queued");
+        oldGeneration = (long)generation.GetValue(worker)!;
+        oldRevision = (long)revision.GetValue(worker)!;
+        Configure(true);
+        Require(pending.GetValue(worker) is null && worker.GetSnapshot().Count == 0
+            && worker.FindNext(14_199_000, true, '2') is null && worker.GetProfile() is null,
+            "TX did not discard pending RX and hide all results");
+        worker.Submit(Frame(19, signal));
+        Require(pending.GetValue(worker) is null
+            && ((System.Collections.ICollection)history.GetValue(detector)!).Count == historyCount
+            && detector.GetSnapshot().Single() == internalTrack,
+            "TX processed a frame or discarded detector history");
+        for (var i = 0; i < 4; i++)
+        {
+            Configure(false);
+            Require(worker.GetSnapshot().Count == 0 && worker.FindNext(14_199_000, true, '2') is null,
+                "rapid RX transition exposed pre-TX results");
+            Configure(true);
+        }
+        Configure(false);
+        worker.Submit(Frame(20, signal) with { FrequencyTrusted = false });
+        Require(worker.GetSnapshot().Count == 0 && pending.GetValue(worker) is null,
+            "untrusted RX data exposed pre-TX results");
+        lastSample.SetValue(detector, DateTime.UtcNow.AddHours(1));
+        worker.Submit(Frame(21, signal));
+    }
+    WaitIdle();
+    Require(worker.GetSnapshot().Count == 0 && worker.FindNext(14_199_000, true, '2') is null,
+        "an RX frame skipped by the detector exposed old results");
+    worker.Submit(Frame(22, signal) with { CenterFrequencyHz = 0 });
+    WaitIdle();
+    Require(worker.GetSnapshot().Count == 0 && worker.FindNext(14_199_000, true, '2') is null,
+        "an invalid RX frame exposed old results");
+    var processedTime = lastTime.GetValue(detector);
+    processFrame.Invoke(worker, new object[] { Frame(23, signal), SsbMode.Usb, 50, oldGeneration, oldRevision, options, true });
+    Require(Equals(processedTime, lastTime.GetValue(detector)) && worker.GetSnapshot().Count == 0,
+        "a late pre-TX frame was processed or published after RX resumed");
+
+    lastSample.SetValue(detector, DateTime.UtcNow.AddSeconds(-1));
+    lastAnalysis.SetValue(detector, DateTime.UtcNow.AddSeconds(-1));
+    worker.Submit(Frame(24, signal));
+    WaitIdle();
+    Require(worker.GetSnapshot().Single().FirstDetectedUtc == initial.FirstDetectedUtc
+        && worker.FindNext(14_199_000, true, '2') is not null,
+        "fresh RX analysis did not restore the preserved track and SEEK");
+
+    var detectorGate = detectorType.GetField("_gate", privateInstance)!.GetValue(detector)!;
+    using var transitionStarted = new ManualResetEventSlim();
+    Task? transition = null;
+    Monitor.Enter(detectorGate);
+    try
+    {
+        worker.Submit(Frame(25, signal));
+        Require(SpinWait.SpinUntil(() =>
+        {
+            if (!Monitor.TryEnter(gate))
+                return true;
+            Monitor.Exit(gate);
+            return false;
+        }, TimeSpan.FromSeconds(5)), "worker did not begin its RX analysis");
+        transition = Task.Factory.StartNew(() =>
+        {
+            transitionStarted.Set();
+            Configure(true);
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+        Require(transitionStarted.Wait(TimeSpan.FromSeconds(5)) && !transition.IsCompleted,
+            "TX transition did not wait for the in-flight analysis");
+    }
+    finally
+    {
+        Monitor.Exit(detectorGate);
+    }
+    Require(transition!.Wait(TimeSpan.FromSeconds(5)) && worker.GetSnapshot().Count == 0
+        && worker.FindNext(14_199_000, true, '2') is null,
+        "an in-flight result remained visible after the TX transition");
+    Configure(false);
+    Require(worker.GetSnapshot().Count == 0, "RX exposed an in-flight pre-TX result");
+    WaitIdle();
+
+    lock (gate)
+    {
+        Configure(true);
+        lastFrame.SetValue(worker, Stopwatch.GetTimestamp() - Stopwatch.Frequency * 6);
+        Configure(false);
+        var before = (long)generation.GetValue(worker)!;
+        worker.Submit(Frame(26, signal));
+        Require((long)generation.GetValue(worker)! > before && worker.GetSnapshot().Count == 0,
+            "RX after a long TX did not invalidate the old generation");
+    }
+    WaitIdle();
+    Require(detector.GetSnapshot().Count == 0 && worker.FindNext(14_199_000, true, '2') is null,
+        "a timed-out TX retained old tracks");
+    lock (gate)
+    {
+        PopulateDetector();
+        worker.Submit(Frame(27, signal));
+    }
+    WaitIdle();
+    Require(worker.GetSnapshot().Count == 1 && worker.FindNext(14_199_000, true, '2') is not null,
+        "detection and SEEK did not recover after the timeout reset");
+}
+
 static void StabilizationSuppressionAndSeek()
 {
     var competing = new[]
@@ -858,6 +1012,7 @@ var tests = new (string Name, Action Run)[]
     ("stabilization directional strength", StabilizationDirectionalStrength),
     ("stabilization tracking recovery", StabilizationTrackingRecovery),
     ("stabilization worker configuration", StabilizationWorker),
+    ("stabilization worker RX TX transitions", StabilizationWorkerTransmitTransitions),
     ("edge and shape algorithm", EdgeShapeAlgorithm),
     ("symmetric LSB", SymmetricLsb),
     ("SSB leakage strengths", LeakageStrengths),

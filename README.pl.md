@@ -220,7 +220,10 @@ liniowej), historię (0,5–5 s) oraz podtrzymanie (1–15 s). Domyślne wartoś
 P75, 3 s i 5 s. Zmiany zachowują zgromadzone widmo; parametry klasyfikacji
 obowiązują od następnej analizy, a offset i raster aktualizują wyniki natychmiast.
 Detektor działa w USB/LSB także przy ukrytym OSD, ale jest wstrzymywany podczas
-nadawania; SSB SEEK może przestroić radio na wykryty cel. Wyniki są eksperymentalne,
+nadawania. Jego historia jest zachowywana w granicach limitu czasu danych SDR,
+ale detekcje i SSB SEEK pozostają niedostępne do zakończenia nowej analizy RX.
+Po dłuższej przerwie następna ramka RX resetuje detektor. SSB SEEK może następnie
+przestroić radio na wykryty cel. Wyniki są eksperymentalne,
 mogą zawierać pominięcia i fałszywe detekcje oraz wymagają sprawdzenia na
 rzeczywistych transmisjach. Wskazania zależą również od zgodności skali RF SDR.
 

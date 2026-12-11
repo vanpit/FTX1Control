@@ -1276,32 +1276,27 @@ if (args.Contains("--ssb-worker-only"))
         Assert(nearest is not null
             && Math.Abs((long)nearest.GetType().GetProperty("FrequencyHz")!.GetValue(nearest)! - 14_200_000L) <= 600,
             "The live worker did not expose the nearest detection.");
+        var firstDetected = nearest!.GetType().GetProperty("FirstDetectedUtc")!.GetValue(nearest);
         Configure(true, true);
         Assert(Count() == 0 && findNearest.Invoke(worker, new object[] { 14_200_000L }) is null,
-            "Entering TX did not clear displayed detections.");
+            "Entering TX did not hide displayed detections.");
         for (var i = 27; i < 31; i++) Send(true, i);
         Configure(true, false);
-        for (var i = 31; i < 35; i++)
-        {
-            Send(false, i);
-            Thread.Sleep(260);
-        }
-        Assert(Count() == 0, "TX frames contaminated history after resuming RX.");
-        for (var i = 35; i < 53 && Count() == 0; i++)
+        Assert(Count() == 0 && findNearest.Invoke(worker, new object[] { 14_200_000L }) is null,
+            "The worker exposed pre-TX detections before a fresh RX analysis.");
+        for (var i = 31; i < 53 && Count() == 0; i++)
         {
             Send(true, i);
             Thread.Sleep(260);
         }
         Assert(Count() > 0, "Detector did not recover after TX.");
+        nearest = findNearest.Invoke(worker, new object[] { 14_200_000L });
+        Assert(nearest is not null
+            && Equals(firstDetected, nearest.GetType().GetProperty("FirstDetectedUtc")!.GetValue(nearest)),
+            "A short TX discarded the existing detector track.");
         Send(true, 53, trusted: false);
-        Assert(Count() == 0 && findNearest.Invoke(worker, new object[] { 14_200_000L }) is null,
-            "An untrusted SDR frame did not invalidate detections.");
-        for (var i = 54; i < 72 && Count() == 0; i++)
-        {
-            Send(true, i);
-            Thread.Sleep(260);
-        }
-        Assert(Count() > 0, "Detector did not recover after untrusted data.");
+        Assert(Count() > 0 && findNearest.Invoke(worker, new object[] { 14_200_000L }) is not null,
+            "A transient untrusted SDR frame discarded the retained RX track.");
         Thread.Sleep(2100);
         Assert(Count() == 0 && findNearest.Invoke(worker, new object[] { 14_200_000L }) is null,
             "Stale SDR data remained available through the detector API.");

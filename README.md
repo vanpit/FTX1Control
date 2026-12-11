@@ -200,7 +200,10 @@ length (0.5–5 s) and hold time (1–15 s). Defaults are P75, 3 s and 5 s. Sett
 preserve the accumulated spectrum; classification changes take effect at the
 next analysis, while offset and grid update existing results immediately. The
 detector runs in USB/LSB even while the OSD is hidden and pauses during
-transmission; SSB SEEK can tune the radio to a detected target. Results are experimental and
+transmission. Its history is retained within the SDR data timeout, but detections
+and SSB SEEK remain unavailable until a fresh RX analysis completes. Longer gaps
+reset the detector on the next RX frame. SSB SEEK can then tune the radio to a
+detected target. Results are experimental and
 may include missed or false detections. On-air validation and a correctly aligned
 SDR RF scale are required.
 

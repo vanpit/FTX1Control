@@ -129,8 +129,9 @@ internal sealed class SsbSignalDetector
     /// <summary>
     /// Adds a spectrum and periodically evaluates it. Sensitivity is clamped to 0..100;
     /// higher values lower the SNR and shape thresholds. Times are interpreted as UTC.
+    /// Returns true when an analysis with usable spectrum coverage completes.
     /// </summary>
-    internal void Process(FtxSpectrumFrame frame, SsbMode mode, int sensitivity, DateTime now,
+    internal bool Process(FtxSpectrumFrame frame, SsbMode mode, int sensitivity, DateTime now,
         SsbDetectorOptions? options = null, bool diagnostics = false)
     {
         lock (_gate)
@@ -160,7 +161,7 @@ internal sealed class SsbSignalDetector
                 frame.CenterFrequencyHz == 0 || frame.CenterFrequencyHz > Settings.MaxCenterHz ||
                 frame.SpectrumData.Length > frame.FftSize)
             {
-                return;
+                return false;
             }
 
             var configuration = (frame.StreamId, frame.SampleRateHz, frame.FftSize,
@@ -194,15 +195,15 @@ internal sealed class SsbSignalDetector
             var sampleInterval = TimeSpan.FromSeconds(Math.Min(Settings.SampleInterval.TotalSeconds,
                 options.HistorySeconds / 5));
             if (_lastSample.HasValue && now - _lastSample.Value < sampleInterval)
-                return;
+                return false;
             _lastSample = now;
             _history.Add(new Sample(now, (byte[])frame.SpectrumData.Clone(), null, frame.CenterFrequencyHz,
                 frame.SampleRateHz, frame.FftSize, frame.SpectrumData.Length));
             _history.RemoveAll(s => now - s.Time > TimeSpan.FromSeconds(options.HistorySeconds));
             if (_history.Count < Settings.MinHistoryFrames)
-                return;
+                return false;
             if (_lastAnalysis.HasValue && now - _lastAnalysis.Value < Settings.SampleInterval)
-                return;
+                return false;
             var previousAnalysis = _lastAnalysis;
             _lastAnalysis = now;
 
@@ -237,15 +238,14 @@ internal sealed class SsbSignalDetector
             if (now - _history[0].Time < requiredEdgeDuration)
             {
                 _profile = null;
-                return;
+                return false;
             }
-            ProcessEdgeShape(aggregated, valid, frame.SpectrumData, firstCenter, spacing, mode, sensitivity, now,
+            return ProcessEdgeShape(aggregated, valid, frame.SpectrumData, firstCenter, spacing, mode, sensitivity, now,
                 previousAnalysis, options, diagnostics);
-            return;
         }
     }
 
-    private void ProcessEdgeShape(double[] aggregated, bool[] valid, byte[] live, double firstCenter, double spacing,
+    private bool ProcessEdgeShape(double[] aggregated, bool[] valid, byte[] live, double firstCenter, double spacing,
             SsbMode mode, int sensitivity, DateTime now, DateTime? previousAnalysis,
             SsbDetectorOptions options, bool diagnostics)
         {
@@ -787,6 +787,7 @@ internal sealed class SsbSignalDetector
             SuppressTracks(options);
             if (diagnostics && _profile is not null)
                 _profile = _profile with { Tracking = Array.AsReadOnly(trackingDiagnostics.ToArray()) };
+            return candidates.Count > 0;
         }
 
         internal static int DirectionalConfirmations(int strength) =>

@@ -19,6 +19,7 @@ internal sealed class SsbDetectionWorker : IDisposable
     private SsbMode? _mode;
     private bool _enabled;
     private bool _transmitting;
+    private bool _hasFreshAnalysis;
     private bool _running;
     private bool _disposed;
     private bool _faulted;
@@ -39,12 +40,19 @@ internal sealed class SsbDetectionWorker : IDisposable
                 && _timeoutMilliseconds == timeoutMilliseconds))
                 return;
             var detectorConfigurationChanged = _enabled != enabled || _mode != mode;
+            var transmitChanged = _transmitting != transmitting;
             _enabled = enabled;
             _mode = mode;
             _sensitivity = sensitivity;
             _transmitting = transmitting;
             _timeoutMilliseconds = timeoutMilliseconds;
             _settingsRevision++;
+            if (transmitChanged)
+            {
+                _pending = null;
+                _hasFreshAnalysis = false;
+                _profile = null;
+            }
             if (detectorConfigurationChanged)
             {
                 _generation++;
@@ -53,6 +61,7 @@ internal sealed class SsbDetectionWorker : IDisposable
                 _profile = null;
                 _geometry = null;
                 _lastFrameTimestamp = 0;
+                _hasFreshAnalysis = false;
                 _faulted = false;
             }
         }
@@ -103,6 +112,7 @@ internal sealed class SsbDetectionWorker : IDisposable
                 _generation++;
                 _snapshot = [];
                 _profile = null;
+                _hasFreshAnalysis = false;
             }
             _lastFrameTimestamp = now;
             _pending = frame;
@@ -116,7 +126,7 @@ internal sealed class SsbDetectionWorker : IDisposable
     public SsbDiagnosticProfile? GetProfile()
     {
         lock (_gate)
-            return _diagnostics && _lastFrameTimestamp != 0
+            return !_transmitting && _hasFreshAnalysis && _diagnostics && _lastFrameTimestamp != 0
                 && Stopwatch.GetElapsedTime(_lastFrameTimestamp).TotalMilliseconds <= _timeoutMilliseconds
                 ? _profile : null;
     }
@@ -124,7 +134,7 @@ internal sealed class SsbDetectionWorker : IDisposable
     public IReadOnlyList<SsbDetection> GetSnapshot()
     {
         lock (_gate)
-            return _lastFrameTimestamp != 0
+            return !_transmitting && _hasFreshAnalysis && _lastFrameTimestamp != 0
                 && Stopwatch.GetElapsedTime(_lastFrameTimestamp).TotalMilliseconds <= _timeoutMilliseconds
                 ? _snapshot : Array.Empty<SsbDetection>();
     }
@@ -203,7 +213,7 @@ internal sealed class SsbDetectionWorker : IDisposable
             bool diagnostics;
             lock (_gate)
             {
-                if (_disposed || _pending is not { } latest || _mode is not { } currentMode)
+                if (_disposed || _transmitting || _pending is not { } latest || _mode is not { } currentMode)
                 {
                     _running = false;
                     return;
@@ -219,26 +229,14 @@ internal sealed class SsbDetectionWorker : IDisposable
             }
             try
             {
-                lock (_gate)
-                {
-                    if (_disposed || generation != _generation || settingsRevision != _settingsRevision)
-                        continue;
-                    if (_workerGeneration != generation)
-                    {
-                        _detector.Reset();
-                        _workerGeneration = generation;
-                    }
-                    _detector.Process(frame, mode, sensitivity, DateTime.UtcNow, options, diagnostics);
-                    _snapshot = _detector.GetSnapshot();
-                    _profile = _diagnostics && diagnostics ? _detector.GetProfile() : null;
-                }
+                ProcessFrame(frame, mode, sensitivity, generation, settingsRevision, options, diagnostics);
             }
             catch (Exception exception)
             {
                 Trace.TraceError($"SSB detection stopped: {exception}");
                 lock (_gate)
                 {
-                    if (generation == _generation)
+                    if (!_transmitting && generation == _generation && settingsRevision == _settingsRevision)
                     {
                         _faulted = true;
                         _snapshot = [];
@@ -247,6 +245,26 @@ internal sealed class SsbDetectionWorker : IDisposable
                     }
                 }
             }
+        }
+    }
+
+    private void ProcessFrame(FtxSpectrumFrame frame, SsbMode mode, int sensitivity, long generation,
+        long settingsRevision, SsbDetectorOptions options, bool diagnostics)
+    {
+        lock (_gate)
+        {
+            if (_disposed || _transmitting || generation != _generation || settingsRevision != _settingsRevision)
+                return;
+            if (_workerGeneration != generation)
+            {
+                _detector.Reset();
+                _workerGeneration = generation;
+            }
+            var analyzed = _detector.Process(frame, mode, sensitivity, DateTime.UtcNow, options, diagnostics);
+            _snapshot = _detector.GetSnapshot();
+            _profile = _diagnostics && diagnostics ? _detector.GetProfile() : null;
+            if (analyzed)
+                _hasFreshAnalysis = true;
         }
     }
 
