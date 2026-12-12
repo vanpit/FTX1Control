@@ -120,7 +120,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IRigX.RitOffset, Pitch (11, 12) | D | Prototype returns zero and ignores writes; reference delegates to radio state. |
 | IRigX.Vfo, Split (13, 14) | D, U | Prototype lacks full VFO variants and reference fallback rules; mappings need hardware verification. |
 | IRigX.Rit, Xit (15, 16) | D | Prototype reports OFF and ignores writes; not confirmed on hardware. |
-| IRigX.Tx, Mode (17, 18) | D, U for Mode | Prototype writes can fail silently; mode mapping and TX behavior are unverified. |
+| IRigX.Tx, Mode (17, 18) | D, U for Mode | The bridge sends a mode-only CAT frame without rewriting frequency, verified on a simulated serial port. Prototype writes can fail silently; mode mapping and TX behavior are unverified on hardware. |
 | IRigX.ClearRit (19) | D, U | Empty prototype method. |
 | IRigX.SetSimplexMode, SetSplitMode (20, 21) | D, U | Reference selects commands based on capability masks and clears RIT/XIT; prototype does not. |
 | IRigX.FrequencyOfTone (22) | D | Incorrect: reference accounts for CW pitch and lower-sideband sign. |

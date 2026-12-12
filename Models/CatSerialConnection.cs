@@ -1431,11 +1431,7 @@ public sealed class CatSerialConnection : IDisposable
             throw new ArgumentOutOfRangeException(nameof(frequencyHz), "Frequency must fit in nine digits.");
         }
 
-        modeCode = char.ToUpperInvariant(modeCode);
-        if (modeCode is not (>= '1' and <= '9') and not (>= 'A' and <= 'F') and not ('H' or 'I'))
-        {
-            throw new ArgumentOutOfRangeException(nameof(modeCode), "Unsupported CAT mode code.");
-        }
+        modeCode = NormalizeModeCode(modeCode);
 
         lock (_sync)
         {
@@ -1444,6 +1440,31 @@ public sealed class CatSerialConnection : IDisposable
             WriteFrequency(serialPort, vfo, frequencyHz);
             WriteFrame(serialPort, modeCommand);
         }
+    }
+
+    public void SetModeNoReadback(int vfo, char modeCode)
+    {
+        if (vfo is not (0 or 1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(vfo), "VFO must be 0 (MAIN) or 1 (SUB).");
+        }
+
+        modeCode = NormalizeModeCode(modeCode);
+        lock (_sync)
+        {
+            WriteFrame(GetOpenPort(), $"MD{vfo}{modeCode};");
+        }
+    }
+
+    private static char NormalizeModeCode(char modeCode)
+    {
+        modeCode = char.ToUpperInvariant(modeCode);
+        if (modeCode is not (>= '1' and <= '9') and not (>= 'A' and <= 'F') and not ('H' or 'I'))
+        {
+            throw new ArgumentOutOfRangeException(nameof(modeCode), "Unsupported CAT mode code.");
+        }
+
+        return modeCode;
     }
 
     public void SetFrequencyNoReadback(int vfo, int frequencyHz)

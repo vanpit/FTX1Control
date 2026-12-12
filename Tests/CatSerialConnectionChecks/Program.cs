@@ -26,6 +26,33 @@ static byte[][] NonAlertWrites(SerialPort port)
     return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
 }
 
+if (args.Contains("--omnirig-mode-only"))
+{
+    using var connection = new CatSerialConnection(new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path));
+    connection.Connect("COM1", 4800);
+    var port = SerialPort.Last;
+    var before = port.Writes.Length;
+    connection.SetModeNoReadback(0, 'c');
+    connection.SetModeNoReadback(1, '2');
+    Assert(port.Writes.Skip(before).SequenceEqual(new[] { "MD0C;", "MD12;" }),
+        "Setting a mode must not write a frequency or request a readback.");
+    before = port.Writes.Length;
+    foreach (var (vfo, mode) in new[] { (-1, '1'), (2, '1'), (0, '0'), (1, 'G') })
+    {
+        try
+        {
+            connection.SetModeNoReadback(vfo, mode);
+            throw new InvalidOperationException("Invalid direct mode command was accepted.");
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+        }
+    }
+    Assert(port.Writes.Length == before, "Invalid mode input sent a CAT command.");
+    Console.WriteLine("OmniRig mode-only CAT checks passed.");
+    return;
+}
+
 if (args.Contains("--display-protocol-only")) goto DisplayProtocolChecks;
 if (args.Contains("--display-extended-only")) goto DisplayExtendedChecks;
 if (args.Contains("--alert-reconnect-only"))

@@ -9625,8 +9625,7 @@ public partial class MainViewModel : ViewModelBase
                 return false;
             try
             {
-                var frequency = vfo == 0 ? owner._mainFrequencyHz ?? 0 : owner._subFrequencyHz ?? 0;
-                owner.RunCatAsync(() => owner._cat.SetFrequencyAndMode(vfo, frequency, code))
+                owner.RunCatAsync(() => owner._cat.SetModeNoReadback(vfo, code))
                     .GetAwaiter().GetResult();
                 return true;
             }
