@@ -5,10 +5,11 @@ using System.Runtime.InteropServices.ComTypes;
 
 namespace FTX1Control.Models;
 
-[ComVisible(false)]
+[ComVisible(true)]
 [Guid("0839E8C6-ED30-4950-8087-966F970F0CAE")]
 [ProgId("OmniRig.OmniRigX")]
 [ComSourceInterfaces(typeof(IOmniRigXEvents))]
+[ComDefaultInterface(typeof(IOmniRigX))]
 [ClassInterface(ClassInterfaceType.None)]
 public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer
 {

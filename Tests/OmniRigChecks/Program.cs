@@ -37,8 +37,8 @@ internal static class Program
         Check("CLSID", typeof(OmniRigComServer).GUID,
             Guid.Parse("0839E8C6-ED30-4950-8087-966F970F0CAE"));
         Check("Interface version", new OmniRigComServer().InterfaceVersion, 0x0101);
-        Check("Prototype class not COM-visible",
-            typeof(OmniRigComServer).GetCustomAttribute<ComVisibleAttribute>()?.Value, false);
+        Check("Prototype default COM interface",
+            typeof(OmniRigComServer).GetCustomAttribute<ComDefaultInterfaceAttribute>()?.Value, typeof(IOmniRigX));
         var firstServer = new OmniRigComServer();
         var secondServer = new OmniRigComServer();
         Check("Unconfigured prototype status", firstServer.Rig1.Status, OmniRigRigStatus.NotConfigured);

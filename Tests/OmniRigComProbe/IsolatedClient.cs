@@ -376,6 +376,12 @@ internal static class Program
                     IntPtr parentDispatch;
                     int dispatchResult = Marshal.QueryInterface(parentUnknown, ref dispatchId, out parentDispatch);
                     if (parentDispatch != IntPtr.Zero) Marshal.Release(parentDispatch);
+                    if (dispatchResult != 0 || (int)DispatchGet(parent, "InterfaceVersion") != 0x0101)
+                        throw new InvalidOperationException("Prototype parent does not support direct IDispatch binding.");
+                    DispatchSet(parent, "DialogVisible", true);
+                    if (!(bool)DispatchGet(parent, "DialogVisible"))
+                        throw new InvalidOperationException("Prototype parent IDispatch property write failed.");
+                    DispatchSet(parent, "DialogVisible", false);
                     var parentId = new Guid("501A2858-3331-467A-837A-989FDEDACC7D");
                     IntPtr parentInterface;
                     int interfaceResult = Marshal.QueryInterface(parentUnknown, ref parentId, out parentInterface);

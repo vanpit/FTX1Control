@@ -20,9 +20,13 @@ previous registration code could not reliably undo its modifications.
   parameter flags and enum constants matched in x86 and x64 inspections. Default
   values, custom data, all dependencies, binary equality, proxy deployment and
   runtime behavior were **not** fully compared.
-- Repository `LICENSE` says MIT, but the inspected Pascal files have MPL-2.0
-  headers. Resolve that discrepancy before distributing copied code or the
-  original TLB. No original implementation or TLB is distributed here.
+- OmniRig is consulted solely as an interoperability reference for the
+  independently implemented COM contract and behavior. Repository `LICENSE`
+  says MIT while the inspected Pascal files have MPL-2.0 headers. No original
+  implementation, binary or TLB is copied or distributed here; their
+  distribution terms must be resolved before shipping any of them. This
+  reference does not change FTX1Control's license. An independently authored
+  compatible type library is preferred.
 - Unit tests in `Tests/OmniRigChecks` check selected managed attributes, four
   enum values, managed and in-process COM wrapper identity, selected native
   `IRigX` vtable calls and `VARIANT_BOOL` results, bridge-backed state reads, an
@@ -59,8 +63,9 @@ previous registration code could not reliably undo its modifications.
   production FTX1Control process was started. Both clients obtained the
   actual parent `IOmniRigX` IID, read `InterfaceVersion`, accessed `Rig1` and
   `Rig2` with matching `IUnknown` identities and read/wrote the prototype's `DialogVisible`
-  boolean through a hand-declared typed interface. The disabled parent returned
-  `E_NOINTERFACE` for direct `IDispatch` in both architectures. Both clients also obtained the
+  boolean through a hand-declared typed interface. Both clients also obtained
+  the parent's `IDispatch` and used direct name lookup and invocation to read
+  its version and read/write dialog visibility. Both clients also obtained the
   original `IRigX` IID through `QueryInterface`, read `Freq` and read/wrote
   `FreqA` through its native vtable across processes. This uses manually
   declared vtable calls; separately, both clients read `Freq` and read/wrote
@@ -193,7 +198,8 @@ installed binary behavior.
 
 The previous `EnableComHosting` setting produced .NET in-process hosting
 support, not a local COM server, and has been removed. The prototype coclass
-is not COM-visible. No production `CoRegisterClassObject` host, `-Embedding` activation routing,
+is COM-visible for the isolated host, but production activation remains
+disabled. No production `CoRegisterClassObject` host, `-Embedding` activation routing,
 proxy/stub deployment or registered type library exists. Lifecycle,
 cross-bitness, early/late binding, real radio events, disconnection, reference
 leaks and simultaneous clients remain untested for a production host. The prototype
