@@ -32,7 +32,7 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "$architecture client compilation failed." }
     }
     $serverExecutable = Join-Path $output 'IsolatedServer-x64.exe'
-    & $compiler /nologo /target:exe /platform:x64 "/out:$serverExecutable" (Join-Path $PSScriptRoot 'IsolatedServer.cs')
+    & $compiler /nologo /target:exe /platform:x64 /reference:Microsoft.CSharp.dll "/out:$serverExecutable" (Join-Path $PSScriptRoot 'IsolatedServer.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Isolated server compilation failed.' }
 
     function Start-ProbeProcess([string] $executable, [string] $arguments) {
@@ -88,6 +88,29 @@ try {
             throw "Client PID $($client.Id) failed."
         }
     }
+    $eventsFirst = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x86.exe') 'events-first'
+    $processes += $eventsFirst
+    $eventsFirstLine = Read-ProbeLine $eventsFirst
+    Write-Host $eventsFirstLine
+    if ($eventsFirstLine -notmatch '^READY events architecture=x86 pid=\d+$') {
+        throw 'First event client did not subscribe.'
+    }
+    $eventsSecond = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x64.exe') 'events-second'
+    $processes += $eventsSecond
+    $eventsSecondLine = Read-ProbeLine $eventsSecond
+    Write-Host $eventsSecondLine
+    if ($eventsSecondLine -notmatch '^READY events architecture=x64 pid=\d+$') {
+        throw 'Second event client did not subscribe.'
+    }
+    if ((Read-ProbeLine $eventsSecond) -ne 'PASS' -or
+        -not $eventsSecond.WaitForExit(15000) -or $eventsSecond.ExitCode -ne 0) {
+        throw 'Second event client failed.'
+    }
+    $eventsFirst.StandardInput.WriteLine('continue')
+    if ((Read-ProbeLine $eventsFirst) -ne 'PASS' -or
+        -not $eventsFirst.WaitForExit(15000) -or $eventsFirst.ExitCode -ne 0) {
+        throw 'First event client failed.'
+    }
     $crashed = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x86.exe') 'crash'
     $processes += $crashed
     Write-Host (Read-ProbeLine $crashed)
@@ -122,7 +145,7 @@ try {
     if (-not $restarted.WaitForExit(15000) -or $restarted.ExitCode -ne 0) {
         throw 'Restarted server did not stop cleanly.'
     }
-    Write-Host 'Shared simulated rig, client termination and server restart passed.'
+    Write-Host 'Simulated rig, connection points, client termination and server restart passed.'
 }
 finally {
     foreach ($process in $processes) {

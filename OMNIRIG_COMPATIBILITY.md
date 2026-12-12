@@ -31,10 +31,16 @@ previous registration code could not reliably undo its modifications.
   server then published that CLSID in memory via `CoRegisterClassObject`
   without registry writes. x86 and x64 clients concurrently used the same
   simulated rig through cross-process `IDispatch`, including reads and writes.
-  A client was killed and another connected successfully; the server was
-  stopped, checked unregistered and restarted. These tests do **not** activate
-  or test FTX1Control, original OmniRig, early binding, its type library,
-  connection points or events. No original registration was modified.
+  The simulated server also exposes a test-only connection point; concurrent
+  x86 and x64 sinks received five simulated callback shapes, including byte
+  arrays, and `Unadvise` stopped delivery. This is a manually implemented test
+  connection point with its own IID, not OmniRig's event implementation; it
+  broadcasts even the simulated custom reply and therefore does not reproduce
+  the reference's targeted custom-reply semantics. A client was killed and
+  another connected successfully; the server was stopped, checked unregistered
+  and restarted. These tests do **not** activate or test FTX1Control, original
+  OmniRig, early binding, its type library, or OmniRig events. No original
+  registration was modified.
 - No differential execution against the original server or physical FTX-1
   was performed.
 

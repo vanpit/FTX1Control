@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using System.Threading;
 
 [ComVisible(true)]
@@ -34,10 +36,82 @@ public sealed class TestClassFactory : ITestClassFactory
 
 [ComVisible(true)]
 [ClassInterface(ClassInterfaceType.AutoDispatch)]
-public sealed class TestRoot
+public sealed class TestRoot : IConnectionPointContainer
 {
     private readonly TestRig _rig = new TestRig();
+    private readonly TestConnectionPoint _events;
+
+    public TestRoot() { _events = new TestConnectionPoint(this); }
     public object Rig { get { return _rig; } }
+
+    public void FireEvents() { _events.Fire(); }
+
+    public void EnumConnectionPoints(out IEnumConnectionPoints points)
+    {
+        throw new COMException("Enumeration is not implemented by this probe.", unchecked((int)0x80004001));
+    }
+
+    public void FindConnectionPoint(ref Guid iid, out IConnectionPoint point)
+    {
+        if (iid != TestConnectionPoint.EventId)
+            throw new COMException("Unknown event interface.", unchecked((int)0x80040200));
+        point = _events;
+    }
+}
+
+[ComVisible(true)]
+[ClassInterface(ClassInterfaceType.None)]
+public sealed class TestConnectionPoint : IConnectionPoint
+{
+    internal static readonly Guid EventId = new Guid("89883df8-d4bf-4c26-8488-04d79dd425c8");
+    private readonly TestRoot _owner;
+    private readonly object _sync = new object();
+    private readonly Dictionary<int, object> _sinks = new Dictionary<int, object>();
+    private int _nextCookie;
+
+    public TestConnectionPoint(TestRoot owner) { _owner = owner; }
+
+    public void GetConnectionInterface(out Guid iid) { iid = EventId; }
+    public void GetConnectionPointContainer(out IConnectionPointContainer container) { container = _owner; }
+
+    public void Advise(object sink, out int cookie)
+    {
+        lock (_sync)
+        {
+            cookie = ++_nextCookie;
+            _sinks.Add(cookie, sink);
+        }
+    }
+
+    public void Unadvise(int cookie)
+    {
+        lock (_sync)
+            if (!_sinks.Remove(cookie))
+                throw new COMException("Unknown connection.", unchecked((int)0x80040200));
+    }
+
+    public void EnumConnections(out IEnumConnections connections)
+    {
+        throw new COMException("Enumeration is not implemented by this probe.", unchecked((int)0x80004001));
+    }
+
+    internal void Fire()
+    {
+        object[] sinks;
+        lock (_sync)
+        {
+            sinks = new object[_sinks.Count];
+            _sinks.Values.CopyTo(sinks, 0);
+        }
+        foreach (dynamic sink in sinks)
+        {
+            sink.VisibleChange();
+            sink.RigTypeChange(1);
+            sink.StatusChange(2);
+            sink.ParamsChange(1, 42);
+            sink.CustomReply(2, new byte[] { 1, 2 }, new byte[] { 3, 4 });
+        }
+    }
 }
 
 [ComVisible(true)]
