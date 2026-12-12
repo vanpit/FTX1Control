@@ -1,97 +1,148 @@
-# OmniRig Compatibility Matrix
+# OmniRig: audit and compatibility status
 
-This document records the audited contract and implementation status for the
-native OmniRig replacement in FTX1Control.
+**The server is not operational. Do not register this build as OmniRig.**
+Production registration and automatic restore are deliberately disabled. The
+previous registration code could not reliably undo its modifications.
 
-## Installed reference
+## Evidence and reference
 
-The reference environment currently has OmniRig 1.0.0.0 installed:
+- Source: [VE3NEA/OmniRig, commit e2f5d9ba](https://github.com/VE3NEA/OmniRig/tree/e2f5d9ba7f0d7a3563e49fa2f3de417bfc8c749f).
+  Consulted `AutoApp.pas`, `AutoRig.pas`, `AutoPort.pas`, `CustRig.pas`,
+  `RigObj.pas`, `Main.pas`, `OmniRig.ridl`, `OmniRig.tlb` and `OmniRig_TLB.pas`.
+- Installed executable: product version `1.0.0.0`, **file version
+  `1.20.0.285`**; the former alone is not the software release version.
+  ProgID is `OmniRig.OmniRigX`; the 32-bit CLSID registration points to the
+  installed executable. The installed type library is embedded in that file.
+- Read-only `LoadTypeLibEx(REGKIND_NONE)` inspection compared the installed
+  library and the repository TLB: library GUID, version and SYSKIND, type names,
+  GUIDs, kinds, method names, DISPIDs, invocation kinds, vtable offsets and
+  argument counts matched. Argument types, flags, marshaling, dependencies,
+  binary equality and runtime behavior were **not** fully compared.
+- Repository `LICENSE` says MIT, but the inspected Pascal files have MPL-2.0
+  headers. Resolve that discrepancy before distributing copied code or the
+  original TLB. No original implementation or TLB is distributed here.
+- Unit tests in `Tests/OmniRigChecks` check selected managed attributes, four
+  enum values, a cache assignment, an arbiter example and registration guards.
+  They are not COM contract or interoperability tests.
+- Separate x86 and x64 processes called Windows `CoCreateInstance` with
+  `CLSCTX_LOCAL_SERVER` and an unregistered, test-only CLSID. Both returned
+  `0x80040154` (class not registered), as expected. This negative test does
+  **not** activate or test FTX1Control, original OmniRig, marshaling or events.
+  No original registration was modified.
+- No differential execution against the original server or physical FTX-1
+  was performed.
 
-- ProgID: `OmniRig.OmniRigX`
-- CLSID: `{0839E8C6-ED30-4950-8087-966F970F0CAE}`
-- LIBID: `{4FE359C5-A58F-459D-BE95-CA559FB4F270}`
-- Rig1 IRigX IID: `{D30A7E51-5862-45B7-BFFA-6415917DA0CF}`
-- Rig2 uses the same IRigX interface IID.
-- OmniRigX IID: `{501A2858-3331-467A-837A-989FDEDACC7D}`
-- Events IID: `{2219175F-E561-47E7-AD17-73C4D8891AA1}`
-- IPortBits IID: `{3DEE2CC8-1EA3-46E7-B8B4-3E7321F2446A}`
-- Interface version: `1`
-- Software version: `1`
-- Registration view: 32-bit `WOW6432Node`
+## Architecture
 
-The public contract is compared with VE3NEA's `OmniRig_TLB.pas`. The public
-DISPIDs below must not be changed.
+`MainViewModel` owns the physical radio state, CAT operation gate and much of
+the command logic. `IRadioApiController` delegates back to that view model and
+its Avalonia dispatcher. The OmniRig snapshot is a separate cache updated only
+on some AI frames; it can be stale or uninitialized. The current bridge is
+private to the view model and synchronous, and is not published by a COM class
+factory. The parameterless COM object creates yet another independent cache and
+has no bridge. The prototype therefore has no authoritative, GUI-independent
+state or shared control entry point. There is no second CAT session in this
+prototype; that does not make the caches correct.
 
-## Public contract
+Before feature integration: extract a radio state authority with explicit
+unknown/stale/confirmed values and connection lifetime; extract asynchronous,
+serialized command operations with source identity and existing cancellation,
+coalescing and hardware protections; migrate GUI, encoder, SSB and LocalApi
+callers without behavior changes, with focused regression tests; then build a
+COM adapter against those interfaces. Preserve AI and avoid another CAT session,
+cache authority or client-driven polling.
 
-| Type / member | DISPID | Status |
-|---|---:|---|
-| IOmniRigX.InterfaceVersion | 1 | Implemented contract |
-| IOmniRigX.SoftwareVersion | 2 | Implemented contract |
-| IOmniRigX.Rig1 | 3 | Implemented contract |
-| IOmniRigX.Rig2 | 4 | Implemented contract |
-| IOmniRigX.DialogVisible | 5 | Implemented contract |
-| IRigX.RigType | 1 | Implemented contract |
-| IRigX.ReadableParams | 2 | Implemented contract |
-| IRigX.WriteableParams | 3 | Implemented contract |
-| IRigX.IsParamReadable | 4 | Implemented contract |
-| IRigX.IsParamWriteable | 5 | Implemented contract |
-| IRigX.Status | 6 | Implemented contract |
-| IRigX.StatusStr | 7 | Implemented contract |
-| IRigX.Freq | 8 | Implemented contract |
-| IRigX.FreqA | 9 | Implemented contract |
-| IRigX.FreqB | 10 | Implemented contract |
-| IRigX.RitOffset | 11 | Implemented contract |
-| IRigX.Pitch | 12 | Implemented contract |
-| IRigX.Vfo | 13 | Implemented contract |
-| IRigX.Split | 14 | Implemented contract |
-| IRigX.Rit | 15 | Implemented contract |
-| IRigX.Xit | 16 | Implemented contract |
-| IRigX.Tx | 17 | Implemented contract |
-| IRigX.Mode | 18 | Implemented contract |
-| IRigX.ClearRit | 19 | Implemented contract |
-| IRigX.SetSimplexMode | 20 | Implemented contract |
-| IRigX.SetSplitMode | 21 | Implemented contract |
-| IRigX.FrequencyOfTone | 22 | Implemented contract |
-| IRigX.SendCustomCommand | 23 | Implemented contract |
-| IRigX.GetRxFrequency | 24 | Implemented contract |
-| IRigX.GetTxFrequency | 25 | Implemented contract |
-| IRigX.PortBits | 26 | Implemented contract |
-| IPortBits.Lock | 1 | Implemented contract |
-| IPortBits.Rts | 2 | Implemented contract |
-| IPortBits.Cts | 4 | Implemented contract |
-| IPortBits.Dsr | 5 | Implemented contract |
-| IPortBits.Unlock | 6 | Implemented contract |
-| IPortBits.Dtr | 3 | Implemented contract |
+## Public contract matrix
 
-Event DISPIDs:
+`D` means a managed declaration exists; `U` means only a subset of its
+GUID/DISPID metadata is checked by a managed unit test. **No row is validated
+by successful cross-process COM or behavioral differential testing.**
+Behavior marked prototype is incomplete and is not advertised as supported.
 
-- `VisibleChange` = 1
-- `RigTypeChange` = 2
-- `StatusChange` = 3
-- `ParamsChange` = 4
-- `CustomReply` = 5
+| Interface / member (DISPID) | Declaration / unit | Behavioral status |
+|---|---|---|
+| IOmniRigX.InterfaceVersion (1) | D, U | Prototype returns `0x0101` as in reference source; no COM comparison yet. |
+| IOmniRigX.SoftwareVersion (2) | D, U | Incorrect hard-coded 1; reference derives the major/minor word from executable version metadata. |
+| IOmniRigX.Rig1, Rig2 (3, 4) | D, U | Prototype creates a new wrapper on each access; reference creates and retains one of each per parent. |
+| IOmniRigX.DialogVisible (5) | D, U | Prototype stores a boolean; reference shows/hides its window and notifies clients. |
+| IRigX.RigType, ReadableParams, WriteableParams (1–3) | D, U | Prototype hard-codes name and masks; capabilities are not verified and advertise unsupported writes. |
+| IRigX.IsParamReadable, IsParamWriteable (4, 5) | D | Prototype applies masks; FTX-1 capability masks are not established. |
+| IRigX.Status, StatusStr (6, 7) | D, U for Status | Cache may be stale; strings and disabled handling differ from reference. |
+| IRigX.Freq, FreqA, FreqB (8–10) | D, U | Unverified mappings; `Freq` writes MAIN regardless of selected VFO. Writes can silently fail. |
+| IRigX.RitOffset, Pitch (11, 12) | D | Prototype returns zero and ignores writes; reference delegates to radio state. |
+| IRigX.Vfo, Split (13, 14) | D, U | Prototype lacks full VFO variants and reference fallback rules; mappings need hardware verification. |
+| IRigX.Rit, Xit (15, 16) | D | Prototype reports OFF and ignores writes; not confirmed on hardware. |
+| IRigX.Tx, Mode (17, 18) | D, U for Mode | Prototype writes can fail silently; mode mapping and TX behavior are unverified. |
+| IRigX.ClearRit (19) | D, U | Empty prototype method. |
+| IRigX.SetSimplexMode, SetSplitMode (20, 21) | D, U | Reference selects commands based on capability masks and clears RIT/XIT; prototype does not. |
+| IRigX.FrequencyOfTone (22) | D | Incorrect: reference accounts for CW pitch and lower-sideband sign. |
+| IRigX.SendCustomCommand (23) | D, U | Not implemented end-to-end; reference accepts specific VARIANT forms and routes reply to originating parent. |
+| IRigX.GetRxFrequency, GetTxFrequency (24, 25) | D, U | Prototype omits VFO combinations, RIT/XIT and reference fallbacks. |
+| IRigX.PortBits (26) | D, U | New fake wrapper each time; reference retains a port object per rig. |
+| IPortBits.Lock, Rts, Dtr, Cts, Dsr, Unlock (1–6) | D | Prototype simulates static bits. Reference accesses port bits; reference Lock/Unlock bodies are empty, and their runtime behavior needs testing. |
+| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D | Not emitted. Connection points/Advise/Unadvise not implemented or tested. |
+| RigParamX and RigStatusX | D, U for four masks | Definitions exist; exhaustive value and marshaling tests absent. |
 
-## Rig parameter masks
+Reference `AutoApp.pas` uses apartment-threaded multi-instance parent objects,
+each holding stable Rig1/Rig2 wrappers. Normal notifications are broadcast to
+parent objects; custom replies target the originating parent. `RigTypeChange`
+also schedules `StatusChange`. `ParamsChange` reports actual changed parameter
+bits, not just commands. These are source observations, not proof about every
+installed binary behavior.
 
-The original enum values are preserved as hexadecimal bit values:
+The previous `EnableComHosting` setting produced .NET in-process hosting
+support, not a local COM server, and has been removed. The prototype coclass
+is not COM-visible. No `CoRegisterClassObject` host, `-Embedding` activation routing,
+proxy/stub deployment or registered type library exists. Lifecycle,
+cross-bitness, early/late binding, all events, disconnection, reference leaks
+and simultaneous clients remain untested. The prototype claims interface
+identifiers, not binary compatibility.
 
-`PM_UNKNOWN=0x1`, `PM_FREQ=0x2`, `PM_FREQA=0x4`, `PM_FREQB=0x8`,
-`PM_PITCH=0x10`, `PM_RITOFFSET=0x20`, `PM_RIT0=0x40`,
-`PM_VFOAA=0x80`, `PM_VFOAB=0x100`, `PM_VFOBA=0x200`,
-`PM_VFOBB=0x400`, `PM_VFOA=0x800`, `PM_VFOB=0x1000`,
-`PM_VFOEQUAL=0x2000`, `PM_VFOSWAP=0x4000`, `PM_SPLITON=0x8000`,
-`PM_SPLITOFF=0x10000`, `PM_RITON=0x20000`, `PM_RITOFF=0x40000`,
-`PM_XITON=0x80000`, `PM_XITOFF=0x100000`, `PM_RX=0x200000`,
-`PM_TX=0x400000`, `PM_CW_U=0x800000`, `PM_CW_L=0x1000000`,
-`PM_SSB_U=0x2000000`, `PM_SSB_L=0x4000000`,
-`PM_DIG_U=0x8000000`, `PM_DIG_L=0x10000000`,
-`PM_AM=0x20000000`, `PM_FM=0x40000000`.
+## Client identity and FTX-1 limitations
 
-## Status values
+No experiment yet distinguishes two clients accessing one rig. Rig number is
+not client identity; COM object wrappers, connection-point cookies and caller
+PIDs must not be conflated. No trustworthy per-command PID or session has been
+established. Do not assign process names or persistent application policies
+until an authenticated, documented mechanism and its limits are tested.
+[IServerSecurity](https://learn.microsoft.com/en-us/windows/win32/api/objidl/nn-objidl-iserversecurity)
+provides call authentication and impersonation facilities, not a documented
+client-process PID by itself. Its availability depends on the COM security
+configuration and has not been tested in this prototype.
 
-- `ST_NOTCONFIGURED = 0`
-- `ST_DISABLED = 1`
-- `ST_PORTBUSY = 2`
-- `ST_NOTRESPONDING = 3`
-- `ST_ONLINE = 4`
+The physical device's VFO/RX/TX mapping, actual command support, RIT/XIT,
+custom byte commands, serial control lines and safe behavior during TX require
+hardware documentation and tests. The prototype's simulated port bits and
+hard-coded capability masks are not evidence of hardware limitations.
+Automated tests must never transmit.
+
+## Original type library
+
+The original TLB is a stronger candidate than inventing a contract: the
+metadata comparison above supports its use as a reference. It is not proof
+that it will marshal correctly for both architectures or match managed
+vtables. Before shipping it, resolve its distribution terms, compare complete
+types and marshaling details, and test deployment, interface registration and
+x86/x64 proxies in a disposable VM. .NET's documented
+[COM hosting](https://learn.microsoft.com/en-us/dotnet/core/native-interop/expose-components-to-com)
+can embed a precompiled TLB in a COM host, but that does not itself implement
+the required local-server class factory or verify binary compatibility.
+
+## Isolated test procedure and outstanding work
+
+Run the negative probes using `powershell -File Tests\OmniRigComProbe\Run.ps1`.
+The script uses the Windows .NET Framework C# compiler to build separate x86
+and x64 executables and runs each with `--expect-unregistered`. They refuse activation
+if their dedicated test CLSID exists in either user or machine registry view.
+They do not register anything.
+
+For the original identifiers, use a disposable, offline Windows VM with a
+snapshot and a simulated radio. Install the exact reference version and take a
+VM snapshot; record both registry views and type library metadata. Establish a
+baseline using independent x86/x64 clients, including early/late binding,
+marshaling, all methods, event connection points, concurrent processes and
+client termination. Never connect a real transmitter. Revert the VM, install
+and register the replacement only when its registration and recovery are
+implemented, then repeat. Restore the VM snapshot afterwards. Until there is
+an operational replacement host and those clients, this is a procedure, not
+a completed test.
