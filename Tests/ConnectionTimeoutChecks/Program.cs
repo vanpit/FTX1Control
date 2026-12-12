@@ -106,9 +106,15 @@ if (args.Contains("--radio-tuning-state-only"))
         var confirmVfo = stateType.GetMethod("ConfirmTransmitVfo", PrivateInstance)!;
         stateType.GetMethod("BeginRadioConfirmations", PrivateInstance)!
             .Invoke(state, new object[] { confirmationConnection, true, 1, 14_074_000, 7_100_000, '2', '3' });
+        void ApplyConfirmedSplit(bool split)
+        {
+            stateType.GetMethod("ConfirmSplitForConnection", PrivateInstance)!
+                .Invoke(state, new object[] { confirmationConnection, split });
+            type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { split });
+        }
         model.TransmitVfo = 1;
         model.IsTransmitting = true;
-        type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { true });
+        ApplyConfirmedSplit(true);
         var operating = Snapshot();
         Assert((int?)Value(operating, "TransmitVfo") == 1
             && (bool)Value(operating, "IsTransmitting")!
@@ -147,7 +153,7 @@ if (args.Contains("--radio-tuning-state-only"))
         {
             model.TransmitVfo = txVfo;
             confirmVfo.Invoke(state, new object[] { confirmationConnection, txVfo });
-            type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { split });
+            ApplyConfirmedSplit(split);
             var rxVfo = split ? 1 - txVfo : txVfo;
             var routed = bridge.GetSnapshot();
             Assert(routed.Vfo == (rxVfo == 0 ? OmniRigRigParam.VfoA : OmniRigRigParam.VfoB)
@@ -159,7 +165,7 @@ if (args.Contains("--radio-tuning-state-only"))
         }
         model.TransmitVfo = 1;
         confirmVfo.Invoke(state, new object[] { confirmationConnection, 1 });
-        type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { true });
+        ApplyConfirmedSplit(true);
 
         type.GetMethod("UpdateFrequencyUnconfirmed", PrivateInstance)!
             .Invoke(model, new object[] { 0, 14_080_000 });
@@ -210,8 +216,8 @@ if (args.Contains("--radio-tuning-state-only"))
             && mainRig.Mode == OmniRigRigParam.Unknown && subRig.Mode == OmniRigRigParam.Unknown,
             "The OmniRig bridge invented a VFO or SPLIT value after disconnect.");
         type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { true });
-        Assert((bool?)Value(Snapshot(), "ConfirmedSplit") == true,
-            "An unchanged but freshly reported SPLIT value was not confirmed.");
+        Assert(Value(Snapshot(), "ConfirmedSplit") is null,
+            "A delayed GUI update revived SPLIT confirmation after disconnect.");
         type.GetMethod("ClearRadioReadings", PrivateInstance)!.Invoke(model, null);
 
         var concurrentState = Activator.CreateInstance(stateType, nonPublic: true)!;
@@ -266,7 +272,8 @@ if (args.Contains("--radio-tuning-state-only"))
             && standaloneSnapshot.Vfo == OmniRigRigParam.Unknown && !standaloneSnapshot.IsSplitKnown
             && standaloneSnapshot.Status == OmniRigRigStatus.NotResponding,
             "The OmniRig snapshot provider invented an unconfirmed SPLIT or depended on the view model.");
-        stateType.GetMethod("ConfirmSplit", PrivateInstance)!.Invoke(standaloneState, new object[] { false });
+        stateType.GetMethod("ConfirmSplitForConnection", PrivateInstance)!
+            .Invoke(standaloneState, new object[] { standaloneConnection, false });
         standaloneSnapshot = (OmniRigRadioSnapshot)providerType.GetMethod("GetSnapshot", PrivateInstance)!
             .Invoke(provider, null)!;
         Assert(standaloneSnapshot.Vfo == OmniRigRigParam.VfoA && standaloneSnapshot.IsSplitKnown
@@ -325,7 +332,7 @@ if (args.Contains("--transmit-confirmation-only"))
         model.TransmitVfo = 0;
         connectionProperty.SetValue(model, first);
         begin.Invoke(state, new object?[] { first, false, 0, null, null, null, null });
-        stateType.GetMethod("ConfirmSplit", PrivateInstance)!.Invoke(state, new object[] { false });
+        stateType.GetMethod("ConfirmSplitForConnection", PrivateInstance)!.Invoke(state, new object[] { first, false });
         var bridge = (IOmniRigRadioBridge)type.GetMethod("CreateOmniRigBridge", PrivateInstance)!.Invoke(model, null)!;
         var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge, OmniRigRigProfile.FullTransceiver);
         Assert(rig.Tx == OmniRigRigParam.Rx, "The initial confirmed transmit state was not exposed.");
@@ -340,8 +347,8 @@ if (args.Contains("--transmit-confirmation-only"))
             "CAT tuning confirmations did not precede the UI dispatcher.");
         receive.Invoke(model, new object[] { "FA014075000" });
         receive.Invoke(model, new object[] { "MD03" });
-        type.GetMethod("ApplyAutoInformationCore", PrivateInstance)!.Invoke(model, new object[] { "FA014074000", true });
-        type.GetMethod("ApplyAutoInformationCore", PrivateInstance)!.Invoke(model, new object[] { "MD02", true });
+        type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "FA014074000" });
+        type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "MD02" });
         Assert(rig.FreqA == 14_075_000 && bridge.GetSnapshot().MainMode == OmniRigRigParam.CwUpper,
             "Delayed GUI updates overwrote newer CAT tuning confirmations.");
         receive.Invoke(model, new object[] { "IF00000003725000+015010402002" });
@@ -366,7 +373,7 @@ if (args.Contains("--transmit-confirmation-only"))
         Assert(rig.Split == OmniRigRigParam.SplitOn && !model.IsSplitActive,
             "Confirmed SPLIT was not updated before the UI dispatcher.");
         receive.Invoke(model, new object[] { "ST0" });
-        type.GetMethod("ApplyAutoInformationCore", PrivateInstance)!.Invoke(model, new object[] { "ST1", true });
+        type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "ST1" });
         Assert(rig.Split == OmniRigRigParam.SplitOff && model.IsSplitActive,
             "A delayed UI update overwrote a newer SPLIT confirmation.");
         receive.Invoke(model, new object[] { "RI00000000" });
@@ -400,11 +407,13 @@ if (args.Contains("--transmit-confirmation-only"))
         end.Invoke(state, new object[] { second });
         receive.Invoke(model, new object[] { "TX" });
         receive.Invoke(model, new object[] { "FA014260000" });
-        type.GetMethod("ApplyAutoInformationCore", PrivateInstance)!.Invoke(model, new object[] { "FA014250000", true });
-        type.GetMethod("ApplyAutoInformationCore", PrivateInstance)!.Invoke(model, new object[] { "MD02", true });
+        type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "FA014250000" });
+        type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "MD02" });
+        type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "ST1" });
         Assert(rig.Tx == OmniRigRigParam.Unknown && rig.Vfo == OmniRigRigParam.Unknown,
             "An ended connection revived confirmed radio state.");
-        Assert(rig.FreqA == 0 && bridge.GetSnapshot().MainMode == OmniRigRigParam.Unknown,
+        Assert(rig.FreqA == 0 && rig.Split == OmniRigRigParam.Unknown
+            && bridge.GetSnapshot().MainMode == OmniRigRigParam.Unknown,
             "An ended connection retained or revived tuning confirmations.");
     }
     finally

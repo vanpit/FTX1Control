@@ -5239,7 +5239,7 @@ public partial class MainViewModel : ViewModelBase
             if ((IsConnected || _isInitializingSplit && message.StartsWith("ST", StringComparison.OrdinalIgnoreCase))
                 && !_powerOffRequested)
             {
-                ApplyAutoInformationCore(message, splitAlreadyConfirmed: true);
+                ApplyAutoInformation(message);
             }
             else
             {
@@ -5647,9 +5647,7 @@ public partial class MainViewModel : ViewModelBase
         return false;
     }
 
-    private void ApplyAutoInformation(string message) => ApplyAutoInformationCore(message, splitAlreadyConfirmed: false);
-
-    private void ApplyAutoInformationCore(string message, bool splitAlreadyConfirmed)
+    private void ApplyAutoInformation(string message)
     {
         try
         {
@@ -5806,7 +5804,7 @@ public partial class MainViewModel : ViewModelBase
                     throw new InvalidDataException($"Nieoczekiwana ramka CAT SPLIT: {message};");
                 }
 
-                ApplySplitFromRadioCore(isSplit, !splitAlreadyConfirmed);
+                ApplySplitFromRadio(isSplit);
                 return;
             }
 
@@ -8918,7 +8916,7 @@ public partial class MainViewModel : ViewModelBase
                 var target = requestedSplit ?? !_cat.ReadSplitState();
                 return (Target: target, Confirmed: _cat.SetSplitState(target));
             });
-            ApplySplitFromRadioCore(result.Confirmed, confirm: false);
+            ApplySplitFromRadio(result.Confirmed);
             if (result.Confirmed != result.Target)
             {
                 SetStatusError($"Radio nie potwierdziło żądanego stanu SPLIT ({result.Target}). Odczytano: {result.Confirmed}.");
@@ -8963,7 +8961,7 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             var split = await RunCatAsync(_cat.ReadSplitState);
-            ApplySplitFromRadioCore(split, confirm: false);
+            ApplySplitFromRadio(split);
             return new RadioApiCommandOutcome(true, Split: split);
         }
         catch (OperationCanceledException)
@@ -9069,11 +9067,8 @@ public partial class MainViewModel : ViewModelBase
 
     public bool IsSplitActive => IsConnected && _isSplit;
 
-    private void ApplySplitFromRadio(bool split) => ApplySplitFromRadioCore(split, confirm: true);
-
-    private void ApplySplitFromRadioCore(bool split, bool confirm)
+    private void ApplySplitFromRadio(bool split)
     {
-        if (confirm) _radioTuningState.ConfirmSplit(split);
         if (_isSplit == split)
         {
             return;

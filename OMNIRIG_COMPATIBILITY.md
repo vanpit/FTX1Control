@@ -125,7 +125,8 @@ Valid TX, RX, FT, SPLIT, FA, FB, MD, IF and OI frames, including query responses
 state in wire order on the CAT receive path before posting the existing GUI
 update, with a connection identity guard. Delayed GUI updates do not overwrite
 newer frequency or mode confirmations, including after a connection ends;
-delayed SPLIT updates do not overwrite newer confirmations.
+delayed SPLIT updates cannot overwrite or revive confirmations, including
+after a connection ends.
 Frame parsing and confirmation are implemented by Avalonia-independent
 `RadioCatParser` and `RadioStateConfirmation`. The latter owns its CAT frame
 subscription for a specific session; the view model still controls when that

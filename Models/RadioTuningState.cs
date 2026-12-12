@@ -109,11 +109,6 @@ internal sealed class RadioTuningState
         set { lock (_sync) _snapshot = _snapshot with { IsSplit = value }; }
     }
 
-    internal void ConfirmSplit(bool split)
-    {
-        lock (_sync) _snapshot = _snapshot with { ConfirmedSplit = split };
-    }
-
     internal void ConfirmSplitForConnection(object connection, bool split)
     {
         ArgumentNullException.ThrowIfNull(connection);
