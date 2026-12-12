@@ -119,6 +119,28 @@ if (args.Contains("--frequency-arbitration-only"))
     finally { if (gate.CurrentCount == 0) gate.Release(); }
 
     await Task.Delay(800);
+    arbiter.SetRigPriorities(5, 70);
+    await gate.WaitAsync();
+    before = port.Writes.Length;
+    var lowerRig1 = Task.Run(() => bridge.SetFrequency(OmniRigCommandSource.Rig1, 0, 14_180_000));
+    try
+    {
+        Assert(SpinWait.SpinUntil(() => scheduler.WaiterCount == 1, TimeSpan.FromSeconds(5)), "RIG1 was not queued.");
+        var higherRig2 = Task.Run(() => bridge.SetFrequency(OmniRigCommandSource.Rig2, 0, 14_190_000));
+        Assert(SpinWait.SpinUntil(() => scheduler.WaiterCount == 2, TimeSpan.FromSeconds(5)), "RIG2 was not queued.");
+        gate.Release();
+        Assert(!await lowerRig1 && await higherRig2
+            && port.Writes.Skip(before).SequenceEqual(new[] { "FA014190000;" }),
+            "Configured RIG2 priority did not preempt RIG1.");
+    }
+    finally { if (gate.CurrentCount == 0) gate.Release(); }
+    Assert(commands.TryReserveFrequency(0, 14_195_000, null, "Rig2", out var previousPriority, out _),
+        "Could not reserve a request before changing rig priorities.");
+    arbiter.SetRigPriorities(30, 20);
+    Assert(!commands.IsFrequencyCurrent(previousPriority),
+        "A queued request survived a rig priority change.");
+
+    await Task.Delay(800);
     using var transportEntered = new ManualResetEventSlim();
     using var releaseTransport = new ManualResetEventSlim();
     var transport = Task.Run(() => cat.RunSynchronized(() =>

@@ -25,16 +25,7 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
             arbiter?.ClearFrequencyReservations();
             return true;
         }
-        var priority = source switch
-        {
-            "Gui" => 50,
-            "Encoder" => 40,
-            "Rig1" => 30,
-            "Rig2" => 20,
-            "SsbDetector" => 10,
-            _ => throw new ArgumentOutOfRangeException(nameof(source))
-        };
-        if (arbiter!.TryReserveFrequency(vfo, frequencyHz, mode, source, priority, out ticket, out reason))
+        if (arbiter!.TryReserveFrequency(vfo, frequencyHz, mode, source, out ticket, out reason))
             return true;
         diagnostics?.Record("arbitration.rejected", source: source, frame: $"VFO{vfo} {frequencyHz}",
             reason: reason);

@@ -14,7 +14,9 @@ public sealed record OmniRigSettings(
     bool ArbitrationEnabled = false,
     OmniRigRigProfile Rig1Profile = OmniRigRigProfile.FullTransceiver,
     OmniRigRigProfile Rig2Profile = OmniRigRigProfile.FullTransceiver,
-    string? RegistrationBackupPath = null);
+    string? RegistrationBackupPath = null,
+    int Rig1Priority = 30,
+    int Rig2Priority = 20);
 
 public sealed class OmniRigSettingsStore
 {

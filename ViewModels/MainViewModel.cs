@@ -1953,6 +1953,7 @@ public partial class MainViewModel : ViewModelBase
             _omniRigRig2ProfileIndex = (int)_omniRigSettings.Rig2Profile;
             if (_omniRigSettings.Enabled)
                 OmniRigSettingsError = "Serwer COM jest niedostępny — implementacja nieukończona.";
+            _omniRigCommandArbiter.SetRigPriorities(_omniRigSettings.Rig1Priority, _omniRigSettings.Rig2Priority);
             _omniRigCommandArbiter.ArbitrationEnabled = _omniRigSettings.ArbitrationEnabled;
             _omniRigCommandArbiter.Mode = _omniRigSettings.Mode;
         }
@@ -3202,7 +3203,9 @@ public partial class MainViewModel : ViewModelBase
             OmniRigArbitrationEnabled,
             (OmniRigRigProfile)Math.Clamp(OmniRigRig1ProfileIndex, 0, 3),
             (OmniRigRigProfile)Math.Clamp(OmniRigRig2ProfileIndex, 0, 3),
-            _omniRigSettings.RegistrationBackupPath);
+            _omniRigSettings.RegistrationBackupPath,
+            _omniRigSettings.Rig1Priority,
+            _omniRigSettings.Rig2Priority);
         _omniRigCommandArbiter.ArbitrationEnabled = OmniRigArbitrationEnabled;
         _omniRigCommandArbiter.Mode = _omniRigSettings.Mode;
         try

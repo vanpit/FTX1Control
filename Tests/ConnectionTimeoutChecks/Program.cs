@@ -641,10 +641,15 @@ if (args.Contains("--omnirig-settings-only"))
     try
     {
         var store = new OmniRigSettingsStore(path);
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(path, "{}");
+        var defaults = store.Load();
+        Assert(defaults.Rig1Priority == 30 && defaults.Rig2Priority == 20,
+            "Existing settings without rig priorities did not use the expected defaults.");
         var settings = new OmniRigSettings(Enabled: true, AutomaticStartup: false, StartMinimized: true,
             KeepInSystemTray: false, Mode: OmniRigServerMode.Enhanced, ArbitrationEnabled: true,
             Rig1Profile: OmniRigRigProfile.MainReceiver, Rig2Profile: OmniRigRigProfile.Disabled,
-            RegistrationBackupPath: "preserved");
+            RegistrationBackupPath: "preserved", Rig1Priority: 5, Rig2Priority: 70);
         store.Save(settings);
         var original = File.ReadAllText(path);
         var model = CreateIsolatedModel(store);
@@ -656,9 +661,14 @@ if (args.Contains("--omnirig-settings-only"))
             && model.OmniRigRig1ProfileIndex == (int)settings.Rig1Profile
             && model.OmniRigRig2ProfileIndex == (int)settings.Rig2Profile,
             "Loading OmniRig settings must preserve all configured options.");
+        var arbiter = typeof(MainViewModel).GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
+        Assert((int)arbiter.GetType().GetField("_rig1Priority", PrivateInstance)!.GetValue(arbiter)! == 5
+            && (int)arbiter.GetType().GetField("_rig2Priority", PrivateInstance)!.GetValue(arbiter)! == 70,
+            "Configured rig priorities were not applied to the arbiter.");
         model.OmniRigStartMinimized = false;
         var saved = store.Load();
-        Assert(!saved.Enabled && !saved.StartMinimized && saved.RegistrationBackupPath == "preserved",
+        Assert(!saved.Enabled && !saved.StartMinimized && saved.RegistrationBackupPath == "preserved"
+            && saved.Rig1Priority == 5 && saved.Rig2Priority == 70,
             "An explicit settings change must save the disabled server and preserve unrelated settings.");
         Console.WriteLine("OmniRig settings initialization checks passed.");
     }

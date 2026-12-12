@@ -50,6 +50,8 @@ public sealed class OmniRigCommandArbiter
     private readonly Dictionary<int, FrequencyReservation> _frequencies = new();
     private bool _arbitrationEnabled;
     private OmniRigServerMode _mode = OmniRigServerMode.Compatibility;
+    private int _rig1Priority = 30;
+    private int _rig2Priority = 20;
 
     internal sealed record FrequencyReservation(int Vfo, int FrequencyHz, char? Mode, string Source,
         int Priority, long SubmittedAt)
@@ -60,7 +62,18 @@ public sealed class OmniRigCommandArbiter
         internal bool RetainLease { get; set; } = true;
     }
 
-    internal bool TryReserveFrequency(int vfo, int frequencyHz, char? mode, string source, int priority,
+    internal void SetRigPriorities(int rig1Priority, int rig2Priority)
+    {
+        lock (_sync)
+        {
+            if (_rig1Priority == rig1Priority && _rig2Priority == rig2Priority) return;
+            _rig1Priority = rig1Priority;
+            _rig2Priority = rig2Priority;
+            ClearFrequencyReservationsLocked();
+        }
+    }
+
+    internal bool TryReserveFrequency(int vfo, int frequencyHz, char? mode, string source,
         out FrequencyReservation? ticket, out string reason)
     {
         lock (_sync)
@@ -71,6 +84,15 @@ public sealed class OmniRigCommandArbiter
                 reason = "arbitration disabled";
                 return false;
             }
+            var priority = source switch
+            {
+                "Gui" => 50,
+                "Encoder" => 40,
+                "Rig1" => _rig1Priority,
+                "Rig2" => _rig2Priority,
+                "SsbDetector" => 10,
+                _ => throw new ArgumentOutOfRangeException(nameof(source))
+            };
             if (_frequencies.TryGetValue(vfo, out var current))
             {
                 if (current.Running)
