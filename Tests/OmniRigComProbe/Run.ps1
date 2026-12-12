@@ -77,6 +77,11 @@ try {
             throw "$architecture prototype client did not report readiness."
         }
         $pidValue = $Matches[1]
+        $parentResult = Read-ProbeLine $client
+        Write-Host $parentResult
+        if ($parentResult -notmatch '^PARENT dispatch=0x[0-9A-F]{8} interface=0x[0-9A-F]{8}$') {
+            throw "$architecture prototype parent-interface probe failed."
+        }
         $typeInfoResult = Read-ProbeLine $client
         Write-Host $typeInfoResult
         if ($typeInfoResult -notmatch '^TYPEINFO countHRESULT=0x[0-9A-F]{8} count=\d+ infoHRESULT=0x[0-9A-F]{8}$') {

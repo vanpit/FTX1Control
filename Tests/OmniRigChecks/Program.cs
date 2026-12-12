@@ -286,6 +286,7 @@ internal static class Program
 
     private static void CheckComIdentity(OmniRigComServer server)
     {
+        var parent = Marshal.GetComInterfaceForObject(server, typeof(IOmniRigX));
         var rig1 = Marshal.GetIUnknownForObject(server.Rig1);
         var rig1Again = Marshal.GetIUnknownForObject(server.Rig1);
         var rig2 = Marshal.GetIUnknownForObject(server.Rig2);
@@ -301,6 +302,7 @@ internal static class Program
         }
         finally
         {
+            Marshal.Release(parent);
             Marshal.Release(otherPort);
             Marshal.Release(portAgain);
             Marshal.Release(port);

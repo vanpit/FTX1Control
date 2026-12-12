@@ -49,14 +49,18 @@ previous registration code could not reliably undo its modifications.
   and restarted. These tests do **not** activate or test FTX1Control, original
   OmniRig, early binding, its type library, or OmniRig events. No original
   registration was modified.
-- A separate .NET test host exposes actual `OmniRigComRig` and
-  `OmniRigComPortBits` instances through a **test-only root interface** and a
+- A separate .NET test host exposes actual `OmniRigComServer`,
+  `OmniRigComRig` and `OmniRigComPortBits` instances through a **test-only root interface** and a
   simulated radio bridge. Concurrent x86 and x64 processes used
   `IDispatch.GetIDsOfNames` and `Invoke` to read `RigType`, `Freq` and `FreqB`,
   write `FreqA`, and check rig and port `IUnknown` identities. A simulated
   rejected frequency write returned a COM error and left the simulated state
   unchanged in both clients. No CAT port or
-  production FTX1Control process was started. Both clients also obtained the
+  production FTX1Control process was started. Both clients obtained the
+  actual parent `IOmniRigX` IID, read `InterfaceVersion`, accessed `Rig1` and
+  `Rig2` with matching `IUnknown` identities and read/wrote the prototype's `DialogVisible`
+  boolean through a hand-declared typed interface. The disabled parent returned
+  `E_NOINTERFACE` for direct `IDispatch` in both architectures. Both clients also obtained the
   original `IRigX` IID through `QueryInterface`, read `Freq` and read/wrote
   `FreqA` through its native vtable across processes. This uses manually
   declared vtable calls; separately, both clients read `Freq` and read/wrote
@@ -73,8 +77,8 @@ previous registration code could not reliably undo its modifications.
   returned count is not meaningful when its HRESULT indicates failure. This
   does not establish that registering the original TLB would resolve the
   problem, and no such registration was attempted. This host
-  is not the production server, does not expose the real parent interface,
-  and does not establish standalone type-library/proxy deployment, generated
+  is not the production server and does not establish standalone
+  type-library/proxy deployment, generated
   early binding or events.
 - No differential execution against the original server or physical FTX-1
   was performed.
@@ -129,10 +133,10 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 
 | Interface / member (DISPID) | Declaration / unit | Behavioral status |
 |---|---|---|
-| IOmniRigX.InterfaceVersion (1) | D, U | Prototype returns `0x0101` as in reference source; no COM comparison yet. |
+| IOmniRigX.InterfaceVersion (1) | D, U, P | Prototype returns `0x0101`; native and typed calls passed through the test host, but no differential COM comparison was performed. |
 | IOmniRigX.SoftwareVersion (2) | D, U | Incorrect hard-coded 1; reference derives the major/minor word from executable version metadata. |
-| IOmniRigX.Rig1, Rig2 (3, 4) | D, U, P | Prototype retains distinct wrappers per parent, consistent with the reference source; identity was tested across processes through the test-only root, not through `IOmniRigX`. |
-| IOmniRigX.DialogVisible (5) | D, U | Prototype stores a boolean; reference shows/hides its window and notifies clients. |
+| IOmniRigX.Rig1, Rig2 (3, 4) | D, U, P | Prototype retains distinct wrappers per parent, consistent with the reference source; both identities were tested across processes through the test root and actual `IOmniRigX`. |
+| IOmniRigX.DialogVisible (5) | D, U, P | Typed test-host clients read and wrote the prototype boolean; reference shows/hides its window and notifies clients. |
 | IRigX.RigType, ReadableParams, WriteableParams (1–3) | D, U, P | `RigType` was read through the test host. The unconfigured prototype reports `NONE` and empty masks; configured masks no longer advertise unsupported TX or VFO-swap writes. Remaining capabilities and names are not verified on hardware or differentially. |
 | IRigX.IsParamReadable, IsParamWriteable (4, 5) | D | Prototype applies masks; selected `IsParamReadable` in-process vtable calls verify `VARIANT_BOOL` results, but FTX-1 capability masks are not established. |
 | IRigX.Status, StatusStr (6, 7) | D, U for Status | Depends on the bridge snapshot; freshness, strings and disabled handling differ from or are not verified against the reference. |

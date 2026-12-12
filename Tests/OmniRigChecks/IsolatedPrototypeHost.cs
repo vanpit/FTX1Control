@@ -13,6 +13,7 @@ public interface ITestPrototypeRoot
     [DispId(2)] object Rig2 { get; }
     [DispId(3)] string LastCommandSecurity { get; }
     [DispId(4)] bool EnhancedArbitration { get; set; }
+    [DispId(5)] object OmniRig { get; }
 }
 
 [ComVisible(true)]
@@ -85,6 +86,7 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
 
     public object Rig1 => _server.Rig1;
     public object Rig2 => _server.Rig2;
+    public object OmniRig => _server;
     public string LastCommandSecurity => _bridge.LastCommandSecurity;
     public bool EnhancedArbitration
     {

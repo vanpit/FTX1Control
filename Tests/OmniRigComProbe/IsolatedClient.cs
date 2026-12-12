@@ -63,12 +63,26 @@ internal interface IEarlyBoundRig
     [DispId(9)] int FreqA { get; set; }
 }
 
+[ComImport]
+[Guid("501A2858-3331-467A-837A-989FDEDACC7D")]
+[InterfaceType(ComInterfaceType.InterfaceIsDual)]
+internal interface IEarlyBoundOmniRig
+{
+    [DispId(1)] int InterfaceVersion { get; }
+    [DispId(2)] int SoftwareVersion { get; }
+    [DispId(3)] IEarlyBoundRig Rig1 { get; }
+    [DispId(4)] IEarlyBoundRig Rig2 { get; }
+    [DispId(5)] bool DialogVisible { get; set; }
+}
+
 internal static class Program
 {
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetFrequency(IntPtr instance, out int frequency);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int SetFrequency(IntPtr instance, int frequency);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetInterfacePointer(IntPtr instance, out IntPtr value);
 
     [DllImport("ole32.dll")]
     private static extern int CoInitializeEx(IntPtr reserved, uint flags);
@@ -225,6 +239,93 @@ internal static class Program
         object rig2 = DispatchGet(root, "Rig2");
         try
         {
+            object parent = DispatchGet(root, "OmniRig");
+            string parentResult;
+            try
+            {
+                var parentUnknown = Marshal.GetIUnknownForObject(parent);
+                try
+                {
+                    var dispatchId = new Guid("00020400-0000-0000-C000-000000000046");
+                    IntPtr parentDispatch;
+                    int dispatchResult = Marshal.QueryInterface(parentUnknown, ref dispatchId, out parentDispatch);
+                    if (parentDispatch != IntPtr.Zero) Marshal.Release(parentDispatch);
+                    var parentId = new Guid("501A2858-3331-467A-837A-989FDEDACC7D");
+                    IntPtr parentInterface;
+                    int interfaceResult = Marshal.QueryInterface(parentUnknown, ref parentId, out parentInterface);
+                    try
+                    {
+                        if (interfaceResult == 0)
+                        {
+                            var vtable = Marshal.ReadIntPtr(parentInterface);
+                            var versionGetter = (GetFrequency)Marshal.GetDelegateForFunctionPointer(
+                                Marshal.ReadIntPtr(vtable, 7 * IntPtr.Size), typeof(GetFrequency));
+                            int version;
+                            Marshal.ThrowExceptionForHR(versionGetter(parentInterface, out version));
+                            if (version != 0x0101)
+                                throw new InvalidOperationException("Prototype parent interface version differs.");
+                            var rigGetter = (GetInterfacePointer)Marshal.GetDelegateForFunctionPointer(
+                                Marshal.ReadIntPtr(vtable, 9 * IntPtr.Size), typeof(GetInterfacePointer));
+                            IntPtr parentRig;
+                            Marshal.ThrowExceptionForHR(rigGetter(parentInterface, out parentRig));
+                            try
+                            {
+                                var unknownId = new Guid("00000000-0000-0000-C000-000000000046");
+                                IntPtr viaParent;
+                                Marshal.ThrowExceptionForHR(Marshal.QueryInterface(parentRig, ref unknownId, out viaParent));
+                                var viaTestRoot = Marshal.GetIUnknownForObject(rig1);
+                                try
+                                {
+                                    if (viaParent != viaTestRoot)
+                                        throw new InvalidOperationException("Prototype parent returned a different Rig1 identity.");
+                                }
+                                finally
+                                {
+                                    Marshal.Release(viaTestRoot);
+                                    Marshal.Release(viaParent);
+                                }
+                            }
+                            finally { Marshal.Release(parentRig); }
+                            var typedParent = (IEarlyBoundOmniRig)parent;
+                            if (typedParent.InterfaceVersion != 0x0101)
+                                throw new InvalidOperationException("Typed OmniRig parent version differs.");
+                            var typedRig = typedParent.Rig1;
+                            try
+                            {
+                                if (typedRig.FreqA != 14250000)
+                                    throw new InvalidOperationException("Typed OmniRig parent returned the wrong Rig1.");
+                            }
+                            finally { Marshal.ReleaseComObject(typedRig); }
+                            var typedRig2 = typedParent.Rig2;
+                            try
+                            {
+                                var viaParent = Marshal.GetIUnknownForObject(typedRig2);
+                                var viaTestRoot = Marshal.GetIUnknownForObject(rig2);
+                                try
+                                {
+                                    if (typedRig2.FreqA != 14250000 || viaParent != viaTestRoot)
+                                        throw new InvalidOperationException("Typed OmniRig parent returned the wrong Rig2.");
+                                }
+                                finally
+                                {
+                                    Marshal.Release(viaTestRoot);
+                                    Marshal.Release(viaParent);
+                                }
+                            }
+                            finally { Marshal.ReleaseComObject(typedRig2); }
+                            typedParent.DialogVisible = true;
+                            if (!typedParent.DialogVisible)
+                                throw new InvalidOperationException("Typed OmniRig dialog visibility write failed.");
+                            typedParent.DialogVisible = false;
+                        }
+                        parentResult = string.Format("PARENT dispatch=0x{0:X8} interface=0x{1:X8}",
+                            dispatchResult, interfaceResult);
+                    }
+                    finally { if (parentInterface != IntPtr.Zero) Marshal.Release(parentInterface); }
+                }
+                finally { Marshal.Release(parentUnknown); }
+            }
+            finally { Marshal.ReleaseComObject(parent); }
             if ((int)DispatchGet(rig1, "Freq") != 14250000 || (int)DispatchGet(rig2, "FreqB") != 14100000
                 || (string)DispatchGet(rig1, "RigType") != "Yaesu FTX-1")
                 throw new InvalidOperationException("Prototype rig properties did not marshal correctly.");
@@ -303,6 +404,7 @@ internal static class Program
             Console.WriteLine("READY prototype architecture={0} pid={1} commandSecurity={2}",
                 IntPtr.Size == 4 ? "x86" : "x64", Process.GetCurrentProcess().Id,
                 (string)DispatchGet(root, "LastCommandSecurity"));
+            Console.WriteLine(parentResult);
             var nativeDispatch = (INativeDispatch)rig1;
             uint typeInfoCount;
             int countResult = nativeDispatch.GetTypeInfoCount(out typeInfoCount);
