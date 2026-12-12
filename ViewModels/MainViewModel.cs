@@ -6458,7 +6458,11 @@ public partial class MainViewModel : ViewModelBase
         };
     }
 
-    private void UpdateFrequency(int vfo, int frequencyHz)
+    private void UpdateFrequency(int vfo, int frequencyHz) => UpdateFrequencyCore(vfo, frequencyHz, true);
+
+    private void UpdateFrequencyUnconfirmed(int vfo, int frequencyHz) => UpdateFrequencyCore(vfo, frequencyHz, false);
+
+    private void UpdateFrequencyCore(int vfo, int frequencyHz, bool confirmed)
     {
         var previousFrequency = vfo == 0 ? _mainFrequencyHz : _subFrequencyHz;
         var frequencyChanged = previousFrequency != frequencyHz;
@@ -6475,7 +6479,8 @@ public partial class MainViewModel : ViewModelBase
 
         if (vfo == 0)
         {
-            _mainFrequencyHz = frequencyHz;
+            if (confirmed) _mainFrequencyHz = frequencyHz;
+            else _radioTuningState.SetUnconfirmedFrequency(vfo, frequencyHz);
             OnPropertyChanged(nameof(MainFrequencyHz));
             MainFrequencyDisplay = FormatFrequency(frequencyHz);
             UpdatePinnedFrequencySelection(MainPinnedFrequencies, IsConnected ? frequencyHz : null, _mainModeCode);
@@ -6483,7 +6488,8 @@ public partial class MainViewModel : ViewModelBase
         }
         else
         {
-            _subFrequencyHz = frequencyHz;
+            if (confirmed) _subFrequencyHz = frequencyHz;
+            else _radioTuningState.SetUnconfirmedFrequency(vfo, frequencyHz);
             OnPropertyChanged(nameof(SubFrequencyHz));
             SubFrequencyDisplay = FormatFrequency(frequencyHz);
             UpdatePinnedFrequencySelection(SubPinnedFrequencies, IsConnected ? frequencyHz : null, _subModeCode);
@@ -6603,13 +6609,18 @@ public partial class MainViewModel : ViewModelBase
         cancellation?.Cancel();
     }
 
-    private void UpdateMode(int vfo, char modeCode, string modeDisplay)
+    private void UpdateMode(int vfo, char modeCode, string modeDisplay) => UpdateModeCore(vfo, modeCode, modeDisplay, true);
+
+    private void UpdateModeUnconfirmed(int vfo, char modeCode, string modeDisplay) => UpdateModeCore(vfo, modeCode, modeDisplay, false);
+
+    private void UpdateModeCore(int vfo, char modeCode, string modeDisplay, bool confirmed)
     {
         modeCode = char.ToUpperInvariant(modeCode);
         var modeChanged = (vfo == 0 ? _mainModeCode : _subModeCode) != modeCode;
         if (vfo == 0)
         {
-            _mainModeCode = modeCode;
+            if (confirmed) _mainModeCode = modeCode;
+            else _radioTuningState.SetUnconfirmedMode(vfo, modeCode);
             OnPropertyChanged(nameof(MainModeCode));
             MainModulationDisplay = modeDisplay;
             UpdatePinnedFrequencySelection(MainPinnedFrequencies, IsConnected ? _mainFrequencyHz : null, modeCode);
@@ -6617,7 +6628,8 @@ public partial class MainViewModel : ViewModelBase
         }
         else
         {
-            _subModeCode = modeCode;
+            if (confirmed) _subModeCode = modeCode;
+            else _radioTuningState.SetUnconfirmedMode(vfo, modeCode);
             OnPropertyChanged(nameof(SubModeCode));
             SubModulationDisplay = modeDisplay;
             UpdatePinnedFrequencySelection(SubPinnedFrequencies, IsConnected ? _subFrequencyHz : null, modeCode);
@@ -7115,7 +7127,8 @@ public partial class MainViewModel : ViewModelBase
                 return true;
             }
 
-            UpdateFrequency(change.Vfo, actualFrequency);
+            if (change.IsEncoder) UpdateFrequencyUnconfirmed(change.Vfo, actualFrequency);
+            else UpdateFrequency(change.Vfo, actualFrequency);
             if (actualFrequency != change.FrequencyHz)
             {
                 SetStatusError($"Radio ustawiło częstotliwość {(change.Vfo == 0 ? "MAIN" : "SUB")} {FormatFrequency(actualFrequency)} zamiast żądanej {FormatFrequency(change.FrequencyHz)}.");
@@ -7123,7 +7136,7 @@ public partial class MainViewModel : ViewModelBase
             }
             if (change.ModeCode is char modeCode && GetModeDisplay(modeCode) is string modeDisplay)
             {
-                UpdateMode(change.Vfo, modeCode, modeDisplay);
+                UpdateModeUnconfirmed(change.Vfo, modeCode, modeDisplay);
             }
             return true;
         }

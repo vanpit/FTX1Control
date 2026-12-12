@@ -129,6 +129,24 @@ if (args.Contains("--radio-tuning-state-only"))
             && omniSnapshot.StatusText == "Not responding"
             && omniSnapshot.Mode == OmniRigRigParam.SsbUpper,
             "The OmniRig bridge did not use the shared operating snapshot.");
+
+        type.GetMethod("UpdateFrequencyUnconfirmed", PrivateInstance)!
+            .Invoke(model, new object[] { 0, 14_080_000 });
+        type.GetMethod("UpdateModeUnconfirmed", PrivateInstance)!
+            .Invoke(model, new object[] { 1, '4', "test" });
+        var unconfirmed = Snapshot();
+        Assert(model.MainFrequencyHz == 14_080_000 && model.SubModeCode == '4'
+            && (int?)Value(unconfirmed, "ConfirmedMainFrequencyHz") == 14_074_000
+            && (char?)Value(unconfirmed, "ConfirmedSubModeCode") == '3',
+            "An unconfirmed command replaced radio-confirmed state or changed GUI behavior.");
+        var applyRadio = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
+        applyRadio.Invoke(model, new object[] { "FA014081000" });
+        applyRadio.Invoke(model, new object[] { "MD14" });
+        var confirmed = Snapshot();
+        Assert(model.MainFrequencyHz == 14_081_000 && model.SubModeCode == '4'
+            && (int?)Value(confirmed, "ConfirmedMainFrequencyHz") == 14_081_000
+            && (char?)Value(confirmed, "ConfirmedSubModeCode") == '4',
+            "Radio Auto Information did not replace the prior confirmed values.");
         updateFrequency.Invoke(model, new object[] { 0, 14_075_000 });
         Assert(rig.FreqA == 14_075_000, "The OmniRig bridge returned stale tuning data.");
 
@@ -137,6 +155,8 @@ if (args.Contains("--radio-tuning-state-only"))
         var cleared = Snapshot();
         Assert(Value(cleared, "MainFrequencyHz") is null && Value(cleared, "SubFrequencyHz") is null
             && Value(cleared, "MainModeCode") is null && Value(cleared, "SubModeCode") is null
+            && Value(cleared, "ConfirmedMainFrequencyHz") is null && Value(cleared, "ConfirmedSubFrequencyHz") is null
+            && Value(cleared, "ConfirmedMainModeCode") is null && Value(cleared, "ConfirmedSubModeCode") is null
             && Value(cleared, "TransmitVfo") is null && !(bool)Value(cleared, "IsTransmitting")!
             && !(bool)Value(cleared, "IsConnected")!,
             "Disconnect did not clear the shared tuning state.");
@@ -191,6 +211,11 @@ if (args.Contains("--radio-tuning-state-only"))
             && standaloneSnapshot.Mode == OmniRigRigParam.SsbUpper
             && standaloneSnapshot.Status == OmniRigRigStatus.NotResponding,
             "The OmniRig snapshot provider depended on the view model.");
+        var frames = 0;
+        standaloneCat.CatFrameLogged += _ => Interlocked.Increment(ref frames);
+        for (var i = 0; i < 1000; i++)
+            providerType.GetMethod("GetSnapshot", PrivateInstance)!.Invoke(provider, null);
+        Assert(frames == 0, "Reading OmniRig snapshots generated CAT traffic.");
     }
     finally { model.Dispose(); }
     Console.WriteLine("Shared radio tuning state checks passed.");
@@ -12106,6 +12131,20 @@ if (args.Contains("--encoder-only"))
             "Coalesced encoder motion was not sent.");
         Assert(writes.ToArray().SequenceEqual(new[] { (0, 7_101_000), (0, expectedLatestFrequency) }),
             "The latest queued frequency was not the only frequency sent after readback.");
+        var encoderState = typeof(MainViewModel).GetField("_radioTuningState", PrivateInstance)!.GetValue(connectedModel)!;
+        object EncoderSnapshot() => encoderState.GetType().GetProperty("Snapshot", PrivateInstance)!.GetValue(encoderState)!;
+        int? ConfirmedEncoderFrequency()
+        {
+            var snapshot = EncoderSnapshot();
+            return (int?)snapshot.GetType().GetProperty("ConfirmedMainFrequencyHz")!.GetValue(snapshot);
+        }
+        Assert(connectedModel.MainFrequencyHz == expectedLatestFrequency
+            && ConfirmedEncoderFrequency() == 7_100_000,
+            "An encoder write without radio readback was reported as confirmed.");
+        typeof(MainViewModel).GetMethod("ApplyAutoInformation", PrivateInstance)!
+            .Invoke(connectedModel, new object[] { $"FA{expectedLatestFrequency:D9}" });
+        Assert(ConfirmedEncoderFrequency() == expectedLatestFrequency,
+            "The encoder target was not confirmed by the corresponding radio frame.");
 
         connectedModel.EncoderNormalStepHz = "250";
         connectedModel.EncoderAltStepHz = "25";

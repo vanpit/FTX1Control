@@ -100,8 +100,15 @@ application connection state now live in an injectable, Avalonia-independent `Ra
 view model and its consumers use that same instance. Null frequency, mode or
 transmit VFO means unknown. The existing boolean split and TX states do not
 represent unknown; split retains its previous value across disconnect, as
-before. Individual updates and snapshots are synchronized, but a sequence of
-radio frames is not an atomic transaction and freshness is not yet represented.
+before. The same state authority separately retains the last radio-confirmed
+frequency and mode for each side. Encoder writes without readback and mode
+writes without mode readback preserve the existing optimistic GUI value but do
+not replace the confirmed value; subsequent accepted CAT/AI updates replace
+it, and disconnect clears it.
+The retained confirmation may be stale while another change is pending; there
+is no general freshness or requested-command tracking yet. Individual updates
+and snapshots are synchronized, but a sequence of radio frames is not an
+atomic transaction.
 `MainViewModel` still owns
 the remaining radio state, CAT connection lifetime and much of the command
 logic. `RadioCommandService` is a GUI-independent entry point for the active

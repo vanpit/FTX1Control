@@ -1,3 +1,5 @@
+using System;
+
 namespace FTX1Control.Models;
 
 internal readonly record struct RadioTuningSnapshot(
@@ -8,7 +10,11 @@ internal readonly record struct RadioTuningSnapshot(
     bool IsSplit,
     int? TransmitVfo,
     bool IsTransmitting,
-    bool IsConnected);
+    bool IsConnected,
+    int? ConfirmedMainFrequencyHz,
+    int? ConfirmedSubFrequencyHz,
+    char? ConfirmedMainModeCode,
+    char? ConfirmedSubModeCode);
 
 internal sealed class RadioTuningState
 {
@@ -23,25 +29,43 @@ internal sealed class RadioTuningState
     internal int? MainFrequencyHz
     {
         get { lock (_sync) return _snapshot.MainFrequencyHz; }
-        set { lock (_sync) _snapshot = _snapshot with { MainFrequencyHz = value }; }
+        set { lock (_sync) _snapshot = _snapshot with { MainFrequencyHz = value, ConfirmedMainFrequencyHz = value }; }
     }
 
     internal int? SubFrequencyHz
     {
         get { lock (_sync) return _snapshot.SubFrequencyHz; }
-        set { lock (_sync) _snapshot = _snapshot with { SubFrequencyHz = value }; }
+        set { lock (_sync) _snapshot = _snapshot with { SubFrequencyHz = value, ConfirmedSubFrequencyHz = value }; }
     }
 
     internal char? MainModeCode
     {
         get { lock (_sync) return _snapshot.MainModeCode; }
-        set { lock (_sync) _snapshot = _snapshot with { MainModeCode = value }; }
+        set { lock (_sync) _snapshot = _snapshot with { MainModeCode = value, ConfirmedMainModeCode = value }; }
     }
 
     internal char? SubModeCode
     {
         get { lock (_sync) return _snapshot.SubModeCode; }
-        set { lock (_sync) _snapshot = _snapshot with { SubModeCode = value }; }
+        set { lock (_sync) _snapshot = _snapshot with { SubModeCode = value, ConfirmedSubModeCode = value }; }
+    }
+
+    internal void SetUnconfirmedFrequency(int vfo, int frequencyHz)
+    {
+        if (vfo is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(vfo));
+        lock (_sync)
+            _snapshot = vfo == 0
+                ? _snapshot with { MainFrequencyHz = frequencyHz }
+                : _snapshot with { SubFrequencyHz = frequencyHz };
+    }
+
+    internal void SetUnconfirmedMode(int vfo, char modeCode)
+    {
+        if (vfo is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(vfo));
+        lock (_sync)
+            _snapshot = vfo == 0
+                ? _snapshot with { MainModeCode = modeCode }
+                : _snapshot with { SubModeCode = modeCode };
     }
 
     internal bool IsSplit
