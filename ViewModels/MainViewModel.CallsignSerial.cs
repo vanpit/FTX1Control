@@ -16,6 +16,7 @@ using System.IO.Ports;
 using System.Linq;
 using System.Security;
 using System.Text.Json;
+using static FTX1Control.Models.RadioCatParser;
 
 namespace FTX1Control.ViewModels;
 

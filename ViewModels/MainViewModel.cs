@@ -20,6 +20,7 @@ using System.Runtime.CompilerServices;
 using System.IO.Ports;
 using System.Text.Json;
 using System.Net;
+using static FTX1Control.Models.RadioCatParser;
 
 namespace FTX1Control.ViewModels;
 
@@ -776,6 +777,7 @@ public partial class MainViewModel : ViewModelBase
     private int? _mainMeterCode;
     private int? _subMeterCode;
     private readonly RadioTuningState _radioTuningState;
+    private readonly RadioStateConfirmation _radioStateConfirmation;
     // Keep existing view-model paths on the same tuning-state instance.
     private int? _mainFrequencyHz { get => _radioTuningState.MainFrequencyHz; set => _radioTuningState.MainFrequencyHz = value; }
     private int? _subFrequencyHz { get => _radioTuningState.SubFrequencyHz; set => _radioTuningState.SubFrequencyHz = value; }
@@ -1657,6 +1659,7 @@ public partial class MainViewModel : ViewModelBase
         AlertSettingsStore? alertSettingsStore, OmniRigSettingsStore? omniRigSettingsStore, RadioTuningState radioTuningState)
     {
         _radioTuningState = radioTuningState ?? throw new ArgumentNullException(nameof(radioTuningState));
+        _radioStateConfirmation = new RadioStateConfirmation(_radioTuningState);
         AlertSettings = new AlertSettingsViewModel(alertSettingsStore ?? AlertSettingsStore.CreateDefault());
         AlertSettings.PresentationChanged += OnAlertPresentationChanged;
         _sdrSpectrumSettingsStore = sdrSpectrumSettingsStore ?? SdrSpectrumSettingsStore.CreateDefault();
@@ -5221,24 +5224,7 @@ public partial class MainViewModel : ViewModelBase
     {
         var connection = _catOperationsCancellation;
         if (connection is not null && !Volatile.Read(ref _powerOffRequested))
-        {
-            if (CatSerialConnection.TryParseAutoTransmitState(message, out var isTransmitting))
-                _radioTuningState.ConfirmTransmitState(connection, isTransmitting);
-            else if (CatSerialConnection.TryParseAutoTransmitVfo(message, out var transmitVfo))
-                _radioTuningState.ConfirmTransmitVfo(connection, transmitVfo);
-            else if (CatSerialConnection.TryParseSplitState(message, out var split))
-                _radioTuningState.ConfirmSplitForConnection(connection, split);
-            else if (TryParseVfoInformation(message, out var vfo, out var frequency, out var mode, out _))
-                _radioTuningState.ConfirmTuningForConnection(connection, vfo, frequency, mode);
-            else if (TryParseVfoMode(message, out vfo, out _))
-                _radioTuningState.ConfirmTuningForConnection(connection, vfo, null, char.ToUpperInvariant(message[3]));
-            else if (message.Length == 11
-                && (message.StartsWith("FA", StringComparison.OrdinalIgnoreCase)
-                    || message.StartsWith("FB", StringComparison.OrdinalIgnoreCase))
-                && int.TryParse(message.AsSpan(2, 9), NumberStyles.None, CultureInfo.InvariantCulture, out frequency))
-                _radioTuningState.ConfirmTuningForConnection(connection, char.ToUpperInvariant(message[1]) == 'A' ? 0 : 1,
-                    frequency, null);
-        }
+            _radioStateConfirmation.ProcessFrame(connection, message);
     }
 
     private void OnAutoInformationReceived(string message)
@@ -8363,58 +8349,6 @@ public partial class MainViewModel : ViewModelBase
             _radioTuningState.EndRadioConfirmations(connection);
     }
 
-    private static bool TryParseVfoMode(string message, out int vfo, out string modeDisplay)
-    {
-        vfo = -1;
-        modeDisplay = string.Empty;
-        if (message.Length != 4
-            || !message.StartsWith("MD", StringComparison.OrdinalIgnoreCase)
-            || message[2] is not ('0' or '1')
-            || GetModeDisplay(message[3]) is not string display)
-        {
-            return false;
-        }
-
-        vfo = message[2] - '0';
-        modeDisplay = display;
-        return true;
-    }
-
-    private static bool TryParseVfoInformation(
-        string message,
-        out int vfo,
-        out int frequencyHz,
-        out char modeCode,
-        out bool? isMemory)
-    {
-        vfo = -1;
-        frequencyHz = 0;
-        modeCode = '\0';
-        isMemory = null;
-        if (message.Length != 29
-            || (!message.StartsWith("IF", StringComparison.OrdinalIgnoreCase)
-                && !message.StartsWith("OI", StringComparison.OrdinalIgnoreCase))
-            || message[16] is not ('+' or '-')
-            || !int.TryParse(message.AsSpan(7, 9), NumberStyles.None, CultureInfo.InvariantCulture, out frequencyHz)
-            || GetModeDisplay(message[23]) is null
-            || (message[24] is not ('0' or '1')
-                && !(message.StartsWith("IF", StringComparison.OrdinalIgnoreCase)
-                    && char.ToUpperInvariant(message[24]) == 'P')))
-        {
-            return false;
-        }
-
-        vfo = message.StartsWith("IF", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
-        modeCode = char.ToUpperInvariant(message[23]);
-        isMemory = message[24] switch
-        {
-            '0' => false,
-            '1' => true,
-            _ => null
-        };
-        return true;
-    }
-
     private static bool TryParseVfoAudioGain(string message, out int vfo, out int audioGain)
     {
         vfo = -1;
@@ -9773,29 +9707,6 @@ public partial class MainViewModel : ViewModelBase
             return new RadioApiCommandOutcome(false, ErrorCode: "antenna_tune_failed", ErrorMessage: message);
         }
     }
-
-    private static string? GetModeDisplay(char modeCode) =>
-        char.ToUpperInvariant(modeCode) switch
-        {
-            '1' => "LSB",
-            '2' => "USB",
-            '3' => "CW-U",
-            '4' => "FM",
-            '5' => "AM",
-            '6' => "RTTY-L",
-            '7' => "CW-L",
-            '8' => "DATA-L",
-            '9' => "RTTY-U",
-            'A' => "DATA-FM",
-            'B' => "FM-N",
-            'C' => "DATA-U",
-            'D' => "AM-N",
-            'E' => "PSK",
-            'F' => "DATA-FM-N",
-            'H' => "C4FM-DN",
-            'I' => "C4FM-VW",
-            _ => null
-        };
 
     private static string Localize(string polish, string english) =>
         LanguageService.IsEnglish ? english : polish;

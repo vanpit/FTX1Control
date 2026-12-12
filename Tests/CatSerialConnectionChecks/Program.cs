@@ -33,6 +33,11 @@ if (args.Contains("--radio-state-frames-only"))
     var port = SerialPort.Last;
     var observed = new ConcurrentQueue<string>();
     var automatic = new ConcurrentQueue<string>();
+    var state = new RadioTuningState();
+    var confirmation = new RadioStateConfirmation(state);
+    var session = new object();
+    state.BeginRadioConfirmations(session, false, 0, null, null, null, null);
+    connection.RadioStateFrameReceived += message => confirmation.ProcessFrame(session, message);
     connection.RadioStateFrameReceived += observed.Enqueue;
     connection.AutoInformationReceived += automatic.Enqueue;
     port.AfterWrite = frame =>
@@ -45,6 +50,21 @@ if (args.Contains("--radio-state-frames-only"))
     Assert(observed.SequenceEqual(new[] { "ST0", "FA014074000", "MD02", "ST1", "FB007100000", "MD17" })
         && automatic.SequenceEqual(new[] { "FA014074000", "MD02", "ST1", "FB007100000", "MD17" }),
         "Query and Auto Information frames were not observed in wire order.");
+    var snapshot = state.Snapshot;
+    Assert(snapshot.ConfirmedSplit == true && snapshot.ConfirmedMainFrequencyHz == 14_074_000
+        && snapshot.ConfirmedSubFrequencyHz == 7_100_000 && snapshot.ConfirmedMainModeCode == '2'
+        && snapshot.ConfirmedSubModeCode == '7',
+        "CAT frames did not update independent confirmed state in wire order.");
+    confirmation.ProcessFrame(session, "MD0Z");
+    Assert(state.Snapshot == snapshot, "An invalid mode changed independent confirmed state.");
+    var replacement = new object();
+    state.BeginRadioConfirmations(replacement, false, 1, null, null, null, null);
+    confirmation.ProcessFrame(session, "FA014200000");
+    Assert(state.Snapshot.ConfirmedMainFrequencyHz is null,
+        "An obsolete session changed independent confirmed state.");
+    confirmation.ProcessFrame(replacement, "FA014250000");
+    Assert(state.Snapshot.ConfirmedMainFrequencyHz == 14_250_000,
+        "The current session did not update independent confirmed state.");
     Console.WriteLine("Radio state frame ordering checks passed.");
     return;
 }
