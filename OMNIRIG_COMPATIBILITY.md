@@ -287,7 +287,11 @@ installed binary behavior.
 The previous `EnableComHosting` setting produced .NET in-process hosting
 support, not a local COM server, and has been removed. The prototype coclass
 is COM-visible for the isolated host, but production activation remains
-disabled. No production `CoRegisterClassObject` host, `-Embedding` activation routing,
+disabled. A reusable class factory and same-thread class-object registration
+are exercised only by the isolated host. The factory can create separate
+parents and tracks `LockServer` calls, but neither client references nor
+factory locks control application lifetime yet. No production
+`CoRegisterClassObject` host, `-Embedding` activation routing,
 proxy/stub deployment or registered type library exists. Lifecycle,
 cross-bitness, early/late binding, real radio events, disconnection, reference
 leaks and simultaneous clients remain untested for a production host. The prototype

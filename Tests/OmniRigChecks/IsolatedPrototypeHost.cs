@@ -2,6 +2,7 @@ using System;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using FTX1Control.Models;
+using FTX1Control.Services;
 
 namespace OmniRigChecks;
 
@@ -152,46 +153,12 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
     }
 }
 
-[ComVisible(true)]
-[Guid("00000001-0000-0000-C000-000000000046")]
-[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-public interface ITestPrototypeFactory
-{
-    [PreserveSig] int CreateInstance(IntPtr outer, ref Guid iid, out IntPtr instance);
-    [PreserveSig] int LockServer(int locked);
-}
-
-[ComVisible(true)]
-[ClassInterface(ClassInterfaceType.None)]
-public sealed class TestPrototypeFactory : ITestPrototypeFactory
-{
-    private readonly TestPrototypeRoot _root;
-
-    public TestPrototypeFactory(string? independentTypeLibrary) => _root = new(independentTypeLibrary);
-
-    public int CreateInstance(IntPtr outer, ref Guid iid, out IntPtr instance)
-    {
-        instance = IntPtr.Zero;
-        if (outer != IntPtr.Zero) return unchecked((int)0x80040110);
-        var dispatch = Marshal.GetIDispatchForObject(_root);
-        try { return Marshal.QueryInterface(dispatch, in iid, out instance); }
-        finally { Marshal.Release(dispatch); }
-    }
-
-    public int LockServer(int locked) => 0;
-}
-
 internal static class IsolatedPrototypeHost
 {
     [DllImport("ole32.dll")]
     private static extern int CoInitializeEx(IntPtr reserved, uint flags);
     [DllImport("ole32.dll")]
     private static extern void CoUninitialize();
-    [DllImport("ole32.dll")]
-    private static extern int CoRegisterClassObject(ref Guid clsid, IntPtr factory, uint context, uint flags, out uint cookie);
-    [DllImport("ole32.dll")]
-    private static extern int CoRevokeClassObject(uint cookie);
-
     internal static int Run(string? independentTypeLibrary)
     {
         var result = CoInitializeEx(IntPtr.Zero, 0);
@@ -201,38 +168,23 @@ internal static class IsolatedPrototypeHost
             return 1;
         }
 
-        var factory = new TestPrototypeFactory(independentTypeLibrary);
-        var pointer = Marshal.GetIUnknownForObject(factory);
-        uint cookie = 0;
         var exitCode = 0;
         try
         {
-            var clsid = new Guid("f57ae5a4-c735-493e-8aa6-4b060cfec2ac");
-            result = CoRegisterClassObject(ref clsid, pointer, 4, 1, out cookie);
-            if (result < 0)
-            {
-                Console.Error.WriteLine($"CoRegisterClassObject: 0x{result:X8}");
-                exitCode = 1;
-            }
-            else
-            {
-                Console.WriteLine("READY");
-                Console.ReadLine();
-            }
+            var root = new TestPrototypeRoot(independentTypeLibrary);
+            var factory = new OmniRigClassFactory(() => root);
+            using var registration = new OmniRigClassObjectRegistration(
+                new Guid("f57ae5a4-c735-493e-8aa6-4b060cfec2ac"), factory);
+            Console.WriteLine("READY");
+            Console.ReadLine();
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine($"COM host: {exception}");
+            exitCode = 1;
         }
         finally
         {
-            if (cookie != 0)
-            {
-                result = CoRevokeClassObject(cookie);
-                if (result < 0)
-                {
-                    Console.Error.WriteLine($"CoRevokeClassObject: 0x{result:X8}");
-                    exitCode = 1;
-                }
-            }
-            Marshal.Release(pointer);
-            GC.KeepAlive(factory);
             CoUninitialize();
         }
         return exitCode;

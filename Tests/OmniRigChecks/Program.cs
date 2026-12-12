@@ -36,6 +36,7 @@ internal static class Program
             Guid.Parse("2219175F-E561-47E7-AD17-73C4D8891AA1"));
         Check("CLSID", typeof(OmniRigComServer).GUID,
             Guid.Parse("0839E8C6-ED30-4950-8087-966F970F0CAE"));
+        ClassFactoryChecks.Run(Fail);
         Check("Interface version", new OmniRigComServer().InterfaceVersion, 0x0101);
         Check("Prototype default COM interface",
             typeof(OmniRigComServer).GetCustomAttribute<ComDefaultInterfaceAttribute>()?.Value, typeof(IOmniRigX));
