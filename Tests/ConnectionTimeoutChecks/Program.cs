@@ -52,6 +52,85 @@ static int CatWaiterCount(MainViewModel model)
     return (int)scheduler.GetType().GetProperty("WaiterCount", PrivateInstance)!.GetValue(scheduler)!;
 }
 
+if (args.Contains("--radio-tuning-state-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var stateType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Models.RadioTuningState")!;
+    var state = Activator.CreateInstance(stateType, nonPublic: true)!;
+    var model = CreateIsolatedModel(state);
+    try
+    {
+        var type = typeof(MainViewModel);
+        Assert(ReferenceEquals(type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model), state),
+            "The view model did not use the supplied independent tuning state.");
+        var snapshotProperty = state.GetType().GetProperty("Snapshot", PrivateInstance)!;
+        object Snapshot() => snapshotProperty.GetValue(state)!;
+        object? Value(object snapshot, string name) => snapshot.GetType().GetProperty(name)!.GetValue(snapshot);
+        var initial = Snapshot();
+        Assert(Value(initial, "MainFrequencyHz") is null && Value(initial, "SubFrequencyHz") is null
+            && Value(initial, "MainModeCode") is null && Value(initial, "SubModeCode") is null,
+            "The independent tuning state must begin unknown.");
+
+        var updateFrequency = type.GetMethod("UpdateFrequency", PrivateInstance)!;
+        var updateMode = type.GetMethod("UpdateMode", PrivateInstance)!;
+        updateFrequency.Invoke(model, new object[] { 0, 14_074_000 });
+        updateFrequency.Invoke(model, new object[] { 1, 7_100_000 });
+        updateMode.Invoke(model, new object[] { 0, '2', "test" });
+        updateMode.Invoke(model, new object[] { 1, '3', "test" });
+        var current = Snapshot();
+        Assert((int?)Value(current, "MainFrequencyHz") == 14_074_000
+            && (int?)Value(current, "SubFrequencyHz") == 7_100_000
+            && (char?)Value(current, "MainModeCode") == '2'
+            && (char?)Value(current, "SubModeCode") == '3'
+            && model.MainFrequencyHz == 14_074_000 && model.SubModeCode == '3',
+            "Radio updates were not reflected in the shared tuning state and view model.");
+        Assert(Value(initial, "MainFrequencyHz") is null && Value(initial, "MainModeCode") is null,
+            "A previously captured tuning snapshot changed.");
+
+        type.GetMethod("ClearRadioReadings", PrivateInstance)!.Invoke(model, null);
+        var cleared = Snapshot();
+        Assert(Value(cleared, "MainFrequencyHz") is null && Value(cleared, "SubFrequencyHz") is null
+            && Value(cleared, "MainModeCode") is null && Value(cleared, "SubModeCode") is null,
+            "Disconnect did not clear the shared tuning state.");
+
+        var concurrentState = Activator.CreateInstance(stateType, nonPublic: true)!;
+        var mainProperty = stateType.GetProperty("MainFrequencyHz", PrivateInstance)!;
+        var subProperty = stateType.GetProperty("SubFrequencyHz", PrivateInstance)!;
+        using var barrier = new Barrier(3);
+        void WaitForParticipants()
+        {
+            if (!barrier.SignalAndWait(TimeSpan.FromSeconds(10)))
+                throw new TimeoutException("Concurrent tuning-state test timed out.");
+        }
+        Task WriteFrequency(PropertyInfo property) => Task.Run(() =>
+        {
+            for (var i = 1; i <= 200; i++)
+            {
+                WaitForParticipants();
+                property.SetValue(concurrentState, i);
+                WaitForParticipants();
+            }
+        });
+        var mainWriter = WriteFrequency(mainProperty);
+        var subWriter = WriteFrequency(subProperty);
+        for (var i = 1; i <= 200; i++)
+        {
+            mainProperty.SetValue(concurrentState, null);
+            subProperty.SetValue(concurrentState, null);
+            WaitForParticipants();
+            WaitForParticipants();
+            var concurrentSnapshot = snapshotProperty.GetValue(concurrentState)!;
+            Assert((int?)Value(concurrentSnapshot, "MainFrequencyHz") == i
+                && (int?)Value(concurrentSnapshot, "SubFrequencyHz") == i,
+                "Concurrent tuning-state updates lost a value.");
+        }
+        await Task.WhenAll(mainWriter, subWriter);
+    }
+    finally { model.Dispose(); }
+    Console.WriteLine("Shared radio tuning state checks passed.");
+    return;
+}
+
 if (args.Contains("--cat-scheduler-only"))
 {
     using var gate = new SemaphoreSlim(1, 1);
@@ -1576,9 +1655,9 @@ if (args.Contains("--ssb-detections-only"))
     var tuningModel = CreateIsolatedModel();
     try
     {
-        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!
             .SetValue(tuningModel, 14_100_000);
-        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!
+        typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!
             .SetValue(tuningModel, '2');
         tuningModel.TransmitVfo = 0;
         tuningModel.SdrSpectrumEnabled = true;
@@ -2538,8 +2617,8 @@ if (args.Contains("--pin-osd-only"))
     var store = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!, path)!;
     var model = CreateModelWithStores(null, store);
     var type = typeof(MainViewModel);
-    var frequency = type.GetField("_mainFrequencyHz", PrivateInstance)!;
-    var mode = type.GetField("_mainModeCode", PrivateInstance)!;
+    var frequency = type.GetProperty("_mainFrequencyHz", PrivateInstance)!;
+    var mode = type.GetProperty("_mainModeCode", PrivateInstance)!;
     var pinType = assembly.GetType("FTX1Control.Views.PinFrequencyOsdWindow")!;
     var assignment = model.PinOsdShortcutAssignment;
     var cancelAssignment = model.CancelFramesShortcutAssignment;
@@ -2720,8 +2799,8 @@ if (args.Contains("--pin-osd-only"))
             "A duplicate was not updated and selected through the existing pin path.");
 
         model.TransmitVfo = 1;
-        type.GetField("_subFrequencyHz", PrivateInstance)!.SetValue(model, 7_074_000);
-        type.GetField("_subModeCode", PrivateInstance)!.SetValue(model, '2');
+        type.GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, 7_074_000);
+        type.GetProperty("_subModeCode", PrivateInstance)!.SetValue(model, '2');
         var sub = (Window)Activator.CreateInstance(pinType, BindingFlags.Instance | BindingFlags.NonPublic,
             null, new object[] { model }, null)!;
         sub.Show();
@@ -4238,11 +4317,11 @@ if (args.Contains("--clar-only"))
                 "CLAR used the tuning divider.");
         Assert((int)divider.Invoke(model, new object?[] { 1, normalAction, null })! == 0,
             "Tuning stopped using its own divider.");
-        var mainFrequency = type.GetField("_mainFrequencyHz", PrivateInstance)!;
-        var subFrequency = type.GetField("_subFrequencyHz", PrivateInstance)!;
+        var mainFrequency = type.GetProperty("_mainFrequencyHz", PrivateInstance)!;
+        var subFrequency = type.GetProperty("_subFrequencyHz", PrivateInstance)!;
         mainFrequency.SetValue(model, 3_725_000);
         subFrequency.SetValue(model, 7_100_000);
-        type.GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '4');
+        type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '4');
         Receive("IF00000003725000+015010402002");
         Receive("CF001+0150");
         Assert((int?)mainFrequency.GetValue(model) == 3_725_000 && (int?)subFrequency.GetValue(model) == 7_100_000
@@ -4407,7 +4486,7 @@ if (args.Contains("--dsp-only"))
     var writes = new ConcurrentQueue<string>();
     var agcReads = new ConcurrentQueue<int>();
     var dnfPollReads = new ConcurrentQueue<int>();
-    type.GetField("_subModeCode", PrivateInstance)!.SetValue(model, 'H');
+    type.GetProperty("_subModeCode", PrivateInstance)!.SetValue(model, 'H');
     type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
     type.GetField("_readDigitalNotchEnabled", PrivateInstance)!.SetValue(model, (Func<int, bool>)(vfo =>
     {
@@ -4750,7 +4829,7 @@ if (args.Contains("--filter-timing-only"))
     try
     {
         type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
-        type.GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
         model.IsConnected = true;
         model.TransmitVfo = 0;
         type.GetField("_setManualNotchFrequency", PrivateInstance)!.SetValue(model,
@@ -4857,7 +4936,7 @@ if (args.Contains("--filter-toggle-only"))
     try
     {
         type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
-        type.GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
         model.IsConnected = true;
         model.TransmitVfo = 0;
         filterStateField.SetValue(model,
@@ -5494,7 +5573,7 @@ if (args.Contains("--encoder-osd-only"))
     var model = CreateModelWithStores(null, store);
     var input = typeof(MainViewModel).GetMethod("OnEncoderInput", PrivateInstance)!;
     var overrideField = typeof(MainViewModel).GetField("_encoderOverrideFunction", PrivateInstance)!;
-    var mainFrequencyField = typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!;
+    var mainFrequencyField = typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!;
     var usedEvent = typeof(MainViewModel).GetEvent("EncoderFunctionUsed", PrivateInstance)!;
     var functionChangedEvent = typeof(MainViewModel).GetEvent("EncoderFunctionChanged", PrivateInstance)!;
     var names = new List<string>();
@@ -5546,7 +5625,7 @@ if (args.Contains("--encoder-osd-only"))
         Turn(control: true, alt: true);
         Assert(names[^1] == "Fine tuning" && values[^1] == "14.074 000" && units[^1] == "MHz",
             "Fine tuning did not show the current MAIN frequency.");
-        typeof(MainViewModel).GetField("_subFrequencyHz", PrivateInstance)!.SetValue(model, 145500000);
+        typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, 145500000);
         model.TransmitVfo = 1;
         Turn(control: true, alt: true);
         Assert(values[^1] == "145.500 000" && units[^1] == "MHz",
@@ -5711,7 +5790,7 @@ if (args.Contains("--encoder-osd-only"))
         }
         var cancellation = new CancellationTokenSource();
         typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
-        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
         var filterStateField = typeof(MainViewModel).GetField("_mainFilterState", PrivateInstance)!;
         var getFunctions = typeof(MainViewModel).GetMethod("GetEncoderFunctionsFromApi", PrivateInstance)!;
         var unsynchronizedWidth = ((IEnumerable<object>)getFunctions.Invoke(model, null)!)
@@ -6597,7 +6676,7 @@ if (args.Contains("--encoder-osd-resize-only"))
             "The pinned frequency OSD grew beyond the available screen width.");
         sequenceField.SetValue(model, sequence);
 
-        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
         typeof(MainViewModel).GetField("_mainFilterState", PrivateInstance)!.SetValue(model,
             new ReceiverFilterCatState(20, 200, false, 1950, true, 2500, -15m, 7));
         result = activate.Invoke(model, new object[] { "filter.width" })!;
@@ -6706,7 +6785,7 @@ if (args.Contains("--encoder-osd-lifecycle-only"))
         model.IsConnected = true;
         model.TransmitVfo = 0;
         model.TransmitOsdEnabled = false;
-        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_074_000);
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_074_000);
         typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
         typeof(MainViewModel).GetField("_sdrViewWidthHz", PrivateInstance)!.SetValue(model, 10_000);
         typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, false);
@@ -6899,8 +6978,8 @@ if (args.Contains("--encoder-osd-race-only"))
         model.TuningSpectrumEnabled = true;
         model.IsConnected = true;
         model.TransmitVfo = 0;
-        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_070_000);
-        typeof(MainViewModel).GetField("_subFrequencyHz", PrivateInstance)!.SetValue(model, 14_072_000);
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_070_000);
+        typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, 14_072_000);
         typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, true);
         typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
         var sdr = serviceType.GetField("_sdr", PrivateInstance)!.GetValue(service)!;
@@ -7117,7 +7196,7 @@ if (args.Contains("--encoder-osd-rf-coverage-only"))
     model.IsConnected = true;
     model.TransmitVfo = 0;
     model.TuningOsdDurationSeconds = 60;
-    typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_074_000);
+    typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_074_000);
     typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, false);
     typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
     typeof(MainViewModel).GetField("_sdrUdpPort", PrivateInstance)!.SetValue(model, port);
@@ -7630,8 +7709,8 @@ if (args.Contains("--encoder-osd-native-only"))
         model.IsConnected = true;
         model.TransmitVfo = 0;
         model.TuningOsdDurationSeconds = 60;
-        var currentModeField = typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!;
-        var currentFrequencyField = typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!;
+        var currentModeField = typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!;
+        var currentFrequencyField = typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!;
         var currentFilterStateField = typeof(MainViewModel).GetField("_mainFilterState", PrivateInstance)!;
         var overrideFunctionField = typeof(MainViewModel).GetField("_encoderOverrideFunction", PrivateInstance)!;
         var publishOverrideEnded = typeof(MainViewModel).GetMethod("PublishFilterOverrideEnded", PrivateInstance)!;
@@ -8644,8 +8723,8 @@ if (args.Contains("--vfo-swap-ai-only"))
         var subPin = new PinnedFrequencyViewModel(sub, 'H', "C4FM-DN", () => { }, _ => { });
         model.MainPinnedFrequencies.Add(mainPin);
         model.SubPinnedFrequencies.Add(subPin);
-        type.GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, main);
-        type.GetField("_subFrequencyHz", PrivateInstance)!.SetValue(model, sub);
+        type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, main);
+        type.GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, sub);
         type.GetMethod("SetAudioGainFromRadio", PrivateInstance)!.Invoke(model, new object[] { 0, 50 });
         type.GetMethod("SetAudioGainFromRadio", PrivateInstance)!.Invoke(model, new object[] { 1, 125 });
         type.GetField("_swapMainSub", PrivateInstance)!.SetValue(model, (Action)(() =>
@@ -8680,7 +8759,7 @@ if (args.Contains("--vfo-swap-ai-only"))
                 {
                     receive("MD03");
                     Dispatcher.UIThread.RunJobs();
-                    Assert((char?)type.GetField("_mainModeCode", PrivateInstance)!.GetValue(model) == '3'
+                    Assert((char?)type.GetProperty("_mainModeCode", PrivateInstance)!.GetValue(model) == '3'
                         && sends == 0, "A queued swap suppressed unrelated VFO updates.");
                 }
                 finally
@@ -8705,10 +8784,10 @@ if (args.Contains("--vfo-swap-ai-only"))
             {
                 Assert(success && (bool?)outcome.GetType().GetProperty("MainSubSwapped")!.GetValue(outcome) == true,
                     "Valid IF/OI Auto Information did not confirm the swap.");
-                Assert((int?)type.GetField("_mainFrequencyHz", PrivateInstance)!.GetValue(model) == sub
-                    && (int?)type.GetField("_subFrequencyHz", PrivateInstance)!.GetValue(model) == main
-                    && (char?)type.GetField("_mainModeCode", PrivateInstance)!.GetValue(model) == 'H'
-                    && (char?)type.GetField("_subModeCode", PrivateInstance)!.GetValue(model) == '2',
+                Assert((int?)type.GetProperty("_mainFrequencyHz", PrivateInstance)!.GetValue(model) == sub
+                    && (int?)type.GetProperty("_subFrequencyHz", PrivateInstance)!.GetValue(model) == main
+                    && (char?)type.GetProperty("_mainModeCode", PrivateInstance)!.GetValue(model) == 'H'
+                    && (char?)type.GetProperty("_subModeCode", PrivateInstance)!.GetValue(model) == '2',
                     "The confirmed swap did not apply the radio-reported frequencies and modes.");
                 Assert(model.MainPinnedFrequencies.Single().FrequencyHz == subPin.FrequencyHz
                     && model.MainPinnedFrequencies.Single().ModeCode == subPin.ModeCode
@@ -8722,7 +8801,7 @@ if (args.Contains("--vfo-swap-ai-only"))
             {
                 Assert(!success && error == "confirmation_timeout"
                     && model.CanDismissStatusError, "Missing OI confirmation was not reported.");
-                Assert((int?)type.GetField("_mainFrequencyHz", PrivateInstance)!.GetValue(model) == sub,
+                Assert((int?)type.GetProperty("_mainFrequencyHz", PrivateInstance)!.GetValue(model) == sub,
                     "The timeout discarded received VFO state.");
             }
             else
@@ -8732,7 +8811,7 @@ if (args.Contains("--vfo-swap-ai-only"))
                 "Swap cleanup left Auto Information suppressed.");
             receive("FB007100000");
             Dispatcher.UIThread.RunJobs();
-            Assert((int?)type.GetField("_subFrequencyHz", PrivateInstance)!.GetValue(model) == 7_100_000,
+            Assert((int?)type.GetProperty("_subFrequencyHz", PrivateInstance)!.GetValue(model) == 7_100_000,
                 "VFO Auto Information was still suppressed after the swap.");
         }
         finally
@@ -9656,7 +9735,7 @@ if (args.Contains("--encoder-modifiers-only"))
                 .SetValue(volumeModel, new CancellationTokenSource());
             volumeModel.IsConnected = true;
             volumeModel.TransmitVfo = 0;
-            typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(volumeModel, 7_100_000);
+            typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(volumeModel, 7_100_000);
             var setOverride = typeof(MainViewModel).GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
             var clearOverride = typeof(MainViewModel).GetMethod("ClearEncoderOverrideFromApi", PrivateInstance)!;
             var overrideOutcome = setOverride.Invoke(volumeModel, new object[] { "sub.volume" })!;
@@ -10419,8 +10498,8 @@ if (args.Contains("--ssb-seek-osd-only"))
         model.TransmitVfo = 0;
         type.GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
         type.GetField("_sdrSsbDetectionEnabled", PrivateInstance)!.SetValue(model, true);
-        type.GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
-        type.GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+        type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
         type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
         type.GetField("_setEncoderFrequency", PrivateInstance)!.SetValue(model, new Action<int, int>((_, frequency) =>
         {
@@ -10534,8 +10613,8 @@ if (args.Contains("--ssb-seek-divider-only"))
         model.TransmitVfo = 0;
         model.SdrSpectrumEnabled = true;
         model.SdrSsbDetectionEnabled = true;
-        type.GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
-        type.GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+        type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
         type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
         var assignment = model.EncoderModifierAssignments[5];
         var modifiersType = type.Assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
@@ -10648,7 +10727,7 @@ if (args.Contains("--encoder-raw-only"))
     {
         model.IsConnected = true;
         model.TransmitVfo = 0;
-        type.GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+        type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
         type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
         catGate.Wait();
         model.EncoderResolutionDivider = 4;
@@ -11007,7 +11086,7 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
         var requestedFrequency = typeof(MainViewModel).GetMethod("GetRequestedFrequency", PrivateInstance)!;
         var dividerSemaphore = (SemaphoreSlim)typeof(MainViewModel).GetField("_catOperation", PrivateInstance)!
             .GetValue(dividerModel)!;
-        var frequencyField = typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!;
+        var frequencyField = typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!;
         var operationsCancellationField = typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!;
         var activeOverrideField = typeof(MainViewModel).GetField("_encoderOverrideFunction", PrivateInstance)!;
         var deadlineField = typeof(MainViewModel).GetField("_encoderOverrideDeadlineTimestamp", PrivateInstance)!;
@@ -11205,7 +11284,7 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
                 Assert(ApplyOverridePulses(1, function) == 0, "No partial filter step was accumulated.");
             }
 
-            typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(dividerModel, '2');
+            typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(dividerModel, '2');
             typeof(MainViewModel).GetField("_mainFilterState", PrivateInstance)!.SetValue(dividerModel,
                 new ReceiverFilterCatState(1, 0, true, 1950, true, 2450));
             var dialActionField = typeof(MainViewModel).GetField("_encoderDialAction", PrivateInstance)!;
@@ -11719,8 +11798,8 @@ if (args.Contains("--encoder-only"))
     }
     try
     {
-        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
-        typeof(MainViewModel).GetField("_subFrequencyHz", PrivateInstance)!.SetValue(model, 145_500_000);
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+        typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, 145_500_000);
         typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
         Move(model, 1, true);
         Assert(!(bool)running.GetValue(model)!, "Disconnected radio accepted encoder motion.");
@@ -11734,7 +11813,7 @@ if (args.Contains("--encoder-only"))
         Move(model, 1, true);
         Assert(!(bool)running.GetValue(model)!, "Encoder tuned a memory-mode VFO.");
         typeof(MainViewModel).GetField("_mainIsMemoryMode", PrivateInstance)!.SetValue(model, false);
-        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(model, 'C');
+        typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, 'C');
         model.NoiseBlankerLevel = 1;
         Move(model, 1, true);
         Assert(model.IsMainVfoWarning && !(bool)running.GetValue(model)!,
@@ -11744,10 +11823,10 @@ if (args.Contains("--encoder-only"))
         model.DisableEncoderTuningForDataU = true;
         Assert(!(bool)canTuneEncoderVfo.Invoke(model, new object[] { 0 })!,
             "The DATA-U setting did not disable frequency changes through the encoder.");
-        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
         Assert((bool)canTuneEncoderVfo.Invoke(model, new object[] { 0 })!,
             "The DATA-U setting disabled encoder tuning in a non-DATA-U mode.");
-        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(model, 'C');
+        typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, 'C');
         model.DisableEncoderTuningForDataU = false;
         Assert((bool)canTuneEncoderVfo.Invoke(model, new object[] { 0 })!,
             "Unchecking the DATA-U setting did not restore encoder tuning.");
@@ -11858,8 +11937,8 @@ if (args.Contains("--encoder-only"))
     {
         typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
             .SetValue(connectedModel, new CancellationTokenSource());
-        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(connectedModel, 7_100_000);
-        typeof(MainViewModel).GetField("_subFrequencyHz", PrivateInstance)!.SetValue(connectedModel, 145_500_000);
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(connectedModel, 7_100_000);
+        typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(connectedModel, 145_500_000);
         connectedModel.IsConnected = true;
         connectedModel.TransmitVfo = 0;
         Move(connectedModel, 2);
@@ -11941,7 +12020,7 @@ if (args.Contains("--encoder-only"))
     {
         typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
             .SetValue(volumeModel, new CancellationTokenSource());
-        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(volumeModel, 7_100_000);
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(volumeModel, 7_100_000);
         volumeModel.IsConnected = true;
         volumeModel.TransmitVfo = 0;
         volumeModel.MainVolumeLevel = 100;
@@ -12555,8 +12634,8 @@ if (args.Contains("--cat-status-only"))
     applyFuncUpdate.Invoke(model, new object[] { "IF00000003725000+000000402002" });
     Assert(model.MainVfoModeLabel == "VFO",
         "The IF Auto Information VFO-mode field did not update MAIN.");
-    var mainFrequencyField = typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!;
-    var mainModeField = typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!;
+    var mainFrequencyField = typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!;
+    var mainModeField = typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!;
     applyFuncUpdate.Invoke(model, new object[] { "MD01" });
     var statusBeforeSplitInformation = model.StatusMessage;
     const string splitVfoInformation = "IF00002003710000+0000001P0002";
@@ -12859,7 +12938,7 @@ static MainViewModel CreateModelWithStores(object? callsignStore, object? encode
 {
     var assembly = typeof(MainViewModel).Assembly;
     var names = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore", "CloseAfterPowerOffSettingsStore" };
-    var args = new object?[16];
+    var args = new object?[17];
     for (var i = 0; i < names.Length; i++)
     {
         var type = assembly.GetType("FTX1Control.Services." + names[i])!;
@@ -12893,6 +12972,9 @@ static MainViewModel CreateModelWithStores(object? callsignStore, object? encode
     args[15] = stores.FirstOrDefault(store => omniRigStoreType.IsInstanceOfType(store))
         ?? Activator.CreateInstance(omniRigStoreType,
             Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "omnirig.json"))!;
+    var radioStateType = assembly.GetType("FTX1Control.Models.RadioTuningState")!;
+    args[16] = stores.FirstOrDefault(store => radioStateType.IsInstanceOfType(store))
+        ?? Activator.CreateInstance(radioStateType, nonPublic: true)!;
     return (MainViewModel)Activator.CreateInstance(
         typeof(MainViewModel), PrivateInstance, null, args, null)!;
 }

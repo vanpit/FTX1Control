@@ -771,8 +771,10 @@ public partial class MainViewModel : ViewModelBase
     private bool _requestedPeakMeterDetector;
     private int? _mainMeterCode;
     private int? _subMeterCode;
-    private int? _mainFrequencyHz;
-    private int? _subFrequencyHz;
+    private readonly RadioTuningState _radioTuningState;
+    // Keep existing view-model paths on the same tuning-state instance.
+    private int? _mainFrequencyHz { get => _radioTuningState.MainFrequencyHz; set => _radioTuningState.MainFrequencyHz = value; }
+    private int? _subFrequencyHz { get => _radioTuningState.SubFrequencyHz; set => _radioTuningState.SubFrequencyHz = value; }
     private bool _isSplit;
     private bool _isInitializingSplit;
     private int _apiVfoSwapInProgressCount;
@@ -785,8 +787,8 @@ public partial class MainViewModel : ViewModelBase
     private readonly Dictionary<int, FrequencyChange> _pendingFrequencyChanges = new();
     private bool _frequencyChangeRunning;
     private long _encoderAdjustmentGeneration;
-    private char? _mainModeCode;
-    private char? _subModeCode;
+    private char? _mainModeCode { get => _radioTuningState.MainModeCode; set => _radioTuningState.MainModeCode = value; }
+    private char? _subModeCode { get => _radioTuningState.SubModeCode; set => _radioTuningState.SubModeCode = value; }
     private ReceiverFilterCatState? _mainFilterState;
     private ReceiverFilterCatState? _subFilterState;
     private readonly bool?[] _dnfStates = new bool?[2];
@@ -1607,7 +1609,7 @@ public partial class MainViewModel : ViewModelBase
         : this(catLogSettingsStore, hfPowerWarningSettingsStore, log4OmSettingsStore, closeAfterPowerOffSettingsStore,
             callsignSerialSettingsStore, setAndReadFrequency, encoderTuningSettingsStore, setAudioGain,
             localApiSettingsStore, startLocalApiServer, swrAlarmSettingsStore, sdrSpectrumSettingsStore,
-            connectionSettingsStore, startEncoderMonitor, alertSettingsStore, null)
+            connectionSettingsStore, startEncoderMonitor, alertSettingsStore, null, new RadioTuningState())
     {
     }
 
@@ -1618,8 +1620,9 @@ public partial class MainViewModel : ViewModelBase
         LocalApiSettingsStore localApiSettingsStore, bool startLocalApiServer,
         SwrAlarmSettingsStore? swrAlarmSettingsStore, SdrSpectrumSettingsStore? sdrSpectrumSettingsStore,
         ConnectionSettingsStore? connectionSettingsStore, bool startEncoderMonitor,
-        AlertSettingsStore? alertSettingsStore, OmniRigSettingsStore? omniRigSettingsStore)
+        AlertSettingsStore? alertSettingsStore, OmniRigSettingsStore? omniRigSettingsStore, RadioTuningState radioTuningState)
     {
+        _radioTuningState = radioTuningState ?? throw new ArgumentNullException(nameof(radioTuningState));
         AlertSettings = new AlertSettingsViewModel(alertSettingsStore ?? AlertSettingsStore.CreateDefault());
         AlertSettings.PresentationChanged += OnAlertPresentationChanged;
         _sdrSpectrumSettingsStore = sdrSpectrumSettingsStore ?? SdrSpectrumSettingsStore.CreateDefault();

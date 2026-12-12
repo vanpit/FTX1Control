@@ -64,8 +64,13 @@ previous registration code could not reliably undo its modifications.
 
 ## Architecture
 
-`MainViewModel` owns the physical radio state, CAT connection lifetime and much
-of the command logic. The serialized operation scheduler is extracted into
+The main and sub frequency and mode values now live in an injectable,
+Avalonia-independent `RadioTuningState`; the view model and its consumers use
+that same instance, and null means unknown. Its individual updates and
+snapshots are synchronized, but a sequence of radio frames is not an atomic
+transaction and freshness is not yet represented. `MainViewModel` still owns
+the remaining radio state, CAT connection lifetime and much of the command
+logic. The serialized operation scheduler is extracted into
 `CatOperationScheduler`, reusing the existing gate, connection cancellation
 and timeout handling; it accepts a diagnostic source but does not authenticate
 or identify a COM client. `IRadioApiController` delegates back to the view
