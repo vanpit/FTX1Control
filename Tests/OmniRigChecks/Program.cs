@@ -3,6 +3,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using FTX1Control.Models;
+using FTX1Control.Services;
 
 namespace OmniRigChecks;
 
@@ -22,6 +23,9 @@ internal static class Program
             Guid.Parse("2219175F-E561-47E7-AD17-73C4D8891AA1"));
         Check("CLSID", typeof(OmniRigComServer).GUID,
             Guid.Parse("0839E8C6-ED30-4950-8087-966F970F0CAE"));
+        Check("Interface version", new OmniRigComServer().InterfaceVersion, 0x0101);
+        Check("Prototype class not COM-visible",
+            typeof(OmniRigComServer).GetCustomAttribute<ComVisibleAttribute>()?.Value, false);
 
         CheckDispId("IOmniRigX", typeof(IOmniRigX), "InterfaceVersion", 1);
         CheckDispId("IOmniRigX", typeof(IOmniRigX), "SoftwareVersion", 2);
@@ -67,17 +71,37 @@ internal static class Program
         Check("Initial reservation", arbiter.TryReserve("low", OmniRigRigParam.Freq, 20), true);
         Check("Higher priority replaces", arbiter.TryReserve("high", OmniRigRigParam.Freq, 50), true);
         Check("Lower priority conflict rejected", arbiter.TryReserve("low", OmniRigRigParam.Freq, 20), false);
+        CheckRegistrationDisabled();
 
         if (_failures == 0)
         {
             Console.WriteLine("OmniRig contract checks passed.");
             Environment.ExitCode = 0;
         }
+
         else
         {
             Console.WriteLine($"OmniRig contract checks failed: {_failures}");
             Environment.ExitCode = 1;
         }
+    }
+
+    private static void CheckRegistrationDisabled()
+    {
+        var registration = new OmniRigRegistration();
+        try
+        {
+            registration.Install(Environment.ProcessPath ?? string.Empty);
+            Fail("COM installation must be disabled until registration and rollback are safe.");
+        }
+        catch (NotSupportedException) { }
+
+        try
+        {
+            registration.RestoreLatest();
+            Fail("Automatic recovery must be disabled until snapshots can be restored safely.");
+        }
+        catch (NotSupportedException) { }
     }
 
     private static void CheckDispId(string typeName, Type type, string memberName, int expected)

@@ -3,7 +3,6 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
-    <EnableComHosting>true</EnableComHosting>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\ftx1-radio.ico</ApplicationIcon>
     <AppVersionPrefix Condition="'$(AppVersionPrefix)' == ''">0.30</AppVersionPrefix>

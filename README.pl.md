@@ -21,20 +21,15 @@ OmniRig.
 
 ## Serwer OmniRig
 
-FTX1Control zawiera opcjonalny, natywny serwer COM zgodny z OmniRig. Jest
-domyślnie wyłączony. Po włączeniu sekcja ustawień OmniRig udostępnia dwa
-logiczne rigy, tryb zgodności i rozszerzony, arbitraż poleceń oraz transakcyjną
-rejestrację COM na poziomie bieżącego użytkownika z możliwością przywrócenia.
+Eksperymentalny serwer OmniRig jest nieukończony i **nie działa**.
+Rejestracja COM i automatyczne przywracanie są wyłączone, ponieważ mechanizm
+odzyskiwania nie jest niezawodny. Nie używaj tej gałęzi jako zamiennika OmniRig.
 
-Zweryfikowanym odpowiednikiem jest zainstalowany serwer OmniRig 1.0.0.0:
+Zainstalowany OmniRig podaje wersję produktu 1.0.0.0 i wersję pliku 1.20.0.285:
 ProgID `OmniRig.OmniRigX`, CLSID
 `{0839E8C6-ED30-4950-8087-966F970F0CAE}` i LIBID
 `{4FE359C5-A58F-459D-BE95-CA559FB4F270}`. Publiczne DISPID i maski parametrów
 opisano w `OMNIRIG_COMPATIBILITY.md`.
-
-Rejestracja COM musi wskazywać opublikowaną wersję aplikacji. Z buildów
-developmentowych i Debug rejestracja jest odrzucana, aby przypadkowy build
-Debug lub gałęzi nie został trwałym serwerem OmniRig.
 
 ## Badawcza akwizycja danych SSB
 

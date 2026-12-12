@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 
 namespace FTX1Control.Models;
 
-[ComVisible(true)]
+[ComVisible(false)]
 [Guid("0839E8C6-ED30-4950-8087-966F970F0CAE")]
 [ProgId("OmniRig.OmniRigX")]
 [ComSourceInterfaces(typeof(IOmniRigXEvents))]
@@ -37,7 +37,7 @@ public sealed class OmniRigComServer : IOmniRigX
         _rig2Profile = rig2Profile;
     }
 
-    public int InterfaceVersion => 1;
+    public int InterfaceVersion => 0x0101;
     public int SoftwareVersion => 1;
 
     public IRigX Rig1 => new OmniRigComRig(

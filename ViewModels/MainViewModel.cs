@@ -690,7 +690,6 @@ public partial class MainViewModel : ViewModelBase
     private OmniRigSettings _omniRigSettings = new();
     private readonly OmniRigStateCache _omniRigStateCache = new();
     private readonly OmniRigCommandArbiter _omniRigCommandArbiter = new();
-    private OmniRigComServer? _omniRigComServer;
     private readonly SemaphoreSlim _localApiLifecycle = new(1, 1);
     private LocalWebSocketServer? _localApiServer;
     private MainViewModelRadioApiController? _radioApiController;
@@ -3107,11 +3106,14 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnIsOmniRigServerEnabledChanged(bool value)
     {
-        SaveOmniRigConfiguration();
         if (value)
-            OmniRigStatus = "Serwer COM gotowy";
-        else
-            OmniRigStatus = "Serwer wyłączony";
+        {
+            IsOmniRigServerEnabled = false;
+            OmniRigSettingsError = "Serwer COM jest niedostępny — implementacja nieukończona.";
+            return;
+        }
+        SaveOmniRigConfiguration();
+        OmniRigStatus = "Serwer wyłączony";
     }
 
     partial void OnOmniRigAutomaticStartupChanged(bool value) => SaveOmniRigConfiguration();
@@ -3165,18 +3167,9 @@ public partial class MainViewModel : ViewModelBase
                 throw new InvalidOperationException("Nie można ustalić ścieżki FTX1Control.exe.");
             var registration = new OmniRigRegistration();
             registration.Install(executable);
-            _omniRigComServer = new OmniRigComServer(
-                _omniRigStateCache,
-                _omniRigCommandArbiter,
-                new MainViewModelOmniRigBridge(this),
-                (OmniRigRigProfile)Math.Clamp(OmniRigRig1ProfileIndex, 0, 3),
-                (OmniRigRigProfile)Math.Clamp(OmniRigRig2ProfileIndex, 0, 3));
-            OmniRigRegistrationStatus = "Rejestracja przejęta przez FTX1Control";
-            OmniRigStatus = "Serwer COM zarejestrowany";
-            OmniRigSettingsError = string.Empty;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
-            or InvalidOperationException or ArgumentException)
+            or InvalidOperationException or ArgumentException or NotSupportedException)
         {
             Trace.TraceError($"Unable to install OmniRig COM registration: {exception}");
             OmniRigSettingsError = $"Nie można przejąć rejestracji OmniRig: {exception.Message}";
@@ -3197,7 +3190,7 @@ public partial class MainViewModel : ViewModelBase
             OmniRigSettingsError = string.Empty;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
-            or InvalidOperationException or ArgumentException)
+            or InvalidOperationException or ArgumentException or NotSupportedException)
         {
             Trace.TraceError($"Unable to restore OmniRig COM registration: {exception}");
             OmniRigSettingsError = $"Nie można przywrócić rejestracji OmniRig: {exception.Message}";
