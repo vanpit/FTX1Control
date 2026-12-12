@@ -24,6 +24,7 @@ internal static class Program
         if (args.Length != 2)
         {
             Console.Error.WriteLine("Usage: CompareTypeLibraries <first path> <second path>");
+            Console.Error.WriteLine("   or: CompareTypeLibraries --dump <path>");
             return 2;
         }
 
@@ -33,9 +34,15 @@ internal static class Program
             ITypeLib second = null;
             try
             {
-                LoadTypeLibEx(args[0], 2, out first);
-                LoadTypeLibEx(args[1], 2, out second);
+                bool dump = args[0] == "--dump";
+                LoadTypeLibEx(dump ? args[1] : args[0], 2, out first);
                 var left = Describe(first);
+                if (dump)
+                {
+                    foreach (var line in left) Console.WriteLine(line);
+                    return 0;
+                }
+                LoadTypeLibEx(args[1], 2, out second);
                 var right = Describe(second);
                 var different = false;
                 var count = Math.Max(left.Count, right.Count);

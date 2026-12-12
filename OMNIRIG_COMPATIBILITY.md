@@ -26,7 +26,12 @@ previous registration code could not reliably undo its modifications.
 - Unit tests in `Tests/OmniRigChecks` check selected managed attributes, four
   enum values, managed and in-process COM wrapper identity, selected native
   `IRigX` vtable calls and `VARIANT_BOOL` results, a cache assignment, an
-  arbiter example and registration guards.
+  arbiter example and registration guards. With `--reference-tlb`, the x64
+  checks also compare the managed declarations of all four interfaces and both
+  enums against the supplied library: DISPIDs, parameter and return types,
+  parameter direction, managed declaration order against reference vtable
+  offsets, and enum values. Declaration order is not a native ABI or
+  cross-process marshaling test.
   They are not COM contract or interoperability tests.
 - Separate x86 and x64 processes called Windows `CoCreateInstance` with
   `CLSCTX_LOCAL_SERVER` and an unregistered, test-only CLSID. Both returned
@@ -69,9 +74,10 @@ cache authority or client-driven polling.
 
 ## Public contract matrix
 
-`D` means a managed declaration exists; `U` means only a subset of its
-GUID/DISPID metadata is checked by a managed unit test. **No row is validated
-by successful cross-process COM or behavioral differential testing.**
+`D` means a managed declaration exists; `U` marks metadata checked by the
+default managed unit test. The optional reference-library check described
+above additionally covers all listed interfaces and both enums. **No row is
+validated by successful cross-process COM or behavioral differential testing.**
 Behavior marked prototype is incomplete and is not advertised as supported.
 
 | Interface / member (DISPID) | Declaration / unit | Behavioral status |
@@ -162,7 +168,13 @@ Run the probe script first to create its isolated `obj` directory. The
 comparison fails explicitly on unsupported C-style array descriptors; it does
 not compare parameter default values or custom data, and it does not register
 either library. A deliberately modified test copy produced differences, as
-expected.
+expected. Use `--dump` followed by one path to inspect the collected metadata.
+To compare the managed declarations, run:
+
+```powershell
+git branch --show-current
+dotnet run --project Tests\OmniRigChecks\OmniRigChecks.csproj -c Debug --no-restore -- --reference-tlb 'C:\path\OmniRig.tlb'
+```
 
 ## Isolated test procedure and outstanding work
 

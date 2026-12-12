@@ -11,8 +11,14 @@ internal static class Program
 {
     private static int _failures;
 
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args.Length != 0)
+        {
+            if (args.Length != 2 || args[0] != "--reference-tlb")
+                throw new ArgumentException("Expected --reference-tlb <path>.");
+            ReferenceContractChecks.Check(args[1], Fail);
+        }
         Check("OmniRigX IID", typeof(IOmniRigX).GUID,
             Guid.Parse("501A2858-3331-467A-837A-989FDEDACC7D"));
         Check("IRigX IID", typeof(IRigX).GUID,
