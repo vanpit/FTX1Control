@@ -9596,8 +9596,8 @@ public partial class MainViewModel : ViewModelBase
                 return false;
             try
             {
-                var result = owner.RunCatAsync(owner._cat.ToggleTransmitVfo).GetAwaiter().GetResult();
-                return result.Confirmed == vfo;
+                var confirmed = owner.RunCatAsync(() => owner._cat.SetTransmitVfo(vfo)).GetAwaiter().GetResult();
+                return confirmed == vfo;
             }
             catch (Exception exception) when (exception is OperationCanceledException
                 or IOException or TimeoutException or InvalidOperationException

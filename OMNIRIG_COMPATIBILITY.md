@@ -118,7 +118,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IRigX.Status, StatusStr (6, 7) | D, U for Status | Depends on the bridge snapshot; freshness, strings and disabled handling differ from or are not verified against the reference. |
 | IRigX.Freq, FreqA, FreqB (8–10) | D, U, P | `Freq` and `FreqB` reads and `FreqA` writes were tested through the test host and simulated bridge; radio mappings remain unverified and `Freq` writes MAIN regardless of selected VFO. Writes can silently fail. |
 | IRigX.RitOffset, Pitch (11, 12) | D | Prototype returns zero and ignores writes; reference delegates to radio state. |
-| IRigX.Vfo, Split (13, 14) | D, U | Prototype lacks full VFO variants and reference fallback rules; mappings need hardware verification. |
+| IRigX.Vfo, Split (13, 14) | D, U | VFO writes request an absolute transmit side, retain the TX guard and confirm the result; simulated-port tests cover no-op, TX and rejected writes. These are one-shot safety queries, not polling. The prototype lacks full VFO variants and reference fallback rules; mappings need hardware verification. |
 | IRigX.Rit, Xit (15, 16) | D | Prototype reports OFF and ignores writes; not confirmed on hardware. |
 | IRigX.Tx, Mode (17, 18) | D, U for Mode | The bridge sends a mode-only CAT frame without rewriting frequency, verified on a simulated serial port. Prototype writes can fail silently; mode mapping and TX behavior are unverified on hardware. |
 | IRigX.ClearRit (19) | D, U | Empty prototype method. |

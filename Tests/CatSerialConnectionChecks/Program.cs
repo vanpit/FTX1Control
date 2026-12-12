@@ -53,6 +53,59 @@ if (args.Contains("--omnirig-mode-only"))
     return;
 }
 
+if (args.Contains("--omnirig-vfo-only"))
+{
+    using var connection = new CatSerialConnection(new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path));
+    connection.Connect("COM1", 4800);
+    var port = SerialPort.Last;
+    var side = 0;
+    var transmitting = false;
+    var ignoreWrite = false;
+    port.AfterWrite = frame =>
+    {
+        if (frame == "FT;") _ = port.Inject($"FT{side};");
+        if (frame == "RI0;") _ = port.Inject(transmitting ? "RI00010000;" : "RI00000000;");
+        if (!ignoreWrite && frame == "FT0;") side = 0;
+        if (!ignoreWrite && frame == "FT1;") side = 1;
+    };
+    var before = port.Writes.Length;
+    Assert(connection.SetTransmitVfo(0) == 0, "Setting the current VFO was not a no-op.");
+    Assert(port.Writes.Skip(before).SequenceEqual(new[] { "FT;" }),
+        "Setting the current VFO sent an unnecessary write.");
+    before = port.Writes.Length;
+    Assert(connection.SetTransmitVfo(1) == 1, "The requested transmit VFO was not confirmed.");
+    Assert(port.Writes.Skip(before).SequenceEqual(new[] { "FT;", "RI0;", "FT1;", "FT;" }),
+        "Setting the transmit VFO did not use the expected safety and confirmation queries.");
+    transmitting = true;
+    before = port.Writes.Length;
+    Assert(connection.SetTransmitVfo(1) == 1, "Setting the current VFO failed during transmission.");
+    try
+    {
+        connection.SetTransmitVfo(0);
+        throw new InvalidOperationException("A transmit VFO change was accepted during transmission.");
+    }
+    catch (InvalidOperationException exception) when (exception.Message == "Transmit VFO cannot be changed while transmitting.")
+    {
+    }
+    Assert(port.Writes.Skip(before).SequenceEqual(new[] { "FT;", "FT;", "RI0;" }),
+        "A VFO write was sent while transmitting.");
+    transmitting = false;
+    ignoreWrite = true;
+    Assert(connection.SetTransmitVfo(0) == 1, "A rejected VFO write was not detected.");
+    before = port.Writes.Length;
+    try
+    {
+        connection.SetTransmitVfo(2);
+        throw new InvalidOperationException("An invalid transmit VFO was accepted.");
+    }
+    catch (ArgumentOutOfRangeException)
+    {
+    }
+    Assert(port.Writes.Length == before, "An invalid transmit VFO sent a CAT command.");
+    Console.WriteLine("OmniRig absolute transmit VFO checks passed.");
+    return;
+}
+
 if (args.Contains("--display-protocol-only")) goto DisplayProtocolChecks;
 if (args.Contains("--display-extended-only")) goto DisplayExtendedChecks;
 if (args.Contains("--alert-reconnect-only"))

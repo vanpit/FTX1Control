@@ -301,6 +301,24 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
+    public int SetTransmitVfo(int vfo)
+    {
+        if (vfo is not (0 or 1))
+            throw new ArgumentOutOfRangeException(nameof(vfo), "VFO must be 0 (MAIN) or 1 (SUB).");
+
+        lock (_sync)
+        {
+            var current = ReadTransmitVfo(true);
+            if (current == vfo)
+                return current;
+            if (ReadTransmitStatus(true))
+                throw new InvalidOperationException("Transmit VFO cannot be changed while transmitting.");
+
+            WriteFrame(GetOpenPort(), $"FT{vfo};");
+            return ReadTransmitVfo(true);
+        }
+    }
+
     public (char Main, char Sub) ReadVfoModes()
     {
         lock (_sync)
