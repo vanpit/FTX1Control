@@ -18,15 +18,21 @@ public sealed record OmniRigRadioSnapshot(
     OmniRigRigParam MainMode = OmniRigRigParam.Unknown,
     OmniRigRigParam SubMode = OmniRigRigParam.Unknown);
 
+public enum OmniRigCommandSource
+{
+    Rig1,
+    Rig2
+}
+
 public interface IOmniRigRadioBridge
 {
     OmniRigRadioSnapshot GetSnapshot();
-    bool SetFrequency(int vfo, int frequencyHz);
-    bool SetSplit(bool enabled);
-    bool SetTransmitVfo(int vfo);
-    bool SetMode(int vfo, OmniRigRigParam mode);
-    bool SetTransmit(bool enabled);
-    bool SendCustomCommand(object command, int replyLength, object replyEnd, out object reply);
+    bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz);
+    bool SetSplit(OmniRigCommandSource source, bool enabled);
+    bool SetTransmitVfo(OmniRigCommandSource source, int vfo);
+    bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode);
+    bool SetTransmit(OmniRigCommandSource source, bool enabled);
+    bool SendCustomCommand(OmniRigCommandSource source, object command, int replyLength, object replyEnd, out object reply);
 }
 
 public sealed class OmniRigCommandArbiter

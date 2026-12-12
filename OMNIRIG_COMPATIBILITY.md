@@ -225,8 +225,12 @@ when enhanced client arbitration is enabled, rather than treating a rig number
 as a client identity. A test-only switch verified this rejection and unchanged
 simulated state through x86 and x64 `IDispatch` clients. Compatibility mode
 does not apply that arbitration.
-The `OmniRig.*` CAT diagnostic source labels identify the adapter and operation,
-not the calling process.
+The prototype passes the logical RIG1 or RIG2 source through every bridge
+command, including each step of multi-step calls; the shared CAT scheduler
+records labels such as `OmniRig.Rig2.SetFrequency`. In-process checks cover
+both rig sources and confirm the label reaches scheduler diagnostics. These
+labels do not identify a process or session, do not implement arbitration,
+and are not yet evidence of production COM operation.
 
 The separate .NET prototype host also queried the call context synchronously
 inside each client's simulated `FreqA` command. Both calls returned success

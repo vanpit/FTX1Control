@@ -89,7 +89,7 @@ internal static class Program
         var liveRig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
             OmniRigRigProfile.FullTransceiver);
         Check("Bridge snapshot frequency", liveRig.FreqA, 14_250_000);
-        bridge.SetFrequency(0, 14_260_000);
+        bridge.SetFrequency(OmniRigCommandSource.Rig1, 0, 14_260_000);
         Check("Changed bridge snapshot frequency", liveRig.FreqA, 14_260_000);
         Check("Split TX frequency", liveRig.GetTxFrequency(), 14_100_000);
         var simplexBridge = new TestPrototypeRoot.TestRadioBridge(snapshot with
@@ -104,6 +104,7 @@ internal static class Program
         CheckCommandFailures(snapshot);
         CheckProfileCapabilities(snapshot);
         CheckReceiverRouting(snapshot);
+        CheckRigCommandSources(snapshot);
         CheckUnidentifiedClientArbitration(snapshot);
         CheckEventConnectionPoint();
 
@@ -226,6 +227,7 @@ internal static class Program
             Check($"RX after split {vfo}/{split}", transitionRig.GetRxFrequency(), 7_100_000);
             Check($"TX after split {vfo}/{split}", transitionRig.GetTxFrequency(), 14_200_000);
         }
+
         var bridge = new RoutingBridge(snapshot with { IsSplit = false, Vfo = OmniRigRigParam.VfoA });
         var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
             OmniRigRigProfile.FullTransceiver);
@@ -265,6 +267,22 @@ internal static class Program
             Check("Unknown SPLIT HRESULT", exception.ErrorCode, unchecked((int)0x80004005));
         }
         Check("Unknown routing did not send a command", unknown.CommandCount, 0);
+    }
+
+    private static void CheckRigCommandSources(OmniRigRadioSnapshot snapshot)
+    {
+        var bridge = new RoutingBridge(snapshot);
+        var first = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge, OmniRigRigProfile.FullTransceiver);
+        var second = new OmniRigComRig(2, new OmniRigCommandArbiter(), bridge, OmniRigRigProfile.FullTransceiver);
+        first.FreqA = 14_250_000;
+        second.SetSplitMode(7_100_000, 14_200_000);
+        second.Vfo = OmniRigRigParam.VfoB;
+        first.Mode = OmniRigRigParam.CwUpper;
+        second.Tx = OmniRigRigParam.Rx;
+        first.SendCustomCommand(Array.Empty<byte>(), 0, Array.Empty<byte>());
+        first.SetSimplexMode(7_150_000);
+        Check("Sources across rig and multi-step commands",
+            string.Join(",", bridge.Sources), "Rig1,Rig2,Rig2,Rig2,Rig2,Rig1,Rig2,Rig1,Rig1,Rig1");
     }
 
     private static void CheckUnidentifiedClientArbitration(OmniRigRadioSnapshot snapshot)
@@ -399,16 +417,19 @@ internal static class Program
         internal int CommandCount { get; private set; }
         internal int LastTransmitVfo { get; private set; } = -1;
         internal int LastModeVfo { get; private set; } = -1;
+        internal List<OmniRigCommandSource> Sources { get; } = new();
         public OmniRigRadioSnapshot GetSnapshot() => _snapshot;
-        public bool SetFrequency(int vfo, int frequencyHz)
+        public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz)
         {
+            Sources.Add(source);
             CommandCount++;
             _snapshot = vfo == 0 ? _snapshot with { MainFrequencyHz = frequencyHz }
                 : _snapshot with { SubFrequencyHz = frequencyHz };
             return true;
         }
-        public bool SetSplit(bool enabled)
+        public bool SetSplit(OmniRigCommandSource source, bool enabled)
         {
+            Sources.Add(source);
             CommandCount++;
             var receiveVfo = _snapshot.Vfo == OmniRigRigParam.VfoB ? 1 : 0;
             var transmitVfo = _snapshot.IsSplit ? 1 - receiveVfo : receiveVfo;
@@ -417,18 +438,22 @@ internal static class Program
                 Vfo = receiveVfo == 0 ? OmniRigRigParam.VfoA : OmniRigRigParam.VfoB };
             return true;
         }
-        public bool SetTransmitVfo(int vfo)
+        public bool SetTransmitVfo(OmniRigCommandSource source, int vfo)
         {
+            Sources.Add(source);
             CommandCount++;
             LastTransmitVfo = vfo;
             var receiveVfo = _snapshot.IsSplit ? 1 - vfo : vfo;
             _snapshot = _snapshot with { Vfo = receiveVfo == 0 ? OmniRigRigParam.VfoA : OmniRigRigParam.VfoB };
             return true;
         }
-        public bool SetMode(int vfo, OmniRigRigParam mode) { CommandCount++; LastModeVfo = vfo; return true; }
-        public bool SetTransmit(bool enabled) { CommandCount++; return true; }
-        public bool SendCustomCommand(object command, int replyLength, object replyEnd, out object reply)
+        public bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode)
+        { Sources.Add(source); CommandCount++; LastModeVfo = vfo; return true; }
+        public bool SetTransmit(OmniRigCommandSource source, bool enabled)
+        { Sources.Add(source); CommandCount++; return true; }
+        public bool SendCustomCommand(OmniRigCommandSource source, object command, int replyLength, object replyEnd, out object reply)
         {
+            Sources.Add(source);
             CommandCount++;
             reply = Array.Empty<byte>();
             return true;
@@ -439,12 +464,12 @@ internal static class Program
     {
         internal List<string> Calls { get; } = new();
         public OmniRigRadioSnapshot GetSnapshot() => snapshot;
-        public bool SetFrequency(int vfo, int frequencyHz) => Record($"frequency{vfo}");
-        public bool SetSplit(bool enabled) => Record("split");
-        public bool SetTransmitVfo(int vfo) => Record("vfo");
-        public bool SetMode(int vfo, OmniRigRigParam mode) => Record("mode");
-        public bool SetTransmit(bool enabled) => Record("transmit");
-        public bool SendCustomCommand(object command, int replyLength, object replyEnd, out object reply)
+        public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz) => Record($"frequency{vfo}");
+        public bool SetSplit(OmniRigCommandSource source, bool enabled) => Record("split");
+        public bool SetTransmitVfo(OmniRigCommandSource source, int vfo) => Record("vfo");
+        public bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode) => Record("mode");
+        public bool SetTransmit(OmniRigCommandSource source, bool enabled) => Record("transmit");
+        public bool SendCustomCommand(OmniRigCommandSource source, object command, int replyLength, object replyEnd, out object reply)
         {
             reply = Array.Empty<byte>();
             return Record("custom");

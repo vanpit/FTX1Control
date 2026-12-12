@@ -14,7 +14,7 @@ internal sealed class OmniRigRadioBridge(
 {
     public OmniRigRadioSnapshot GetSnapshot() => getSnapshot();
 
-    public bool SetFrequency(int vfo, int frequencyHz)
+    public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz)
     {
         if (vfo is not (0 or 1) || frequencyHz is < 0 or > 999_999_999)
         {
@@ -22,17 +22,17 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
 
-        return Execute(() =>
+        return Execute(source, () =>
         {
             cat.SetFrequencyNoReadback(vfo, frequencyHz);
             return true;
         }, "SetFrequency");
     }
 
-    public bool SetSplit(bool enabled) =>
-        Execute(() => cat.SetSplitState(enabled) == enabled, "SetSplit");
+    public bool SetSplit(OmniRigCommandSource source, bool enabled) =>
+        Execute(source, () => cat.SetSplitState(enabled) == enabled, "SetSplit");
 
-    public bool SetTransmitVfo(int vfo)
+    public bool SetTransmitVfo(OmniRigCommandSource source, int vfo)
     {
         if (vfo is not (0 or 1))
         {
@@ -40,10 +40,10 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
 
-        return Execute(() => cat.SetTransmitVfo(vfo) == vfo, "SetTransmitVfo");
+        return Execute(source, () => cat.SetTransmitVfo(vfo) == vfo, "SetTransmitVfo");
     }
 
-    public bool SetMode(int vfo, OmniRigRigParam mode)
+    public bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode)
     {
         var code = mode switch
         {
@@ -63,32 +63,38 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
 
-        return Execute(() =>
+        return Execute(source, () =>
         {
             cat.SetModeNoReadback(vfo, code);
             return true;
         }, "SetMode");
     }
 
-    public bool SetTransmit(bool enabled)
+    public bool SetTransmit(OmniRigCommandSource source, bool enabled)
     {
         Trace.TraceWarning("OmniRig transmit control is not supported.");
         return false;
     }
 
-    public bool SendCustomCommand(object command, int replyLength, object replyEnd, out object reply)
+    public bool SendCustomCommand(OmniRigCommandSource source, object command, int replyLength, object replyEnd, out object reply)
     {
         reply = new object();
         Trace.TraceWarning("OmniRig custom commands are not supported.");
         return false;
     }
 
-    private bool Execute(Func<bool> action, string operation)
+    private bool Execute(OmniRigCommandSource source, Func<bool> action, string operation)
     {
+        var rig = source switch
+        {
+            OmniRigCommandSource.Rig1 => "Rig1",
+            OmniRigCommandSource.Rig2 => "Rig2",
+            _ => throw new ArgumentOutOfRangeException(nameof(source))
+        };
         try
         {
             var result = Task.Run(() => commands.RunAsync(() => Task.FromResult(action()),
-                CancellationToken.None, null, $"OmniRig.{operation}")).GetAwaiter().GetResult();
+                CancellationToken.None, null, $"OmniRig.{rig}.{operation}")).GetAwaiter().GetResult();
             if (!result)
                 Trace.TraceWarning($"OmniRig {operation} was not confirmed by the radio.");
             return result;

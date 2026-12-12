@@ -56,7 +56,7 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
             lock (_sync) return _snapshot;
         }
 
-        public bool SetFrequency(int vfo, int frequencyHz)
+        public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz)
         {
             if (frequencyHz < 0)
                 return false;
@@ -78,11 +78,11 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
             return true;
         }
 
-        public bool SetSplit(bool enabled) => throw new NotSupportedException();
-        public bool SetTransmitVfo(int vfo) => throw new NotSupportedException();
-        public bool SetMode(int vfo, OmniRigRigParam mode) => throw new NotSupportedException();
-        public bool SetTransmit(bool enabled) => throw new NotSupportedException();
-        public bool SendCustomCommand(object command, int replyLength, object replyEnd, out object reply) =>
+        public bool SetSplit(OmniRigCommandSource source, bool enabled) => throw new NotSupportedException();
+        public bool SetTransmitVfo(OmniRigCommandSource source, int vfo) => throw new NotSupportedException();
+        public bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode) => throw new NotSupportedException();
+        public bool SetTransmit(OmniRigCommandSource source, bool enabled) => throw new NotSupportedException();
+        public bool SendCustomCommand(OmniRigCommandSource source, object command, int replyLength, object replyEnd, out object reply) =>
             throw new NotSupportedException();
     }
 

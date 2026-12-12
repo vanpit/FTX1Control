@@ -71,6 +71,7 @@ public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer
 public sealed class OmniRigComRig : IRigX
 {
     private readonly int _rigNumber;
+    private readonly OmniRigCommandSource _source;
     private readonly OmniRigCommandArbiter _arbiter;
     private readonly IOmniRigRadioBridge? _bridge;
     private readonly OmniRigRigProfile _profile;
@@ -86,6 +87,12 @@ public sealed class OmniRigComRig : IRigX
         OmniRigRigProfile profile)
     {
         _rigNumber = rigNumber;
+        _source = rigNumber switch
+        {
+            1 => OmniRigCommandSource.Rig1,
+            2 => OmniRigCommandSource.Rig2,
+            _ => throw new ArgumentOutOfRangeException(nameof(rigNumber))
+        };
         _arbiter = arbiter;
         _bridge = bridge;
         _profile = profile;
@@ -141,7 +148,7 @@ public sealed class OmniRigComRig : IRigX
                     throw new COMException("The radio SPLIT state is unknown.", unchecked((int)0x80004005));
                 var receiveVfo = value == OmniRigRigParam.VfoB ? 1 : 0;
                 var vfo = snapshot.IsSplit ? 1 - receiveVfo : receiveVfo;
-                EnsureAccepted(GetCommandBridge().SetTransmitVfo(vfo), "VFO");
+                EnsureAccepted(GetCommandBridge().SetTransmitVfo(_source, vfo), "VFO");
             }
         }
     }
@@ -158,7 +165,7 @@ public sealed class OmniRigComRig : IRigX
         {
             if (value is OmniRigRigParam.SplitOn or OmniRigRigParam.SplitOff
                 && TrySetParameter(OmniRigRigParam.SplitOn))
-                EnsureAccepted(GetCommandBridge().SetSplit(value == OmniRigRigParam.SplitOn), "split");
+                EnsureAccepted(GetCommandBridge().SetSplit(_source, value == OmniRigRigParam.SplitOn), "split");
         }
     }
 
@@ -181,7 +188,7 @@ public sealed class OmniRigComRig : IRigX
         {
             if (value is OmniRigRigParam.Tx or OmniRigRigParam.Rx
                 && TrySetParameter(OmniRigRigParam.Tx))
-                EnsureAccepted(GetCommandBridge().SetTransmit(value == OmniRigRigParam.Tx), "transmit");
+                EnsureAccepted(GetCommandBridge().SetTransmit(_source, value == OmniRigRigParam.Tx), "transmit");
         }
     }
 
@@ -200,7 +207,7 @@ public sealed class OmniRigComRig : IRigX
         set
         {
             if (TrySetParameter(OmniRigRigParam.CwUpper))
-                EnsureAccepted(GetCommandBridge().SetMode(RequireReceiveVfo(GetSnapshot()), value), "mode");
+                EnsureAccepted(GetCommandBridge().SetMode(_source, RequireReceiveVfo(GetSnapshot()), value), "mode");
         }
     }
 
@@ -224,9 +231,9 @@ public sealed class OmniRigComRig : IRigX
                 if (!snapshot.IsSplitKnown)
                     throw new COMException("The radio SPLIT state is unknown.", unchecked((int)0x80004005));
                 if (snapshot.IsSplit) vfo = 1 - vfo;
-                EnsureAccepted(bridge.SetSplit(false), "simplex split");
+                EnsureAccepted(bridge.SetSplit(_source, false), "simplex split");
             }
-            EnsureAccepted(bridge.SetFrequency(vfo, freq), "simplex frequency");
+            EnsureAccepted(bridge.SetFrequency(_source, vfo, freq), "simplex frequency");
         }
     }
 
@@ -241,9 +248,9 @@ public sealed class OmniRigComRig : IRigX
         if (!snapshot.IsSplit) rxVfo = 1 - rxVfo;
         var txVfo = 1 - rxVfo;
         var bridge = GetCommandBridge();
-        EnsureAccepted(bridge.SetFrequency(rxVfo, rxFreq), "split receive frequency");
-        EnsureAccepted(bridge.SetFrequency(txVfo, txFreq), "split transmit frequency");
-        EnsureAccepted(bridge.SetSplit(true), "split");
+        EnsureAccepted(bridge.SetFrequency(_source, rxVfo, rxFreq), "split receive frequency");
+        EnsureAccepted(bridge.SetFrequency(_source, txVfo, txFreq), "split transmit frequency");
+        EnsureAccepted(bridge.SetSplit(_source, true), "split");
     }
 
     public int FrequencyOfTone(int tone) => GetRxFrequency() + tone;
@@ -252,7 +259,7 @@ public sealed class OmniRigComRig : IRigX
     {
         if (!TrySetParameter(OmniRigRigParam.Unknown))
             return;
-        EnsureAccepted(GetCommandBridge().SendCustomCommand(command, replyLength, replyEnd, out _), "custom command");
+        EnsureAccepted(GetCommandBridge().SendCustomCommand(_source, command, replyLength, replyEnd, out _), "custom command");
     }
 
     public int GetRxFrequency()
@@ -305,7 +312,7 @@ public sealed class OmniRigComRig : IRigX
             return;
         }
         if (TrySetParameter(OmniRigRigParam.Freq))
-            EnsureAccepted(GetCommandBridge().SetFrequency(vfo, frequencyHz), "frequency");
+            EnsureAccepted(GetCommandBridge().SetFrequency(_source, vfo, frequencyHz), "frequency");
     }
 
     private IOmniRigRadioBridge GetCommandBridge() =>

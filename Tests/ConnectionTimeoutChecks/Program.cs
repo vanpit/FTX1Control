@@ -366,7 +366,7 @@ if (args.Contains("--omnirig-bridge-only"))
         {
             var previous = SynchronizationContext.Current;
             SynchronizationContext.SetSynchronizationContext(new QueuedOnlySynchronizationContext());
-            try { return bridge.SetFrequency(0, 14_250_000); }
+            try { return bridge.SetFrequency(OmniRigCommandSource.Rig2, 0, 14_250_000); }
             finally { SynchronizationContext.SetSynchronizationContext(previous); }
         });
         Assert(SpinWait.SpinUntil(() => CatWaiterCount(model) == 1, TimeSpan.FromSeconds(5)),
@@ -375,6 +375,10 @@ if (args.Contains("--omnirig-bridge-only"))
         gateHeld = false;
         Assert(call.Wait(TimeSpan.FromSeconds(5)), "The OmniRig command deadlocked on a synchronization context.");
         Assert(!call.GetAwaiter().GetResult(), "The bridge accepted a command with no open CAT port.");
+        var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+        Assert(cat.Diagnostics.GetRecentEvents().Any(item => item.Event == "operation.queued"
+                && item.Source == "OmniRig.Rig2.SetFrequency"),
+            "The OmniRig rig identity did not reach the shared CAT command service.");
     }
     finally
     {
