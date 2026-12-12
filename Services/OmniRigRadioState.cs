@@ -39,7 +39,9 @@ internal sealed class OmniRigRadioState(RadioTuningState state, CatSerialConnect
             radio.ConfirmedSplit.HasValue,
             mainMode,
             subMode,
-            radio.ConfirmedIsTransmitting.HasValue);
+            radio.ConfirmedIsTransmitting.HasValue,
+            radio.TransmitRevision,
+            radio.RoutingRevision);
     }
 
 }

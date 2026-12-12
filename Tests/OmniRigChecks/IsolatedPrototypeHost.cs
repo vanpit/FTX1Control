@@ -74,7 +74,7 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
             lock (_sync) _snapshot = _snapshot with { Mode = mode };
         }
 
-        public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz, OmniRigRadioSnapshot? expected = null)
+        public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz, OmniRigRadioSnapshot? expected = null, bool requireSameRouting = false)
         {
             if (frequencyHz < 0)
                 return false;
@@ -96,7 +96,7 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
             return true;
         }
 
-        public bool SetSplit(OmniRigCommandSource source, bool enabled) => throw new NotSupportedException();
+        public bool SetSplit(OmniRigCommandSource source, bool enabled, OmniRigRadioSnapshot? expected = null) => throw new NotSupportedException();
         public bool SetTransmitVfo(OmniRigCommandSource source, int vfo, OmniRigRadioSnapshot? expected = null) => throw new NotSupportedException();
         public bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode, OmniRigRadioSnapshot? expected = null) => throw new NotSupportedException();
         public bool SetTransmit(OmniRigCommandSource source, bool enabled) => throw new NotSupportedException();

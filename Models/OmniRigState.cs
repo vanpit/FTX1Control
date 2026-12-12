@@ -17,7 +17,9 @@ public sealed record OmniRigRadioSnapshot(
     bool IsSplitKnown = true,
     OmniRigRigParam MainMode = OmniRigRigParam.Unknown,
     OmniRigRigParam SubMode = OmniRigRigParam.Unknown,
-    bool IsTransmitStateKnown = false);
+    bool IsTransmitStateKnown = false,
+    long TransmitRevision = 0,
+    long RoutingRevision = 0);
 
 public enum OmniRigCommandSource
 {
@@ -28,8 +30,9 @@ public enum OmniRigCommandSource
 public interface IOmniRigRadioBridge
 {
     OmniRigRadioSnapshot GetSnapshot();
-    bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz, OmniRigRadioSnapshot? expected = null);
-    bool SetSplit(OmniRigCommandSource source, bool enabled);
+    bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz,
+        OmniRigRadioSnapshot? expected = null, bool requireSameRouting = false);
+    bool SetSplit(OmniRigCommandSource source, bool enabled, OmniRigRadioSnapshot? expected = null);
     bool SetTransmitVfo(OmniRigCommandSource source, int vfo, OmniRigRadioSnapshot? expected = null);
     bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode, OmniRigRadioSnapshot? expected = null);
     bool SetTransmit(OmniRigCommandSource source, bool enabled);

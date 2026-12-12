@@ -276,7 +276,7 @@ if (args.Contains("--radio-session-bridge-only"))
         "CAT Auto Information did not confirm the requested frequency.");
     var rig = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
         OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver).Rig1;
-    async Task VerifyStaleRoutingRejected(Action command)
+    async Task VerifyStaleRoutingRejected(Action command, string changedRouting = "FT1;")
     {
         await port.Inject("FT0;ST0;");
         var writesBefore = port.Writes.Length;
@@ -291,15 +291,54 @@ if (args.Contains("--radio-session-bridge-only"))
             });
             Assert(SpinWait.SpinUntil(() => session.Scheduler.WaiterCount == 1, TimeSpan.FromSeconds(5)),
                 "The route-dependent command was not queued.");
-            await port.Inject("FT1;");
+            await port.Inject(changedRouting);
         }
         finally { gate.Release(); }
         Assert(await queued.WaitAsync(TimeSpan.FromSeconds(5)) && port.Writes.Length == writesBefore,
             "A command based on stale receive routing reached CAT.");
     }
     await VerifyStaleRoutingRejected(() => rig.Freq = 14_076_000);
+    await VerifyStaleRoutingRejected(() => rig.Freq = 14_076_000, "FT1;FT0;");
     await VerifyStaleRoutingRejected(() => rig.Mode = OmniRigRigParam.SsbLower);
     await VerifyStaleRoutingRejected(() => rig.Vfo = OmniRigRigParam.VfoB);
+    async Task VerifyTransmitTransitionRejected(bool transmitAtRequest)
+    {
+        await port.Inject(transmitAtRequest ? "TX1;" : "RX;");
+        var writesBefore = port.Writes.Length;
+        await gate.WaitAsync();
+        Task<bool> queued;
+        try
+        {
+            queued = Task.Run(() =>
+            {
+                try { rig.FreqA = 14_077_000; return false; }
+                catch (System.Runtime.InteropServices.COMException) { return true; }
+            });
+            Assert(SpinWait.SpinUntil(() => session.Scheduler.WaiterCount == 1, TimeSpan.FromSeconds(5)),
+                "The TX safety test command was not queued.");
+            await port.Inject(transmitAtRequest ? "RX;" : "TX1;RX;");
+        }
+        finally { gate.Release(); }
+        Assert(await queued.WaitAsync(TimeSpan.FromSeconds(5)) && port.Writes.Length == writesBefore,
+            "A command queued across an observed transmit transition reached CAT.");
+    }
+    await VerifyTransmitTransitionRejected(false);
+    await VerifyTransmitTransitionRejected(true);
+    await port.Inject("FT0;ST0;RX;");
+    var beforeDuplicate = port.Writes.Length;
+    await gate.WaitAsync();
+    Task duplicateSafe;
+    try
+    {
+        duplicateSafe = Task.Run(() => rig.FreqA = 14_078_000);
+        Assert(SpinWait.SpinUntil(() => session.Scheduler.WaiterCount == 1, TimeSpan.FromSeconds(5)),
+            "The duplicate-frame test command was not queued.");
+        await port.Inject("RX;FT0;ST0;");
+    }
+    finally { gate.Release(); }
+    await duplicateSafe.WaitAsync(TimeSpan.FromSeconds(5));
+    Assert(port.Writes.Length == beforeDuplicate + 1,
+        "Unchanged confirmations incorrectly invalidated a queued command.");
     session.Cancel();
     Assert(token.IsCancellationRequested, "Ending the session did not cancel its command token.");
     session.End();

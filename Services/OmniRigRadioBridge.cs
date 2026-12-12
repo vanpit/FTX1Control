@@ -14,21 +14,23 @@ internal sealed class OmniRigRadioBridge(
 {
     public OmniRigRadioSnapshot GetSnapshot() => getSnapshot();
 
-    public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz, OmniRigRadioSnapshot? expected = null)
+    public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz,
+        OmniRigRadioSnapshot? expected = null, bool requireSameRouting = false)
     {
         if (!ValidFrequency(vfo, frequencyHz))
             return false;
         return Execute(source, () =>
         {
-            if (expected is null ? !IsKnownReceiving() : !HasSameSafeRouting(expected))
+            if (expected is not null && requireSameRouting ? !HasSameSafeRouting(expected) : !IsKnownReceiving(expected))
                 return false;
             cat.SetFrequencyNoReadback(vfo, frequencyHz);
             return true;
         }, "SetFrequency");
     }
 
-    public bool SetSplit(OmniRigCommandSource source, bool enabled) =>
-        Execute(source, () => IsKnownReceiving() && cat.SetSplitState(enabled) == enabled, "SetSplit");
+    public bool SetSplit(OmniRigCommandSource source, bool enabled, OmniRigRadioSnapshot? expected = null) =>
+        Execute(source, () => IsKnownReceiving(expected) && IsSameRoutingVersion(expected)
+            && cat.SetSplitState(enabled) == enabled, "SetSplit");
 
     public bool SetTransmitVfo(OmniRigCommandSource source, int vfo, OmniRigRadioSnapshot? expected = null)
     {
@@ -38,7 +40,7 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
 
-        return Execute(source, () => (expected is null ? IsKnownReceiving() : HasSameSafeRouting(expected))
+        return Execute(source, () => (expected is null ? IsKnownReceiving(null) : HasSameSafeRouting(expected))
             && cat.SetTransmitVfo(vfo) == vfo, "SetTransmitVfo");
     }
 
@@ -53,7 +55,7 @@ internal sealed class OmniRigRadioBridge(
 
         return Execute(source, () =>
         {
-            if (expected is null ? !IsKnownReceiving() : !HasSameSafeRouting(expected))
+            if (expected is null ? !IsKnownReceiving(null) : !HasSameSafeRouting(expected))
                 return false;
             cat.SetModeNoReadback(vfo, code);
             return true;
@@ -113,14 +115,10 @@ internal sealed class OmniRigRadioBridge(
 
     private bool HasSameSafeRouting(OmniRigRadioSnapshot expected)
     {
+        if (!IsKnownReceiving(expected)) return false;
         var current = getSnapshot();
-        if (!current.IsConnected || current.Status != OmniRigRigStatus.Online)
-            Trace.TraceWarning("OmniRig sequence rejected: radio is not online.");
-        else if (!current.IsTransmitStateKnown)
-            Trace.TraceWarning("OmniRig sequence rejected: transmit state is unknown.");
-        else if (current.IsTransmitting)
-            Trace.TraceWarning("OmniRig sequence rejected: transmit is active.");
-        else if (!expected.IsSplitKnown || !current.IsSplitKnown || current.IsSplit != expected.IsSplit
+        if (!expected.IsSplitKnown || !current.IsSplitKnown || current.IsSplit != expected.IsSplit
+            || current.RoutingRevision != expected.RoutingRevision
             || current.Vfo != expected.Vfo || current.Vfo is not (OmniRigRigParam.VfoA or OmniRigRigParam.VfoB))
             Trace.TraceWarning("OmniRig sequence rejected: receive routing is unknown or changed.");
         else
@@ -128,7 +126,7 @@ internal sealed class OmniRigRadioBridge(
         return false;
     }
 
-    private bool IsKnownReceiving()
+    private bool IsKnownReceiving(OmniRigRadioSnapshot? expected)
     {
         var current = getSnapshot();
         if (!current.IsConnected || current.Status != OmniRigRigStatus.Online)
@@ -137,21 +135,28 @@ internal sealed class OmniRigRadioBridge(
             Trace.TraceWarning("OmniRig command rejected: transmit state is unknown.");
         else if (current.IsTransmitting)
             Trace.TraceWarning("OmniRig command rejected: transmit is active.");
+        else if (expected is not null && (!expected.IsConnected || expected.Status != OmniRigRigStatus.Online
+            || !expected.IsTransmitStateKnown || expected.IsTransmitting
+            || expected.TransmitRevision != current.TransmitRevision))
+            Trace.TraceWarning("OmniRig command rejected: transmit state changed or was unsafe when requested.");
         else
             return true;
         return false;
     }
 
+    private bool IsSameRoutingVersion(OmniRigRadioSnapshot? expected)
+    {
+        if (expected is null || getSnapshot().RoutingRevision == expected.RoutingRevision)
+            return true;
+        Trace.TraceWarning("OmniRig command rejected: routing changed while waiting.");
+        return false;
+    }
+
     private bool IsSafeToContinue(OmniRigRadioSnapshot expected)
     {
+        if (!IsKnownReceiving(expected)) return false;
         var current = getSnapshot();
-        if (!current.IsConnected || current.Status != OmniRigRigStatus.Online)
-            Trace.TraceWarning("OmniRig sequence stopped: radio is not online.");
-        else if (!current.IsTransmitStateKnown)
-            Trace.TraceWarning("OmniRig sequence stopped: transmit state is unknown.");
-        else if (current.IsTransmitting)
-            Trace.TraceWarning("OmniRig sequence stopped: transmit is active.");
-        else if (TransmitVfo(current) is not int vfo || vfo != TransmitVfo(expected))
+        if (TransmitVfo(current) is not int vfo || vfo != TransmitVfo(expected))
             Trace.TraceWarning("OmniRig sequence stopped: transmit routing is unknown or changed.");
         else
             return true;

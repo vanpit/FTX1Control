@@ -17,7 +17,9 @@ internal readonly record struct RadioTuningSnapshot(
     char? ConfirmedSubModeCode,
     bool? ConfirmedSplit,
     bool? ConfirmedIsTransmitting,
-    int? ConfirmedTransmitVfo)
+    int? ConfirmedTransmitVfo,
+    long TransmitRevision,
+    long RoutingRevision)
 {
     internal int? ReceiveVfo => GetReceiveVfo(TransmitVfo, IsConnected && IsSplit);
     internal int? ConfirmedReceiveVfo => ConfirmedSplit is bool split
@@ -120,8 +122,12 @@ internal sealed class RadioTuningState
         ArgumentNullException.ThrowIfNull(connection);
         lock (_sync)
         {
-            if (ReferenceEquals(_confirmationConnection, connection))
-                _snapshot = _snapshot with { ConfirmedSplit = split };
+            if (ReferenceEquals(_confirmationConnection, connection) && _snapshot.ConfirmedSplit != split)
+                _snapshot = _snapshot with
+                {
+                    ConfirmedSplit = split,
+                    RoutingRevision = _snapshot.RoutingRevision + 1
+                };
         }
     }
 
@@ -170,8 +176,13 @@ internal sealed class RadioTuningState
         ArgumentNullException.ThrowIfNull(connection);
         lock (_sync)
         {
-            if (ReferenceEquals(_confirmationConnection, connection))
-                _snapshot = _snapshot with { ConfirmedIsTransmitting = isTransmitting };
+            if (ReferenceEquals(_confirmationConnection, connection)
+                && _snapshot.ConfirmedIsTransmitting != isTransmitting)
+                _snapshot = _snapshot with
+                {
+                    ConfirmedIsTransmitting = isTransmitting,
+                    TransmitRevision = _snapshot.TransmitRevision + 1
+                };
         }
     }
 
@@ -182,8 +193,12 @@ internal sealed class RadioTuningState
             throw new ArgumentOutOfRangeException(nameof(transmitVfo));
         lock (_sync)
         {
-            if (ReferenceEquals(_confirmationConnection, connection))
-                _snapshot = _snapshot with { ConfirmedTransmitVfo = transmitVfo };
+            if (ReferenceEquals(_confirmationConnection, connection) && _snapshot.ConfirmedTransmitVfo != transmitVfo)
+                _snapshot = _snapshot with
+                {
+                    ConfirmedTransmitVfo = transmitVfo,
+                    RoutingRevision = _snapshot.RoutingRevision + 1
+                };
         }
     }
 

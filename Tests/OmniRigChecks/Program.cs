@@ -571,7 +571,7 @@ internal static class Program
         internal int LastModeVfo { get; private set; } = -1;
         internal List<OmniRigCommandSource> Sources { get; } = new();
         public OmniRigRadioSnapshot GetSnapshot() => _snapshot;
-        public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz, OmniRigRadioSnapshot? expected = null)
+        public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz, OmniRigRadioSnapshot? expected = null, bool requireSameRouting = false)
         {
             Sources.Add(source);
             CommandCount++;
@@ -579,7 +579,7 @@ internal static class Program
                 : _snapshot with { SubFrequencyHz = frequencyHz };
             return true;
         }
-        public bool SetSplit(OmniRigCommandSource source, bool enabled)
+        public bool SetSplit(OmniRigCommandSource source, bool enabled, OmniRigRadioSnapshot? expected = null)
         {
             Sources.Add(source);
             CommandCount++;
@@ -622,8 +622,8 @@ internal static class Program
     {
         internal List<string> Calls { get; } = new();
         public OmniRigRadioSnapshot GetSnapshot() => snapshot;
-        public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz, OmniRigRadioSnapshot? expected = null) => Record($"frequency{vfo}");
-        public bool SetSplit(OmniRigCommandSource source, bool enabled) => Record("split");
+        public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz, OmniRigRadioSnapshot? expected = null, bool requireSameRouting = false) => Record($"frequency{vfo}");
+        public bool SetSplit(OmniRigCommandSource source, bool enabled, OmniRigRadioSnapshot? expected = null) => Record("split");
         public bool SetTransmitVfo(OmniRigCommandSource source, int vfo, OmniRigRadioSnapshot? expected = null) => Record("vfo");
         public bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode, OmniRigRadioSnapshot? expected = null) => Record("mode");
         public bool SetTransmit(OmniRigCommandSource source, bool enabled) => Record("transmit");

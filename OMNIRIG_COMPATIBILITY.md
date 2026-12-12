@@ -219,6 +219,12 @@ captured routing after reaching the CAT gate. Independent x86/x64 COM clients
 verified that a simulated routing change while queued rejects those writes,
 while an explicit `FreqA` write still targets MAIN. This does not detect
 physical changes that have not yet been reported by CAT.
+CAT-confirmed TX and routing transitions carry monotonic revisions. A queued
+COM command is rejected when a TX transition was observed after submission,
+even if RX resumed before execution; route-dependent commands are also
+rejected after a routing transition that subsequently reverted. Identical
+repeated frames do not invalidate commands. These checks are not a replacement
+for complete arbitration or a guarantee against delayed CAT reports.
 Do not enable production control on this basis.
 The prototype MAIN and SUB receiver profiles report their respective
 radio-confirmed modes, independent of the model's selected receive side; mode

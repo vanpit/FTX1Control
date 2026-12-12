@@ -488,7 +488,7 @@ internal static class Program
         try
         {
             DispatchSet(root, "Frame", "RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;");
-            foreach (string property in new[] { "Freq", "Mode", "Vfo", "FreqA" })
+            foreach (string property in new[] { "Freq", "FreqRestored", "Mode", "Vfo", "FreqA" })
             {
                 DispatchSet(root, "Frame", "FT0;ST0;");
                 int before = (int)DispatchGet(root, "WriteCount");
@@ -499,12 +499,12 @@ internal static class Program
                     int value = property == "Mode" ? 0x04000000 : property == "Vfo" ? 0x00001000 : 14077000;
                     command = Task.Run(() =>
                     {
-                        try { DispatchSet(rig, property, value); return true; }
+                        try { DispatchSet(rig, property == "FreqRestored" ? "Freq" : property, value); return true; }
                         catch (COMException) { return false; }
                     });
                     if (!SpinWait.SpinUntil(() => (int)DispatchGet(root, "QueuedCommands") == 1, TimeSpan.FromSeconds(5)))
                         throw new InvalidOperationException("The COM command did not reach the shared CAT queue.");
-                    DispatchSet(root, "Frame", "FT1;");
+                    DispatchSet(root, "Frame", property == "FreqRestored" ? "FT1;FT0;" : "FT1;");
                 }
                 finally { DispatchSet(root, "HoldCommands", false); }
                 if (!command.Wait(TimeSpan.FromSeconds(5)))
@@ -512,6 +512,28 @@ internal static class Program
                 bool fixedVfo = property == "FreqA";
                 if (command.Result != fixedVfo || (int)DispatchGet(root, "WriteCount") != before + (fixedVfo ? 1 : 0))
                     throw new InvalidOperationException("A stale route was accepted or an explicit VFO was rejected.");
+            }
+            foreach (bool transmitAtRequest in new[] { false, true })
+            {
+                DispatchSet(root, "Frame", transmitAtRequest ? "TX1;" : "RX;");
+                int before = (int)DispatchGet(root, "WriteCount");
+                DispatchSet(root, "HoldCommands", true);
+                Task<bool> command = null;
+                try
+                {
+                    command = Task.Run(() =>
+                    {
+                        try { DispatchSet(rig, "FreqA", 14078000); return true; }
+                        catch (COMException) { return false; }
+                    });
+                    if (!SpinWait.SpinUntil(() => (int)DispatchGet(root, "QueuedCommands") == 1, TimeSpan.FromSeconds(5)))
+                        throw new InvalidOperationException("The TX safety command did not reach the CAT queue.");
+                    DispatchSet(root, "Frame", transmitAtRequest ? "RX;" : "TX1;RX;");
+                }
+                finally { DispatchSet(root, "HoldCommands", false); }
+                if (!command.Wait(TimeSpan.FromSeconds(5)) || command.Result
+                    || (int)DispatchGet(root, "WriteCount") != before)
+                    throw new InvalidOperationException("A queued command survived a transmit transition.");
             }
             Console.WriteLine("PASS CAT stale routing architecture={0}", IntPtr.Size == 4 ? "x86" : "x64");
             return 0;
