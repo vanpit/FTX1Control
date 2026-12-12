@@ -320,7 +320,8 @@ if (args.Contains("--transmit-confirmation-only"))
     var confirmVfo = stateType.GetMethod("ConfirmTransmitVfo", PrivateInstance)!;
     var end = stateType.GetMethod("EndRadioConfirmations", PrivateInstance)!;
     var connectionProperty = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
-    var confirmation = type.GetField("_radioStateConfirmation", PrivateInstance)!.GetValue(model)!;
+    var session = type.GetField("_radioSession", PrivateInstance)!.GetValue(model)!;
+    var confirmation = session.GetType().GetProperty("Confirmations", PrivateInstance)!.GetValue(session)!;
     var processFrame = confirmation.GetType().GetMethod("ProcessFrame", PrivateInstance)!;
     Action<object, object[]> receive = (_, values) =>
         processFrame.Invoke(confirmation, new[] { connectionProperty.GetValue(model)!, values[0] });
@@ -12376,8 +12377,9 @@ if (args.Contains("--encoder-only"))
         Assert(connectedModel.MainFrequencyHz == expectedLatestFrequency
             && ConfirmedEncoderFrequency() == 7_100_000,
             "An encoder write without radio readback was reported as confirmed.");
-        var encoderConfirmation = typeof(MainViewModel).GetField("_radioStateConfirmation", PrivateInstance)!
-            .GetValue(connectedModel)!;
+        var encoderSession = typeof(MainViewModel).GetField("_radioSession", PrivateInstance)!.GetValue(connectedModel)!;
+        var encoderConfirmation = encoderSession.GetType().GetProperty("Confirmations", PrivateInstance)!
+            .GetValue(encoderSession)!;
         encoderConfirmation.GetType().GetMethod("ProcessFrame", PrivateInstance)!
             .Invoke(encoderConfirmation, new object[] { encoderConnection, $"FA{expectedLatestFrequency:D9}" });
         typeof(MainViewModel).GetMethod("ApplyAutoInformation", PrivateInstance)!

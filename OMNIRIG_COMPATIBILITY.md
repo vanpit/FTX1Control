@@ -156,7 +156,10 @@ the remaining radio state, CAT connection lifetime and much of the command
 logic. `RadioCommandService` is a GUI-independent entry point for the active
 connection token and `CatOperationScheduler`, reusing the existing gate,
 cancellation and timeout handling. The service now creates, cancels and
-disposes that token; the view model still controls when those lifecycle steps
+disposes that token. An Avalonia-independent `RadioSession` assembles these
+components with the shared state and creates the real CAT-backed OmniRig
+bridge; a simulated CAT test exercises its reads, writes and confirmations
+without a view model. The view model still controls when lifecycle steps
 occur and owns opening and closing the physical CAT port. The service accepts a diagnostic source but
 does not authenticate or identify a COM client. `IRadioApiController` delegates
 back to the view model and its Avalonia dispatcher. The OmniRig rig reads snapshots from its

@@ -723,6 +723,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly SemaphoreSlim _catOperation = new(1, 1);
     private readonly CatOperationScheduler _catOperationScheduler;
     private readonly RadioCommandService _radioCommandService;
+    private readonly RadioSession _radioSession;
     private readonly SemaphoreSlim _meterSelectionOperation = new(1, 1);
     private CancellationTokenSource? _catOperationsCancellation
     {
@@ -777,7 +778,6 @@ public partial class MainViewModel : ViewModelBase
     private int? _mainMeterCode;
     private int? _subMeterCode;
     private readonly RadioTuningState _radioTuningState;
-    private readonly RadioStateConfirmation _radioStateConfirmation;
     // Keep existing view-model paths on the same tuning-state instance.
     private int? _mainFrequencyHz { get => _radioTuningState.MainFrequencyHz; set => _radioTuningState.MainFrequencyHz = value; }
     private int? _subFrequencyHz { get => _radioTuningState.SubFrequencyHz; set => _radioTuningState.SubFrequencyHz = value; }
@@ -1659,7 +1659,6 @@ public partial class MainViewModel : ViewModelBase
         AlertSettingsStore? alertSettingsStore, OmniRigSettingsStore? omniRigSettingsStore, RadioTuningState radioTuningState)
     {
         _radioTuningState = radioTuningState ?? throw new ArgumentNullException(nameof(radioTuningState));
-        _radioStateConfirmation = new RadioStateConfirmation(_radioTuningState, _cat);
         AlertSettings = new AlertSettingsViewModel(alertSettingsStore ?? AlertSettingsStore.CreateDefault());
         AlertSettings.PresentationChanged += OnAlertPresentationChanged;
         _sdrSpectrumSettingsStore = sdrSpectrumSettingsStore ?? SdrSpectrumSettingsStore.CreateDefault();
@@ -1691,8 +1690,9 @@ public partial class MainViewModel : ViewModelBase
         _swrAlarmSettingsStore = swrAlarmSettingsStore ?? SwrAlarmSettingsStore.CreateDefault();
         _localApiSettingsStore = localApiSettingsStore;
         _omniRigSettingsStore = omniRigSettingsStore ?? OmniRigSettingsStore.CreateDefault();
-        _catOperationScheduler = new CatOperationScheduler(_catOperation, _cat.Diagnostics, HandleCatTimeout);
-        _radioCommandService = new RadioCommandService(_catOperationScheduler);
+        _radioSession = new RadioSession(_radioTuningState, _cat, _catOperation, HandleCatTimeout);
+        _catOperationScheduler = _radioSession.Scheduler;
+        _radioCommandService = _radioSession.Commands;
         _swrAlarmClearTimer.Tick += OnSwrAlarmClearTimerTick;
         _statusPanelSMeterTimer.Tick += OnStatusPanelSMeterTimerTick;
         _radioApiController = new MainViewModelRadioApiController(this);
@@ -3519,7 +3519,7 @@ public partial class MainViewModel : ViewModelBase
             return;
         }
 
-        EndRadioConfirmations();
+        _radioSession.StopConfirmations();
         _powerOffRequested = true;
         if (await BeginDisconnectAsync(userInitiated: true) && CloseAfterPowerOff)
         {
@@ -3552,8 +3552,7 @@ public partial class MainViewModel : ViewModelBase
             try
             {
                 CancelFrequencyRefresh();
-                EndRadioConfirmations();
-                _radioCommandService.CancelConnection();
+                _radioSession.Cancel();
                 await StopConfirmationMonitorAsync();
                 await _catOperation.WaitAsync();
                 _catOperation.Release();
@@ -3564,7 +3563,7 @@ public partial class MainViewModel : ViewModelBase
                 disconnectErrors.Add(exception.Message);
             }
 
-            _radioCommandService.EndConnection();
+            _radioSession.End();
             _cat.AutoInformationReceived -= OnAutoInformationReceived;
             _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
             _cat.AutoInformationError -= OnAutoInformationError;
@@ -3833,8 +3832,7 @@ public partial class MainViewModel : ViewModelBase
                     var baudRate = int.Parse(SelectedBaudRate);
                     using var diagnosticOperation = _cat.Diagnostics.BeginOperation(
                         $"ConnectAsync attempt {attempt}", 0, DateTimeOffset.UtcNow, 0);
-                    var commandConnection = _radioCommandService.BeginConnection();
-                    _radioStateConfirmation.Begin(commandConnection);
+                    _radioSession.Begin();
                     var connectionReadings = await Task.Run(() =>
                     {
                         _cat.Connect(portName, baudRate);
@@ -4021,9 +4019,8 @@ public partial class MainViewModel : ViewModelBase
                 catch (Exception exception)
                 {
                     _isInitializingSplit = false;
-                    EndRadioConfirmations();
-                    _radioCommandService.CancelConnection();
-                    _radioCommandService.EndConnection();
+                    _radioSession.Cancel();
+                    _radioSession.End();
                     _cat.AutoInformationReceived -= OnAutoInformationReceived;
                     _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
                     _cat.AutoInformationError -= OnAutoInformationError;
@@ -8328,12 +8325,6 @@ public partial class MainViewModel : ViewModelBase
         return true;
     }
 
-    private void EndRadioConfirmations()
-    {
-        if (_catOperationsCancellation is { } connection)
-            _radioStateConfirmation.End(connection);
-    }
-
     private static bool TryParseVfoAudioGain(string message, out int vfo, out int audioGain)
     {
         vfo = -1;
@@ -9528,7 +9519,7 @@ public partial class MainViewModel : ViewModelBase
         _encoderTuningSettings.EncoderOverrideTimeoutSeconds);
 
     private IOmniRigRadioBridge CreateOmniRigBridge() =>
-        new OmniRigRadioBridge(_radioCommandService, _cat, new OmniRigRadioState(_radioTuningState, _cat).GetSnapshot);
+        _radioSession.CreateOmniRigBridge();
 
     private sealed class MainViewModelRadioApiController(MainViewModel owner) : IRadioApiController
     {
@@ -10194,8 +10185,7 @@ public partial class MainViewModel : ViewModelBase
         _meterDetectorReadCompletion?.TrySetCanceled();
         _meterDetectorReadCompletion = null;
         _confirmationMonitorCancellation?.Cancel();
-        EndRadioConfirmations();
-        _radioCommandService.CancelConnection();
+        _radioSession.Cancel();
         _cat.AutoInformationReceived -= OnAutoInformationReceived;
         _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
         _cat.AutoInformationError -= OnAutoInformationError;

@@ -26,6 +26,58 @@ static byte[][] NonAlertWrites(SerialPort port)
     return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
 }
 
+if (args.Contains("--radio-session-bridge-only"))
+{
+    using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
+    using var cat = new CatSerialConnection(diagnostics);
+    using var gate = new SemaphoreSlim(1, 1);
+    var state = new RadioTuningState();
+    var session = new RadioSession(state, cat, gate, (_, _) => { });
+    var token = session.Begin();
+    cat.Connect("COM1", 4800);
+    var port = SerialPort.Last;
+    state.IsConnected = true;
+    await port.Inject("RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;");
+    var bridge = session.CreateOmniRigBridge();
+    var initial = bridge.GetSnapshot();
+    Assert(initial.Status == OmniRigRigStatus.Online && initial.MainFrequencyHz == 14_074_000
+        && initial.SubFrequencyHz == 7_100_000 && initial.IsTransmitStateKnown && !initial.IsTransmitting
+        && initial.MainMode == OmniRigRigParam.SsbUpper && initial.SubMode == OmniRigRigParam.CwLower,
+        "Independent session bridge did not expose CAT-confirmed state.");
+    var writesBeforeReads = port.Writes.Length;
+    for (var i = 0; i < 1000; i++) _ = bridge.GetSnapshot();
+    Assert(port.Writes.Length == writesBeforeReads, "Bridge state reads generated CAT traffic.");
+    Assert(bridge.SetFrequency(OmniRigCommandSource.Rig1, 0, 14_075_000),
+        "The independent session rejected a valid frequency command.");
+    Assert(port.Writes.Skip(writesBeforeReads).SequenceEqual(new[] { "FA014075000;" })
+        && bridge.GetSnapshot().MainFrequencyHz == 14_074_000,
+        "The bridge did not send exactly one CAT command or exposed an unconfirmed value.");
+    await port.Inject("FA014075000;");
+    Assert(bridge.GetSnapshot().MainFrequencyHz == 14_075_000,
+        "CAT Auto Information did not confirm the requested frequency.");
+    session.Cancel();
+    Assert(token.IsCancellationRequested, "Ending the session did not cancel its command token.");
+    session.End();
+    state.IsConnected = false;
+    Assert(bridge.GetSnapshot().MainFrequencyHz == 0
+        && bridge.GetSnapshot().Status == OmniRigRigStatus.NotResponding,
+        "The bridge retained confirmed state after the session ended.");
+    var existing = new object();
+    session.Confirmations.Begin(existing);
+    try
+    {
+        session.Begin();
+        throw new InvalidOperationException("A duplicate confirmation session was accepted.");
+    }
+    catch (InvalidOperationException exception) when (exception.Message == "Radio state confirmation is already active.")
+    {
+    }
+    Assert(session.Commands.Connection is null, "A failed session start retained the command connection.");
+    session.Confirmations.End(existing);
+    Console.WriteLine("Independent radio session and CAT bridge checks passed.");
+    return;
+}
+
 if (args.Contains("--radio-startup-confirmation-only"))
 {
     using var connection = new CatSerialConnection(new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path));
