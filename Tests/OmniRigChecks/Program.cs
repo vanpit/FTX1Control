@@ -219,6 +219,10 @@ internal static class Program
         var full = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
             OmniRigRigProfile.FullTransceiver);
         Check("TX is readable", full.IsParamReadable(OmniRigRigParam.Tx), true);
+        Check("Unconfirmed RIT is unknown", full.Rit, OmniRigRigParam.Unknown);
+        Check("Unconfirmed XIT is unknown", full.Xit, OmniRigRigParam.Unknown);
+        Check("Unsupported RIT is not advertised", full.IsParamReadable(OmniRigRigParam.RitOn), false);
+        Check("Unsupported XIT is not advertised", full.IsParamReadable(OmniRigRigParam.XitOn), false);
         Check("Unsupported TX write is not advertised", full.IsParamWriteable(OmniRigRigParam.Tx), false);
         Check("Unsupported VFO swap is not advertised", full.IsParamWriteable(OmniRigRigParam.VfoSwap), false);
         full.Freq = 14_150_000;

@@ -351,6 +351,8 @@ internal static class Program
         object rig2 = DispatchGet(root, "Rig2");
         try
         {
+            if ((int)DispatchGet(rig1, "Rit") != 1 || (int)DispatchGet(rig1, "Xit") != 1)
+                throw new InvalidOperationException("Unsupported clarifier state was reported as confirmed.");
             object disabled = DispatchGet(root, "DisabledRig");
             try
             {

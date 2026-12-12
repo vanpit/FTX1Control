@@ -212,14 +212,14 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 
     public OmniRigRigParam Rit
     {
-        get => _profile == OmniRigRigProfile.Disabled ? OmniRigRigParam.Unknown : OmniRigRigParam.RitOff;
-        set { }
+        get => OmniRigRigParam.Unknown;
+        set => Trace.TraceWarning("OmniRig RIT control is not supported.");
     }
 
     public OmniRigRigParam Xit
     {
-        get => _profile == OmniRigRigProfile.Disabled ? OmniRigRigParam.Unknown : OmniRigRigParam.XitOff;
-        set { }
+        get => OmniRigRigParam.Unknown;
+        set => Trace.TraceWarning("OmniRig XIT control is not supported.");
     }
 
     public OmniRigRigParam Tx
@@ -254,7 +254,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
     public bool IsParamWriteable(OmniRigRigParam param) =>
         _profile != OmniRigRigProfile.Disabled && (GetMask(false) & (int)param) != 0;
 
-    public void ClearRit() { }
+    public void ClearRit() => Trace.TraceWarning("OmniRig RIT control is not supported.");
 
     public void SetSimplexMode(int freq)
     {
