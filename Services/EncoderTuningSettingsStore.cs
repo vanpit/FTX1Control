@@ -47,6 +47,31 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     int TransmitPeakHoldMilliseconds = 1000,
     bool TransmitTimerEnabled = true,
     bool TransmitHiSwrBorderEnabled = true,
+    bool SsbDetectionListEnabled = true,
+    SsbDetectionOsdSortOrder SsbDetectionOsdSortOrder = SsbDetectionOsdSortOrder.Frequency,
+    bool SsbDetectionOsdLimitEnabled = false,
+    int SsbDetectionOsdMaximumItems = 10,
+    SsbDetectionBandPlanFilter SsbDetectionOsdBandPlanFilter = SsbDetectionBandPlanFilter.None,
+    bool SsbDetectionOsdHamBandsOnly = true,
+    bool SsbAcquisitionShowOsd = false,
+    string? SsbAcquisitionOutputFolder = null,
+    bool SsbAcquisitionStartAutomatically = false,
+    int SsbAcquisitionMaximumSessionMinutes = 60,
+    int SsbAcquisitionMaximumSessionGigabytes = 5,
+    int SsbAcquisitionBeforeEventSeconds = 10,
+    int SsbAcquisitionAfterEventSeconds = 5,
+    bool SsbAcquisitionCompressData = true,
+    bool SsbAcquisitionNewBasicDetections = true,
+    bool SsbAcquisitionContextualDetections = true,
+    bool SsbAcquisitionTemporalDetections = true,
+    bool SsbAcquisitionClassifierDisagreements = true,
+    bool SsbAcquisitionNearAcceptanceThreshold = true,
+    bool SsbAcquisitionNmsConflicts = true,
+    bool SsbAcquisitionStabilizationBlocks = true,
+    bool SsbAcquisitionRelocations = true,
+    bool SsbAcquisitionCandidateClusters = true,
+    bool SsbAcquisitionRandomSpectrumSamples = true,
+    bool IsAlwaysOnTop = true,
     EncoderModifiers SsbSeekModifiers = EncoderModifiers.None,
     EncoderModifiers PinOsdShortcut = EncoderModifiers.Control | EncoderModifiers.AltGr,
     EncoderModifiers CancelFramesShortcut = EncoderModifiers.None);
@@ -81,6 +106,13 @@ internal sealed class EncoderTuningSettingsStore
         && settings.RfPassbandHighlightIntensity % 5 == 0
         && settings.TransmitOsdPostTxMilliseconds is >= 0 and <= 5000
         && settings.TransmitPeakHoldMilliseconds is >= 0 and <= 5000
+        && Enum.IsDefined(settings.SsbDetectionOsdSortOrder)
+        && settings.SsbDetectionOsdMaximumItems is >= 1 and <= 100
+        && Enum.IsDefined(settings.SsbDetectionOsdBandPlanFilter)
+        && settings.SsbAcquisitionMaximumSessionMinutes is 0 or 15 or 30 or 60 or 120
+        && settings.SsbAcquisitionMaximumSessionGigabytes is 1 or 2 or 5 or 10 or 20 or 50
+        && settings.SsbAcquisitionBeforeEventSeconds is >= 5 and <= 30
+        && settings.SsbAcquisitionAfterEventSeconds is >= 0 and <= 15
         && Enum.IsDefined(settings.RfPassbandColorScheme)
         && EncoderKeyboardStateTracker.IsValidShortcut(settings.TuningOsdShortcutModifiers)
         && EncoderKeyboardStateTracker.IsValidShortcut(settings.PinOsdShortcut)
@@ -115,6 +147,48 @@ internal sealed class EncoderTuningSettingsStore
 
         using var document = JsonDocument.Parse(json);
         var settings = document.RootElement.Deserialize<EncoderTuningSettings>();
+        if (settings is not null && document.RootElement.ValueKind == JsonValueKind.Object
+            && !document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.SsbDetectionListEnabled), out _))
+        {
+            settings = settings with { SsbDetectionListEnabled = true };
+        }
+        if (settings is not null && document.RootElement.ValueKind == JsonValueKind.Object)
+        {
+            if (!document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.SsbDetectionOsdSortOrder), out _))
+                settings = settings with { SsbDetectionOsdSortOrder = SsbDetectionOsdSortOrder.Frequency };
+            if (!document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.SsbDetectionOsdLimitEnabled), out _))
+                settings = settings with { SsbDetectionOsdLimitEnabled = false };
+            if (!document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.SsbDetectionOsdMaximumItems), out _))
+                settings = settings with { SsbDetectionOsdMaximumItems = 10 };
+            if (!document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.SsbDetectionOsdBandPlanFilter), out _))
+                settings = settings with { SsbDetectionOsdBandPlanFilter = SsbDetectionBandPlanFilter.None };
+            if (!document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.SsbDetectionOsdHamBandsOnly), out _))
+                settings = settings with { SsbDetectionOsdHamBandsOnly = true };
+            if (!document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.SsbAcquisitionShowOsd), out _))
+                settings = settings with
+                {
+                    SsbAcquisitionShowOsd = false,
+                    SsbAcquisitionOutputFolder = null,
+                    SsbAcquisitionStartAutomatically = false,
+                    SsbAcquisitionMaximumSessionMinutes = 60,
+                    SsbAcquisitionMaximumSessionGigabytes = 5,
+                    SsbAcquisitionBeforeEventSeconds = 10,
+                    SsbAcquisitionAfterEventSeconds = 5,
+                    SsbAcquisitionCompressData = true,
+                    SsbAcquisitionNewBasicDetections = true,
+                    SsbAcquisitionContextualDetections = true,
+                    SsbAcquisitionTemporalDetections = true,
+                    SsbAcquisitionClassifierDisagreements = true,
+                    SsbAcquisitionNearAcceptanceThreshold = true,
+                    SsbAcquisitionNmsConflicts = true,
+                    SsbAcquisitionStabilizationBlocks = true,
+                    SsbAcquisitionRelocations = true,
+                    SsbAcquisitionCandidateClusters = true,
+                    SsbAcquisitionRandomSpectrumSamples = true
+                };
+            if (!document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.IsAlwaysOnTop), out _))
+                settings = settings with { IsAlwaysOnTop = true };
+        }
         if (settings is not null && document.RootElement.ValueKind == JsonValueKind.Object
             && document.RootElement.TryGetProperty("AutomaticFrequencyOsdEnabled", out var automaticOsd))
         {

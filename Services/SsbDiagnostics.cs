@@ -26,11 +26,37 @@ public sealed record SsbDiagnosticLayers
     public bool Regions { get; init; }
     public bool Tooltip { get; init; }
     public bool Legend { get; init; }
+    public bool NoiseFloor { get; init; }
+    public bool EnergyRegions { get; init; }
+    public bool NoiseRelativeEdgeContrast { get; init; }
+    public bool ContextualMatchScore { get; init; }
+    public bool ContextualCandidates { get; init; }
+    public bool ContextualAccepted { get; init; }
+    public bool LevelScore { get; init; }
+    public bool EffectiveLevelScore { get; init; }
+    public bool ShapeConfidence { get; init; }
+    public bool OnsetScore { get; init; }
+    public bool OccupiedScore { get; init; }
+    public bool AsymmetryScore { get; init; }
+    public bool TrendScore { get; init; }
+    public bool ReturnScore { get; init; }
+    public bool BaselineMatchScore { get; init; }
+    public bool TemporalScore { get; init; }
+    public bool TemporalPeakScore { get; init; }
+    public bool TemporalConfidence { get; init; }
+    public bool TemporalFrequencyStability { get; init; }
+    public bool TemporalMatchScore { get; init; }
+    public bool TemporalConfirmations { get; init; }
+    public bool TemporalCandidates { get; init; }
+    public bool TemporalRejected { get; init; }
+    public bool TemporalAccepted { get; init; }
+    public bool TemporalDetections { get; init; }
 }
 
 internal enum SsbCandidateStatus
 {
-    NotLocalMaximum, ClassificationRejected, NmsRejected, StabilizationBlocked, Accepted
+    NotLocalMaximum, ClassificationRejected, NmsRejected, StabilizationBlocked, Accepted,
+    TemporalPotential, TemporalRejected, TemporalNmsRejected, TemporalAccepted
 }
 
 internal sealed record SsbDiagnosticMeasurement(string Name, double Value, string Comparison, double Threshold, bool Passed);
@@ -51,6 +77,7 @@ internal sealed record SsbCandidateDiagnostics(
     public bool? PreviousEdgeEligible { get; init; }
     public double? PreviousEdgeScore { get; init; }
     public IReadOnlyDictionary<string, double>? ConflictMetrics { get; init; }
+    public bool IsTemporal { get; init; }
 }
 
 internal sealed record SsbDiagnosticSample(DateTime Time, byte[] Data, bool[]? Valid,
@@ -69,6 +96,11 @@ internal sealed record SsbDiagnosticSnapshot(
     public bool PresentationFrozen { get; init; }
     public IReadOnlyList<SsbDiagnosticPoint> ScoreCurve { get; init; } = Array.Empty<SsbDiagnosticPoint>();
     public IReadOnlyList<SsbTrackDiagnostic> TrackingEvents { get; init; } = Array.Empty<SsbTrackDiagnostic>();
+    public SsbTemporalOptions? TemporalOptions { get; init; }
+    public IReadOnlyList<SsbTemporalFrame> TemporalHistory { get; init; } = Array.Empty<SsbTemporalFrame>();
+    public IReadOnlyList<SsbCandidateDiagnostics> TemporalCandidates { get; init; } =
+        Array.Empty<SsbCandidateDiagnostics>();
+    public SsbTemporalDiagnosticsSnapshot? TemporalStatistics { get; init; }
 }
 
 internal sealed class SsbDiagnosticPresentation

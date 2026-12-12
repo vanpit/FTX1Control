@@ -25,6 +25,11 @@ internal sealed class SsbDiagnosticControl : Control
     private static readonly IBrush SuppressedBrush = new SolidColorBrush(Color.Parse("#FFB000"));
     private static readonly IBrush BeforeBrush = Brushes.Yellow;
     private static readonly IBrush BlockedBrush = Brushes.DodgerBlue;
+    private static readonly IBrush ContextualBrush = new SolidColorBrush(Color.Parse("#40E0D0"));
+    private static readonly IBrush TemporalBrush = new SolidColorBrush(Color.Parse("#FF69B4"));
+    private static readonly IBrush TemporalScoreBrush = Brushes.Turquoise;
+    private static readonly IBrush TemporalConfidenceBrush = Brushes.LightGreen;
+    private static readonly IBrush TemporalMatchBrush = new SolidColorBrush(Color.Parse("#DC143C"));
     private static readonly Pen ScorePen = new(new SolidColorBrush(Color.Parse("#6DCAFF")), 1);
     private static readonly Pen ThresholdPen = new(SuppressedBrush, 1, dashStyle: DashStyle.Dash);
     private static readonly Pen FftPen = new(Brushes.Gray, 1);
@@ -32,6 +37,15 @@ internal sealed class SsbDiagnosticControl : Control
     private static readonly Pen SmoothedPen = new(Brushes.DodgerBlue, 1);
     private static readonly Pen LeakagePen = new(Brushes.Orange, 1);
     private static readonly Pen EdgePen = new(Brushes.MediumOrchid, 1);
+    private static readonly Pen LevelScorePen = new(new SolidColorBrush(Color.Parse("#FFD166")), 1);
+    private static readonly Pen EffectiveLevelScorePen = new(new SolidColorBrush(Color.Parse("#F4A261")), 1);
+    private static readonly Pen ShapeConfidencePen = new(new SolidColorBrush(Color.Parse("#80ED99")), 1);
+    private static readonly Pen OnsetScorePen = new(new SolidColorBrush(Color.Parse("#FF70A6")), 1);
+    private static readonly Pen OccupiedScorePen = new(new SolidColorBrush(Color.Parse("#06D6A0")), 1);
+    private static readonly Pen AsymmetryScorePen = new(new SolidColorBrush(Color.Parse("#00BBF9")), 1);
+    private static readonly Pen TrendScorePen = new(new SolidColorBrush(Color.Parse("#FEE440")), 1);
+    private static readonly Pen ReturnScorePen = new(new SolidColorBrush(Color.Parse("#C77DFF")), 1);
+    private static readonly Pen BaselineMatchScorePen = new(new SolidColorBrush(Color.Parse("#E0E0E0")), 1, dashStyle: DashStyle.Dash);
     private readonly SsbDiagnosticPresentation _presentation = new();
     private SsbDiagnosticLayers _layers = new();
     private SsbCandidateDiagnostics? _hovered;
@@ -52,6 +66,55 @@ internal sealed class SsbDiagnosticControl : Control
         ToolTip.SetServiceEnabled(this, false);
         SizeChanged += (_, _) => RefreshHover();
         DetachedFromVisualTree += (_, _) => CloseTooltip();
+    }
+
+    private void DrawTemporalCurve(DrawingContext context,
+        IEnumerable<SsbCandidateDiagnostics> candidates, bool enabled, string name,
+        Func<double, double> transform, Pen pen)
+    {
+        if (!enabled)
+            return;
+        foreach (var (frequency, value) in TemporalCurve(candidates, name, transform))
+        {
+            if (!double.IsFinite(value))
+                continue;
+            var x = X(frequency);
+            var y = Y(value);
+            context.DrawLine(pen, new Point(x - 1, y), new Point(x + 1, y));
+        }
+    }
+
+    private static IEnumerable<(double Frequency, double Value)> TemporalCurve(
+        IEnumerable<SsbCandidateDiagnostics> candidates, string name, Func<double, double> transform)
+    {
+        foreach (var group in candidates.Where(HasTemporalObservation).OrderBy(candidate => candidate.EdgeHz)
+            .GroupBy(candidate => candidate.EdgeHz))
+        {
+            var values = group.Select(candidate =>
+                candidate.Components.TryGetValue(name, out var value) && double.IsFinite(value)
+                    ? transform(value) : double.NaN).ToArray();
+            yield return (group.Key, values.All(double.IsFinite) ? values.Average() : double.NaN);
+        }
+    }
+
+    private static bool HasTemporalObservation(SsbCandidateDiagnostics candidate) =>
+        candidate.IsTemporal && double.IsFinite(candidate.EdgeHz)
+        && candidate.Components.TryGetValue("ObservationCount", out var count)
+        && double.IsFinite(count) && count > 0;
+
+    private bool IsTemporalCandidateVisible(SsbCandidateDiagnostics candidate)
+    {
+        if (!HasTemporalObservation(candidate) || !double.IsFinite(candidate.Score))
+            return false;
+        if (candidate.Status == SsbCandidateStatus.TemporalAccepted
+            && candidate.Components.TryGetValue("TemporalDetection", out var detection) && detection == 1)
+            return _layers.TemporalDetections;
+        return candidate.Status switch
+        {
+            SsbCandidateStatus.TemporalAccepted => _layers.TemporalAccepted,
+            SsbCandidateStatus.TemporalNmsRejected or SsbCandidateStatus.TemporalRejected => _layers.TemporalRejected,
+            _ => _layers.TemporalCandidates
+        };
     }
 
     internal bool HasInteractiveLayers => _layers.Tooltip || _layers.Regions;
@@ -155,7 +218,7 @@ internal sealed class SsbDiagnosticControl : Control
             var started = false;
             foreach (var (frequency, value) in values)
             {
-                if (!double.IsFinite(value))
+                if (!double.IsFinite(frequency) || !double.IsFinite(value))
                 {
                     if (started)
                         path.EndFigure(false);
@@ -177,7 +240,23 @@ internal sealed class SsbDiagnosticControl : Control
         context.DrawGeometry(null, pen, geometry);
     }
 
+    private static IEnumerable<(double Frequency, double Value)> ComponentCurve(
+        IEnumerable<SsbCandidateDiagnostics> candidates, string name, Func<double, double> transform)
+    {
+        foreach (var candidate in candidates)
+        {
+            var value = candidate.Components.TryGetValue(name, out var component) && double.IsFinite(component)
+                ? transform(component) : double.NaN;
+            yield return (candidate.EdgeHz, value);
+        }
+    }
+
     private IBrush? CandidateBrush(SsbCandidateDiagnostics candidate, SsbDiagnosticPoint point) =>
+        candidate.Components.ContainsKey("RegionWidthHz") && point.Accepted
+            ? (_layers.ContextualAccepted ? ContextualBrush : null)
+            : candidate.Components.ContainsKey("RegionWidthHz")
+            ? (_layers.ContextualCandidates ? ContextualBrush : null)
+            :
         candidate.Status switch
         {
             SsbCandidateStatus.ClassificationRejected => _layers.ClassificationRejected ? RejectedBrush : null,
@@ -216,25 +295,105 @@ internal sealed class SsbDiagnosticControl : Control
                 if (_layers.Aggregated) Spectrum(snapshot.AggregatedDbFs, AggregatedPen);
                 if (_layers.Smoothed) Spectrum(snapshot.SmoothedDbFs, SmoothedPen);
                 if (_layers.Leakage)
-                    DrawCurve(context, snapshot.Candidates.Select(c => (c.EdgeHz, c.Components["LeakagePenalty"])), LeakagePen);
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "LeakagePenalty", v => v), LeakagePen);
                 if (_layers.EdgeScore)
-                    DrawCurve(context, snapshot.Candidates.Select(c => (c.EdgeHz, c.Components["EdgeScore"])), EdgePen);
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "EdgeScore", v => v), EdgePen);
+                if (_layers.NoiseFloor)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "NoiseDbFs", DbLevel), FftPen);
+                if (_layers.NoiseRelativeEdgeContrast)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "NoiseRelativeEdgeContrastDb",
+                        v => Math.Clamp(v / 16, 0, 1)), EdgePen);
+                if (_layers.ContextualMatchScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "ContextCorrectedMatchScore", v => v),
+                        new Pen(ContextualBrush, 1));
+                if (_layers.LevelScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "LevelScore", v => v), LevelScorePen);
+                if (_layers.EffectiveLevelScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "EffectiveLevelScore", v => v), EffectiveLevelScorePen);
+                if (_layers.ShapeConfidence)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "ShapeConfidence", v => v), ShapeConfidencePen);
+                if (_layers.OnsetScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "OnsetScore", v => v), OnsetScorePen);
+                if (_layers.OccupiedScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "OccupiedScore", v => v), OccupiedScorePen);
+                if (_layers.AsymmetryScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "AsymmetryScore", v => v), AsymmetryScorePen);
+                if (_layers.TrendScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "TrendScore", v => v), TrendScorePen);
+                if (_layers.ReturnScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "ReturnScore", v => v), ReturnScorePen);
+                if (_layers.BaselineMatchScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "BaselineMatchScore", v => v), BaselineMatchScorePen);
+                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalScore, "TemporalScore", v => v,
+                    new Pen(TemporalScoreBrush, 1));
+                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalPeakScore, "TemporalPeakScore", v => v,
+                    new Pen(TemporalBrush, 1));
+                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalConfidence, "TemporalConfidence", v => v,
+                    new Pen(TemporalConfidenceBrush, 1));
+                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalFrequencyStability,
+                    "TemporalFrequencyStability", v => v, new Pen(Brushes.Gray, 1));
+                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalMatchScore, "TemporalMatchScore",
+                    v => v, new Pen(TemporalMatchBrush, 1));
+                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalConfirmations,
+                    "IndependentConfirmations", v => Math.Clamp(v / 10, 0, 1),
+                    new Pen(Brushes.LightPink, 1, dashStyle: DashStyle.Dash));
+                if (_layers.EnergyRegions)
+                    foreach (var candidate in snapshot.Candidates)
+                        DrawRegions(context, candidate);
                 for (int i = 0; i < profile.Points.Count; i++)
                 {
                     var point = profile.Points[i];
-                    if (!point.LocalMaximum)
+                    if (!point.LocalMaximum || !double.IsFinite(PointValue(point)))
                         continue;
                     var candidate = snapshot.Candidates[i];
                     var position = new Point(X(point.FrequencyHz), Y(PointValue(point)));
                     var brush = CandidateBrush(candidate, point);
                     if (brush is not null)
-                        context.DrawEllipse(brush, null, position, 2.5, 2.5);
+                    {
+                        if (point.Contextual)
+                        {
+                            var triangle = new StreamGeometry();
+                            using (var shape = triangle.Open())
+                            {
+                                shape.BeginFigure(new Point(position.X - 4, position.Y - 3), false);
+                                shape.LineTo(new Point(position.X + 4, position.Y - 3));
+                                shape.LineTo(new Point(position.X, position.Y + 4));
+                                shape.EndFigure(true);
+                            }
+                            context.DrawGeometry(null, new Pen(ContextualBrush, 1), triangle);
+                        }
+                        else
+                            context.DrawEllipse(brush, null, position, 2.5, 2.5);
+                    }
                     if (_layers.BeforeSelection && candidate.BeforeSelection)
                         context.DrawEllipse(BeforeBrush, null, position.WithY(Math.Min(PlotHeight - 3, position.Y + 7)), 2.5, 2.5);
+                }
+                foreach (var candidate in profile.TemporalCandidates)
+                {
+                    if (!IsTemporalCandidateVisible(candidate))
+                        continue;
+                    var x = X(candidate.EdgeHz);
+                    var y = Y(candidate.Score);
+                    if (!double.IsFinite(x) || !double.IsFinite(y))
+                        continue;
+                    var diamond = new StreamGeometry();
+                    using (var path = diamond.Open())
+                    {
+                        path.BeginFigure(new Point(x, y - 4), false);
+                        path.LineTo(new Point(x + 4, y));
+                        path.LineTo(new Point(x, y + 4));
+                        path.LineTo(new Point(x - 4, y));
+                        path.EndFigure(true);
+                    }
+                    var detection = candidate.Status == SsbCandidateStatus.TemporalAccepted
+                        && candidate.Components.TryGetValue("TemporalDetection", out var detected) && detected == 1;
+                    context.DrawGeometry(detection ? TemporalBrush : null, new Pen(TemporalBrush, 1), diamond);
                 }
                 if (_layers.Tracks)
                     foreach (var track in snapshot.After.Tracks)
                     {
+                        if (!double.IsFinite(track.EstimatedFrequencyHz) || !double.IsFinite(track.MatchScore))
+                            continue;
                         var x = X(track.EstimatedFrequencyHz);
                         var y = Y(track.MatchScore);
                         var diamond = new StreamGeometry();
@@ -252,7 +411,7 @@ internal sealed class SsbDiagnosticControl : Control
             if (profile.Snapshot is null)
                 foreach (var point in profile.Points)
                 {
-                    if (!point.LocalMaximum)
+                    if (!point.LocalMaximum || !double.IsFinite(PointValue(point)))
                         continue;
                     var brush = point.Accepted ? (_layers.Accepted ? AcceptedBrush : null)
                         : point.SuppressedBySeparation ? (_layers.NmsRejected ? SuppressedBrush : null)
@@ -264,6 +423,8 @@ internal sealed class SsbDiagnosticControl : Control
             if (profile.Edges is { } edges)
                 foreach (var edge in edges)
                 {
+                    if (!double.IsFinite(edge.BandStartFrequencyHz) || !double.IsFinite(edge.BandEndFrequencyHz))
+                        continue;
                     var brush = edge.Accepted ? (_layers.Accepted ? AcceptedBrush : null)
                         : edge.SuppressedBySeparation ? (_layers.NmsRejected ? SuppressedBrush : null)
                         : _layers.ClassificationRejected ? RejectedBrush : null;
@@ -294,6 +455,8 @@ internal sealed class SsbDiagnosticControl : Control
     {
         foreach (var region in candidate.Regions)
         {
+            if (!double.IsFinite(region.StartHz) || !double.IsFinite(region.EndHz))
+                continue;
             var color = region.Role == "Main" ? Color.FromArgb(45, 82, 224, 138)
                 : region.Role.Contains("Penalty", StringComparison.Ordinal) ? Color.FromArgb(45, 255, 109, 105)
                 : region.Role.StartsWith("Edge", StringComparison.Ordinal)
@@ -304,7 +467,8 @@ internal sealed class SsbDiagnosticControl : Control
                 context.DrawRectangle(new SolidColorBrush(color), null,
                     new Rect(X(region.StartHz), 0, Math.Max(0, X(region.EndHz) - X(region.StartHz)), PlotHeight));
         }
-        context.DrawLine(new Pen(Brushes.White, 1), new Point(X(candidate.EdgeHz), 0), new Point(X(candidate.EdgeHz), PlotHeight));
+        if (double.IsFinite(candidate.EdgeHz))
+            context.DrawLine(new Pen(Brushes.White, 1), new Point(X(candidate.EdgeHz), 0), new Point(X(candidate.EdgeHz), PlotHeight));
     }
 
     protected override void OnPointerMoved(PointerEventArgs e)
@@ -469,6 +633,24 @@ internal sealed class SsbDiagnosticControl : Control
                     closest = candidate;
                 }
             }
+        if (profile is not null)
+            foreach (var candidate in profile.TemporalCandidates)
+            {
+                if (!IsTemporalCandidateVisible(candidate))
+                    continue;
+                var x = X(candidate.EdgeHz);
+                var y = Y(candidate.Score);
+                if (!double.IsFinite(x) || !double.IsFinite(y) || x < 8 || x > Bounds.Width - 8)
+                    continue;
+                var dx = x - position.X;
+                var dy = y - position.Y;
+                var d = dx * dx + dy * dy;
+                if (d < distance)
+                {
+                    distance = d;
+                    closest = candidate;
+                }
+            }
         return closest;
     }
 
@@ -482,31 +664,156 @@ internal sealed class SsbDiagnosticControl : Control
     {
         var english = LanguageService.IsEnglish;
         var text = new StringBuilder();
-        text.AppendLine($"{candidate.EdgeHz:F1} Hz · {candidate.Mode.ToString().ToUpperInvariant()}");
+        var source = candidate.IsTemporal
+            ? (english ? "temporal" : "czasowe")
+            : candidate.Components.ContainsKey("RegionWidthHz")
+                ? (english ? "contextual" : "kontekstowe")
+                : (english ? "basic" : "podstawowe");
+        var status = candidate.Status switch
+        {
+            SsbCandidateStatus.Accepted or SsbCandidateStatus.TemporalAccepted =>
+                (english ? "ACCEPTED" : "ZAAKCEPTOWANY"),
+            SsbCandidateStatus.ClassificationRejected or SsbCandidateStatus.TemporalRejected =>
+                (english ? "CLASSIFICATION REJECTED" : "ODRZUCONY PRZEZ KLASYFIKATOR"),
+            SsbCandidateStatus.NmsRejected or SsbCandidateStatus.TemporalNmsRejected =>
+                (english ? "NMS REJECTED" : "ODRZUCONY PRZEZ NMS"),
+            SsbCandidateStatus.StabilizationBlocked =>
+                (english ? "STABILIZATION BLOCKED" : "ZABLOKOWANY PRZEZ STABILIZACJĘ"),
+            SsbCandidateStatus.TemporalPotential =>
+                (english ? "TEMPORAL POTENTIAL" : "POTENCJAŁ CZASOWY"),
+            _ => candidate.Status.ToString()
+        };
+
+        text.AppendLine($"[{(english ? "Candidate summary" : "Podsumowanie kandydata")}]");
+        text.AppendLine($"{(english ? "Detection type" : "Typ detekcji")}: {source}");
         text.AppendLine($"{(english ? "Match" : "Dopasowanie")}: {candidate.Score:F4}");
-        text.AppendLine($"{(english ? "Status / reason" : "Status / przyczyna")}: {candidate.Status} / {candidate.Reason}");
-        foreach (var check in candidate.Measurements
+        text.AppendLine($"[{(english ? "Final status and reason" : "Końcowy status i przyczyna")}]");
+        text.AppendLine($"{status} — {LocalizeReason(candidate.Reason, english)}");
+
+        text.AppendLine($"[{(english ? "Edge frequency and estimated carrier" : "Częstotliwość krawędzi i estymowana nośna")}]");
+        text.AppendLine($"{(english ? "Edge" : "Krawędź")}: {candidate.EdgeHz:F1} Hz");
+        if (candidate.IsTemporal)
+        {
+            AppendComponent("EstimatedCarrierHz", english ? "Estymowana nośna" : "Estimated carrier", " Hz");
+        }
+
+        var criterionChecks = candidate.Measurements
             .Concat(candidate.LiveActivityMeasurements ?? Array.Empty<SsbDiagnosticMeasurement>())
-            .Concat(candidate.StabilizationMeasurements ?? Array.Empty<SsbDiagnosticMeasurement>()))
-            text.AppendLine($"{check.Name}: {check.Value:F3} {check.Comparison} {check.Threshold:F3} [{(check.Passed ? "OK" : "FAIL")}]");
-        foreach (var component in candidate.Components)
-            text.AppendLine($"{component.Key}: {component.Value:F4}");
-        if (candidate.ConflictMetrics is { } conflictMetrics)
-            foreach (var metric in conflictMetrics)
-                text.AppendLine($"{metric.Key}: {metric.Value:F4}");
-        if (candidate.ConflictHz is { } conflict)
-            text.AppendLine($"{(english ? "Conflict" : "Konflikt")}: {conflict:F1} Hz");
+            .Concat(candidate.StabilizationMeasurements ?? Array.Empty<SsbDiagnosticMeasurement>())
+            .ToArray();
+        if (criterionChecks.Length != 0)
+        {
+            text.AppendLine($"[{(english ? "Classification criteria" : "Kryteria klasyfikacji")}]");
+            foreach (var check in criterionChecks)
+            {
+                var result = check.Passed
+                    ? (english ? "● SATISFIED" : "● SPEŁNIONE")
+                    : (english ? "○ NOT SATISFIED" : "○ NIESPEŁNIONE");
+                text.AppendLine($"{check.Name}: {check.Value:F3} {check.Comparison} {check.Threshold:F3} — {result}");
+            }
+        }
+
+        text.AppendLine($"[{(english ? "MatchScore components" : "Składowe MatchScore")}]");
+        AppendComponent("LevelScore", english ? "Original LevelScore" : "Pierwotny LevelScore");
+        AppendComponent("EffectiveLevelScore", english ? "EffectiveLevelScore" : "Efektywny EffectiveLevelScore");
+        AppendComponent("LevelExponent", english ? "Level exponent" : "Wykładnik LevelScore");
+        AppendComponent("ShapeConfidence", "ShapeConfidence");
+        AppendComponent("OnsetScore", "OnsetScore");
+        AppendComponent("BaselineMatchScore", english ? "Baseline MatchScore" : "Bazowy MatchScore");
+        AppendComponent("EffectiveMatchScoreThreshold", english ? "Effective MatchScore threshold" : "Efektywny próg MatchScore");
+        AppendComponent("MatchScoreDelta", english ? "Experimental − baseline MatchScore" : "MatchScore eksperymentalny − bazowy");
+        text.AppendLine($"{(english ? "Final MatchScore" : "Końcowy MatchScore")}: {candidate.Score:F4}");
+
+        var summarizedComponents = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "LevelScore", "EffectiveLevelScore", "LevelExponent", "ShapeConfidence", "OnsetScore",
+            "BaselineMatchScore", "EffectiveMatchScoreThreshold", "MatchScoreDelta"
+        };
+        if (candidate.IsTemporal)
+        {
+            summarizedComponents.UnionWith(new[]
+            {
+                "EstimatedCarrierHz", "ObservationCount", "IndependentConfirmations", "FrequencySpreadHz",
+                "TemporalScore", "TemporalPeakScore", "TemporalConfidence", "TemporalFrequencyStability",
+                "TemporalMatchScore", "AggregatedShapeConfidence", "SignalToNoiseDb"
+            });
+        }
+        var remainingComponents = candidate.Components
+            .Where(component => !summarizedComponents.Contains(component.Key))
+            .ToArray();
+        if (remainingComponents.Length != 0)
+        {
+            text.AppendLine($"[{(english ? "Edge, shape and spectrum parameters" : "Parametry krawędzi, kształtu i widma")}]");
+            foreach (var component in remainingComponents)
+                text.AppendLine($"{component.Key}: {component.Value:F4}");
+        }
+
+        if (candidate.ConflictMetrics is { } conflictMetrics || candidate.ConflictHz is not null)
+        {
+            text.AppendLine($"[{(english ? "Separation and NMS conflicts" : "Konflikty separacji i NMS")}]");
+            if (candidate.ConflictMetrics is { } metrics)
+                foreach (var metric in metrics)
+                    text.AppendLine($"{metric.Key}: {metric.Value:F4}");
+            if (candidate.ConflictHz is { } conflict)
+                text.AppendLine($"{(english ? "Conflict" : "Konflikt")}: {conflict:F1} Hz");
+        }
         if (candidate.PreviousEdgeScore is { } previousScore)
             text.AppendLine($"PreviousEdgeScore: {previousScore:F4}, PreviousEdgeEligible: {candidate.PreviousEdgeEligible}");
-        if (candidate.TrackBefore is { } before)
-            text.AppendLine($"{(english ? "Track before" : "Ślad przed")}: {before.EstimatedFrequencyHz:F1} Hz / {before.FrequencyHz} Hz");
-        if (candidate.TrackAfter is { } after)
-            text.AppendLine($"{(english ? "Track now" : "Ślad teraz")}: {after.EstimatedFrequencyHz:F1} Hz / {after.FrequencyHz} Hz");
-        if (candidate.Confirmation is { } confirmation)
-            text.AppendLine($"{(english ? "Confirmations" : "Potwierdzenia")}: {confirmation.Count} · {confirmation.FirstUtc:O} – {confirmation.LastUtc:O}");
-        foreach (var region in candidate.Regions)
-            text.AppendLine($"{region.Role}: {region.StartHz:F1}–{region.EndHz:F1} Hz");
+        if (candidate.TrackBefore is not null || candidate.TrackAfter is not null || candidate.Confirmation is not null)
+        {
+            text.AppendLine($"[{(english ? "Tracking and stabilization" : "Śledzenie i stabilizacja")}]");
+            if (candidate.TrackBefore is { } before)
+                text.AppendLine($"{(english ? "Track before" : "Ślad przed")}: {before.EstimatedFrequencyHz:F1} Hz / {before.FrequencyHz} Hz");
+            if (candidate.TrackAfter is { } after)
+                text.AppendLine($"{(english ? "Track now" : "Ślad teraz")}: {after.EstimatedFrequencyHz:F1} Hz / {after.FrequencyHz} Hz");
+            if (candidate.Confirmation is { } confirmation)
+                text.AppendLine($"{(english ? "Confirmations" : "Potwierdzenia")}: {confirmation.Count} · {confirmation.FirstUtc:O} – {confirmation.LastUtc:O}");
+        }
+        if (candidate.IsTemporal)
+        {
+            text.AppendLine($"[{(english ? "Time-frequency evidence" : "Dowody czasowo-częstotliwościowe")}]");
+            AppendComponent("ObservationCount", english ? "Observations" : "Obserwacje");
+            AppendComponent("IndependentConfirmations", english ? "Independent confirmations" : "Niezależne potwierdzenia");
+            AppendComponent("FrequencySpreadHz", english ? "Frequency spread" : "Rozrzut częstotliwości", " Hz");
+            AppendComponent("TemporalScore", "TemporalScore");
+            AppendComponent("TemporalPeakScore", "TemporalPeakScore");
+            AppendComponent("TemporalConfidence", "TemporalConfidence");
+            AppendComponent("TemporalFrequencyStability", english ? "Frequency stability" : "Stabilność częstotliwości");
+            AppendComponent("TemporalMatchScore", "TemporalMatchScore");
+            AppendComponent("AggregatedShapeConfidence", english ? "Aggregated shape" : "Zagregowany kształt");
+            AppendComponent("SignalToNoiseDb", "SNR", " dB");
+        }
+        if (candidate.Regions.Count != 0)
+        {
+            text.AppendLine($"[{(english ? "Spectrum parameters" : "Parametry widma")}]");
+            foreach (var region in candidate.Regions)
+                text.AppendLine($"{region.Role}: {region.StartHz:F1}–{region.EndHz:F1} Hz");
+        }
         return text.ToString();
+
+        void AppendComponent(string key, string label, string suffix = "")
+        {
+            if (candidate.Components.TryGetValue(key, out var value) && double.IsFinite(value))
+                text.AppendLine($"{label}: {value:F4}{suffix}");
+        }
+    }
+
+    private static string LocalizeReason(string reason, bool english)
+    {
+        if (!english)
+        {
+            return reason switch
+            {
+                "minimum edge prominence" => "zbyt mała wyrazistość krawędzi",
+                "required asymmetry" => "niewystarczająca asymetria",
+                "nominal bandwidth" => "szerokość poza zakresem nominalnym",
+                "match score" => "zbyt niski MatchScore",
+                "separation / NMS" => "konflikt separacji / NMS",
+                "stabilization" => "blokada stabilizacji",
+                _ => reason
+            };
+        }
+        return reason;
     }
 
     private void DrawLegend(DrawingContext context)
@@ -523,6 +830,23 @@ internal sealed class SsbDiagnosticControl : Control
                 : (en ? "Legacy spectrum" : "Widmo bazowe"), ScorePen.Brush!));
         if (_layers.Leakage) entries.Add((en ? "Leakage multiplier" : "Mnożnik przecieku", Brushes.Orange));
         if (_layers.EdgeScore) entries.Add((en ? "Edge" : "Krawędź", Brushes.MediumOrchid));
+        if (_layers.LevelScore) entries.Add(("LevelScore", LevelScorePen.Brush!));
+        if (_layers.EffectiveLevelScore) entries.Add(("EffectiveLevelScore", EffectiveLevelScorePen.Brush!));
+        if (_layers.ShapeConfidence) entries.Add(("Shape Confidence", ShapeConfidencePen.Brush!));
+        if (_layers.OnsetScore) entries.Add(("OnsetScore", OnsetScorePen.Brush!));
+        if (_layers.OccupiedScore) entries.Add(("OccupiedScore", OccupiedScorePen.Brush!));
+        if (_layers.AsymmetryScore) entries.Add(("AsymmetryScore", AsymmetryScorePen.Brush!));
+        if (_layers.TrendScore) entries.Add(("TrendScore", TrendScorePen.Brush!));
+        if (_layers.ReturnScore) entries.Add(("ReturnScore", ReturnScorePen.Brush!));
+        if (_layers.BaselineMatchScore) entries.Add((en ? "Baseline MatchScore" : "Bazowy MatchScore", BaselineMatchScorePen.Brush!));
+        if (_layers.TemporalScore) entries.Add(("Temporal Score", TemporalScoreBrush));
+        if (_layers.TemporalPeakScore) entries.Add(("Temporal Peak", TemporalBrush));
+        if (_layers.TemporalConfidence) entries.Add(("Temporal Confidence", TemporalConfidenceBrush));
+        if (_layers.TemporalFrequencyStability) entries.Add((en ? "Frequency stability" : "Stabilność częstotliwości", Brushes.Gray));
+        if (_layers.TemporalMatchScore) entries.Add(("Temporal MatchScore", TemporalMatchBrush));
+        if (_layers.TemporalConfirmations) entries.Add((en ? "Independent confirmations / 10" : "Niezależne potwierdzenia / 10", Brushes.LightPink));
+        if (_layers.TemporalCandidates || _layers.TemporalRejected || _layers.TemporalAccepted || _layers.TemporalDetections)
+            entries.Add((en ? "◇ Temporal candidates" : "◇ Kandydaci czasowi", TemporalBrush));
         if (_layers.Accepted) entries.Add((en ? "Selected" : "Wybrane", AcceptedBrush));
         if (_layers.BeforeSelection) entries.Add((en ? "Before selection" : "Przed selekcją", BeforeBrush));
         if (_layers.ClassificationRejected) entries.Add((en ? "Classification" : "Klasyfikacja", RejectedBrush));

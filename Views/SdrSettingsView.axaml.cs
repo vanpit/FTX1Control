@@ -19,6 +19,59 @@ public partial class SdrSettingsView : UserControl
             model.ResetSsbDetectorSettings();
     }
 
+    private void OnRestoreSsbExperimentalSensitivityDefaults(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel model)
+            model.ResetSsbExperimentalSensitivitySettings();
+    }
+
+    private void OnRestoreSsbTemporalDefaults(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel model)
+            model.ResetSsbTemporalSettings();
+    }
+
+    private void OnSsbDiagnosticPresetChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (DataContext is MainViewModel model && sender is ComboBox combo)
+            model.SdrSsbLayers.ApplyPreset(combo.SelectedIndex);
+    }
+
+    private void OnSsbSensitivityPresetChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (DataContext is MainViewModel model && sender is ComboBox combo)
+            model.SdrSsbSensitivityPresetIndex = combo.SelectedIndex;
+    }
+
+    private void OnSsbTemporalPresetChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (DataContext is MainViewModel model && sender is ComboBox combo)
+            model.SdrSsbTemporalPresetIndex = combo.SelectedIndex;
+    }
+
+    private void ToggleSsbLayerGroup(string group, bool enabled)
+    {
+        if (DataContext is MainViewModel model)
+            model.SdrSsbLayers.SetLayerGroup(group, enabled);
+    }
+
+    private void OnEnableSpectrumLayers(object? sender, RoutedEventArgs e) => ToggleSsbLayerGroup("spectrum", true);
+    private void OnDisableSpectrumLayers(object? sender, RoutedEventArgs e) => ToggleSsbLayerGroup("spectrum", false);
+    private void OnEnableShapeLayers(object? sender, RoutedEventArgs e) => ToggleSsbLayerGroup("shape", true);
+    private void OnDisableShapeLayers(object? sender, RoutedEventArgs e) => ToggleSsbLayerGroup("shape", false);
+    private void OnEnableScoreLayers(object? sender, RoutedEventArgs e) => ToggleSsbLayerGroup("score", true);
+    private void OnDisableScoreLayers(object? sender, RoutedEventArgs e) => ToggleSsbLayerGroup("score", false);
+    private void OnEnableContextLayers(object? sender, RoutedEventArgs e) => ToggleSsbLayerGroup("context", true);
+    private void OnDisableContextLayers(object? sender, RoutedEventArgs e) => ToggleSsbLayerGroup("context", false);
+    private void OnEnableSelectionLayers(object? sender, RoutedEventArgs e) => ToggleSsbLayerGroup("selection", true);
+    private void OnDisableSelectionLayers(object? sender, RoutedEventArgs e) => ToggleSsbLayerGroup("selection", false);
+    private void OnEnableTrackingLayers(object? sender, RoutedEventArgs e) => ToggleSsbLayerGroup("tracking", true);
+    private void OnDisableTrackingLayers(object? sender, RoutedEventArgs e) => ToggleSsbLayerGroup("tracking", false);
+    private void OnEnableTemporalMetricsLayers(object? sender, RoutedEventArgs e) => ToggleSsbLayerGroup("temporal-metrics", true);
+    private void OnDisableTemporalMetricsLayers(object? sender, RoutedEventArgs e) => ToggleSsbLayerGroup("temporal-metrics", false);
+    private void OnEnableTemporalResultsLayers(object? sender, RoutedEventArgs e) => ToggleSsbLayerGroup("temporal-results", true);
+    private void OnDisableTemporalResultsLayers(object? sender, RoutedEventArgs e) => ToggleSsbLayerGroup("temporal-results", false);
+
     private async void OnRecordSsbSpectrum(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not MainViewModel model)

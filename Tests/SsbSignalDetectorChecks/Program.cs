@@ -45,8 +45,38 @@ if (args.Length > 0 && args[0] == "--replay")
     }
 }
 
+if (args.Length > 0 && args[0] == "--temporal-replay")
+{
+    if (args.Length != 3)
+    {
+        Console.Error.WriteLine("Usage: --temporal-replay <recording.json> <temporal-options.json>");
+        return 2;
+    }
+    try
+    {
+        var recording = JsonSerializer.Deserialize<SsbRecording>(File.ReadAllText(args[1]), SsbDiagnosticExport.JsonOptions)
+            ?? throw new InvalidDataException("Empty recording.");
+        var options = JsonSerializer.Deserialize<SsbTemporalOptions>(File.ReadAllText(args[2]), SsbDiagnosticExport.JsonOptions)
+            ?? throw new InvalidDataException("Empty temporal options.");
+        if (recording.FormatVersion != 1 || !SsbSignalDetector.IsValidTemporalOptions(options))
+            throw new InvalidDataException("Unsupported recording or invalid temporal options.");
+        var replay = SsbTemporalAnalyzer.Replay(recording, options);
+        Console.WriteLine(JsonSerializer.Serialize(replay.TemporalDiagnostics, SsbDiagnosticExport.JsonOptions));
+        return 0;
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+        or JsonException or InvalidDataException or ArgumentException)
+    {
+        Console.Error.WriteLine($"Temporal replay failed: {exception.Message}");
+        return 1;
+    }
+}
+
 if (args.Length > 0 && (args.Length != 1 || args[0] is not
-    ("--stabilization-only" or "--edge-only" or "--leakage-only" or "--symmetry-only" or "--diagnostics-only")))
+    ("--stabilization-only" or "--edge-only" or "--leakage-only" or "--symmetry-only" or "--diagnostics-only"
+        or "--temporal-only" or "--temporal-corrections-only" or "--temporal-resolution-only"
+        or "--temporal-worker-benchmark" or "--temporal-scenarios-only" or "--thresholds-only"
+        or "--presets-only" or "--worker-concurrency-only" or "--acquisition-integration-only")))
 {
     Console.Error.WriteLine("Usage: --replay <recording.json>");
     return 2;
@@ -55,7 +85,336 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
 static SsbDetectorOptions EdgeOptions(double offset = 300, SsbDiagnosticView view = SsbDiagnosticView.MatchScore) =>
     new(CarrierOffsetHz: offset, DiagnosticView: view);
 
-static void EdgeShapeAlgorithm()
+static void SsbPresetCatalogChecks()
+{
+    var sensitivity = FTX1Control.Services.SsbPresetCatalog.Sensitivity;
+    Require(sensitivity.Count == 4, "sensitivity preset count changed");
+    Require(sensitivity[0].DetectionSensitivity == 25
+        && sensitivity[0].MinimumEdgeProminenceDb == 4
+        && sensitivity[0].RequiredAsymmetryDb == 3
+        && sensitivity[0].LeakageTolerancePercent == 45
+        && !sensitivity[0].ExperimentalSensitivityEnabled
+        && sensitivity[0].LevelExponent == 1
+        && sensitivity[0].MinimumMatchScore == 0.18,
+        "selective sensitivity preset values changed");
+    Require(sensitivity[1].DetectionSensitivity == 50
+        && sensitivity[1].MinimumEdgeProminenceDb == 3
+        && sensitivity[1].RequiredAsymmetryDb == 2
+        && sensitivity[1].LeakageTolerancePercent == 60
+        && !sensitivity[1].ExperimentalSensitivityEnabled
+        && sensitivity[1].LevelExponent == 1
+        && sensitivity[1].MinimumMatchScore == 0.18,
+        "balanced sensitivity preset differs from project defaults");
+    Require(sensitivity[2].DetectionSensitivity == 80
+        && sensitivity[2].MinimumEdgeProminenceDb == 2.5
+        && sensitivity[2].RequiredAsymmetryDb == 1.5
+        && sensitivity[2].LeakageTolerancePercent == 70
+        && sensitivity[2].MinimumMatchScore == 0.18,
+        "high-sensitivity preset values changed");
+    Require(sensitivity[3].DetectionSensitivity == 100
+        && sensitivity[3].MinimumEdgeProminenceDb == 2
+        && sensitivity[3].RequiredAsymmetryDb == 1.5
+        && sensitivity[3].LeakageTolerancePercent == 75
+        && sensitivity[3].ExperimentalSensitivityEnabled
+        && sensitivity[3].LevelExponent == 0.75
+        && sensitivity[3].MinimumMatchScore == 0.15,
+        "weak-DX preset values changed");
+
+    for (var i = 0; i < sensitivity.Count; i++)
+    {
+        var preset = sensitivity[i];
+        Require(FTX1Control.Services.SsbPresetCatalog.RecognizeSensitivity(
+            preset.DetectionSensitivity,
+            preset.MinimumEdgeProminenceDb,
+            preset.RequiredAsymmetryDb,
+            preset.LeakageTolerancePercent,
+            preset.ExperimentalSensitivityEnabled,
+            preset.LevelExponent,
+            preset.MinimumMatchScore) == i,
+            $"sensitivity preset {i} was not recognized");
+    }
+    Require(FTX1Control.Services.SsbPresetCatalog.RecognizeSensitivity(51, 3, 2, 60, false, 1, 0.18) == 4,
+        "custom sensitivity values were not recognized");
+
+    var temporal = FTX1Control.Services.SsbPresetCatalog.Temporal;
+    Require(temporal.Count == 4, "temporal preset count changed");
+    Require(temporal[0].HistorySeconds == 6 && temporal[0].WindowMilliseconds == 750
+        && temporal[0].OverlapPercent == 50 && temporal[0].SampleRateHz == 20
+        && temporal[0].Aggregation == SsbAggregationMethod.Percentile75
+        && temporal[0].ResolutionIndex == 2
+        && temporal[0].FrequencyToleranceHz == 150
+        && temporal[0].MinimumIndependentConfirmations == 4
+        && temporal[0].MinimumConfidence == 0.80,
+        "selective temporal preset values changed");
+    Require(temporal[1].HistorySeconds == 5 && temporal[1].WindowMilliseconds == 500
+        && temporal[1].OverlapPercent == 50 && temporal[1].SampleRateHz == 20
+        && temporal[1].Aggregation == SsbAggregationMethod.Percentile75
+        && temporal[1].ResolutionIndex == 2
+        && temporal[1].FrequencyToleranceHz == 200
+        && temporal[1].MinimumIndependentConfirmations == 3
+        && temporal[1].MinimumConfidence == 0.65,
+        "balanced temporal preset differs from project defaults");
+    Require(temporal[2].HistorySeconds == 8 && temporal[2].MinimumIndependentConfirmations == 3
+        && temporal[2].MinimumConfidence == 0.55,
+        "weak/ intermittent temporal preset values changed");
+    Require(temporal[3].HistorySeconds == 8 && temporal[3].MinimumIndependentConfirmations == 2
+        && temporal[3].MinimumConfidence == 0.45,
+        "experimental temporal preset values changed");
+
+    for (var i = 0; i < temporal.Count; i++)
+    {
+        var preset = temporal[i];
+        Require(FTX1Control.Services.SsbPresetCatalog.RecognizeTemporal(
+            preset.HistorySeconds,
+            preset.WindowMilliseconds,
+            preset.OverlapPercent,
+            preset.SampleRateHz,
+            (int)preset.Aggregation,
+            preset.ResolutionIndex,
+            preset.FrequencyToleranceHz,
+            preset.MinimumIndependentConfirmations,
+            preset.MinimumConfidence) == i,
+            $"temporal preset {i} was not recognized");
+    }
+    Require(FTX1Control.Services.SsbPresetCatalog.RecognizeTemporal(7, 500, 50, 20,
+        (int)SsbAggregationMethod.Percentile75, 2,
+        200, 3, 0.65) == 4,
+        "custom temporal values were not recognized");
+}
+
+static void ThresholdRegulation()
+{
+    var floors = new[] { 0.05, 0.10, 0.12, 0.17, 0.18, 0.19, 0.22 };
+    foreach (var floor in floors)
+    {
+        var options = EdgeOptions() with { ExperimentalSensitivityEnabled = true, MinimumMatchScore = floor };
+        var disabled = options with { ExperimentalSensitivityEnabled = false, LevelExponent = 0.25 };
+        double previous = double.PositiveInfinity;
+        for (int sensitivity = 0; sensitivity <= 100; sensitivity++)
+        {
+            double baseline = Math.Max(0.18, 0.22 - sensitivity * 0.001);
+            double basic = SsbSignalDetector.EffectiveMatchScoreThreshold(options, sensitivity, false);
+            double contextual = SsbSignalDetector.EffectiveMatchScoreThreshold(options, sensitivity, true);
+            Require(SsbSignalDetector.EffectiveMatchScoreThreshold(disabled, sensitivity, false) == baseline
+                && SsbSignalDetector.EffectiveMatchScoreThreshold(disabled, sensitivity, true) == 0.22,
+                "disabled sensitivity changed a legacy threshold");
+            Require(basic <= previous + 1e-12 && Math.Abs(contextual - (0.22 + basic - baseline)) < 1e-12,
+                $"threshold is nonmonotonic or context delta is wrong for {floor}/{sensitivity}");
+            Require(floor != 0.18 || (basic == baseline && contextual == 0.22),
+                "default experimental threshold differs from legacy");
+            if (sensitivity <= 40 && floor < 0.18)
+                Require(basic == baseline, "threshold below 40 differs from baseline");
+            previous = basic;
+        }
+        Require(Math.Abs(SsbSignalDetector.EffectiveMatchScoreThreshold(options, 100, false) - floor) < 1e-12,
+            "maximum sensitivity did not reach the configured floor");
+        Require(SsbSignalDetector.EffectiveMatchScoreThreshold(options, -10, false)
+                == SsbSignalDetector.EffectiveMatchScoreThreshold(options, 0, false)
+            && SsbSignalDetector.EffectiveMatchScoreThreshold(options, 110, false)
+                == SsbSignalDetector.EffectiveMatchScoreThreshold(options, 100, false),
+            "sensitivity was not clamped");
+        Require(Math.Abs(SsbSignalDetector.EffectiveMatchScoreThreshold(options, 41, false)
+            - SsbSignalDetector.EffectiveMatchScoreThreshold(options, 40, false)) <= 0.13 / 60 + 1e-12,
+            "threshold is discontinuous at sensitivity 40");
+    }
+    for (int sensitivity = 0; sensitivity <= 100; sensitivity++)
+        for (int i = 1; i < floors.Length; i++)
+        {
+            var lower = EdgeOptions() with { ExperimentalSensitivityEnabled = true, MinimumMatchScore = floors[i - 1] };
+            var higher = lower with { MinimumMatchScore = floors[i] };
+            foreach (var contextual in new[] { false, true })
+                Require(SsbSignalDetector.EffectiveMatchScoreThreshold(lower, sensitivity, contextual)
+                    <= SsbSignalDetector.EffectiveMatchScoreThreshold(higher, sensitivity, contextual) + 1e-12,
+                    "threshold is nonmonotonic with configured floor");
+        }
+
+    foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+    {
+        var options = EdgeOptions() with
+        {
+            AdjacentEmissionDetectionEnabled = true, ExperimentalSensitivityEnabled = true,
+            MinimumMatchScore = 0.05
+        };
+        var detector = new SsbSignalDetector();
+        Signal[] neighbors =
+        [
+            new(14_200_000, mode, Level: 28, BandwidthHz: 3000),
+            new(14_200_000 + (mode == SsbMode.Usb ? 1800 : -1800), mode, Level: 12, BandwidthHz: 2700)
+        ];
+        Feed(detector, mode, 0, 24, t => Frame(t, neighbors), sensitivity: 100,
+            options: options, diagnostics: true);
+        var snapshot = detector.GetProfile()!.Snapshot!;
+        var threshold = SsbSignalDetector.EffectiveMatchScoreThreshold(options, 100, true);
+        var direction = mode == SsbMode.Usb ? 1 : -1;
+        const double firstCenter = 14_190_000, spacing = 50;
+        var firstEdge = mode == SsbMode.Usb ? 14_198_000 : 14_202_000;
+        var secondEdge = firstEdge + direction * 2500;
+        var spectrum = Enumerable.Range(0, 400).Select(i =>
+        {
+            var frequency = firstCenter + i * spacing;
+            var firstOffset = direction * (frequency - firstEdge);
+            var secondOffset = direction * (frequency - secondEdge);
+            return secondOffset is >= 0 and <= 3000 ? -80d
+                : firstOffset is >= 0 and <= 3000 ? -95d : -110d;
+        }).ToArray();
+        var basic = new SsbSignalDetector.EdgeCandidate(firstEdge, firstEdge,
+            Math.Min(firstEdge, firstEdge + direction * 3000), Math.Max(firstEdge, firstEdge + direction * 3000),
+            0.5, 15, 3000, -110, 0.18, 15, 15, -95, 10, 1, 0, true);
+        var build = typeof(SsbSignalDetector).GetMethod("BuildContextualCandidates",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var contextual = (IReadOnlyList<SsbSignalDetector.EdgeCandidate>)build.Invoke(detector,
+            new object?[] { spectrum, firstCenter, spacing, Enumerable.Repeat(true, spectrum.Length).ToArray(),
+                mode, 100, options, Epoch(), new List<SsbSignalDetector.EdgeCandidate> { basic },
+                new List<int> { 0 }, true, null })!;
+        Require(contextual.Count > 0, $"no contextual candidates in controlled {mode} spectrum");
+        Require(contextual.All(c => c.Eligible && c.Shape >= threshold && c.Threshold == threshold
+            && c.Diagnostics!.Components["EffectiveMatchScoreThreshold"] == threshold
+            && c.Diagnostics.Measurements.Single(m => m.Name == "ContextMatchScore") is var measurement
+            && measurement.Threshold == threshold && measurement.Passed == (c.Shape >= threshold)),
+            $"contextual classification, candidate threshold and diagnostics disagree for {mode}");
+        var exported = JsonSerializer.Serialize(snapshot, SsbDiagnosticExport.JsonOptions);
+        var restored = JsonSerializer.Deserialize<SsbDiagnosticSnapshot>(exported, SsbDiagnosticExport.JsonOptions)!;
+        VerifyDiagnosticReplay(restored);
+    }
+}
+
+static void ClassificationOptionIndependence()
+{
+    var detector = new SsbSignalDetector();
+    var options = EdgeOptions();
+    var signal = new Signal(14_200_000, SsbMode.Usb, Level: 18, Irregular: true);
+    int tick = 0;
+    while (detector.CaptureState().Pending.Count == 0 && tick < 20)
+    {
+        detector.Process(Frame(tick, signal), SsbMode.Usb, 50, Epoch().AddMilliseconds(250 * tick), options);
+        tick++;
+    }
+    var before = detector.CaptureState();
+    Require(before.Pending.Count > 0, "test could not create pending basic confirmation");
+    var now = before.LastTime!.Value;
+    var variants = new[]
+    {
+        options with { Temporal = options.Temporal with { Mode = SsbTemporalMode.DiagnosticsOnly } },
+        options with { Temporal = options.Temporal with { Resolution = SsbTemporalResolution.Native, WindowMilliseconds = 750 } },
+        options with { Temporal = options.Temporal with { MinimumConfidence = 0.4 } },
+        options with { LevelExponent = 0.25, MinimumMatchScore = 0.05 },
+        options with { DiagnosticView = SsbDiagnosticView.Gradient }
+    };
+    foreach (var variant in variants)
+    {
+        now = now.AddMilliseconds(1);
+        detector.Process(Frame(tick, signal), SsbMode.Usb, 50, now, variant);
+        var after = detector.CaptureState();
+        Require(!after.NeedsReclassification && after.Pending.SequenceEqual(before.Pending)
+            && after.History.SequenceEqual(before.History) && after.Tracks.SequenceEqual(before.Tracks),
+            "unrelated or inactive settings reset basic confirmation, history or classification");
+    }
+    detector.Process(Frame(tick, signal), SsbMode.Usb, 50, now.AddMilliseconds(1),
+        options with { ExperimentalSensitivityEnabled = true, MinimumMatchScore = 0.05 });
+    var changed = detector.CaptureState();
+    Require(changed.NeedsReclassification && changed.Pending.Count == 0,
+        "active classification change failed to clear obsolete basic confirmation");
+    foreach (var variant in new[]
+    {
+        options with { ExperimentalSensitivityEnabled = true, MinimumMatchScore = 0.12 },
+        options with { ExperimentalSensitivityEnabled = true, MinimumMatchScore = 0.05, LevelExponent = 0.5 }
+    })
+    {
+        detector.RestoreDiagnosticState(changed with { NeedsReclassification = false, Pending = before.Pending });
+        detector.Process(Frame(tick, signal), SsbMode.Usb, 50, now.AddMilliseconds(2), variant);
+        var active = detector.CaptureState();
+        Require(active.NeedsReclassification && active.Pending.Count == 0,
+            "active experimental parameter change failed to reclassify");
+    }
+}
+
+static void LowThresholdInterference()
+{
+    var scenarios = new (string Name, Func<int, FtxSpectrumFrame> Frame)[]
+    {
+        ("noise", t => Frame(t)),
+        ("CW", t => Frame(t, new Signal(14_200_000, SsbMode.Usb, Cw: true))),
+        ("broadband", t =>
+        {
+            var frame = Frame(t);
+            var data = (byte[])frame.SpectrumData.Clone();
+            for (int i = 0; i < data.Length; i++)
+                data[i] = (byte)Math.Clamp((int)Math.Round((-105 + 7 * Math.Sin(i * 0.17 + t * 0.3) + 160) * 255 / 128), 0, 255);
+            return frame with { SpectrumData = data };
+        })
+    };
+    foreach (var scene in scenarios)
+    {
+        var counts = new List<int>();
+        foreach (var floor in new[] { 0.18, 0.05 })
+        {
+            var detector = new SsbSignalDetector();
+            var options = EdgeOptions() with
+            {
+                AdjacentEmissionDetectionEnabled = true, ExperimentalSensitivityEnabled = true,
+                MinimumMatchScore = floor
+            };
+            Feed(detector, SsbMode.Usb, 0, 20, scene.Frame, sensitivity: 100, options: options);
+            counts.Add(detector.GetSnapshot().Count);
+        }
+        Console.WriteLine($"Interference {scene.Name}, floor 0.18/0.05: {counts[0]}/{counts[1]} detections");
+        if (scene.Name is "noise" or "CW")
+            Require(counts[1] == 0, $"minimum threshold generated {scene.Name} false detections");
+    }
+}
+
+static void AdjacentEmissionAlgorithm()
+{
+    foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+    {
+        var signal = new Signal(14_200_000, mode, Level: 20, Irregular: true, BandwidthHz: 2900);
+        var disabled = new SsbSignalDetector();
+        Feed(disabled, mode, 0, 24, t => Frame(t, signal),
+            options: EdgeOptions() with { AdjacentEmissionDetectionEnabled = false });
+        var enabled = new SsbSignalDetector();
+        Feed(enabled, mode, 0, 24, t => Frame(t, signal),
+            options: EdgeOptions() with { AdjacentEmissionDetectionEnabled = true });
+        Require(enabled.GetSnapshot().SequenceEqual(disabled.GetSnapshot()),
+            $"experimental pass changed isolated {mode} results");
+
+        var neighboring = new SsbSignalDetector();
+        Signal[] signals =
+        [
+            new(14_197_500, mode, Level: 28, BandwidthHz: 3000),
+            new(14_202_500, mode, Level: 12, BandwidthHz: 2700)
+        ];
+        Feed(neighboring, mode, 0, 24, t => Frame(t, signals),
+            options: EdgeOptions() with { AdjacentEmissionDetectionEnabled = true }, diagnostics: true);
+        foreach (var adjacent in signals)
+            Near(neighboring, adjacent.Carrier, 400);
+        Require(neighboring.GetSnapshot().All(d => d.ContextualCandidate || d.MatchScore >= 0),
+            $"contextual source metadata was not retained for {mode}");
+    }
+
+    var wide = new SsbSignalDetector();
+    Feed(wide, SsbMode.Usb, 0, 24, t => Frame(t,
+        new Signal(14_200_000, SsbMode.Usb, Level: 24, BandwidthHz: 7000)),
+        options: EdgeOptions() with { AdjacentEmissionDetectionEnabled = true });
+    Require(wide.GetSnapshot().Count <= 1,
+        "contextual pass split a single wide SSB emission");
+
+    var noise = new SsbSignalDetector();
+    Feed(noise, SsbMode.Usb, 0, 24, t => Frame(t),
+        options: EdgeOptions() with { AdjacentEmissionDetectionEnabled = true });
+    Require(noise.GetSnapshot().Count == 0,
+        "contextual pass accepted noise");
+
+    var strongLeak = new SsbSignalDetector();
+    Feed(strongLeak, SsbMode.Usb, 0, 24, t => Frame(t,
+        new Signal(14_200_000, SsbMode.Usb, Level: 28, BandwidthHz: 3500, LeakageDb: -3)),
+        options: EdgeOptions() with { AdjacentEmissionDetectionEnabled = true });
+    Require(strongLeak.GetSnapshot().Count == 1,
+        "contextual pass created a duplicate from strong leakage: "
+        + string.Join(",", strongLeak.GetSnapshot().Select(d =>
+            $"{d.FrequencyHz}/{d.EdgeFrequencyHz}/{d.ContextualCandidate}/{d.MatchScore:F2}")));
+}
+
+static void EdgeShapeAlgorithm(bool temporalOnly = false)
 {
     foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
     {
@@ -72,6 +431,514 @@ static void EdgeShapeAlgorithm()
             + $"peaks={string.Join(";", detector.GetProfile()!.Edges!.Select(e => $"{e.EdgeFrequencyHz:F0}:{e.Score:F2}/{e.EdgeContrastDb:F1}/{e.GradientDb:F1}:{e.Accepted}"))}");
     }
 
+    static void TemporalEvidence()
+    {
+        var config = new SsbTemporalOptions(SsbTemporalMode.DiagnosticsOnly, 5, 500, 50, 20,
+            SsbAggregationMethod.Percentile75, 200, 3, 0.4);
+        var signal = new Signal(14_200_000, SsbMode.Usb, Level: 18, Irregular: true, BandwidthHz: 2900);
+        var detectorOptions = EdgeOptions() with { Temporal = config };
+        var analyzer = new SsbTemporalAnalyzer();
+        analyzer.Configure(config, true, SsbMode.Usb, detectorOptions, 50, 2000);
+        var start = Epoch();
+        for (int i = 0; i <= 120; i++)
+        {
+            var frame = Frame(i, signal);
+            analyzer.Observe(frame, start.AddMilliseconds(i * 50), transmitting: false);
+            analyzer.UpdateBaseDetections(Array.Empty<SsbDetection>());
+            analyzer.ProcessReadyWindows();
+        }
+
+        var diagnostic = analyzer.GetDiagnosticsSnapshot();
+        Require(diagnostic.History.Count == 101 && diagnostic.AnalyzedWindows >= 10,
+            $"bounded temporal sampling/windowing was incorrect: samples={diagnostic.History.Count}, windows={diagnostic.AnalyzedWindows}");
+        Require(diagnostic.ObservedInputRateHz is > 19 and < 21,
+            $"actual input FFT rate was not measured from incoming frames: {diagnostic.ObservedInputRateHz:F2} Hz");
+        Require(diagnostic.AverageAnalysisMilliseconds > 0 && diagnostic.AverageAllocatedBytes > 0,
+            "temporal CPU/allocation instrumentation was not recorded");
+        Require(diagnostic.Candidates.Count > 0,
+            "repeated SSB evidence did not produce any temporal candidates");
+        Require(diagnostic.Candidates.All(candidate => candidate.IsTemporal
+            && candidate.Components.ContainsKey("IndependentConfirmations")
+            && candidate.Components.ContainsKey("TemporalFrequencyStability")),
+            "temporal candidate metrics were incomplete");
+        Console.WriteLine($"Temporal 512-bin: {diagnostic.AverageAnalysisMilliseconds:F2} ms/window, "
+            + $"{diagnostic.AverageAllocatedBytes} bytes/window, input {diagnostic.ObservedInputRateHz:F1} FFT/s.");
+        Require(analyzer.GetDetections().Count == 0,
+            "diagnostics-only mode generated additional detections");
+
+        SsbTemporalDiagnosticsSnapshot AnalyzeScenario(SsbMode mode, Func<int, FtxSpectrumFrame> frameFactory)
+        {
+            var scenario = new SsbTemporalAnalyzer();
+            scenario.Configure(config, true, mode, detectorOptions, 50, 2000);
+            for (int i = 0; i <= 60; i++)
+            {
+                scenario.Observe(frameFactory(i), start.AddMilliseconds(i * 50), transmitting: false);
+                scenario.UpdateBaseDetections(Array.Empty<SsbDetection>());
+                scenario.ProcessReadyWindows();
+            }
+            return scenario.GetDiagnosticsSnapshot();
+        }
+
+        foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+        {
+            var persistent = AnalyzeScenario(mode, i => Frame(i,
+                new Signal(14_200_000, mode, Level: 14, Irregular: true, BandwidthHz: 2900)));
+            Require(persistent.Candidates.Any(candidate => candidate.Status == SsbCandidateStatus.TemporalAccepted),
+                $"persistent weak {mode} did not accumulate temporal evidence");
+        }
+        var intermittent = AnalyzeScenario(SsbMode.Usb, i => i % 20 < 15
+            ? Frame(i, new Signal(14_200_000, SsbMode.Usb, Level: 18, Irregular: true, BandwidthHz: 2900))
+            : Frame(i));
+        Require(intermittent.Candidates.Any(candidate => candidate.Status is
+                SsbCandidateStatus.TemporalAccepted or SsbCandidateStatus.TemporalPotential),
+            "intermittent SSB activity produced no temporal evidence");
+
+        var unequalAdjacent = AnalyzeScenario(SsbMode.Usb, i => Frame(i,
+            new Signal(14_196_000, SsbMode.Usb, Level: 25, BandwidthHz: 2700),
+            new Signal(14_204_000, SsbMode.Usb, Level: 13, Irregular: true, BandwidthHz: 2700)));
+        Require(unequalAdjacent.Candidates.Count(candidate => candidate.Status == SsbCandidateStatus.TemporalAccepted) >= 2,
+            "adjacent emissions with unequal levels were merged or rejected");
+        var separationConfig = config with { Mode = SsbTemporalMode.AdditionalDetections };
+        var separationOptions = detectorOptions with
+        {
+            MinimumSeparationHz = 12000,
+            Temporal = separationConfig
+        };
+        var separated = new SsbTemporalAnalyzer();
+        separated.Configure(separationConfig, true, SsbMode.Usb, separationOptions, 50, 2000);
+        for (int i = 0; i <= 60; i++)
+        {
+            separated.Observe(Frame(i,
+                new Signal(14_196_000, SsbMode.Usb, Level: 25, BandwidthHz: 2700),
+                new Signal(14_204_000, SsbMode.Usb, Level: 13, Irregular: true, BandwidthHz: 2700)),
+                start.AddMilliseconds(i * 50), transmitting: false);
+            separated.UpdateBaseDetections(Array.Empty<SsbDetection>());
+            separated.ProcessReadyWindows();
+        }
+        Require(separated.GetDetections().Count == 1
+            && separated.GetDiagnosticsSnapshot().Candidates.Count(candidate =>
+                candidate.Status == SsbCandidateStatus.TemporalAccepted) == 1
+            && separated.GetDiagnosticsSnapshot().Candidates.Any(candidate =>
+                candidate.Status == SsbCandidateStatus.TemporalNmsRejected
+                && candidate.Reason == "ConflictWithTemporalDetection"),
+            "temporal candidates did not apply minimum-separation NMS between groups: detections="
+            + separated.GetDetections().Count + "; candidates="
+            + string.Join("; ", separated.GetDiagnosticsSnapshot().Candidates.Select(candidate =>
+                $"{candidate.EdgeHz:F0} {candidate.Status} {candidate.Reason} conflict={candidate.ConflictHz} "
+                + $"confirmations={candidate.Components.GetValueOrDefault("IndependentConfirmations")}")));
+
+        var leaked = AnalyzeScenario(SsbMode.Usb, i => Frame(i,
+            new Signal(14_200_000, SsbMode.Usb, Level: 23, BandwidthHz: 3000, LeakageDb: -5)));
+        Require(leaked.Candidates.Any(candidate => candidate.Status == SsbCandidateStatus.TemporalAccepted),
+            "a persistent emission with leakage did not accumulate evidence");
+
+        var partiallyOverlapping = new SsbTemporalAnalyzer();
+        var overlapOptions = detectorOptions with { Temporal = separationConfig };
+        partiallyOverlapping.Configure(separationConfig, true, SsbMode.Usb, overlapOptions, 50, 2000);
+        for (int i = 0; i <= 60; i++)
+        {
+            partiallyOverlapping.Observe(Frame(i,
+                new Signal(14_199_000, SsbMode.Usb, Level: 22, BandwidthHz: 2700),
+                new Signal(14_201_000, SsbMode.Usb, Level: 14, Irregular: true, BandwidthHz: 2700)),
+                start.AddMilliseconds(i * 50), transmitting: false);
+            partiallyOverlapping.UpdateBaseDetections(Array.Empty<SsbDetection>());
+            partiallyOverlapping.ProcessReadyWindows();
+        }
+        var overlappingDetections = partiallyOverlapping.GetDetections();
+        var firstOverlapDetected = overlappingDetections.Any(detection =>
+            Math.Abs(detection.EstimatedFrequencyHz - 14_199_000) <= 500);
+        var secondOverlapDetected = overlappingDetections.Any(detection =>
+            Math.Abs(detection.EstimatedFrequencyHz - 14_201_000) <= 500);
+        Require(partiallyOverlapping.GetDiagnosticsSnapshot().Candidates.Count > 0
+            && !(firstOverlapDetected && secondOverlapDetected),
+            "partially overlapping adjacent emissions bypassed temporal minimum-separation NMS: "
+            + string.Join(", ", overlappingDetections.Select(detection =>
+                $"{detection.EstimatedFrequencyHz:F0} Hz")));
+
+        var wide = AnalyzeScenario(SsbMode.Usb, i => Frame(i,
+            new Signal(14_200_000, SsbMode.Usb, Level: 24, BandwidthHz: 7000)));
+        Require(wide.Candidates.Count(candidate => candidate.Status == SsbCandidateStatus.TemporalAccepted) <= 1,
+            "a single wide emission produced multiple temporal candidates");
+
+        var noise = AnalyzeScenario(SsbMode.Usb, _ => Frame(0));
+        var cw = AnalyzeScenario(SsbMode.Usb, i => Frame(i,
+            new Signal(14_200_000, SsbMode.Usb, Cw: true)));
+        var broadband = AnalyzeScenario(SsbMode.Usb, BroadbandInterferenceFrame);
+        var impulse = AnalyzeScenario(SsbMode.Usb, i =>
+        {
+            var frame = Frame(i);
+            if (i != 20)
+                return frame;
+            var data = (byte[])frame.SpectrumData.Clone();
+            for (int bin = 180; bin < 190; bin++)
+                data[bin] = 220;
+            return frame with { SpectrumData = data };
+        });
+        foreach (var (name, scenario) in new[]
+        {
+            ("noise", noise), ("CW", cw), ("single impulse", impulse)
+        })
+            Require(scenario.Candidates.All(candidate => candidate.Status != SsbCandidateStatus.TemporalAccepted),
+                $"{name} generated a temporally accepted candidate: "
+                + string.Join("; ", scenario.Candidates.Where(candidate =>
+                    candidate.Status == SsbCandidateStatus.TemporalAccepted)
+                    .Select(candidate => $"{candidate.EdgeHz:F0} score={candidate.Score:F2} "
+                        + $"snr={candidate.Components.GetValueOrDefault("SignalToNoiseDb"):F1} "
+                        + $"width={candidate.Components.GetValueOrDefault("WidthHz"):F0} "
+                        + $"occupied={candidate.Components.GetValueOrDefault("OccupiedFraction"):F2} "
+                        + $"contrast={candidate.Components.GetValueOrDefault("EdgeContrastDb"):F1} "
+                        + $"leakage={candidate.Components.GetValueOrDefault("LeakagePenalty"):F2} "
+                        + $"asymmetry={candidate.Components.GetValueOrDefault("AsymmetryScore"):F2} "
+                        + $"shape={candidate.Components.GetValueOrDefault("AggregatedShapeConfidence"):F2} "
+                        + $"stability={candidate.Components.GetValueOrDefault("TemporalFrequencyStability"):F2}")));
+
+        var highResolutionFrame = MakeFrame(0, 14_200_000, 192_000, 16_384, 16_384, 1, signal);
+        var reducedFrame = SsbSignalDetector.ReduceTemporalResolution(highResolutionFrame);
+        Require(reducedFrame.SpectrumData.Length == 1920
+            && reducedFrame.BinSpacingHz is >= 99 and <= 101,
+            $"high-resolution FFT was not reduced to approximately 100-Hz bins: "
+            + $"{reducedFrame.SpectrumData.Length} bins at {reducedFrame.BinSpacingHz:F2} Hz");
+        var highResolution = new SsbTemporalAnalyzer();
+        highResolution.Configure(config with { WindowMilliseconds = 250 }, true, SsbMode.Usb,
+            detectorOptions with { Temporal = config with { WindowMilliseconds = 250 } }, 50, 2000);
+        for (int i = 0; i <= 20; i++)
+        {
+            highResolution.Observe(MakeFrame(i, 14_200_000, 192_000, 16_384, 16_384, 1, signal),
+                start.AddMilliseconds(i * 50), transmitting: false);
+            highResolution.UpdateBaseDetections(Array.Empty<SsbDetection>());
+            highResolution.ProcessReadyWindows();
+        }
+        var highResolutionStats = highResolution.GetDiagnosticsSnapshot();
+        Require(highResolutionStats.AnalyzedWindows > 0
+            && highResolutionStats.AverageAnalysisMilliseconds > 0
+            && highResolutionStats.AverageAllocatedBytes > 0,
+            "high-resolution temporal CPU/allocation measurements were not collected");
+        Console.WriteLine($"Temporal 16,384-bin input: {highResolutionStats.AverageAnalysisMilliseconds:F2} ms/window, "
+            + $"{highResolutionStats.AverageAllocatedBytes} bytes/window; analyzed at 100-Hz resolution.");
+
+        var discontinuity = new SsbTemporalAnalyzer();
+        discontinuity.Configure(config, true, SsbMode.Usb, detectorOptions, 50, 2000);
+        for (int i = 0; i < 10; i++)
+            discontinuity.Observe(Frame(i, signal), start.AddMilliseconds(i * 50), transmitting: false);
+        Require(discontinuity.GetDiagnosticsSnapshot().History.Count == 10,
+            "temporal history did not retain the expected pre-discontinuity samples");
+        discontinuity.Observe(Frame(10, signal) with { StreamId = 2 },
+            start.AddMilliseconds(500), transmitting: false);
+        Require(discontinuity.GetDiagnosticsSnapshot().History.Count == 1,
+            "a stream geometry change retained incompatible temporal samples");
+        discontinuity.Observe(Frame(11, signal) with { Flags = 2 },
+            start.AddMilliseconds(550), transmitting: false);
+        Require(discontinuity.GetDiagnosticsSnapshot().History.Count == 0,
+            "a discontinuous FFT frame did not reset temporal evidence");
+        discontinuity.Observe(Frame(12, signal), start.AddMilliseconds(600), transmitting: true);
+        Require(discontinuity.GetDiagnosticsSnapshot().History.Count == 0,
+            "TX frames were added to temporal RX evidence");
+
+        using (var worker = new SsbDetectionWorker())
+        {
+            var workerTemporalConfig = config with { Mode = SsbTemporalMode.AdditionalDetections };
+            var enabledOptions = detectorOptions with { Temporal = workerTemporalConfig };
+            worker.Configure(true, SsbMode.Usb, 50, transmitting: false, timeoutMilliseconds: 2000);
+            worker.ConfigureDetector(enabledOptions, diagnostics: true);
+            worker.Submit(Frame(0, signal));
+            Require(SpinWait.SpinUntil(() => worker.GetTemporalStatistics()?.History.Count == 1,
+                    TimeSpan.FromSeconds(5)),
+                "enabling temporal mode did not collect worker FFT data");
+
+            var disabledOptions = enabledOptions with
+            {
+                Temporal = workerTemporalConfig with { Mode = SsbTemporalMode.Disabled }
+            };
+            worker.ConfigureDetector(disabledOptions, diagnostics: true);
+            var disabledSnapshot = worker.GetTemporalStatistics();
+            Require(disabledSnapshot is null
+                || (disabledSnapshot.Options.Mode == SsbTemporalMode.Disabled && disabledSnapshot.History.Count == 0),
+                "disabling temporal mode did not immediately hide the prior history");
+            Require(SpinWait.SpinUntil(() =>
+                    worker.GetTemporalStatistics() is { Options.Mode: SsbTemporalMode.Disabled, History.Count: 0 },
+                    TimeSpan.FromSeconds(5)),
+                "disabling temporal mode did not clear worker history");
+
+            worker.ConfigureDetector(enabledOptions, diagnostics: true);
+            worker.Submit(Frame(1, signal));
+            Require(SpinWait.SpinUntil(() =>
+                    worker.GetTemporalStatistics() is { Options.Mode: SsbTemporalMode.AdditionalDetections, History.Count: 1 },
+                    TimeSpan.FromSeconds(5)),
+                "re-enabling temporal mode did not resume worker FFT collection");
+        }
+
+        var noSamples = new SsbTemporalAnalyzer();
+        noSamples.Configure(config, true, SsbMode.Usb, detectorOptions, 50, 2000);
+        noSamples.Observe(Frame(0, signal), start, transmitting: false);
+        noSamples.Observe(Frame(1, signal), start.AddSeconds(1), transmitting: false);
+        noSamples.ProcessReadyWindows();
+        Require(noSamples.GetDiagnosticsSnapshot().AnalyzedWindows == 0,
+            "sparse input was padded with synthetic FFT samples");
+
+        var disabled = new SsbTemporalAnalyzer();
+        disabled.Configure(config with { Mode = SsbTemporalMode.Disabled }, true, SsbMode.Usb,
+            detectorOptions with { Temporal = config with { Mode = SsbTemporalMode.Disabled } }, 50, 2000);
+        for (int i = 0; i < 20; i++)
+            disabled.Observe(Frame(i, signal), start.AddMilliseconds(i * 50), transmitting: false);
+        disabled.ProcessReadyWindows();
+        Require(disabled.GetDiagnosticsSnapshot().History.Count == 0
+            && disabled.GetDiagnosticsSnapshot().AnalyzedWindows == 0,
+            "disabled mode retained temporal history or performed analysis");
+
+        var additionalConfig = config with { Mode = SsbTemporalMode.AdditionalDetections, MinimumConfidence = 0.4 };
+        var additional = new SsbTemporalAnalyzer();
+        additional.Configure(additionalConfig, true, SsbMode.Usb,
+            detectorOptions with { Temporal = additionalConfig }, 50, 2000);
+        for (int i = 0; i <= 120; i++)
+        {
+            additional.Observe(Frame(i, signal), start.AddMilliseconds(i * 50), transmitting: false);
+            additional.UpdateBaseDetections(Array.Empty<SsbDetection>());
+            additional.ProcessReadyWindows();
+        }
+        Require(additional.GetDetections().Count > 0,
+            "additional-detection mode did not emit a temporally confirmed signal");
+
+        var beforeBase = new SsbSignalDetector();
+        var afterBase = new SsbSignalDetector();
+        var plainOptions = EdgeOptions();
+        var diagnosticOptions = plainOptions with { Temporal = config };
+        Feed(beforeBase, SsbMode.Usb, 0, 20, t => Frame(t, signal), options: plainOptions);
+        Feed(afterBase, SsbMode.Usb, 0, 20, t => Frame(t, signal), options: diagnosticOptions);
+        Require(beforeBase.GetSnapshot().SequenceEqual(afterBase.GetSnapshot()),
+            "diagnostic temporal configuration altered the base detector result");
+
+        var changed = config with { HistorySeconds = 4 };
+        additional.Configure(changed, true, SsbMode.Usb, detectorOptions with { Temporal = changed }, 50, 2000);
+        Require(additional.GetDiagnosticsSnapshot().History.Count == 0
+            && additional.GetDetections().Count == 0,
+            "live temporal settings did not immediately reset stale history");
+        additional.Observe(Frame(0, signal), start, transmitting: false);
+        additional.Configure(changed, false, SsbMode.Usb, detectorOptions with { Temporal = changed }, 50, 2000);
+        Require(additional.GetDiagnosticsSnapshot().History.Count == 0,
+            "disabling temporal analysis did not release its history");
+
+        var recordingFrames = new List<SsbRecordingFrame>();
+        var recordOptions = detectorOptions with { Temporal = additionalConfig };
+        var radio = new SsbRecordingRadioState("USB", signal.Carrier, true, 50, recordOptions, true, 2000);
+        for (int i = 0; i <= 120; i++)
+        {
+            var frame = Frame(i, signal);
+            recordingFrames.Add(new SsbRecordingFrame(start.AddMilliseconds(i * 50), frame.TimestampUs,
+                frame.ProtocolVersion, frame.SequenceNumber, frame.StreamId, frame.Flags, frame.FrequencyTrusted,
+                false, frame.CenterFrequencyHz, frame.SampleRateHz, frame.FftSize, frame.BinSpacingHz,
+                frame.FirstBinCenterHz, frame.SpectrumData, radio));
+        }
+        var replay = SsbTemporalAnalyzer.Replay(new SsbRecording(1, "frequency", "dBFS", start,
+            start.AddSeconds(6), recordingFrames));
+        Require(replay.TemporalDiagnostics.Options.Mode == SsbTemporalMode.AdditionalDetections
+            && replay.TemporalDiagnostics.AnalyzedWindows > 0
+            && replay.TemporalDiagnostics.History.Count > 0,
+            "recorded temporal configuration/history was not applied during replay");
+        Require(broadband.Candidates.All(candidate => candidate.Status != SsbCandidateStatus.TemporalAccepted),
+            "broadband interference generated temporally accepted candidates: "
+            + string.Join("; ", broadband.Candidates.Where(candidate =>
+                candidate.Status == SsbCandidateStatus.TemporalAccepted)
+                .Select(candidate => $"{candidate.EdgeHz:F0} score={candidate.Score:F2}")));
+    }
+
+    static void ExperimentalSensitivityMatrix()
+    {
+        var exponents = new[] { 1d, 0.75, 0.5, 0.25 };
+        var floors = new[] { 0.18, 0.15, 0.12, 0.10 };
+        foreach (var exponent in exponents)
+        foreach (var floor in floors)
+        {
+            var options = EdgeOptions() with
+            {
+                ExperimentalSensitivityEnabled = true, LevelExponent = exponent, MinimumMatchScore = floor
+            };
+            Require(Math.Abs(SsbSignalDetector.EffectiveMatchScoreThreshold(options, 100, false) - floor) < 1e-12
+                && Math.Abs(SsbSignalDetector.EffectiveMatchScoreThreshold(options, 100, true) - (0.22 + floor - 0.18)) < 1e-12,
+                $"effective score threshold was wrong for exponent={exponent}, floor={floor}");
+        }
+        var defaults = new SsbDetectorOptions();
+        Require(!defaults.ExperimentalSensitivityEnabled && defaults.LevelExponent == 1
+            && defaults.MinimumMatchScore == 0.18, "experimental sensitivity defaults changed");
+        Require(SsbSignalDetector.EffectiveMatchScoreThreshold(defaults, 100, false) == 0.18
+            && SsbSignalDetector.EffectiveMatchScoreThreshold(defaults, 100, true) == 0.22,
+            "default-off thresholds differ from the original basic and contextual paths");
+
+        foreach (var exponent in exponents)
+        foreach (var floor in floors)
+        {
+            var options = EdgeOptions() with
+            {
+                ExperimentalSensitivityEnabled = true, LevelExponent = exponent, MinimumMatchScore = floor
+            };
+            var detector = new SsbSignalDetector();
+            Feed(detector, SsbMode.Usb, 0, 10,
+                t => Frame(t, new Signal(14_200_000, SsbMode.Usb, Level: 9, Irregular: true)),
+                options: options, diagnostics: true);
+            var candidate = detector.GetProfile()!.Snapshot!.Candidates
+                .OrderByDescending(c => c.Components.TryGetValue("LevelScore", out var value) ? value : -1)
+                .First();
+            var components = candidate.Components;
+            var level = components["LevelScore"];
+            var effective = components["EffectiveLevelScore"];
+            var baseline = components["BaselineMatchScore"];
+            var actual = components["MatchScore"];
+            Require(effective == (exponent == 1 ? level : Math.Pow(level, exponent))
+                && candidate.Score == actual && double.IsFinite(components["ShapeConfidence"]),
+                $"score components were inconsistent for exponent={exponent}, floor={floor}");
+            Require(components["EffectiveMatchScoreThreshold"] ==
+                SsbSignalDetector.EffectiveMatchScoreThreshold(options, 50, contextual: false),
+                "snapshot did not record its effective MatchScore threshold");
+            Require(exponent != 1 || actual == baseline,
+                "exponent 1 did not preserve the exact baseline MatchScore");
+            Require(actual == baseline || Math.Abs(actual
+                - effective * components["ShapeConfidence"] * components["OnsetScore"]) < 1e-12,
+                "experimental level influence was applied more than once or altered another component");
+            if (exponent == 0.5 && floor == 0.12)
+                VerifyDiagnosticReplay(detector.GetProfile()!.Snapshot!);
+        }
+        var contextualBaselineOptions = EdgeOptions() with { AdjacentEmissionDetectionEnabled = true };
+        var contextualAdjustedOptions = contextualBaselineOptions with
+        {
+            ExperimentalSensitivityEnabled = true, LevelExponent = 0.5
+        };
+        var contextualBaseline = SsbSignalDetector.CalculateMatchScore(
+            0.4, 0.8, 0.6, 0.5, 0.7, 0.9, 0.8, 0.75, true, contextualBaselineOptions);
+        var contextualAdjusted = SsbSignalDetector.CalculateMatchScore(
+            0.4, 0.8, 0.6, 0.5, 0.7, 0.9, 0.8, 0.75, true, contextualAdjustedOptions);
+        Require(contextualBaseline.MatchScore == contextualBaseline.BaselineMatchScore
+            && contextualAdjusted.EffectiveLevelScore == Math.Pow(0.4, 0.5)
+            && Math.Abs(contextualAdjusted.MatchScore - contextualAdjusted.EffectiveLevelScore
+                * contextualAdjusted.ShapeConfidence * 0.75) < 1e-12
+            && SsbSignalDetector.EffectiveMatchScoreThreshold(contextualAdjustedOptions, 50, contextual: true) == 0.22,
+            "contextual candidate score components or the shared effective threshold are inconsistent");
+
+        foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+        {
+            var baseline = new SsbSignalDetector();
+            var configuredWhileDisabled = new SsbSignalDetector();
+            for (int t = 0; t <= 12; t++)
+            {
+                var frame = Frame(t, new Signal(14_200_000, mode, Level: 8, Irregular: true));
+                baseline.Process(frame, mode, 80, Epoch().AddMilliseconds(250 * t), EdgeOptions(), diagnostics: true);
+                configuredWhileDisabled.Process(frame, mode, 80, Epoch().AddMilliseconds(250 * t),
+                    EdgeOptions() with { ExperimentalSensitivityEnabled = false, LevelExponent = 0.25, MinimumMatchScore = 0.05 },
+                    diagnostics: true);
+                var baselinePoints = baseline.GetProfile()?.Points;
+                var configuredPoints = configuredWhileDisabled.GetProfile()?.Points;
+                Require(baseline.GetSnapshot().SequenceEqual(configuredWhileDisabled.GetSnapshot())
+                    && (baselinePoints is null && configuredPoints is null
+                        || baselinePoints is not null && baselinePoints.SequenceEqual(configuredPoints ?? Array.Empty<SsbDiagnosticPoint>())),
+                    $"disabled experimental settings changed {mode} detector behavior");
+            }
+        }
+
+        var scenes = new (string Name, SsbMode Mode, long[] Carriers, Func<int, FtxSpectrumFrame> Frame, bool Interference)[]
+        {
+            ("strong USB", SsbMode.Usb, [14_200_000], t => Frame(t, new Signal(14_200_000, SsbMode.Usb, Level: 28, Irregular: true)), false),
+            ("weak USB", SsbMode.Usb, [14_200_000], t => Frame(t, new Signal(14_200_000, SsbMode.Usb, Level: 1, Irregular: true)), false),
+            ("strong LSB", SsbMode.Lsb, [14_200_000], t => Frame(t, new Signal(14_200_000, SsbMode.Lsb, Level: 28, Irregular: true)), false),
+            ("weak LSB", SsbMode.Lsb, [14_200_000], t => Frame(t, new Signal(14_200_000, SsbMode.Lsb, Level: 1, Irregular: true)), false),
+            ("adjacent unequal levels", SsbMode.Usb, [14_197_500, 14_202_500],
+                t => Frame(t, new Signal(14_197_500, SsbMode.Usb, Level: 28, BandwidthHz: 3000),
+                    new Signal(14_202_500, SsbMode.Usb, Level: 12, BandwidthHz: 2700)), false),
+            ("leakage", SsbMode.Usb, [14_200_000],
+                t => Frame(t, new Signal(14_200_000, SsbMode.Usb, Level: 12, BandwidthHz: 3000, LeakageDb: -7)), false),
+            ("wide emission", SsbMode.Usb, [14_200_000],
+                t => Frame(t, new Signal(14_200_000, SsbMode.Usb, Level: 24, BandwidthHz: 7000)), false),
+            ("noise", SsbMode.Usb, [], t => Frame(t), true),
+            ("CW", SsbMode.Usb, [], t => Frame(t, new Signal(14_200_000, SsbMode.Usb, Cw: true)), true),
+            ("impulse", SsbMode.Usb, [], t => t == 5 ? Frame(t, new Signal(14_200_000, SsbMode.Usb)) : Frame(t), true),
+            ("synthetic digital group", SsbMode.Usb, [],
+                t => Frame(t, new Signal(14_194_000, SsbMode.Usb, Level: 16, BandwidthHz: 1700),
+                    new Signal(14_200_000, SsbMode.Usb, Level: 16, BandwidthHz: 1700),
+                    new Signal(14_206_000, SsbMode.Usb, Level: 16, BandwidthHz: 1700)), true),
+            ("broadband interference", SsbMode.Usb, [], BroadbandInterferenceFrame, true)
+        };
+        Console.WriteLine("Sensitivity sweep (exponent, floor): expected scenes found; interference scenes with detections; mean first-detection time; mean hold; mean frequency error; ms/frame");
+        int baselineWeakFound = 0, baselineFalseScenes = 0;
+        var sensitivityResults = new List<(double Exponent, double Floor, int WeakFound, int StrongFound, int FalseScenes)>();
+        foreach (var exponent in exponents)
+        foreach (var floor in floors)
+        {
+            int expectedFound = 0, expectedCount = 0, falseScenes = 0, interferenceCount = 0;
+            int weakFound = 0, strongFound = 0;
+            double firstTime = 0, hold = 0, error = 0, elapsedMs = 0;
+            var falseNames = new List<string>();
+            foreach (var scene in scenes)
+            {
+                var detector = new SsbSignalDetector();
+                var options = EdgeOptions() with
+                {
+                    ExperimentalSensitivityEnabled = true, LevelExponent = exponent, MinimumMatchScore = floor,
+                    AdjacentEmissionDetectionEnabled = scene.Name == "adjacent unequal levels"
+                };
+                int first = -1, held = 0, errorFrames = 0;
+                long totalError = 0;
+                var timer = Stopwatch.StartNew();
+                for (int t = 0; t < 10; t++)
+                {
+                    detector.Process(scene.Frame(t), scene.Mode, 100, Epoch().AddMilliseconds(t * 250), options);
+                    var hits = detector.GetSnapshot();
+                    var complete = scene.Carriers.Length > 0
+                        && scene.Carriers.All(carrier => hits.Any(d => Math.Abs(d.FrequencyHz - carrier) <= 500));
+                    if (complete && first < 0) first = t;
+                    if (t >= 2 && complete) held++;
+                    if (complete)
+                    {
+                        totalError += scene.Carriers.Sum(carrier =>
+                            hits.Min(d => Math.Abs(d.FrequencyHz - carrier)));
+                        errorFrames++;
+                    }
+                }
+                timer.Stop();
+                elapsedMs += timer.Elapsed.TotalMilliseconds / 10;
+                if (scene.Carriers.Length > 0)
+                {
+                    expectedCount++;
+                    if (first >= 0) expectedFound++;
+                    if (scene.Name.StartsWith("weak", StringComparison.Ordinal) && first >= 0) weakFound++;
+                    if (scene.Name.StartsWith("strong", StringComparison.Ordinal) && first >= 0) strongFound++;
+                    firstTime += first < 0 ? 2.25 : first * 0.25;
+                    hold += held / 8d;
+                    error += errorFrames == 0 ? 0 : totalError / (double)(errorFrames * scene.Carriers.Length);
+                }
+                else if (scene.Interference)
+                {
+                    interferenceCount++;
+                    if (detector.GetSnapshot().Count > 0)
+                    {
+                        falseScenes++;
+                        falseNames.Add(scene.Name);
+                    }
+                }
+            }
+            if (exponent == 1 && floor == 0.18)
+            {
+                baselineWeakFound = weakFound;
+                baselineFalseScenes = falseScenes;
+            }
+            sensitivityResults.Add((exponent, floor, weakFound, strongFound, falseScenes));
+            Console.WriteLine($"{exponent:F2}, {floor:F2}: {expectedFound}/{expectedCount}; {falseScenes}/{interferenceCount}; "
+                + $"{firstTime / expectedCount:F2}s; {hold / expectedCount:P0}; {error / expectedCount:F0}Hz; "
+                + $"{elapsedMs / scenes.Length:F2}ms/frame"
+                + (exponent == 1 && floor == 0.18 ? $"; false scenes: {string.Join(", ", falseNames)}" : ""));
+        }
+        Require(sensitivityResults.All(result => result.StrongFound == 2 && result.FalseScenes <= baselineFalseScenes),
+            "The experimental sweep regressed strong stations or increased synthetic interference detections.");
+        Require(sensitivityResults.Single(result => result.Exponent == 0.25 && result.Floor == 0.18).WeakFound
+            >= baselineWeakFound,
+            "The lowest LevelScore exponent reduced weak-emission detection compared with baseline.");
+    }
+
+    static FtxSpectrumFrame BroadbandInterferenceFrame(int tick)
+        => SsbTestFixtures.BroadbandInterferenceFrame(tick);
+
+    if (temporalOnly)
+    {
+        TemporalEvidence();
+        return;
+    }
+    ExperimentalSensitivityMatrix();
     foreach (var width in new[] { 2500, 3000, 3500 })
     {
         var detector = new SsbSignalDetector();
@@ -215,7 +1082,10 @@ static void StabilizationParameters()
     Require(legacyOptions.CarrierOffsetHz == 300 && legacyOptions.SuppressionEnabled
         && legacyOptions.DirectionalTrackingEnabled
         && legacyOptions.DirectionalTrackingStrength == 50
-        && legacyOptions.MinimumSeparationHz == 0, "legacy recorded options were not preserved");
+        && legacyOptions.MinimumSeparationHz == 0
+        && !legacyOptions.ExperimentalSensitivityEnabled && legacyOptions.LevelExponent == 1
+        && legacyOptions.MinimumMatchScore == 0.18,
+        "legacy recorded options were not preserved with experimental sensitivity disabled");
     Require(SsbSignalDetector.CandidateWidths(2500, 3200).SequenceEqual(new double[] { 2500, 2750, 3000, 3200 }),
         "non-aligned maximum bandwidth was omitted");
     Require(SsbSignalDetector.CandidateWidths(2500, 2500).SequenceEqual(new double[] { 2500 }),
@@ -394,6 +1264,30 @@ static void StabilizationWorker()
     }
     Require(worker.GetSnapshot().Single().FirstDetectedUtc == original.FirstDetectedUtc,
         "live option changes reset the detector on the next frame");
+    var detector = (SsbSignalDetector)typeof(SsbDetectionWorker)
+        .GetField("_detector", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(worker)!;
+    var classificationOptions = typeof(SsbSignalDetector)
+        .GetField("_lastClassificationOptions", BindingFlags.NonPublic | BindingFlags.Instance)!;
+    foreach (var enabled in new[] { true, false })
+    {
+        var changed = options with { HistorySeconds = 4, HoldSeconds = 6, CarrierOffsetHz = 500,
+            FrequencyRasterHz = 50, AdjacentEmissionDetectionEnabled = enabled };
+        worker.ConfigureDetector(changed, true);
+        bool Applied()
+        {
+            var snapshot = worker.GetProfile()?.Snapshot;
+            return snapshot is not null && snapshot.Options.AdjacentEmissionDetectionEnabled == enabled
+                && (enabled || snapshot.Candidates.All(c => !c.Components.ContainsKey("RegionWidthHz")));
+        }
+        for (int t = 0; t < 20 && !Applied(); t++)
+        {
+            worker.Submit(Frame(30 + t, signal));
+            Thread.Sleep(300);
+        }
+        Require(Applied()
+            && ((SsbDetectorOptions)classificationOptions.GetValue(detector)!).AdjacentEmissionDetectionEnabled == enabled,
+            $"worker did not apply contextual classification={enabled} on a fresh analysis");
+    }
 }
 
 static void StabilizationWorkerTransmitTransitions()
@@ -431,6 +1325,7 @@ static void StabilizationWorkerTransmitTransitions()
 
     Configure(false);
     worker.ConfigureDetector(options, true);
+    WaitIdle();
     PopulateDetector();
     type.GetField("_geometry", privateInstance)!.SetValue(worker, (1u, 48000u, (ushort)512, 512));
     type.GetField("_workerGeneration", privateInstance)!.SetValue(worker, generation.GetValue(worker));
@@ -503,18 +1398,17 @@ static void StabilizationWorkerTransmitTransitions()
         worker.Submit(Frame(25, signal));
         Require(SpinWait.SpinUntil(() =>
         {
-            if (!Monitor.TryEnter(gate))
-                return true;
-            Monitor.Exit(gate);
-            return false;
+            lock (gate) return pending.GetValue(worker) is null && (bool)running.GetValue(worker)!;
         }, TimeSpan.FromSeconds(5)), "worker did not begin its RX analysis");
         transition = Task.Factory.StartNew(() =>
         {
             transitionStarted.Set();
             Configure(true);
         }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-        Require(transitionStarted.Wait(TimeSpan.FromSeconds(5)) && !transition.IsCompleted,
-            "TX transition did not wait for the in-flight analysis");
+        Require(transitionStarted.Wait(TimeSpan.FromSeconds(5)) && transition.Wait(TimeSpan.FromSeconds(5)),
+            "TX transition blocked on the in-flight analysis");
+        Require(worker.GetSnapshot().Count == 0 && worker.GetProfile() is null,
+            "TX exposed an in-flight RX result");
     }
     finally
     {
@@ -1006,6 +1900,349 @@ static void StabilizationTrackingRecovery()
     }
 }
 
+static void TemporalCorrections()
+{
+    var config = new SsbTemporalOptions(Mode: SsbTemporalMode.AdditionalDetections,
+        MinimumIndependentConfirmations: 2, MinimumConfidence: 0.4);
+    var options = EdgeOptions() with { Temporal = config, SuppressionEnabled = false };
+    var analyzer = new SsbTemporalAnalyzer();
+    analyzer.Configure(config, true, SsbMode.Usb, options, 50, 2000);
+    var start = Epoch();
+    var signal = new Signal(14_200_000, SsbMode.Usb, Level: 18);
+    for (var i = 0; i <= 200; i++)
+        analyzer.Observe(Frame(i, signal), start.AddMilliseconds(i * 40), false);
+    var statistics = analyzer.GetDiagnosticsSnapshot();
+    Require(statistics.ReceivedFrames == 201 && statistics.StoredFrames == 161
+        && statistics.ObservedHistoryRateHz is > 19.8 and < 20.2,
+        $"25 Hz sampling mismatch: {statistics.ReceivedFrames} input, {statistics.StoredFrames} stored, "
+        + $"{statistics.ObservedHistoryRateHz:F2} Hz");
+    var irregular = new SsbTemporalAnalyzer();
+    irregular.Configure(config, true, SsbMode.Usb, options, 50, 2000);
+    for (var i = 0; i <= 200; i++)
+        irregular.Observe(Frame(i, signal), start.AddMilliseconds(i * 40 + (i % 3 - 1) * 5), false);
+    var irregularStats = irregular.GetDiagnosticsSnapshot();
+    Require(irregularStats.StoredFrames is >= 158 and <= 162
+        && irregularStats.ObservedHistoryRateHz is > 19.5 and < 20.5,
+        $"Irregular sampling mismatch: {irregularStats.StoredFrames} frames, {irregularStats.ObservedHistoryRateHz:F2} Hz");
+
+    var source = MakeFrame(0, 14_200_000, 192_000, 16_384, 16_384, 1, signal);
+    foreach (var resolution in Enum.GetValues<SsbTemporalResolution>())
+    {
+        var reduced = SsbSignalDetector.ReduceTemporalResolution(source, resolution);
+        var desired = resolution == SsbTemporalResolution.Native ? source.BinSpacingHz
+            : resolution == SsbTemporalResolution.Hz50 ? 50 : 100;
+        Require(Math.Abs(reduced.BinSpacingHz - desired) < 0.1
+            && reduced.CenterFrequencyHz == source.CenterFrequencyHz,
+            $"Wrong {resolution} resolution or frequency center: {reduced.BinSpacingHz}");
+    }
+    var coarse = MakeFrame(0, 14_200_000, 48_000, 256, 256, 1, signal);
+    Require(coarse.Equals(SsbSignalDetector.ReduceTemporalResolution(coarse, SsbTemporalResolution.Hz50))
+        && coarse.Equals(SsbSignalDetector.ReduceTemporalResolution(coarse, SsbTemporalResolution.Hz100)),
+        "Temporal processing artificially increased input frequency resolution.");
+    var oldOptions = JsonSerializer.Deserialize<SsbTemporalOptions>("{}", SsbDiagnosticExport.JsonOptions)!;
+    Require(oldOptions.Resolution == SsbTemporalResolution.Hz100,
+        "Older settings did not retain the 100 Hz default.");
+    var recordedOptions = options with { Temporal = new SsbTemporalOptions() };
+    var radio = new SsbRecordingRadioState("USB", signal.Carrier, true, 50, recordedOptions, true, 2000);
+    var recordingFrames = Enumerable.Range(0, 21).Select(i =>
+    {
+        var frame = Frame(i, signal);
+        return new SsbRecordingFrame(start.AddMilliseconds(i * 50), frame.TimestampUs,
+            frame.ProtocolVersion, frame.SequenceNumber, frame.StreamId, frame.Flags, frame.FrequencyTrusted,
+            false, frame.CenterFrequencyHz, frame.SampleRateHz, frame.FftSize, frame.BinSpacingHz,
+            frame.FirstBinCenterHz, frame.SpectrumData, radio);
+    }).ToArray();
+    var recording = new SsbRecording(1, "frequency", "dBFS", start, start.AddSeconds(1), recordingFrames);
+    var replay = SsbTemporalAnalyzer.Replay(recording, config);
+    Require(replay.TemporalDiagnostics.AnalyzedWindows > 0
+        && replay.TemporalDiagnostics.Options == config
+        && recording.Frames[0].Radio.Options.Temporal.Mode == SsbTemporalMode.Disabled,
+        "Temporal replay override was ignored or modified the recording.");
+    var disabledReplay = SsbTemporalAnalyzer.Replay(recording, config with { Mode = SsbTemporalMode.Disabled });
+    var diagnosticsReplay = SsbTemporalAnalyzer.Replay(recording, config with { Mode = SsbTemporalMode.DiagnosticsOnly });
+    Require(disabledReplay.Detections.SequenceEqual(diagnosticsReplay.Detections),
+        "Diagnostics-only temporal replay changed the base detections.");
+
+    var add = typeof(SsbTemporalAnalyzer).GetMethod("AddObservations",
+        BindingFlags.NonPublic | BindingFlags.Instance)!;
+    var refresh = typeof(SsbTemporalAnalyzer).GetMethod("RefreshCandidates",
+        BindingFlags.NonPublic | BindingFlags.Instance)!;
+    var isolated = new SsbTemporalAnalyzer();
+    isolated.Configure(config, true, SsbMode.Usb, options, 50, 2000);
+    SsbCandidateDiagnostics Candidate(double frequency, bool contextual)
+    {
+        var values = new Dictionary<string, double>
+        {
+            ["SignalToNoiseDb"] = 12, ["WidthHz"] = 2600, ["OccupiedFraction"] = 0.9,
+            ["ShapeConfidence"] = 0.8, ["AsymmetryScore"] = 0.8, ["AsymmetryDb"] = 4,
+            ["BinSpacingHz"] = 100
+        };
+        values[contextual ? "CorrectedEdgeContrastDb" : "EdgeContrastDb"] = 6;
+        values[contextual ? "ContextLeakagePenalty" : "LeakagePenalty"] = 0.8;
+        if (contextual) values["RegionWidthHz"] = 4000;
+        return new SsbCandidateDiagnostics(frequency, SsbMode.Usb, 0.7, values,
+            Array.Empty<SsbDiagnosticMeasurement>(), Array.Empty<SsbAnalysisRegion>())
+            { BeforeSelection = !contextual };
+    }
+    for (var window = 0; window < 3; window++)
+    {
+        var candidates = Enumerable.Range(0, 10).Select(i => Candidate(14_100_000 + i * 7000, i == 0))
+            .Concat(new[] { Candidate(14_100_000, false) })
+            .Concat(Enumerable.Range(0, 30).Select(i =>
+            {
+                var invalid = Candidate(14_300_000 + i * 7000, false);
+                var metrics = new Dictionary<string, double>(invalid.Components) { ["SignalToNoiseDb"] = 0 };
+                return invalid with { Score = 0.9, Components = metrics };
+            })).ToArray();
+        add.Invoke(isolated, new object[] { candidates, start.AddMilliseconds(window * 500),
+            start.AddMilliseconds((window + 1) * 500) });
+    }
+    refresh.Invoke(isolated, new object[] { start.AddMilliseconds(1500) });
+    var result = isolated.GetDiagnosticsSnapshot();
+    Require(result.AdditionalDetections == 10 && result.ActiveGroups == 10,
+        $"Ten distinct groups were blocked: groups={result.ActiveGroups}, detections={result.AdditionalDetections}");
+    Require(result.ObservationRejections.GetValueOrDefault("InsufficientSnr") == 90
+        && result.RecentRejections.Any(item => item.Reason == "InsufficientSnr"),
+        "Rejected candidates were not counted or retained in diagnostics.");
+    var exportedStats = JsonSerializer.Deserialize<SsbTemporalDiagnosticsSnapshot>(
+        JsonSerializer.Serialize(result, SsbDiagnosticExport.JsonOptions), SsbDiagnosticExport.JsonOptions)!;
+    Require(exportedStats.ObservationRejections.GetValueOrDefault("InsufficientSnr") == 90
+        && exportedStats.RecentRejections.Any(item => item.Reason == "InsufficientSnr"
+            && item.FrequencyHz >= 14_300_000),
+        "Diagnostic export lost rejection reasons or frequencies.");
+    Require(result.Candidates.Single(c => c.EdgeHz == 14_100_000).Components["ObservationCount"] == 3,
+        "Contextual observations were lost or counted twice.");
+    Require(result.Candidates.Single(c => c.EdgeHz == 14_100_000).Components["ContextualObservationCount"] == 3,
+        "Contextual observation source was not preserved.");
+
+    foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+    {
+        var contextualOptions = options with { AdjacentEmissionDetectionEnabled = true };
+        Signal[] neighbors =
+        [
+            new(14_200_000, mode, Level: 28, BandwidthHz: 3000),
+            new(14_200_000 + (mode == SsbMode.Usb ? 1800 : -1800),
+                mode, Level: 12, BandwidthHz: 2700)
+        ];
+        var frames = Enumerable.Range(0, 11)
+            .Select(i => new SsbTemporalFrame(start.AddMilliseconds(i * 50), Frame(i, neighbors))).ToArray();
+        var windowResult = SsbSignalDetector.AnalyzeTemporalWindow(frames, mode, 50, contextualOptions);
+        Require(windowResult.Candidates.Any(c => c.Components.ContainsKey("ContextLeakagePenalty")),
+            $"Temporal {mode} window did not produce a contextual observation.");
+        Require(windowResult.Candidates.Any(c => c.Components.ContainsKey("ContextLeakagePenalty")
+                && c.Score < c.Components["EffectiveMatchScoreThreshold"]),
+            $"Temporal {mode} subthreshold contextual evidence was not generated.");
+        var contextualAnalyzer = new SsbTemporalAnalyzer();
+        contextualAnalyzer.Configure(config, true, mode, contextualOptions, 50, 2000);
+        for (var i = 0; i <= 50; i++)
+        {
+            contextualAnalyzer.Observe(Frame(i, neighbors), start.AddMilliseconds(i * 50), false);
+            contextualAnalyzer.ProcessReadyWindows();
+        }
+        var contextStats = contextualAnalyzer.GetDiagnosticsSnapshot();
+        Require(contextStats.LocalMaximumRejections > 0
+            && contextStats.RecentRejections.Any(item => item.Reason == "NotLocalMaximum")
+            && contextStats.LatestWindowEndUtc is not null
+            && contextStats.LatestNonMaximumFrequencies.Count > 0,
+            $"Temporal {mode} local maximum rejections were not recorded.");
+        Require(contextStats.Candidates.Any(c =>
+                c.Components["ContextualObservationCount"] > 0),
+            $"Temporal {mode} analyzer did not accumulate generated contextual observations: "
+            + string.Join(", ", contextStats.ObservationRejections.Select(item => $"{item.Key}={item.Value}"))
+            + "; contexts: " + string.Join("; ", windowResult.Candidates
+                .Where(c => c.Components.ContainsKey("ContextLeakagePenalty"))
+                .Select(c => $"{c.EdgeHz:F0} score={c.Score:F2} "
+                    + string.Join(",", c.Components.Select(kv => $"{kv.Key}:{kv.Value:F2}")))));
+    }
+
+    var intersects = typeof(SsbTemporalAnalyzer).GetMethod("IntersectsBand",
+        BindingFlags.NonPublic | BindingFlags.Static)!;
+    foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+    {
+        var detection = new SsbDetection(10000, mode, 0.7, 10, 2000, start, start)
+        {
+            BandStartFrequencyHz = mode == SsbMode.Usb ? 10000 : 8000,
+            BandEndFrequencyHz = mode == SsbMode.Usb ? 12000 : 10000
+        };
+        Require((bool)intersects.Invoke(null, new object[] { detection, 10000d, 2000d, mode })!,
+            $"Matching {mode} bands did not overlap.");
+        Require(!(bool)intersects.Invoke(null, new object[]
+            { detection, mode == SsbMode.Usb ? 8000d : 12000d, 2000d, mode })!,
+            $"Disjoint {mode} bands overlapped.");
+
+        foreach (var suppression in new[] { false, true })
+        {
+            var separated = new SsbTemporalAnalyzer();
+            separated.Configure(config, true, mode,
+                options with { SuppressionEnabled = suppression, MinimumSeparationHz = 12000 }, 50, 2000);
+            for (var window = 0; window < 3; window++)
+                add.Invoke(separated, new object[] {
+                    new[] { Candidate(14_100_000, false), Candidate(14_107_000, false) },
+                    start.AddMilliseconds(window * 500), start.AddMilliseconds((window + 1) * 500) });
+            refresh.Invoke(separated, new object[] { start.AddMilliseconds(1500) });
+            Require(separated.GetDetections().Count == (suppression ? 1 : 2),
+                $"Temporal {mode} did not respect suppression={suppression}.");
+        }
+        foreach (var contextualBase in new[] { false, true })
+        {
+            var conflict = new SsbTemporalAnalyzer();
+            conflict.Configure(config, true, mode, options, 50, 2000);
+            conflict.UpdateBaseDetections(new[]
+            {
+                new SsbDetection(14_100_000, mode, 0.9, 10, 2600, start, start)
+                {
+                    ContextualCandidate = contextualBase,
+                    EstimatedFrequencyHz = 14_100_000,
+                    BandStartFrequencyHz = mode == SsbMode.Usb ? 14_100_000 : 14_097_400,
+                    BandEndFrequencyHz = mode == SsbMode.Usb ? 14_102_600 : 14_100_000
+                }
+            });
+            for (var window = 0; window < 3; window++)
+                add.Invoke(conflict, new object[] { new[] { Candidate(14_100_000, false) },
+                    start.AddMilliseconds(window * 500), start.AddMilliseconds((window + 1) * 500) });
+            refresh.Invoke(conflict, new object[] { start.AddMilliseconds(1500) });
+            Require(conflict.GetDetections().Count == 0
+                && conflict.GetDiagnosticsSnapshot().Candidates.Single().Reason == "ConflictWithExistingDetection",
+                $"Temporal {mode} did not suppress overlap with contextual={contextualBase} base detection.");
+        }
+    }
+}
+
+static void TemporalResolutionComparison()
+{
+    var signal = new Signal(14_200_000, SsbMode.Usb, Level: 14, Irregular: true, BandwidthHz: 2900);
+    var start = Epoch();
+    foreach (var resolution in Enum.GetValues<SsbTemporalResolution>())
+    {
+        var config = new SsbTemporalOptions(Mode: SsbTemporalMode.DiagnosticsOnly,
+            WindowMilliseconds: 500, MinimumIndependentConfirmations: 2, MinimumConfidence: 0.4)
+            { Resolution = resolution };
+        var analyzer = new SsbTemporalAnalyzer();
+        analyzer.Configure(config, true, SsbMode.Usb, EdgeOptions() with { Temporal = config }, 50, 2000);
+        for (var i = 0; i <= 30; i++)
+        {
+            analyzer.Observe(MakeFrame(i, 14_200_000, 192_000, 16_384, 16_384, 1, signal),
+                start.AddMilliseconds(i * 50), false);
+            analyzer.ProcessReadyWindows();
+        }
+        var stats = analyzer.GetDiagnosticsSnapshot();
+        var nearest = stats.Candidates.OrderBy(c => Math.Abs(c.EdgeHz - signal.Carrier)).FirstOrDefault();
+        Console.WriteLine($"Temporal {resolution}: input {stats.ObservedInputRateHz:F2} Hz, "
+            + $"history {stats.ObservedHistoryRateHz:F2} Hz, windows {stats.AnalyzedWindows}, skipped {stats.SkippedWindows}, "
+            + $"observations {stats.PotentialObservations}/{stats.AdmittedObservations}, groups {stats.ActiveGroups}, "
+            + $"nearest error {(nearest is null ? "none" : Math.Abs(nearest.EdgeHz - signal.Carrier).ToString("F0") + " Hz")}, "
+            + $"mean/max {stats.AverageAnalysisMilliseconds:F2}/{stats.MaximumAnalysisMilliseconds:F2} ms, "
+            + $"{stats.AverageAllocatedBytes} B/window");
+        Require(stats.AnalyzedWindows > 0, $"No temporal windows analyzed at {resolution} resolution.");
+    }
+}
+
+static void TemporalWorkerBenchmark()
+{
+    var signal = new Signal(14_200_000, SsbMode.Usb, Level: 14, Irregular: true, BandwidthHz: 2900);
+    var frame = MakeFrame(0, 14_200_000, 192_000, 16_384, 16_384, 1, signal);
+    foreach (var resolution in Enum.GetValues<SsbTemporalResolution>())
+    {
+        var config = new SsbTemporalOptions(Mode: SsbTemporalMode.DiagnosticsOnly)
+            { Resolution = resolution };
+        using var worker = new SsbDetectionWorker();
+        worker.ConfigureDetector(EdgeOptions() with { Temporal = config }, diagnostics: false);
+        worker.Configure(true, SsbMode.Usb, 50, false, 2000);
+        var elapsed = Stopwatch.StartNew();
+        var times = new List<double>();
+        var snapshotTimes = new List<double>();
+        for (var i = 0; i < 40; i++)
+        {
+            var wait = TimeSpan.FromMilliseconds(i * 40) - elapsed.Elapsed;
+            if (wait > TimeSpan.Zero)
+                Thread.Sleep(wait);
+            var before = Stopwatch.GetTimestamp();
+            worker.Submit(frame);
+            times.Add(Stopwatch.GetElapsedTime(before).TotalMilliseconds);
+            before = Stopwatch.GetTimestamp();
+            _ = worker.GetSnapshot();
+            snapshotTimes.Add(Stopwatch.GetElapsedTime(before).TotalMilliseconds);
+        }
+        var duration = elapsed.Elapsed.TotalSeconds;
+        SsbTemporalDiagnosticsSnapshot? stats = null;
+        for (var i = 0; i < 50 && stats is null; i++)
+        {
+            stats = worker.GetTemporalStatistics();
+            if (stats is null) Thread.Sleep(20);
+        }
+        Require(stats is not null, $"Worker statistics unavailable for {resolution}.");
+        static double Percentile(List<double> values, double percentile)
+        {
+            var ordered = values.OrderBy(value => value).ToArray();
+            return ordered[(int)Math.Ceiling(percentile * ordered.Length) - 1];
+        }
+        Console.WriteLine($"Worker {resolution}: submitted {times.Count / duration:F1} frames/s, "
+            + $"Submit mean/max {times.Average():F2}/{times.Max():F2} ms, "
+            + $"Submit P95/P99 {Percentile(times, 0.95):F2}/{Percentile(times, 0.99):F2} ms, "
+            + $"snapshot P95/P99 {Percentile(snapshotTimes, 0.95):F2}/{Percentile(snapshotTimes, 0.99):F2} ms, "
+            + $"input/history {stats!.ObservedInputRateHz:F1}/{stats.ObservedHistoryRateHz:F1} Hz, "
+            + $"windows {stats.AnalyzedWindows}, skipped {stats.SkippedWindows}, "
+            + $"queue max {stats.MaximumTemporalQueueLength}, overload {stats.TemporalOverloadFrames}");
+    }
+}
+
+static void TemporalResolutionScenarios()
+{
+    var scenarios = new (string Name, SsbMode Mode, Signal[] Signals, long? Carrier)[]
+    {
+        ("weak USB", SsbMode.Usb, [new Signal(14_200_000, SsbMode.Usb, Level: 14, Irregular: true)], 14_200_000),
+        ("weak LSB", SsbMode.Lsb, [new Signal(14_200_000, SsbMode.Lsb, Level: 14, Irregular: true)], 14_200_000),
+        ("noise", SsbMode.Usb, [], null),
+        ("CW", SsbMode.Usb, [new Signal(14_200_000, SsbMode.Usb, Cw: true)], null),
+        ("digital tones", SsbMode.Usb,
+            [new Signal(14_198_000, SsbMode.Usb, Cw: true),
+             new Signal(14_200_000, SsbMode.Usb, Cw: true),
+             new Signal(14_202_000, SsbMode.Usb, Cw: true)], null),
+        ("broadband", SsbMode.Usb, [], null)
+    };
+    var start = Epoch();
+    foreach (var scene in scenarios)
+    {
+        var frames = Enumerable.Range(0, 31).Select(i =>
+        {
+            var frame = MakeFrame(i, 14_200_000, 48_000, 4096, 4096, 1, scene.Signals);
+            if (scene.Name == "broadband")
+            {
+                var data = (byte[])frame.SpectrumData.Clone();
+                for (var bin = 0; bin < data.Length; bin++)
+                {
+                    var db = -105 + 7 * Math.Sin(bin * frame.BinSpacingHz / 93.75 * 0.17 + i * 0.3);
+                    data[bin] = (byte)Math.Clamp((int)Math.Round((db + 160) * 255 / 128), 0, 255);
+                }
+                frame = frame with { SpectrumData = data };
+            }
+            return frame;
+        }).ToArray();
+        foreach (var resolution in Enum.GetValues<SsbTemporalResolution>())
+        {
+            var config = new SsbTemporalOptions(Mode: SsbTemporalMode.DiagnosticsOnly,
+                MinimumIndependentConfirmations: 2, MinimumConfidence: 0.4) { Resolution = resolution };
+            var analyzer = new SsbTemporalAnalyzer();
+            analyzer.Configure(config, true, scene.Mode, EdgeOptions() with { Temporal = config }, 50, 2000);
+            for (var i = 0; i < frames.Length; i++)
+            {
+                analyzer.Observe(frames[i], start.AddMilliseconds(i * 50), false);
+                analyzer.ProcessReadyWindows();
+            }
+            var stats = analyzer.GetDiagnosticsSnapshot();
+            var accepted = stats.Candidates.Where(c => c.Status == SsbCandidateStatus.TemporalAccepted).ToArray();
+            var nearest = scene.Carrier is { } carrier
+                ? accepted.OrderBy(c => Math.Abs(c.EdgeHz - carrier)).FirstOrDefault() : null;
+            Console.WriteLine($"Temporal scene {scene.Name}/{resolution}: accepted groups={accepted.Length}, "
+                + $"error={(nearest is null || scene.Carrier is null ? "n/a" : Math.Abs(nearest.EdgeHz - scene.Carrier.Value).ToString("F0") + " Hz")}, "
+                + $"windows={stats.AnalyzedWindows}, observations={stats.PotentialObservations}/{stats.AdmittedObservations}, "
+                + $"mean={stats.AverageAnalysisMilliseconds:F2} ms, "
+                + $"bytes={stats.AverageAllocatedBytes}");
+            Require(stats.AnalyzedWindows > 0, $"No windows for {scene.Name}/{resolution}.");
+        }
+    }
+}
+
 var tests = new (string Name, Action Run)[]
 {
     ("USB and API", UsbAndApi),
@@ -1028,7 +2265,25 @@ var tests = new (string Name, Action Run)[]
     ("stabilization tracking recovery", StabilizationTrackingRecovery),
     ("stabilization worker configuration", StabilizationWorker),
     ("stabilization worker RX TX transitions", StabilizationWorkerTransmitTransitions),
-    ("edge and shape algorithm", EdgeShapeAlgorithm),
+    ("adjacent emission experimental pass", AdjacentEmissionAlgorithm),
+    ("SSB preset catalog", SsbPresetCatalogChecks),
+    ("threshold regulation and diagnostics", ThresholdRegulation),
+    ("classification option independence", ClassificationOptionIndependence),
+    ("worker nonblocking concurrency", WorkerConcurrencyChecks.Run),
+    ("worker controlled sequence", () => WorkerConcurrencyChecks.Sequence(i =>
+        Frame(i, new Signal(14_200_000, SsbMode.Usb)))),
+    ("worker dispose and configuration stress", WorkerConcurrencyChecks.DisposeAndConfigurationStress),
+    ("worker center change", WorkerConcurrencyChecks.CenterChangeDiscardsInFlight),
+    ("worker fault recovery", WorkerConcurrencyChecks.FaultRecovery),
+    ("temporal configuration independence", WorkerConcurrencyChecks.TemporalConfiguration),
+    ("real SSB acquisition integration", () => SsbAcquisitionIntegrationChecks.RunAsync().GetAwaiter().GetResult()),
+    ("low threshold interference", LowThresholdInterference),
+    ("edge and shape algorithm", () => EdgeShapeAlgorithm()),
+    ("time-frequency temporal evidence", () => EdgeShapeAlgorithm(temporalOnly: true)),
+    ("time-frequency corrections", TemporalCorrections),
+    ("time-frequency resolution comparison", TemporalResolutionComparison),
+    ("time-frequency worker benchmark", TemporalWorkerBenchmark),
+    ("time-frequency resolution scenarios", TemporalResolutionScenarios),
     ("symmetric USB", SymmetricUsb),
     ("symmetric LSB", SymmetricLsb),
     ("SSB leakage strengths", LeakageStrengths),
@@ -1044,6 +2299,15 @@ foreach (var (name, run) in tests)
     bool expectedFailure = name is "symmetric USB" or "symmetric LSB";
     if (args.Length == 1 && ((args[0] == "--stabilization-only" && !name.StartsWith("stabilization", StringComparison.Ordinal))
         || (args[0] == "--edge-only" && name is not ("edge and shape algorithm" or "symmetric USB"))
+        || (args[0] == "--temporal-only" && name != "time-frequency temporal evidence")
+        || (args[0] == "--temporal-corrections-only" && name != "time-frequency corrections")
+        || (args[0] == "--temporal-resolution-only" && name != "time-frequency resolution comparison")
+        || (args[0] == "--temporal-worker-benchmark" && name != "time-frequency worker benchmark")
+        || (args[0] == "--temporal-scenarios-only" && name != "time-frequency resolution scenarios")
+        || (args[0] == "--thresholds-only" && name is not ("threshold regulation and diagnostics" or "classification option independence" or "low threshold interference"))
+        || (args[0] == "--presets-only" && name != "SSB preset catalog")
+        || (args[0] == "--acquisition-integration-only" && name != "real SSB acquisition integration")
+        || (args[0] == "--worker-concurrency-only" && name is not ("worker nonblocking concurrency" or "worker controlled sequence" or "worker dispose and configuration stress" or "worker center change" or "worker fault recovery" or "temporal configuration independence"))
         || (args[0] == "--symmetry-only" && name is not ("edge and shape algorithm" or "symmetric USB" or "symmetric LSB"))
         || (args[0] == "--leakage-only" && name != "SSB leakage strengths")
         || (args[0] == "--diagnostics-only" && !name.StartsWith("diagnostics", StringComparison.Ordinal))))
@@ -1077,52 +2341,10 @@ static void Require(bool condition, string message)
 static DateTime Epoch() => new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
 static FtxSpectrumFrame Frame(int tick, params Signal[] signals) =>
-    MakeFrame(tick, 14_200_000, 48_000, 512, 512, 1, signals);
+    SsbTestFixtures.Frame(tick, signals);
 
 static FtxSpectrumFrame MakeFrame(int tick, ulong center, uint rate, ushort fft, int bins, uint stream,
-    params Signal[] signals)
-{
-    var random = new Random(10000 + tick * 97);
-    var data = new byte[bins];
-    double spacing = (double)rate / fft;
-    for (int i = 0; i < bins; i++)
-    {
-        double hz = center + (i - bins / 2) * spacing;
-        // Independent, low-level FFT noise with slowly changing speech-like spectral ripples.
-        double db = -120 + (random.NextDouble() + random.NextDouble() - 1) * 3;
-        double power = 1;
-        foreach (var signal in signals)
-        {
-            double offset = (hz - signal.Carrier) * (signal.Mode == SsbMode.Usb ? 1 : -1);
-            if (signal.Cw)
-            {
-                if (Math.Abs(offset - 800) < 70) power += Math.Pow(10, 28.0 / 10) - 1;
-            }
-            else if (offset >= 300 && offset <= 300 + signal.BandwidthHz)
-            {
-                double envelope = 1 - 0.25 * (offset - 300) / Math.Max(1, signal.BandwidthHz);
-                double ripple = 1.5 * Math.Sin(offset / 260 + tick * 0.7);
-                double irregular = signal.Irregular ? 7 * Math.Sin(offset / 140) + 4 * Math.Sin(offset / 53) : 0;
-                power += Math.Pow(10, Math.Max(0, signal.Level * envelope + ripple + irregular) / 10) - 1;
-            }
-            else if (signal.LeakageDb > -100 && Math.Abs(offset) >= 300
-                && Math.Abs(offset) <= 300 + signal.BandwidthHz)
-            {
-                var leakEnvelope = 1 - 0.25 * (Math.Abs(offset) - 300) / Math.Max(1, signal.BandwidthHz);
-                var leak = signal.Level + signal.LeakageDb;
-                power += Math.Pow(10, Math.Max(0, leak * leakEnvelope) / 10) - 1;
-            }
-            if (signal.Symmetric && offset <= -300 && offset >= -300 - signal.BandwidthHz)
-            {
-                var symmetricLevel = signal.Level * (1 - 0.25 * (-offset - 300) / signal.BandwidthHz);
-                power += Math.Pow(10, Math.Max(0, symmetricLevel) / 10) - 1;
-            }
-        }
-        db += 10 * Math.Log10(power);
-        data[i] = (byte)Math.Clamp((int)Math.Round((db + 160) * 255 / 128), 0, 255);
-    }
-    return new FtxSpectrumFrame(1, 1, (uint)tick, stream, 0, center, rate, fft, data, true);
-}
+    params Signal[] signals) => SsbTestFixtures.MakeFrame(tick, center, rate, fft, bins, stream, signals);
 
 static void Feed(SsbSignalDetector detector, SsbMode mode, int firstTick, int lastTick,
     Func<int, FtxSpectrumFrame> frames, int sensitivity = 50, SsbDetectorOptions? options = null, bool diagnostics = false)
@@ -1369,7 +2591,12 @@ static void RecordingRoundtrip()
         using var completed = new ManualResetEventSlim();
         string? status = null;
         recorder.StatusChanged += message => { status = message; completed.Set(); };
-        var options = new SsbDetectorOptions(SsbAggregationMethod.Percentile80, 0.5, 1);
+        var options = new SsbDetectorOptions(SsbAggregationMethod.Percentile80, 0.5, 1)
+        {
+            ExperimentalSensitivityEnabled = true,
+            LevelExponent = 0.75,
+            MinimumMatchScore = 0.12
+        };
         var radio = new SsbRecordingRadioState("LSB", 14_200_000, true, 70, options, true, 2000);
         recorder.UpdateRadio(radio);
         Require(recorder.Start(path), "recorder did not start");

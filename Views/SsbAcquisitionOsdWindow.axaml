@@ -1,0 +1,197 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="FTX1Control.Views.SsbAcquisitionOsdWindow"
+        Width="108" Height="244"
+        CanResize="False" WindowDecorations="None"
+        ShowInTaskbar="False" ShowActivated="False" Topmost="True"
+        Background="Transparent" TransparencyLevelHint="Transparent"
+        WindowStartupLocation="Manual" Focusable="False">
+    <Window.Styles>
+        <Style Selector="Button.acq-action">
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Center" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Height" Value="32" />
+            <Setter Property="MinHeight" Value="32" />
+            <Setter Property="Padding" Value="3,2" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="FontWeight" Value="Bold" />
+        </Style>
+        <Style Selector="Button.acq-action:disabled">
+            <Setter Property="Background" Value="#202830" />
+            <Setter Property="BorderBrush" Value="#37424C" />
+            <Setter Property="Opacity" Value="0.48" />
+        </Style>
+        <Style Selector="Button.acq-ok">
+            <Setter Property="Background" Value="#203B33" />
+            <Setter Property="BorderBrush" Value="#4ADE80" />
+        </Style>
+        <Style Selector="Button.acq-ok:pointerover">
+            <Setter Property="Background" Value="#2A4B40" />
+        </Style>
+        <Style Selector="Button.acq-ok:pressed">
+            <Setter Property="Background" Value="#355B4D" />
+        </Style>
+        <Style Selector="Button.acq-false">
+            <Setter Property="Background" Value="#38272E" />
+            <Setter Property="BorderBrush" Value="#F87171" />
+        </Style>
+        <Style Selector="Button.acq-false:pointerover">
+            <Setter Property="Background" Value="#4A3038" />
+        </Style>
+        <Style Selector="Button.acq-false:pressed">
+            <Setter Property="Background" Value="#5A3942" />
+        </Style>
+        <Style Selector="Button.acq-missed">
+            <Setter Property="Background" Value="#393424" />
+            <Setter Property="BorderBrush" Value="#FBBF24" />
+        </Style>
+        <Style Selector="Button.acq-missed:pointerover">
+            <Setter Property="Background" Value="#4A422A" />
+        </Style>
+        <Style Selector="Button.acq-missed:pressed">
+            <Setter Property="Background" Value="#5B5030" />
+        </Style>
+        <Style Selector="Button.acq-mark">
+            <Setter Property="Background" Value="#20384B" />
+            <Setter Property="BorderBrush" Value="#8ECFF5" />
+        </Style>
+        <Style Selector="Button.acq-mark:pointerover">
+            <Setter Property="Background" Value="#29485F" />
+        </Style>
+        <Style Selector="Button.acq-mark:pressed">
+            <Setter Property="Background" Value="#355B76" />
+        </Style>
+        <Style Selector="Button.acq-rec">
+            <Setter Property="Background" Value="#38272E" />
+            <Setter Property="BorderBrush" Value="#F87171" />
+        </Style>
+        <Style Selector="Button.acq-rec:pointerover">
+            <Setter Property="Background" Value="#4A3038" />
+        </Style>
+        <Style Selector="Button.acq-rec:pressed">
+            <Setter Property="Background" Value="#5A3942" />
+        </Style>
+        <Style Selector="Button.acq-stop">
+            <Setter Property="Background" Value="#40272D" />
+            <Setter Property="BorderBrush" Value="#F87171" />
+        </Style>
+        <Style Selector="Button.acq-stop:pointerover">
+            <Setter Property="Background" Value="#523039" />
+        </Style>
+        <Style Selector="Button.acq-stop:pressed">
+            <Setter Property="Background" Value="#653B45" />
+        </Style>
+        <Style Selector="Button.acq-action.acq-feedback">
+            <Setter Property="BorderThickness" Value="2" />
+        </Style>
+        <Style Selector="Button.acq-action.acq-saved">
+            <Setter Property="Background" Value="#31513B" />
+        </Style>
+        <Style Selector="Button.acq-action.acq-ok:disabled">
+            <Setter Property="Background" Value="#202830" />
+            <Setter Property="BorderBrush" Value="#37424C" />
+            <Setter Property="Opacity" Value="0.48" />
+        </Style>
+        <Style Selector="Button.acq-action.acq-false:disabled">
+            <Setter Property="Background" Value="#202830" />
+            <Setter Property="BorderBrush" Value="#37424C" />
+            <Setter Property="Opacity" Value="0.48" />
+        </Style>
+        <Style Selector="Button.acq-action.acq-missed:disabled">
+            <Setter Property="Background" Value="#202830" />
+            <Setter Property="BorderBrush" Value="#37424C" />
+            <Setter Property="Opacity" Value="0.48" />
+        </Style>
+        <Style Selector="Button.acq-action.acq-mark:disabled">
+            <Setter Property="Background" Value="#202830" />
+            <Setter Property="BorderBrush" Value="#37424C" />
+            <Setter Property="Opacity" Value="0.48" />
+        </Style>
+        <Style Selector="Button.acq-action.acq-rec:disabled">
+            <Setter Property="Background" Value="#202830" />
+            <Setter Property="BorderBrush" Value="#37424C" />
+            <Setter Property="Opacity" Value="0.48" />
+        </Style>
+        <Style Selector="Button.acq-action.acq-stop:disabled">
+            <Setter Property="Background" Value="#202830" />
+            <Setter Property="BorderBrush" Value="#37424C" />
+            <Setter Property="Opacity" Value="0.48" />
+        </Style>
+    </Window.Styles>
+    <Border Background="#F2161D25" BorderBrush="#73879B" BorderThickness="1" CornerRadius="16" Padding="8,10">
+        <Grid RowDefinitions="20,18,8,32,32,32,32,8,32,*,14">
+            <Grid Grid.Row="0" ColumnDefinitions="*,Auto,*" HorizontalAlignment="Stretch">
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                    <Ellipse x:Name="StatusIndicator" Width="7" Height="7" Fill="#A1B2C5" />
+                    <ProgressBar x:Name="SavingIndicator" Width="36" MinWidth="0" Height="4" IsIndeterminate="True"
+                                 IsVisible="False" />
+                    <TextBlock x:Name="StatusText" Text="STANDBY" FontSize="9" FontWeight="Bold"
+                               Foreground="#C5D0DC" VerticalAlignment="Center" />
+                </StackPanel>
+            </Grid>
+            <TextBlock x:Name="DurationText" Grid.Row="1" Text="00:00:00" FontSize="12"
+                       Foreground="#C5D0DC" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            <Border Grid.Row="2" Height="1" Margin="3,0" Background="#40516A7F"
+                    VerticalAlignment="Center" />
+            <Button x:Name="OkButton" Grid.Row="3" Classes="acq-action acq-ok" Click="OnOk">
+                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Canvas Width="16" Height="16">
+                        <Ellipse Width="14" Height="14" Canvas.Left="1" Canvas.Top="1"
+                                 Stroke="#4ADE80" StrokeThickness="1.5" />
+                        <Path Data="M4,8 L7,11 L12,5" Stroke="#4ADE80" StrokeThickness="1.6"
+                              StrokeLineCap="Round" StrokeJoin="Round" />
+                    </Canvas>
+                    <TextBlock x:Name="OkLabel" Text="OK" Foreground="#4ADE80" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+            <Button x:Name="FalseButton" Grid.Row="4" Classes="acq-action acq-false" Click="OnFalse">
+                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Canvas Width="16" Height="16">
+                        <Ellipse Width="14" Height="14" Canvas.Left="1" Canvas.Top="1"
+                                 Stroke="#F87171" StrokeThickness="1.5" />
+                        <Path Data="M5,5 L11,11 M11,5 L5,11" Stroke="#F87171" StrokeThickness="1.6"
+                              StrokeLineCap="Round" />
+                    </Canvas>
+                    <TextBlock x:Name="FalseLabel" Text="FALSE" Foreground="#F87171" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+            <Button x:Name="MissedButton" Grid.Row="5" Classes="acq-action acq-missed" Click="OnMissed">
+                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Canvas Width="16" Height="16">
+                        <Ellipse Width="10" Height="10" Canvas.Left="1" Canvas.Top="1"
+                                 Stroke="#FBBF24" StrokeThickness="1.5" />
+                        <Path Data="M9,9 L15,15" Stroke="#FBBF24" StrokeThickness="1.8"
+                              StrokeLineCap="Round" />
+                    </Canvas>
+                    <TextBlock x:Name="MissedLabel" Text="MISSED" Foreground="#FBBF24" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+            <Button x:Name="MarkButton" Grid.Row="6" Classes="acq-action acq-mark" Click="OnMark">
+                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Canvas Width="16" Height="16">
+                        <Path Data="M3,1 L13,1 L13,15 L8,12 L3,15 Z" Fill="#8ECFF5" />
+                    </Canvas>
+                    <TextBlock x:Name="MarkLabel" Text="MARK" Foreground="#8ECFF5" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+            <Border Grid.Row="7" Height="1" Margin="3,0" Background="#40516A7F"
+                    VerticalAlignment="Center" />
+            <Button x:Name="RecButton" Grid.Row="8" Classes="acq-action acq-rec" Click="OnRecStop">
+                <StackPanel Orientation="Horizontal" Spacing="6" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Canvas Width="16" Height="16">
+                        <Ellipse x:Name="RecIcon" Width="9" Height="9" Canvas.Left="3.5" Canvas.Top="3.5"
+                                 Fill="#F87171" />
+                        <Rectangle x:Name="StopIcon" Width="9" Height="9" Canvas.Left="3.5" Canvas.Top="3.5"
+                                   Fill="#F87171" IsVisible="False" />
+                    </Canvas>
+                    <TextBlock x:Name="RecLabel" Text="REC" Foreground="#F87171" VerticalAlignment="Center" />
+                </StackPanel>
+            </Button>
+            <TextBlock x:Name="SizeText" Grid.Row="10" FontSize="9" Foreground="#A1B2C5"
+                       HorizontalAlignment="Center" VerticalAlignment="Bottom" />
+        </Grid>
+    </Border>
+</Window>

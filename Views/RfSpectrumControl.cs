@@ -36,6 +36,8 @@ internal sealed class RfSpectrumControl : Control
     private Pen _tuningPen = null!;
     private static readonly IBrush SsbDetectionBrush = new SolidColorBrush(Color.Parse("#FFB000"));
     private static readonly Pen SsbDetectionPen = new(SsbDetectionBrush, 2, dashStyle: DashStyle.Dash);
+    private static readonly IBrush ContextualSsbDetectionBrush = new SolidColorBrush(Color.Parse("#40E0D0"));
+    private static readonly Pen ContextualSsbDetectionPen = new(ContextualSsbDetectionBrush, 2, dashStyle: DashStyle.Dash);
     private IReadOnlyList<SsbDetection> _ssbDetections = [];
     private SdrWaterfallLevels? _levels;
     private WriteableBitmap? _bitmap;
@@ -242,7 +244,8 @@ internal sealed class RfSpectrumControl : Control
                 if (ratio is < 0 or > 1)
                     continue;
                 var x = left + width * ratio;
-                context.DrawLine(SsbDetectionPen, new Point(x, top), new Point(x, bottom));
+                context.DrawLine(detection.ContextualCandidate ? ContextualSsbDetectionPen : SsbDetectionPen,
+                    new Point(x, top), new Point(x, bottom));
                 var triangle = new StreamGeometry();
                 using (var shape = triangle.Open())
                 {
@@ -251,7 +254,9 @@ internal sealed class RfSpectrumControl : Control
                     shape.LineTo(new Point(x, top + 6));
                     shape.EndFigure(true);
                 }
-                context.DrawGeometry(SsbDetectionBrush, null, triangle);
+                context.DrawGeometry(detection.ContextualCandidate ? null : SsbDetectionBrush,
+                    detection.ContextualCandidate ? new Pen(ContextualSsbDetectionBrush, 1) : null,
+                    triangle);
             }
         }
 

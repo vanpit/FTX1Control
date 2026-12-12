@@ -19,6 +19,16 @@ OmniRig.
 > **Prace w toku:** Projekt jest aktywnie rozwijany. Funkcje i sposób działania
 > mogą się zmieniać.
 
+## Badawcza akwizycja danych SSB
+
+Sekcja ustawień **Akwizycja danych** udostępnia odrębny, długotrwały rejestrator
+badań SSB. Zapisuje oryginalne ramki FFT, dzienniki analizy, zdarzenia
+automatyczne, oznaczenia operatora i manifesty sesji w wybranym przez użytkownika
+katalogu. Opcjonalne OSD akwizycji pozostaje po lewej stronie OSD strojenia i
+nie zastępuje istniejącej listy detekcji ani ręcznego 15-sekundowego rekordera
+widma. Format akwizycji i ograniczenia odtwarzania opisano w
+`docs/SSB-Acquisition.md`.
+
 ## Tymczasowa diagnostyka SDR
 
 Aby zbadać czas przetwarzania RF, uruchom aplikację z PowerShella ze zmienną
@@ -34,6 +44,27 @@ fizycznego wyświetlenia na ekranie. Plugin tworzy `TimestampUs` na podstawie
 zegara systemowego i okna FFT; nie jest to czas wysłania datagramu i nie można
 go bezpośrednio porównywać z licznikami Stopwatch. Usuń zmienną środowiskową,
 aby wyłączyć tę tymczasową diagnostykę przy następnym uruchomieniu.
+
+## Ustawienia i diagnostyka detektora SSB
+
+Strona ustawień SDR rozdziela konfigurację SSB na zakładki **Klasyfikacja**,
+**Diagnostyka** oraz **Rejestracja i analiza**. Zakładka klasyfikacji grupuje
+ogólne ustawienia, przygotowanie widma, podstawową krawędź i kształt,
+emisje przylegające, czułość eksperymentalną, selekcję, śledzenie, analizę
+czasowo-częstotliwościową i strojenie w niezależnych sekcjach rozwijanych.
+Algorytmy i klucze zapisanych konfiguracji pozostały bez zmian.
+
+Zakładka diagnostyki udostępnia wszystkie dotychczasowe warstwy. Presety zmieniają
+wyłącznie widoczność warstw i nie zmieniają parametrów detektora ani historii.
+Mechanizm natywnego, pasywnego okna tooltipa pozostał zachowany.
+
+Osobne presety czułości i analizy czasowo-częstotliwościowej dostarczają nazwane
+punkty startowe. Są rozpoznawane z bieżących wartości; niepasujące ustawienia
+pokazują Własny i nie są automatycznie stosowane przy uruchamianiu.
+
+Zakładka rejestracji i analizy zawiera nagrywanie widma RF, zamrażanie i wznawianie
+diagnostyki oraz eksport migawki. Szczegóły modułów i procedury diagnostyczne
+opisuje [docs/SSB-Detector.pl.md](docs/SSB-Detector.pl.md).
 
 ## Zrzut ekranu
 
@@ -227,6 +258,18 @@ przestroić radio na wykryty cel. Wyniki są eksperymentalne,
 mogą zawierać pominięcia i fałszywe detekcje oraz wymagają sprawdzenia na
 rzeczywistych transmisjach. Wskazania zależą również od zgodności skali RF SDR.
 
+**Detekcja przylegających emisji (eksperymentalna)** jest domyślnie wyłączona.
+Po włączeniu ponownie wykorzystuje zagregowane i wygładzone widmo oraz lokalne
+tło szumowe, aby znaleźć nietypowo szerokie obszary podwyższonej energii przy
+wiarygodnych detekcjach podstawowego przebiegu. Dodaje tylko kandydatów
+kontekstowych i nie zastępuje ani nie rozluźnia klasyfikacji podstawowej.
+Kontrast względem szumu, zmiany lokalnego nachylenia, zajętość pasma, kształt,
+przeciek i asymetria muszą spełnić dodatkowe kryteria przed wejściem w istniejące
+etapy separacji i stabilizacji. Detekcje kontekstowe oznacza turkusowa, pusta
+graficzna ramka znacznika. Niepodległe warstwy diagnostyczne mogą pokazywać tło
+szumowe, obszary energii, kontrast względem szumu i wynik kontekstowy; domyślnie
+są wyłączone.
+
 Detektor **Krawędź i kształt** wygładza
 zagregowane widmo (domyślnie 200 Hz), wyszukuje narastające krawędzie na rastrze
 nośnej 100 Hz, korzystając ze skal gradientu 100/200/400 Hz, i ocenia trend
@@ -281,6 +324,83 @@ Tolerancja przecieku 0% jest najbardziej restrykcyjna; przy 100% ilorazy do 1
 nie są karane, a większy przeciek nadal może być karany. Próg akceptacji zależy
 również od czułości. Asymetria 0 wyłącza jej progi i udział w wyniku dopasowania.
 
+**Eksperymentalna czułość detekcji** jest domyślnie wyłączona i można ją
+włączyć niezależnie w ustawieniach SDR. Wykładnik oceny poziomu (0,25–1,00,
+krok 0,05; domyślnie 1,00) zmienia wyłącznie mnożnik LevelScore:
+`EffectiveLevelScore = LevelScore^LevelExponent`. Wartość 1 zachowuje dokładnie
+dotychczasową ścieżkę oceny; niższe wartości ograniczają karę za słaby poziom
+zarówno w ocenie podstawowej, jak i kontekstowej. Minimalny próg MatchScore
+kandydata podstawowego (0,05–0,22, krok 0,01; domyślnie 0,18) określa próg
+przy maksymalnej czułości. Dla wartości poniżej 0,18 próg podstawowy zachowuje
+dotychczasową zależność od 0,22 do 0,18 przy czułości 40, a następnie liniowo
+zmierza do ustawionej wartości przy 100. Dla wartości co najmniej 0,18 jest
+maksimum ustawienia i dotychczasowego progu. Próg kontekstowy to 0,22 plus
+zmiana progu podstawowego względem dotychczasowego; oba progi są widoczne w
+ustawieniach. Bardzo niskie progi mogą zwiększyć liczbę fałszywych detekcji.
+Zapamiętane wartości suwaków nie wpływają na detektor, gdy checkbox funkcji jest
+wyłączony. Zmiany działają na żywo i są zapisywane w nagraniach FFT oraz
+migawkach do replay. Osobny przycisk przywraca wartości: wyłączona funkcja, 1,00
+i 0,18. Parametry nie zmieniają wymagań SNR, szerokości pasma, krawędzi,
+przecieku, NMS ani stabilizacji.
+
+**Eksperymentalna analiza czasowo-częstotliwościowa** jest osobnym,
+domyślnie wyłączonym trybem z opcjami samej diagnostyki lub dodatkowych
+detekcji. Przechowuje do 10 sekund odebranych danych FFT, próbuje je z
+częstotliwością do 20 ramek/s i analizuje nakładające się podokna wyłącznie na
+rzeczywistych ramkach; braków nie uzupełnia sztucznymi próbkami. Domyślne
+ustawienia to 5 sekund historii, okno 500 ms, nakładanie 50%, agregacja P75,
+tolerancja grupowania 200 Hz, trzy niezależne potwierdzenia i minimalna pewność
+0,65. Nakładające się okna nie są liczone jako niezależne potwierdzenia.
+Rozdzielczość przebiegu czasowego może być natywna, około 50 Hz lub około
+100 Hz (domyślnie); dane o niższej rozdzielczości nie są sztucznie zwiększane.
+Podstawowy detektor i jego śledzenie pozostają bez zmian.
+
+Temporal Score jest 75. percentylem wyników MatchScore z okien. Temporal
+Confidence to heurystyczne połączenie niezależnej powtarzalności (40%),
+stabilności częstotliwości (20%), zagregowanego Shape Confidence (20%),
+zgodności szerokości (10%) i SNR (10%); nie jest prawdopodobieństwem.
+Temporal MatchScore wynosi
+`0.65 * Temporal Score + 0.35 * Temporal Confidence`. Kandydat musi spełnić
+progi liczby potwierdzeń i pewności; Temporal MatchScore nie jest progiem
+akceptacji. Dodatkowe detekcje nigdy nie zastępują podstawowych; sprawdzane
+jest nakładanie pasm oraz, jeśli włączono, minimalna separacja. Globalna blokada
+ponad ośmiu grup została usunięta. Syntetyczny test zakłócenia szerokopasmowego
+ujawnia teraz fałszywe detekcje; syntetyczna grupa tonów cyfrowych również
+wytworzyła grupy czasowe przy rozdzielczości 100 Hz i minimalnej pewności 0,40.
+Dodatkowe detekcje czasowe wymagają ostrożności do czasu rozwiązania tych
+ograniczeń.
+Dowody wygasają wraz z historią, więc znacznik wyłącznie czasowy może pozostać
+widoczny do czasu określonej długości historii po ustaniu sygnału. Heurystykę
+sprawdzono na syntetycznych emisjach USB/LSB, słabych i przerywanych sygnałach,
+nierównych poziomem sąsiadujących i częściowo nakładających się emisjach,
+przecieku, zakłóceniach szerokopasmowych, szumie, CW i impulsach; do wniosków
+o pracy na antenie potrzebne są jeszcze rzeczywiste nagrania SDR. Nagrania FFT
+i ich odtwarzanie zachowują ustawienia oraz dowody analizy czasowej.
+Aby odtworzyć starsze nagranie z jawnymi ustawieniami analizy czasowej bez
+zmiany nagrania, użyj `dotnet run --project Tests\SsbSignalDetectorChecks -- --temporal-replay recording.json temporal-options.json`;
+drugi plik zawiera obiekt JSON `SsbTemporalOptions`. Statystyki obejmują
+częstotliwości wejścia i historii, pominięte okna oraz pierwszą niespełnioną
+przyczynę odrzucenia. Liczniki dowodów są zerowane przy nieciągłości strumienia
+lub zmianie ustawień wpływających na te dowody. Eksport zachowuje do 256 ostatnich odrzuconych częstotliwości
+oraz wszystkie częstotliwości niestanowiące maksimów w ostatnim przeanalizowanym
+oknie, a nie pełną historię. Akumulacja jest
+ograniczona do 256 zakwalifikowanych obserwacji na okno i 2048 aktywnych grup;
+po osiągnięciu limitu tylko niepotwierdzone grupy mogą zostać zastąpione
+obserwacjami o wyższej ocenie kształtu. Jeden worker jest właścicielem obu
+detektorów i wykonuje obliczenia poza krótką blokadą publikacji migawek i
+odbioru FFT. Detektor podstawowy
+korzysta z najnowszej ramki, a analiza czasowa z osobnej kolejki 128 ramek;
+przy przeciążeniu odrzucana jest najstarsza. Bufory wejściowe są kopiowane,
+a czasy odbioru zachowywane. Jeśli ustawienia zmienią się podczas przetwarzania,
+wynik jest odrzucany, a stany obu detektorów przywracane przed zastosowaniem
+nowej konfiguracji. Diagnostyka pokazuje zapełnienie, utracone ramki,
+nieaktualne wyniki, czasy analizy i oczekiwania. Rozdzielczość natywna nadal
+może przeciążyć worker; testy należy rozpocząć od 100 Hz.
+Warstwy metryk czasowych pokazują krótkie kreski przy częstotliwościach
+zgrupowanych kandydatów, bez interpolacji przez brakujące dane. Powtarzające
+się częstotliwości są uśredniane wyłącznie na wykresie. Potwierdzenia mają
+skalę 0–10 z obcięciem do 1; tooltip pokazuje ich rzeczywistą liczbę.
+
 Opcja **Wykres diagnostyczny SSB** pokazuje między wodospadem RF i widmem audio
 wykres wyrównany do skali częstotliwości. Można wybrać wygładzone widmo RF,
 gradient krawędzi lub końcowy współczynnik dopasowania. Zielone, czerwone i
@@ -300,6 +420,13 @@ Ustawienia warstw są zapisywane i działają także po zamrożeniu.
 Dotychczasowy wybór widma lub gradientu pozostawia tę bazową krzywą i skalę
 punktów; checkbox funkcji dopasowania niezależnie pokazuje rzeczywisty wynik
 końcowy, również przy wybranym widmie lub gradiencie.
+Dodatkowe, niezależne i domyślnie wyłączone krzywe pokazują LevelScore,
+EffectiveLevelScore, znormalizowane Shape Confidence, OnsetScore,
+OccupiedScore, AsymmetryScore, TrendScore, ReturnScore i bazowy MatchScore.
+Dotychczasowa krzywa MatchScore nadal przedstawia rzeczywisty wynik
+wykorzystywany przez klasyfikator. Tooltipy pokazują wynik bazowy i rzeczywisty,
+wykładnik, efektywny próg, różnicę wyników oraz wszystkie niespełnione kryteria.
+Kandydaci kontekstowi zachowują własne składowe i efektywny próg kontekstowy.
 
 Żółte punkty oznaczają lokalne maksima przed selekcją, czerwone — odrzucenie
 przez rzeczywiste progi klasyfikacji, pomarańczowe — konflikt nakładania pasm,
@@ -488,6 +615,15 @@ Oczekiwana jest wyłącznie porażka tej konkretnej asercji klasyfikacji; inne
 wyjątki są oznaczane FAIL. XPASS daje niezerowy kod zakończenia i wymaga
 przeglądu statusu testu. `--edge-only` obejmuje przypadek USB, a
 `--symmetry-only` oba przypadki i test krawędzi.
+
+Testy analizatora czasowego i rzeczywistego, headless renderowania wykresu
+Avalonia można uruchomić poleceniami:
+
+```powershell
+dotnet run --project .\Tests\SsbSignalDetectorChecks\SsbSignalDetectorChecks.csproj -- --temporal-only
+dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --ssb-chart-only
+dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --sdr-settings-only
+```
 
 ## Lokalne API WebSocket
 

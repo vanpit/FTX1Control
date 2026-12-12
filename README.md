@@ -18,6 +18,16 @@ radio control commands are intended to work alongside SDRuno via OmniRig.
 > **Work in progress:** This project is under active development. Features and
 > behavior may change.
 
+## SSB research acquisition
+
+The settings section **Data acquisition** provides a separate, long-running SSB
+research recorder. It saves original FFT frames, analysis logs, automatic
+events, operator annotations and session manifests in a user-selected folder.
+The optional acquisition OSD stays to the left of tuning OSD and does not
+replace the existing detection list or manual 15-second spectrum recorder.
+The acquisition format and replay limitations are documented in
+`docs/SSB-Acquisition.md`.
+
 ## Temporary SDR diagnostics
 
 To investigate RF timing, start the application from PowerShell with
@@ -32,6 +42,28 @@ screen presentation. Plugin `TimestampUs` is an estimate based on wall-clock
 callback time and the FFT window, not a packet-send timestamp; it is not
 directly comparable with Stopwatch ticks. Unset the variable to disable this
 temporary diagnostic on the next launch.
+
+## SSB detector settings and diagnostics
+
+The SDR settings page now separates SSB tuning into **Classification**,
+**Diagnostics**, and **Capture and Analysis** tabs. The classification tab keeps
+general, spectrum preparation, basic edge and shape, adjacent-emission,
+experimental sensitivity, selection, tracking, time-frequency and tuning controls
+in independently expandable sections. Algorithms and serialized setting keys are
+unchanged.
+
+The diagnostics tab exposes every existing diagnostic layer. Presets only change
+layer visibility; they do not alter detector parameters or reset history. The
+native passive tooltip window remains in use and its groups are limited to
+available candidate measurements.
+
+Separate sensitivity and time-frequency preset selectors provide named starting
+points. They are recognized from the current values; unmatched values show
+Custom and no preset application occurs automatically at startup.
+
+The capture tab contains RF spectrum recording, diagnostic freeze/resume and
+snapshot export. See [docs/SSB-Detector.md](docs/SSB-Detector.md) for module,
+metric and troubleshooting details.
 
 ## Screenshot
 
@@ -207,6 +239,17 @@ detected target. Results are experimental and
 may include missed or false detections. On-air validation and a correctly aligned
 SDR RF scale are required.
 
+**Adjacent emission detection (experimental)** is disabled by default. When
+enabled, it reuses the same aggregated, smoothed spectrum and local noise estimate
+to look for unusually broad elevated-energy regions next to reliable basic
+candidates. It adds only contextual candidates and does not replace or relax the
+basic edge classifier. Noise-relative contrast, signed local slope changes,
+occupancy, band shape, leakage and asymmetry are required before a contextual
+candidate can enter the existing separation and stabilization stages. Turquoise
+outlined markers identify contextual detections. Independent diagnostic layers
+can show the local noise floor, broad energy regions, noise-relative edge
+contrast and contextual match score; all remain off by default.
+
 The edge detector smooths
 the aggregated linear-power spectrum (default 200 Hz), searches rising edges at
 100 Hz carrier steps using 100/200/400 Hz gradient scales, and scores the
@@ -262,6 +305,78 @@ are unpenalized, while larger ratios may still be penalized. Sensitivity also
 affects the acceptance threshold. Setting asymmetry to 0 disables its dedicated
 thresholds and contribution to the score.
 
+**Experimental detection sensitivity** is disabled by default and can be
+enabled independently in SDR settings. The level-score exponent (0.25–1.00,
+step 0.05; default 1.00) changes only the multiplicative LevelScore term:
+`EffectiveLevelScore = LevelScore^LevelExponent`. An exponent of 1 preserves
+the original score path exactly; lower values soften the level penalty for weak
+signals in both basic and contextual scoring. The basic-candidate minimum
+MatchScore floor (0.05–0.22, step 0.01; default 0.18) sets the threshold
+at maximum sensitivity. For floors below 0.18, the basic threshold follows the
+original 0.22-to-0.18 curve through sensitivity 40, then interpolates linearly
+to the configured floor at 100. For floors of 0.18 or higher, it is the maximum
+of the floor and the original threshold. The contextual threshold is 0.22 plus
+the basic threshold's change from its original value; both effective thresholds
+are shown in settings. Very low thresholds may increase false detections.
+Stored slider values have no effect unless the experimental checkbox
+is enabled. Settings apply live and are included in FFT recordings and snapshot
+replay. A section-specific button restores the disabled, 1.00 and 0.18 defaults.
+These controls do not relax SNR, bandwidth, edge, leakage, NMS or stabilization
+criteria.
+
+**Experimental time-frequency analysis** is a separate, disabled-by-default
+mode with diagnostics-only and additional-detection options. It retains up to
+10 seconds of received FFT data, samples at up to 20 frames/s, and evaluates
+overlapping subwindows using real frames only; gaps are never padded with
+synthetic samples. Defaults are 5 seconds of history, 500 ms windows, 50%
+overlap, P75 spectrum aggregation, 200 Hz grouping tolerance, three independent
+confirmations and 0.65 minimum confidence. Overlapping windows do not count as
+independent confirmations. Temporal resolution can be native, approximately
+50 Hz, or approximately 100 Hz (default); coarser input is never upsampled.
+The basic detector and its tracking remain unchanged.
+
+The Temporal Score is the 75th percentile of window MatchScores. Temporal
+Confidence is a heuristic combining independent repeatability (40%), frequency
+stability (20%), aggregated Shape Confidence (20%), width consistency (10%) and
+SNR (10%); it is not a probability. Temporal MatchScore is
+`0.65 * Temporal Score + 0.35 * Temporal Confidence`. Candidates must meet the
+configured confirmation and confidence minima; Temporal MatchScore is not an
+acceptance threshold. Additional detections never replace basic detections and
+are checked for band overlap and, when enabled, minimum separation.
+There is no longer a global veto for more than eight confirmed groups. The
+synthetic broadband-interference regression now exposes false positives; a
+synthetic group of digital tones also produced temporal groups at 100 Hz with
+the confidence minimum set to 0.40. Additional temporal detections require
+caution until these limitations are addressed.
+Evidence expires with the configured history, so a temporal-only marker can
+remain visible for up to that history duration after activity stops. This
+experimental heuristic has been checked against synthetic USB/LSB, weak and
+intermittent signals, unequal adjacent and overlapping emissions, leakage,
+wideband interference, noise, CW and impulses; real recorded SDR captures are
+still needed for on-air performance conclusions. FFT recordings and replay
+preserve the temporal settings and evidence.
+To replay an older recording with explicit temporal settings without changing
+the recording, run `dotnet run --project Tests\SsbSignalDetectorChecks -- --temporal-replay recording.json temporal-options.json`;
+the second file contains an `SsbTemporalOptions` JSON object. Temporal
+statistics include input/stored rates, skipped windows and first-failed
+qualification criteria. Evidence counters reset on a stream discontinuity or
+an evidence-affecting settings change. The export retains up to 256 recent rejected frequencies and all
+non-maxima frequencies from the latest analyzed window, not a complete history. Accumulation is bounded to 256
+qualified observations per window and 2048 active groups; when full, only
+unconfirmed groups can be displaced by higher-shape-confidence observations.
+One worker owns both detectors and computes outside the short lock used to
+publish snapshots and receive frames. Base detection uses the latest frame; temporal analysis uses a separate
+bounded queue of 128 frames, dropping the oldest on overload. The input buffers
+are copied and arrival timestamps retained. If settings change during a batch,
+its result is discarded and both detector states are restored before applying
+the new configuration. Diagnostics report queue depth,
+overload drops, discarded stale results, processing and queue-wait times.
+Native resolution can still overload the worker; test 100 Hz first.
+Temporal metric layers show short strokes at grouped candidate frequencies;
+they do not interpolate across unobserved frequencies. Duplicate frequencies
+use the mean for display only. Confirmations use a 0–10 scale, capped at 1;
+the tooltip shows the actual count.
+
 Enable **SSB diagnostic graph** to display a frequency-aligned plot between the RF
 waterfall and audio spectrum. Select smoothed RF level, edge gradient, or final
 match score. Accepted, DSP-rejected and separation-suppressed edge maxima use
@@ -279,6 +394,14 @@ apply to frozen diagnostics.
 The existing spectrum/gradient selector retains that legacy curve and marker
 scale; the match checkbox independently shows the actual final score even when
 the legacy spectrum or gradient is selected.
+Optional score-component curves include original and effective LevelScore,
+normalized Shape Confidence, OnsetScore, OccupiedScore, AsymmetryScore,
+TrendScore, ReturnScore and Baseline MatchScore; they are independent and off
+by default. The existing MatchScore curve remains the actual score used by the
+classifier. Candidate tooltips show baseline and actual scores, exponent,
+effective threshold and score delta, plus every failed classification
+measurement. Context candidates keep their context-specific metrics and show
+their effective contextual threshold.
 
 Yellow markers show local maxima before selection, red indicates actual
 classification threshold failures, orange indicates overlap/separation conflicts,
@@ -451,6 +574,14 @@ XFAIL for the documented accepted misclassification. Only that specific
 classification assertion is expected to fail; other exceptions are FAIL.
 An XPASS exits nonzero so the test status must be reviewed. `--edge-only`
 includes the USB case; `--symmetry-only` includes both cases and the edge test.
+
+The temporal analyzer and real headless Avalonia chart checks can be run with:
+
+```powershell
+dotnet run --project .\Tests\SsbSignalDetectorChecks\SsbSignalDetectorChecks.csproj -- --temporal-only
+dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --ssb-chart-only
+dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --sdr-settings-only
+```
 
 ## Local WebSocket API
 
