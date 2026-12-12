@@ -72,13 +72,13 @@ public sealed class TestCatRoot : ITestCatRoot, IDisposable
                 _session.Begin();
                 _cat.Connect("COM1", 4800);
                 _port = SerialPort.Last;
-                _state.IsConnected = true;
+                _session.SetConnected(true);
             }
             else
             {
                 _session.Cancel();
                 _session.End();
-                _state.IsConnected = false;
+                _session.SetConnected(false);
                 _cat.Disconnect("user initiated");
             }
         }

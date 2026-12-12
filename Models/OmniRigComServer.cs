@@ -79,6 +79,8 @@ public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer, ICu
     internal void NotifyVisibleChange() => _events.VisibleChange();
     internal void NotifyRigTypeChange(int rigNumber) => _events.RigTypeChange(rigNumber);
     internal void NotifyStatusChange(int rigNumber) => _events.StatusChange(rigNumber);
+    internal void NotifyStatusChangeForCookie(int rigNumber, int cookie) =>
+        _events.StatusChange(rigNumber, cookie);
     internal void NotifyParamsChange(int rigNumber, int parameters) => _events.ParamsChange(rigNumber, parameters);
     internal int EventCookie => _events.ActiveCookie;
     internal void NotifyParamsChangeForCookie(int rigNumber, int parameters, int cookie) =>

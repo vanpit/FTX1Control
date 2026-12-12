@@ -124,7 +124,12 @@ previous registration code could not reliably undo its modifications.
   parents, including reentrant reads. Duplicate frames and unconfirmed writes
   did not generate events. A separate in-process simulated CAT test also
   replaces a subscription while its callback is blocked and checks that queued
-  events are not delivered to the replacement. It does not activate the production application or
+  events are not delivered to the replacement. Real session connection and
+  disconnection transitions also produced `StatusChange` for enabled rigs in
+  independent x86/x64 COM clients, including simultaneous subscribers and
+  reentrant status reads. A simulated test covers disabled profiles, unchanged
+  state and slow subscribers; pending status notifications are coalesced to
+  the latest observed state. It does not activate the production application or
   test full arbitration, independent proxy deployment or physical radio behavior.
 
 ## Architecture
@@ -264,7 +269,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IRigX.GetRxFrequency, GetTxFrequency (24, 25) | D, U | Prototype omits VFO combinations, RIT/XIT and reference fallbacks. |
 | IRigX.PortBits (26) | D, U, P | Prototype retains a wrapper per rig as in reference source; identity was tested across processes through the test host, but simulated bit behavior was not. |
 | IPortBits.Lock, Rts, Dtr, Cts, Dsr, Unlock (1–6) | D | Prototype simulates static bits. Reference accesses port bits; reference Lock/Unlock bodies are empty, and their runtime behavior needs testing. |
-| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D, U, P | The session-created prototype broadcasts confirmed tuning, mode, routing and TX parameter changes asynchronously to subscribed parents. Simulated CAT frequency events, multiple parents, reentrancy, duplicate suppression and Unadvise were tested across x86/x64 COM processes; the other parameter masks were not yet tested across COM or differentially. Status, rig type, visibility and targeted custom replies are not connected to actual application state. Abandoned sinks are detected on the next callback. No production host is active. |
+| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D, U, P | The session-created prototype broadcasts confirmed tuning, mode, routing and TX parameter changes and connection-status changes asynchronously to subscribed parents. Simulated CAT frequency and connect/disconnect events, multiple parents, reentrancy, duplicate suppression and Unadvise were tested across x86/x64 COM processes; the other parameter masks were not yet tested across COM or differentially. Rig type, visibility and targeted custom replies are not connected to actual application state. Abandoned sinks are detected on the next callback. No production host is active. |
 | RigParamX and RigStatusX | D, U for four masks | Definitions exist; exhaustive value and marshaling tests absent. |
 
 Reference `AutoApp.pas` uses apartment-threaded multi-instance parent objects,

@@ -34,6 +34,114 @@ if (args.Contains("--isolated-cat-com-host"))
     return;
 }
 
+if (args.Contains("--radio-status-events-only"))
+{
+    using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
+    using var cat = new CatSerialConnection(diagnostics);
+    using var gate = new SemaphoreSlim(1, 1);
+    using var slowStatusEntered = new ManualResetEventSlim();
+    using var releaseSlowStatus = new ManualResetEventSlim();
+    var state = new RadioTuningState();
+    var session = new RadioSession(state, cat, gate, (_, _) => { });
+    var server = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+        OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.Disabled);
+    var second = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+        OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+    var slow = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+        OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.Disabled);
+    var eventId = typeof(IOmniRigXEvents).GUID;
+    server.FindConnectionPoint(ref eventId, out IConnectionPoint point);
+    second.FindConnectionPoint(ref eventId, out IConnectionPoint secondPoint);
+    slow.FindConnectionPoint(ref eventId, out IConnectionPoint slowPoint);
+    var statuses = new ConcurrentQueue<(int Rig, OmniRigRigStatus Status)>();
+    var secondStatuses = new ConcurrentQueue<(int Rig, OmniRigRigStatus Status)>();
+    var slowStatuses = new ConcurrentQueue<OmniRigRigStatus>();
+    var sink = new CatEventSink((_, _) => throw new InvalidOperationException("Unexpected parameter event."),
+        rig => statuses.Enqueue((rig, rig == 1 ? server.Rig1.Status : server.Rig2.Status)));
+    var secondSink = new CatEventSink((_, _) => throw new InvalidOperationException("Unexpected parameter event."),
+        rig => secondStatuses.Enqueue((rig, rig == 1 ? second.Rig1.Status : second.Rig2.Status)));
+    var slowSink = new CatEventSink((_, _) => throw new InvalidOperationException("Unexpected parameter event."),
+        _ =>
+        {
+            slowStatuses.Enqueue(slow.Rig1.Status);
+            if (slowStatuses.Count == 1)
+            {
+                slowStatusEntered.Set();
+                if (!releaseSlowStatus.Wait(TimeSpan.FromSeconds(10)))
+                    throw new TimeoutException("Slow status sink was not released.");
+            }
+        });
+    point.Advise(sink, out var cookie);
+    secondPoint.Advise(secondSink, out var secondCookie);
+    slowPoint.Advise(slowSink, out var slowCookie);
+    try
+    {
+        session.SetConnected(true);
+        session.SetConnected(false);
+        await Task.Delay(100);
+        Assert(statuses.IsEmpty && secondStatuses.IsEmpty,
+            "A closed CAT port produced a fictitious online status event.");
+        session.Begin();
+        cat.Connect("COM1", 4800);
+        session.SetConnected(true);
+        Assert(SpinWait.SpinUntil(() => statuses.Count == 1 && secondStatuses.Count == 2, TimeSpan.FromSeconds(5)),
+            "Connection did not produce status events for all enabled rigs.");
+        Assert(slowStatusEntered.Wait(TimeSpan.FromSeconds(5)), "The slow status sink was not entered.");
+        Assert(statuses.TryDequeue(out var first) && first == (1, OmniRigRigStatus.Online),
+            "The enabled rig did not report the actual online status.");
+        Assert(secondStatuses.All(item => item.Status == OmniRigRigStatus.Online)
+            && secondStatuses.Select(item => item.Rig).OrderBy(rig => rig).SequenceEqual(new[] { 1, 2 }),
+            "Both logical rigs did not report online.");
+        while (secondStatuses.TryDequeue(out _)) { }
+        session.SetConnected(true);
+        await Task.Delay(100);
+        Assert(statuses.IsEmpty && secondStatuses.IsEmpty, "Unchanged connection state produced a status event.");
+        session.Cancel();
+        session.End();
+        cat.Disconnect("test disconnect");
+        session.SetConnected(false);
+        Assert(SpinWait.SpinUntil(() => statuses.Count == 1 && secondStatuses.Count == 2, TimeSpan.FromSeconds(5)),
+            "Disconnection did not produce status events for all enabled rigs.");
+        Assert(statuses.TryDequeue(out var disconnected) && disconnected == (1, OmniRigRigStatus.NotResponding),
+            "The enabled rig did not report the actual disconnected status.");
+        Assert(secondStatuses.All(item => item.Status == OmniRigRigStatus.NotResponding),
+            "Both logical rigs did not report disconnection.");
+        while (secondStatuses.TryDequeue(out _)) { }
+        session.Begin();
+        cat.Connect("COM1", 4800);
+        session.SetConnected(true);
+        Assert(SpinWait.SpinUntil(() => statuses.Count == 1 && secondStatuses.Count == 2, TimeSpan.FromSeconds(5)),
+            "Reconnection did not produce status events.");
+        Assert(statuses.TryDequeue(out var reconnected) && reconnected == (1, OmniRigRigStatus.Online),
+            "The enabled rig did not report the actual reconnected status.");
+        releaseSlowStatus.Set();
+        Assert(SpinWait.SpinUntil(() => slowStatuses.Count == 2, TimeSpan.FromSeconds(5))
+            && slowStatuses.All(status => status == OmniRigRigStatus.Online),
+            "The slow sink received an obsolete status or missed the latest status.");
+        slowPoint.Unadvise(slowCookie);
+        slowCookie = 0;
+        point.Unadvise(cookie);
+        cookie = 0;
+        session.Cancel();
+        session.End();
+        cat.Disconnect("test disconnect");
+        session.SetConnected(false);
+        await Task.Delay(100);
+        Assert(statuses.IsEmpty, "Unadvised sink received a status event.");
+    }
+    finally
+    {
+        releaseSlowStatus.Set();
+        if (cookie != 0) point.Unadvise(cookie);
+        secondPoint.Unadvise(secondCookie);
+        if (slowCookie != 0) slowPoint.Unadvise(slowCookie);
+        session.Cancel();
+        session.End();
+    }
+    Console.WriteLine("Radio status event checks passed.");
+    return;
+}
+
 if (args.Contains("--radio-state-events-only"))
 {
     using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);

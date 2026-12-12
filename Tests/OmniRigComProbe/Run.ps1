@@ -198,6 +198,34 @@ try {
             throw "$architecture COM-to-CAT bridge test failed."
         }
     }
+    foreach ($architecture in @('x86', 'x64')) {
+        $statusClient = Start-ProbeProcess (Join-Path $output "IsolatedClient-$architecture.exe") 'cat-status'
+        $processes += $statusClient
+        $line = Read-ProbeLine $statusClient
+        Write-Host $line
+        if ($line -ne "PASS CAT status architecture=$architecture" -or
+            -not $statusClient.WaitForExit(15000) -or $statusClient.ExitCode -ne 0) {
+            throw "$architecture COM status event test failed."
+        }
+    }
+    $statusFirst = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x86.exe') 'cat-status-first'
+    $processes += $statusFirst
+    if ((Read-ProbeLine $statusFirst) -ne 'READY CAT status observer') { throw 'Status observer did not start.' }
+    $statusSecond = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x64.exe') 'cat-status-second'
+    $processes += $statusSecond
+    if ((Read-ProbeLine $statusSecond) -ne 'READY CAT status offline') { throw 'Status actor missed disconnect.' }
+    $statusFirst.StandardInput.WriteLine('offline')
+    if ((Read-ProbeLine $statusFirst) -ne 'PASS CAT status observer offline') { throw 'Status observer missed disconnect.' }
+    $statusSecond.StandardInput.WriteLine('reconnect')
+    if ((Read-ProbeLine $statusSecond) -ne 'PASS CAT status actor' -or
+        -not $statusSecond.WaitForExit(15000) -or $statusSecond.ExitCode -ne 0) {
+        throw 'Status actor missed reconnect.'
+    }
+    $statusFirst.StandardInput.WriteLine('online')
+    if ((Read-ProbeLine $statusFirst) -ne 'PASS CAT status observer' -or
+        -not $statusFirst.WaitForExit(15000) -or $statusFirst.ExitCode -ne 0) {
+        throw 'Status observer missed reconnect.'
+    }
     $catFirst = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x86.exe') 'cat-first'
     $processes += $catFirst
     if ((Read-ProbeLine $catFirst) -ne 'READY CAT client') { throw 'First CAT client did not start.' }

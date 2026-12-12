@@ -109,6 +109,37 @@ public sealed class LiveEventSink : IOriginalEventSink
     }
 }
 
+[ComVisible(true)]
+[ClassInterface(ClassInterfaceType.None)]
+[ComDefaultInterface(typeof(IOriginalEventSink))]
+public sealed class StatusEventSink : IOriginalEventSink
+{
+    private readonly Func<int, int> _readStatus;
+    private readonly object _sync = new object();
+    private readonly int[,] _counts = new int[2, 2];
+    private int _errors;
+    public StatusEventSink(Func<int, int> readStatus) { _readStatus = readStatus; }
+    public int Count(int rig, int status) { lock (_sync) return _counts[rig - 1, status - 3]; }
+    public int Errors { get { lock (_sync) return _errors; } }
+    public void VisibleChange() { lock (_sync) _errors++; }
+    public void RigTypeChange(int rig) { lock (_sync) _errors++; }
+    public void ParamsChange(int rig, int parameters) { lock (_sync) _errors++; }
+    public void CustomReply(int rig, object command, object reply) { lock (_sync) _errors++; }
+    public void StatusChange(int rig)
+    {
+        try
+        {
+            int status = _readStatus(rig);
+            lock (_sync)
+            {
+                if (rig < 1 || rig > 2 || status < 3 || status > 4) _errors++;
+                else _counts[rig - 1, status - 3]++;
+            }
+        }
+        catch (COMException) { lock (_sync) _errors++; }
+    }
+}
+
 [ComImport]
 [Guid("00020400-0000-0000-C000-000000000046")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -177,7 +208,8 @@ internal static class Program
             && args[0] != "events-first" && args[0] != "events-second"
             && args[0] != "prototype-first" && args[0] != "prototype-second"
             && args[0] != "prototype-abandon" && args[0] != "prototype-recover"
-            && args[0] != "cat-bridge" && args[0] != "cat-first" && args[0] != "cat-second"
+            && args[0] != "cat-bridge" && args[0] != "cat-status" && args[0] != "cat-first" && args[0] != "cat-second"
+            && args[0] != "cat-status-first" && args[0] != "cat-status-second"
             && args[0] != "cat-events-first" && args[0] != "cat-events-second"))
             return 2;
         int hr = CoInitializeEx(IntPtr.Zero, 0);
@@ -207,6 +239,10 @@ internal static class Program
                 return TestAbandonedPrototypeSink(rootObject, args[0] == "prototype-abandon");
             if (args[0] == "cat-bridge")
                 return TestCatBridge(rootObject);
+            if (args[0] == "cat-status")
+                return TestCatStatus(rootObject);
+            if (args[0] == "cat-status-first" || args[0] == "cat-status-second")
+                return TestConcurrentCatStatus(rootObject, args[0] == "cat-status-first");
             if (args[0] == "cat-first" || args[0] == "cat-second")
                 return TestConcurrentCatClients(rootObject, args[0] == "cat-first");
             if (args[0] == "cat-events-first" || args[0] == "cat-events-second")
@@ -355,6 +391,90 @@ internal static class Program
             if (Marshal.IsComObject(mainRig)) Marshal.ReleaseComObject(mainRig);
             if (Marshal.IsComObject(rig2)) Marshal.ReleaseComObject(rig2);
             if (Marshal.IsComObject(rig1)) Marshal.ReleaseComObject(rig1);
+        }
+    }
+
+    private static int TestCatStatus(object root)
+    {
+        object parent = DispatchGet(root, "NewOmniRig");
+        object rig1 = DispatchGet(parent, "Rig1");
+        object rig2 = DispatchGet(parent, "Rig2");
+        IConnectionPoint point = null;
+        int cookie = 0;
+        try
+        {
+            var container = (IConnectionPointContainer)parent;
+            var iid = new Guid("2219175F-E561-47E7-AD17-73C4D8891AA1");
+            container.FindConnectionPoint(ref iid, out point);
+            var sink = new StatusEventSink(rig => (int)DispatchGet(rig == 1 ? rig1 : rig2, "Status"));
+            point.Advise(sink, out cookie);
+            DispatchSet(root, "Connected", false);
+            if (!SpinWait.SpinUntil(() => sink.Count(1, 3) == 1 && sink.Count(2, 3) == 1,
+                    TimeSpan.FromSeconds(5)) || sink.Errors != 0)
+                throw new InvalidOperationException("Disconnect status events or reentrant reads failed.");
+            DispatchSet(root, "Connected", true);
+            if (!SpinWait.SpinUntil(() => sink.Count(1, 4) == 1 && sink.Count(2, 4) == 1,
+                    TimeSpan.FromSeconds(5)) || sink.Errors != 0)
+                throw new InvalidOperationException("Reconnect status events or reentrant reads failed.");
+            point.Unadvise(cookie);
+            cookie = 0;
+            DispatchSet(root, "Connected", false);
+            DispatchSet(root, "Connected", true);
+            Thread.Sleep(100);
+            if (sink.Count(1, 3) != 1 || sink.Count(2, 3) != 1 || sink.Errors != 0)
+                throw new InvalidOperationException("Status events continued after Unadvise.");
+            Console.WriteLine("PASS CAT status architecture={0}", IntPtr.Size == 4 ? "x86" : "x64");
+            return 0;
+        }
+        finally
+        {
+            if (cookie != 0 && point != null) point.Unadvise(cookie);
+            if (point != null && Marshal.IsComObject(point)) Marshal.ReleaseComObject(point);
+            if (Marshal.IsComObject(rig2)) Marshal.ReleaseComObject(rig2);
+            if (Marshal.IsComObject(rig1)) Marshal.ReleaseComObject(rig1);
+            if (Marshal.IsComObject(parent)) Marshal.ReleaseComObject(parent);
+        }
+    }
+
+    private static int TestConcurrentCatStatus(object root, bool first)
+    {
+        object parent = DispatchGet(root, "NewOmniRig");
+        object rig1 = DispatchGet(parent, "Rig1");
+        object rig2 = DispatchGet(parent, "Rig2");
+        IConnectionPoint point = null;
+        int cookie = 0;
+        try
+        {
+            var container = (IConnectionPointContainer)parent;
+            var iid = new Guid("2219175F-E561-47E7-AD17-73C4D8891AA1");
+            container.FindConnectionPoint(ref iid, out point);
+            var sink = new StatusEventSink(rig => (int)DispatchGet(rig == 1 ? rig1 : rig2, "Status"));
+            point.Advise(sink, out cookie);
+            if (first)
+            {
+                Console.WriteLine("READY CAT status observer");
+                Console.ReadLine();
+            }
+            else DispatchSet(root, "Connected", false);
+            if (!SpinWait.SpinUntil(() => sink.Count(1, 3) == 1 && sink.Count(2, 3) == 1,
+                    TimeSpan.FromSeconds(5)) || sink.Errors != 0)
+                throw new InvalidOperationException("Concurrent subscriber missed disconnect status.");
+            Console.WriteLine(first ? "PASS CAT status observer offline" : "READY CAT status offline");
+            Console.ReadLine();
+            if (!first) DispatchSet(root, "Connected", true);
+            if (!SpinWait.SpinUntil(() => sink.Count(1, 4) == 1 && sink.Count(2, 4) == 1,
+                    TimeSpan.FromSeconds(5)) || sink.Errors != 0)
+                throw new InvalidOperationException("Concurrent subscriber missed reconnect status.");
+            Console.WriteLine(first ? "PASS CAT status observer" : "PASS CAT status actor");
+            return 0;
+        }
+        finally
+        {
+            if (cookie != 0 && point != null) point.Unadvise(cookie);
+            if (point != null && Marshal.IsComObject(point)) Marshal.ReleaseComObject(point);
+            if (Marshal.IsComObject(rig2)) Marshal.ReleaseComObject(rig2);
+            if (Marshal.IsComObject(rig1)) Marshal.ReleaseComObject(rig1);
+            if (Marshal.IsComObject(parent)) Marshal.ReleaseComObject(parent);
         }
     }
 

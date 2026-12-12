@@ -15,7 +15,7 @@ internal sealed class RadioSession
     {
         _state = state;
         _cat = cat;
-        _events = new OmniRigStateEvents(state);
+        _events = new OmniRigStateEvents(state, cat);
         Scheduler = new CatOperationScheduler(gate, cat.Diagnostics, handleTimeout);
         Commands = new RadioCommandService(Scheduler);
         Confirmations = new RadioStateConfirmation(state, cat, _events);
@@ -24,6 +24,8 @@ internal sealed class RadioSession
     internal CatOperationScheduler Scheduler { get; }
     internal RadioCommandService Commands { get; }
     internal RadioStateConfirmation Confirmations { get; }
+
+    internal void SetConnected(bool connected) => _events.SetConnected(connected, _cat.IsPortOpen);
 
     internal CancellationTokenSource Begin()
     {

@@ -6,17 +6,37 @@ using FTX1Control.Models;
 
 namespace FTX1Control.Services;
 
-internal sealed class OmniRigStateEvents(RadioTuningState state)
+internal sealed class OmniRigStateEvents(RadioTuningState state, CatSerialConnection cat)
 {
     private readonly object _sync = new();
     private readonly List<Subscriber> _subscribers = new();
+    private long _statusVersion;
+    private bool _lastOnline = state.IsConnected && cat.IsPortOpen;
+    private bool IsOnline => state.IsConnected && cat.IsPortOpen;
+
+    internal void SetConnected(bool connected, bool portOpen)
+    {
+        lock (_sync)
+        {
+            state.IsConnected = connected;
+            var online = connected && portOpen;
+            if (_lastOnline == online) return;
+            _lastOnline = online;
+            var version = Interlocked.Increment(ref _statusVersion);
+            for (var i = _subscribers.Count - 1; i >= 0; i--)
+            {
+                if (!_subscribers[i].EnqueueStatus(version, online))
+                    _subscribers.RemoveAt(i);
+            }
+        }
+    }
 
     internal void Subscribe(OmniRigComServer server, OmniRigRigProfile rig1, OmniRigRigProfile rig2)
     {
         lock (_sync)
         {
             _subscribers.RemoveAll(item => !item.IsAlive);
-            _subscribers.Add(new Subscriber(state, server, rig1, rig2));
+            _subscribers.Add(new Subscriber(this, state, server, rig1, rig2));
         }
     }
 
@@ -32,7 +52,7 @@ internal sealed class OmniRigStateEvents(RadioTuningState state)
         }
     }
 
-    private sealed class Subscriber(RadioTuningState state, OmniRigComServer server,
+    private sealed class Subscriber(OmniRigStateEvents owner, RadioTuningState state, OmniRigComServer server,
         OmniRigRigProfile rig1, OmniRigRigProfile rig2)
     {
         private readonly object _sync = new();
@@ -41,6 +61,9 @@ internal sealed class OmniRigStateEvents(RadioTuningState state)
         private int _cookie;
         private int _rig1Changes;
         private int _rig2Changes;
+        private bool _statusChange;
+        private long _statusVersion;
+        private bool _online;
         private bool _scheduled;
 
         internal bool IsAlive => _server.TryGetTarget(out _);
@@ -55,26 +78,56 @@ internal sealed class OmniRigStateEvents(RadioTuningState state)
             if ((first | second) == 0) return true;
             lock (_sync)
             {
-                if (!ReferenceEquals(_connection, connection) || _cookie != cookie)
+                PrepareCookie(cookie);
+                if (!ReferenceEquals(_connection, connection))
                 {
                     _connection = connection;
-                    _cookie = cookie;
                     _rig1Changes = 0;
                     _rig2Changes = 0;
                 }
                 _rig1Changes |= first;
                 _rig2Changes |= second;
-                if (!_scheduled)
-                {
-                    _scheduled = true;
-                    if (!ThreadPool.QueueUserWorkItem(static item => ((Subscriber)item!).Drain(), this))
-                    {
-                        _scheduled = false;
-                        Trace.TraceError("Unable to queue OmniRig state notifications.");
-                    }
-                }
+                Schedule();
             }
             return true;
+        }
+
+        internal bool EnqueueStatus(long version, bool online)
+        {
+            if (!_server.TryGetTarget(out var target)) return false;
+            var cookie = target.EventCookie;
+            if (cookie == 0 || rig1 == OmniRigRigProfile.Disabled && rig2 == OmniRigRigProfile.Disabled)
+                return true;
+            lock (_sync)
+            {
+                PrepareCookie(cookie);
+                _statusChange = true;
+                _statusVersion = version;
+                _online = online;
+                Schedule();
+            }
+            return true;
+        }
+
+        private void PrepareCookie(int cookie)
+        {
+            if (_cookie == cookie) return;
+            _cookie = cookie;
+            _connection = null;
+            _rig1Changes = 0;
+            _rig2Changes = 0;
+            _statusChange = false;
+        }
+
+        private void Schedule()
+        {
+            if (_scheduled) return;
+            _scheduled = true;
+            if (!ThreadPool.QueueUserWorkItem(static item => ((Subscriber)item!).Drain(), this))
+            {
+                _scheduled = false;
+                Trace.TraceError("Unable to queue OmniRig state notifications.");
+            }
         }
 
         private void Drain()
@@ -83,9 +136,12 @@ internal sealed class OmniRigStateEvents(RadioTuningState state)
             {
                 object? connection;
                 int cookie, first, second;
+                bool status;
+                bool online;
+                long version;
                 lock (_sync)
                 {
-                    if ((_rig1Changes | _rig2Changes) == 0)
+                    if ((_rig1Changes | _rig2Changes) == 0 && !_statusChange)
                     {
                         _scheduled = false;
                         _connection = null;
@@ -95,11 +151,24 @@ internal sealed class OmniRigStateEvents(RadioTuningState state)
                     cookie = _cookie;
                     first = _rig1Changes;
                     second = _rig2Changes;
+                    status = _statusChange;
+                    version = _statusVersion;
+                    online = _online;
                     _rig1Changes = 0;
                     _rig2Changes = 0;
+                    _statusChange = false;
                 }
-                if (connection is null || state.SnapshotForConnection(connection) is null
-                    || !_server.TryGetTarget(out var target))
+                if (!_server.TryGetTarget(out var target))
+                    continue;
+                if (status && Volatile.Read(ref owner._statusVersion) == version
+                    && owner.IsOnline == online)
+                {
+                    if (rig1 != OmniRigRigProfile.Disabled) target.NotifyStatusChangeForCookie(1, cookie);
+                    if (rig2 != OmniRigRigProfile.Disabled && Volatile.Read(ref owner._statusVersion) == version
+                        && owner.IsOnline == online)
+                        target.NotifyStatusChangeForCookie(2, cookie);
+                }
+                if (connection is null || state.SnapshotForConnection(connection) is null)
                     continue;
                 if (first != 0) target.NotifyParamsChangeForCookie(1, first, cookie);
                 if (second != 0 && state.SnapshotForConnection(connection) is not null)

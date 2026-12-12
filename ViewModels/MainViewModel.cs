@@ -874,7 +874,7 @@ public partial class MainViewModel : ViewModelBase
         {
             if (_radioTuningState.IsConnected == value) return;
             OnPropertyChanging();
-            _radioTuningState.IsConnected = value;
+            _radioSession.SetConnected(value);
             OnIsConnectedChanged(value);
             OnPropertyChanged();
         }
