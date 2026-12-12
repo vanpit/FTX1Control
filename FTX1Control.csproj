@@ -9,6 +9,94 @@
     <AppBuildTimestamp>$([System.DateTime]::UtcNow.ToString('yyyyMMddHHmmssfff'))</AppBuildTimestamp>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <_GitDirectory Condition="Exists('$(MSBuildProjectDirectory)\.git\HEAD')">$(MSBuildProjectDirectory)\.git</_GitDirectory>
+    <_GitFile Condition="'$(_GitDirectory)' == '' and Exists('$(MSBuildProjectDirectory)\.git')">$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)\.git').Trim())</_GitFile>
+    <_GitDirectory Condition="'$(_GitFile)' != ''">$([System.IO.Path]::GetFullPath('$([System.Text.RegularExpressions.Regex]::Replace('$(_GitFile)', '^gitdir:\s*', ''))', '$(MSBuildProjectDirectory)'))</_GitDirectory>
+    <_GitHead Condition="Exists('$(_GitDirectory)\HEAD')">$([System.IO.File]::ReadAllText('$(_GitDirectory)\HEAD').Trim())</_GitHead>
+    <_GitBranch>$([System.Text.RegularExpressions.Regex]::Match('$(_GitHead)', '^ref: refs/heads/(.+)$').Groups[1].Value)</_GitBranch>
+    <_BranchDirectory>$(_GitBranch.Replace('/', '-'))</_BranchDirectory>
+    <_CentralBin>C:\Users\piotr\Documents\VSCodeWorkspace\FTX1Control\bin</_CentralBin>
+    <_ExpectedOutputPath Condition="'$(_GitBranch)' == 'main'">$(_CentralBin)\$(Configuration)\</_ExpectedOutputPath>
+    <_ExpectedOutputPath Condition="'$(_GitBranch)' != 'main'">$(_CentralBin)\$(_BranchDirectory)\$(Configuration)\</_ExpectedOutputPath>
+    <OutputPath Condition="'$(IsRegressionTestBuild)' == 'true'">$(MSBuildProjectDirectory)\Tests\ConnectionTimeoutChecks\obj\Application\$(Configuration)\</OutputPath>
+    <OutputPath Condition="'$(IsRegressionTestBuild)' != 'true'">$(_ExpectedOutputPath)</OutputPath>
+    <IntermediateOutputPath Condition="'$(IsRegressionTestBuild)' == 'true'">$(MSBuildProjectDirectory)\Tests\ConnectionTimeoutChecks\obj\Application\Intermediate\$(Configuration)\</IntermediateOutputPath>
+    <IntermediateOutputPath Condition="'$(IsRegressionTestBuild)' != 'true'">obj\Branch\$(_BranchDirectory)\$(Configuration)\</IntermediateOutputPath>
+    <_NormalizedOutputPath>$([System.IO.Path]::GetFullPath('$(OutputPath)', '$(MSBuildProjectDirectory)'))</_NormalizedOutputPath>
+    <_NormalizedExpectedOutputPath>$([System.IO.Path]::GetFullPath('$(_ExpectedOutputPath)', '$(MSBuildProjectDirectory)'))</_NormalizedExpectedOutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <PublishDir Condition="'$(PublishDir)' == ''">bin\$(Configuration)\$(TargetFramework)\$(RuntimeIdentifier)\publish\</PublishDir>
+  </PropertyGroup>
+
+  <UsingTask TaskName="ValidateBranchOutput" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Branch ParameterType="System.String" Required="true" />
+      <Branches ParameterType="Microsoft.Build.Framework.ITaskItem[]" Required="true" />
+      <OutputDirectory ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var directory = Branch.Replace('/', '-');
+        if (directory.Equals("Debug", StringComparison.OrdinalIgnoreCase) ||
+            directory.Equals("Release", StringComparison.OrdinalIgnoreCase))
+        {
+            Log.LogError("Branch '{0}' conflicts with a main configuration directory.", Branch);
+        }
+        foreach (var item in Branches)
+        {
+            const string prefix = "refs/heads/";
+            var index = item.ItemSpec.IndexOf(prefix, StringComparison.Ordinal);
+            if (index < 0)
+            {
+                Log.LogError("Unexpected Git branch listing: {0}", item.ItemSpec);
+                continue;
+            }
+            var other = item.ItemSpec.Substring(index + prefix.Length);
+            if (other != Branch && string.Equals(other.Replace('/', '-'), directory, StringComparison.OrdinalIgnoreCase))
+                Log.LogError("Branches '{0}' and '{1}' map to the same output directory.", Branch, other);
+        }
+        if (directory.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) >= 0 ||
+            directory.EndsWith(".", StringComparison.Ordinal) || directory.EndsWith(" ", StringComparison.Ordinal))
+            Log.LogError("Branch '{0}' cannot be represented as a Windows directory name.", Branch);
+        if (!Log.HasLoggedErrors)
+        {
+            var marker = System.IO.Path.Combine(OutputDirectory, ".ftx1-branch");
+            if (!System.IO.File.Exists(marker))
+            {
+                if (System.IO.Directory.Exists(OutputDirectory) &&
+                    System.IO.Directory.EnumerateFileSystemEntries(OutputDirectory).GetEnumerator().MoveNext())
+                    Log.LogError("Output directory '{0}' is not marked with its originating branch; refusing to overwrite it.", OutputDirectory);
+                else
+                {
+                    System.IO.Directory.CreateDirectory(OutputDirectory);
+                    using (var stream = new System.IO.FileStream(marker, System.IO.FileMode.CreateNew))
+                    using (var writer = new System.IO.StreamWriter(stream))
+                        writer.Write(Branch);
+                }
+            }
+            else if (!string.Equals(System.IO.File.ReadAllText(marker).Trim(), Branch, StringComparison.Ordinal))
+                Log.LogError("Output directory '{0}' belongs to a different branch.", OutputDirectory);
+        }
+      ]]></Code>
+    </Task>
+  </UsingTask>
+
+  <Target Name="ValidateApplicationOutput" BeforeTargets="PrepareForBuild;GetTargetPath" Condition="'$(IsRegressionTestBuild)' != 'true'">
+    <PropertyGroup>
+      <_NormalizedOutDir>$([System.IO.Path]::GetFullPath('$(OutDir)', '$(MSBuildProjectDirectory)'))</_NormalizedOutDir>
+    </PropertyGroup>
+    <Error Condition="'$(_GitBranch)' == ''" Text="Cannot determine the current Git branch; build from a named branch." />
+    <Error Condition="'$(Configuration)' != 'Debug' and '$(Configuration)' != 'Release'" Text="Application builds require the Debug or Release configuration." />
+    <Error Condition="'$(_NormalizedOutputPath)' != '$(_NormalizedExpectedOutputPath)'" Text="Application OutputPath must be $(_ExpectedOutputPath)." />
+    <Error Condition="'$(_NormalizedOutDir)' != '$(_NormalizedExpectedOutputPath)'" Text="Application OutDir must be $(_ExpectedOutputPath)." />
+    <Exec Command="git for-each-ref refs/heads" WorkingDirectory="$(MSBuildProjectDirectory)" ConsoleToMSBuild="true" StandardOutputImportance="Low">
+      <Output TaskParameter="ConsoleOutput" ItemName="_LocalBranches" />
+    </Exec>
+    <ValidateBranchOutput Branch="$(_GitBranch)" Branches="@(_LocalBranches)" OutputDirectory="$(_ExpectedOutputPath)" />
+  </Target>
+
   <ItemGroup>
     <AssemblyMetadata Include="BuildTimestampUtc" Value="$(AppBuildTimestamp)" />
     <AssemblyMetadata Include="BuildNumber" Value="$(AppVersionPrefix).$(AppBuildTimestamp)" />
