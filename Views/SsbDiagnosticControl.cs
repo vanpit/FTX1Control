@@ -664,43 +664,66 @@ internal sealed class SsbDiagnosticControl : Control
     {
         var english = LanguageService.IsEnglish;
         var text = new StringBuilder();
-        text.AppendLine($"{candidate.EdgeHz:F1} Hz · {candidate.Mode.ToString().ToUpperInvariant()}");
-        text.AppendLine($"{(english ? "Candidate source" : "Źródło kandydata")}: "
-            + (candidate.IsTemporal ? (english ? "temporal" : "czasowe")
-                : candidate.Components.ContainsKey("RegionWidthHz")
+        var source = candidate.IsTemporal
+            ? (english ? "temporal" : "czasowe")
+            : candidate.Components.ContainsKey("RegionWidthHz")
                 ? (english ? "contextual" : "kontekstowe")
-                : (english ? "basic" : "podstawowe")));
+                : (english ? "basic" : "podstawowe");
+        var status = candidate.Status switch
+        {
+            SsbCandidateStatus.Accepted or SsbCandidateStatus.TemporalAccepted =>
+                (english ? "ACCEPTED" : "ZAAKCEPTOWANY"),
+            SsbCandidateStatus.ClassificationRejected or SsbCandidateStatus.TemporalRejected =>
+                (english ? "CLASSIFICATION REJECTED" : "ODRZUCONY PRZEZ KLASYFIKATOR"),
+            SsbCandidateStatus.NmsRejected or SsbCandidateStatus.TemporalNmsRejected =>
+                (english ? "NMS REJECTED" : "ODRZUCONY PRZEZ NMS"),
+            SsbCandidateStatus.StabilizationBlocked =>
+                (english ? "STABILIZATION BLOCKED" : "ZABLOKOWANY PRZEZ STABILIZACJĘ"),
+            SsbCandidateStatus.TemporalPotential =>
+                (english ? "TEMPORAL POTENTIAL" : "POTENCJAŁ CZASOWY"),
+            _ => candidate.Status.ToString()
+        };
+
+        text.AppendLine($"[{(english ? "Candidate summary" : "Podsumowanie kandydata")}]");
+        text.AppendLine($"{(english ? "Detection type" : "Typ detekcji")}: {source}");
         text.AppendLine($"{(english ? "Match" : "Dopasowanie")}: {candidate.Score:F4}");
-        text.AppendLine($"{(english ? "Status / reason" : "Status / przyczyna")}: {candidate.Status} / {candidate.Reason}");
+        text.AppendLine($"[{(english ? "Final status and reason" : "Końcowy status i przyczyna")}]");
+        text.AppendLine($"{status} — {LocalizeReason(candidate.Reason, english)}");
+
+        text.AppendLine($"[{(english ? "Edge frequency and estimated carrier" : "Częstotliwość krawędzi i estymowana nośna")}]");
+        text.AppendLine($"{(english ? "Edge" : "Krawędź")}: {candidate.EdgeHz:F1} Hz");
         if (candidate.IsTemporal)
         {
-            AppendTemporal("EstimatedCarrierHz", english ? "Estimated carrier" : "Estymowana nośna", " Hz");
-            AppendTemporal("ObservationCount", english ? "Observations" : "Obserwacje");
-            AppendTemporal("IndependentConfirmations", english ? "Independent confirmations" : "Niezależne potwierdzenia");
-            AppendTemporal("FrequencySpreadHz", english ? "Frequency spread" : "Rozrzut częstotliwości", " Hz");
-            AppendTemporal("TemporalScore", "Temporal Score");
-            AppendTemporal("TemporalPeakScore", "Temporal Peak Score");
-            AppendTemporal("TemporalConfidence", "Temporal Confidence");
-            AppendTemporal("TemporalFrequencyStability", english ? "Frequency stability" : "Stabilność częstotliwości");
-            AppendTemporal("TemporalMatchScore", "Temporal MatchScore");
-            AppendTemporal("AggregatedShapeConfidence", english ? "Aggregated shape" : "Zagregowana ocena kształtu");
-            AppendTemporal("SignalToNoiseDb", "SNR", " dB");
+            AppendComponent("EstimatedCarrierHz", english ? "Estymowana nośna" : "Estimated carrier", " Hz");
         }
-        foreach (var check in candidate.Measurements
+
+        var criterionChecks = candidate.Measurements
             .Concat(candidate.LiveActivityMeasurements ?? Array.Empty<SsbDiagnosticMeasurement>())
-            .Concat(candidate.StabilizationMeasurements ?? Array.Empty<SsbDiagnosticMeasurement>()))
-            text.AppendLine($"{check.Name}: {check.Value:F3} {check.Comparison} {check.Threshold:F3} [{(check.Passed ? "OK" : "FAIL")}]");
-        AppendScore("LevelScore", english ? "Original LevelScore" : "Pierwotny LevelScore");
-        AppendScore("EffectiveLevelScore", english ? "Effective LevelScore" : "Efektywny LevelScore");
-        AppendScore("LevelExponent", english ? "Level exponent" : "Wykładnik oceny poziomu");
-        AppendScore("ShapeConfidence", "Shape Confidence");
-        AppendScore("OnsetScore", "OnsetScore");
-        AppendScore("BaselineMatchScore", english ? "Baseline MatchScore" : "Bazowy MatchScore");
-        AppendScore("EffectiveMatchScoreThreshold",
-            english ? "Effective MatchScore threshold" : "Efektywny próg MatchScore");
-        AppendScore("MatchScoreDelta",
-            english ? "Experimental - baseline MatchScore" : "MatchScore eksperymentalny - bazowy");
-        text.AppendLine($"{(english ? "Actual MatchScore" : "Rzeczywisty MatchScore")}: {candidate.Score:F4}");
+            .Concat(candidate.StabilizationMeasurements ?? Array.Empty<SsbDiagnosticMeasurement>())
+            .ToArray();
+        if (criterionChecks.Length != 0)
+        {
+            text.AppendLine($"[{(english ? "Classification criteria" : "Kryteria klasyfikacji")}]");
+            foreach (var check in criterionChecks)
+            {
+                var result = check.Passed
+                    ? (english ? "● SATISFIED" : "● SPEŁNIONE")
+                    : (english ? "○ NOT SATISFIED" : "○ NIESPEŁNIONE");
+                text.AppendLine($"{check.Name}: {check.Value:F3} {check.Comparison} {check.Threshold:F3} — {result}");
+            }
+        }
+
+        text.AppendLine($"[{(english ? "MatchScore components" : "Składowe MatchScore")}]");
+        AppendComponent("LevelScore", english ? "Original LevelScore" : "Pierwotny LevelScore");
+        AppendComponent("EffectiveLevelScore", english ? "EffectiveLevelScore" : "Efektywny EffectiveLevelScore");
+        AppendComponent("LevelExponent", english ? "Level exponent" : "Wykładnik LevelScore");
+        AppendComponent("ShapeConfidence", "ShapeConfidence");
+        AppendComponent("OnsetScore", "OnsetScore");
+        AppendComponent("BaselineMatchScore", english ? "Baseline MatchScore" : "Bazowy MatchScore");
+        AppendComponent("EffectiveMatchScoreThreshold", english ? "Effective MatchScore threshold" : "Efektywny próg MatchScore");
+        AppendComponent("MatchScoreDelta", english ? "Experimental − baseline MatchScore" : "MatchScore eksperymentalny − bazowy");
+        text.AppendLine($"{(english ? "Final MatchScore" : "Końcowy MatchScore")}: {candidate.Score:F4}");
+
         var summarizedComponents = new HashSet<string>(StringComparer.Ordinal)
         {
             "LevelScore", "EffectiveLevelScore", "LevelExponent", "ShapeConfidence", "OnsetScore",
@@ -715,35 +738,82 @@ internal sealed class SsbDiagnosticControl : Control
                 "TemporalMatchScore", "AggregatedShapeConfidence", "SignalToNoiseDb"
             });
         }
-        foreach (var component in candidate.Components)
-            if (!summarizedComponents.Contains(component.Key))
+        var remainingComponents = candidate.Components
+            .Where(component => !summarizedComponents.Contains(component.Key))
+            .ToArray();
+        if (remainingComponents.Length != 0)
+        {
+            text.AppendLine($"[{(english ? "Edge, shape and spectrum parameters" : "Parametry krawędzi, kształtu i widma")}]");
+            foreach (var component in remainingComponents)
                 text.AppendLine($"{component.Key}: {component.Value:F4}");
-        void AppendScore(string key, string label)
-        {
-            if (candidate.Components.TryGetValue(key, out var value) && double.IsFinite(value))
-                text.AppendLine($"{label}: {value:F4}");
         }
-        void AppendTemporal(string key, string label, string suffix = "")
+
+        if (candidate.ConflictMetrics is { } conflictMetrics || candidate.ConflictHz is not null)
         {
-            if (candidate.Components.TryGetValue(key, out var value) && double.IsFinite(value))
-                text.AppendLine($"{label}: {value:F2}{suffix}");
+            text.AppendLine($"[{(english ? "Separation and NMS conflicts" : "Konflikty separacji i NMS")}]");
+            if (candidate.ConflictMetrics is { } metrics)
+                foreach (var metric in metrics)
+                    text.AppendLine($"{metric.Key}: {metric.Value:F4}");
+            if (candidate.ConflictHz is { } conflict)
+                text.AppendLine($"{(english ? "Conflict" : "Konflikt")}: {conflict:F1} Hz");
         }
-        if (candidate.ConflictMetrics is { } conflictMetrics)
-            foreach (var metric in conflictMetrics)
-                text.AppendLine($"{metric.Key}: {metric.Value:F4}");
-        if (candidate.ConflictHz is { } conflict)
-            text.AppendLine($"{(english ? "Conflict" : "Konflikt")}: {conflict:F1} Hz");
         if (candidate.PreviousEdgeScore is { } previousScore)
             text.AppendLine($"PreviousEdgeScore: {previousScore:F4}, PreviousEdgeEligible: {candidate.PreviousEdgeEligible}");
-        if (candidate.TrackBefore is { } before)
-            text.AppendLine($"{(english ? "Track before" : "Ślad przed")}: {before.EstimatedFrequencyHz:F1} Hz / {before.FrequencyHz} Hz");
-        if (candidate.TrackAfter is { } after)
-            text.AppendLine($"{(english ? "Track now" : "Ślad teraz")}: {after.EstimatedFrequencyHz:F1} Hz / {after.FrequencyHz} Hz");
-        if (candidate.Confirmation is { } confirmation)
-            text.AppendLine($"{(english ? "Confirmations" : "Potwierdzenia")}: {confirmation.Count} · {confirmation.FirstUtc:O} – {confirmation.LastUtc:O}");
-        foreach (var region in candidate.Regions)
-            text.AppendLine($"{region.Role}: {region.StartHz:F1}–{region.EndHz:F1} Hz");
+        if (candidate.TrackBefore is not null || candidate.TrackAfter is not null || candidate.Confirmation is not null)
+        {
+            text.AppendLine($"[{(english ? "Tracking and stabilization" : "Śledzenie i stabilizacja")}]");
+            if (candidate.TrackBefore is { } before)
+                text.AppendLine($"{(english ? "Track before" : "Ślad przed")}: {before.EstimatedFrequencyHz:F1} Hz / {before.FrequencyHz} Hz");
+            if (candidate.TrackAfter is { } after)
+                text.AppendLine($"{(english ? "Track now" : "Ślad teraz")}: {after.EstimatedFrequencyHz:F1} Hz / {after.FrequencyHz} Hz");
+            if (candidate.Confirmation is { } confirmation)
+                text.AppendLine($"{(english ? "Confirmations" : "Potwierdzenia")}: {confirmation.Count} · {confirmation.FirstUtc:O} – {confirmation.LastUtc:O}");
+        }
+        if (candidate.IsTemporal)
+        {
+            text.AppendLine($"[{(english ? "Time-frequency evidence" : "Dowody czasowo-częstotliwościowe")}]");
+            AppendComponent("ObservationCount", english ? "Observations" : "Obserwacje");
+            AppendComponent("IndependentConfirmations", english ? "Independent confirmations" : "Niezależne potwierdzenia");
+            AppendComponent("FrequencySpreadHz", english ? "Frequency spread" : "Rozrzut częstotliwości", " Hz");
+            AppendComponent("TemporalScore", "TemporalScore");
+            AppendComponent("TemporalPeakScore", "TemporalPeakScore");
+            AppendComponent("TemporalConfidence", "TemporalConfidence");
+            AppendComponent("TemporalFrequencyStability", english ? "Frequency stability" : "Stabilność częstotliwości");
+            AppendComponent("TemporalMatchScore", "TemporalMatchScore");
+            AppendComponent("AggregatedShapeConfidence", english ? "Aggregated shape" : "Zagregowany kształt");
+            AppendComponent("SignalToNoiseDb", "SNR", " dB");
+        }
+        if (candidate.Regions.Count != 0)
+        {
+            text.AppendLine($"[{(english ? "Spectrum parameters" : "Parametry widma")}]");
+            foreach (var region in candidate.Regions)
+                text.AppendLine($"{region.Role}: {region.StartHz:F1}–{region.EndHz:F1} Hz");
+        }
         return text.ToString();
+
+        void AppendComponent(string key, string label, string suffix = "")
+        {
+            if (candidate.Components.TryGetValue(key, out var value) && double.IsFinite(value))
+                text.AppendLine($"{label}: {value:F4}{suffix}");
+        }
+    }
+
+    private static string LocalizeReason(string reason, bool english)
+    {
+        if (!english)
+        {
+            return reason switch
+            {
+                "minimum edge prominence" => "zbyt mała wyrazistość krawędzi",
+                "required asymmetry" => "niewystarczająca asymetria",
+                "nominal bandwidth" => "szerokość poza zakresem nominalnym",
+                "match score" => "zbyt niski MatchScore",
+                "separation / NMS" => "konflikt separacji / NMS",
+                "stabilization" => "blokada stabilizacji",
+                _ => reason
+            };
+        }
+        return reason;
     }
 
     private void DrawLegend(DrawingContext context)

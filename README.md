@@ -33,6 +33,28 @@ callback time and the FFT window, not a packet-send timestamp; it is not
 directly comparable with Stopwatch ticks. Unset the variable to disable this
 temporary diagnostic on the next launch.
 
+## SSB detector settings and diagnostics
+
+The SDR settings page now separates SSB tuning into **Classification**,
+**Diagnostics**, and **Capture and Analysis** tabs. The classification tab keeps
+general, spectrum preparation, basic edge and shape, adjacent-emission,
+experimental sensitivity, selection, tracking, time-frequency and tuning controls
+in independently expandable sections. Algorithms and serialized setting keys are
+unchanged.
+
+The diagnostics tab exposes every existing diagnostic layer. Presets only change
+layer visibility; they do not alter detector parameters or reset history. The
+native passive tooltip window remains in use and its groups are limited to
+available candidate measurements.
+
+Separate sensitivity and time-frequency preset selectors provide named starting
+points. They are recognized from the current values; unmatched values show
+Custom and no preset application occurs automatically at startup.
+
+The capture tab contains RF spectrum recording, diagnostic freeze/resume and
+snapshot export. See [docs/SSB-Detector.md](docs/SSB-Detector.md) for module,
+metric and troubleshooting details.
+
 ## Screenshot
 
 ![FTX-1 CAT Control panel](screenshots/ftx1-control-20261203.png)

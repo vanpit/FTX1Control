@@ -35,6 +35,27 @@ zegara systemowego i okna FFT; nie jest to czas wysłania datagramu i nie można
 go bezpośrednio porównywać z licznikami Stopwatch. Usuń zmienną środowiskową,
 aby wyłączyć tę tymczasową diagnostykę przy następnym uruchomieniu.
 
+## Ustawienia i diagnostyka detektora SSB
+
+Strona ustawień SDR rozdziela konfigurację SSB na zakładki **Klasyfikacja**,
+**Diagnostyka** oraz **Rejestracja i analiza**. Zakładka klasyfikacji grupuje
+ogólne ustawienia, przygotowanie widma, podstawową krawędź i kształt,
+emisje przylegające, czułość eksperymentalną, selekcję, śledzenie, analizę
+czasowo-częstotliwościową i strojenie w niezależnych sekcjach rozwijanych.
+Algorytmy i klucze zapisanych konfiguracji pozostały bez zmian.
+
+Zakładka diagnostyki udostępnia wszystkie dotychczasowe warstwy. Presety zmieniają
+wyłącznie widoczność warstw i nie zmieniają parametrów detektora ani historii.
+Mechanizm natywnego, pasywnego okna tooltipa pozostał zachowany.
+
+Osobne presety czułości i analizy czasowo-częstotliwościowej dostarczają nazwane
+punkty startowe. Są rozpoznawane z bieżących wartości; niepasujące ustawienia
+pokazują Własny i nie są automatycznie stosowane przy uruchamianiu.
+
+Zakładka rejestracji i analizy zawiera nagrywanie widma RF, zamrażanie i wznawianie
+diagnostyki oraz eksport migawki. Szczegóły modułów i procedury diagnostyczne
+opisuje [docs/SSB-Detector.pl.md](docs/SSB-Detector.pl.md).
+
 ## Zrzut ekranu
 
 ![Panel FTX-1 CAT Control](screenshots/ftx1-control-20261203.png)

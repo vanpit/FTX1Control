@@ -76,7 +76,7 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
     ("--stabilization-only" or "--edge-only" or "--leakage-only" or "--symmetry-only" or "--diagnostics-only"
         or "--temporal-only" or "--temporal-corrections-only" or "--temporal-resolution-only"
         or "--temporal-worker-benchmark" or "--temporal-scenarios-only" or "--thresholds-only"
-        or "--worker-concurrency-only")))
+        or "--presets-only" or "--worker-concurrency-only")))
 {
     Console.Error.WriteLine("Usage: --replay <recording.json>");
     return 2;
@@ -84,6 +84,103 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
 
 static SsbDetectorOptions EdgeOptions(double offset = 300, SsbDiagnosticView view = SsbDiagnosticView.MatchScore) =>
     new(CarrierOffsetHz: offset, DiagnosticView: view);
+
+static void SsbPresetCatalogChecks()
+{
+    var sensitivity = FTX1Control.Services.SsbPresetCatalog.Sensitivity;
+    Require(sensitivity.Count == 4, "sensitivity preset count changed");
+    Require(sensitivity[0].DetectionSensitivity == 25
+        && sensitivity[0].MinimumEdgeProminenceDb == 4
+        && sensitivity[0].RequiredAsymmetryDb == 3
+        && sensitivity[0].LeakageTolerancePercent == 45
+        && !sensitivity[0].ExperimentalSensitivityEnabled
+        && sensitivity[0].LevelExponent == 1
+        && sensitivity[0].MinimumMatchScore == 0.18,
+        "selective sensitivity preset values changed");
+    Require(sensitivity[1].DetectionSensitivity == 50
+        && sensitivity[1].MinimumEdgeProminenceDb == 3
+        && sensitivity[1].RequiredAsymmetryDb == 2
+        && sensitivity[1].LeakageTolerancePercent == 60
+        && !sensitivity[1].ExperimentalSensitivityEnabled
+        && sensitivity[1].LevelExponent == 1
+        && sensitivity[1].MinimumMatchScore == 0.18,
+        "balanced sensitivity preset differs from project defaults");
+    Require(sensitivity[2].DetectionSensitivity == 80
+        && sensitivity[2].MinimumEdgeProminenceDb == 2.5
+        && sensitivity[2].RequiredAsymmetryDb == 1.5
+        && sensitivity[2].LeakageTolerancePercent == 70
+        && sensitivity[2].MinimumMatchScore == 0.18,
+        "high-sensitivity preset values changed");
+    Require(sensitivity[3].DetectionSensitivity == 100
+        && sensitivity[3].MinimumEdgeProminenceDb == 2
+        && sensitivity[3].RequiredAsymmetryDb == 1.5
+        && sensitivity[3].LeakageTolerancePercent == 75
+        && sensitivity[3].ExperimentalSensitivityEnabled
+        && sensitivity[3].LevelExponent == 0.75
+        && sensitivity[3].MinimumMatchScore == 0.15,
+        "weak-DX preset values changed");
+
+    for (var i = 0; i < sensitivity.Count; i++)
+    {
+        var preset = sensitivity[i];
+        Require(FTX1Control.Services.SsbPresetCatalog.RecognizeSensitivity(
+            preset.DetectionSensitivity,
+            preset.MinimumEdgeProminenceDb,
+            preset.RequiredAsymmetryDb,
+            preset.LeakageTolerancePercent,
+            preset.ExperimentalSensitivityEnabled,
+            preset.LevelExponent,
+            preset.MinimumMatchScore) == i,
+            $"sensitivity preset {i} was not recognized");
+    }
+    Require(FTX1Control.Services.SsbPresetCatalog.RecognizeSensitivity(51, 3, 2, 60, false, 1, 0.18) == 4,
+        "custom sensitivity values were not recognized");
+
+    var temporal = FTX1Control.Services.SsbPresetCatalog.Temporal;
+    Require(temporal.Count == 4, "temporal preset count changed");
+    Require(temporal[0].HistorySeconds == 6 && temporal[0].WindowMilliseconds == 750
+        && temporal[0].OverlapPercent == 50 && temporal[0].SampleRateHz == 20
+        && temporal[0].Aggregation == SsbAggregationMethod.Percentile75
+        && temporal[0].ResolutionIndex == 2
+        && temporal[0].FrequencyToleranceHz == 150
+        && temporal[0].MinimumIndependentConfirmations == 4
+        && temporal[0].MinimumConfidence == 0.80,
+        "selective temporal preset values changed");
+    Require(temporal[1].HistorySeconds == 5 && temporal[1].WindowMilliseconds == 500
+        && temporal[1].OverlapPercent == 50 && temporal[1].SampleRateHz == 20
+        && temporal[1].Aggregation == SsbAggregationMethod.Percentile75
+        && temporal[1].ResolutionIndex == 2
+        && temporal[1].FrequencyToleranceHz == 200
+        && temporal[1].MinimumIndependentConfirmations == 3
+        && temporal[1].MinimumConfidence == 0.65,
+        "balanced temporal preset differs from project defaults");
+    Require(temporal[2].HistorySeconds == 8 && temporal[2].MinimumIndependentConfirmations == 3
+        && temporal[2].MinimumConfidence == 0.55,
+        "weak/ intermittent temporal preset values changed");
+    Require(temporal[3].HistorySeconds == 8 && temporal[3].MinimumIndependentConfirmations == 2
+        && temporal[3].MinimumConfidence == 0.45,
+        "experimental temporal preset values changed");
+
+    for (var i = 0; i < temporal.Count; i++)
+    {
+        var preset = temporal[i];
+        Require(FTX1Control.Services.SsbPresetCatalog.RecognizeTemporal(
+            preset.HistorySeconds,
+            preset.WindowMilliseconds,
+            preset.OverlapPercent,
+            preset.SampleRateHz,
+            (int)preset.Aggregation,
+            preset.ResolutionIndex,
+            preset.FrequencyToleranceHz,
+            preset.MinimumIndependentConfirmations,
+            preset.MinimumConfidence) == i,
+            $"temporal preset {i} was not recognized");
+    }
+    Require(FTX1Control.Services.SsbPresetCatalog.RecognizeTemporal(7, 500, 50, 20,
+        (int)SsbAggregationMethod.Percentile75, 2,
+        200, 3, 0.65) == 4,
+        "custom temporal values were not recognized");
+}
 
 static void ThresholdRegulation()
 {
@@ -2178,6 +2275,7 @@ var tests = new (string Name, Action Run)[]
     ("stabilization worker configuration", StabilizationWorker),
     ("stabilization worker RX TX transitions", StabilizationWorkerTransmitTransitions),
     ("adjacent emission experimental pass", AdjacentEmissionAlgorithm),
+    ("SSB preset catalog", SsbPresetCatalogChecks),
     ("threshold regulation and diagnostics", ThresholdRegulation),
     ("classification option independence", ClassificationOptionIndependence),
     ("worker nonblocking concurrency", WorkerConcurrencyChecks.Run),
@@ -2215,6 +2313,7 @@ foreach (var (name, run) in tests)
         || (args[0] == "--temporal-worker-benchmark" && name != "time-frequency worker benchmark")
         || (args[0] == "--temporal-scenarios-only" && name != "time-frequency resolution scenarios")
         || (args[0] == "--thresholds-only" && name is not ("threshold regulation and diagnostics" or "classification option independence" or "low threshold interference"))
+        || (args[0] == "--presets-only" && name != "SSB preset catalog")
         || (args[0] == "--worker-concurrency-only" && name is not ("worker nonblocking concurrency" or "worker controlled sequence" or "worker dispose and configuration stress" or "worker center change" or "worker fault recovery" or "temporal configuration independence"))
         || (args[0] == "--symmetry-only" && name is not ("edge and shape algorithm" or "symmetric USB" or "symmetric LSB"))
         || (args[0] == "--leakage-only" && name != "SSB leakage strengths")

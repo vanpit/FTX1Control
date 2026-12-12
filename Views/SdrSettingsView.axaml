@@ -8,379 +8,362 @@
             <Setter Property="FontSize" Value="11.5" />
             <Setter Property="Foreground" Value="#8B9BA8" />
         </Style>
+        <Style Selector="Expander">
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+        </Style>
+        <Style Selector="Border.ssb-detector-frame Expander">
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="Background" Value="#14212C" />
+            <Setter Property="BorderBrush" Value="#405462" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="5" />
+        </Style>
+        <Style Selector="Border.ssb-detector-frame Expander ToggleButton">
+            <Setter Property="Background" Value="#1C3244" />
+            <Setter Property="BorderBrush" Value="#405462" />
+            <Setter Property="BorderThickness" Value="0,0,0,1" />
+            <Setter Property="Padding" Value="10,7" />
+            <Setter Property="MinHeight" Value="34" />
+            <Setter Property="Foreground" Value="#C0DFF2" />
+        </Style>
+        <Style Selector="Border.ssb-detector-frame Expander ToggleButton:pointerover">
+            <Setter Property="Background" Value="#254258" />
+        </Style>
+        <Style Selector="Border.ssb-detector-frame Expander ToggleButton:pressed">
+            <Setter Property="Background" Value="#254258" />
+        </Style>
+        <Style Selector="Border.ssb-detector-frame Expander:expanded ToggleButton">
+            <Setter Property="Background" Value="#1C3244" />
+            <Setter Property="BorderBrush" Value="#405462" />
+        </Style>
+        <Style Selector="Border.ssb-detector-frame Expander /template/ ContentPresenter#PART_ContentPresenter">
+            <Setter Property="Background" Value="#14212C" />
+        </Style>
+        <Style Selector="Border.ssb-detector-frame TabItem">
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="12,6" />
+        </Style>
+        <Style Selector="Border.ssb-detector-frame Expander NumericUpDown">
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+        </Style>
+        <Style Selector="Border.ssb-detector-frame Expander ComboBox">
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+        </Style>
+        <Style Selector="Border.ssb-detector-frame Expander TextBox">
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="VerticalAlignment" Value="Top" />
+        </Style>
+        <Style Selector="Border.ssb-detector-frame Expander Grid">
+            <Setter Property="Margin" Value="0,0,0,12" />
+        </Style>
+        <Style Selector="Border.ssb-detector-frame Expander Grid TextBlock">
+            <Setter Property="VerticalAlignment" Value="Top" />
+        </Style>
     </UserControl.Styles>
 
-    <Border Classes="settings-section">
-        <StackPanel Spacing="12">
+    <StackPanel Spacing="0">
+        <Border Classes="settings-section">
+            <StackPanel Spacing="12">
             <TextBlock Text="SDRUno FTX1SpectrumBridge" Classes="section-title" />
-            <CheckBox x:Name="SdrSpectrumEnabledCheckBox" Content="Włącz integrację z SDRUno"
-                      IsChecked="{Binding SdrSpectrumEnabled, Mode=TwoWay}" />
+            <CheckBox Content="Włącz integrację z SDRUno" IsChecked="{Binding SdrSpectrumEnabled, Mode=TwoWay}" />
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                 <TextBlock Text="Adres lokalnego nasłuchiwania" VerticalAlignment="Center" />
-                <TextBox x:Name="SdrListenAddressInput" Grid.Column="1" Text="{Binding SdrListenAddress, Mode=TwoWay}" />
+                <TextBox Text="{Binding SdrListenAddress, Mode=TwoWay}" Grid.Column="1" />
             </Grid>
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                 <TextBlock Text="Port UDP" VerticalAlignment="Center" />
-                <NumericUpDown x:Name="SdrUdpPortInput" Grid.Column="1" Minimum="1" Maximum="65535" Increment="1"
-                               FormatString="0" ShowButtonSpinner="False" AllowSpin="False"
-                               Value="{Binding SdrUdpPort, Mode=TwoWay}" />
+                <NumericUpDown Grid.Column="1" Minimum="1" Maximum="65535" Increment="1" FormatString="0"
+                               ShowButtonSpinner="False" AllowSpin="False" Value="{Binding SdrUdpPort, Mode=TwoWay}" />
             </Grid>
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                 <TextBlock Text="Limit czasu danych (ms)" VerticalAlignment="Center" />
-                <NumericUpDown x:Name="SdrDataTimeoutInput" Grid.Column="1" Minimum="500" Maximum="5000" Increment="100"
-                               FormatString="0" ShowButtonSpinner="False" AllowSpin="False"
-                               Value="{Binding SdrDataTimeoutMilliseconds, Mode=TwoWay}" />
+                <NumericUpDown Grid.Column="1" Minimum="500" Maximum="5000" Increment="100" FormatString="0"
+                               ShowButtonSpinner="False" AllowSpin="False" Value="{Binding SdrDataTimeoutMilliseconds, Mode=TwoWay}" />
             </Grid>
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                 <TextBlock Text="Szerokość pasma wodospadu" VerticalAlignment="Center" />
-                <ComboBox x:Name="SdrViewWidthComboBox" Grid.Column="1" HorizontalAlignment="Stretch"
-                          ItemsSource="{Binding SdrViewWidthLabels}"
+                <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" ItemsSource="{Binding SdrViewWidthLabels}"
                           SelectedIndex="{Binding SdrViewWidthIndex, Mode=TwoWay}" />
             </Grid>
-            <CheckBox x:Name="SdrAbsoluteFrequencyScaleCheckBox" Content="Skala częstotliwości absolutna"
-                      IsChecked="{Binding SdrAbsoluteFrequencyScale, Mode=TwoWay}" />
-            <CheckBox x:Name="SdrSsbDetectionEnabledCheckBox" Content="{DynamicResource SsbDetectionEnabled}"
+            <CheckBox Content="Skala częstotliwości absolutna" IsChecked="{Binding SdrAbsoluteFrequencyScale, Mode=TwoWay}" />
+            </StackPanel>
+        </Border>
+
+        <Border Classes="settings-section ssb-detector-frame" Margin="0,12,0,0">
+        <StackPanel Spacing="10">
+            <TextBlock Text="{DynamicResource SsbDetectorFrameTitle}" Classes="section-title" />
+            <TextBlock Text="{DynamicResource SsbDetectorFrameDescription}" Classes="settings-hint" TextWrapping="Wrap" />
+            <CheckBox x:Name="SdrSsbDetectionEnabledCheckBox"
+                      Content="{DynamicResource SsbMainDetectorSwitch}"
                       IsChecked="{Binding SdrSsbDetectionEnabled, Mode=TwoWay}" />
-            <TextBlock Text="{DynamicResource SsbAdjacentEmissionSection}" Classes="section-title" />
-            <CheckBox x:Name="SdrSsbAdjacentEmissionDetectionCheckBox"
-                      Content="{DynamicResource SsbAdjacentEmissionDetectionEnabled}"
-                      IsChecked="{Binding SdrSsbAdjacentEmissionDetectionEnabled, Mode=TwoWay}" />
-            <StackPanel Spacing="6">
-                <TextBlock Text="{DynamicResource SsbExperimentalSensitivitySection}" Classes="section-title" />
-                <CheckBox x:Name="SdrSsbExperimentalSensitivityCheckBox"
-                          Content="{DynamicResource SsbExperimentalSensitivityEnabled}"
-                          IsChecked="{Binding SdrSsbExperimentalSensitivityEnabled, Mode=TwoWay}" />
-                <StackPanel Spacing="3" IsEnabled="{Binding SdrSsbExperimentalSensitivityEnabled}">
-                    <Grid ColumnDefinitions="*,60" ColumnSpacing="8">
-                        <TextBlock Text="{DynamicResource SsbLevelExponent}" VerticalAlignment="Center" TextWrapping="Wrap" />
-                        <TextBlock Grid.Column="1" Text="{Binding SdrSsbLevelExponent}" TextAlignment="Right" />
-                    </Grid>
-                    <Slider x:Name="SdrSsbLevelExponentInput" Minimum="0.25" Maximum="1"
-                            TickFrequency="0.05" IsSnapToTickEnabled="True" SmallChange="0.05" LargeChange="0.05"
-                            Value="{Binding SdrSsbLevelExponent, Mode=TwoWay}" />
-                    <TextBlock Text="{DynamicResource SsbLevelExponentHint}" TextWrapping="Wrap" Classes="settings-hint" />
-                </StackPanel>
-                <StackPanel Spacing="3" IsEnabled="{Binding SdrSsbExperimentalSensitivityEnabled}">
-                    <Grid ColumnDefinitions="*,60" ColumnSpacing="8">
-                        <TextBlock Text="{DynamicResource SsbMinimumMatchScore}" VerticalAlignment="Center" TextWrapping="Wrap" />
-                        <TextBlock Grid.Column="1" Text="{Binding SdrSsbMinimumMatchScore}" TextAlignment="Right" />
-                    </Grid>
-                    <Slider x:Name="SdrSsbMinimumMatchScoreInput" Minimum="0.05" Maximum="0.22"
-                            TickFrequency="0.01" IsSnapToTickEnabled="True" SmallChange="0.01" LargeChange="0.01"
-                            Value="{Binding SdrSsbMinimumMatchScore, Mode=TwoWay}" />
-                    <TextBlock Text="{DynamicResource SsbMinimumMatchScoreHint}" TextWrapping="Wrap" Classes="settings-hint" />
-                </StackPanel>
-                <TextBlock Text="{DynamicResource SsbEffectiveMatchScoreThreshold}" Classes="settings-hint" />
-                <Grid ColumnDefinitions="*,60" ColumnSpacing="8">
-                    <TextBlock Text="{DynamicResource SsbBasicEffectiveMatchScoreThreshold}" TextWrapping="Wrap" />
-                    <TextBlock Grid.Column="1" Text="{Binding SdrSsbEffectiveBasicMatchScoreThreshold}" TextAlignment="Right" />
-                </Grid>
-                <Grid ColumnDefinitions="*,60" ColumnSpacing="8">
-                    <TextBlock Text="{DynamicResource SsbContextualEffectiveMatchScoreThreshold}" TextWrapping="Wrap" />
-                    <TextBlock Grid.Column="1" Text="{Binding SdrSsbEffectiveContextualMatchScoreThreshold}" TextAlignment="Right" />
-                </Grid>
-                <Button x:Name="SdrSsbSensitivityRestoreDefaultsButton"
-                        Content="{DynamicResource SsbExperimentalSensitivityRestoreDefaults}"
-                        Click="OnRestoreSsbExperimentalSensitivityDefaults" />
-            </StackPanel>
-            <StackPanel Spacing="6">
-                <TextBlock Text="{DynamicResource SsbTemporalSection}" Classes="section-title" />
-                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                    <TextBlock Text="{DynamicResource SsbTemporalMode}" VerticalAlignment="Center" />
-                    <ComboBox x:Name="SdrSsbTemporalModeInput" Grid.Column="1"
-                              SelectedIndex="{Binding SdrSsbTemporalModeIndex, Mode=TwoWay}">
-                        <ComboBoxItem Content="{DynamicResource SsbTemporalDisabled}" />
-                        <ComboBoxItem Content="{DynamicResource SsbTemporalDiagnosticsOnly}" />
-                        <ComboBoxItem Content="{DynamicResource SsbTemporalAdditionalDetections}" />
-                    </ComboBox>
-                </Grid>
-                <StackPanel Spacing="4" IsEnabled="{Binding SdrSsbTemporalEnabled}">
-                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                        <TextBlock Text="{DynamicResource SsbTemporalHistory}" VerticalAlignment="Center" />
-                        <NumericUpDown x:Name="SdrSsbTemporalHistoryInput" Grid.Column="1" Minimum="1" Maximum="10" Increment="0.5"
-                                       FormatString="0.0" Value="{Binding SdrSsbTemporalHistorySeconds, Mode=TwoWay}" />
-                    </Grid>
-                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                        <TextBlock Text="{DynamicResource SsbTemporalWindow}" VerticalAlignment="Center" />
-                        <NumericUpDown x:Name="SdrSsbTemporalWindowInput" Grid.Column="1" Minimum="250" Maximum="1000" Increment="250"
-                                       FormatString="0" Value="{Binding SdrSsbTemporalWindowMilliseconds, Mode=TwoWay}" />
-                    </Grid>
-                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                        <TextBlock Text="{DynamicResource SsbTemporalOverlap}" VerticalAlignment="Center" />
-                        <NumericUpDown x:Name="SdrSsbTemporalOverlapInput" Grid.Column="1" Minimum="0" Maximum="90" Increment="25"
-                                       FormatString="0" Value="{Binding SdrSsbTemporalOverlapPercent, Mode=TwoWay}" />
-                    </Grid>
-                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                        <TextBlock Text="{DynamicResource SsbTemporalSampleRate}" VerticalAlignment="Center" />
-                        <NumericUpDown x:Name="SdrSsbTemporalSampleRateInput" Grid.Column="1" Minimum="5" Maximum="20" Increment="1"
-                                       FormatString="0" Value="{Binding SdrSsbTemporalSampleRateHz, Mode=TwoWay}" />
-                    </Grid>
-                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                        <TextBlock Text="{DynamicResource SsbTemporalAggregation}" VerticalAlignment="Center" />
-                        <ComboBox x:Name="SdrSsbTemporalAggregationInput" Grid.Column="1"
-                                  SelectedIndex="{Binding SdrSsbTemporalAggregationIndex, Mode=TwoWay}">
-                            <ComboBoxItem Content="{DynamicResource SsbMedian}" />
-                            <ComboBoxItem Content="P70" />
-                            <ComboBoxItem Content="P75" />
-                            <ComboBoxItem Content="P80" />
-                            <ComboBoxItem Content="P90" />
-                            <ComboBoxItem Content="{DynamicResource SsbMeanPower}" />
-                        </ComboBox>
-                    </Grid>
-                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                        <TextBlock Text="{DynamicResource SsbTemporalFrequencyTolerance}" VerticalAlignment="Center" TextWrapping="Wrap" />
-                        <NumericUpDown x:Name="SdrSsbTemporalFrequencyToleranceInput" Grid.Column="1" Minimum="100" Maximum="500" Increment="50"
-                                       FormatString="0" Value="{Binding SdrSsbTemporalFrequencyToleranceHz, Mode=TwoWay}" />
-                    </Grid>
-                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                        <TextBlock Text="{DynamicResource SsbTemporalConfirmations}" VerticalAlignment="Center" TextWrapping="Wrap" />
-                        <NumericUpDown x:Name="SdrSsbTemporalConfirmationsInput" Grid.Column="1" Minimum="2" Maximum="10" Increment="1"
-                                       FormatString="0" Value="{Binding SdrSsbTemporalMinimumConfirmations, Mode=TwoWay}" />
-                    </Grid>
-                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                        <TextBlock Text="{DynamicResource SsbTemporalConfidence}" VerticalAlignment="Center" TextWrapping="Wrap" />
-                        <NumericUpDown x:Name="SdrSsbTemporalConfidenceInput" Grid.Column="1" Minimum="0.4" Maximum="0.95" Increment="0.05"
-                                       FormatString="0.00" Value="{Binding SdrSsbTemporalMinimumConfidence, Mode=TwoWay}" />
-                    </Grid>
-                </StackPanel>
-                <Grid ColumnDefinitions="*,Auto">
-                    <TextBlock Text="{DynamicResource SsbTemporalResolution}" VerticalAlignment="Center" TextWrapping="Wrap" />
-                    <ComboBox x:Name="SdrSsbTemporalResolutionInput" Grid.Column="1" SelectedIndex="{Binding SdrSsbTemporalResolutionIndex, Mode=TwoWay}">
-                        <ComboBoxItem Content="{DynamicResource SsbTemporalResolutionNative}" />
-                        <ComboBoxItem Content="≈ 50 Hz" />
-                        <ComboBoxItem Content="≈ 100 Hz" />
-                    </ComboBox>
-                </Grid>
-                <TextBlock Text="{DynamicResource SsbTemporalHint}" TextWrapping="Wrap" Classes="settings-hint" />
-                <TextBlock Text="{Binding SdrSsbTemporalStatisticsText}" TextWrapping="Wrap" Classes="settings-hint" />
-                <Button x:Name="SdrSsbTemporalRestoreDefaultsButton"
-                        Content="{DynamicResource SsbTemporalRestoreDefaults}"
-                        Click="OnRestoreSsbTemporalDefaults" />
-            </StackPanel>
-            <StackPanel Spacing="4">
-                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                    <TextBlock Text="{DynamicResource SsbDetectionSensitivity}" VerticalAlignment="Center" />
-                    <NumericUpDown x:Name="SdrSsbDetectionSensitivityInput" Grid.Column="1"
-                                   Minimum="0" Maximum="100" Increment="1" FormatString="0"
-                                   Value="{Binding SdrSsbDetectionSensitivity, Mode=TwoWay}" />
-                </Grid>
-                <TextBlock Text="{DynamicResource SsbDetectionSensitivityHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            </StackPanel>
-            <StackPanel Spacing="4">
-                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                    <TextBlock Text="{DynamicResource SsbAggregation}" VerticalAlignment="Center" />
-                    <ComboBox x:Name="SdrSsbAggregationInput" Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="{Binding SdrSsbAggregationIndex, Mode=TwoWay}">
-                        <ComboBoxItem Content="{DynamicResource SsbMedian}" />
-                        <ComboBoxItem Content="P70" />
-                        <ComboBoxItem Content="P75" />
-                        <ComboBoxItem Content="P80" />
-                        <ComboBoxItem Content="P90" />
-                        <ComboBoxItem Content="{DynamicResource SsbMeanPower}" />
-                    </ComboBox>
-                </Grid>
-                <TextBlock Text="{DynamicResource SsbEdgeAlgorithmHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            </StackPanel>
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="{DynamicResource SsbHistorySeconds}" VerticalAlignment="Center" />
-                <NumericUpDown x:Name="SdrSsbHistoryInput" Grid.Column="1" Minimum="0.5" Maximum="5" Increment="0.5" FormatString="0.0"
-                               Value="{Binding SdrSsbHistorySeconds, Mode=TwoWay}" />
-            </Grid>
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="{DynamicResource SsbHoldSeconds}" VerticalAlignment="Center" />
-                <NumericUpDown x:Name="SdrSsbHoldInput" Grid.Column="1" Minimum="1" Maximum="15" Increment="1" FormatString="0.0"
-                               Value="{Binding SdrSsbHoldSeconds, Mode=TwoWay}" />
-            </Grid>
-            <StackPanel Spacing="4">
-                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                    <TextBlock Text="{DynamicResource SsbNominalMinimumWidth}" VerticalAlignment="Center" />
-                    <NumericUpDown x:Name="SdrSsbMinimumBandwidthInput" Grid.Column="1" Minimum="2000" Maximum="3500" Increment="100" FormatString="0"
-                                   Value="{Binding SdrSsbMinimumBandwidthHz, Mode=TwoWay}" />
-                </Grid>
-                <TextBlock Text="{DynamicResource SsbNominalMinimumWidthHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            </StackPanel>
-            <StackPanel Spacing="4">
-                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                    <TextBlock Text="{DynamicResource SsbNominalMaximumWidth}" VerticalAlignment="Center" />
-                    <NumericUpDown x:Name="SdrSsbMaximumBandwidthInput" Grid.Column="1" Minimum="2500" Maximum="4000" Increment="100" FormatString="0"
-                                   Value="{Binding SdrSsbMaximumBandwidthHz, Mode=TwoWay}" />
-                </Grid>
-                <TextBlock Text="{DynamicResource SsbNominalMaximumWidthHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            </StackPanel>
-            <StackPanel Spacing="4">
-                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                    <TextBlock Text="{DynamicResource SsbSmoothingWidth}" VerticalAlignment="Center" />
-                    <NumericUpDown x:Name="SdrSsbSmoothingInput" Grid.Column="1" Minimum="50" Maximum="800" Increment="50" FormatString="0"
-                                   Value="{Binding SdrSsbSmoothingHz, Mode=TwoWay}" />
-                </Grid>
-                <TextBlock Text="{DynamicResource SsbSmoothingWidthHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            </StackPanel>
-            <StackPanel Spacing="4">
-                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                    <TextBlock Text="{DynamicResource SsbEdgeProminence}" VerticalAlignment="Center" />
-                    <NumericUpDown x:Name="SdrSsbEdgeProminenceInput" Grid.Column="1" Minimum="0.5" Maximum="12" Increment="0.5" FormatString="0.0"
-                                   Value="{Binding SdrSsbMinimumEdgeProminenceDb, Mode=TwoWay}" />
-                </Grid>
-                <TextBlock Text="{DynamicResource SsbEdgeProminenceHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            </StackPanel>
-            <StackPanel Spacing="4">
-                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                    <TextBlock Text="{DynamicResource SsbRequiredAsymmetry}" VerticalAlignment="Center" />
-                    <NumericUpDown x:Name="SdrSsbAsymmetryInput" Grid.Column="1" Minimum="0" Maximum="12" Increment="0.5" FormatString="0.0"
-                                   Value="{Binding SdrSsbRequiredAsymmetryDb, Mode=TwoWay}" />
-                </Grid>
-                <TextBlock Text="{DynamicResource SsbRequiredAsymmetryHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            </StackPanel>
-            <StackPanel Spacing="4">
-                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                    <TextBlock Text="{DynamicResource SsbLeakageTolerance}" VerticalAlignment="Center" />
-                    <NumericUpDown x:Name="SdrSsbLeakageInput" Grid.Column="1" Minimum="0" Maximum="100" Increment="5" FormatString="0"
-                                   Value="{Binding SdrSsbLeakageTolerancePercent, Mode=TwoWay}" />
-                </Grid>
-                <TextBlock Text="{DynamicResource SsbLeakageToleranceHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            </StackPanel>
-            <StackPanel Spacing="4">
-                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                    <TextBlock Text="{DynamicResource SsbCarrierOffset}" VerticalAlignment="Center" />
-                    <NumericUpDown x:Name="SdrSsbCarrierOffsetInput" Grid.Column="1" Minimum="0" Maximum="1000" Increment="25" FormatString="0"
-                                   Value="{Binding SdrSsbCarrierOffsetHz, Mode=TwoWay}" />
-                </Grid>
-                <TextBlock Text="{DynamicResource SsbCarrierOffsetHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            </StackPanel>
-            <StackPanel Spacing="4">
-                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                    <TextBlock Text="{DynamicResource SsbFrequencyRaster}" VerticalAlignment="Center" />
-                    <ComboBox x:Name="SdrSsbFrequencyRasterInput" Grid.Column="1" HorizontalAlignment="Stretch"
-                              SelectedIndex="{Binding SdrSsbFrequencyRasterIndex, Mode=TwoWay}">
-                        <ComboBoxItem Content="50 Hz" />
-                        <ComboBoxItem Content="100 Hz" />
-                        <ComboBoxItem Content="200 Hz" />
-                        <ComboBoxItem Content="500 Hz" />
-                        <ComboBoxItem Content="1000 Hz" />
-                    </ComboBox>
-                </Grid>
-                <TextBlock Text="{DynamicResource SsbFrequencyRasterHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            </StackPanel>
-            <CheckBox x:Name="SdrSsbSuppressionEnabledCheckBox" Content="{DynamicResource SsbSuppressionEnabled}"
-                      IsChecked="{Binding SdrSsbSuppressionEnabled, Mode=TwoWay}" />
-            <CheckBox x:Name="SdrSsbDirectionalTrackingEnabledCheckBox" Content="{DynamicResource SsbDirectionalTrackingEnabled}"
-                      IsChecked="{Binding SdrSsbDirectionalTrackingEnabled, Mode=TwoWay}" />
-            <StackPanel Spacing="3" IsEnabled="{Binding SdrSsbDirectionalTrackingEnabled}">
-                <Grid ColumnDefinitions="*,60" ColumnSpacing="8">
-                    <TextBlock x:Name="SdrSsbDirectionalTrackingStrengthLabel" Text="{DynamicResource SsbDirectionalTrackingStrength}"
-                               VerticalAlignment="Center" TextWrapping="Wrap" />
-                    <TextBlock Grid.Column="1" Text="{Binding SdrSsbDirectionalTrackingStrength}" TextAlignment="Right" />
-                </Grid>
-                <Slider x:Name="SdrSsbDirectionalTrackingStrengthInput" Minimum="0" Maximum="100"
-                        TickFrequency="5" IsSnapToTickEnabled="True" SmallChange="5" LargeChange="5"
-                        Value="{Binding SdrSsbDirectionalTrackingStrength, Mode=TwoWay}" />
-            </StackPanel>
-            <StackPanel Spacing="4">
-                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                    <TextBlock Text="{DynamicResource SsbMinimumSeparation}" VerticalAlignment="Center" />
-                    <ComboBox x:Name="SdrSsbMinimumSeparationInput" Grid.Column="1" HorizontalAlignment="Stretch"
-                              IsEnabled="{Binding SdrSsbSuppressionEnabled}"
-                              SelectedIndex="{Binding SdrSsbMinimumSeparationIndex, Mode=TwoWay}">
-                        <ComboBoxItem Content="{DynamicResource SsbMinimumSeparationAuto}" />
-                        <ComboBoxItem Content="1000 Hz" />
-                        <ComboBoxItem Content="1500 Hz" />
-                        <ComboBoxItem Content="2000 Hz" />
-                        <ComboBoxItem Content="2500 Hz" />
-                        <ComboBoxItem Content="3000 Hz" />
-                    </ComboBox>
-                </Grid>
-                <TextBlock Text="{DynamicResource SsbMinimumSeparationHint}" TextWrapping="Wrap" Classes="settings-hint" />
-            </StackPanel>
-            <TextBlock Text="{DynamicResource SsbDiagnosticsTitle}" Classes="section-title" />
-            <CheckBox x:Name="SdrSsbDiagnosticsCheckBox" Content="{DynamicResource SsbDiagnosticsEnabled}"
-                      IsChecked="{Binding SdrSsbDiagnosticsEnabled, Mode=TwoWay}" />
-            <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                <TextBlock Text="{DynamicResource SsbDiagnosticView}" VerticalAlignment="Center" />
-                <ComboBox x:Name="SdrSsbDiagnosticViewInput" Grid.Column="1" SelectedIndex="{Binding SdrSsbDiagnosticViewIndex, Mode=TwoWay}">
-                    <ComboBoxItem Content="{DynamicResource SsbDiagnosticSpectrum}" />
-                    <ComboBoxItem Content="{DynamicResource SsbDiagnosticGradient}" />
-                    <ComboBoxItem Content="{DynamicResource SsbDiagnosticMatch}" />
-                </ComboBox>
-            </Grid>
-            <TextBlock Text="{DynamicResource SsbDiagnosticCurves}" Classes="settings-hint" />
-            <WrapPanel>
-                <CheckBox Content="{DynamicResource SsbLayerLiveFft}" IsChecked="{Binding SdrSsbLayers.LiveFft, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerAggregated}" IsChecked="{Binding SdrSsbLayers.Aggregated, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerSmoothed}" IsChecked="{Binding SdrSsbLayers.Smoothed, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerMatchScore}" IsChecked="{Binding SdrSsbLayers.MatchScore, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerLeakage}" IsChecked="{Binding SdrSsbLayers.Leakage, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerEdgeScore}" IsChecked="{Binding SdrSsbLayers.EdgeScore, Mode=TwoWay}" />
-            </WrapPanel>
-            <TextBlock Text="{DynamicResource SsbSensitivityDiagnosticCurves}" Classes="settings-hint" />
-            <WrapPanel>
-                <CheckBox Content="{DynamicResource SsbLayerLevelScore}" IsChecked="{Binding SdrSsbLayers.LevelScore, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerEffectiveLevelScore}" IsChecked="{Binding SdrSsbLayers.EffectiveLevelScore, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerShapeConfidence}" IsChecked="{Binding SdrSsbLayers.ShapeConfidence, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerOnsetScore}" IsChecked="{Binding SdrSsbLayers.OnsetScore, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerOccupiedScore}" IsChecked="{Binding SdrSsbLayers.OccupiedScore, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerAsymmetryScore}" IsChecked="{Binding SdrSsbLayers.AsymmetryScore, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerTrendScore}" IsChecked="{Binding SdrSsbLayers.TrendScore, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerReturnScore}" IsChecked="{Binding SdrSsbLayers.ReturnScore, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerBaselineMatchScore}" IsChecked="{Binding SdrSsbLayers.BaselineMatchScore, Mode=TwoWay}" />
-            </WrapPanel>
-            <TextBlock Text="{DynamicResource SsbTemporalSection}" Classes="settings-hint" />
-            <WrapPanel>
-                <CheckBox Content="{DynamicResource SsbLayerTemporalScore}" IsChecked="{Binding SdrSsbLayers.TemporalScore, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerTemporalPeakScore}" IsChecked="{Binding SdrSsbLayers.TemporalPeakScore, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerTemporalConfidence}" IsChecked="{Binding SdrSsbLayers.TemporalConfidence, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerTemporalFrequencyStability}" IsChecked="{Binding SdrSsbLayers.TemporalFrequencyStability, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerTemporalMatchScore}" IsChecked="{Binding SdrSsbLayers.TemporalMatchScore, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerTemporalConfirmations}" IsChecked="{Binding SdrSsbLayers.TemporalConfirmations, Mode=TwoWay}" />
-            </WrapPanel>
-            <WrapPanel>
-                <CheckBox Content="{DynamicResource SsbLayerTemporalCandidates}" IsChecked="{Binding SdrSsbLayers.TemporalCandidates, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerTemporalRejected}" IsChecked="{Binding SdrSsbLayers.TemporalRejected, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerTemporalAccepted}" IsChecked="{Binding SdrSsbLayers.TemporalAccepted, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerTemporalDetections}" IsChecked="{Binding SdrSsbLayers.TemporalDetections, Mode=TwoWay}" />
-            </WrapPanel>
-            <TextBlock Text="{DynamicResource SsbDiagnosticCandidates}" Classes="settings-hint" />
-            <WrapPanel>
-                <CheckBox Content="{DynamicResource SsbLayerAccepted}" IsChecked="{Binding SdrSsbLayers.Accepted, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerBeforeSelection}" IsChecked="{Binding SdrSsbLayers.BeforeSelection, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerClassificationRejected}" IsChecked="{Binding SdrSsbLayers.ClassificationRejected, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerNmsRejected}" IsChecked="{Binding SdrSsbLayers.NmsRejected, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerStabilizationBlocked}" IsChecked="{Binding SdrSsbLayers.StabilizationBlocked, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerTracks}" IsChecked="{Binding SdrSsbLayers.Tracks, Mode=TwoWay}" />
-            </WrapPanel>
-            <TextBlock Text="{DynamicResource SsbDiagnosticExtras}" Classes="settings-hint" />
-            <WrapPanel>
-                <CheckBox Content="{DynamicResource SsbLayerRegions}" IsChecked="{Binding SdrSsbLayers.Regions, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerTooltip}" IsChecked="{Binding SdrSsbLayers.Tooltip, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerLegend}" IsChecked="{Binding SdrSsbLayers.Legend, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerNoiseFloor}" IsChecked="{Binding SdrSsbLayers.NoiseFloor, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerEnergyRegions}" IsChecked="{Binding SdrSsbLayers.EnergyRegions, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerNoiseRelativeEdgeContrast}" IsChecked="{Binding SdrSsbLayers.NoiseRelativeEdgeContrast, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerContextualMatchScore}" IsChecked="{Binding SdrSsbLayers.ContextualMatchScore, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerContextualCandidates}" IsChecked="{Binding SdrSsbLayers.ContextualCandidates, Mode=TwoWay}" />
-                <CheckBox Content="{DynamicResource SsbLayerContextualAccepted}" IsChecked="{Binding SdrSsbLayers.ContextualAccepted, Mode=TwoWay}" />
-            </WrapPanel>
-            <WrapPanel>
-                <Button Content="{DynamicResource SsbRecord}" Click="OnRecordSsbSpectrum" Margin="0,0,8,0" />
-                <Button Content="{DynamicResource SsbFreeze}" Click="OnFreezeSsbDiagnostics" IsVisible="{Binding !SdrSsbDiagnosticFrozen}" Margin="0,0,8,0" />
-                <Button Content="{DynamicResource SsbResume}" Click="OnFreezeSsbDiagnostics" IsVisible="{Binding SdrSsbDiagnosticFrozen}" Margin="0,0,8,0" />
-                <Button Content="{DynamicResource SsbExport}" Click="OnExportSsbSnapshot" />
-            </WrapPanel>
-            <Button x:Name="SdrSsbRestoreDefaultsButton" Content="{DynamicResource SsbRestoreDefaults}" Click="OnRestoreSsbDefaults" />
-            <TextBlock Text="{Binding SdrSsbCaptureStatus}" TextWrapping="Wrap" />
-            <Border Background="#101923" BorderBrush="#40515D" BorderThickness="1"
-                    CornerRadius="6" Padding="12">
-                <StackPanel Spacing="4">
-                    <TextBlock Text="Diagnostyka wodospadu" Classes="section-title" />
-                    <TextBlock Text="{Binding SdrWaterfallVisible, StringFormat='Widoczność: {0}'}" />
-                    <TextBlock Text="{Binding SdrLastValidFrameAgeText, StringFormat='Czas od ostatniej prawidłowej ramki: {0}'}" />
-                    <TextBlock Text="{Binding SdrViewportCoverageText, StringFormat='Pokrycie viewportu: {0}'}" />
-                    <TextBlock Text="{Binding SdrNoiseDbText, StringFormat='Szacowany poziom szumu: {0}'}" />
-                    <TextBlock Text="{Binding SdrPaletteMinimumText, StringFormat='Minimum palety: {0}'}" />
-                    <TextBlock Text="{Binding SdrPaletteMaximumText, StringFormat='Maksimum palety: {0}'}" />
-                    <TextBlock Text="{Binding SdrDynamicRangeText, StringFormat='Zakres dynamiczny: {0}'}" />
-                    <TextBlock Text="{Binding SdrVisibilityChanges, StringFormat='Zmiany widoczności: {0}'}" />
-                    <TextBlock Text="{Binding SdrLastHideReason, StringFormat='Ostatnia przyczyna ukrycia: {0}'}" />
-                </StackPanel>
-            </Border>
+            <Border Height="1" Background="#40515D" Margin="0,2,0,4" />
+            <TabControl Margin="0,8,0,0">
+                <TabItem Header="{DynamicResource SsbClassificationTab}"
+                         IsEnabled="{Binding SdrSsbDetectionEnabled}">
+                    <StackPanel Spacing="8" Margin="0,12,0,0">
+                        <Expander IsExpanded="True">
+                            <Expander.Header>
+                                <TextBlock Text="{DynamicResource SsbGeneralSection}" FontWeight="SemiBold" />
+                            </Expander.Header>
+                            <StackPanel Spacing="6">
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                                    <StackPanel>
+                                        <TextBlock Text="{DynamicResource SsbSensitivityPreset}" />
+                                        <TextBlock Text="{Binding SdrSsbSensitivityPresetDescription}"
+                                                   Classes="settings-hint" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ComboBox x:Name="SdrSsbSensitivityPresetInput" Grid.Column="1"
+                                              SelectedIndex="{Binding SdrSsbSensitivityPresetIndex, Mode=TwoWay}">
+                                        <ComboBoxItem Content="{DynamicResource SsbSensitivityPresetSelective}" />
+                                        <ComboBoxItem Content="{DynamicResource SsbSensitivityPresetBalanced}" />
+                                        <ComboBoxItem Content="{DynamicResource SsbSensitivityPresetHigh}" />
+                                        <ComboBoxItem Content="{DynamicResource SsbSensitivityPresetDx}" />
+                                        <ComboBoxItem Content="{DynamicResource SsbSensitivityPresetCustom}" />
+                                    </ComboBox>
+                                </Grid>
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                                    <StackPanel>
+                                        <TextBlock Text="{DynamicResource SsbDetectionSensitivity}" />
+                                        <TextBlock Text="{DynamicResource SsbDetectionSensitivityHint}" Classes="settings-hint" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <NumericUpDown Grid.Column="1" Minimum="0" Maximum="100" Increment="1" FormatString="0"
+                                                   Value="{Binding SdrSsbDetectionSensitivity, Mode=TwoWay}" />
+                                </Grid>
+                            </StackPanel>
+                        </Expander>
+
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbSpectrumPreparationSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="6">
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                                    <StackPanel><TextBlock Text="{DynamicResource SsbAggregation}" /><TextBlock Text="{DynamicResource SsbAggregationHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel>
+                                    <ComboBox Grid.Column="1" SelectedIndex="{Binding SdrSsbAggregationIndex, Mode=TwoWay}">
+                                        <ComboBoxItem Content="{DynamicResource SsbMedian}" /><ComboBoxItem Content="P70" /><ComboBoxItem Content="P75" /><ComboBoxItem Content="P80" /><ComboBoxItem Content="P90" /><ComboBoxItem Content="{DynamicResource SsbMeanPower}" />
+                                    </ComboBox>
+                                </Grid>
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                                    <StackPanel><TextBlock Text="{DynamicResource SsbHistorySeconds}" /><TextBlock Text="{DynamicResource SsbHistoryHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel>
+                                    <NumericUpDown Grid.Column="1" Minimum="0.5" Maximum="5" Increment="0.5" FormatString="0.0" Value="{Binding SdrSsbHistorySeconds, Mode=TwoWay}" />
+                                </Grid>
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                                    <StackPanel><TextBlock Text="{DynamicResource SsbSmoothingWidth}" /><TextBlock Text="{DynamicResource SsbSmoothingWidthHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel>
+                                    <NumericUpDown Grid.Column="1" Minimum="50" Maximum="800" Increment="50" FormatString="0" Value="{Binding SdrSsbSmoothingHz, Mode=TwoWay}" />
+                                </Grid>
+                            </StackPanel>
+                        </Expander>
+
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbBasicShapeSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="{DynamicResource SsbBasicShapeHint}" Classes="settings-hint" TextWrapping="Wrap" />
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><StackPanel><TextBlock Text="{DynamicResource SsbNominalMinimumWidth}" /><TextBlock Text="{DynamicResource SsbNominalMinimumWidthHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel><NumericUpDown Grid.Column="1" Minimum="2000" Maximum="3500" Increment="100" FormatString="0" Value="{Binding SdrSsbMinimumBandwidthHz, Mode=TwoWay}" /></Grid>
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><StackPanel><TextBlock Text="{DynamicResource SsbNominalMaximumWidth}" /><TextBlock Text="{DynamicResource SsbNominalMaximumWidthHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel><NumericUpDown Grid.Column="1" Minimum="2500" Maximum="4000" Increment="100" FormatString="0" Value="{Binding SdrSsbMaximumBandwidthHz, Mode=TwoWay}" /></Grid>
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><StackPanel><TextBlock Text="{DynamicResource SsbEdgeProminence}" /><TextBlock Text="{DynamicResource SsbEdgeProminenceHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel><NumericUpDown Grid.Column="1" Minimum="0.5" Maximum="12" Increment="0.5" FormatString="0.0" Value="{Binding SdrSsbMinimumEdgeProminenceDb, Mode=TwoWay}" /></Grid>
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><StackPanel><TextBlock Text="{DynamicResource SsbRequiredAsymmetry}" /><TextBlock Text="{DynamicResource SsbRequiredAsymmetryHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel><NumericUpDown Grid.Column="1" Minimum="0" Maximum="12" Increment="0.5" FormatString="0.0" Value="{Binding SdrSsbRequiredAsymmetryDb, Mode=TwoWay}" /></Grid>
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><StackPanel><TextBlock Text="{DynamicResource SsbLeakageTolerance}" /><TextBlock Text="{DynamicResource SsbLeakageToleranceHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel><NumericUpDown Grid.Column="1" Minimum="0" Maximum="100" Increment="5" FormatString="0" Value="{Binding SdrSsbLeakageTolerancePercent, Mode=TwoWay}" /></Grid>
+                            </StackPanel>
+                        </Expander>
+
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbAdjacentEmissionSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="6">
+                                <CheckBox Content="{DynamicResource SsbAdjacentEmissionDetectionEnabled}" IsChecked="{Binding SdrSsbAdjacentEmissionDetectionEnabled, Mode=TwoWay}" />
+                                <TextBlock Text="{DynamicResource SsbAdjacentEmissionHint}" Classes="settings-hint" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Expander>
+
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbExperimentalSensitivitySection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="6">
+                                <CheckBox Content="{DynamicResource SsbExperimentalSensitivityEnabled}" IsChecked="{Binding SdrSsbExperimentalSensitivityEnabled, Mode=TwoWay}" />
+                                <TextBlock Text="{DynamicResource SsbExperimentalSensitivityInactiveHint}" Classes="settings-hint" TextWrapping="Wrap" />
+                                <StackPanel Spacing="3" IsEnabled="{Binding SdrSsbExperimentalSensitivityEnabled}">
+                                    <Grid ColumnDefinitions="*,60" ColumnSpacing="8"><StackPanel><TextBlock Text="{DynamicResource SsbLevelExponent}" TextWrapping="Wrap" /><TextBlock Text="{DynamicResource SsbLevelExponentHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel><TextBlock Grid.Column="1" Text="{Binding SdrSsbLevelExponent}" TextAlignment="Right" /></Grid>
+                                    <Slider Minimum="0.25" Maximum="1" TickFrequency="0.05" IsSnapToTickEnabled="True" SmallChange="0.05" LargeChange="0.05" Value="{Binding SdrSsbLevelExponent, Mode=TwoWay}" />
+                                    <Grid ColumnDefinitions="*,60" ColumnSpacing="8"><StackPanel><TextBlock Text="{DynamicResource SsbMinimumMatchScore}" TextWrapping="Wrap" /><TextBlock Text="{DynamicResource SsbMinimumMatchScoreHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel><TextBlock Grid.Column="1" Text="{Binding SdrSsbMinimumMatchScore}" TextAlignment="Right" /></Grid>
+                                    <Slider Minimum="0.05" Maximum="0.22" TickFrequency="0.01" IsSnapToTickEnabled="True" SmallChange="0.01" LargeChange="0.01" Value="{Binding SdrSsbMinimumMatchScore, Mode=TwoWay}" />
+                                    <TextBlock Text="{DynamicResource SsbEffectiveMatchScoreThreshold}" Classes="settings-hint" />
+                                    <Grid ColumnDefinitions="*,60"><TextBlock Text="{DynamicResource SsbBasicEffectiveMatchScoreThreshold}" /><TextBlock Grid.Column="1" Text="{Binding SdrSsbEffectiveBasicMatchScoreThreshold}" TextAlignment="Right" /></Grid>
+                                    <Grid ColumnDefinitions="*,60"><TextBlock Text="{DynamicResource SsbContextualEffectiveMatchScoreThreshold}" /><TextBlock Grid.Column="1" Text="{Binding SdrSsbEffectiveContextualMatchScoreThreshold}" TextAlignment="Right" /></Grid>
+                                </StackPanel>
+                                <Button Content="{DynamicResource SsbExperimentalSensitivityRestoreDefaults}" Click="OnRestoreSsbExperimentalSensitivityDefaults" />
+                            </StackPanel>
+                        </Expander>
+
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbSelectionSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="6">
+                                <CheckBox Content="{DynamicResource SsbSuppressionEnabled}" IsChecked="{Binding SdrSsbSuppressionEnabled, Mode=TwoWay}" />
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                                    <StackPanel><TextBlock Text="{DynamicResource SsbMinimumSeparation}" /><TextBlock Text="{DynamicResource SsbMinimumSeparationHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel>
+                                    <ComboBox Grid.Column="1" IsEnabled="{Binding SdrSsbSuppressionEnabled}" SelectedIndex="{Binding SdrSsbMinimumSeparationIndex, Mode=TwoWay}">
+                                        <ComboBoxItem Content="{DynamicResource SsbMinimumSeparationAuto}" /><ComboBoxItem Content="1000 Hz" /><ComboBoxItem Content="1500 Hz" /><ComboBoxItem Content="2000 Hz" /><ComboBoxItem Content="2500 Hz" /><ComboBoxItem Content="3000 Hz" />
+                                    </ComboBox>
+                                </Grid>
+                            </StackPanel>
+                        </Expander>
+
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbTrackingSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="6">
+                                <CheckBox Content="{DynamicResource SsbDirectionalTrackingEnabled}" IsChecked="{Binding SdrSsbDirectionalTrackingEnabled, Mode=TwoWay}" />
+                                <Grid ColumnDefinitions="*,60" ColumnSpacing="8" IsEnabled="{Binding SdrSsbDirectionalTrackingEnabled}">
+                                    <StackPanel><TextBlock Text="{DynamicResource SsbDirectionalTrackingStrength}" /><TextBlock Text="{DynamicResource SsbDirectionalTrackingStrengthHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel>
+                                    <TextBlock Grid.Column="1" Text="{Binding SdrSsbDirectionalTrackingStrength}" TextAlignment="Right" />
+                                </Grid>
+                                <Slider Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True" SmallChange="5" LargeChange="5" Value="{Binding SdrSsbDirectionalTrackingStrength, Mode=TwoWay}" IsEnabled="{Binding SdrSsbDirectionalTrackingEnabled}" />
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><StackPanel><TextBlock Text="{DynamicResource SsbHoldSeconds}" /><TextBlock Text="{DynamicResource SsbHoldHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel><NumericUpDown Grid.Column="1" Minimum="1" Maximum="15" Increment="1" FormatString="0.0" Value="{Binding SdrSsbHoldSeconds, Mode=TwoWay}" /></Grid>
+                            </StackPanel>
+                        </Expander>
+
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbTemporalSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="6">
+                                <TextBlock Text="{DynamicResource SsbTemporalModuleHint}" Classes="settings-hint" TextWrapping="Wrap" />
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                                    <StackPanel>
+                                        <TextBlock Text="{DynamicResource SsbTemporalPreset}" />
+                                        <TextBlock Text="{Binding SdrSsbTemporalPresetDescription}"
+                                                   Classes="settings-hint" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <ComboBox x:Name="SdrSsbTemporalPresetInput" Grid.Column="1"
+                                              SelectedIndex="{Binding SdrSsbTemporalPresetIndex, Mode=TwoWay}">
+                                        <ComboBoxItem Content="{DynamicResource SsbTemporalPresetSelective}" />
+                                        <ComboBoxItem Content="{DynamicResource SsbTemporalPresetBalanced}" />
+                                        <ComboBoxItem Content="{DynamicResource SsbTemporalPresetWeak}" />
+                                        <ComboBoxItem Content="{DynamicResource SsbTemporalPresetExperimental}" />
+                                        <ComboBoxItem Content="{DynamicResource SsbSensitivityPresetCustom}" />
+                                    </ComboBox>
+                                </Grid>
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                                    <TextBlock Text="{DynamicResource SsbTemporalMode}" /><ComboBox Grid.Column="1" SelectedIndex="{Binding SdrSsbTemporalModeIndex, Mode=TwoWay}">
+                                        <ComboBoxItem Content="{DynamicResource SsbTemporalDisabled}" /><ComboBoxItem Content="{DynamicResource SsbTemporalDiagnosticsOnly}" /><ComboBoxItem Content="{DynamicResource SsbTemporalAdditionalDetections}" />
+                                    </ComboBox>
+                                </Grid>
+                                <StackPanel Spacing="4" IsEnabled="{Binding SdrSsbTemporalEnabled}">
+                                    <TextBlock Text="{DynamicResource SsbTemporalDataSection}" FontWeight="SemiBold" />
+                                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><TextBlock Text="{DynamicResource SsbTemporalHistory}" /><NumericUpDown Grid.Column="1" Minimum="1" Maximum="10" Increment="0.5" FormatString="0.0" Value="{Binding SdrSsbTemporalHistorySeconds, Mode=TwoWay}" /></Grid>
+                                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><TextBlock Text="{DynamicResource SsbTemporalSampleRate}" /><NumericUpDown Grid.Column="1" Minimum="5" Maximum="20" Increment="1" FormatString="0" Value="{Binding SdrSsbTemporalSampleRateHz, Mode=TwoWay}" /></Grid>
+                                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><TextBlock Text="{DynamicResource SsbTemporalResolution}" /><ComboBox Grid.Column="1" SelectedIndex="{Binding SdrSsbTemporalResolutionIndex, Mode=TwoWay}"><ComboBoxItem Content="{DynamicResource SsbTemporalResolutionNative}" /><ComboBoxItem Content="≈ 50 Hz" /><ComboBoxItem Content="≈ 100 Hz" /></ComboBox></Grid>
+                                    <TextBlock Text="{DynamicResource SsbTemporalSubwindowSection}" FontWeight="SemiBold" />
+                                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><TextBlock Text="{DynamicResource SsbTemporalWindow}" /><NumericUpDown Grid.Column="1" Minimum="250" Maximum="1000" Increment="250" FormatString="0" Value="{Binding SdrSsbTemporalWindowMilliseconds, Mode=TwoWay}" /></Grid>
+                                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><TextBlock Text="{DynamicResource SsbTemporalOverlap}" /><NumericUpDown Grid.Column="1" Minimum="0" Maximum="90" Increment="25" FormatString="0" Value="{Binding SdrSsbTemporalOverlapPercent, Mode=TwoWay}" /></Grid>
+                                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><TextBlock Text="{DynamicResource SsbTemporalAggregation}" /><ComboBox Grid.Column="1" SelectedIndex="{Binding SdrSsbTemporalAggregationIndex, Mode=TwoWay}"><ComboBoxItem Content="{DynamicResource SsbMedian}" /><ComboBoxItem Content="P70" /><ComboBoxItem Content="P75" /><ComboBoxItem Content="P80" /><ComboBoxItem Content="P90" /><ComboBoxItem Content="{DynamicResource SsbMeanPower}" /></ComboBox></Grid>
+                                    <TextBlock Text="{DynamicResource SsbTemporalAcceptanceSection}" FontWeight="SemiBold" />
+                                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><TextBlock Text="{DynamicResource SsbTemporalFrequencyTolerance}" /><NumericUpDown Grid.Column="1" Minimum="100" Maximum="500" Increment="50" FormatString="0" Value="{Binding SdrSsbTemporalFrequencyToleranceHz, Mode=TwoWay}" /></Grid>
+                                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><TextBlock Text="{DynamicResource SsbTemporalConfirmations}" /><NumericUpDown Grid.Column="1" Minimum="2" Maximum="10" Increment="1" FormatString="0" Value="{Binding SdrSsbTemporalMinimumConfirmations, Mode=TwoWay}" /></Grid>
+                                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><TextBlock Text="{DynamicResource SsbTemporalConfidence}" /><NumericUpDown Grid.Column="1" Minimum="0.4" Maximum="0.95" Increment="0.05" FormatString="0.00" Value="{Binding SdrSsbTemporalMinimumConfidence, Mode=TwoWay}" /></Grid>
+                                </StackPanel>
+                                <TextBlock Text="{DynamicResource SsbTemporalHint}" TextWrapping="Wrap" Classes="settings-hint" />
+                                <TextBlock Text="{Binding SdrSsbTemporalStatisticsText}" TextWrapping="Wrap" Classes="settings-hint" />
+                                <Button Content="{DynamicResource SsbTemporalRestoreDefaults}" Click="OnRestoreSsbTemporalDefaults" />
+                            </StackPanel>
+                        </Expander>
+
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbTuningSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="6">
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><StackPanel><TextBlock Text="{DynamicResource SsbCarrierOffset}" /><TextBlock Text="{DynamicResource SsbCarrierOffsetHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel><NumericUpDown Grid.Column="1" Minimum="0" Maximum="1000" Increment="25" FormatString="0" Value="{Binding SdrSsbCarrierOffsetHz, Mode=TwoWay}" /></Grid>
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><StackPanel><TextBlock Text="{DynamicResource SsbFrequencyRaster}" /><TextBlock Text="{DynamicResource SsbFrequencyRasterHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel><ComboBox Grid.Column="1" SelectedIndex="{Binding SdrSsbFrequencyRasterIndex, Mode=TwoWay}"><ComboBoxItem Content="50 Hz" /><ComboBoxItem Content="100 Hz" /><ComboBoxItem Content="200 Hz" /><ComboBoxItem Content="500 Hz" /><ComboBoxItem Content="1000 Hz" /></ComboBox></Grid>
+                            </StackPanel>
+                        </Expander>
+                        <Button Content="{DynamicResource SsbRestoreDefaults}" Click="OnRestoreSsbDefaults" />
+                    </StackPanel>
+                </TabItem>
+
+                <TabItem Header="{DynamicResource SsbDiagnosticsTab}">
+                    <StackPanel Spacing="8" Margin="0,12,0,0">
+                        <Expander IsExpanded="True">
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbDiagnosticGeneralSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="6">
+                                <CheckBox Content="{DynamicResource SsbDiagnosticsEnabled}" IsChecked="{Binding SdrSsbDiagnosticsEnabled, Mode=TwoWay}" />
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><TextBlock Text="{DynamicResource SsbDiagnosticView}" /><ComboBox Grid.Column="1" SelectedIndex="{Binding SdrSsbDiagnosticViewIndex, Mode=TwoWay}"><ComboBoxItem Content="{DynamicResource SsbDiagnosticSpectrum}" /><ComboBoxItem Content="{DynamicResource SsbDiagnosticGradient}" /><ComboBoxItem Content="{DynamicResource SsbDiagnosticMatch}" /></ComboBox></Grid>
+                                <TextBlock Text="{DynamicResource SsbDiagnosticViewHint}" Classes="settings-hint" TextWrapping="Wrap" />
+                                <Grid ColumnDefinitions="*,180" ColumnSpacing="12"><TextBlock Text="{DynamicResource SsbDiagnosticPreset}" /><ComboBox Grid.Column="1" SelectionChanged="OnSsbDiagnosticPresetChanged"><ComboBoxItem Content="{DynamicResource SsbPresetBasic}" /><ComboBoxItem Content="{DynamicResource SsbPresetEdge}" /><ComboBoxItem Content="{DynamicResource SsbPresetWeak}" /><ComboBoxItem Content="{DynamicResource SsbPresetAdjacent}" /><ComboBoxItem Content="{DynamicResource SsbPresetSelection}" /><ComboBoxItem Content="{DynamicResource SsbPresetTracking}" /><ComboBoxItem Content="{DynamicResource SsbPresetTemporal}" /><ComboBoxItem Content="{DynamicResource SsbPresetNone}" /></ComboBox></Grid>
+                                <CheckBox Content="{DynamicResource SsbLayerTooltip}" IsChecked="{Binding SdrSsbLayers.Tooltip, Mode=TwoWay}" />
+                                <CheckBox Content="{DynamicResource SsbLayerLegend}" IsChecked="{Binding SdrSsbLayers.Legend, Mode=TwoWay}" />
+                            </StackPanel>
+                        </Expander>
+
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbDiagnosticSpectrumSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="4"><WrapPanel><Button Content="{DynamicResource SsbLayerEnableAll}" Click="OnEnableSpectrumLayers" Margin="0,0,6,4" /><Button Content="{DynamicResource SsbLayerDisableAll}" Click="OnDisableSpectrumLayers" Margin="0,0,6,4" /></WrapPanel>
+                                <CheckBox Content="{DynamicResource SsbLayerLiveFft}" IsChecked="{Binding SdrSsbLayers.LiveFft, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerAggregated}" IsChecked="{Binding SdrSsbLayers.Aggregated, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerSmoothed}" IsChecked="{Binding SdrSsbLayers.Smoothed, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerNoiseFloor}" IsChecked="{Binding SdrSsbLayers.NoiseFloor, Mode=TwoWay}" />
+                            </StackPanel>
+                        </Expander>
+
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbDiagnosticShapeSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="4"><WrapPanel><Button Content="{DynamicResource SsbLayerEnableAll}" Click="OnEnableShapeLayers" Margin="0,0,6,4" /><Button Content="{DynamicResource SsbLayerDisableAll}" Click="OnDisableShapeLayers" Margin="0,0,6,4" /></WrapPanel>
+                                <CheckBox Content="{DynamicResource SsbLayerEdgeScore}" IsChecked="{Binding SdrSsbLayers.EdgeScore, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerOnsetScore}" IsChecked="{Binding SdrSsbLayers.OnsetScore, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerOccupiedScore}" IsChecked="{Binding SdrSsbLayers.OccupiedScore, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerAsymmetryScore}" IsChecked="{Binding SdrSsbLayers.AsymmetryScore, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerTrendScore}" IsChecked="{Binding SdrSsbLayers.TrendScore, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerReturnScore}" IsChecked="{Binding SdrSsbLayers.ReturnScore, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerLeakage}" IsChecked="{Binding SdrSsbLayers.Leakage, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerShapeConfidence}" IsChecked="{Binding SdrSsbLayers.ShapeConfidence, Mode=TwoWay}" />
+                            </StackPanel>
+                        </Expander>
+
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbDiagnosticScoreSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="4"><WrapPanel><Button Content="{DynamicResource SsbLayerEnableAll}" Click="OnEnableScoreLayers" Margin="0,0,6,4" /><Button Content="{DynamicResource SsbLayerDisableAll}" Click="OnDisableScoreLayers" Margin="0,0,6,4" /></WrapPanel><CheckBox Content="{DynamicResource SsbLayerLevelScore}" IsChecked="{Binding SdrSsbLayers.LevelScore, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerEffectiveLevelScore}" IsChecked="{Binding SdrSsbLayers.EffectiveLevelScore, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerBaselineMatchScore}" IsChecked="{Binding SdrSsbLayers.BaselineMatchScore, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerMatchScore}" IsChecked="{Binding SdrSsbLayers.MatchScore, Mode=TwoWay}" /></StackPanel>
+                        </Expander>
+
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbDiagnosticContextSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="4"><WrapPanel><Button Content="{DynamicResource SsbLayerEnableAll}" Click="OnEnableContextLayers" Margin="0,0,6,4" /><Button Content="{DynamicResource SsbLayerDisableAll}" Click="OnDisableContextLayers" Margin="0,0,6,4" /></WrapPanel><CheckBox Content="{DynamicResource SsbLayerEnergyRegions}" IsChecked="{Binding SdrSsbLayers.EnergyRegions, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerNoiseRelativeEdgeContrast}" IsChecked="{Binding SdrSsbLayers.NoiseRelativeEdgeContrast, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerContextualMatchScore}" IsChecked="{Binding SdrSsbLayers.ContextualMatchScore, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerContextualCandidates}" IsChecked="{Binding SdrSsbLayers.ContextualCandidates, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerContextualAccepted}" IsChecked="{Binding SdrSsbLayers.ContextualAccepted, Mode=TwoWay}" /></StackPanel>
+                        </Expander>
+
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbDiagnosticSelectionSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="4"><WrapPanel><Button Content="{DynamicResource SsbLayerEnableAll}" Click="OnEnableSelectionLayers" Margin="0,0,6,4" /><Button Content="{DynamicResource SsbLayerDisableAll}" Click="OnDisableSelectionLayers" Margin="0,0,6,4" /></WrapPanel><CheckBox Content="{DynamicResource SsbLayerBeforeSelection}" IsChecked="{Binding SdrSsbLayers.BeforeSelection, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerClassificationRejected}" IsChecked="{Binding SdrSsbLayers.ClassificationRejected, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerNmsRejected}" IsChecked="{Binding SdrSsbLayers.NmsRejected, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerAccepted}" IsChecked="{Binding SdrSsbLayers.Accepted, Mode=TwoWay}" /></StackPanel>
+                        </Expander>
+
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbDiagnosticTrackingSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="4"><WrapPanel><Button Content="{DynamicResource SsbLayerEnableAll}" Click="OnEnableTrackingLayers" Margin="0,0,6,4" /><Button Content="{DynamicResource SsbLayerDisableAll}" Click="OnDisableTrackingLayers" Margin="0,0,6,4" /></WrapPanel><CheckBox Content="{DynamicResource SsbLayerStabilizationBlocked}" IsChecked="{Binding SdrSsbLayers.StabilizationBlocked, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerTracks}" IsChecked="{Binding SdrSsbLayers.Tracks, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerRegions}" IsChecked="{Binding SdrSsbLayers.Regions, Mode=TwoWay}" /></StackPanel>
+                        </Expander>
+
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbDiagnosticTemporalSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="{DynamicResource SsbTemporalMetricsSection}" FontWeight="SemiBold" /><WrapPanel><Button Content="{DynamicResource SsbLayerEnableAll}" Click="OnEnableTemporalMetricsLayers" Margin="0,0,6,4" /><Button Content="{DynamicResource SsbLayerDisableAll}" Click="OnDisableTemporalMetricsLayers" Margin="0,0,6,4" /></WrapPanel>
+                                <CheckBox Content="{DynamicResource SsbLayerTemporalScore}" IsChecked="{Binding SdrSsbLayers.TemporalScore, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerTemporalPeakScore}" IsChecked="{Binding SdrSsbLayers.TemporalPeakScore, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerTemporalConfidence}" IsChecked="{Binding SdrSsbLayers.TemporalConfidence, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerTemporalFrequencyStability}" IsChecked="{Binding SdrSsbLayers.TemporalFrequencyStability, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerTemporalMatchScore}" IsChecked="{Binding SdrSsbLayers.TemporalMatchScore, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerTemporalConfirmations}" IsChecked="{Binding SdrSsbLayers.TemporalConfirmations, Mode=TwoWay}" />
+                                <TextBlock Text="{DynamicResource SsbTemporalResultsSection}" FontWeight="SemiBold" /><WrapPanel><Button Content="{DynamicResource SsbLayerEnableAll}" Click="OnEnableTemporalResultsLayers" Margin="0,0,6,4" /><Button Content="{DynamicResource SsbLayerDisableAll}" Click="OnDisableTemporalResultsLayers" Margin="0,0,6,4" /></WrapPanel>
+                                <CheckBox Content="{DynamicResource SsbLayerTemporalCandidates}" IsChecked="{Binding SdrSsbLayers.TemporalCandidates, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerTemporalRejected}" IsChecked="{Binding SdrSsbLayers.TemporalRejected, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerTemporalAccepted}" IsChecked="{Binding SdrSsbLayers.TemporalAccepted, Mode=TwoWay}" /><CheckBox Content="{DynamicResource SsbLayerTemporalDetections}" IsChecked="{Binding SdrSsbLayers.TemporalDetections, Mode=TwoWay}" />
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </TabItem>
+
+                <TabItem Header="{DynamicResource SsbCaptureTab}">
+                    <StackPanel Spacing="8" Margin="0,12,0,0">
+                        <Expander IsExpanded="True">
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbCaptureSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="8">
+                                <WrapPanel><Button Content="{DynamicResource SsbRecord}" Click="OnRecordSsbSpectrum" Margin="0,0,8,4" /><Button Content="{DynamicResource SsbFreeze}" Click="OnFreezeSsbDiagnostics" IsVisible="{Binding !SdrSsbDiagnosticFrozen}" Margin="0,0,8,4" /><Button Content="{DynamicResource SsbResume}" Click="OnFreezeSsbDiagnostics" IsVisible="{Binding SdrSsbDiagnosticFrozen}" Margin="0,0,8,4" /><Button Content="{DynamicResource SsbExport}" Click="OnExportSsbSnapshot" /></WrapPanel>
+                                <TextBlock Text="{Binding SdrSsbCaptureStatus}" TextWrapping="Wrap" Classes="settings-hint" />
+                            </StackPanel>
+                        </Expander>
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbTemporalInputStatistics}" FontWeight="SemiBold" /></Expander.Header>
+                            <TextBlock Text="{Binding SdrSsbTemporalStatisticsText}" TextWrapping="Wrap" />
+                        </Expander>
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbWaterfallStatsSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="4">
+                                <TextBlock Text="{Binding SdrWaterfallVisible, StringFormat='Widoczność: {0}'}" />
+                                <TextBlock Text="{Binding SdrLastValidFrameAgeText, StringFormat='Czas od ostatniej prawidłowej ramki: {0}'}" />
+                                <TextBlock Text="{Binding SdrViewportCoverageText, StringFormat='Pokrycie viewportu: {0}'}" />
+                                <TextBlock Text="{Binding SdrNoiseDbText, StringFormat='Szacowany poziom szumu: {0}'}" />
+                                <TextBlock Text="{Binding SdrPaletteMinimumText, StringFormat='Minimum palety: {0}'}" />
+                                <TextBlock Text="{Binding SdrPaletteMaximumText, StringFormat='Maksimum palety: {0}'}" />
+                                <TextBlock Text="{Binding SdrDynamicRangeText, StringFormat='Zakres dynamiczny: {0}'}" />
+                                <TextBlock Text="{Binding SdrVisibilityChanges, StringFormat='Zmiany widoczności: {0}'}" />
+                                <TextBlock Text="{Binding SdrLastHideReason, StringFormat='Ostatnia przyczyna ukrycia: {0}'}" />
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </TabItem>
+            </TabControl>
         </StackPanel>
-    </Border>
+        </Border>
+    </StackPanel>
 </UserControl>

@@ -16,6 +16,93 @@ internal enum SsbMode { Usb, Lsb }
 internal enum SsbTemporalMode { Disabled, DiagnosticsOnly, AdditionalDetections }
 internal enum SsbTemporalResolution { Native, Hz50, Hz100 }
 
+public sealed record SsbSensitivityPresetValues(
+    int DetectionSensitivity,
+    double MinimumEdgeProminenceDb,
+    double RequiredAsymmetryDb,
+    double LeakageTolerancePercent,
+    bool ExperimentalSensitivityEnabled,
+    double LevelExponent,
+    double MinimumMatchScore);
+
+public sealed record SsbTemporalPresetValues(
+    double HistorySeconds,
+    int WindowMilliseconds,
+    int OverlapPercent,
+    int SampleRateHz,
+    SsbAggregationMethod Aggregation,
+    int ResolutionIndex,
+    double FrequencyToleranceHz,
+    int MinimumIndependentConfirmations,
+    double MinimumConfidence);
+
+public static class SsbPresetCatalog
+{
+    private static readonly IReadOnlyList<SsbSensitivityPresetValues> SensitivityPresets =
+    [
+        new(25, 4, 3, 45, false, 1, 0.18),
+        new(50, 3, 2, 60, false, 1, 0.18),
+        new(80, 2.5, 1.5, 70, false, 1, 0.18),
+        new(100, 2, 1.5, 75, true, 0.75, 0.15)
+    ];
+
+    private static readonly IReadOnlyList<SsbTemporalPresetValues> TemporalPresets =
+    [
+        new(6, 750, 50, 20, SsbAggregationMethod.Percentile75, 2, 150, 4, 0.80),
+        new(5, 500, 50, 20, SsbAggregationMethod.Percentile75, 2, 200, 3, 0.65),
+        new(8, 500, 50, 20, SsbAggregationMethod.Percentile75, 2, 250, 3, 0.55),
+        new(8, 500, 50, 20, SsbAggregationMethod.Percentile75, 2, 250, 2, 0.45)
+    ];
+
+    public static IReadOnlyList<SsbSensitivityPresetValues> Sensitivity => SensitivityPresets;
+    public static IReadOnlyList<SsbTemporalPresetValues> Temporal => TemporalPresets;
+
+    public static int RecognizeSensitivity(
+        int detectionSensitivity, double minimumEdgeProminenceDb, double requiredAsymmetryDb,
+        double leakageTolerancePercent, bool experimentalSensitivityEnabled,
+        double levelExponent, double minimumMatchScore)
+    {
+        for (var i = 0; i < SensitivityPresets.Count; i++)
+        {
+            var preset = SensitivityPresets[i];
+            if (detectionSensitivity == preset.DetectionSensitivity
+                && DoubleEquals(minimumEdgeProminenceDb, preset.MinimumEdgeProminenceDb)
+                && DoubleEquals(requiredAsymmetryDb, preset.RequiredAsymmetryDb)
+                && DoubleEquals(leakageTolerancePercent, preset.LeakageTolerancePercent)
+                && experimentalSensitivityEnabled == preset.ExperimentalSensitivityEnabled
+                && DoubleEquals(levelExponent, preset.LevelExponent)
+                && DoubleEquals(minimumMatchScore, preset.MinimumMatchScore))
+                return i;
+        }
+        return 4;
+    }
+
+    public static int RecognizeTemporal(
+        double historySeconds, int windowMilliseconds, int overlapPercent, int sampleRateHz,
+        int aggregationIndex, int resolutionIndex, double frequencyToleranceHz,
+        int minimumIndependentConfirmations, double minimumConfidence)
+    {
+        for (var i = 0; i < TemporalPresets.Count; i++)
+        {
+            var preset = TemporalPresets[i];
+            if (DoubleEquals(historySeconds, preset.HistorySeconds)
+                && windowMilliseconds == preset.WindowMilliseconds
+                && overlapPercent == preset.OverlapPercent
+                && sampleRateHz == preset.SampleRateHz
+                && aggregationIndex == (int)preset.Aggregation
+                && resolutionIndex == preset.ResolutionIndex
+                && DoubleEquals(frequencyToleranceHz, preset.FrequencyToleranceHz)
+                && minimumIndependentConfirmations == preset.MinimumIndependentConfirmations
+                && DoubleEquals(minimumConfidence, preset.MinimumConfidence))
+                return i;
+        }
+        return 4;
+    }
+
+    private static bool DoubleEquals(double left, double right) =>
+        Math.Abs(left - right) <= 0.0001;
+}
+
 internal sealed record SsbTemporalOptions(
     SsbTemporalMode Mode = SsbTemporalMode.Disabled,
     double HistorySeconds = 5,

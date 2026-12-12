@@ -65,4 +65,109 @@ public sealed class SsbDiagnosticLayersViewModel : ObservableObject
     public bool TemporalRejected { get => Layers.TemporalRejected; set => Set(Layers with { TemporalRejected = value }); }
     public bool TemporalAccepted { get => Layers.TemporalAccepted; set => Set(Layers with { TemporalAccepted = value }); }
     public bool TemporalDetections { get => Layers.TemporalDetections; set => Set(Layers with { TemporalDetections = value }); }
+
+    internal void ApplyPreset(int preset)
+    {
+        SsbDiagnosticLayers next = preset switch
+        {
+            1 => Layers with
+            {
+                LiveFft = true, Aggregated = true, Smoothed = true, EdgeScore = true,
+                OnsetScore = true, OccupiedScore = true, AsymmetryScore = true,
+                TrendScore = true, ReturnScore = true, Leakage = true, ShapeConfidence = true,
+                MatchScore = false, Accepted = false, BeforeSelection = false,
+                ClassificationRejected = false, NmsRejected = false,
+                StabilizationBlocked = false, Tracks = false, Regions = false,
+                TemporalScore = false, TemporalPeakScore = false,
+                TemporalConfidence = false, TemporalFrequencyStability = false,
+                TemporalMatchScore = false, TemporalConfirmations = false,
+                TemporalCandidates = false, TemporalRejected = false,
+                TemporalAccepted = false, TemporalDetections = false
+            },
+            2 => Layers with
+            {
+                LiveFft = true, Aggregated = true, Smoothed = true, NoiseFloor = true,
+                MatchScore = true, LevelScore = true, EffectiveLevelScore = true,
+                BaselineMatchScore = true, ShapeConfidence = true,
+                BeforeSelection = true, ClassificationRejected = true
+            },
+            3 => Layers with
+            {
+                LiveFft = true, Smoothed = true, NoiseFloor = true,
+                EnergyRegions = true, NoiseRelativeEdgeContrast = true,
+                ContextualMatchScore = true, ContextualCandidates = true,
+                ContextualAccepted = true, Regions = true
+            },
+            4 => Layers with
+            {
+                LiveFft = true, Smoothed = true, BeforeSelection = true,
+                ClassificationRejected = true, NmsRejected = true, Accepted = true,
+                Regions = true
+            },
+            5 => Layers with
+            {
+                StabilizationBlocked = true, Tracks = true, Regions = true,
+                Accepted = true
+            },
+            6 => Layers with
+            {
+                TemporalScore = true, TemporalPeakScore = true,
+                TemporalConfidence = true, TemporalFrequencyStability = true,
+                TemporalMatchScore = true, TemporalConfirmations = true,
+                TemporalCandidates = true, TemporalRejected = true,
+                TemporalAccepted = true, TemporalDetections = true
+            },
+            7 => new SsbDiagnosticLayers(),
+            _ => Layers with
+            {
+                LiveFft = true, Aggregated = true, Smoothed = true,
+                NoiseFloor = true, MatchScore = true, Accepted = true,
+                BeforeSelection = true, ClassificationRejected = true,
+                NmsRejected = true
+            }
+        };
+
+        if (preset == 7)
+            next = new SsbDiagnosticLayers
+            {
+                LiveFft = false, Aggregated = false, Smoothed = false, MatchScore = false,
+                Leakage = false, EdgeScore = false, Accepted = false, BeforeSelection = false,
+                ClassificationRejected = false, NmsRejected = false,
+                StabilizationBlocked = false, Tracks = false, Regions = false, Tooltip = false,
+                Legend = false, NoiseFloor = false, EnergyRegions = false,
+                NoiseRelativeEdgeContrast = false, ContextualMatchScore = false,
+                ContextualCandidates = false, ContextualAccepted = false,
+                LevelScore = false, EffectiveLevelScore = false, ShapeConfidence = false,
+                OnsetScore = false, OccupiedScore = false, AsymmetryScore = false,
+                TrendScore = false, ReturnScore = false, BaselineMatchScore = false,
+                TemporalScore = false, TemporalPeakScore = false,
+                TemporalConfidence = false, TemporalFrequencyStability = false,
+                TemporalMatchScore = false, TemporalConfirmations = false,
+                TemporalCandidates = false, TemporalRejected = false,
+                TemporalAccepted = false, TemporalDetections = false
+            };
+
+        Load(next);
+        Changed?.Invoke();
+    }
+
+    internal void SetLayerGroup(string group, bool enabled)
+    {
+        SsbDiagnosticLayers next = group switch
+        {
+            "spectrum" => Layers with { LiveFft = enabled, Aggregated = enabled, Smoothed = enabled, NoiseFloor = enabled },
+            "shape" => Layers with { EdgeScore = enabled, OnsetScore = enabled, OccupiedScore = enabled, AsymmetryScore = enabled, TrendScore = enabled, ReturnScore = enabled, Leakage = enabled, ShapeConfidence = enabled },
+            "score" => Layers with { LevelScore = enabled, EffectiveLevelScore = enabled, BaselineMatchScore = enabled, MatchScore = enabled },
+            "context" => Layers with { EnergyRegions = enabled, NoiseRelativeEdgeContrast = enabled, ContextualMatchScore = enabled, ContextualCandidates = enabled, ContextualAccepted = enabled },
+            "selection" => Layers with { BeforeSelection = enabled, ClassificationRejected = enabled, NmsRejected = enabled, Accepted = enabled },
+            "tracking" => Layers with { StabilizationBlocked = enabled, Tracks = enabled, Regions = enabled },
+            "temporal-metrics" => Layers with { TemporalScore = enabled, TemporalPeakScore = enabled, TemporalConfidence = enabled, TemporalFrequencyStability = enabled, TemporalMatchScore = enabled, TemporalConfirmations = enabled },
+            "temporal-results" => Layers with { TemporalCandidates = enabled, TemporalRejected = enabled, TemporalAccepted = enabled, TemporalDetections = enabled },
+            _ => Layers
+        };
+        if (next == Layers)
+            return;
+        Load(next);
+        Changed?.Invoke();
+    }
 }

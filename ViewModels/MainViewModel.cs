@@ -1608,6 +1608,8 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbMinimumEdgeProminenceDb = _sdrSpectrumSettings.SsbMinimumEdgeProminenceDb;
             _sdrSsbRequiredAsymmetryDb = _sdrSpectrumSettings.SsbRequiredAsymmetryDb;
             _sdrSsbLeakageTolerancePercent = _sdrSpectrumSettings.SsbLeakageTolerancePercent;
+            _sdrSsbSensitivityPresetIndex = RecognizeSsbSensitivityPreset();
+            _sdrSsbTemporalPresetIndex = RecognizeSsbTemporalPreset();
             _sdrSsbCarrierOffsetHz = _sdrSpectrumSettings.SsbCarrierOffsetHz;
             _sdrSsbFrequencyRasterHz = _sdrSpectrumSettings.SsbFrequencyRasterHz;
             _sdrSsbFrequencyRasterIndex = Array.IndexOf(new[] { 50, 100, 200, 500, 1000 }, _sdrSsbFrequencyRasterHz);
@@ -1942,33 +1944,80 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSdrSsbAdjacentEmissionDetectionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbDetectionSensitivityChanged(int value)
     {
-        SaveSdrSpectrumSettings();
+        if (!_applyingSsbSensitivityPreset)
+            SaveSdrSpectrumSettings();
         NotifySsbEffectiveThresholdChanged();
+        RecognizeSsbSensitivityPresetFromValues();
     }
     partial void OnSdrSsbTemporalModeIndexChanged(int value)
     {
         OnPropertyChanged(nameof(SdrSsbTemporalEnabled));
         SaveSdrSpectrumSettings();
     }
-    partial void OnSdrSsbTemporalHistorySecondsChanged(double value) => SaveSdrSpectrumSettings();
-    partial void OnSdrSsbTemporalWindowMillisecondsChanged(int value) => SaveSdrSpectrumSettings();
-    partial void OnSdrSsbTemporalOverlapPercentChanged(int value) => SaveSdrSpectrumSettings();
-    partial void OnSdrSsbTemporalSampleRateHzChanged(int value) => SaveSdrSpectrumSettings();
-    partial void OnSdrSsbTemporalAggregationIndexChanged(int value) => SaveSdrSpectrumSettings();
-    partial void OnSdrSsbTemporalResolutionIndexChanged(int value) => SaveSdrSpectrumSettings();
-    partial void OnSdrSsbTemporalFrequencyToleranceHzChanged(double value) => SaveSdrSpectrumSettings();
-    partial void OnSdrSsbTemporalMinimumConfirmationsChanged(int value) => SaveSdrSpectrumSettings();
-    partial void OnSdrSsbTemporalMinimumConfidenceChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbTemporalHistorySecondsChanged(double value)
+    {
+        if (!_applyingSsbTemporalPreset) SaveSdrSpectrumSettings();
+        RecognizeSsbTemporalPresetFromValues();
+    }
+    partial void OnSdrSsbTemporalWindowMillisecondsChanged(int value)
+    {
+        if (!_applyingSsbTemporalPreset) SaveSdrSpectrumSettings();
+        RecognizeSsbTemporalPresetFromValues();
+    }
+    partial void OnSdrSsbTemporalOverlapPercentChanged(int value)
+    {
+        if (!_applyingSsbTemporalPreset) SaveSdrSpectrumSettings();
+        RecognizeSsbTemporalPresetFromValues();
+    }
+    partial void OnSdrSsbTemporalSampleRateHzChanged(int value)
+    {
+        if (!_applyingSsbTemporalPreset) SaveSdrSpectrumSettings();
+        RecognizeSsbTemporalPresetFromValues();
+    }
+    partial void OnSdrSsbTemporalAggregationIndexChanged(int value)
+    {
+        if (!_applyingSsbTemporalPreset) SaveSdrSpectrumSettings();
+        RecognizeSsbTemporalPresetFromValues();
+    }
+    partial void OnSdrSsbTemporalResolutionIndexChanged(int value)
+    {
+        if (!_applyingSsbTemporalPreset) SaveSdrSpectrumSettings();
+        RecognizeSsbTemporalPresetFromValues();
+    }
+    partial void OnSdrSsbTemporalFrequencyToleranceHzChanged(double value)
+    {
+        if (!_applyingSsbTemporalPreset) SaveSdrSpectrumSettings();
+        RecognizeSsbTemporalPresetFromValues();
+    }
+    partial void OnSdrSsbTemporalMinimumConfirmationsChanged(int value)
+    {
+        if (!_applyingSsbTemporalPreset) SaveSdrSpectrumSettings();
+        RecognizeSsbTemporalPresetFromValues();
+    }
+    partial void OnSdrSsbTemporalMinimumConfidenceChanged(double value)
+    {
+        if (!_applyingSsbTemporalPreset) SaveSdrSpectrumSettings();
+        RecognizeSsbTemporalPresetFromValues();
+    }
     partial void OnSdrSsbExperimentalSensitivityEnabledChanged(bool value)
     {
-        SaveSdrSpectrumSettings();
+        if (!_applyingSsbSensitivityPreset)
+            SaveSdrSpectrumSettings();
         NotifySsbEffectiveThresholdChanged();
+        RecognizeSsbSensitivityPresetFromValues();
     }
-    partial void OnSdrSsbLevelExponentChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbLevelExponentChanged(double value)
+    {
+        if (!_applyingSsbSensitivityPreset)
+            SaveSdrSpectrumSettings();
+        RecognizeSsbSensitivityPresetFromValues();
+    }
     partial void OnSdrSsbMinimumMatchScoreChanged(double value)
     {
-        SaveSdrSpectrumSettings();
+        if (!_applyingSsbSensitivityPreset)
+            SaveSdrSpectrumSettings();
         NotifySsbEffectiveThresholdChanged();
+        RecognizeSsbSensitivityPresetFromValues();
     }
     partial void OnSdrSsbAggregationIndexChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbHistorySecondsChanged(double value) => SaveSdrSpectrumSettings();
@@ -1987,9 +2036,24 @@ public partial class MainViewModel : ViewModelBase
         SaveSdrSpectrumSettings();
     }
     partial void OnSdrSsbSmoothingHzChanged(double value) => SaveSdrSpectrumSettings();
-    partial void OnSdrSsbMinimumEdgeProminenceDbChanged(double value) => SaveSdrSpectrumSettings();
-    partial void OnSdrSsbRequiredAsymmetryDbChanged(double value) => SaveSdrSpectrumSettings();
-    partial void OnSdrSsbLeakageTolerancePercentChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbMinimumEdgeProminenceDbChanged(double value)
+    {
+        if (!_applyingSsbSensitivityPreset)
+            SaveSdrSpectrumSettings();
+        RecognizeSsbSensitivityPresetFromValues();
+    }
+    partial void OnSdrSsbRequiredAsymmetryDbChanged(double value)
+    {
+        if (!_applyingSsbSensitivityPreset)
+            SaveSdrSpectrumSettings();
+        RecognizeSsbSensitivityPresetFromValues();
+    }
+    partial void OnSdrSsbLeakageTolerancePercentChanged(double value)
+    {
+        if (!_applyingSsbSensitivityPreset)
+            SaveSdrSpectrumSettings();
+        RecognizeSsbSensitivityPresetFromValues();
+    }
     partial void OnSdrSsbCarrierOffsetHzChanged(double value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbFrequencyRasterHzChanged(int value)
     {
@@ -2026,10 +2090,188 @@ public partial class MainViewModel : ViewModelBase
 
     public bool SdrSsbTemporalEnabled => SdrSsbTemporalModeIndex != (int)SsbTemporalMode.Disabled;
 
+    private bool _applyingSsbSensitivityPreset;
+    private bool _applyingSsbTemporalPreset;
+    private int _sdrSsbSensitivityPresetIndex = 4;
+    private int _sdrSsbTemporalPresetIndex = 4;
+
+    public int SdrSsbSensitivityPresetIndex
+    {
+        get => _sdrSsbSensitivityPresetIndex;
+        set
+        {
+            if (_applyingSsbSensitivityPreset)
+                return;
+            if (value is >= 0 and <= 3)
+                ApplySsbSensitivityPreset(value);
+            else
+                SetSsbSensitivityPresetIndex(4);
+        }
+    }
+
+    public int SdrSsbTemporalPresetIndex
+    {
+        get => _sdrSsbTemporalPresetIndex;
+        set
+        {
+            if (_applyingSsbTemporalPreset)
+                return;
+            if (value is >= 0 and <= 3)
+                ApplySsbTemporalPreset(value);
+            else
+                SetSsbTemporalPresetIndex(4);
+        }
+    }
+
     private void NotifySsbEffectiveThresholdChanged()
     {
         OnPropertyChanged(nameof(SdrSsbEffectiveBasicMatchScoreThreshold));
         OnPropertyChanged(nameof(SdrSsbEffectiveContextualMatchScoreThreshold));
+    }
+
+    public string SdrSsbSensitivityPresetDescription => _sdrSsbSensitivityPresetIndex switch
+    {
+        0 => LanguageService.IsEnglish
+            ? "Selective: fewer weak detections and stricter edge/shape thresholds. Experimental sensitivity stays off."
+            : "Selektywny: mniej słabych detekcji i bardziej restrykcyjne progi krawędzi i kształtu. Czułość eksperymentalna jest wyłączona.",
+        1 => LanguageService.IsEnglish
+            ? "Balanced: the project defaults for this sensitivity group; a general starting point."
+            : "Zrównoważony: obecne domyślne wartości projektu dla tej grupy; ogólny punkt startowy.",
+        2 => LanguageService.IsEnglish
+            ? "High sensitivity: relaxes acceptance thresholds and may increase false detections."
+            : "Wysoka czułość: łagodzi kryteria akceptacji i może zwiększyć liczbę fałszywych detekcji.",
+        3 => LanguageService.IsEnglish
+            ? "Weak-signal DX: experimental sensitivity is enabled with lower match threshold. Verify weak and false detections."
+            : "Słabe sygnały (DX): eksperymentalna czułość jest włączona z niższym progiem dopasowania. Weryfikuj słabe i fałszywe detekcje.",
+        _ => LanguageService.IsEnglish
+            ? "Custom: values do not match a factory preset. Manual changes are preserved."
+            : "Własny: wartości nie odpowiadają żadnemu presetowi fabrycznemu. Ręczne zmiany zostają zachowane."
+    };
+
+    public string SdrSsbTemporalPresetDescription => _sdrSsbTemporalPresetIndex switch
+    {
+        0 => LanguageService.IsEnglish
+            ? "Selective: longer history and stricter confirmation; module mode is unchanged."
+            : "Selektywny: dłuższa historia i bardziej restrykcyjne potwierdzenia; tryb modułu nie ulega zmianie.",
+        1 => LanguageService.IsEnglish
+            ? "Balanced: the project defaults for temporal grouping and acceptance; module mode is unchanged."
+            : "Zrównoważony: domyślne wartości projektu dla grupowania i akceptacji czasowej; tryb modułu nie ulega zmianie.",
+        2 => LanguageService.IsEnglish
+            ? "Weak and intermittent: longer history and lower confidence threshold; shared basic sensitivity still applies."
+            : "Słabe i przerywane: dłuższa historia i niższa pewność; nadal obowiązuje wspólna czułość klasyfikacji podstawowej.",
+        3 => LanguageService.IsEnglish
+            ? "Experimental: fewer confirmations and minimum confidence. Start in diagnostics-only mode; false detections may increase."
+            : "Eksperymentalny: mniej potwierdzeń i najniższa pewność. Rozpocznij test w trybie samej diagnostyki; liczba fałszywych detekcji może wzrosnąć.",
+        _ => LanguageService.IsEnglish
+            ? "Custom: values do not match a factory preset. Module mode is unchanged."
+            : "Własny: wartości nie odpowiadają żadnemu presetowi fabrycznemu. Tryb modułu nie ulega zmianie."
+    };
+
+    private int RecognizeSsbSensitivityPreset()
+    {
+        return SsbPresetCatalog.RecognizeSensitivity(
+            SdrSsbDetectionSensitivity,
+            SdrSsbMinimumEdgeProminenceDb,
+            SdrSsbRequiredAsymmetryDb,
+            SdrSsbLeakageTolerancePercent,
+            SdrSsbExperimentalSensitivityEnabled,
+            SdrSsbLevelExponent,
+            SdrSsbMinimumMatchScore);
+    }
+
+    private void SetSsbSensitivityPresetIndex(int index)
+    {
+        if (_sdrSsbSensitivityPresetIndex == index)
+            return;
+        _sdrSsbSensitivityPresetIndex = index;
+        OnPropertyChanged(nameof(SdrSsbSensitivityPresetIndex));
+        OnPropertyChanged(nameof(SdrSsbSensitivityPresetDescription));
+    }
+
+    private void RecognizeSsbSensitivityPresetFromValues()
+    {
+        if (!_applyingSsbSensitivityPreset)
+            SetSsbSensitivityPresetIndex(RecognizeSsbSensitivityPreset());
+    }
+
+    private void ApplySsbSensitivityPreset(int preset)
+    {
+        _applyingSsbSensitivityPreset = true;
+        try
+        {
+            if (preset is < 0 or >= 4)
+                return;
+            var values = SsbPresetCatalog.Sensitivity[preset];
+            SdrSsbDetectionSensitivity = values.DetectionSensitivity;
+            SdrSsbMinimumEdgeProminenceDb = values.MinimumEdgeProminenceDb;
+            SdrSsbRequiredAsymmetryDb = values.RequiredAsymmetryDb;
+            SdrSsbLeakageTolerancePercent = values.LeakageTolerancePercent;
+            SdrSsbExperimentalSensitivityEnabled = values.ExperimentalSensitivityEnabled;
+            SdrSsbLevelExponent = values.LevelExponent;
+            SdrSsbMinimumMatchScore = values.MinimumMatchScore;
+        }
+        finally
+        {
+            _applyingSsbSensitivityPreset = false;
+        }
+        SetSsbSensitivityPresetIndex(preset);
+        NotifySsbEffectiveThresholdChanged();
+        SaveSdrSpectrumSettings();
+    }
+
+    private int RecognizeSsbTemporalPreset()
+    {
+        return SsbPresetCatalog.RecognizeTemporal(
+            SdrSsbTemporalHistorySeconds,
+            SdrSsbTemporalWindowMilliseconds,
+            SdrSsbTemporalOverlapPercent,
+            SdrSsbTemporalSampleRateHz,
+            SdrSsbTemporalAggregationIndex,
+            SdrSsbTemporalResolutionIndex,
+            SdrSsbTemporalFrequencyToleranceHz,
+            SdrSsbTemporalMinimumConfirmations,
+            SdrSsbTemporalMinimumConfidence);
+    }
+
+    private void SetSsbTemporalPresetIndex(int index)
+    {
+        if (_sdrSsbTemporalPresetIndex == index)
+            return;
+        _sdrSsbTemporalPresetIndex = index;
+        OnPropertyChanged(nameof(SdrSsbTemporalPresetIndex));
+        OnPropertyChanged(nameof(SdrSsbTemporalPresetDescription));
+    }
+
+    private void RecognizeSsbTemporalPresetFromValues()
+    {
+        if (!_applyingSsbTemporalPreset)
+            SetSsbTemporalPresetIndex(RecognizeSsbTemporalPreset());
+    }
+
+    private void ApplySsbTemporalPreset(int preset)
+    {
+        _applyingSsbTemporalPreset = true;
+        try
+        {
+            if (preset is < 0 or >= 4)
+                return;
+            var values = SsbPresetCatalog.Temporal[preset];
+            SdrSsbTemporalHistorySeconds = values.HistorySeconds;
+            SdrSsbTemporalWindowMilliseconds = values.WindowMilliseconds;
+            SdrSsbTemporalOverlapPercent = values.OverlapPercent;
+            SdrSsbTemporalSampleRateHz = values.SampleRateHz;
+            SdrSsbTemporalAggregationIndex = (int)values.Aggregation;
+            SdrSsbTemporalResolutionIndex = values.ResolutionIndex;
+            SdrSsbTemporalFrequencyToleranceHz = values.FrequencyToleranceHz;
+            SdrSsbTemporalMinimumConfirmations = values.MinimumIndependentConfirmations;
+            SdrSsbTemporalMinimumConfidence = values.MinimumConfidence;
+        }
+        finally
+        {
+            _applyingSsbTemporalPreset = false;
+        }
+        SetSsbTemporalPresetIndex(preset);
+        SaveSdrSpectrumSettings();
     }
 
     internal void ResetSsbExperimentalSensitivitySettings()
