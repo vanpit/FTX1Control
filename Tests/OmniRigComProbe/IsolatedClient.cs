@@ -232,6 +232,18 @@ internal static class Program
             if ((int)DispatchGet(rig2, "FreqA") != 14260000)
                 throw new InvalidOperationException("Prototype rig write did not reach the simulated radio state.");
             DispatchSet(rig1, "FreqA", 14250000);
+            try
+            {
+                DispatchSet(rig1, "FreqA", -1);
+                throw new InvalidOperationException("Rejected IDispatch frequency write succeeded.");
+            }
+            catch (COMException exception)
+            {
+                if (exception.ErrorCode != unchecked((int)0x80004005)
+                    && exception.ErrorCode != unchecked((int)0x80020009)) throw;
+            }
+            if ((int)DispatchGet(rig1, "FreqA") != 14250000)
+                throw new InvalidOperationException("Rejected IDispatch frequency write changed the radio state.");
             var firstIdentity = Marshal.GetIUnknownForObject(rig1);
             var repeatedIdentity = Marshal.GetIUnknownForObject(rig1Again);
             var secondIdentity = Marshal.GetIUnknownForObject(rig2);
@@ -333,6 +345,17 @@ internal static class Program
                         {
                             typedRig.FreqA = 14250000;
                         }
+                        try
+                        {
+                            typedRig.FreqA = -1;
+                            throw new InvalidOperationException("Rejected typed IRigX frequency write succeeded.");
+                        }
+                        catch (COMException exception)
+                        {
+                            if (exception.ErrorCode != unchecked((int)0x80004005)) throw;
+                        }
+                        if (typedRig.FreqA != 14250000)
+                            throw new InvalidOperationException("Rejected typed IRigX write changed the radio state.");
                         Console.WriteLine("EARLY_BOUND_TYPED frequency=14250000 write=14280000");
                     }
                     else

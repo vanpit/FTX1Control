@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -96,6 +97,7 @@ internal static class Program
             OmniRigRigProfile.FullTransceiver);
         Check("Simplex TX frequency on VFO B", simplexRig.GetTxFrequency(), 14_100_000);
         CheckRigVtable(bridge);
+        CheckCommandFailures(snapshot);
 
         var arbiter = new OmniRigCommandArbiter
         {
@@ -125,6 +127,68 @@ internal static class Program
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetParameterFlag(IntPtr instance, int parameter, IntPtr value);
+
+    private static void CheckCommandFailures(OmniRigRadioSnapshot snapshot)
+    {
+        void CheckFailure(string failedOperation, Action<IRigX> command, params string[] expectedCalls)
+        {
+            var bridge = new RejectingBridge(snapshot, failedOperation);
+            var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+                OmniRigRigProfile.FullTransceiver);
+            try
+            {
+                command(rig);
+                Fail($"Rejected {failedOperation} did not report an error.");
+            }
+            catch (COMException exception)
+            {
+                Check($"Rejected {failedOperation} HRESULT", exception.ErrorCode, unchecked((int)0x80004005));
+            }
+            Check($"Rejected {failedOperation} call sequence", string.Join(",", bridge.Calls),
+                string.Join(",", expectedCalls));
+        }
+
+        CheckFailure("frequency0", rig => rig.FreqA = 14_250_000, "frequency0");
+        CheckFailure("vfo", rig => rig.Vfo = OmniRigRigParam.VfoB, "vfo");
+        CheckFailure("split", rig => rig.Split = OmniRigRigParam.SplitOn, "split");
+        CheckFailure("mode", rig => rig.Mode = OmniRigRigParam.SsbUpper, "mode");
+        CheckFailure("transmit", rig => rig.Tx = OmniRigRigParam.Tx, "transmit");
+        CheckFailure("custom", rig => rig.SendCustomCommand(Array.Empty<byte>(), 0, Array.Empty<byte>()), "custom");
+        CheckFailure("split", rig => rig.SetSimplexMode(14_250_000), "split");
+        CheckFailure("frequency0", rig => rig.SetSplitMode(14_250_000, 14_260_000), "frequency0");
+        CheckFailure("frequency1", rig => rig.SetSplitMode(14_250_000, 14_260_000), "frequency0", "frequency1");
+        try
+        {
+            new OmniRigComServer().Rig1.FreqA = 14_250_000;
+            Fail("A command without a configured bridge did not report an error.");
+        }
+        catch (COMException exception)
+        {
+            Check("Missing bridge HRESULT", exception.ErrorCode, unchecked((int)0x80004005));
+        }
+    }
+
+    private sealed class RejectingBridge(OmniRigRadioSnapshot snapshot, string rejected) : IOmniRigRadioBridge
+    {
+        internal List<string> Calls { get; } = new();
+        public OmniRigRadioSnapshot GetSnapshot() => snapshot;
+        public bool SetFrequency(int vfo, int frequencyHz) => Record($"frequency{vfo}");
+        public bool SetSplit(bool enabled) => Record("split");
+        public bool SetTransmitVfo(int vfo) => Record("vfo");
+        public bool SetMode(int vfo, OmniRigRigParam mode) => Record("mode");
+        public bool SetTransmit(bool enabled) => Record("transmit");
+        public bool SendCustomCommand(object command, int replyLength, object replyEnd, out object reply)
+        {
+            reply = Array.Empty<byte>();
+            return Record("custom");
+        }
+
+        private bool Record(string operation)
+        {
+            Calls.Add(operation);
+            return operation != rejected;
+        }
+    }
 
     private static void CheckRigVtable(IOmniRigRadioBridge bridge)
     {

@@ -53,6 +53,8 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
 
         public bool SetFrequency(int vfo, int frequencyHz)
         {
+            if (frequencyHz < 0)
+                return false;
             var iid = new Guid("0000013E-0000-0000-C000-000000000046");
             var contextResult = CoGetCallContext(ref iid, out var context);
             if (context != IntPtr.Zero) Marshal.Release(context);

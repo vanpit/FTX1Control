@@ -53,7 +53,9 @@ previous registration code could not reliably undo its modifications.
   `OmniRigComPortBits` instances through a **test-only root interface** and a
   simulated radio bridge. Concurrent x86 and x64 processes used
   `IDispatch.GetIDsOfNames` and `Invoke` to read `RigType`, `Freq` and `FreqB`,
-  write `FreqA`, and check rig and port `IUnknown` identities. No CAT port or
+  write `FreqA`, and check rig and port `IUnknown` identities. A simulated
+  rejected frequency write returned a COM error and left the simulated state
+  unchanged in both clients. No CAT port or
   production FTX1Control process was started. Both clients also obtained the
   original `IRigX` IID through `QueryInterface`, read `Freq` and read/wrote
   `FreqA` through its native vtable across processes. This uses manually
@@ -130,13 +132,13 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IRigX.RigType, ReadableParams, WriteableParams (1–3) | D, U, P | `RigType` was read through the test host; the name and masks are hard-coded, capabilities are not verified and advertise unsupported writes. |
 | IRigX.IsParamReadable, IsParamWriteable (4, 5) | D | Prototype applies masks; selected `IsParamReadable` in-process vtable calls verify `VARIANT_BOOL` results, but FTX-1 capability masks are not established. |
 | IRigX.Status, StatusStr (6, 7) | D, U for Status | Depends on the bridge snapshot; freshness, strings and disabled handling differ from or are not verified against the reference. |
-| IRigX.Freq, FreqA, FreqB (8–10) | D, U, P | `Freq` reads and `FreqA` reads/writes were tested through the native `IRigX` vtable and a hand-declared early-bound interface across processes; this may use the installed original proxy/TLB registration. `FreqB` reads and `FreqA` writes were tested through `IDispatch` and a simulated bridge. Radio mappings remain unverified and `Freq` writes MAIN regardless of selected VFO. Writes can silently fail. |
+| IRigX.Freq, FreqA, FreqB (8–10) | D, U, P | `Freq` reads and `FreqA` reads/writes were tested through the native `IRigX` vtable and a hand-declared early-bound interface across processes; this may use the installed original proxy/TLB registration. `FreqB` reads and `FreqA` writes were tested through `IDispatch` and a simulated bridge. Bridge rejection returns a COM error; a sent CAT write is not a hardware confirmation. Radio mappings remain unverified and `Freq` writes MAIN regardless of selected VFO. |
 | IRigX.RitOffset, Pitch (11, 12) | D | Prototype returns zero and ignores writes; reference delegates to radio state. |
 | IRigX.Vfo, Split (13, 14) | D, U | VFO writes request an absolute transmit side, retain the TX guard and confirm the result; simulated-port tests cover no-op, TX and rejected writes. These are one-shot safety queries, not polling. The prototype lacks full VFO variants and reference fallback rules; mappings need hardware verification. |
 | IRigX.Rit, Xit (15, 16) | D | Prototype reports OFF and ignores writes; not confirmed on hardware. |
-| IRigX.Tx, Mode (17, 18) | D, U for Mode | The bridge sends a mode-only CAT frame without rewriting frequency, verified on a simulated serial port. Prototype writes can fail silently; mode mapping and TX behavior are unverified on hardware. |
+| IRigX.Tx, Mode (17, 18) | D, U for Mode | The bridge sends a mode-only CAT frame without rewriting frequency, verified on a simulated serial port. Rejected bridge calls return a COM error; mode mapping and TX behavior are unverified on hardware. |
 | IRigX.ClearRit (19) | D, U | Empty prototype method. |
-| IRigX.SetSimplexMode, SetSplitMode (20, 21) | D, U | Reference selects commands based on capability masks and clears RIT/XIT; prototype does not. |
+| IRigX.SetSimplexMode, SetSplitMode (20, 21) | D, U | Prototype stops on the first rejected bridge operation and returns a COM error, but earlier operations are not rolled back. Reference selects commands based on capability masks and clears RIT/XIT; prototype does not. Error behavior has not been compared against the reference. |
 | IRigX.FrequencyOfTone (22) | D | Incorrect: reference accounts for CW pitch and lower-sideband sign. |
 | IRigX.SendCustomCommand (23) | D, U | Not implemented end-to-end; reference accepts specific VARIANT forms and routes reply to originating parent. |
 | IRigX.GetRxFrequency, GetTxFrequency (24, 25) | D, U | Prototype omits VFO combinations, RIT/XIT and reference fallbacks. |
