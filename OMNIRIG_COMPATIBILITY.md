@@ -78,8 +78,18 @@ previous registration code could not reliably undo its modifications.
   does not establish that registering the original TLB would resolve the
   problem, and no such registration was attempted. This host
   is not the production server and does not establish standalone
-  type-library/proxy deployment, generated
-  early binding or events.
+  type-library/proxy deployment or generated early binding.
+- The same test host exposes the prototype parent's `IConnectionPointContainer`
+  and original event IID. Independent x86 and x64 clients exercised
+  `FindConnectionPoint`, `Advise`, `Unadvise`, enumeration, invalid IID/sink/
+  cookie and the single-sink limit through COM. All five callback shapes,
+  including byte-array variants, were manually triggered by the test root and
+  received across process boundaries; sequential callbacks stopped after
+  `Unadvise`. These are not notifications from the real radio. Broadcasting,
+  targeted custom replies, callback ordering during concurrent unsubscription,
+  termination of an actual prototype subscriber and absence of COM reference
+  leaks remain unverified. Enumerator snapshots can retain a sink after
+  `Unadvise` until the enumerator is released.
 - No differential execution against the original server or physical FTX-1
   was performed.
 
@@ -152,7 +162,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IRigX.GetRxFrequency, GetTxFrequency (24, 25) | D, U | Prototype omits VFO combinations, RIT/XIT and reference fallbacks. |
 | IRigX.PortBits (26) | D, U, P | Prototype retains a wrapper per rig as in reference source; identity was tested across processes through the test host, but simulated bit behavior was not. |
 | IPortBits.Lock, Rts, Dtr, Cts, Dsr, Unlock (1–6) | D | Prototype simulates static bits. Reference accesses port bits; reference Lock/Unlock bodies are empty, and their runtime behavior needs testing. |
-| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D | Not emitted. Connection points/Advise/Unadvise not implemented or tested. |
+| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D, U, P | Prototype connection point supports one sink per parent, Advise/Unadvise and enumeration; five manually triggered callback shapes passed between processes. It is not connected to radio changes, multi-parent broadcast or request-scoped custom replies. |
 | RigParamX and RigStatusX | D, U for four masks | Definitions exist; exhaustive value and marshaling tests absent. |
 
 Reference `AutoApp.pas` uses apartment-threaded multi-instance parent objects,
@@ -166,8 +176,8 @@ The previous `EnableComHosting` setting produced .NET in-process hosting
 support, not a local COM server, and has been removed. The prototype coclass
 is not COM-visible. No production `CoRegisterClassObject` host, `-Embedding` activation routing,
 proxy/stub deployment or registered type library exists. Lifecycle,
-cross-bitness, early/late binding, all events, disconnection, reference leaks
-and simultaneous clients remain untested for a production host. The prototype
+cross-bitness, early/late binding, real radio events, disconnection, reference
+leaks and simultaneous clients remain untested for a production host. The prototype
 claims interface identifiers, not binary compatibility.
 
 ## Client identity and FTX-1 limitations

@@ -1,4 +1,5 @@
 using System;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using FTX1Control.Models;
 
@@ -14,6 +15,7 @@ public interface ITestPrototypeRoot
     [DispId(3)] string LastCommandSecurity { get; }
     [DispId(4)] bool EnhancedArbitration { get; set; }
     [DispId(5)] object OmniRig { get; }
+    [DispId(6)] void FireOriginalEvents();
 }
 
 [ComVisible(true)]
@@ -88,6 +90,17 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
     public object Rig2 => _server.Rig2;
     public object OmniRig => _server;
     public string LastCommandSecurity => _bridge.LastCommandSecurity;
+    public void FireOriginalEvents()
+    {
+        void Notify(string name, params object[] arguments) =>
+            typeof(OmniRigComServer).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(_server, arguments);
+        Notify("NotifyVisibleChange");
+        Notify("NotifyRigTypeChange", 1);
+        Notify("NotifyStatusChange", 2);
+        Notify("NotifyParamsChange", 1, 42);
+        Notify("NotifyCustomReply", 2, new byte[] { 1, 2 }, new byte[] { 3, 4 });
+    }
     public bool EnhancedArbitration
     {
         get => _arbiter.ArbitrationEnabled && _arbiter.Mode == OmniRigServerMode.Enhanced;

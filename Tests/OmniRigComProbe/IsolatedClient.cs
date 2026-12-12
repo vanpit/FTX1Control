@@ -5,6 +5,7 @@ using System.Runtime.InteropServices.ComTypes;
 using System.Threading;
 using DISPPARAMS = System.Runtime.InteropServices.ComTypes.DISPPARAMS;
 using EXCEPINFO = System.Runtime.InteropServices.ComTypes.EXCEPINFO;
+using CONNECTDATA = System.Runtime.InteropServices.ComTypes.CONNECTDATA;
 
 [ComVisible(true)]
 [ClassInterface(ClassInterfaceType.AutoDispatch)]
@@ -28,6 +29,46 @@ public sealed class TestEventSink
             && received.Length == 2 && received[0] == 3 && received[1] == 4);
     }
 
+    private void Record(bool valid)
+    {
+        if (!valid) Interlocked.Increment(ref _invalid);
+        Interlocked.Increment(ref _calls);
+    }
+}
+
+[ComVisible(true)]
+[Guid("2219175F-E561-47E7-AD17-73C4D8891AA1")]
+[InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
+public interface IOriginalEventSink
+{
+    [DispId(1)] void VisibleChange();
+    [DispId(2)] void RigTypeChange(int rigNumber);
+    [DispId(3)] void StatusChange(int rigNumber);
+    [DispId(4)] void ParamsChange(int rigNumber, int parameters);
+    [DispId(5)] void CustomReply(int rigNumber, object command, object reply);
+}
+
+[ComVisible(true)]
+[ClassInterface(ClassInterfaceType.None)]
+[ComDefaultInterface(typeof(IOriginalEventSink))]
+public sealed class OriginalEventSink : IOriginalEventSink
+{
+    private int _calls;
+    private int _invalid;
+    public int Calls { get { return Volatile.Read(ref _calls); } }
+    public int Invalid { get { return Volatile.Read(ref _invalid); } }
+    public void VisibleChange() { Record(true); }
+    public void RigTypeChange(int rigNumber) { Record(rigNumber == 1); }
+    public void StatusChange(int rigNumber) { Record(rigNumber == 2); }
+    public void ParamsChange(int rigNumber, int parameters) { Record(rigNumber == 1 && parameters == 42); }
+    public void CustomReply(int rigNumber, object command, object reply)
+    {
+        var sent = command as byte[];
+        var received = reply as byte[];
+        Record(rigNumber == 2 && sent != null && received != null
+            && sent.Length == 2 && sent[0] == 1 && sent[1] == 2
+            && received.Length == 2 && received[0] == 3 && received[1] == 4);
+    }
     private void Record(bool valid)
     {
         if (!valid) Interlocked.Increment(ref _invalid);
@@ -195,6 +236,19 @@ internal static class Program
         return result;
     }
 
+    private static void DispatchCall(object instance, string name)
+    {
+        var dispatch = (INativeDispatch)instance;
+        var iid = Guid.Empty;
+        var id = DispatchId(dispatch, name);
+        var parameters = new DISPPARAMS();
+        var exception = new EXCEPINFO();
+        object result;
+        uint argumentError;
+        Marshal.ThrowExceptionForHR(dispatch.Invoke(id, ref iid, 0, 1, ref parameters,
+            out result, ref exception, out argumentError));
+    }
+
     private static void DispatchSet(object instance, string name, object value)
     {
         var dispatch = (INativeDispatch)instance;
@@ -243,6 +297,78 @@ internal static class Program
             string parentResult;
             try
             {
+                var container = (IConnectionPointContainer)parent;
+                var eventId = new Guid("2219175F-E561-47E7-AD17-73C4D8891AA1");
+                IConnectionPoint eventPoint;
+                container.FindConnectionPoint(ref eventId, out eventPoint);
+                try
+                {
+                    IEnumConnectionPoints pointEnumeration;
+                    container.EnumConnectionPoints(out pointEnumeration);
+                    try
+                    {
+                        var points = new IConnectionPoint[1];
+                        if (pointEnumeration.Next(1, points, IntPtr.Zero) != 0 || points[0] == null)
+                            throw new InvalidOperationException("Event connection point was not enumerated.");
+                        Marshal.ReleaseComObject(points[0]);
+                        if (pointEnumeration.Next(1, points, IntPtr.Zero) != 1)
+                            throw new InvalidOperationException("Connection point enumerator did not end.");
+                    }
+                    finally { Marshal.ReleaseComObject(pointEnumeration); }
+
+                    ExpectComError(delegate
+                    {
+                        var missingId = Guid.NewGuid();
+                        IConnectionPoint ignored;
+                        container.FindConnectionPoint(ref missingId, out ignored);
+                    }, unchecked((int)0x80040200));
+                    ExpectComError(delegate
+                    {
+                        int ignored;
+                        eventPoint.Advise(new TestEventSink(), out ignored);
+                    }, unchecked((int)0x80040202));
+                    var sink = new OriginalEventSink();
+                    int cookie;
+                    eventPoint.Advise(sink, out cookie);
+                    try
+                    {
+                        ExpectComError(delegate
+                        {
+                            int ignored;
+                            eventPoint.Advise(sink, out ignored);
+                        }, unchecked((int)0x80040201));
+                        ExpectComError(delegate { eventPoint.Unadvise(cookie + 1); },
+                            unchecked((int)0x80040200));
+                        IEnumConnections connections;
+                        eventPoint.EnumConnections(out connections);
+                        try
+                        {
+                            var data = new CONNECTDATA[1];
+                            if (connections.Next(1, data, IntPtr.Zero) != 0 || data[0].dwCookie != cookie)
+                                throw new InvalidOperationException("Event subscription was not enumerated.");
+                            if (connections.Next(1, data, IntPtr.Zero) != 1)
+                                throw new InvalidOperationException("Connection enumerator did not end.");
+                        }
+                        finally { Marshal.ReleaseComObject(connections); }
+                        DispatchCall(root, "FireOriginalEvents");
+                        if (sink.Calls != 5 || sink.Invalid != 0)
+                            throw new InvalidOperationException("Original event callbacks did not marshal correctly.");
+                    }
+                    finally { eventPoint.Unadvise(cookie); }
+                    IEnumConnections emptyConnections;
+                    eventPoint.EnumConnections(out emptyConnections);
+                    try
+                    {
+                        if (emptyConnections.Next(1, new CONNECTDATA[1], IntPtr.Zero) != 1)
+                            throw new InvalidOperationException("Unadvised subscription remains enumerated.");
+                    }
+                    finally { Marshal.ReleaseComObject(emptyConnections); }
+                    DispatchCall(root, "FireOriginalEvents");
+                    if (sink.Calls != 5)
+                        throw new InvalidOperationException("Original event callbacks continued after Unadvise.");
+                }
+
+                finally { Marshal.ReleaseComObject(eventPoint); }
                 var parentUnknown = Marshal.GetIUnknownForObject(parent);
                 try
                 {
@@ -522,6 +648,17 @@ internal static class Program
             Marshal.ReleaseComObject(rig1Again);
             Marshal.ReleaseComObject(rig1);
         }
+    }
+
+    private static void ExpectComError(Action operation, int expected)
+    {
+        try { operation(); }
+        catch (COMException exception)
+        {
+            if (exception.ErrorCode == expected) return;
+            throw;
+        }
+        throw new InvalidOperationException("Expected COM error 0x" + expected.ToString("X8") + ".");
     }
 
     private static int TestEvents(object rootObject, dynamic root, bool first)

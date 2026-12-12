@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 
 namespace FTX1Control.Models;
 
@@ -9,10 +10,11 @@ namespace FTX1Control.Models;
 [ProgId("OmniRig.OmniRigX")]
 [ComSourceInterfaces(typeof(IOmniRigXEvents))]
 [ClassInterface(ClassInterfaceType.None)]
-public sealed class OmniRigComServer : IOmniRigX
+public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer
 {
     private readonly IRigX _rig1;
     private readonly IRigX _rig2;
+    private readonly OmniRigEventConnectionPoint _events;
     private bool _dialogVisible;
 
     public OmniRigComServer()
@@ -29,6 +31,7 @@ public sealed class OmniRigComServer : IOmniRigX
     {
         _rig1 = new OmniRigComRig(1, arbiter, bridge, rig1Profile);
         _rig2 = new OmniRigComRig(2, arbiter, bridge, rig2Profile);
+        _events = new OmniRigEventConnectionPoint(this);
     }
 
     public int InterfaceVersion => 0x0101;
@@ -43,6 +46,23 @@ public sealed class OmniRigComServer : IOmniRigX
         get => _dialogVisible;
         set => _dialogVisible = value;
     }
+
+    public void EnumConnectionPoints(out IEnumConnectionPoints points) =>
+        points = new OmniRigConnectionPointEnumerator(new IConnectionPoint[] { _events });
+
+    public void FindConnectionPoint(ref Guid iid, out IConnectionPoint point)
+    {
+        if (iid != typeof(IOmniRigXEvents).GUID)
+            throw new COMException("The connection point is not supported.", unchecked((int)0x80040200));
+        point = _events;
+    }
+
+    internal void NotifyVisibleChange() => _events.VisibleChange();
+    internal void NotifyRigTypeChange(int rigNumber) => _events.RigTypeChange(rigNumber);
+    internal void NotifyStatusChange(int rigNumber) => _events.StatusChange(rigNumber);
+    internal void NotifyParamsChange(int rigNumber, int parameters) => _events.ParamsChange(rigNumber, parameters);
+    internal void NotifyCustomReply(int rigNumber, object command, object reply) =>
+        _events.CustomReply(rigNumber, command, reply);
 }
 
 [ComVisible(true)]

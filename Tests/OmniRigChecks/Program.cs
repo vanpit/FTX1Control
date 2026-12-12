@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using FTX1Control.Models;
 using FTX1Control.Services;
 
@@ -103,6 +104,7 @@ internal static class Program
         CheckCommandFailures(snapshot);
         CheckProfileCapabilities(snapshot);
         CheckUnidentifiedClientArbitration(snapshot);
+        CheckEventConnectionPoint();
 
         var arbiter = new OmniRigCommandArbiter
         {
@@ -225,6 +227,112 @@ internal static class Program
         arbiter.Mode = OmniRigServerMode.Compatibility;
         rig.FreqA = 14_260_000;
         Check("Compatibility mode still permits COM commands", bridge.GetSnapshot().MainFrequencyHz, 14_260_000);
+    }
+
+    private static void CheckEventConnectionPoint()
+    {
+        var server = new OmniRigComServer();
+        var iid = typeof(IOmniRigXEvents).GUID;
+        server.FindConnectionPoint(ref iid, out var point);
+        server.EnumConnectionPoints(out var pointEnumeration);
+        var points = new IConnectionPoint[1];
+        Check("Enumerate event point", pointEnumeration.Next(1, points, IntPtr.Zero), 0);
+        Check("Enumerated point identity", ReferenceEquals(points[0], point), true);
+        pointEnumeration.Clone(out var pointClone);
+        Check("Cloned point cursor", pointClone.Next(1, points, IntPtr.Zero), 1);
+        pointClone.Reset();
+        Check("Reset point cursor", pointClone.Next(1, points, IntPtr.Zero), 0);
+        Check("Point enumeration exhaustion", pointEnumeration.Next(1, points, IntPtr.Zero), 1);
+        pointEnumeration.Reset();
+        Check("Point enumeration skip", pointEnumeration.Skip(1), 0);
+        Check("Point enumeration skip exhaustion", pointEnumeration.Skip(1), 1);
+        pointEnumeration.Reset();
+        var fetched = Marshal.AllocHGlobal(sizeof(int));
+        try
+        {
+            Check("Point enumeration requires fetched count", pointEnumeration.Next(2, new IConnectionPoint[2], IntPtr.Zero),
+                unchecked((int)0x80004003));
+            Check("Partial point enumeration", pointEnumeration.Next(2, new IConnectionPoint[2], fetched), 1);
+            Check("Partial point enumeration count", Marshal.ReadInt32(fetched), 1);
+        }
+        finally { Marshal.FreeHGlobal(fetched); }
+        point.GetConnectionInterface(out var eventId);
+        Check("Event connection point IID", eventId, iid);
+        point.GetConnectionPointContainer(out var owner);
+        Check("Event connection point owner", ReferenceEquals(owner, server), true);
+        var sink = new ManagedEventSink();
+        point.Advise(sink, out var cookie);
+        point.EnumConnections(out var connections);
+        var connectionData = new CONNECTDATA[1];
+        Check("Enumerate event connection", connections.Next(1, connectionData, IntPtr.Zero), 0);
+        Check("Enumerated event cookie", connectionData[0].dwCookie, cookie);
+        Check("Enumerated event sink", ReferenceEquals(connectionData[0].pUnk, sink), true);
+        Check("Event connection enumeration exhaustion", connections.Next(1, connectionData, IntPtr.Zero), 1);
+        try
+        {
+            point.Advise(new ManagedEventSink(), out _);
+            Fail("The reference-style single-sink connection point accepted a second sink.");
+        }
+        catch (COMException exception)
+        {
+            Check("Second event sink HRESULT", exception.ErrorCode, unchecked((int)0x80040201));
+        }
+        try
+        {
+            point.Unadvise(cookie + 1);
+            Fail("An invalid connection cookie was accepted.");
+        }
+        catch (COMException exception)
+        {
+            Check("Invalid event cookie HRESULT", exception.ErrorCode, unchecked((int)0x80040200));
+        }
+        void Notify(string method, params object[] arguments) =>
+            typeof(OmniRigComServer).GetMethod(method, BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(server, arguments);
+        Notify("NotifyVisibleChange");
+        Notify("NotifyRigTypeChange", 1);
+        Notify("NotifyStatusChange", 2);
+        Notify("NotifyParamsChange", 1, 42);
+        Notify("NotifyCustomReply", 2, new byte[] { 1, 2 }, new byte[] { 3, 4 });
+        Check("Event callback sequence", string.Join(",", sink.Events), "visible,rig1,status2,params1:42,custom2");
+        Check("Event custom byte arrays", sink.CustomBytesValid, true);
+        point.Unadvise(cookie);
+        connections.Reset();
+        Check("Connection enumeration retains snapshot", connections.Next(1, connectionData, IntPtr.Zero), 0);
+        point.EnumConnections(out var emptyConnections);
+        Check("Unadvised connection enumeration", emptyConnections.Next(1, connectionData, IntPtr.Zero), 1);
+        Notify("NotifyVisibleChange");
+        Check("Unadvise stops callbacks", sink.Events.Count, 5);
+        var replacement = new ManagedEventSink();
+        point.Advise(replacement, out var replacementCookie);
+        Check("Replacement event cookie differs", replacementCookie != cookie, true);
+        Notify("NotifyVisibleChange");
+        Check("Replacement sink receives callbacks", replacement.Events.Count, 1);
+        point.Unadvise(replacementCookie);
+
+        var otherServer = new OmniRigComServer();
+        otherServer.FindConnectionPoint(ref iid, out var otherPoint);
+        var otherSink = new ManagedEventSink();
+        otherPoint.Advise(otherSink, out var otherCookie);
+        Notify("NotifyVisibleChange");
+        Check("Separate parent does not receive targeted callback", otherSink.Events.Count, 0);
+        otherPoint.Unadvise(otherCookie);
+    }
+
+    private sealed class ManagedEventSink : IOmniRigXEvents
+    {
+        internal List<string> Events { get; } = new();
+        internal bool CustomBytesValid { get; private set; }
+        public void VisibleChange() => Events.Add("visible");
+        public void RigTypeChange(int rigNumber) => Events.Add($"rig{rigNumber}");
+        public void StatusChange(int rigNumber) => Events.Add($"status{rigNumber}");
+        public void ParamsChange(int rigNumber, int parameters) => Events.Add($"params{rigNumber}:{parameters}");
+        public void CustomReply(int rigNumber, object command, object reply)
+        {
+            Events.Add($"custom{rigNumber}");
+            CustomBytesValid = command is byte[] sent && sent.SequenceEqual(new byte[] { 1, 2 })
+                && reply is byte[] received && received.SequenceEqual(new byte[] { 3, 4 });
+        }
     }
 
     private sealed class RejectingBridge(OmniRigRadioSnapshot snapshot, string rejected) : IOmniRigRadioBridge
