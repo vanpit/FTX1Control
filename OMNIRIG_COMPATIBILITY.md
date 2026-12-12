@@ -241,14 +241,32 @@ hardware documentation and tests. The prototype's simulated port bits and
 hard-coded capability masks are not evidence of hardware limitations.
 Automated tests must never transmit.
 
-## Original type library
+## Independent type library
 
-The original TLB is a stronger candidate than inventing a contract: the
-metadata comparison above supports its use as a reference. It is not proof
-that it will marshal correctly for both architectures or match managed
-vtables. Before shipping it, resolve its distribution terms, compare complete
-types and marshaling details, and test deployment, interface registration and
-x86/x64 proxies in a disposable VM. .NET's documented
+`Interop\OmniRig.idl` independently declares the compatible Automation
+contract; it does not contain OmniRig implementation code. Compiling it with
+MIDL for `win32` and inspecting it from separate x86 and x64 processes
+matched the reference metadata covered by the comparison below, ignoring type
+declaration order and the `VT_INT` versus `VT_I4` type of enum constants.
+The enumerator values and their 32-bit representation match. Default values,
+custom data, binary equality and actual proxy deployment are not established.
+The independent TLB is not yet embedded, registered, deployed or used by the
+prototype host; existing cross-process tests may still depend on the installed
+original proxy and type-library registration. The two additional coclasses in
+the type library are contract declarations, not evidence that separate
+activation of those classes is implemented.
+
+From a Visual Studio Developer PowerShell with the Windows SDK installed, run:
+
+```powershell
+git branch --show-current
+.\Tests\OmniRigComProbe\CheckIndependentTypeLibrary.ps1 -ReferenceTypeLibrary 'C:\path\OmniRig.tlb'
+```
+
+The script writes generated test files only below the probe's ignored `obj`
+directory, compares with `LoadTypeLibEx(REGKIND_NONE)` and makes no registry
+changes. The generated independent library still needs isolated x86/x64
+marshaling and generated-client tests. .NET's documented
 [COM hosting](https://learn.microsoft.com/en-us/dotnet/core/native-interop/expose-components-to-com)
 can embed a precompiled TLB in a COM host, but that does not itself implement
 the required local-server class factory or verify binary compatibility.

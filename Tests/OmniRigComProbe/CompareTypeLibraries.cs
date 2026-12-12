@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
+using System.Text.RegularExpressions;
 using ELEMDESC = System.Runtime.InteropServices.ComTypes.ELEMDESC;
 using FUNCDESC = System.Runtime.InteropServices.ComTypes.FUNCDESC;
 using IMPLTYPEFLAGS = System.Runtime.InteropServices.ComTypes.IMPLTYPEFLAGS;
@@ -21,10 +23,12 @@ internal static class Program
 
     private static int Main(string[] args)
     {
-        if (args.Length != 2)
+        bool interop = args.Length == 3 && args[0] == "--interop";
+        if (args.Length != 2 && !interop)
         {
             Console.Error.WriteLine("Usage: CompareTypeLibraries <first path> <second path>");
             Console.Error.WriteLine("   or: CompareTypeLibraries --dump <path>");
+            Console.Error.WriteLine("   or: CompareTypeLibraries --interop <reference> <candidate>");
             return 2;
         }
 
@@ -35,15 +39,20 @@ internal static class Program
             try
             {
                 bool dump = args[0] == "--dump";
-                LoadTypeLibEx(dump ? args[1] : args[0], 2, out first);
+                LoadTypeLibEx(dump || interop ? args[1] : args[0], 2, out first);
                 var left = Describe(first);
                 if (dump)
                 {
                     foreach (var line in left) Console.WriteLine(line);
                     return 0;
                 }
-                LoadTypeLibEx(args[1], 2, out second);
+                LoadTypeLibEx(interop ? args[2] : args[1], 2, out second);
                 var right = Describe(second);
+                if (interop)
+                {
+                    left = left.Select(NormalizeInteropLine).OrderBy(line => line, StringComparer.Ordinal).ToList();
+                    right = right.Select(NormalizeInteropLine).OrderBy(line => line, StringComparer.Ordinal).ToList();
+                }
                 var different = false;
                 var count = Math.Max(left.Count, right.Count);
                 for (var i = 0; i < count; i++)
@@ -55,11 +64,12 @@ internal static class Program
                     Console.WriteLine("First:  " + a);
                     Console.WriteLine("Second: " + b);
                 }
-                Console.WriteLine(different
-                    ? "Type-library metadata differs."
+                Console.WriteLine(different ? "Type-library metadata differs."
+                    : interop ? "Compared metadata matches ignoring type order and VT_INT/VT_I4 enum constants."
                     : "Compared type-library metadata matches.");
                 return different ? 1 : 0;
             }
+
             finally
             {
                 if (second != null) Marshal.ReleaseComObject(second);
@@ -71,6 +81,15 @@ internal static class Program
             Console.Error.WriteLine(exception);
             return 1;
         }
+    }
+
+    private static string NormalizeInteropLine(string line)
+    {
+        line = Regex.Replace(line, @"^type\[\d+\]", "type");
+        if (line.StartsWith("type RigParamX var[", StringComparison.Ordinal)
+            || line.StartsWith("type RigStatusX var[", StringComparison.Ordinal))
+            line = line.Replace("type=VT_INT ", "type=VT_I4 ");
+        return line;
     }
 
     private static List<string> Describe(ITypeLib library)
