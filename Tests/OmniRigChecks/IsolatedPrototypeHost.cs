@@ -98,13 +98,26 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
     public void FireOriginalEvents()
     {
         void Notify(string name, params object[] arguments) =>
-            typeof(OmniRigComServer).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)!
-                .Invoke(_server, arguments);
+            InvokeNotification(name, arguments);
         Notify("NotifyVisibleChange");
         Notify("NotifyRigTypeChange", 1);
         Notify("NotifyStatusChange", 2);
         Notify("NotifyParamsChange", 1, 42);
         Notify("NotifyCustomReply", 2, new byte[] { 1, 2 }, new byte[] { 3, 4 });
+    }
+
+    private void InvokeNotification(string name, object[] arguments)
+    {
+        try
+        {
+            typeof(OmniRigComServer).GetMethod(name, BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(_server, arguments);
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException is not null)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(exception.InnerException).Throw();
+            throw;
+        }
     }
     public bool EnhancedArbitration
     {

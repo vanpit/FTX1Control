@@ -90,11 +90,14 @@ previous registration code could not reliably undo its modifications.
   cookie and the single-sink limit through COM. All five callback shapes,
   including byte-array variants, were manually triggered by the test root and
   received across process boundaries; sequential callbacks stopped after
-  `Unadvise`. These are not notifications from the real radio. Broadcasting,
-  targeted custom replies, callback ordering during concurrent unsubscription,
-  termination of an actual prototype subscriber and absence of COM reference
-  leaks remain unverified. Enumerator snapshots can retain a sink after
-  `Unadvise` until the enumerator is released.
+  `Unadvise`. A separate x86 or x64 subscriber was terminated without
+  `Unadvise`; the next callback detected its disconnected proxy, released the
+  subscription, and a replacement subscriber received all five callbacks.
+  Cleanup is triggered by a callback, not immediate process-death detection.
+  These are not notifications from the real radio. Broadcasting, targeted
+  custom replies, callback ordering during concurrent unsubscription and
+  absence of COM reference leaks remain unverified. Enumerator snapshots can
+  retain a sink after `Unadvise` until the enumerator is released.
 - No differential execution against the original server or physical FTX-1
   was performed.
 
@@ -218,7 +221,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IRigX.GetRxFrequency, GetTxFrequency (24, 25) | D, U | Prototype omits VFO combinations, RIT/XIT and reference fallbacks. |
 | IRigX.PortBits (26) | D, U, P | Prototype retains a wrapper per rig as in reference source; identity was tested across processes through the test host, but simulated bit behavior was not. |
 | IPortBits.Lock, Rts, Dtr, Cts, Dsr, Unlock (1–6) | D | Prototype simulates static bits. Reference accesses port bits; reference Lock/Unlock bodies are empty, and their runtime behavior needs testing. |
-| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D, U, P | Prototype connection point supports one sink per parent, Advise/Unadvise and enumeration; five manually triggered callback shapes passed between processes. It is not connected to radio changes, multi-parent broadcast or request-scoped custom replies. |
+| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D, U, P | Prototype connection point supports one sink per parent, Advise/Unadvise and enumeration; five manually triggered callback shapes and recovery from an abandoned sink passed between processes. Disconnection is detected on the next callback. It is not connected to radio changes, multi-parent broadcast or request-scoped custom replies. |
 | RigParamX and RigStatusX | D, U for four masks | Definitions exist; exhaustive value and marshaling tests absent. |
 
 Reference `AutoApp.pas` uses apartment-threaded multi-instance parent objects,

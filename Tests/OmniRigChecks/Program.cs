@@ -386,6 +386,43 @@ internal static class Program
         Check("Replacement sink receives callbacks", replacement.Events.Count, 1);
         point.Unadvise(replacementCookie);
 
+        var failedSink = new ManagedEventSink
+        {
+            OnVisible = () => throw new COMException("Transient failure", unchecked((int)0x80004005))
+        };
+        point.Advise(failedSink, out var failedCookie);
+        Notify("NotifyVisibleChange");
+        point.EnumConnections(out var failedConnections);
+        Check("A non-disconnection error retains the sink", failedConnections.Next(1, connectionData, IntPtr.Zero), 0);
+        failedSink.OnVisible = () => throw new COMException("Client disconnected", unchecked((int)0x80010108));
+        Notify("NotifyVisibleChange");
+        point.EnumConnections(out var disconnectedConnections);
+        Check("A disconnected sink is released", disconnectedConnections.Next(1, connectionData, IntPtr.Zero), 1);
+        try
+        {
+            point.Unadvise(failedCookie);
+            Fail("A disconnected sink retained an active cookie.");
+        }
+        catch (COMException exception)
+        {
+            Check("Disconnected event cookie HRESULT", exception.ErrorCode, unchecked((int)0x80040200));
+        }
+        var reentrant = new ManagedEventSink();
+        var reentrantCookie = 0;
+        var newCookie = 0;
+        reentrant.OnVisible = () =>
+        {
+            point.Unadvise(reentrantCookie);
+            reentrant.OnVisible = null;
+            point.Advise(reentrant, out newCookie);
+            throw new COMException("Previous call disconnected", unchecked((int)0x80010108));
+        };
+        point.Advise(reentrant, out reentrantCookie);
+        Notify("NotifyVisibleChange");
+        Notify("NotifyVisibleChange");
+        Check("Stale callback failure preserves re-advised sink", reentrant.Events.Count, 1);
+        point.Unadvise(newCookie);
+
         var otherServer = new OmniRigComServer();
         otherServer.FindConnectionPoint(ref iid, out var otherPoint);
         var otherSink = new ManagedEventSink();
@@ -399,7 +436,12 @@ internal static class Program
     {
         internal List<string> Events { get; } = new();
         internal bool CustomBytesValid { get; private set; }
-        public void VisibleChange() => Events.Add("visible");
+        internal Action? OnVisible { get; set; }
+        public void VisibleChange()
+        {
+            OnVisible?.Invoke();
+            Events.Add("visible");
+        }
         public void RigTypeChange(int rigNumber) => Events.Add($"rig{rigNumber}");
         public void StatusChange(int rigNumber) => Events.Add($"status{rigNumber}");
         public void ParamsChange(int rigNumber, int parameters) => Events.Add($"params{rigNumber}:{parameters}");

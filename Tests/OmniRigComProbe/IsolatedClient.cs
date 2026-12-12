@@ -140,7 +140,8 @@ internal static class Program
         if (args.Length != 1 || (args[0] != "first" && args[0] != "second"
             && args[0] != "crash" && args[0] != "verify" && args[0] != "single"
             && args[0] != "events-first" && args[0] != "events-second"
-            && args[0] != "prototype-first" && args[0] != "prototype-second"))
+            && args[0] != "prototype-first" && args[0] != "prototype-second"
+            && args[0] != "prototype-abandon" && args[0] != "prototype-recover"))
             return 2;
         int hr = CoInitializeEx(IntPtr.Zero, 0);
         if (hr < 0) return 1;
@@ -165,6 +166,8 @@ internal static class Program
                 return TestEvents(rootObject, root, args[0] == "events-first");
             if (args[0] == "prototype-first" || args[0] == "prototype-second")
                 return TestPrototype(rootObject, args[0] == "prototype-first");
+            if (args[0] == "prototype-abandon" || args[0] == "prototype-recover")
+                return TestAbandonedPrototypeSink(rootObject, args[0] == "prototype-abandon");
             rigObject = root.Rig;
             dynamic rig = rigObject;
 
@@ -245,8 +248,11 @@ internal static class Program
         var exception = new EXCEPINFO();
         object result;
         uint argumentError;
-        Marshal.ThrowExceptionForHR(dispatch.Invoke(id, ref iid, 0, 1, ref parameters,
-            out result, ref exception, out argumentError));
+        int hr = dispatch.Invoke(id, ref iid, 0, 1, ref parameters,
+            out result, ref exception, out argumentError);
+        if (hr < 0 && !string.IsNullOrEmpty(exception.bstrDescription))
+            throw new COMException(exception.bstrDescription, exception.scode != 0 ? exception.scode : hr);
+        Marshal.ThrowExceptionForHR(hr);
     }
 
     private static void DispatchSet(object instance, string name, object value)
@@ -284,6 +290,56 @@ internal static class Program
                 Marshal.FreeCoTaskMem(variant);
             }
         }
+    }
+
+    private static int TestAbandonedPrototypeSink(object root, bool abandon)
+    {
+        var parent = DispatchGet(root, "OmniRig");
+        try
+        {
+            var container = (IConnectionPointContainer)parent;
+            var eventId = new Guid("2219175F-E561-47E7-AD17-73C4D8891AA1");
+            IConnectionPoint point;
+            container.FindConnectionPoint(ref eventId, out point);
+            try
+            {
+                if (!abandon)
+                {
+                    DispatchCall(root, "FireOriginalEvents");
+                    IEnumConnections connections;
+                    point.EnumConnections(out connections);
+                    try
+                    {
+                        if (connections.Next(1, new CONNECTDATA[1], IntPtr.Zero) != 1)
+                            throw new InvalidOperationException("The disconnected sink remained registered.");
+                    }
+                    finally { Marshal.ReleaseComObject(connections); }
+                }
+
+                var sink = new OriginalEventSink();
+                int cookie;
+                point.Advise(sink, out cookie);
+                if (abandon)
+                {
+                    Console.WriteLine("READY abandoned-event-client architecture={0} pid={1}",
+                        IntPtr.Size == 4 ? "x86" : "x64", Process.GetCurrentProcess().Id);
+                    Console.ReadLine();
+                    GC.KeepAlive(sink);
+                    Environment.Exit(0);
+                }
+                try
+                {
+                    DispatchCall(root, "FireOriginalEvents");
+                    if (sink.Calls != 5 || sink.Invalid != 0)
+                        throw new InvalidOperationException("Replacement sink did not receive events.");
+                }
+                finally { point.Unadvise(cookie); }
+                Console.WriteLine("PASS abandoned-event-recovery");
+                return 0;
+            }
+            finally { Marshal.ReleaseComObject(point); }
+        }
+        finally { Marshal.ReleaseComObject(parent); }
     }
 
     private static int TestPrototype(object root, bool firstClient)

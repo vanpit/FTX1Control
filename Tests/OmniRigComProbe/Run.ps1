@@ -123,6 +123,25 @@ try {
         -not $prototypeFirst.WaitForExit(15000) -or $prototypeFirst.ExitCode -ne 0) {
         throw 'First prototype client failed.'
     }
+    foreach ($architecture in @('x86', 'x64')) {
+        $abandoned = Start-ProbeProcess (Join-Path $output "IsolatedClient-$architecture.exe") 'prototype-abandon'
+        $processes += $abandoned
+        $line = Read-ProbeLine $abandoned
+        Write-Host $line
+        if ($line -notmatch "^READY abandoned-event-client architecture=$architecture pid=\d+$") {
+            throw "$architecture abandoned-event client did not report readiness."
+        }
+        $abandoned.StandardInput.WriteLine('exit')
+        if (-not $abandoned.WaitForExit(15000) -or $abandoned.ExitCode -ne 0) {
+            throw "$architecture abandoned-event client did not exit."
+        }
+        $recovery = Start-ProbeProcess (Join-Path $output "IsolatedClient-$architecture.exe") 'prototype-recover'
+        $processes += $recovery
+        if ((Read-ProbeLine $recovery) -ne 'PASS abandoned-event-recovery' -or
+            -not $recovery.WaitForExit(15000) -or $recovery.ExitCode -ne 0) {
+            throw "$architecture abandoned-event recovery failed."
+        }
+    }
     $prototypeServer.StandardInput.WriteLine('stop')
     if (-not $prototypeServer.WaitForExit(15000) -or $prototypeServer.ExitCode -ne 0) {
         throw 'Prototype host did not stop cleanly.'

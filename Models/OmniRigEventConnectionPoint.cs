@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 
@@ -62,12 +63,69 @@ public sealed class OmniRigEventConnectionPoint(IConnectionPointContainer owner)
     private void Notify(Action<IOmniRigXEvents> callback)
     {
         IOmniRigXEvents? sink;
-        lock (_sync) sink = _sink;
+        int cookie;
+        lock (_sync)
+        {
+            sink = _sink;
+            cookie = _cookie;
+        }
         if (sink is null) return;
         try { callback(sink); }
+        catch (TargetException exception) when (OperatingSystem.IsWindows() && Marshal.IsComObject(sink))
+        {
+            Trace.TraceError($"OmniRig event callback failed: {exception}");
+            if (IsDisconnectedComObject(sink))
+                ForgetSink(sink, cookie);
+        }
         catch (Exception exception) when (exception is COMException or InvalidComObjectException)
         {
             Trace.TraceError($"OmniRig event callback failed: {exception}");
+            if (exception is InvalidComObjectException
+                || exception is COMException com && IsDisconnected(com.ErrorCode))
+                ForgetSink(sink, cookie);
         }
     }
+
+    private void ForgetSink(IOmniRigXEvents sink, int cookie)
+    {
+        lock (_sync)
+        {
+            if (_cookie == cookie && ReferenceEquals(_sink, sink))
+                _sink = null;
+        }
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static bool IsDisconnectedComObject(object sink)
+    {
+        try
+        {
+            var unknown = Marshal.GetIUnknownForObject(sink);
+            try
+            {
+                var iid = new Guid("00020400-0000-0000-C000-000000000046");
+                var result = Marshal.QueryInterface(unknown, in iid, out var dispatch);
+                if (dispatch != IntPtr.Zero) Marshal.Release(dispatch);
+                return IsDisconnected(result);
+            }
+            finally { Marshal.Release(unknown); }
+        }
+        catch (COMException exception)
+        {
+            Trace.TraceError($"OmniRig event sink probe failed: {exception}");
+            return IsDisconnected(exception.ErrorCode);
+        }
+        catch (InvalidComObjectException exception)
+        {
+            Trace.TraceError($"OmniRig event sink is invalid: {exception}");
+            return true;
+        }
+    }
+
+    private static bool IsDisconnected(int errorCode) => errorCode is
+        unchecked((int)0x80010108) or // RPC_E_DISCONNECTED
+        unchecked((int)0x80010007) or // RPC_E_SERVER_DIED
+        unchecked((int)0x80010012) or // RPC_E_SERVER_DIED_DNE
+        unchecked((int)0x800401FD) or // CO_E_OBJNOTCONNECTED
+        unchecked((int)0x800706BA);   // RPC_S_SERVER_UNAVAILABLE
 }
