@@ -14,6 +14,21 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler)
         set => Volatile.Write(ref _connection, value);
     }
 
+    internal CancellationTokenSource BeginConnection()
+    {
+        var connection = new CancellationTokenSource();
+        if (Interlocked.CompareExchange(ref _connection, connection, null) is not null)
+        {
+            connection.Dispose();
+            throw new InvalidOperationException("A radio command connection is already active.");
+        }
+        return connection;
+    }
+
+    internal void CancelConnection() => Connection?.Cancel();
+
+    internal void EndConnection() => Interlocked.Exchange(ref _connection, null)?.Dispose();
+
     internal Task<T> RunAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken,
         Func<bool>? canExecute, string source)
     {

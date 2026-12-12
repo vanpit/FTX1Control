@@ -400,6 +400,31 @@ if (args.Contains("--cat-scheduler-only"))
         throw new InvalidOperationException("A cancelled connection accepted a command.");
     }
     catch (OperationCanceledException) { }
+    serviceConnection.SetValue(service, null);
+    var beginConnection = serviceType.GetMethod("BeginConnection", PrivateInstance)!;
+    var cancelConnection = serviceType.GetMethod("CancelConnection", PrivateInstance)!;
+    var endConnection = serviceType.GetMethod("EndConnection", PrivateInstance)!;
+    var ownedConnection = (CancellationTokenSource)beginConnection.Invoke(service, null)!;
+    var ownedToken = ownedConnection.Token;
+    Assert(ReferenceEquals(serviceConnection.GetValue(service), ownedConnection),
+        "The command service did not own its new connection.");
+    try
+    {
+        beginConnection.Invoke(service, null);
+        throw new InvalidOperationException("A second command connection was accepted.");
+    }
+    catch (TargetInvocationException exception) when (exception.InnerException is InvalidOperationException) { }
+    cancelConnection.Invoke(service, null);
+    Assert(ownedToken.IsCancellationRequested, "Cancelling the command connection did not cancel its token.");
+    endConnection.Invoke(service, null);
+    Assert(serviceConnection.GetValue(service) is null, "The command connection was not cleared.");
+    var reconnected = (CancellationTokenSource)beginConnection.Invoke(service, null)!;
+    Assert(!ReferenceEquals(reconnected, ownedConnection)
+        && !reconnected.IsCancellationRequested
+        && await Enqueue(() => Task.FromResult(6), CancellationToken.None, "reconnected") == 6,
+        "A new command connection did not work independently of the old one.");
+    cancelConnection.Invoke(service, null);
+    endConnection.Invoke(service, null);
     Console.WriteLine("Independent radio command service and CAT scheduler checks passed.");
     return;
 }

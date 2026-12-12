@@ -3549,7 +3549,7 @@ public partial class MainViewModel : ViewModelBase
             {
                 CancelFrequencyRefresh();
                 EndTransmitConfirmations();
-                _catOperationsCancellation?.Cancel();
+                _radioCommandService.CancelConnection();
                 await StopConfirmationMonitorAsync();
                 await _catOperation.WaitAsync();
                 _catOperation.Release();
@@ -3560,8 +3560,7 @@ public partial class MainViewModel : ViewModelBase
                 disconnectErrors.Add(exception.Message);
             }
 
-            _catOperationsCancellation?.Dispose();
-            _catOperationsCancellation = null;
+            _radioCommandService.EndConnection();
             _cat.AutoInformationReceived -= OnAutoInformationReceived;
             _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
             _cat.AutoInformationError -= OnAutoInformationError;
@@ -3946,8 +3945,8 @@ public partial class MainViewModel : ViewModelBase
                     _mainFilterState = connectionReadings.mainFilterState;
                     _subFilterState = connectionReadings.subFilterState;
                     MicrophoneGainLevel = connectionReadings.microphoneGainLevel;
-                    _catOperationsCancellation = new CancellationTokenSource();
-                    _radioTuningState.BeginTransmitConfirmations(_catOperationsCancellation, connectionReadings.readings.IsTransmitting);
+                    var commandConnection = _radioCommandService.BeginConnection();
+                    _radioTuningState.BeginTransmitConfirmations(commandConnection, connectionReadings.readings.IsTransmitting);
                     _cat.AutoInformationReceived += OnAutoInformationReceived;
                     _cat.TransmitMeterReceived += OnTransmitMeterReceived;
                     _cat.AutoInformationError += OnAutoInformationError;
@@ -4019,9 +4018,8 @@ public partial class MainViewModel : ViewModelBase
                 {
                     _isInitializingSplit = false;
                     EndTransmitConfirmations();
-                    _catOperationsCancellation?.Cancel();
-                    _catOperationsCancellation?.Dispose();
-                    _catOperationsCancellation = null;
+                    _radioCommandService.CancelConnection();
+                    _radioCommandService.EndConnection();
                     _cat.AutoInformationReceived -= OnAutoInformationReceived;
                     _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
                     _cat.AutoInformationError -= OnAutoInformationError;
@@ -10264,7 +10262,7 @@ public partial class MainViewModel : ViewModelBase
         _meterDetectorReadCompletion = null;
         _confirmationMonitorCancellation?.Cancel();
         EndTransmitConfirmations();
-        _catOperationsCancellation?.Cancel();
+        _radioCommandService.CancelConnection();
         _cat.AutoInformationReceived -= OnAutoInformationReceived;
         _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
         _cat.AutoInformationError -= OnAutoInformationError;
