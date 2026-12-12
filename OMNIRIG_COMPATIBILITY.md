@@ -109,10 +109,11 @@ before. The shared state separately records the last confirmed TX state and
 whether SPLIT has been confirmed
 during the current connection attempt, including an unchanged initial value;
 these confirmations are cleared on disconnect and failed connection attempts.
-Valid TX, RX, FT and SPLIT frames, including query responses, update confirmed
+Valid TX, RX, FT, SPLIT, FA, FB, MD, IF and OI frames, including query responses, update confirmed
 state in wire order on the CAT receive path before posting the existing GUI
-update, with a connection identity guard. Delayed GUI SPLIT updates do not
-overwrite newer confirmations.
+update, with a connection identity guard. Delayed GUI updates do not overwrite
+newer frequency or mode confirmations, including after a connection ends;
+delayed SPLIT updates do not overwrite newer confirmations.
 The prototype reports unknown TX until a confirmation is available and rejects
 its tuning commands while the last confirmed state is TX or unknown. This is
 checked under the CAT transport lock shared with incoming frames, but is still
@@ -124,6 +125,9 @@ frequency and mode for each side. Encoder writes without readback and mode
 writes without mode readback preserve the existing optimistic GUI value but do
 not replace the confirmed value exposed by the prototype OmniRig snapshot;
 subsequent accepted CAT/AI updates replace it, and disconnect clears it.
+Initial connection readings are still collected and supplied by the view
+model before receive-path confirmation begins; the startup snapshot therefore
+remains dependent on the existing connection initialization sequence.
 The retained confirmation may be stale while another change is pending; there
 is no general freshness or requested-command tracking yet. Individual updates
 and snapshots are synchronized, but a sequence of radio frames is not an

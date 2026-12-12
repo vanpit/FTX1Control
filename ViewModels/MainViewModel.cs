@@ -3948,7 +3948,10 @@ public partial class MainViewModel : ViewModelBase
                     MicrophoneGainLevel = connectionReadings.microphoneGainLevel;
                     var commandConnection = _radioCommandService.BeginConnection();
                     _radioTuningState.BeginRadioConfirmations(commandConnection,
-                        connectionReadings.readings.IsTransmitting, connectionReadings.transmitVfo);
+                        connectionReadings.readings.IsTransmitting, connectionReadings.transmitVfo,
+                        connectionReadings.readings.MainFrequencyHz, connectionReadings.readings.SubFrequencyHz,
+                        char.ToUpperInvariant(connectionReadings.vfoModes.Main),
+                        char.ToUpperInvariant(connectionReadings.vfoModes.Sub));
                     _cat.RadioStateFrameReceived += OnRadioStateFrameReceived;
                     _cat.AutoInformationReceived += OnAutoInformationReceived;
                     _cat.TransmitMeterReceived += OnTransmitMeterReceived;
@@ -5225,6 +5228,16 @@ public partial class MainViewModel : ViewModelBase
                 _radioTuningState.ConfirmTransmitVfo(connection, transmitVfo);
             else if (CatSerialConnection.TryParseSplitState(message, out var split))
                 _radioTuningState.ConfirmSplitForConnection(connection, split);
+            else if (TryParseVfoInformation(message, out var vfo, out var frequency, out var mode, out _))
+                _radioTuningState.ConfirmTuningForConnection(connection, vfo, frequency, mode);
+            else if (TryParseVfoMode(message, out vfo, out _))
+                _radioTuningState.ConfirmTuningForConnection(connection, vfo, null, char.ToUpperInvariant(message[3]));
+            else if (message.Length == 11
+                && (message.StartsWith("FA", StringComparison.OrdinalIgnoreCase)
+                    || message.StartsWith("FB", StringComparison.OrdinalIgnoreCase))
+                && int.TryParse(message.AsSpan(2, 9), NumberStyles.None, CultureInfo.InvariantCulture, out frequency))
+                _radioTuningState.ConfirmTuningForConnection(connection, char.ToUpperInvariant(message[1]) == 'A' ? 0 : 1,
+                    frequency, null);
         }
     }
 

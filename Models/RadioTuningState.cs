@@ -42,25 +42,25 @@ internal sealed class RadioTuningState
     internal int? MainFrequencyHz
     {
         get { lock (_sync) return _snapshot.MainFrequencyHz; }
-        set { lock (_sync) _snapshot = _snapshot with { MainFrequencyHz = value, ConfirmedMainFrequencyHz = value }; }
+        set { lock (_sync) _snapshot = _snapshot with { MainFrequencyHz = value }; }
     }
 
     internal int? SubFrequencyHz
     {
         get { lock (_sync) return _snapshot.SubFrequencyHz; }
-        set { lock (_sync) _snapshot = _snapshot with { SubFrequencyHz = value, ConfirmedSubFrequencyHz = value }; }
+        set { lock (_sync) _snapshot = _snapshot with { SubFrequencyHz = value }; }
     }
 
     internal char? MainModeCode
     {
         get { lock (_sync) return _snapshot.MainModeCode; }
-        set { lock (_sync) _snapshot = _snapshot with { MainModeCode = value, ConfirmedMainModeCode = value }; }
+        set { lock (_sync) _snapshot = _snapshot with { MainModeCode = value }; }
     }
 
     internal char? SubModeCode
     {
         get { lock (_sync) return _snapshot.SubModeCode; }
-        set { lock (_sync) _snapshot = _snapshot with { SubModeCode = value, ConfirmedSubModeCode = value }; }
+        set { lock (_sync) _snapshot = _snapshot with { SubModeCode = value }; }
     }
 
     internal void SetUnconfirmedFrequency(int vfo, int frequencyHz)
@@ -79,6 +79,28 @@ internal sealed class RadioTuningState
             _snapshot = vfo == 0
                 ? _snapshot with { MainModeCode = modeCode }
                 : _snapshot with { SubModeCode = modeCode };
+    }
+
+    internal void ConfirmTuningForConnection(object connection, int vfo, int? frequencyHz, char? modeCode)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        if (vfo is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(vfo));
+        lock (_sync)
+        {
+            if (!ReferenceEquals(_confirmationConnection, connection)) return;
+            if (vfo == 0)
+                _snapshot = _snapshot with
+                {
+                    ConfirmedMainFrequencyHz = frequencyHz ?? _snapshot.ConfirmedMainFrequencyHz,
+                    ConfirmedMainModeCode = modeCode ?? _snapshot.ConfirmedMainModeCode
+                };
+            else
+                _snapshot = _snapshot with
+                {
+                    ConfirmedSubFrequencyHz = frequencyHz ?? _snapshot.ConfirmedSubFrequencyHz,
+                    ConfirmedSubModeCode = modeCode ?? _snapshot.ConfirmedSubModeCode
+                };
+        }
     }
 
     internal bool IsSplit
@@ -120,7 +142,8 @@ internal sealed class RadioTuningState
         }
     }
 
-    internal void BeginRadioConfirmations(object connection, bool isTransmitting, int transmitVfo)
+    internal void BeginRadioConfirmations(object connection, bool isTransmitting, int transmitVfo,
+        int? mainFrequencyHz, int? subFrequencyHz, char? mainModeCode, char? subModeCode)
     {
         ArgumentNullException.ThrowIfNull(connection);
         if (transmitVfo is not (0 or 1))
@@ -130,6 +153,10 @@ internal sealed class RadioTuningState
             _confirmationConnection = connection;
             _snapshot = _snapshot with
             {
+                ConfirmedMainFrequencyHz = mainFrequencyHz,
+                ConfirmedSubFrequencyHz = subFrequencyHz,
+                ConfirmedMainModeCode = mainModeCode,
+                ConfirmedSubModeCode = subModeCode,
                 ConfirmedIsTransmitting = isTransmitting,
                 ConfirmedTransmitVfo = transmitVfo,
                 ConfirmedSplit = null
@@ -169,6 +196,10 @@ internal sealed class RadioTuningState
                 _confirmationConnection = null;
                 _snapshot = _snapshot with
                 {
+                    ConfirmedMainFrequencyHz = null,
+                    ConfirmedSubFrequencyHz = null,
+                    ConfirmedMainModeCode = null,
+                    ConfirmedSubModeCode = null,
                     ConfirmedIsTransmitting = null,
                     ConfirmedTransmitVfo = null,
                     ConfirmedSplit = null

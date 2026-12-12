@@ -105,7 +105,7 @@ if (args.Contains("--radio-tuning-state-only"))
         var confirmationConnection = new object();
         var confirmVfo = stateType.GetMethod("ConfirmTransmitVfo", PrivateInstance)!;
         stateType.GetMethod("BeginRadioConfirmations", PrivateInstance)!
-            .Invoke(state, new object[] { confirmationConnection, true, 1 });
+            .Invoke(state, new object[] { confirmationConnection, true, 1, 14_074_000, 7_100_000, '2', '3' });
         model.TransmitVfo = 1;
         model.IsTransmitting = true;
         type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { true });
@@ -174,6 +174,8 @@ if (args.Contains("--radio-tuning-state-only"))
             && mainRig.Mode == OmniRigRigParam.SsbUpper,
             "The OmniRig bridge exposed an unconfirmed GUI update as radio state.");
         var applyRadio = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
+        var confirmTuning = stateType.GetMethod("ConfirmTuningForConnection", PrivateInstance)!;
+        confirmTuning.Invoke(state, new object?[] { confirmationConnection, 0, 14_081_000, '3' });
         applyRadio.Invoke(model, new object[] { "FA014081000" });
         applyRadio.Invoke(model, new object[] { "MD03" });
         var confirmed = Snapshot();
@@ -184,6 +186,7 @@ if (args.Contains("--radio-tuning-state-only"))
         Assert(rig.FreqA == 14_081_000 && bridge.GetSnapshot().Mode == OmniRigRigParam.CwUpper
             && mainRig.Mode == OmniRigRigParam.CwUpper,
             "The OmniRig bridge did not expose radio-confirmed Auto Information.");
+        confirmTuning.Invoke(state, new object?[] { confirmationConnection, 0, 14_075_000, null });
         updateFrequency.Invoke(model, new object[] { 0, 14_075_000 });
         Assert(rig.FreqA == 14_075_000, "The OmniRig bridge returned stale tuning data.");
 
@@ -248,8 +251,9 @@ if (args.Contains("--radio-tuning-state-only"))
         stateType.GetProperty("MainFrequencyHz", PrivateInstance)!.SetValue(standaloneState, 7_074_000);
         stateType.GetProperty("MainModeCode", PrivateInstance)!.SetValue(standaloneState, '3');
         stateType.GetProperty("TransmitVfo", PrivateInstance)!.SetValue(standaloneState, 0);
+        var standaloneConnection = new object();
         stateType.GetMethod("BeginRadioConfirmations", PrivateInstance)!
-            .Invoke(standaloneState, new object[] { new object(), false, 0 });
+            .Invoke(standaloneState, new object?[] { standaloneConnection, false, 0, 7_074_000, null, '3', null });
         using var standaloneCat = new CatSerialConnection(new CatDiagnosticsService(
             Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "diagnostics")));
         var providerType = type.Assembly.GetType("FTX1Control.Services.OmniRigRadioState")!;
@@ -281,7 +285,7 @@ if (args.Contains("--radio-tuning-state-only"))
             ('I', OmniRigRigParam.Unknown)
         })
         {
-            stateType.GetProperty("MainModeCode", PrivateInstance)!.SetValue(standaloneState, code);
+            confirmTuning.Invoke(standaloneState, new object?[] { standaloneConnection, 0, null, code });
             standaloneSnapshot = (OmniRigRadioSnapshot)providerType.GetMethod("GetSnapshot", PrivateInstance)!
                 .Invoke(provider, null)!;
             Assert(standaloneSnapshot.Mode == expectedMode, $"Incorrect OmniRig mapping for CAT mode {code}.");
@@ -317,11 +321,36 @@ if (args.Contains("--transmit-confirmation-only"))
         model.IsConnected = true;
         model.TransmitVfo = 0;
         connectionProperty.SetValue(model, first);
-        begin.Invoke(state, new object[] { first, false, 0 });
+        begin.Invoke(state, new object?[] { first, false, 0, null, null, null, null });
         stateType.GetMethod("ConfirmSplit", PrivateInstance)!.Invoke(state, new object[] { false });
         var bridge = (IOmniRigRadioBridge)type.GetMethod("CreateOmniRigBridge", PrivateInstance)!.Invoke(model, null)!;
         var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge, OmniRigRigProfile.FullTransceiver);
         Assert(rig.Tx == OmniRigRigParam.Rx, "The initial confirmed transmit state was not exposed.");
+        receive.Invoke(model, new object[] { "FA014074000" });
+        receive.Invoke(model, new object[] { "FB007100000" });
+        receive.Invoke(model, new object[] { "MD02" });
+        receive.Invoke(model, new object[] { "MD17" });
+        Assert(rig.FreqA == 14_074_000 && rig.FreqB == 7_100_000
+            && bridge.GetSnapshot().MainMode == OmniRigRigParam.SsbUpper
+            && bridge.GetSnapshot().SubMode == OmniRigRigParam.CwLower
+            && model.MainFrequencyHz is null && model.MainModeCode is null,
+            "CAT tuning confirmations did not precede the UI dispatcher.");
+        receive.Invoke(model, new object[] { "FA014075000" });
+        receive.Invoke(model, new object[] { "MD03" });
+        type.GetMethod("ApplyAutoInformationCore", PrivateInstance)!.Invoke(model, new object[] { "FA014074000", true });
+        type.GetMethod("ApplyAutoInformationCore", PrivateInstance)!.Invoke(model, new object[] { "MD02", true });
+        Assert(rig.FreqA == 14_075_000 && bridge.GetSnapshot().MainMode == OmniRigRigParam.CwUpper,
+            "Delayed GUI updates overwrote newer CAT tuning confirmations.");
+        receive.Invoke(model, new object[] { "IF00000003725000+015010402002" });
+        receive.Invoke(model, new object[] { "OI00000007100000+000000200002" });
+        Assert(rig.FreqA == 3_725_000 && rig.FreqB == 7_100_000
+            && bridge.GetSnapshot().MainMode == OmniRigRigParam.Fm
+            && bridge.GetSnapshot().SubMode == OmniRigRigParam.SsbUpper,
+            "IF/OI frames did not atomically confirm frequency and mode.");
+        receive.Invoke(model, new object[] { "FAinvalid" });
+        receive.Invoke(model, new object[] { "MD0Z" });
+        Assert(rig.FreqA == 3_725_000 && bridge.GetSnapshot().MainMode == OmniRigRigParam.Fm,
+            "Invalid CAT frames changed confirmed tuning.");
         receive.Invoke(model, new object[] { "TX1" });
         Assert(rig.Tx == OmniRigRigParam.Tx && !model.IsTransmitting,
             "Confirmed TX was not updated before the UI dispatcher.");
@@ -349,20 +378,31 @@ if (args.Contains("--transmit-confirmation-only"))
         Assert(rig.Tx == OmniRigRigParam.Tx, "A TX2 frame did not confirm transmit.");
         receive.Invoke(model, new object[] { "RI00090000" });
         Assert(rig.Tx == OmniRigRigParam.Tx, "An invalid RI frame changed confirmed state.");
-        begin.Invoke(state, new object[] { second, false, 0 });
+        begin.Invoke(state, new object?[] { second, false, 0, null, null, null, null });
         connectionProperty.SetValue(model, second);
         confirm.Invoke(state, new object[] { first, true });
         confirmVfo.Invoke(state, new object[] { first, 1 });
+        stateType.GetMethod("ConfirmTuningForConnection", PrivateInstance)!
+            .Invoke(state, new object?[] { first, 0, 14_200_000, '1' });
         stateType.GetMethod("ConfirmSplitForConnection", PrivateInstance)!.Invoke(state, new object[] { first, true });
         end.Invoke(state, new object[] { first });
         Assert(rig.Split == OmniRigRigParam.Unknown, "The new connection reused a stale SPLIT confirmation.");
+        Assert(rig.FreqA == 0 && bridge.GetSnapshot().MainMode == OmniRigRigParam.Unknown,
+            "A new connection reused stale tuning confirmations.");
         receive.Invoke(model, new object[] { "ST0" });
         Assert(rig.Tx == OmniRigRigParam.Rx && rig.Vfo == OmniRigRigParam.VfoA,
             "A previous connection changed the current TX or FT confirmation.");
+        receive.Invoke(model, new object[] { "FA014250000" });
+        receive.Invoke(model, new object[] { "MD02" });
         end.Invoke(state, new object[] { second });
         receive.Invoke(model, new object[] { "TX" });
+        receive.Invoke(model, new object[] { "FA014260000" });
+        type.GetMethod("ApplyAutoInformationCore", PrivateInstance)!.Invoke(model, new object[] { "FA014250000", true });
+        type.GetMethod("ApplyAutoInformationCore", PrivateInstance)!.Invoke(model, new object[] { "MD02", true });
         Assert(rig.Tx == OmniRigRigParam.Unknown && rig.Vfo == OmniRigRigParam.Unknown,
             "An ended connection revived confirmed radio state.");
+        Assert(rig.FreqA == 0 && bridge.GetSnapshot().MainMode == OmniRigRigParam.Unknown,
+            "An ended connection retained or revived tuning confirmations.");
     }
     finally
     {
@@ -12267,10 +12307,14 @@ if (args.Contains("--encoder-only"))
 
     try
     {
+        var encoderConnection = new CancellationTokenSource();
         typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
-            .SetValue(connectedModel, new CancellationTokenSource());
+            .SetValue(connectedModel, encoderConnection);
         typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(connectedModel, 7_100_000);
         typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(connectedModel, 145_500_000);
+        var encoderState = typeof(MainViewModel).GetField("_radioTuningState", PrivateInstance)!.GetValue(connectedModel)!;
+        encoderState.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!
+            .Invoke(encoderState, new object?[] { encoderConnection, false, 0, 7_100_000, 145_500_000, null, null });
         connectedModel.IsConnected = true;
         connectedModel.TransmitVfo = 0;
         Move(connectedModel, 2);
@@ -12311,7 +12355,6 @@ if (args.Contains("--encoder-only"))
             "Coalesced encoder motion was not sent.");
         Assert(writes.ToArray().SequenceEqual(new[] { (0, 7_101_000), (0, expectedLatestFrequency) }),
             "The latest queued frequency was not the only frequency sent after readback.");
-        var encoderState = typeof(MainViewModel).GetField("_radioTuningState", PrivateInstance)!.GetValue(connectedModel)!;
         object EncoderSnapshot() => encoderState.GetType().GetProperty("Snapshot", PrivateInstance)!.GetValue(encoderState)!;
         int? ConfirmedEncoderFrequency()
         {
@@ -12321,6 +12364,8 @@ if (args.Contains("--encoder-only"))
         Assert(connectedModel.MainFrequencyHz == expectedLatestFrequency
             && ConfirmedEncoderFrequency() == 7_100_000,
             "An encoder write without radio readback was reported as confirmed.");
+        typeof(MainViewModel).GetMethod("OnRadioStateFrameReceived", PrivateInstance)!
+            .Invoke(connectedModel, new object[] { $"FA{expectedLatestFrequency:D9}" });
         typeof(MainViewModel).GetMethod("ApplyAutoInformation", PrivateInstance)!
             .Invoke(connectedModel, new object[] { $"FA{expectedLatestFrequency:D9}" });
         Assert(ConfirmedEncoderFrequency() == expectedLatestFrequency,

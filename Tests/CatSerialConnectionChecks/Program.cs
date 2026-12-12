@@ -37,12 +37,13 @@ if (args.Contains("--radio-state-frames-only"))
     connection.AutoInformationReceived += automatic.Enqueue;
     port.AfterWrite = frame =>
     {
-        if (frame == "ST;") _ = port.Inject("ST0;ST1;");
+        if (frame == "ST;") _ = port.Inject("ST0;FA014074000;MD02;ST1;FB007100000;MD17;");
     };
     Assert(!await Task.Run(connection.ReadSplitState), "The matching split response was not returned.");
-    Assert(SpinWait.SpinUntil(() => observed.Count == 2 && automatic.Count == 1, TimeSpan.FromSeconds(5)),
+    Assert(SpinWait.SpinUntil(() => observed.Count == 6 && automatic.Count == 5, TimeSpan.FromSeconds(5)),
         "The CAT frame notifications were not delivered.");
-    Assert(observed.SequenceEqual(new[] { "ST0", "ST1" }) && automatic.SequenceEqual(new[] { "ST1" }),
+    Assert(observed.SequenceEqual(new[] { "ST0", "FA014074000", "MD02", "ST1", "FB007100000", "MD17" })
+        && automatic.SequenceEqual(new[] { "FA014074000", "MD02", "ST1", "FB007100000", "MD17" }),
         "Query and Auto Information frames were not observed in wire order.");
     Console.WriteLine("Radio state frame ordering checks passed.");
     return;
