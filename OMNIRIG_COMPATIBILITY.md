@@ -22,8 +22,9 @@ previous registration code could not reliably undo its modifications.
   headers. Resolve that discrepancy before distributing copied code or the
   original TLB. No original implementation or TLB is distributed here.
 - Unit tests in `Tests/OmniRigChecks` check selected managed attributes, four
-  enum values, managed and in-process COM wrapper identity, a cache assignment,
-  an arbiter example and registration guards.
+  enum values, managed and in-process COM wrapper identity, selected native
+  `IRigX` vtable calls and `VARIANT_BOOL` results, a cache assignment, an
+  arbiter example and registration guards.
   They are not COM contract or interoperability tests.
 - Separate x86 and x64 processes called Windows `CoCreateInstance` with
   `CLSCTX_LOCAL_SERVER` and an unregistered, test-only CLSID. Both returned
@@ -78,9 +79,9 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IOmniRigX.Rig1, Rig2 (3, 4) | D, U | Prototype retains distinct wrappers per parent, consistent with the reference source; managed and in-process `IUnknown` identity are tested, cross-process identity is not. |
 | IOmniRigX.DialogVisible (5) | D, U | Prototype stores a boolean; reference shows/hides its window and notifies clients. |
 | IRigX.RigType, ReadableParams, WriteableParams (1–3) | D, U | Prototype hard-codes name and masks; capabilities are not verified and advertise unsupported writes. |
-| IRigX.IsParamReadable, IsParamWriteable (4, 5) | D | Prototype applies masks; FTX-1 capability masks are not established. |
+| IRigX.IsParamReadable, IsParamWriteable (4, 5) | D | Prototype applies masks; selected `IsParamReadable` in-process vtable calls verify `VARIANT_BOOL` results, but FTX-1 capability masks are not established. |
 | IRigX.Status, StatusStr (6, 7) | D, U for Status | Cache may be stale; strings and disabled handling differ from reference. |
-| IRigX.Freq, FreqA, FreqB (8–10) | D, U | Unverified mappings; `Freq` writes MAIN regardless of selected VFO. Writes can silently fail. |
+| IRigX.Freq, FreqA, FreqB (8–10) | D, U | Selected `Freq` in-process vtable getter tested; radio mappings remain unverified and `Freq` writes MAIN regardless of selected VFO. Writes can silently fail. |
 | IRigX.RitOffset, Pitch (11, 12) | D | Prototype returns zero and ignores writes; reference delegates to radio state. |
 | IRigX.Vfo, Split (13, 14) | D, U | Prototype lacks full VFO variants and reference fallback rules; mappings need hardware verification. |
 | IRigX.Rit, Xit (15, 16) | D | Prototype reports OFF and ignores writes; not confirmed on hardware. |

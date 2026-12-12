@@ -71,6 +71,7 @@ internal static class Program
             "Online", "FTX-1");
         cache.Update(snapshot);
         Check("Cache snapshot", cache.Snapshot.MainFrequencyHz, 14_250_000);
+        CheckRigVtable(cache);
 
         var arbiter = new OmniRigCommandArbiter
         {
@@ -92,6 +93,47 @@ internal static class Program
         {
             Console.WriteLine($"OmniRig contract checks failed: {_failures}");
             Environment.ExitCode = 1;
+        }
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetInt32(IntPtr instance, out int value);
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetParameterFlag(IntPtr instance, int parameter, IntPtr value);
+
+    private static void CheckRigVtable(OmniRigStateCache cache)
+    {
+        var rig = new OmniRigComRig(1, cache, new OmniRigCommandArbiter(), null,
+            OmniRigRigProfile.FullTransceiver);
+        var pointer = Marshal.GetComInterfaceForObject(rig, typeof(IRigX));
+        var flag = Marshal.AllocHGlobal(sizeof(int));
+        try
+        {
+            var vtable = Marshal.ReadIntPtr(pointer);
+            var getFrequency = Marshal.GetDelegateForFunctionPointer<GetInt32>(
+                Marshal.ReadIntPtr(vtable, (7 + 7) * IntPtr.Size));
+            int frequency;
+            Check("IRigX Freq vtable HRESULT", getFrequency(pointer, out frequency), 0);
+            Check("IRigX Freq vtable value", frequency, 14_250_000);
+
+            var isReadable = Marshal.GetDelegateForFunctionPointer<GetParameterFlag>(
+                Marshal.ReadIntPtr(vtable, (7 + 3) * IntPtr.Size));
+            Marshal.WriteInt32(flag, unchecked((int)0x12340000));
+            Check("IRigX IsParamReadable vtable HRESULT",
+                isReadable(pointer, (int)OmniRigRigParam.Freq, flag), 0);
+            Check("IRigX IsParamReadable VARIANT_BOOL width and value",
+                Marshal.ReadInt32(flag), unchecked((int)0x1234ffff));
+            Marshal.WriteInt32(flag, unchecked((int)0x56780000));
+            Check("IRigX IsParamReadable false vtable HRESULT",
+                isReadable(pointer, (int)OmniRigRigParam.Rit0, flag), 0);
+            Check("IRigX IsParamReadable false VARIANT_BOOL width and value",
+                Marshal.ReadInt32(flag), unchecked((int)0x56780000));
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(flag);
+            Marshal.Release(pointer);
         }
     }
 
