@@ -26,6 +26,12 @@ public sealed record SsbDiagnosticLayers
     public bool Regions { get; init; }
     public bool Tooltip { get; init; }
     public bool Legend { get; init; }
+    public bool NoiseFloor { get; init; }
+    public bool EnergyRegions { get; init; }
+    public bool NoiseRelativeEdgeContrast { get; init; }
+    public bool ContextualMatchScore { get; init; }
+    public bool ContextualCandidates { get; init; }
+    public bool ContextualAccepted { get; init; }
 }
 
 internal enum SsbCandidateStatus

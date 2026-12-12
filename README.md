@@ -207,6 +207,17 @@ detected target. Results are experimental and
 may include missed or false detections. On-air validation and a correctly aligned
 SDR RF scale are required.
 
+**Adjacent emission detection (experimental)** is disabled by default. When
+enabled, it reuses the same aggregated, smoothed spectrum and local noise estimate
+to look for unusually broad elevated-energy regions next to reliable basic
+candidates. It adds only contextual candidates and does not replace or relax the
+basic edge classifier. Noise-relative contrast, signed local slope changes,
+occupancy, band shape, leakage and asymmetry are required before a contextual
+candidate can enter the existing separation and stabilization stages. Turquoise
+outlined markers identify contextual detections. Independent diagnostic layers
+can show the local noise floor, broad energy regions, noise-relative edge
+contrast and contextual match score; all remain off by default.
+
 The edge detector smooths
 the aggregated linear-power spectrum (default 200 Hz), searches rising edges at
 100 Hz carrier steps using 100/200/400 Hz gradient scales, and scores the

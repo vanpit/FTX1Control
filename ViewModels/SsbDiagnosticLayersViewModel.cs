@@ -40,4 +40,10 @@ public sealed class SsbDiagnosticLayersViewModel : ObservableObject
     public bool Regions { get => Layers.Regions; set => Set(Layers with { Regions = value }); }
     public bool Tooltip { get => Layers.Tooltip; set => Set(Layers with { Tooltip = value }); }
     public bool Legend { get => Layers.Legend; set => Set(Layers with { Legend = value }); }
+    public bool NoiseFloor { get => Layers.NoiseFloor; set => Set(Layers with { NoiseFloor = value }); }
+    public bool EnergyRegions { get => Layers.EnergyRegions; set => Set(Layers with { EnergyRegions = value }); }
+    public bool NoiseRelativeEdgeContrast { get => Layers.NoiseRelativeEdgeContrast; set => Set(Layers with { NoiseRelativeEdgeContrast = value }); }
+    public bool ContextualMatchScore { get => Layers.ContextualMatchScore; set => Set(Layers with { ContextualMatchScore = value }); }
+    public bool ContextualCandidates { get => Layers.ContextualCandidates; set => Set(Layers with { ContextualCandidates = value }); }
+    public bool ContextualAccepted { get => Layers.ContextualAccepted; set => Set(Layers with { ContextualAccepted = value }); }
 }

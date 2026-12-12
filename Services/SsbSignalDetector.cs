@@ -29,7 +29,8 @@ internal sealed record SsbDetectorOptions(
     bool SuppressionEnabled = true,
     int MinimumSeparationHz = 0,
     bool DirectionalTrackingEnabled = true,
-    int DirectionalTrackingStrength = 50);
+    int DirectionalTrackingStrength = 50,
+    bool AdjacentEmissionDetectionEnabled = false);
 
 internal sealed record SsbEdgeConfirmation(double FrequencyHz, DateTime FirstUtc, DateTime LastUtc, int Count);
 
@@ -50,6 +51,7 @@ internal sealed record SsbDetection(
     long FrequencyHz, SsbMode Mode, double MatchScore, double SignalToNoiseDb,
     double BandwidthHz, DateTime FirstDetectedUtc, DateTime LastDetectedUtc)
 {
+    public bool ContextualCandidate { get; init; }
     public double BandStartFrequencyHz { get; init; }
     public double BandEndFrequencyHz { get; init; }
     public double EdgeFrequencyHz { get; init; }
@@ -61,13 +63,13 @@ internal sealed record SsbDetection(
 
 internal readonly record struct SsbDiagnosticPoint(
     long FrequencyHz, double Shape, double Threshold, bool LocalMaximum, bool Accepted, bool Eligible,
-    double Value = double.NaN, bool SuppressedBySeparation = false);
+    double Value = double.NaN, bool SuppressedBySeparation = false, bool Contextual = false);
 
 internal readonly record struct SsbDiagnosticEdge(
     double EdgeFrequencyHz, double BandStartFrequencyHz, double BandEndFrequencyHz,
     double Score, double EdgeContrastDb, double GradientDb, double SignalToNoiseDb,
     double AsymmetryDb, double OccupiedFraction, double TrendDb, bool Eligible, bool Accepted,
-    bool SuppressedBySeparation = false);
+    bool SuppressedBySeparation = false, bool Contextual = false);
 
 internal sealed record SsbDiagnosticProfile(
     IReadOnlyList<SsbDiagnosticPoint> Points,
@@ -110,6 +112,7 @@ internal sealed class SsbSignalDetector
         double Gradient, double Spectrum, double Asymmetry, double Occupied, double Trend, bool Eligible)
     {
         public SsbCandidateDiagnostics? Diagnostics { get; init; }
+        public bool Contextual { get; init; }
     }
     internal sealed record PendingEdgeCandidate(
         EdgeCandidate Candidate, DateTime FirstDetectedUtc, DateTime LastDetectedUtc, int Confirmations);
@@ -552,12 +555,41 @@ internal sealed class SsbSignalDetector
                     selected.Add(index);
             }
 
+            if (options.AdjacentEmissionDetectionEnabled)
+            {
+                var contextual = BuildContextualCandidates(smoothed, firstCenter, spacing, valid,
+                    mode, sensitivity, options, now, candidates, selected, diagnostics);
+                foreach (var candidate in contextual)
+                {
+                    if (!candidate.Eligible)
+                        continue;
+                    var contextConflict = selected.Any(index =>
+                    {
+                        var stronger = candidates[index];
+                        var edgeDistance = Math.Abs(candidate.EdgeFrequency - stronger.EdgeFrequency);
+                        var overlap = IntervalOverlap(candidate.BandStart, candidate.BandEnd,
+                            stronger.BandStart, stronger.BandEnd);
+                        var smallerBand = Math.Min(
+                            candidate.BandEnd - candidate.BandStart,
+                            stronger.BandEnd - stronger.BandStart);
+                        var overlapRatio = overlap / Math.Max(1, smallerBand);
+                        return edgeDistance <= Math.Max(600, options.SmoothingHz * 3)
+                            || (overlapRatio >= 0.65 && candidate.Shape < stronger.Shape * 0.7);
+                    });
+                    if (contextConflict)
+                        continue;
+                    candidates.Add(candidate);
+                    selected.Add(candidates.Count - 1);
+                }
+            }
+
             var suppressed = new HashSet<int>();
             if (options.SuppressionEnabled)
             {
                 var separation = MinimumSeparation(options);
                 var ranked = selected.Select(index => (
-                    Index: index, Edge: candidates[index].EdgeFrequency, Score: candidates[index].Shape,
+                    Index: index, Edge: candidates[index].EdgeFrequency,
+                    Score: candidates[index].Contextual ? candidates[index].Shape * 0.75 : candidates[index].Shape,
                     Tracked: _detections.Any(d => Math.Abs(d.EstimatedFrequencyHz - candidates[index].EdgeFrequency)
                         <= Math.Max(600, options.SmoothingHz * 3))));
                 var kept = SelectBySeparation(ranked, separation);
@@ -624,12 +656,12 @@ internal sealed class SsbSignalDetector
                     };
                     points[i] = new SsbDiagnosticPoint((long)Math.Round(candidate.EdgeFrequency),
                         candidate.Shape, candidate.Threshold, local, isAccepted, candidate.Eligible, value,
-                        suppressed.Contains(i));
+                        suppressed.Contains(i), candidate.Contextual);
                     if (local)
                         edges.Add(new SsbDiagnosticEdge(candidate.EdgeFrequency, candidate.BandStart,
                             candidate.BandEnd, candidate.Shape, candidate.Contrast, candidate.Gradient,
                             candidate.Snr, candidate.Asymmetry, candidate.Occupied, candidate.Trend,
-                            candidate.Eligible, isAccepted, suppressed.Contains(i)));
+                            candidate.Eligible, isAccepted, suppressed.Contains(i), candidate.Contextual));
                 }
                 _profile = new SsbDiagnosticProfile(Array.AsReadOnly(points), options.DiagnosticView,
                     Array.AsReadOnly(edges.ToArray()));
@@ -721,7 +753,8 @@ internal sealed class SsbSignalDetector
                         BandEndFrequencyHz = candidate.BandEnd,
                         EdgeFrequencyHz = estimatedCarrier,
                         EdgeConfirmation = null,
-                        EdgeUntrustedSinceUtc = null
+                        EdgeUntrustedSinceUtc = null,
+                        ContextualCandidate = candidate.Contextual
                     };
                     matchedTracks.Add(recoveryTrack);
                     trackingDiagnostics.Add(new SsbTrackDiagnostic(estimatedCarrier, SsbTrackingReason.Relocation));
@@ -816,6 +849,7 @@ internal sealed class SsbSignalDetector
                             _detections.Add(new SsbDetection(carrier, mode, candidate.Shape, candidate.Snr,
                                 candidate.Bandwidth, pending.FirstDetectedUtc, now)
                             {
+                                ContextualCandidate = candidate.Contextual,
                                 BandStartFrequencyHz = candidate.BandStart,
                                 BandEndFrequencyHz = candidate.BandEnd,
                                 EdgeFrequencyHz = candidate.EdgeFrequency,
@@ -944,7 +978,8 @@ internal sealed class SsbSignalDetector
                         BandEndFrequencyHz = candidate.BandEnd,
                         EdgeFrequencyHz = estimated,
                         EdgeConfirmation = confirmation,
-                        EdgeUntrustedSinceUtc = null
+                        EdgeUntrustedSinceUtc = null,
+                        ContextualCandidate = candidate.Contextual
                     };
                     matchedTracks.Add(bestTrack);
                     if (directionalTracking)
@@ -1245,6 +1280,240 @@ internal sealed class SsbSignalDetector
         Array.Sort(samples, 0, count);
         return ToDb(samples[(int)Math.Floor((count - 1) * percentile)]);
     }
+
+        private IReadOnlyList<EdgeCandidate> BuildContextualCandidates(
+            double[] smoothed, double firstCenter, double spacing, bool[] valid,
+            SsbMode mode, int sensitivity, SsbDetectorOptions options, DateTime now,
+            List<EdgeCandidate> candidates, List<int> selected, bool diagnostics)
+        {
+            var result = new List<EdgeCandidate>();
+            if (selected.Count == 0)
+                return result;
+
+            var lo = 0;
+            var hi = smoothed.Length - 1;
+            var noiseSamples = new double[hi - lo + 1];
+            for (int i = lo; i <= hi; i++)
+                noiseSamples[i - lo] = smoothed[i];
+            Array.Sort(noiseSamples);
+            var noise = noiseSamples[(noiseSamples.Length - 1) / Settings.NoisePercentileDivisor];
+            var threshold = noise + 3.0;
+            var direction = mode == SsbMode.Usb ? 1d : -1d;
+            var gapLimit = Math.Max(options.SmoothingHz * 2, 600d);
+            var regions = new List<(double Start, double End)>();
+            int? activeStart = null;
+            int activeEnd = -1;
+            for (int i = 0; i < smoothed.Length; i++)
+            {
+                if (!valid[i] || smoothed[i] < threshold)
+                {
+                    if (activeStart is not null)
+                    {
+                        var end = firstCenter + activeEnd * spacing;
+                        var start = firstCenter + activeStart.Value * spacing;
+                        if (regions.Count > 0 && start - regions[^1].End <= gapLimit)
+                        {
+                            regions[^1] = (regions[^1].Start, end);
+                        }
+                        else
+                        {
+                            regions.Add((start, end));
+                        }
+                        activeStart = null;
+                    }
+                    continue;
+                }
+                activeStart ??= i;
+                activeEnd = i;
+            }
+            if (activeStart is not null)
+            {
+                var end = firstCenter + activeEnd * spacing;
+                var start = firstCenter + activeStart.Value * spacing;
+                if (regions.Count > 0 && start - regions[^1].End <= gapLimit)
+                    regions[^1] = (regions[^1].Start, end);
+                else
+                    regions.Add((start, end));
+            }
+
+            var minimumContextWidth = options.MinimumBandwidthHz * 1.45;
+            foreach (var region in regions)
+            {
+                var regionWidth = region.End - region.Start;
+                if (regionWidth < minimumContextWidth)
+                    continue;
+
+                var basicContext = selected.Where(index =>
+                {
+                    var candidate = candidates[index];
+                    var edgeDistance = Math.Abs(candidate.EdgeFrequency - region.Start)
+                        + Math.Abs(candidate.EdgeFrequency - region.End);
+                    return edgeDistance <= options.MaximumBandwidthHz * 3
+                        || (candidate.BandStart >= region.Start - options.MaximumBandwidthHz
+                            && candidate.BandEnd <= region.End + options.MaximumBandwidthHz);
+                }).ToList();
+                if (basicContext.Count == 0)
+                    continue;
+
+                var firstRaster = (long)(Math.Ceiling((region.Start + 200) / Settings.RasterHz) * Settings.RasterHz);
+                var lastRaster = (long)(Math.Floor((region.End - 200) / Settings.RasterHz) * Settings.RasterHz);
+                EdgeCandidate best = default;
+                var bestScore = double.NegativeInfinity;
+                for (long carrier = firstRaster; carrier <= lastRaster; carrier += Settings.RasterHz)
+                {
+                    var edge = (double)carrier;
+                    var inside = MeanOriented(smoothed, firstCenter, spacing, edge, direction, 80, 480);
+                    var outside = MeanOriented(smoothed, firstCenter, spacing, edge, direction, -420, -80);
+                    var noiseRelativeContrast = inside - noise;
+                    var edgeContrast = inside - outside;
+
+                    var positiveGradient = 0d;
+                    var negativeGradient = 0d;
+                    foreach (var scale in new[] { 100d, 200d, 400d })
+                    {
+                        var current = MeanOriented(smoothed, firstCenter, spacing, edge, direction, 0, scale);
+                        var previous = MeanOriented(smoothed, firstCenter, spacing, edge, direction, -scale, 0);
+                        var gradient = current - previous;
+                        positiveGradient = Math.Max(positiveGradient, gradient);
+                        negativeGradient = Math.Min(negativeGradient, gradient);
+                    }
+                    var credibleSlope = noiseRelativeContrast >= 2.5
+                        && (positiveGradient >= 1.5 || negativeGradient <= -1.5);
+
+                    var nearestBasic = basicContext
+                        .Select(index => candidates[index])
+                        .OrderBy(candidate => Math.Min(
+                            Math.Abs(edge - candidate.BandStart),
+                            Math.Abs(edge - candidate.BandEnd)))
+                        .First();
+                    var distanceToBasicEdge = Math.Abs(edge - nearestBasic.EdgeFrequency);
+                    var distanceToBasicBand = Math.Min(
+                        Math.Abs(edge - nearestBasic.BandStart),
+                        Math.Abs(edge - nearestBasic.BandEnd));
+                    if (distanceToBasicEdge < Math.Max(700, options.SmoothingHz * 3)
+                        || distanceToBasicBand > options.MaximumBandwidthHz * 1.05)
+                        continue;
+
+                    foreach (var width in CandidateWidths(options.MinimumBandwidthHz, options.MaximumBandwidthHz))
+                    {
+                        var bandStart = direction > 0 ? edge : edge - width;
+                        var bandEnd = direction > 0 ? edge + width : edge;
+                        var occupied = OccupiedFraction(smoothed, firstCenter, spacing, edge, direction,
+                            width, noise + 2);
+                        var mainMean = MeanOriented(smoothed, firstCenter, spacing, edge, direction, 0, width);
+                        var early = MeanOriented(smoothed, firstCenter, spacing, edge, direction, 0,
+                            Math.Min(700, width));
+                        var late = MeanOriented(smoothed, firstCenter, spacing, edge, direction,
+                            Math.Min(1700, width * 0.65), width);
+                        var tail = MeanOriented(smoothed, firstCenter, spacing, edge, direction,
+                            width, width + 600);
+                        var preEdge = outside;
+                        var opposite = MeanOriented(smoothed, firstCenter, spacing, carrier,
+                            -direction, 300, 3000);
+                        var snr = Math.Max(0, mainMean - noise);
+                        var trend = early - late;
+                        var overlap = IntervalOverlap(bandStart, bandEnd,
+                            nearestBasic.BandStart, nearestBasic.BandEnd);
+                        var overlapRatio = overlap / Math.Max(1, width);
+                        if (overlapRatio >= 0.65)
+                            continue;
+
+                        var mirrorRise = MeanOriented(smoothed, firstCenter, spacing, edge,
+                            -direction, 80, 480)
+                            - MeanOriented(smoothed, firstCenter, spacing, edge,
+                            -direction, -420, -80);
+                        var asymmetry = edgeContrast - Math.Max(0, mirrorRise);
+                        var asymmetryScore = 1 - Math.Clamp(Math.Max(0, mirrorRise)
+                            / Math.Max(1, Math.Max(noiseRelativeContrast, edgeContrast)), 0, 1);
+                        var levelScore = Math.Clamp((snr - Math.Max(2, 5 - sensitivity * 0.03) + 4) / 18, 0, 1);
+                        var edgeScore = Math.Clamp((noiseRelativeContrast - 1.5) / 8, 0.1, 1);
+                        var trendScore = Math.Clamp((trend + 2) / 12, 0.1, 1);
+                        var returnScore = Math.Clamp((late - tail + 5) / 14, 0, 1);
+                        var oppositeLeakRatio = ExcessPowerRatio(opposite, mainMean, noise);
+                        var preEdgeLeakRatio = ExcessPowerRatio(preEdge, mainMean, noise);
+                        var tailLeakRatio = ExcessPowerRatio(tail, mainMean, noise);
+                        var leakagePenalty = LeakagePenalty(
+                            Math.Max(oppositeLeakRatio, tailLeakRatio), options.LeakageTolerancePercent);
+                        var onsetPenalty = Math.Clamp(1.15 - preEdgeLeakRatio, 0.2, 1);
+                        var occupiedScore = Math.Clamp(occupied / 0.45, 0, 1);
+                        var leakageScore = (leakagePenalty + onsetPenalty) / 2;
+                        var shape = ShapeScore(levelScore, edgeScore, trendScore, returnScore,
+                            asymmetryScore, occupiedScore, leakageScore, onsetPenalty,
+                            options.RequiredAsymmetryDb > 0);
+                        var effectiveWidth = width * occupied;
+                        var eligible = credibleSlope
+                            && snr >= Math.Max(2, 5 - sensitivity * 0.03) * 0.75
+                            && occupied >= 0.18
+                            && effectiveWidth >= Settings.MinBandwidthHz
+                            && trend >= -3
+                            && leakagePenalty >= 0.35
+                            && shape >= 0.22;
+                        var fit = shape + Math.Min(0.06, width / 150_000d);
+
+                        if (eligible && fit > bestScore)
+                        {
+                            bestScore = fit;
+                            best = new EdgeCandidate(
+                                (long)Math.Round(carrier / (double)Settings.RasterHz) * Settings.RasterHz,
+                                edge, bandStart, bandEnd, shape, snr, effectiveWidth, noise,
+                                0.22, edgeContrast, Math.Max(positiveGradient, Math.Abs(negativeGradient)),
+                                ToDisplayLevel(SpectrumAt(smoothed, firstCenter, spacing, edge)),
+                                asymmetry, occupied, trend, true)
+                            {
+                                Contextual = true,
+                                Diagnostics = diagnostics
+                                    ? new SsbCandidateDiagnostics(edge, mode, shape,
+                                        new Dictionary<string, double>
+                                        {
+                                            ["OriginalEdgeContrastDb"] = edgeContrast,
+                                            ["NoiseRelativeEdgeContrastDb"] = noiseRelativeContrast,
+                                            ["CorrectedEdgeContrastDb"] = Math.Max(edgeContrast, noiseRelativeContrast),
+                                            ["PositiveGradientDb"] = positiveGradient,
+                                            ["NegativeGradientDb"] = negativeGradient,
+                                            ["ContextLeakagePenalty"] = leakagePenalty,
+                                            ["ContextOnsetPenalty"] = onsetPenalty,
+                                            ["OppositeLeakRatio"] = oppositeLeakRatio,
+                                            ["PreEdgeLeakRatio"] = preEdgeLeakRatio,
+                                            ["TailLeakRatio"] = tailLeakRatio,
+                                            ["NoiseDbFs"] = noise,
+                                            ["ContextOriginalMatchScore"] = shape,
+                                            ["ContextCorrectedMatchScore"] = fit,
+                                            ["RegionWidthHz"] = regionWidth,
+                                            ["RegionStartHz"] = region.Start,
+                                            ["RegionEndHz"] = region.End,
+                                            ["NeighborFrequencyHz"] = nearestBasic.EdgeFrequency
+                                        },
+                                        Array.AsReadOnly(new[]
+                                        {
+                                            new SsbDiagnosticMeasurement("NoiseRelativeEdgeContrastDb",
+                                                noiseRelativeContrast, ">=", 2.5, noiseRelativeContrast >= 2.5),
+                                            new SsbDiagnosticMeasurement("CredibleSlope",
+                                                positiveGradient - negativeGradient, ">=", 1.5, credibleSlope),
+                                            new SsbDiagnosticMeasurement("ContextMatchScore",
+                                                shape, ">=", 0.22, shape >= 0.22)
+                                        }),
+                                        Array.AsReadOnly(new[]
+                                        {
+                                            new SsbAnalysisRegion("EnergyRegion", region.Start, region.End),
+                                            new SsbAnalysisRegion("ContextMain", bandStart, bandEnd),
+                                            new SsbAnalysisRegion("NeighborEmission",
+                                                nearestBasic.BandStart, nearestBasic.BandEnd)
+                                        }))
+                                    {
+                                        Status = SsbCandidateStatus.NotLocalMaximum,
+                                        Reason = "ContextualAdjacentEmission",
+                                        ConflictHz = nearestBasic.EdgeFrequency
+                                    }
+                                    : null
+                            };
+                        }
+                    }
+                }
+                if (best.Eligible)
+                    result.Add(best);
+            }
+            return result;
+        }
 
     private static double MinimumSeparation(SsbDetectorOptions options) =>
         options.MinimumSeparationHz == 0 ? options.MinimumBandwidthHz : options.MinimumSeparationHz;

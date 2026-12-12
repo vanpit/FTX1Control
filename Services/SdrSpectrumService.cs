@@ -46,6 +46,7 @@ internal sealed record SdrSpectrumSettings(
     public int SsbDirectionalTrackingStrength { get; init; } = 50;
     public int SsbMinimumSeparationHz { get; init; } = 0;
     public SsbDiagnosticView SsbDiagnosticView { get; init; } = SsbDiagnosticView.MatchScore;
+    public bool SsbAdjacentEmissionDetectionEnabled { get; init; }
 }
 
 internal sealed class SdrSpectrumSettingsStore

@@ -55,6 +55,57 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
 static SsbDetectorOptions EdgeOptions(double offset = 300, SsbDiagnosticView view = SsbDiagnosticView.MatchScore) =>
     new(CarrierOffsetHz: offset, DiagnosticView: view);
 
+static void AdjacentEmissionAlgorithm()
+{
+    foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+    {
+        var signal = new Signal(14_200_000, mode, Level: 20, Irregular: true, BandwidthHz: 2900);
+        var disabled = new SsbSignalDetector();
+        Feed(disabled, mode, 0, 24, t => Frame(t, signal),
+            options: EdgeOptions() with { AdjacentEmissionDetectionEnabled = false });
+        var enabled = new SsbSignalDetector();
+        Feed(enabled, mode, 0, 24, t => Frame(t, signal),
+            options: EdgeOptions() with { AdjacentEmissionDetectionEnabled = true });
+        Require(enabled.GetSnapshot().SequenceEqual(disabled.GetSnapshot()),
+            $"experimental pass changed isolated {mode} results");
+
+        var neighboring = new SsbSignalDetector();
+        Signal[] signals =
+        [
+            new(14_197_500, mode, Level: 28, BandwidthHz: 3000),
+            new(14_202_500, mode, Level: 12, BandwidthHz: 2700)
+        ];
+        Feed(neighboring, mode, 0, 24, t => Frame(t, signals),
+            options: EdgeOptions() with { AdjacentEmissionDetectionEnabled = true }, diagnostics: true);
+        foreach (var adjacent in signals)
+            Near(neighboring, adjacent.Carrier, 400);
+        Require(neighboring.GetSnapshot().All(d => d.ContextualCandidate || d.MatchScore >= 0),
+            $"contextual source metadata was not retained for {mode}");
+    }
+
+    var wide = new SsbSignalDetector();
+    Feed(wide, SsbMode.Usb, 0, 24, t => Frame(t,
+        new Signal(14_200_000, SsbMode.Usb, Level: 24, BandwidthHz: 7000)),
+        options: EdgeOptions() with { AdjacentEmissionDetectionEnabled = true });
+    Require(wide.GetSnapshot().Count <= 1,
+        "contextual pass split a single wide SSB emission");
+
+    var noise = new SsbSignalDetector();
+    Feed(noise, SsbMode.Usb, 0, 24, t => Frame(t),
+        options: EdgeOptions() with { AdjacentEmissionDetectionEnabled = true });
+    Require(noise.GetSnapshot().Count == 0,
+        "contextual pass accepted noise");
+
+    var strongLeak = new SsbSignalDetector();
+    Feed(strongLeak, SsbMode.Usb, 0, 24, t => Frame(t,
+        new Signal(14_200_000, SsbMode.Usb, Level: 28, BandwidthHz: 3500, LeakageDb: -3)),
+        options: EdgeOptions() with { AdjacentEmissionDetectionEnabled = true });
+    Require(strongLeak.GetSnapshot().Count == 1,
+        "contextual pass created a duplicate from strong leakage: "
+        + string.Join(",", strongLeak.GetSnapshot().Select(d =>
+            $"{d.FrequencyHz}/{d.EdgeFrequencyHz}/{d.ContextualCandidate}/{d.MatchScore:F2}")));
+}
+
 static void EdgeShapeAlgorithm()
 {
     foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
@@ -394,6 +445,30 @@ static void StabilizationWorker()
     }
     Require(worker.GetSnapshot().Single().FirstDetectedUtc == original.FirstDetectedUtc,
         "live option changes reset the detector on the next frame");
+    var detector = (SsbSignalDetector)typeof(SsbDetectionWorker)
+        .GetField("_detector", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(worker)!;
+    var classificationOptions = typeof(SsbSignalDetector)
+        .GetField("_lastClassificationOptions", BindingFlags.NonPublic | BindingFlags.Instance)!;
+    foreach (var enabled in new[] { true, false })
+    {
+        var changed = options with { HistorySeconds = 4, HoldSeconds = 6, CarrierOffsetHz = 500,
+            FrequencyRasterHz = 50, AdjacentEmissionDetectionEnabled = enabled };
+        worker.ConfigureDetector(changed, true);
+        bool Applied()
+        {
+            var snapshot = worker.GetProfile()?.Snapshot;
+            return snapshot is not null && snapshot.Options.AdjacentEmissionDetectionEnabled == enabled
+                && (enabled || snapshot.Candidates.All(c => !c.Components.ContainsKey("RegionWidthHz")));
+        }
+        for (int t = 0; t < 20 && !Applied(); t++)
+        {
+            worker.Submit(Frame(30 + t, signal));
+            Thread.Sleep(300);
+        }
+        Require(Applied()
+            && ((SsbDetectorOptions)classificationOptions.GetValue(detector)!).AdjacentEmissionDetectionEnabled == enabled,
+            $"worker did not apply contextual classification={enabled} on a fresh analysis");
+    }
 }
 
 static void StabilizationWorkerTransmitTransitions()
@@ -1028,6 +1103,7 @@ var tests = new (string Name, Action Run)[]
     ("stabilization tracking recovery", StabilizationTrackingRecovery),
     ("stabilization worker configuration", StabilizationWorker),
     ("stabilization worker RX TX transitions", StabilizationWorkerTransmitTransitions),
+    ("adjacent emission experimental pass", AdjacentEmissionAlgorithm),
     ("edge and shape algorithm", EdgeShapeAlgorithm),
     ("symmetric USB", SymmetricUsb),
     ("symmetric LSB", SymmetricLsb),

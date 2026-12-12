@@ -259,6 +259,9 @@ public partial class MainViewModel : ViewModelBase
     private bool _sdrSsbDetectionEnabled;
 
     [ObservableProperty]
+    private bool _sdrSsbAdjacentEmissionDetectionEnabled;
+
+    [ObservableProperty]
     private int _sdrSsbDetectionSensitivity = 50;
 
     [ObservableProperty]
@@ -1532,6 +1535,7 @@ public partial class MainViewModel : ViewModelBase
             _sdrViewWidthHz = _sdrSpectrumSettings.ViewWidthHz;
             _sdrAbsoluteFrequencyScale = _sdrSpectrumSettings.AbsoluteFrequencyScale;
             _sdrSsbDetectionEnabled = _sdrSpectrumSettings.SsbDetectionEnabled;
+            _sdrSsbAdjacentEmissionDetectionEnabled = _sdrSpectrumSettings.SsbAdjacentEmissionDetectionEnabled;
             _sdrSsbDetectionSensitivity = _sdrSpectrumSettings.SsbDetectionSensitivity;
             _sdrSsbAggregationIndex = (int)_sdrSpectrumSettings.SsbAggregation;
             _sdrSsbHistorySeconds = _sdrSpectrumSettings.SsbHistorySeconds;
@@ -1880,6 +1884,7 @@ public partial class MainViewModel : ViewModelBase
     }
     partial void OnSdrAbsoluteFrequencyScaleChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbDetectionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbAdjacentEmissionDetectionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbDetectionSensitivityChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbAggregationIndexChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbHistorySecondsChanged(double value) => SaveSdrSpectrumSettings();
@@ -1941,6 +1946,7 @@ public partial class MainViewModel : ViewModelBase
         SdrSsbFrequencyRasterHz = 100;
         SdrSsbFrequencyRasterIndex = 1;
         SdrSsbSuppressionEnabled = true;
+        SdrSsbAdjacentEmissionDetectionEnabled = false;
         SdrSsbDirectionalTrackingEnabled = true;
         SdrSsbDirectionalTrackingStrength = 50;
         SdrSsbMinimumSeparationHz = 0;
@@ -1968,6 +1974,7 @@ public partial class MainViewModel : ViewModelBase
             SdrAbsoluteFrequencyScale)
         {
             SsbDetectionEnabled = SdrSsbDetectionEnabled,
+            SsbAdjacentEmissionDetectionEnabled = SdrSsbAdjacentEmissionDetectionEnabled,
             SsbDetectionSensitivity = SdrSsbDetectionSensitivity,
             SsbAggregation = (SsbAggregationMethod)SdrSsbAggregationIndex,
             SsbHistorySeconds = SdrSsbHistorySeconds,

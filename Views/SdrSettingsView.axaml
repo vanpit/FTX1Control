@@ -41,6 +41,10 @@
                       IsChecked="{Binding SdrAbsoluteFrequencyScale, Mode=TwoWay}" />
             <CheckBox x:Name="SdrSsbDetectionEnabledCheckBox" Content="{DynamicResource SsbDetectionEnabled}"
                       IsChecked="{Binding SdrSsbDetectionEnabled, Mode=TwoWay}" />
+            <TextBlock Text="{DynamicResource SsbAdjacentEmissionSection}" Classes="section-title" />
+            <CheckBox x:Name="SdrSsbAdjacentEmissionDetectionCheckBox"
+                      Content="{DynamicResource SsbAdjacentEmissionDetectionEnabled}"
+                      IsChecked="{Binding SdrSsbAdjacentEmissionDetectionEnabled, Mode=TwoWay}" />
             <StackPanel Spacing="4">
                 <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                     <TextBlock Text="{DynamicResource SsbDetectionSensitivity}" VerticalAlignment="Center" />
@@ -208,6 +212,12 @@
                 <CheckBox Content="{DynamicResource SsbLayerRegions}" IsChecked="{Binding SdrSsbLayers.Regions, Mode=TwoWay}" />
                 <CheckBox Content="{DynamicResource SsbLayerTooltip}" IsChecked="{Binding SdrSsbLayers.Tooltip, Mode=TwoWay}" />
                 <CheckBox Content="{DynamicResource SsbLayerLegend}" IsChecked="{Binding SdrSsbLayers.Legend, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerNoiseFloor}" IsChecked="{Binding SdrSsbLayers.NoiseFloor, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerEnergyRegions}" IsChecked="{Binding SdrSsbLayers.EnergyRegions, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerNoiseRelativeEdgeContrast}" IsChecked="{Binding SdrSsbLayers.NoiseRelativeEdgeContrast, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerContextualMatchScore}" IsChecked="{Binding SdrSsbLayers.ContextualMatchScore, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerContextualCandidates}" IsChecked="{Binding SdrSsbLayers.ContextualCandidates, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerContextualAccepted}" IsChecked="{Binding SdrSsbLayers.ContextualAccepted, Mode=TwoWay}" />
             </WrapPanel>
             <WrapPanel>
                 <Button Content="{DynamicResource SsbRecord}" Click="OnRecordSsbSpectrum" Margin="0,0,8,0" />

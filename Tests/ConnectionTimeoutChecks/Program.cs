@@ -325,7 +325,7 @@ if (args.Contains("--ssb-chart-only"))
     };
     for (var i = 0; i < values.Length; i++)
         points.SetValue(Activator.CreateInstance(pointType,
-            new object[] { values[i].Item1, values[i].Item2, 0.4, values[i].Item3, values[i].Item4, values[i].Item4, values[i].Item2, false }), i);
+            new object[] { values[i].Item1, values[i].Item2, 0.4, values[i].Item3, values[i].Item4, values[i].Item4, values[i].Item2, false, false }), i);
     var profile = Activator.CreateInstance(profileType,
         new object?[] { points, Enum.Parse(viewType, "MatchScore"), null, null })!;
     var control = (Control)Activator.CreateInstance(graphType, nonPublic: true)!;
@@ -527,6 +527,117 @@ if (args.Contains("--ssb-chart-only"))
             "Candidate hit-testing did not preserve the nine-pixel hover radius.");
         Assert(Find(new Point(0, target.Y)) is null && Find(new Point(target.X, control.Bounds.Height)) is null,
             "Hover selected a candidate outside the visible plot.");
+        var mixedPoints = Array.CreateInstance(pointType, 3);
+        var mixedCandidates = Array.CreateInstance(sourceCandidates[selectedIndex].GetType(), 3);
+        for (int i = 0; i < 3; i++)
+        {
+            var point = cloneMethod.Invoke(pointList[selectedIndex], null)!;
+            pointType.GetProperty("FrequencyHz")!.SetValue(point, selectedHz + (i - 1) * 1500);
+            pointType.GetProperty("Contextual")!.SetValue(point, i == 1);
+            mixedPoints.SetValue(point, i);
+            var candidate = cloneMethod.Invoke(sourceCandidates[selectedIndex], null)!;
+            candidate.GetType().GetProperty("EdgeHz")!.SetValue(candidate, (double)selectedHz + (i - 1) * 1500);
+            candidate.GetType().GetProperty("Components")!.SetValue(candidate, i == 1
+                ? new Dictionary<string, double> { ["RegionWidthHz"] = 5000, ["ContextLeakagePenalty"] = 0.4,
+                    ["NoiseDbFs"] = double.PositiveInfinity, ["ContextCorrectedMatchScore"] = double.NaN }
+                : new Dictionary<string, double> { ["LeakagePenalty"] = 0.7, ["EdgeScore"] = 0.6,
+                    ["NoiseDbFs"] = -120 });
+            mixedCandidates.SetValue(candidate, i);
+        }
+        var mixedSnapshot = cloneMethod.Invoke(sourceSnapshot, null)!;
+        candidatesProperty.SetValue(mixedSnapshot, mixedCandidates);
+        var mixedProfile = cloneMethod.Invoke(richProfile, null)!;
+        profileType.GetProperty("Points")!.SetValue(mixedProfile, mixedPoints);
+        snapshotProperty.SetValue(mixedProfile, mixedSnapshot);
+        var componentCurve = graphType.GetMethod("ComponentCurve", BindingFlags.Static | BindingFlags.NonPublic)!;
+        (double Frequency, double Value)[] Curve(string name) =>
+            ((IEnumerable<(double Frequency, double Value)>)componentCurve.Invoke(null,
+                new object[] { mixedCandidates, name, (Func<double, double>)(v => v) })!).ToArray();
+        foreach (var name in new[] { "LeakagePenalty", "EdgeScore", "NoiseDbFs" })
+        {
+            var curve = Curve(name);
+            Assert(curve.Length == 3 && double.IsFinite(curve[0].Value)
+                && double.IsNaN(curve[1].Value) && double.IsFinite(curve[2].Value),
+                $"{name} did not preserve the missing or non-finite point as a curve break.");
+        }
+        Assert(Curve("ContextCorrectedMatchScore").All(p => double.IsNaN(p.Value)),
+            "Non-finite contextual values were rendered as real measurements.");
+        var exportType = assembly.GetType("FTX1Control.Services.SsbDiagnosticExport")!;
+        var jsonOptions = (JsonSerializerOptions)exportType.GetField("JsonOptions", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        using (var json = JsonDocument.Parse(JsonSerializer.Serialize(mixedSnapshot, mixedSnapshot.GetType(), jsonOptions)))
+        {
+            var components = json.RootElement.GetProperty("Candidates")[1].GetProperty("Components");
+            Assert(components.GetProperty("ContextLeakagePenalty").GetDouble() == 0.4
+                && !components.TryGetProperty("LeakagePenalty", out _)
+                && !components.TryGetProperty("EdgeScore", out _)
+                && components.GetProperty("NoiseDbFs").GetString() == "Infinity"
+                && components.GetProperty("ContextCorrectedMatchScore").GetString() == "NaN",
+                "Diagnostic export conflated contextual and missing components or lost non-finite values.");
+        }
+        var noCurves = new SsbDiagnosticLayers
+        {
+            MatchScore = false, Accepted = false, ClassificationRejected = false, NmsRejected = false
+        };
+        UpdateProfile(mixedProfile);
+        Layers(noCurves);
+        var withoutLeakage = RenderPixels();
+        Layers(noCurves with { Leakage = true });
+        Assert(withoutLeakage.SequenceEqual(RenderPixels()),
+            "The leakage curve bridged a candidate with a missing component.");
+        var contextComponents = (Dictionary<string, double>)mixedCandidates.GetValue(1)!.GetType()
+            .GetProperty("Components")!.GetValue(mixedCandidates.GetValue(1))!;
+        contextComponents.Add("LeakagePenalty", 0.7);
+        control.InvalidateVisual();
+        Assert(!withoutLeakage.SequenceEqual(RenderPixels()),
+            "The leakage layer did not render a continuous curve when all components were present.");
+        contextComponents.Remove("LeakagePenalty");
+        var allLayers = new SsbDiagnosticLayers
+        {
+            LiveFft = true, Aggregated = true, Smoothed = true, MatchScore = true,
+            Leakage = true, EdgeScore = true, Accepted = true, BeforeSelection = true,
+            ClassificationRejected = true, NmsRejected = true, StabilizationBlocked = true,
+            Tracks = true, Regions = true, Tooltip = true, Legend = true, NoiseFloor = true,
+            EnergyRegions = true, NoiseRelativeEdgeContrast = true, ContextualMatchScore = true,
+            ContextualCandidates = true, ContextualAccepted = true
+        };
+        window.Height = 150;
+        window.UpdateLayout();
+        Layers(allLayers);
+        UpdateProfile(mixedProfile);
+        using (var mixedFrame = window.CaptureRenderedFrame())
+            Assert(mixedFrame is not null, "Mixed candidate diagnostics did not render.");
+        Point MixedPosition(int index, bool isFrozen = false) => new(
+            8 + (control.Bounds.Width - 16) * (0.5 + (selectedHz + (index - 1) * 1500 - 14_200_000d) / 10_000),
+            (1 - Math.Clamp(selectedValue, 0, 1)) * (control.Bounds.Height - (isFrozen ? 65 : 0) - 30 - 1));
+        Move(MixedPosition(0));
+        Assert(TooltipText()?.Contains("LeakagePenalty") == true, "Basic candidate tooltip lost its components.");
+        Move(MixedPosition(1));
+        Assert(TooltipText()?.Contains("ContextLeakagePenalty") == true
+            && TooltipText()?.Contains("RegionWidthHz") == true,
+            "Contextual candidate tooltip lost its distinct components.");
+        for (int cycle = 0; cycle < 3; cycle++)
+        {
+            Layers(allLayers with { Leakage = false, EdgeScore = false, Tooltip = false });
+            UpdateProfile(ProfileWithCandidate(0.3 + cycle * 0.01));
+            using (var frame = window.CaptureRenderedFrame())
+                Assert(frame is not null, "Diagnostics failed when layers were disabled during updates.");
+            Layers(allLayers);
+            UpdateProfile(mixedProfile);
+            using (var frame = window.CaptureRenderedFrame())
+                Assert(frame is not null, "Diagnostics failed when layers were re-enabled during updates.");
+        }
+        Assert((bool)graphType.GetMethod("Freeze", PrivateInstance)!.Invoke(control, null)!,
+            "Mixed diagnostics could not be frozen.");
+        Move(MixedPosition(1, isFrozen: true));
+        Assert(TooltipText()?.Contains("ContextLeakagePenalty") == true,
+            "Frozen contextual tooltip lost its components.");
+        UpdateProfile(richProfile);
+        using (var frame = window.CaptureRenderedFrame())
+            Assert(frame is not null, "Frozen mixed diagnostics did not render.");
+        graphType.GetMethod("Resume", PrivateInstance)!.Invoke(control, null);
+        UpdateProfile(mixedProfile);
+        using (var frame = window.CaptureRenderedFrame())
+            Assert(frame is not null, "Resumed mixed diagnostics did not render.");
         UpdateProfile(richProfile);
         graphType.GetMethod("SetLayers", PrivateInstance)!.Invoke(control, new object[]
         {
@@ -607,6 +718,25 @@ if (args.Contains("--ssb-chart-only"))
         Assert(graphType.GetProperty("ExportSnapshot", PrivateInstance)!.GetValue(control) is null,
             "Resume did not return the graph to current live data.");
         Assert(!SsbTooltipOpen(control) && Hovered() is null, "Clearing the profile retained tooltip or regions.");
+        var model = CreateIsolatedModel();
+        var serviceType = assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+        var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+        try
+        {
+            var worker = serviceType.GetField("_ssbDetector", PrivateInstance)!.GetValue(service)!;
+            var recorder = serviceType.GetField("_ssbRecorder", PrivateInstance)!.GetValue(service)!;
+            foreach (var enabled in new[] { true, false })
+            {
+                model.SdrSsbAdjacentEmissionDetectionEnabled = enabled;
+                var options = worker.GetType().GetField("_options", PrivateInstance)!.GetValue(worker)!;
+                var radio = recorder.GetType().GetField("_radio", PrivateInstance)!.GetValue(recorder)!;
+                var recordedOptions = radio.GetType().GetProperty("Options")!.GetValue(radio)!;
+                Assert((bool)options.GetType().GetProperty("AdjacentEmissionDetectionEnabled")!.GetValue(options)! == enabled
+                    && (bool)recordedOptions.GetType().GetProperty("AdjacentEmissionDetectionEnabled")!.GetValue(recordedOptions)! == enabled,
+                    $"Contextual option={enabled} did not reach the worker and recorder immediately.");
+            }
+        }
+        finally { ((IDisposable)service).Dispose(); }
         Console.WriteLine("SSB chart rendering, OSD interaction policy/styles, hover, live tooltip continuity, disappearance, independent layers and freeze/resume checks passed.");
     }
     finally { window.Close(); }

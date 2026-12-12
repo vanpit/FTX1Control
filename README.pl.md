@@ -227,6 +227,18 @@ przestroić radio na wykryty cel. Wyniki są eksperymentalne,
 mogą zawierać pominięcia i fałszywe detekcje oraz wymagają sprawdzenia na
 rzeczywistych transmisjach. Wskazania zależą również od zgodności skali RF SDR.
 
+**Detekcja przylegających emisji (eksperymentalna)** jest domyślnie wyłączona.
+Po włączeniu ponownie wykorzystuje zagregowane i wygładzone widmo oraz lokalne
+tło szumowe, aby znaleźć nietypowo szerokie obszary podwyższonej energii przy
+wiarygodnych detekcjach podstawowego przebiegu. Dodaje tylko kandydatów
+kontekstowych i nie zastępuje ani nie rozluźnia klasyfikacji podstawowej.
+Kontrast względem szumu, zmiany lokalnego nachylenia, zajętość pasma, kształt,
+przeciek i asymetria muszą spełnić dodatkowe kryteria przed wejściem w istniejące
+etapy separacji i stabilizacji. Detekcje kontekstowe oznacza turkusowa, pusta
+graficzna ramka znacznika. Niepodległe warstwy diagnostyczne mogą pokazywać tło
+szumowe, obszary energii, kontrast względem szumu i wynik kontekstowy; domyślnie
+są wyłączone.
+
 Detektor **Krawędź i kształt** wygładza
 zagregowane widmo (domyślnie 200 Hz), wyszukuje narastające krawędzie na rastrze
 nośnej 100 Hz, korzystając ze skal gradientu 100/200/400 Hz, i ocenia trend

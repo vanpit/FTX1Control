@@ -25,6 +25,7 @@ internal sealed class SsbDiagnosticControl : Control
     private static readonly IBrush SuppressedBrush = new SolidColorBrush(Color.Parse("#FFB000"));
     private static readonly IBrush BeforeBrush = Brushes.Yellow;
     private static readonly IBrush BlockedBrush = Brushes.DodgerBlue;
+    private static readonly IBrush ContextualBrush = new SolidColorBrush(Color.Parse("#40E0D0"));
     private static readonly Pen ScorePen = new(new SolidColorBrush(Color.Parse("#6DCAFF")), 1);
     private static readonly Pen ThresholdPen = new(SuppressedBrush, 1, dashStyle: DashStyle.Dash);
     private static readonly Pen FftPen = new(Brushes.Gray, 1);
@@ -155,7 +156,7 @@ internal sealed class SsbDiagnosticControl : Control
             var started = false;
             foreach (var (frequency, value) in values)
             {
-                if (!double.IsFinite(value))
+                if (!double.IsFinite(frequency) || !double.IsFinite(value))
                 {
                     if (started)
                         path.EndFigure(false);
@@ -177,7 +178,23 @@ internal sealed class SsbDiagnosticControl : Control
         context.DrawGeometry(null, pen, geometry);
     }
 
+    private static IEnumerable<(double Frequency, double Value)> ComponentCurve(
+        IEnumerable<SsbCandidateDiagnostics> candidates, string name, Func<double, double> transform)
+    {
+        foreach (var candidate in candidates)
+        {
+            var value = candidate.Components.TryGetValue(name, out var component) && double.IsFinite(component)
+                ? transform(component) : double.NaN;
+            yield return (candidate.EdgeHz, value);
+        }
+    }
+
     private IBrush? CandidateBrush(SsbCandidateDiagnostics candidate, SsbDiagnosticPoint point) =>
+        candidate.Components.ContainsKey("RegionWidthHz") && point.Accepted
+            ? (_layers.ContextualAccepted ? ContextualBrush : null)
+            : candidate.Components.ContainsKey("RegionWidthHz")
+            ? (_layers.ContextualCandidates ? ContextualBrush : null)
+            :
         candidate.Status switch
         {
             SsbCandidateStatus.ClassificationRejected => _layers.ClassificationRejected ? RejectedBrush : null,
@@ -216,25 +233,53 @@ internal sealed class SsbDiagnosticControl : Control
                 if (_layers.Aggregated) Spectrum(snapshot.AggregatedDbFs, AggregatedPen);
                 if (_layers.Smoothed) Spectrum(snapshot.SmoothedDbFs, SmoothedPen);
                 if (_layers.Leakage)
-                    DrawCurve(context, snapshot.Candidates.Select(c => (c.EdgeHz, c.Components["LeakagePenalty"])), LeakagePen);
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "LeakagePenalty", v => v), LeakagePen);
                 if (_layers.EdgeScore)
-                    DrawCurve(context, snapshot.Candidates.Select(c => (c.EdgeHz, c.Components["EdgeScore"])), EdgePen);
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "EdgeScore", v => v), EdgePen);
+                if (_layers.NoiseFloor)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "NoiseDbFs", DbLevel), FftPen);
+                if (_layers.NoiseRelativeEdgeContrast)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "NoiseRelativeEdgeContrastDb",
+                        v => Math.Clamp(v / 16, 0, 1)), EdgePen);
+                if (_layers.ContextualMatchScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "ContextCorrectedMatchScore", v => v),
+                        new Pen(ContextualBrush, 1));
+                if (_layers.EnergyRegions)
+                    foreach (var candidate in snapshot.Candidates)
+                        DrawRegions(context, candidate);
                 for (int i = 0; i < profile.Points.Count; i++)
                 {
                     var point = profile.Points[i];
-                    if (!point.LocalMaximum)
+                    if (!point.LocalMaximum || !double.IsFinite(PointValue(point)))
                         continue;
                     var candidate = snapshot.Candidates[i];
                     var position = new Point(X(point.FrequencyHz), Y(PointValue(point)));
                     var brush = CandidateBrush(candidate, point);
                     if (brush is not null)
-                        context.DrawEllipse(brush, null, position, 2.5, 2.5);
+                    {
+                        if (point.Contextual)
+                        {
+                            var triangle = new StreamGeometry();
+                            using (var shape = triangle.Open())
+                            {
+                                shape.BeginFigure(new Point(position.X - 4, position.Y - 3), false);
+                                shape.LineTo(new Point(position.X + 4, position.Y - 3));
+                                shape.LineTo(new Point(position.X, position.Y + 4));
+                                shape.EndFigure(true);
+                            }
+                            context.DrawGeometry(null, new Pen(ContextualBrush, 1), triangle);
+                        }
+                        else
+                            context.DrawEllipse(brush, null, position, 2.5, 2.5);
+                    }
                     if (_layers.BeforeSelection && candidate.BeforeSelection)
                         context.DrawEllipse(BeforeBrush, null, position.WithY(Math.Min(PlotHeight - 3, position.Y + 7)), 2.5, 2.5);
                 }
                 if (_layers.Tracks)
                     foreach (var track in snapshot.After.Tracks)
                     {
+                        if (!double.IsFinite(track.EstimatedFrequencyHz) || !double.IsFinite(track.MatchScore))
+                            continue;
                         var x = X(track.EstimatedFrequencyHz);
                         var y = Y(track.MatchScore);
                         var diamond = new StreamGeometry();
@@ -252,7 +297,7 @@ internal sealed class SsbDiagnosticControl : Control
             if (profile.Snapshot is null)
                 foreach (var point in profile.Points)
                 {
-                    if (!point.LocalMaximum)
+                    if (!point.LocalMaximum || !double.IsFinite(PointValue(point)))
                         continue;
                     var brush = point.Accepted ? (_layers.Accepted ? AcceptedBrush : null)
                         : point.SuppressedBySeparation ? (_layers.NmsRejected ? SuppressedBrush : null)
@@ -264,6 +309,8 @@ internal sealed class SsbDiagnosticControl : Control
             if (profile.Edges is { } edges)
                 foreach (var edge in edges)
                 {
+                    if (!double.IsFinite(edge.BandStartFrequencyHz) || !double.IsFinite(edge.BandEndFrequencyHz))
+                        continue;
                     var brush = edge.Accepted ? (_layers.Accepted ? AcceptedBrush : null)
                         : edge.SuppressedBySeparation ? (_layers.NmsRejected ? SuppressedBrush : null)
                         : _layers.ClassificationRejected ? RejectedBrush : null;
@@ -294,6 +341,8 @@ internal sealed class SsbDiagnosticControl : Control
     {
         foreach (var region in candidate.Regions)
         {
+            if (!double.IsFinite(region.StartHz) || !double.IsFinite(region.EndHz))
+                continue;
             var color = region.Role == "Main" ? Color.FromArgb(45, 82, 224, 138)
                 : region.Role.Contains("Penalty", StringComparison.Ordinal) ? Color.FromArgb(45, 255, 109, 105)
                 : region.Role.StartsWith("Edge", StringComparison.Ordinal)
@@ -304,7 +353,8 @@ internal sealed class SsbDiagnosticControl : Control
                 context.DrawRectangle(new SolidColorBrush(color), null,
                     new Rect(X(region.StartHz), 0, Math.Max(0, X(region.EndHz) - X(region.StartHz)), PlotHeight));
         }
-        context.DrawLine(new Pen(Brushes.White, 1), new Point(X(candidate.EdgeHz), 0), new Point(X(candidate.EdgeHz), PlotHeight));
+        if (double.IsFinite(candidate.EdgeHz))
+            context.DrawLine(new Pen(Brushes.White, 1), new Point(X(candidate.EdgeHz), 0), new Point(X(candidate.EdgeHz), PlotHeight));
     }
 
     protected override void OnPointerMoved(PointerEventArgs e)
@@ -483,6 +533,10 @@ internal sealed class SsbDiagnosticControl : Control
         var english = LanguageService.IsEnglish;
         var text = new StringBuilder();
         text.AppendLine($"{candidate.EdgeHz:F1} Hz · {candidate.Mode.ToString().ToUpperInvariant()}");
+        text.AppendLine($"{(english ? "Candidate source" : "Źródło kandydata")}: "
+            + (candidate.Components.ContainsKey("RegionWidthHz")
+                ? (english ? "contextual" : "kontekstowe")
+                : (english ? "basic" : "podstawowe")));
         text.AppendLine($"{(english ? "Match" : "Dopasowanie")}: {candidate.Score:F4}");
         text.AppendLine($"{(english ? "Status / reason" : "Status / przyczyna")}: {candidate.Status} / {candidate.Reason}");
         foreach (var check in candidate.Measurements
