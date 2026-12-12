@@ -13,6 +13,11 @@ internal static class Program
 
     private static void Main(string[] args)
     {
+        if (args.Length == 1 && args[0] == "--isolated-com-host")
+        {
+            Environment.ExitCode = IsolatedPrototypeHost.Run();
+            return;
+        }
         if (args.Length != 0)
         {
             if (args.Length != 2 || args[0] != "--reference-tlb")

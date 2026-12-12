@@ -49,6 +49,16 @@ previous registration code could not reliably undo its modifications.
   and restarted. These tests do **not** activate or test FTX1Control, original
   OmniRig, early binding, its type library, or OmniRig events. No original
   registration was modified.
+- A separate .NET test host exposes actual `OmniRigComRig` and
+  `OmniRigComPortBits` instances through a **test-only root interface** and a
+  simulated radio bridge. Concurrent x86 and x64 processes used
+  `IDispatch.GetIDsOfNames` and `Invoke` to read `RigType`, `Freq` and `FreqB`,
+  write `FreqA`, and check rig and port `IUnknown` identities. No CAT port or
+  production FTX1Control process was started. In this environment both
+  clients' C# `dynamic` binding failed with `0x80131165` while requesting
+  type information, despite the direct `IDispatch` calls succeeding. This host
+  is not the production server, does not expose the real parent interface,
+  and does not establish early binding, type-library deployment or events.
 - No differential execution against the original server or physical FTX-1
   was performed.
 
@@ -75,21 +85,22 @@ cache authority or client-driven polling.
 ## Public contract matrix
 
 `D` means a managed declaration exists; `U` marks metadata checked by the
-default managed unit test. The optional reference-library check described
-above additionally covers all listed interfaces and both enums. **No row is
-validated by successful cross-process COM or behavioral differential testing.**
+default managed unit test; `P` marks the limited test-host observations
+described above, not a production COM server. The optional reference-library
+check described above additionally covers all listed interfaces and both
+enums. **No row is validated by behavioral differential testing.**
 Behavior marked prototype is incomplete and is not advertised as supported.
 
 | Interface / member (DISPID) | Declaration / unit | Behavioral status |
 |---|---|---|
 | IOmniRigX.InterfaceVersion (1) | D, U | Prototype returns `0x0101` as in reference source; no COM comparison yet. |
 | IOmniRigX.SoftwareVersion (2) | D, U | Incorrect hard-coded 1; reference derives the major/minor word from executable version metadata. |
-| IOmniRigX.Rig1, Rig2 (3, 4) | D, U | Prototype retains distinct wrappers per parent, consistent with the reference source; managed and in-process `IUnknown` identity are tested, cross-process identity is not. |
+| IOmniRigX.Rig1, Rig2 (3, 4) | D, U, P | Prototype retains distinct wrappers per parent, consistent with the reference source; identity was tested across processes through the test-only root, not through `IOmniRigX`. |
 | IOmniRigX.DialogVisible (5) | D, U | Prototype stores a boolean; reference shows/hides its window and notifies clients. |
-| IRigX.RigType, ReadableParams, WriteableParams (1–3) | D, U | Prototype hard-codes name and masks; capabilities are not verified and advertise unsupported writes. |
+| IRigX.RigType, ReadableParams, WriteableParams (1–3) | D, U, P | `RigType` was read through the test host; the name and masks are hard-coded, capabilities are not verified and advertise unsupported writes. |
 | IRigX.IsParamReadable, IsParamWriteable (4, 5) | D | Prototype applies masks; selected `IsParamReadable` in-process vtable calls verify `VARIANT_BOOL` results, but FTX-1 capability masks are not established. |
 | IRigX.Status, StatusStr (6, 7) | D, U for Status | Cache may be stale; strings and disabled handling differ from reference. |
-| IRigX.Freq, FreqA, FreqB (8–10) | D, U | Selected `Freq` in-process vtable getter tested; radio mappings remain unverified and `Freq` writes MAIN regardless of selected VFO. Writes can silently fail. |
+| IRigX.Freq, FreqA, FreqB (8–10) | D, U, P | `Freq` and `FreqB` reads and `FreqA` writes were tested through the test host and simulated bridge; radio mappings remain unverified and `Freq` writes MAIN regardless of selected VFO. Writes can silently fail. |
 | IRigX.RitOffset, Pitch (11, 12) | D | Prototype returns zero and ignores writes; reference delegates to radio state. |
 | IRigX.Vfo, Split (13, 14) | D, U | Prototype lacks full VFO variants and reference fallback rules; mappings need hardware verification. |
 | IRigX.Rit, Xit (15, 16) | D | Prototype reports OFF and ignores writes; not confirmed on hardware. |
@@ -99,7 +110,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IRigX.FrequencyOfTone (22) | D | Incorrect: reference accounts for CW pitch and lower-sideband sign. |
 | IRigX.SendCustomCommand (23) | D, U | Not implemented end-to-end; reference accepts specific VARIANT forms and routes reply to originating parent. |
 | IRigX.GetRxFrequency, GetTxFrequency (24, 25) | D, U | Prototype omits VFO combinations, RIT/XIT and reference fallbacks. |
-| IRigX.PortBits (26) | D, U | Prototype retains a wrapper per rig as in reference source; managed and in-process `IUnknown` identity are tested, cross-process identity and simulated bit behavior are not. |
+| IRigX.PortBits (26) | D, U, P | Prototype retains a wrapper per rig as in reference source; identity was tested across processes through the test host, but simulated bit behavior was not. |
 | IPortBits.Lock, Rts, Dtr, Cts, Dsr, Unlock (1–6) | D | Prototype simulates static bits. Reference accesses port bits; reference Lock/Unlock bodies are empty, and their runtime behavior needs testing. |
 | IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D | Not emitted. Connection points/Advise/Unadvise not implemented or tested. |
 | RigParamX and RigStatusX | D, U for four masks | Definitions exist; exhaustive value and marshaling tests absent. |
@@ -113,11 +124,11 @@ installed binary behavior.
 
 The previous `EnableComHosting` setting produced .NET in-process hosting
 support, not a local COM server, and has been removed. The prototype coclass
-is not COM-visible. No `CoRegisterClassObject` host, `-Embedding` activation routing,
+is not COM-visible. No production `CoRegisterClassObject` host, `-Embedding` activation routing,
 proxy/stub deployment or registered type library exists. Lifecycle,
 cross-bitness, early/late binding, all events, disconnection, reference leaks
-and simultaneous clients remain untested. The prototype claims interface
-identifiers, not binary compatibility.
+and simultaneous clients remain untested for a production host. The prototype
+claims interface identifiers, not binary compatibility.
 
 ## Client identity and FTX-1 limitations
 
@@ -180,10 +191,12 @@ dotnet run --project Tests\OmniRigChecks\OmniRigChecks.csproj -c Debug --no-rest
 
 Run `powershell -File Tests\OmniRigComProbe\Run.ps1`. The script uses the
 Windows .NET Framework C# compiler to build separate x86 and x64 clients and
-an x64 simulated server. Negative probes refuse activation if their dedicated
-test CLSID exists in either user or machine registry view. Only the simulated
-server's in-memory COM class registration is used and revoked; no registry
-keys are written. No application or physical radio is started.
+an x64 simulated server, and builds the .NET test host with `--no-restore`
+using the existing regression-test project. Negative probes refuse activation
+if their dedicated test CLSID exists in either user or machine registry view.
+Only the test hosts' in-memory COM class registrations are used and revoked;
+no registry keys are written. The GUI application and physical radio are not
+started.
 
 For the original identifiers, use a disposable, offline Windows VM with a
 snapshot and a simulated radio. Install the exact reference version and take a

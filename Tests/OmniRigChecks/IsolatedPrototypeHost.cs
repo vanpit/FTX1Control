@@ -1,0 +1,142 @@
+using System;
+using System.Runtime.InteropServices;
+using FTX1Control.Models;
+
+namespace OmniRigChecks;
+
+[ComVisible(true)]
+[Guid("24DC8907-3983-4DFE-94EF-E48120974AF2")]
+[InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
+public interface ITestPrototypeRoot
+{
+    [DispId(1)] object Rig1 { get; }
+    [DispId(2)] object Rig2 { get; }
+}
+
+[ComVisible(true)]
+[ClassInterface(ClassInterfaceType.None)]
+public sealed class TestPrototypeRoot : ITestPrototypeRoot
+{
+    private readonly OmniRigComServer _server;
+
+    public TestPrototypeRoot()
+    {
+        var state = new OmniRigStateCache();
+        state.Update(new OmniRigRadioSnapshot(OmniRigRigStatus.Online, true, 14_250_000, 14_100_000,
+            true, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false, "Online", "FTX-1"));
+        _server = new OmniRigComServer(state, new OmniRigCommandArbiter(), new TestRadioBridge(state),
+            OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+    }
+
+    internal sealed class TestRadioBridge(OmniRigStateCache state) : IOmniRigRadioBridge
+    {
+        public OmniRigRadioSnapshot GetSnapshot() => state.Snapshot;
+
+        public bool SetFrequency(int vfo, int frequencyHz)
+        {
+            var snapshot = state.Snapshot;
+            state.Update(vfo switch
+            {
+                0 => snapshot with { MainFrequencyHz = frequencyHz },
+                1 => snapshot with { SubFrequencyHz = frequencyHz },
+                _ => throw new ArgumentOutOfRangeException(nameof(vfo))
+            });
+            return true;
+        }
+
+        public bool SetSplit(bool enabled) => throw new NotSupportedException();
+        public bool SetTransmitVfo(int vfo) => throw new NotSupportedException();
+        public bool SetMode(int vfo, OmniRigRigParam mode) => throw new NotSupportedException();
+        public bool SetTransmit(bool enabled) => throw new NotSupportedException();
+        public bool SendCustomCommand(object command, int replyLength, object replyEnd, out object reply) =>
+            throw new NotSupportedException();
+    }
+
+    public object Rig1 => _server.Rig1;
+    public object Rig2 => _server.Rig2;
+}
+
+[ComVisible(true)]
+[Guid("00000001-0000-0000-C000-000000000046")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface ITestPrototypeFactory
+{
+    [PreserveSig] int CreateInstance(IntPtr outer, ref Guid iid, out IntPtr instance);
+    [PreserveSig] int LockServer(int locked);
+}
+
+[ComVisible(true)]
+[ClassInterface(ClassInterfaceType.None)]
+public sealed class TestPrototypeFactory : ITestPrototypeFactory
+{
+    private readonly TestPrototypeRoot _root = new();
+
+    public int CreateInstance(IntPtr outer, ref Guid iid, out IntPtr instance)
+    {
+        instance = IntPtr.Zero;
+        if (outer != IntPtr.Zero) return unchecked((int)0x80040110);
+        var dispatch = Marshal.GetIDispatchForObject(_root);
+        try { return Marshal.QueryInterface(dispatch, in iid, out instance); }
+        finally { Marshal.Release(dispatch); }
+    }
+
+    public int LockServer(int locked) => 0;
+}
+
+internal static class IsolatedPrototypeHost
+{
+    [DllImport("ole32.dll")]
+    private static extern int CoInitializeEx(IntPtr reserved, uint flags);
+    [DllImport("ole32.dll")]
+    private static extern void CoUninitialize();
+    [DllImport("ole32.dll")]
+    private static extern int CoRegisterClassObject(ref Guid clsid, IntPtr factory, uint context, uint flags, out uint cookie);
+    [DllImport("ole32.dll")]
+    private static extern int CoRevokeClassObject(uint cookie);
+
+    internal static int Run()
+    {
+        var result = CoInitializeEx(IntPtr.Zero, 0);
+        if (result < 0)
+        {
+            Console.Error.WriteLine($"CoInitializeEx: 0x{result:X8}");
+            return 1;
+        }
+
+        var factory = new TestPrototypeFactory();
+        var pointer = Marshal.GetIUnknownForObject(factory);
+        uint cookie = 0;
+        var exitCode = 0;
+        try
+        {
+            var clsid = new Guid("f57ae5a4-c735-493e-8aa6-4b060cfec2ac");
+            result = CoRegisterClassObject(ref clsid, pointer, 4, 1, out cookie);
+            if (result < 0)
+            {
+                Console.Error.WriteLine($"CoRegisterClassObject: 0x{result:X8}");
+                exitCode = 1;
+            }
+            else
+            {
+                Console.WriteLine("READY");
+                Console.ReadLine();
+            }
+        }
+        finally
+        {
+            if (cookie != 0)
+            {
+                result = CoRevokeClassObject(cookie);
+                if (result < 0)
+                {
+                    Console.Error.WriteLine($"CoRevokeClassObject: 0x{result:X8}");
+                    exitCode = 1;
+                }
+            }
+            Marshal.Release(pointer);
+            GC.KeepAlive(factory);
+            CoUninitialize();
+        }
+        return exitCode;
+    }
+}

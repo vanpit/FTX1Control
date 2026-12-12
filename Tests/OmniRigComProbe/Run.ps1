@@ -58,6 +58,57 @@ try {
         return $read.Result
     }
 
+    $currentBranch = & git -C $root branch --show-current
+    if ($LASTEXITCODE -ne 0 -or $currentBranch -ne $branch) {
+        throw 'The active branch changed before building the prototype host.'
+    }
+    $project = Join-Path $root 'Tests\OmniRigChecks\OmniRigChecks.csproj'
+    & dotnet build $project -c Debug --no-restore -v minimal
+    if ($LASTEXITCODE -ne 0) { throw 'Prototype host compilation failed.' }
+    $hostDll = Join-Path $root 'Tests\OmniRigChecks\bin\Debug\net10.0-windows\OmniRigChecks.dll'
+    $dotnet = (Get-Command dotnet -ErrorAction Stop).Source
+    $prototypeServer = Start-ProbeProcess $dotnet ('"{0}" --isolated-com-host' -f $hostDll)
+    $processes += $prototypeServer
+    if ((Read-ProbeLine $prototypeServer) -ne 'READY') { throw 'Prototype host failed to start.' }
+    function Read-PrototypeReady($client, [string] $architecture) {
+        $line = Read-ProbeLine $client
+        Write-Host $line
+        if ($line -notmatch "^READY prototype architecture=$architecture pid=(\d+)$") {
+            throw "$architecture prototype client did not report readiness."
+        }
+        $pidValue = $Matches[1]
+        $dynamicResult = Read-ProbeLine $client
+        Write-Host $dynamicResult
+        if ($dynamicResult -notin @('DYNAMIC_OK', 'DYNAMIC_TYPEINFO_UNAVAILABLE HRESULT=0x80131165')) {
+            throw "$architecture prototype client failed."
+        }
+        return $pidValue
+    }
+    $prototypeFirst = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x86.exe') 'prototype-first'
+    $processes += $prototypeFirst
+    $prototypeFirstPid = Read-PrototypeReady $prototypeFirst 'x86'
+    $prototypeSecond = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x64.exe') 'prototype-second'
+    $processes += $prototypeSecond
+    $prototypeSecondPid = Read-PrototypeReady $prototypeSecond 'x64'
+    if ($prototypeFirstPid -eq $prototypeSecondPid -or
+        (Read-ProbeLine $prototypeSecond) -ne 'PASS' -or
+        -not $prototypeSecond.WaitForExit(15000) -or $prototypeSecond.ExitCode -ne 0) {
+        throw 'Second prototype client failed.'
+    }
+    $prototypeFirst.StandardInput.WriteLine('continue')
+    if ((Read-ProbeLine $prototypeFirst) -ne 'PASS' -or
+        -not $prototypeFirst.WaitForExit(15000) -or $prototypeFirst.ExitCode -ne 0) {
+        throw 'First prototype client failed.'
+    }
+    $prototypeServer.StandardInput.WriteLine('stop')
+    if (-not $prototypeServer.WaitForExit(15000) -or $prototypeServer.ExitCode -ne 0) {
+        throw 'Prototype host did not stop cleanly.'
+    }
+    foreach ($architecture in @('x86', 'x64')) {
+        & (Join-Path $output "OmniRigProbe-$architecture.exe") --expect-unregistered
+        if ($LASTEXITCODE -ne 0) { throw 'Prototype host class remained active after shutdown.' }
+    }
+
     $server = Start-ProbeProcess $serverExecutable ''
     $processes += $server
     if ((Read-ProbeLine $server) -ne 'READY') { throw 'Isolated server failed to start.' }

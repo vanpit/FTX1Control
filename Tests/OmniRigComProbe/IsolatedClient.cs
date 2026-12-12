@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Threading;
+using DISPPARAMS = System.Runtime.InteropServices.ComTypes.DISPPARAMS;
+using EXCEPINFO = System.Runtime.InteropServices.ComTypes.EXCEPINFO;
 
 [ComVisible(true)]
 [ClassInterface(ClassInterfaceType.AutoDispatch)]
@@ -33,6 +35,18 @@ public sealed class TestEventSink
     }
 }
 
+[ComImport]
+[Guid("00020400-0000-0000-C000-000000000046")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface INativeDispatch
+{
+    [PreserveSig] int GetTypeInfoCount(out uint count);
+    [PreserveSig] int GetTypeInfo(uint index, uint lcid, out IntPtr info);
+    [PreserveSig] int GetIDsOfNames(ref Guid iid, IntPtr names, uint count, uint lcid, IntPtr ids);
+    [PreserveSig] int Invoke(int id, ref Guid iid, uint lcid, ushort flags, ref DISPPARAMS parameters,
+        [MarshalAs(UnmanagedType.Struct)] out object result, ref EXCEPINFO exception, out uint argumentError);
+}
+
 internal static class Program
 {
     [DllImport("ole32.dll")]
@@ -42,12 +56,15 @@ internal static class Program
     [DllImport("ole32.dll")]
     private static extern int CoCreateInstance(ref Guid clsid, IntPtr outer, uint context,
         ref Guid iid, out IntPtr instance);
+    [DllImport("oleaut32.dll")]
+    private static extern int VariantClear(IntPtr variant);
 
     private static int Main(string[] args)
     {
         if (args.Length != 1 || (args[0] != "first" && args[0] != "second"
             && args[0] != "crash" && args[0] != "verify" && args[0] != "single"
-            && args[0] != "events-first" && args[0] != "events-second"))
+            && args[0] != "events-first" && args[0] != "events-second"
+            && args[0] != "prototype-first" && args[0] != "prototype-second"))
             return 2;
         int hr = CoInitializeEx(IntPtr.Zero, 0);
         if (hr < 0) return 1;
@@ -70,6 +87,8 @@ internal static class Program
             dynamic root = rootObject;
             if (args[0] == "events-first" || args[0] == "events-second")
                 return TestEvents(rootObject, root, args[0] == "events-first");
+            if (args[0] == "prototype-first" || args[0] == "prototype-second")
+                return TestPrototype(rootObject, args[0] == "prototype-first");
             rigObject = root.Rig;
             dynamic rig = rigObject;
 
@@ -104,6 +123,158 @@ internal static class Program
             if (rootObject != null && Marshal.IsComObject(rootObject))
                 Marshal.ReleaseComObject(rootObject);
             CoUninitialize();
+        }
+    }
+
+    private static int DispatchId(INativeDispatch dispatch, string name)
+    {
+        var iid = Guid.Empty;
+        var namePointer = Marshal.StringToCoTaskMemUni(name);
+        var nameArray = Marshal.AllocCoTaskMem(IntPtr.Size);
+        var idPointer = Marshal.AllocCoTaskMem(sizeof(int));
+        try
+        {
+            Marshal.WriteIntPtr(nameArray, namePointer);
+            Marshal.ThrowExceptionForHR(dispatch.GetIDsOfNames(ref iid, nameArray, 1, 0, idPointer));
+            return Marshal.ReadInt32(idPointer);
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(idPointer);
+            Marshal.FreeCoTaskMem(nameArray);
+            Marshal.FreeCoTaskMem(namePointer);
+        }
+    }
+
+    private static object DispatchGet(object instance, string name)
+    {
+        var dispatch = (INativeDispatch)instance;
+        var iid = Guid.Empty;
+        var id = DispatchId(dispatch, name);
+        var parameters = new DISPPARAMS();
+        var exception = new EXCEPINFO();
+        object result;
+        uint argumentError;
+        int hr = dispatch.Invoke(id, ref iid, 0, 2, ref parameters, out result, ref exception, out argumentError);
+        Marshal.ThrowExceptionForHR(hr);
+        return result;
+    }
+
+    private static void DispatchSet(object instance, string name, int value)
+    {
+        var dispatch = (INativeDispatch)instance;
+        var iid = Guid.Empty;
+        var id = DispatchId(dispatch, name);
+        var variant = Marshal.AllocCoTaskMem(IntPtr.Size == 8 ? 24 : 16);
+        var namedArgument = Marshal.AllocCoTaskMem(sizeof(int));
+        bool initialized = false;
+        try
+        {
+            Marshal.GetNativeVariantForObject(value, variant);
+            initialized = true;
+            Marshal.WriteInt32(namedArgument, -3);
+            var parameters = new DISPPARAMS
+            {
+                rgvarg = variant,
+                rgdispidNamedArgs = namedArgument,
+                cArgs = 1,
+                cNamedArgs = 1
+            };
+            var exception = new EXCEPINFO();
+            object result;
+            uint argumentError;
+            Marshal.ThrowExceptionForHR(dispatch.Invoke(id, ref iid, 0, 4, ref parameters,
+                out result, ref exception, out argumentError));
+        }
+        finally
+        {
+            try { if (initialized) Marshal.ThrowExceptionForHR(VariantClear(variant)); }
+            finally
+            {
+                Marshal.FreeCoTaskMem(namedArgument);
+                Marshal.FreeCoTaskMem(variant);
+            }
+        }
+    }
+
+    private static int TestPrototype(object root, bool firstClient)
+    {
+        object rig1 = DispatchGet(root, "Rig1");
+        object rig1Again = DispatchGet(root, "Rig1");
+        object rig2 = DispatchGet(root, "Rig2");
+        try
+        {
+            if ((int)DispatchGet(rig1, "Freq") != 14250000 || (int)DispatchGet(rig2, "FreqB") != 14100000
+                || (string)DispatchGet(rig1, "RigType") != "Yaesu FTX-1")
+                throw new InvalidOperationException("Prototype rig properties did not marshal correctly.");
+            DispatchSet(rig1, "FreqA", 14260000);
+            if ((int)DispatchGet(rig2, "FreqA") != 14260000)
+                throw new InvalidOperationException("Prototype rig write did not reach the simulated radio state.");
+            DispatchSet(rig1, "FreqA", 14250000);
+            var firstIdentity = Marshal.GetIUnknownForObject(rig1);
+            var repeatedIdentity = Marshal.GetIUnknownForObject(rig1Again);
+            var secondIdentity = Marshal.GetIUnknownForObject(rig2);
+            try
+            {
+                if (firstIdentity != repeatedIdentity || firstIdentity == secondIdentity)
+                    throw new InvalidOperationException("Prototype rig COM identities are not stable and distinct.");
+            }
+            finally
+            {
+                Marshal.Release(secondIdentity);
+                Marshal.Release(repeatedIdentity);
+                Marshal.Release(firstIdentity);
+            }
+            object port = DispatchGet(rig1, "PortBits");
+            object portAgain = DispatchGet(rig1, "PortBits");
+            try
+            {
+                var portIdentity = Marshal.GetIUnknownForObject(port);
+                var repeatedPortIdentity = Marshal.GetIUnknownForObject(portAgain);
+                try
+                {
+                    if (portIdentity != repeatedPortIdentity)
+                        throw new InvalidOperationException("Prototype port COM identity is not stable.");
+                }
+                finally
+                {
+                    Marshal.Release(repeatedPortIdentity);
+                    Marshal.Release(portIdentity);
+                }
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(portAgain);
+                Marshal.ReleaseComObject(port);
+            }
+            Console.WriteLine("READY prototype architecture={0} pid={1}",
+                IntPtr.Size == 4 ? "x86" : "x64", Process.GetCurrentProcess().Id);
+            try
+            {
+                dynamic first = rig1;
+                if ((int)first.Freq != 14250000)
+                    throw new InvalidOperationException("Dynamic prototype frequency differs.");
+                Console.WriteLine("DYNAMIC_OK");
+            }
+            catch (COMException exception)
+            {
+                if (exception.ErrorCode != unchecked((int)0x80131165)) throw;
+                Console.WriteLine("DYNAMIC_TYPEINFO_UNAVAILABLE HRESULT=0x80131165");
+            }
+            if (firstClient)
+            {
+                Console.ReadLine();
+                if ((int)DispatchGet(rig1, "FreqA") != 14250000)
+                    throw new InvalidOperationException("Prototype state changed unexpectedly after the second client.");
+            }
+            Console.WriteLine("PASS");
+            return 0;
+        }
+        finally
+        {
+            Marshal.ReleaseComObject(rig2);
+            Marshal.ReleaseComObject(rig1Again);
+            Marshal.ReleaseComObject(rig1);
         }
     }
 
