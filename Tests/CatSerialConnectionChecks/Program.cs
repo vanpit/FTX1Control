@@ -30,10 +30,17 @@ if (args.Contains("--radio-startup-confirmation-only"))
 {
     using var connection = new CatSerialConnection(new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path));
     var state = new RadioTuningState();
-    var confirmation = new RadioStateConfirmation(state);
+    var confirmation = new RadioStateConfirmation(state, connection);
     var session = new object();
-    state.BeginRadioConfirmations(session, null, null, null, null, null, null);
-    connection.RadioStateFrameReceived += message => confirmation.ProcessFrame(session, message);
+    confirmation.Begin(session);
+    try
+    {
+        confirmation.Begin(new object());
+        throw new InvalidOperationException("Duplicate confirmation session was accepted.");
+    }
+    catch (InvalidOperationException exception) when (exception.Message == "Radio state confirmation is already active.")
+    {
+    }
     connection.Connect("COM1", 4800);
     var port = SerialPort.Last;
     port.AfterWrite = frame =>
@@ -60,7 +67,7 @@ if (args.Contains("--radio-startup-confirmation-only"))
         && snapshot.ConfirmedTransmitVfo == 1 && snapshot.ConfirmedIsTransmitting == true
         && snapshot.ConfirmedMainModeCode == '3' && snapshot.ConfirmedSubModeCode == '7',
         "Newer startup CAT frames did not win over earlier query responses.");
-    state.EndRadioConfirmations(session);
+    confirmation.End(session);
     Assert(state.Snapshot.ConfirmedMainFrequencyHz is null && state.Snapshot.ConfirmedTransmitVfo is null,
         "Startup confirmation state survived disconnect.");
     Console.WriteLine("Radio startup confirmation ordering checks passed.");
@@ -75,10 +82,9 @@ if (args.Contains("--radio-state-frames-only"))
     var observed = new ConcurrentQueue<string>();
     var automatic = new ConcurrentQueue<string>();
     var state = new RadioTuningState();
-    var confirmation = new RadioStateConfirmation(state);
+    var confirmation = new RadioStateConfirmation(state, connection);
     var session = new object();
-    state.BeginRadioConfirmations(session, false, 0, null, null, null, null);
-    connection.RadioStateFrameReceived += message => confirmation.ProcessFrame(session, message);
+    confirmation.Begin(session);
     connection.RadioStateFrameReceived += observed.Enqueue;
     connection.AutoInformationReceived += automatic.Enqueue;
     port.AfterWrite = frame =>
@@ -99,13 +105,21 @@ if (args.Contains("--radio-state-frames-only"))
     confirmation.ProcessFrame(session, "MD0Z");
     Assert(state.Snapshot == snapshot, "An invalid mode changed independent confirmed state.");
     var replacement = new object();
-    state.BeginRadioConfirmations(replacement, false, 1, null, null, null, null);
+    confirmation.End(session);
+    confirmation.Begin(replacement);
     confirmation.ProcessFrame(session, "FA014200000");
     Assert(state.Snapshot.ConfirmedMainFrequencyHz is null,
         "An obsolete session changed independent confirmed state.");
     confirmation.ProcessFrame(replacement, "FA014250000");
     Assert(state.Snapshot.ConfirmedMainFrequencyHz == 14_250_000,
         "The current session did not update independent confirmed state.");
+    confirmation.End(session);
+    Assert(state.Snapshot.ConfirmedMainFrequencyHz == 14_250_000,
+        "Ending an obsolete session cleared the current session.");
+    confirmation.End(replacement);
+    await port.Inject("FA014300000;");
+    Assert(state.Snapshot.ConfirmedMainFrequencyHz is null,
+        "A frame revived state after confirmation was unsubscribed.");
     Console.WriteLine("Radio state frame ordering checks passed.");
     return;
 }

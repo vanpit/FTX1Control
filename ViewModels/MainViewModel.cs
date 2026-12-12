@@ -1659,7 +1659,7 @@ public partial class MainViewModel : ViewModelBase
         AlertSettingsStore? alertSettingsStore, OmniRigSettingsStore? omniRigSettingsStore, RadioTuningState radioTuningState)
     {
         _radioTuningState = radioTuningState ?? throw new ArgumentNullException(nameof(radioTuningState));
-        _radioStateConfirmation = new RadioStateConfirmation(_radioTuningState);
+        _radioStateConfirmation = new RadioStateConfirmation(_radioTuningState, _cat);
         AlertSettings = new AlertSettingsViewModel(alertSettingsStore ?? AlertSettingsStore.CreateDefault());
         AlertSettings.PresentationChanged += OnAlertPresentationChanged;
         _sdrSpectrumSettingsStore = sdrSpectrumSettingsStore ?? SdrSpectrumSettingsStore.CreateDefault();
@@ -3519,6 +3519,7 @@ public partial class MainViewModel : ViewModelBase
             return;
         }
 
+        EndRadioConfirmations();
         _powerOffRequested = true;
         if (await BeginDisconnectAsync(userInitiated: true) && CloseAfterPowerOff)
         {
@@ -3564,7 +3565,6 @@ public partial class MainViewModel : ViewModelBase
             }
 
             _radioCommandService.EndConnection();
-            _cat.RadioStateFrameReceived -= OnRadioStateFrameReceived;
             _cat.AutoInformationReceived -= OnAutoInformationReceived;
             _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
             _cat.AutoInformationError -= OnAutoInformationError;
@@ -3834,8 +3834,7 @@ public partial class MainViewModel : ViewModelBase
                     using var diagnosticOperation = _cat.Diagnostics.BeginOperation(
                         $"ConnectAsync attempt {attempt}", 0, DateTimeOffset.UtcNow, 0);
                     var commandConnection = _radioCommandService.BeginConnection();
-                    _radioTuningState.BeginRadioConfirmations(commandConnection, null, null, null, null, null, null);
-                    _cat.RadioStateFrameReceived += OnRadioStateFrameReceived;
+                    _radioStateConfirmation.Begin(commandConnection);
                     var connectionReadings = await Task.Run(() =>
                     {
                         _cat.Connect(portName, baudRate);
@@ -4025,7 +4024,6 @@ public partial class MainViewModel : ViewModelBase
                     EndRadioConfirmations();
                     _radioCommandService.CancelConnection();
                     _radioCommandService.EndConnection();
-                    _cat.RadioStateFrameReceived -= OnRadioStateFrameReceived;
                     _cat.AutoInformationReceived -= OnAutoInformationReceived;
                     _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
                     _cat.AutoInformationError -= OnAutoInformationError;
@@ -5214,13 +5212,6 @@ public partial class MainViewModel : ViewModelBase
         TransmitVfo = transmitVfo;
         ClearTransmitMeterReadings();
         ClearSMeterReading();
-    }
-
-    private void OnRadioStateFrameReceived(string message)
-    {
-        var connection = _catOperationsCancellation;
-        if (connection is not null && !Volatile.Read(ref _powerOffRequested))
-            _radioStateConfirmation.ProcessFrame(connection, message);
     }
 
     private void OnAutoInformationReceived(string message)
@@ -8342,7 +8333,7 @@ public partial class MainViewModel : ViewModelBase
     private void EndRadioConfirmations()
     {
         if (_catOperationsCancellation is { } connection)
-            _radioTuningState.EndRadioConfirmations(connection);
+            _radioStateConfirmation.End(connection);
     }
 
     private static bool TryParseVfoAudioGain(string message, out int vfo, out int audioGain)
@@ -10210,7 +10201,6 @@ public partial class MainViewModel : ViewModelBase
         _confirmationMonitorCancellation?.Cancel();
         EndRadioConfirmations();
         _radioCommandService.CancelConnection();
-        _cat.RadioStateFrameReceived -= OnRadioStateFrameReceived;
         _cat.AutoInformationReceived -= OnAutoInformationReceived;
         _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
         _cat.AutoInformationError -= OnAutoInformationError;

@@ -4,8 +4,41 @@ using FTX1Control.Models;
 
 namespace FTX1Control.Services;
 
-internal sealed class RadioStateConfirmation(RadioTuningState state)
+internal sealed class RadioStateConfirmation(RadioTuningState state, CatSerialConnection cat)
 {
+    private readonly object _sync = new();
+    private object? _session;
+    private Action<string>? _handler;
+
+    internal void Begin(object connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        lock (_sync)
+        {
+            if (_session is not null)
+                throw new InvalidOperationException("Radio state confirmation is already active.");
+            state.BeginRadioConfirmations(connection, null, null, null, null, null, null);
+            _session = connection;
+            _handler = message => ProcessFrame(connection, message);
+            cat.RadioStateFrameReceived += _handler;
+        }
+    }
+
+    internal void End(object connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        lock (_sync)
+        {
+            if (ReferenceEquals(_session, connection))
+            {
+                cat.RadioStateFrameReceived -= _handler;
+                _handler = null;
+                _session = null;
+            }
+            state.EndRadioConfirmations(connection);
+        }
+    }
+
     internal void ProcessFrame(object connection, string message)
     {
         if (CatSerialConnection.TryParseAutoTransmitState(message, out var isTransmitting))

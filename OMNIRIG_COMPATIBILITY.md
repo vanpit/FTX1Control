@@ -127,9 +127,10 @@ update, with a connection identity guard. Delayed GUI updates do not overwrite
 newer frequency or mode confirmations, including after a connection ends;
 delayed SPLIT updates do not overwrite newer confirmations.
 Frame parsing and confirmation are implemented by Avalonia-independent
-`RadioCatParser` and `RadioStateConfirmation`; the view model still controls
-their subscription and connection lifecycle. A simulated CAT test exercises
-the processor without a view model, including stale-session rejection.
+`RadioCatParser` and `RadioStateConfirmation`. The latter owns its CAT frame
+subscription for a specific session; the view model still controls when that
+session begins and ends. A simulated CAT test exercises subscription,
+replacement and stale-session rejection without a view model.
 The prototype reports unknown TX until a confirmation is available and rejects
 its tuning commands while the last confirmed state is TX or unknown. This is
 checked under the CAT transport lock shared with incoming frames, but is still
