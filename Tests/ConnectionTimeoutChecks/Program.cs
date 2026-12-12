@@ -127,33 +127,49 @@ if (args.Contains("--radio-tuning-state-only"))
         Assert(rig.FreqA == 14_074_000 && rig.FreqB == 7_100_000,
             "The OmniRig bridge did not read the shared tuning state.");
         var omniSnapshot = bridge.GetSnapshot();
-        Assert(omniSnapshot.Vfo == OmniRigRigParam.VfoB && omniSnapshot.IsSplit
+        Assert(omniSnapshot.Vfo == OmniRigRigParam.VfoA && omniSnapshot.IsSplit
             && omniSnapshot.IsTransmitting && omniSnapshot.IsConnected
             && omniSnapshot.Status == OmniRigRigStatus.NotResponding
             && omniSnapshot.StatusText == "Not responding"
-            && omniSnapshot.Mode == OmniRigRigParam.SsbUpper,
+            && omniSnapshot.Mode == OmniRigRigParam.CwLower
+            && rig.GetRxFrequency() == 14_074_000 && rig.GetTxFrequency() == 7_100_000,
             "The OmniRig bridge did not use the shared operating snapshot.");
+        foreach (var txVfo in new[] { 0, 1 })
+        foreach (var split in new[] { false, true })
+        {
+            model.TransmitVfo = txVfo;
+            type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { split });
+            var rxVfo = split ? 1 - txVfo : txVfo;
+            var routed = bridge.GetSnapshot();
+            Assert(routed.Vfo == (rxVfo == 0 ? OmniRigRigParam.VfoA : OmniRigRigParam.VfoB)
+                && routed.Mode == (rxVfo == 0 ? OmniRigRigParam.CwLower : OmniRigRigParam.SsbUpper)
+                && rig.GetRxFrequency() == (rxVfo == 0 ? 14_074_000 : 7_100_000)
+                && rig.GetTxFrequency() == (txVfo == 0 ? 14_074_000 : 7_100_000),
+                $"Incorrect shared-state RX/TX routing for FT={txVfo}, SPLIT={split}.");
+        }
+        model.TransmitVfo = 1;
+        type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { true });
 
         type.GetMethod("UpdateFrequencyUnconfirmed", PrivateInstance)!
             .Invoke(model, new object[] { 0, 14_080_000 });
         type.GetMethod("UpdateModeUnconfirmed", PrivateInstance)!
-            .Invoke(model, new object[] { 1, '4', "test" });
+            .Invoke(model, new object[] { 0, '3', "test" });
         var unconfirmed = Snapshot();
-        Assert(model.MainFrequencyHz == 14_080_000 && model.SubModeCode == '4'
+        Assert(model.MainFrequencyHz == 14_080_000 && model.MainModeCode == '3'
             && (int?)Value(unconfirmed, "ConfirmedMainFrequencyHz") == 14_074_000
-            && (char?)Value(unconfirmed, "ConfirmedSubModeCode") == '3',
+            && (char?)Value(unconfirmed, "ConfirmedMainModeCode") == '2',
             "An unconfirmed command replaced radio-confirmed state or changed GUI behavior.");
-        Assert(rig.FreqA == 14_074_000 && bridge.GetSnapshot().Mode == OmniRigRigParam.SsbUpper,
+        Assert(rig.FreqA == 14_074_000 && bridge.GetSnapshot().Mode == OmniRigRigParam.CwLower,
             "The OmniRig bridge exposed an unconfirmed GUI update as radio state.");
         var applyRadio = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
         applyRadio.Invoke(model, new object[] { "FA014081000" });
-        applyRadio.Invoke(model, new object[] { "MD14" });
+        applyRadio.Invoke(model, new object[] { "MD03" });
         var confirmed = Snapshot();
-        Assert(model.MainFrequencyHz == 14_081_000 && model.SubModeCode == '4'
+        Assert(model.MainFrequencyHz == 14_081_000 && model.MainModeCode == '3'
             && (int?)Value(confirmed, "ConfirmedMainFrequencyHz") == 14_081_000
-            && (char?)Value(confirmed, "ConfirmedSubModeCode") == '4',
+            && (char?)Value(confirmed, "ConfirmedMainModeCode") == '3',
             "Radio Auto Information did not replace the prior confirmed values.");
-        Assert(rig.FreqA == 14_081_000 && bridge.GetSnapshot().Mode == OmniRigRigParam.SsbLower,
+        Assert(rig.FreqA == 14_081_000 && bridge.GetSnapshot().Mode == OmniRigRigParam.SsbUpper,
             "The OmniRig bridge did not expose radio-confirmed Auto Information.");
         updateFrequency.Invoke(model, new object[] { 0, 14_075_000 });
         Assert(rig.FreqA == 14_075_000, "The OmniRig bridge returned stale tuning data.");
@@ -171,6 +187,9 @@ if (args.Contains("--radio-tuning-state-only"))
             "Disconnect did not clear the shared tuning state.");
         Assert(rig.FreqA == 0 && rig.FreqB == 0,
             "The OmniRig bridge retained tuning data after the radio state was cleared.");
+        Assert(rig.Vfo == OmniRigRigParam.Unknown && rig.Split == OmniRigRigParam.Unknown
+            && rig.GetRxFrequency() == 0 && rig.GetTxFrequency() == 0,
+            "The OmniRig bridge invented a VFO or SPLIT value after disconnect.");
         type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { true });
         Assert((bool?)Value(Snapshot(), "ConfirmedSplit") == true,
             "An unchanged but freshly reported SPLIT value was not confirmed.");
@@ -221,9 +240,16 @@ if (args.Contains("--radio-tuning-state-only"))
         var standaloneSnapshot = (OmniRigRadioSnapshot)providerType.GetMethod("GetSnapshot", PrivateInstance)!
             .Invoke(provider, null)!;
         Assert(standaloneSnapshot.MainFrequencyHz == 7_074_000
-            && standaloneSnapshot.Mode == OmniRigRigParam.SsbUpper
+            && standaloneSnapshot.Mode == OmniRigRigParam.Unknown
+            && standaloneSnapshot.Vfo == OmniRigRigParam.Unknown && !standaloneSnapshot.IsSplitKnown
             && standaloneSnapshot.Status == OmniRigRigStatus.NotResponding,
-            "The OmniRig snapshot provider depended on the view model.");
+            "The OmniRig snapshot provider invented an unconfirmed SPLIT or depended on the view model.");
+        stateType.GetMethod("ConfirmSplit", PrivateInstance)!.Invoke(standaloneState, new object[] { false });
+        standaloneSnapshot = (OmniRigRadioSnapshot)providerType.GetMethod("GetSnapshot", PrivateInstance)!
+            .Invoke(provider, null)!;
+        Assert(standaloneSnapshot.Vfo == OmniRigRigParam.VfoA && standaloneSnapshot.IsSplitKnown
+            && standaloneSnapshot.Mode == OmniRigRigParam.SsbUpper,
+            "Confirmed simplex routing did not expose the receive mode.");
         var frames = 0;
         standaloneCat.CatFrameLogged += _ => Interlocked.Increment(ref frames);
         for (var i = 0; i < 1000; i++)

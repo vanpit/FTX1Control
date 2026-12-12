@@ -103,6 +103,7 @@ internal static class Program
         CheckRigVtable(bridge);
         CheckCommandFailures(snapshot);
         CheckProfileCapabilities(snapshot);
+        CheckReceiverRouting(snapshot);
         CheckUnidentifiedClientArbitration(snapshot);
         CheckEventConnectionPoint();
 
@@ -207,6 +208,59 @@ internal static class Program
         Check("Receiver simplex targets only its VFO", bridge.GetSnapshot().SubFrequencyHz, 14_170_000);
         sub.SetSplitMode(14_180_000, 14_190_000);
         Check("Receiver profile rejected split mode", bridge.GetSnapshot().SubFrequencyHz, 14_170_000);
+    }
+
+    private static void CheckReceiverRouting(OmniRigRadioSnapshot snapshot)
+    {
+        foreach (var vfo in new[] { OmniRigRigParam.VfoA, OmniRigRigParam.VfoB })
+        foreach (var split in new[] { false, true })
+        {
+            var transition = new RoutingBridge(snapshot with { IsSplit = split, Vfo = vfo });
+            var transitionRig = new OmniRigComRig(1, new OmniRigCommandArbiter(), transition,
+                OmniRigRigProfile.FullTransceiver);
+            transitionRig.SetSplitMode(7_100_000, 14_200_000);
+            Check($"RX after split {vfo}/{split}", transitionRig.GetRxFrequency(), 7_100_000);
+            Check($"TX after split {vfo}/{split}", transitionRig.GetTxFrequency(), 14_200_000);
+        }
+        var bridge = new RoutingBridge(snapshot with { IsSplit = false, Vfo = OmniRigRigParam.VfoA });
+        var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+            OmniRigRigProfile.FullTransceiver);
+        rig.SetSplitMode(7_100_000, 14_200_000);
+        Check("Split transition receive frequency", rig.GetRxFrequency(), 7_100_000);
+        Check("Split transition transmit frequency", rig.GetTxFrequency(), 14_200_000);
+        rig.Vfo = OmniRigRigParam.VfoA;
+        Check("SPLIT VFO request targets opposite FT", bridge.LastTransmitVfo, 1);
+        rig.Mode = OmniRigRigParam.SsbLower;
+        Check("SPLIT mode targets receive side", bridge.LastModeVfo, 0);
+        rig.SetSimplexMode(7_200_000);
+        Check("Simplex transition receive frequency", rig.GetRxFrequency(), 7_200_000);
+        Check("Simplex transition transmit frequency", rig.GetTxFrequency(), 7_200_000);
+
+        var unknown = new RoutingBridge(snapshot with { Vfo = OmniRigRigParam.Unknown, IsSplitKnown = false });
+        var unknownRig = new OmniRigComRig(1, new OmniRigCommandArbiter(), unknown,
+            OmniRigRigProfile.FullTransceiver);
+        Check("Unknown SPLIT is not OFF", unknownRig.Split, OmniRigRigParam.Unknown);
+        Check("Unknown receive side has no frequency", unknownRig.GetRxFrequency(), 0);
+        Check("Unknown transmit side has no frequency", unknownRig.GetTxFrequency(), 0);
+        try
+        {
+            unknownRig.Freq = 7_300_000;
+            Fail("An unknown receive side accepted a frequency write.");
+        }
+        catch (COMException exception)
+        {
+            Check("Unknown receive side HRESULT", exception.ErrorCode, unchecked((int)0x80004005));
+        }
+        try
+        {
+            unknownRig.Vfo = OmniRigRigParam.VfoA;
+            Fail("An unknown SPLIT state accepted a VFO write.");
+        }
+        catch (COMException exception)
+        {
+            Check("Unknown SPLIT HRESULT", exception.ErrorCode, unchecked((int)0x80004005));
+        }
+        Check("Unknown routing did not send a command", unknown.CommandCount, 0);
     }
 
     private static void CheckUnidentifiedClientArbitration(OmniRigRadioSnapshot snapshot)
@@ -332,6 +386,48 @@ internal static class Program
             Events.Add($"custom{rigNumber}");
             CustomBytesValid = command is byte[] sent && sent.SequenceEqual(new byte[] { 1, 2 })
                 && reply is byte[] received && received.SequenceEqual(new byte[] { 3, 4 });
+        }
+    }
+
+    private sealed class RoutingBridge(OmniRigRadioSnapshot initial) : IOmniRigRadioBridge
+    {
+        private OmniRigRadioSnapshot _snapshot = initial;
+        internal int CommandCount { get; private set; }
+        internal int LastTransmitVfo { get; private set; } = -1;
+        internal int LastModeVfo { get; private set; } = -1;
+        public OmniRigRadioSnapshot GetSnapshot() => _snapshot;
+        public bool SetFrequency(int vfo, int frequencyHz)
+        {
+            CommandCount++;
+            _snapshot = vfo == 0 ? _snapshot with { MainFrequencyHz = frequencyHz }
+                : _snapshot with { SubFrequencyHz = frequencyHz };
+            return true;
+        }
+        public bool SetSplit(bool enabled)
+        {
+            CommandCount++;
+            var receiveVfo = _snapshot.Vfo == OmniRigRigParam.VfoB ? 1 : 0;
+            var transmitVfo = _snapshot.IsSplit ? 1 - receiveVfo : receiveVfo;
+            receiveVfo = enabled ? 1 - transmitVfo : transmitVfo;
+            _snapshot = _snapshot with { IsSplit = enabled,
+                Vfo = receiveVfo == 0 ? OmniRigRigParam.VfoA : OmniRigRigParam.VfoB };
+            return true;
+        }
+        public bool SetTransmitVfo(int vfo)
+        {
+            CommandCount++;
+            LastTransmitVfo = vfo;
+            var receiveVfo = _snapshot.IsSplit ? 1 - vfo : vfo;
+            _snapshot = _snapshot with { Vfo = receiveVfo == 0 ? OmniRigRigParam.VfoA : OmniRigRigParam.VfoB };
+            return true;
+        }
+        public bool SetMode(int vfo, OmniRigRigParam mode) { CommandCount++; LastModeVfo = vfo; return true; }
+        public bool SetTransmit(bool enabled) { CommandCount++; return true; }
+        public bool SendCustomCommand(object command, int replyLength, object replyEnd, out object reply)
+        {
+            CommandCount++;
+            reply = Array.Empty<byte>();
+            return true;
         }
     }
 

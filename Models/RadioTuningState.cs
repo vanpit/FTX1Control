@@ -17,9 +17,13 @@ internal readonly record struct RadioTuningSnapshot(
     char? ConfirmedSubModeCode,
     bool? ConfirmedSplit)
 {
-    internal int? ReceiveVfo => TransmitVfo is 0 or 1
-        ? IsConnected && IsSplit ? 1 - TransmitVfo.Value : TransmitVfo
+    internal int? ReceiveVfo => GetReceiveVfo(TransmitVfo, IsConnected && IsSplit);
+    internal int? ConfirmedReceiveVfo => ConfirmedSplit is bool split
+        ? GetReceiveVfo(TransmitVfo, split)
         : null;
+
+    private static int? GetReceiveVfo(int? transmitVfo, bool split) =>
+        transmitVfo is 0 or 1 ? split ? 1 - transmitVfo.Value : transmitVfo : null;
 }
 
 internal sealed class RadioTuningState

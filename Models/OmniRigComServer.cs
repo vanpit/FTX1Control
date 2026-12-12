@@ -75,8 +75,8 @@ public sealed class OmniRigComRig : IRigX
     private readonly OmniRigRigProfile _profile;
     private readonly IPortBits _portBits = new OmniRigComPortBits();
     private static readonly OmniRigRadioSnapshot NotConfigured = new(
-        OmniRigRigStatus.NotConfigured, false, 0, 0, false, OmniRigRigParam.VfoA,
-        OmniRigRigParam.Unknown, false, "Not configured", "FTX-1");
+        OmniRigRigStatus.NotConfigured, false, 0, 0, false, OmniRigRigParam.Unknown,
+        OmniRigRigParam.Unknown, false, "Not configured", "FTX-1", false);
 
     public OmniRigComRig(
         int rigNumber,
@@ -100,7 +100,7 @@ public sealed class OmniRigComRig : IRigX
     public int Freq
     {
         get => GetRxFrequency();
-        set => SetFrequency(GetReceiveVfo(GetSnapshot()), value);
+        set => SetFrequency(RequireReceiveVfo(GetSnapshot()), value);
     }
 
     public int FreqA
@@ -135,7 +135,11 @@ public sealed class OmniRigComRig : IRigX
             if (value is OmniRigRigParam.VfoA or OmniRigRigParam.VfoB
                 && TrySetParameter(OmniRigRigParam.VfoA))
             {
-                var vfo = value == OmniRigRigParam.VfoB ? 1 : 0;
+                var snapshot = GetSnapshot();
+                if (!snapshot.IsSplitKnown)
+                    throw new COMException("The radio SPLIT state is unknown.", unchecked((int)0x80004005));
+                var receiveVfo = value == OmniRigRigParam.VfoB ? 1 : 0;
+                var vfo = snapshot.IsSplit ? 1 - receiveVfo : receiveVfo;
                 EnsureAccepted(GetCommandBridge().SetTransmitVfo(vfo), "VFO");
             }
         }
@@ -143,7 +147,12 @@ public sealed class OmniRigComRig : IRigX
 
     public OmniRigRigParam Split
     {
-        get => GetSnapshot().IsSplit ? OmniRigRigParam.SplitOn : OmniRigRigParam.SplitOff;
+        get
+        {
+            var snapshot = GetSnapshot();
+            return !snapshot.IsSplitKnown ? OmniRigRigParam.Unknown
+                : snapshot.IsSplit ? OmniRigRigParam.SplitOn : OmniRigRigParam.SplitOff;
+        }
         set
         {
             if (value is OmniRigRigParam.SplitOn or OmniRigRigParam.SplitOff
@@ -181,7 +190,7 @@ public sealed class OmniRigComRig : IRigX
         set
         {
             if (TrySetParameter(OmniRigRigParam.CwUpper))
-                EnsureAccepted(GetCommandBridge().SetMode(GetSnapshot().Vfo == OmniRigRigParam.VfoB ? 1 : 0, value), "mode");
+                EnsureAccepted(GetCommandBridge().SetMode(RequireReceiveVfo(GetSnapshot()), value), "mode");
         }
     }
 
@@ -198,10 +207,15 @@ public sealed class OmniRigComRig : IRigX
         if (TrySetParameter(OmniRigRigParam.Freq))
         {
             var snapshot = GetSnapshot();
-            var vfo = GetReceiveVfo(snapshot);
+            var vfo = RequireReceiveVfo(snapshot);
             var bridge = GetCommandBridge();
             if (_profile == OmniRigRigProfile.FullTransceiver)
+            {
+                if (!snapshot.IsSplitKnown)
+                    throw new COMException("The radio SPLIT state is unknown.", unchecked((int)0x80004005));
+                if (snapshot.IsSplit) vfo = 1 - vfo;
                 EnsureAccepted(bridge.SetSplit(false), "simplex split");
+            }
             EnsureAccepted(bridge.SetFrequency(vfo, freq), "simplex frequency");
         }
     }
@@ -211,7 +225,10 @@ public sealed class OmniRigComRig : IRigX
         if (!TrySetParameter(OmniRigRigParam.SplitOn))
             return;
         var snapshot = GetSnapshot();
-        var rxVfo = snapshot.Vfo == OmniRigRigParam.VfoB ? 1 : 0;
+        if (!snapshot.IsSplitKnown)
+            throw new COMException("The radio SPLIT state is unknown.", unchecked((int)0x80004005));
+        var rxVfo = RequireReceiveVfo(snapshot);
+        if (!snapshot.IsSplit) rxVfo = 1 - rxVfo;
         var txVfo = 1 - rxVfo;
         var bridge = GetCommandBridge();
         EnsureAccepted(bridge.SetFrequency(rxVfo, rxFreq), "split receive frequency");
@@ -231,12 +248,19 @@ public sealed class OmniRigComRig : IRigX
     public int GetRxFrequency()
     {
         var snapshot = GetSnapshot();
-        return GetReceiveVfo(snapshot) == 1 ? snapshot.SubFrequencyHz : snapshot.MainFrequencyHz;
+        return GetReceiveVfo(snapshot) switch
+        {
+            0 => snapshot.MainFrequencyHz,
+            1 => snapshot.SubFrequencyHz,
+            _ => 0
+        };
     }
 
     public int GetTxFrequency()
     {
         var snapshot = GetSnapshot();
+        if (!snapshot.IsSplitKnown || snapshot.Vfo is not (OmniRigRigParam.VfoA or OmniRigRigParam.VfoB))
+            return 0;
         return snapshot.IsSplit
             ? (snapshot.Vfo == OmniRigRigParam.VfoB ? snapshot.MainFrequencyHz : snapshot.SubFrequencyHz)
             : (snapshot.Vfo == OmniRigRigParam.VfoB ? snapshot.SubFrequencyHz : snapshot.MainFrequencyHz);
@@ -246,12 +270,21 @@ public sealed class OmniRigComRig : IRigX
 
     private OmniRigRadioSnapshot GetSnapshot() => _bridge?.GetSnapshot() ?? NotConfigured;
 
-    private int GetReceiveVfo(OmniRigRadioSnapshot snapshot) => _profile switch
+    private int? GetReceiveVfo(OmniRigRadioSnapshot snapshot) => _profile switch
     {
         OmniRigRigProfile.MainReceiver => 0,
         OmniRigRigProfile.SubReceiver => 1,
-        _ => snapshot.Vfo == OmniRigRigParam.VfoB ? 1 : 0
+        _ => snapshot.Vfo switch
+        {
+            OmniRigRigParam.VfoA => 0,
+            OmniRigRigParam.VfoB => 1,
+            _ => null
+        }
     };
+
+    private int RequireReceiveVfo(OmniRigRadioSnapshot snapshot) =>
+        GetReceiveVfo(snapshot)
+        ?? throw new COMException("The radio receive VFO is unknown.", unchecked((int)0x80004005));
 
     private void SetFrequency(int vfo, int frequencyHz)
     {

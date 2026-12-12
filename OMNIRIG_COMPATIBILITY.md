@@ -133,14 +133,14 @@ observations; freshness, event delivery and complete lifecycle ownership are
 not established. The prototype therefore still has no complete GUI-independent
 state or control lifecycle. There is no second CAT session.
 
-The current OmniRig snapshot maps its `Vfo` to CAT `FT`, which the application
-identifies as the transmit side. The prototype's `GetRxFrequency` instead
-treats that value as the receive side and, in SPLIT, `GetTxFrequency` selects
-the opposite side. This conflicts with the application's existing
-`GetReceiveVfo` calculation. The required RX/TX mapping and safe split
-transitions are not established by the prototype tests; do not enable
-production control on that basis. Physical FTX-1 behavior still requires
-hardware verification without transmitting.
+The OmniRig snapshot now derives its receive VFO from the same FT/SPLIT
+convention used by the application's `GetReceiveVfo`: FT is the transmit side,
+and SPLIT selects the opposite receive side. Unknown SPLIT or FT is not
+silently treated as VFO A. In-process tests cover both FT sides and both SPLIT
+states, including simulated simplex/split transitions. This establishes
+consistency with the application's model, not physical FTX-1 behavior. Split
+operations are still separate CAT transactions without an atomic reservation or
+complete TX protection; do not enable production control on this basis.
 
 Before feature integration: extract a radio state authority with explicit
 unknown/stale/confirmed values and connection lifetime; complete the
@@ -169,13 +169,13 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IRigX.RigType, ReadableParams, WriteableParams (1–3) | D, U, P | `RigType` was read through the test host. The unconfigured prototype reports `NONE` and empty masks; configured masks no longer advertise unsupported TX or VFO-swap writes. Remaining capabilities and names are not verified on hardware or differentially. |
 | IRigX.IsParamReadable, IsParamWriteable (4, 5) | D | Prototype applies masks; selected `IsParamReadable` in-process vtable calls verify `VARIANT_BOOL` results, but FTX-1 capability masks are not established. |
 | IRigX.Status, StatusStr (6, 7) | D, U for Status | Depends on the bridge snapshot; freshness, strings and disabled handling differ from or are not verified against the reference. |
-| IRigX.Freq, FreqA, FreqB (8–10) | D, U, P | `Freq` reads and `FreqA` reads/writes were tested through the native `IRigX` vtable and a hand-declared early-bound interface across processes; this may use the installed original proxy/TLB registration. `FreqB` reads and `FreqA` writes were tested through `IDispatch` and a simulated bridge. Bridge rejection returns a COM error; a sent CAT write is not a hardware confirmation. Receiver profiles constrain frequency writes to their VFO; the full profile uses the snapshot's selected VFO. Physical RX/TX VFO mapping remains unverified. |
+| IRigX.Freq, FreqA, FreqB (8–10) | D, U, P | `Freq` reads and `FreqA` reads/writes were tested through the native `IRigX` vtable and a hand-declared early-bound interface across processes; this may use the installed original proxy/TLB registration. `FreqB` reads and `FreqA` writes were tested through `IDispatch` and a simulated bridge. Bridge rejection returns a COM error; a sent CAT write is not a hardware confirmation. Receiver profiles constrain frequency writes to their VFO; the full profile uses the model's receive VFO. Physical RX/TX VFO mapping remains unverified. |
 | IRigX.RitOffset, Pitch (11, 12) | D | Prototype returns zero and ignores writes; reference delegates to radio state. |
-| IRigX.Vfo, Split (13, 14) | D, U | VFO writes request an absolute transmit side, retain the TX guard and confirm the result; simulated-port tests cover no-op, TX and rejected writes. These are one-shot safety queries, not polling. The prototype lacks full VFO variants and reference fallback rules; mappings need hardware verification. |
+| IRigX.Vfo, Split (13, 14) | D, U | VFO represents the model's receive side; its setter converts to an absolute FT transmit-side request using confirmed SPLIT. FT writes retain the CAT TX guard and readback. Unknown SPLIT is reported as unknown and prevents a VFO write. Simulated-port checks are not hardware verification; full VFO variants and reference fallbacks are missing. |
 | IRigX.Rit, Xit (15, 16) | D | Prototype reports OFF and ignores writes; not confirmed on hardware. |
 | IRigX.Tx, Mode (17, 18) | D, U for Mode | The bridge sends a mode-only CAT frame without rewriting frequency, verified on a simulated serial port. Rejected bridge calls return a COM error; mode mapping and TX behavior are unverified on hardware. |
 | IRigX.ClearRit (19) | D, U | Empty prototype method. |
-| IRigX.SetSimplexMode, SetSplitMode (20, 21) | D, U | Prototype stops on the first rejected bridge operation and returns a COM error, but earlier operations are not rolled back. Reference selects commands based on capability masks and clears RIT/XIT; prototype does not. Error behavior has not been compared against the reference. |
+| IRigX.SetSimplexMode, SetSplitMode (20, 21) | D, U | Simulated transitions use the application's RX/TX convention and stop on the first rejected bridge operation. Operations are not atomic, earlier steps are not rolled back, and complete TX protection is absent. Reference selects commands based on capability masks and clears RIT/XIT; prototype does not. Hardware and differential behavior are unverified. |
 | IRigX.FrequencyOfTone (22) | D | Incorrect: reference accounts for CW pitch and lower-sideband sign. |
 | IRigX.SendCustomCommand (23) | D, U | Not implemented end-to-end; reference accepts specific VARIANT forms and routes reply to originating parent. |
 | IRigX.GetRxFrequency, GetTxFrequency (24, 25) | D, U | Prototype omits VFO combinations, RIT/XIT and reference fallbacks. |

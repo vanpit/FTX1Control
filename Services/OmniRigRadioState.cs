@@ -7,8 +7,19 @@ internal sealed class OmniRigRadioState(RadioTuningState state, CatSerialConnect
     internal OmniRigRadioSnapshot GetSnapshot()
     {
         var radio = state.Snapshot;
-        var activeVfo = radio.TransmitVfo is 1 ? OmniRigRigParam.VfoB : OmniRigRigParam.VfoA;
-        var activeModeCode = radio.TransmitVfo == 1 ? radio.ConfirmedSubModeCode : radio.ConfirmedMainModeCode;
+        var receiveVfo = radio.ConfirmedReceiveVfo;
+        var activeVfo = receiveVfo switch
+        {
+            0 => OmniRigRigParam.VfoA,
+            1 => OmniRigRigParam.VfoB,
+            _ => OmniRigRigParam.Unknown
+        };
+        var activeModeCode = receiveVfo switch
+        {
+            0 => radio.ConfirmedMainModeCode,
+            1 => radio.ConfirmedSubModeCode,
+            _ => null
+        };
         var mode = activeModeCode switch
         {
             '1' or 'A' => OmniRigRigParam.CwUpper,
@@ -29,11 +40,12 @@ internal sealed class OmniRigRadioState(RadioTuningState state, CatSerialConnect
             radio.IsConnected,
             radio.ConfirmedMainFrequencyHz ?? 0,
             radio.ConfirmedSubFrequencyHz ?? 0,
-            radio.IsSplit,
+            radio.ConfirmedSplit ?? false,
             activeVfo,
             mode,
             radio.IsTransmitting,
             status == OmniRigRigStatus.Online ? "Online" : "Not responding",
-            "Yaesu FTX-1");
+            "Yaesu FTX-1",
+            radio.ConfirmedSplit.HasValue);
     }
 }

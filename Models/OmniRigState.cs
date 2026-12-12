@@ -13,7 +13,8 @@ public sealed record OmniRigRadioSnapshot(
     OmniRigRigParam Mode,
     bool IsTransmitting,
     string StatusText,
-    string RigType);
+    string RigType,
+    bool IsSplitKnown = true);
 
 public interface IOmniRigRadioBridge
 {
