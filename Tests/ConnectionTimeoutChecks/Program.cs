@@ -63,6 +63,250 @@ static object CreateOsdContent(Type assemblyType, string functionName, string va
         })!;
 }
 
+static object CreateSsbHoverProfile()
+{
+    var assembly = typeof(MainViewModel).Assembly;
+    var detectorType = assembly.GetType("FTX1Control.Services.SsbSignalDetector")!;
+    var frameType = assembly.GetType("FTX1Control.Services.FtxSpectrumFrame")!;
+    var modeType = assembly.GetType("FTX1Control.Services.SsbMode")!;
+    var optionsType = assembly.GetType("FTX1Control.Services.SsbDetectorOptions")!;
+    var detector = Activator.CreateInstance(detectorType, nonPublic: true)!;
+    var options = optionsType.GetConstructors().Single().Invoke(
+        optionsType.GetConstructors().Single().GetParameters().Select(p => p.DefaultValue).ToArray());
+    var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+    for (int tick = 0; tick <= 20; tick++)
+    {
+        var data = new byte[2048];
+        for (int i = 0; i < data.Length; i++)
+        {
+            var frequency = 14_200_000 + (i - 1024) * 48000d / 2048;
+            var offset = frequency - 14_198_200;
+            var db = offset >= 0 && offset <= 3000 ? -94 - offset / 500 : -120;
+            data[i] = (byte)Math.Round((db + 160) * 255 / 128);
+        }
+        var frame = Activator.CreateInstance(frameType, new object[]
+            { (ushort)1, (ushort)1, (uint)tick, 1u, 0ul, 14_200_000ul, 48000u, (ushort)2048, data, true })!;
+        detectorType.GetMethod("Process", PrivateInstance)!.Invoke(detector,
+            new object[] { frame, Enum.Parse(modeType, "Usb"), 50, now.AddMilliseconds(tick * 250), options, true });
+    }
+    return detectorType.GetMethod("GetProfile", PrivateInstance)!.Invoke(detector, null)!;
+}
+
+static Window? SsbTooltip(Control graph) =>
+    (Window?)graph.GetType().GetProperty("TooltipWindow", PrivateInstance)!.GetValue(graph);
+
+static bool SsbTooltipOpen(Control graph) => SsbTooltip(graph)?.IsVisible == true;
+
+static string? SsbTooltipText(Control graph) => SsbTooltipOpen(graph)
+    ? (string?)SsbTooltip(graph)!.GetType().GetProperty("DiagnosticText", PrivateInstance)!.GetValue(SsbTooltip(graph))
+    : null;
+
+if (args.Contains("--ssb-tooltip-native-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The native SSB tooltip check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var assembly = typeof(MainViewModel).Assembly;
+    var osdType = assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!;
+    var graphType = assembly.GetType("FTX1Control.Views.SsbDiagnosticControl")!;
+    var window = (Window)Activator.CreateInstance(osdType, nonPublic: true)!;
+    void Invoke(string method, params object?[] values) =>
+        osdType.GetMethod(method, PrivateInstance)!.Invoke(window, values);
+    var foreground = OsdNativeChecks.GetForegroundWindow();
+    var focus = OsdNativeChecks.GetFocus();
+    var cursorTimer = (DispatcherTimer)osdType.GetField("_diagnosticPointerTimer", PrivateInstance)!.GetValue(window)!;
+    void Pump()
+    {
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
+        timer.Tick += (_, _) => { timer.Stop(); frame.Continue = false; };
+        timer.Start();
+        Dispatcher.UIThread.PushFrame(frame);
+    }
+    try
+    {
+        Invoke("SetContent", CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.200 000", "MHz", 1,
+            isTuning: true, frequencyHz: 14_200_000, modeCode: '2'), true);
+        Invoke("SetRfSpectrumVisible", true);
+        Invoke("SetSsbDiagnosticsEnabled", true);
+        Invoke("SetSsbDiagnosticLayers", new SsbDiagnosticLayers { Tooltip = true, Regions = true });
+        Invoke("ShowPrepared");
+        window.UpdateLayout();
+        var graph = window.FindControl<Control>("SsbDiagnostics")!;
+        Assert(cursorTimer.IsEnabled, "Visible diagnostic layers did not enable cursor sampling.");
+        cursorTimer.Stop();
+        var profile = CreateSsbHoverProfile();
+        void Update(object value) =>
+            graphType.GetMethod("Update", PrivateInstance)!.Invoke(graph, new object[] { value, 14_200_000d, 10_000d });
+        Update(profile);
+        var points = ((System.Collections.IEnumerable)profile.GetType().GetProperty("Points")!.GetValue(profile)!)
+            .Cast<object>().ToArray();
+        var selected = Array.FindIndex(points, p => (bool)p.GetType().GetProperty("Accepted")!.GetValue(p)!
+            && (bool)p.GetType().GetProperty("LocalMaximum")!.GetValue(p)!);
+        var second = Array.FindIndex(points, p => !ReferenceEquals(p, points[selected])
+            && (bool)p.GetType().GetProperty("LocalMaximum")!.GetValue(p)!
+            && Math.Abs((long)p.GetType().GetProperty("FrequencyHz")!.GetValue(p)! - 14_200_000) < 4000);
+        Assert(selected >= 0 && second >= 0, "The native fixture needs two visible candidates.");
+        Point PositionFor(int index, bool frozen = false)
+        {
+            var point = points[index];
+            var frequency = (long)point.GetType().GetProperty("FrequencyHz")!.GetValue(point)!;
+            var value = (double)point.GetType().GetProperty("Value")!.GetValue(point)!;
+            if (!double.IsFinite(value)) value = (double)point.GetType().GetProperty("Shape")!.GetValue(point)!;
+            return new Point(8 + (graph.Bounds.Width - 16) * (0.5 + (frequency - 14_200_000d) / 10_000),
+                (1 - value) * (graph.Bounds.Height - (frozen ? 65 : 0) - 1));
+        }
+        object WithScore(double score)
+        {
+            var clone = typeof(object).GetMethod("MemberwiseClone", PrivateInstance)!;
+            var snapshotProperty = profile.GetType().GetProperty("Snapshot")!;
+            var snapshot = clone.Invoke(snapshotProperty.GetValue(profile), null)!;
+            var candidatesProperty = snapshot.GetType().GetProperty("Candidates")!;
+            var candidates = ((System.Collections.IEnumerable)candidatesProperty.GetValue(snapshot)!).Cast<object>().ToArray();
+            var array = Array.CreateInstance(candidates[0].GetType(), candidates.Length);
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                var candidate = clone.Invoke(candidates[i], null)!;
+                if (i == selected) candidate.GetType().GetProperty("Score")!.SetValue(candidate, score);
+                array.SetValue(candidate, i);
+            }
+            candidatesProperty.SetValue(snapshot, array);
+            var result = clone.Invoke(profile, null)!;
+            snapshotProperty.SetValue(result, snapshot);
+            return result;
+        }
+        var target = PositionFor(selected);
+        var roundTrip = graph.PointToClient(graph.PointToScreen(target));
+        Assert(Math.Abs(roundTrip.X - target.X) <= 1 / window.RenderScaling
+            && Math.Abs(roundTrip.Y - target.Y) <= 1 / window.RenderScaling,
+            "DPI-aware screen-to-graph cursor conversion lost more than one physical pixel.");
+        Invoke("SetDiagnosticPointer", target);
+        var tip = SsbTooltip(graph)!;
+        Assert(SsbTooltipOpen(graph) && SsbTooltipText(graph)!.Contains("EdgeContrastDb"),
+            "Native candidate tooltip did not display the complete profile.");
+        Assert(!ToolTip.GetServiceEnabled(graph) && ToolTip.GetTip(graph) is null, "Automatic tooltip service is still in use.");
+        var content = (Control)tip.Content!;
+        var parent = content.GetVisualParent();
+        void CheckPassive(Window passive)
+        {
+            var hwnd = passive.TryGetPlatformHandle()!.Handle;
+            var style = OsdNativeChecks.GetWindowLongPtr(hwnd, -20).ToInt64();
+            Assert((style & 0x080800A0) == 0x080800A0 && !passive.IsHitTestVisible && !passive.IsActive,
+                $"A passive diagnostic window lost native click-through or NOACTIVATE: 0x{style:X}.");
+            var screen = passive.PointToScreen(new Point(5, 5));
+            Assert(OsdNativeChecks.WindowFromPoint(new OsdNativeChecks.Point(screen.X, screen.Y)) != hwnd,
+                "A passive diagnostic window intercepts native hit-testing.");
+            Assert(OsdNativeChecks.GetForegroundWindow() == foreground && OsdNativeChecks.GetFocus() == focus,
+                "SSB tooltip changed activation or keyboard focus.");
+            var area = passive.Screens.ScreenFromWindow(passive)!.WorkingArea;
+            var topLeft = passive.Position;
+            Assert(topLeft.X >= area.X && topLeft.Y >= area.Y
+                && topLeft.X + passive.Bounds.Width * passive.RenderScaling <= area.Right + 1
+                && topLeft.Y + passive.Bounds.Height * passive.RenderScaling <= area.Bottom + 1,
+                "The passive diagnostic tooltip exceeds the screen working area.");
+            if (passive == tip)
+            {
+                passive.UpdateLayout();
+                var displayed = string.Concat(passive.GetVisualDescendants().OfType<TextBlock>()
+                    .Where(block => block.IsVisible).Select(block => block.Text));
+                Assert(displayed == SsbTooltipText(graph) && content.DesiredSize.Height <= passive.ClientSize.Height + 1,
+                    "Full diagnostic text was lost or clipped in the passive tooltip.");
+                foreach (var block in passive.GetVisualDescendants().OfType<TextBlock>().Where(block => block.IsVisible))
+                {
+                    block.InvalidateMeasure();
+                    block.Measure(new Size(block.MaxWidth, double.PositiveInfinity));
+                    Assert(block.DesiredSize.Height + 22 <= passive.ClientSize.Height + 1,
+                        "An unconstrained diagnostic text column is taller than its displayed window.");
+                }
+            }
+        }
+        CheckPassive(window);
+        CheckPassive(tip);
+        var visibleChanges = 0;
+        tip.PropertyChanged += (_, e) => { if (e.Property == Visual.IsVisibleProperty) visibleChanges++; };
+        for (int cycle = 0; cycle < 8; cycle++)
+        {
+            Update(WithScore(0.1234 + cycle * 0.01));
+            var before = visibleChanges;
+            Pump();
+            Assert(SsbTooltipOpen(graph) && ReferenceEquals(tip, SsbTooltip(graph)) && visibleChanges == before
+                && SsbTooltipText(graph)!.Contains((0.1234 + cycle * 0.01).ToString("F4")),
+                "A live profile reopened the native tooltip or lost current data.");
+            Invoke("SetDiagnosticPointer", PositionFor(second));
+            Assert(SsbTooltipOpen(graph), "Moving to the second candidate closed the native tooltip.");
+            Invoke("SetDiagnosticPointer", (object?)null);
+            Assert(!SsbTooltipOpen(graph), "Leaving candidates retained the native tooltip.");
+            Invoke("SetDiagnosticPointer", target);
+            Invoke("SetSsbDiagnosticLayers", new SsbDiagnosticLayers { Regions = true });
+            Assert(!SsbTooltipOpen(graph), "Regions-only retained a native tooltip.");
+            Invoke("SetSsbDiagnosticLayers", new SsbDiagnosticLayers());
+            Assert(!cursorTimer.IsEnabled, "Disabling both layers retained cursor sampling.");
+            Invoke("SetSsbDiagnosticLayers", new SsbDiagnosticLayers { Tooltip = true, Regions = true });
+            cursorTimer.Stop();
+            Invoke("SetDiagnosticPointer", target);
+            window.Hide();
+            Assert(!SsbTooltipOpen(graph) && !cursorTimer.IsEnabled, "Hiding the OSD retained tooltip or sampling.");
+            Pump();
+            Invoke("ShowPrepared");
+            Assert(cursorTimer.IsEnabled, "Showing the OSD did not restore sampling.");
+            cursorTimer.Stop();
+            Invoke("SetDiagnosticPointer", target);
+            Assert((bool)osdType.GetMethod("FreezeSsbDiagnostics", PrivateInstance)!.Invoke(window, null)!,
+                "Native diagnostic freeze failed.");
+            window.UpdateLayout();
+            Invoke("SetDiagnosticPointer", PositionFor(selected, frozen: true));
+            var frozen = SsbTooltipText(graph);
+            Update(WithScore(0.9876));
+            Assert(SsbTooltipText(graph) == frozen, "A live update replaced a frozen native tooltip.");
+            Invoke("ResumeSsbDiagnostics");
+            window.UpdateLayout();
+            Invoke("SetDiagnosticPointer", target);
+            Update(WithScore(0.9876));
+            Assert(SsbTooltipText(graph)!.Contains(0.9876.ToString("F4")), "Resume retained frozen tooltip data.");
+            Assert(ReferenceEquals(parent, content.GetVisualParent()), "Tooltip content changed its visual parent.");
+            CheckPassive(tip);
+        }
+        var injected = false;
+        tip.PropertyChanged += (_, e) =>
+        {
+            if (injected || e.Property != Visual.IsVisibleProperty || tip.IsVisible) return;
+            injected = true;
+            Invoke("SetDiagnosticPointer", target);
+        };
+        Invoke("SetDiagnosticPointer", (object?)null);
+        Pump();
+        Assert(injected, "The native close-cycle reentrancy fixture did not run.");
+        Assert(SsbTooltipOpen(graph) && ReferenceEquals(parent, content.GetVisualParent()),
+            "A reentrant close-cycle update failed to settle on the same passive content.");
+        var events = (string?[])graphType.GetField("_tooltipEvents", PrivateInstance)!.GetValue(graph)!;
+        var eventIndex = (int)graphType.GetField("_eventIndex", PrivateInstance)!.GetValue(graph)!;
+        Assert(eventIndex > events.Length && events.All(entry => entry is not null)
+            && events.Any(entry => entry!.Contains("deferred reentry")),
+            "Lifecycle instrumentation did not retain a bounded recent-event buffer including reentrancy.");
+        var tooltipScreen = tip.Screens.ScreenFromWindow(tip)!;
+        var lines = (int)(tooltipScreen.WorkingArea.Height / tooltipScreen.Scaling / 10) + 10;
+        var longText = string.Join("\n", Enumerable.Range(0, lines).Select(i => $"Measurement {i}: 0.5 >= 0.1"));
+        tip.GetType().GetMethod("Present", PrivateInstance)!.Invoke(tip,
+            new object[] { longText, window, graph.PointToScreen(new Point(8, 0)), tooltipScreen });
+        CheckPassive(tip);
+        Assert(tip.GetVisualDescendants().OfType<TextBlock>().Count(block => block.IsVisible) > 1,
+            "Long diagnostic text did not flow into screen-constrained columns.");
+        injected = false;
+        Invoke("SetDiagnosticPointer", (object?)null);
+        Assert((bool)graphType.GetField("_refreshQueued", PrivateInstance)!.GetValue(graph)!,
+            "The close test must have a pending deferred hover update.");
+        Update(WithScore(0.5678));
+        Assert(SsbTooltipOpen(graph), "The close test must dispose an active tooltip.");
+        window.Close();
+        Invoke("SetDiagnosticPointer", target);
+        Update(WithScore(0.4321));
+        Pump();
+        Assert(!tip.IsVisible && !cursorTimer.IsEnabled, "A late update reopened the tooltip after OSD disposal.");
+        Console.WriteLine("Native OSD + candidate tooltip: repeated open/close, candidate transitions, live updates, layers, hide/show, freeze/resume, deferred reentrancy, passive styles, screen limits and active-tooltip disposal passed.");
+    }
+    finally { window.Close(); }
+    return;
+}
+
 if (args.Contains("--ssb-chart-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseSkia()
@@ -90,6 +334,7 @@ if (args.Contains("--ssb-chart-only"))
     {
         window.Show();
         window.UpdateLayout();
+        Assert(window.Screens.Primary is not null, "The headless chart requires a screen for tooltip layout.");
         graphType.GetMethod("Update", PrivateInstance)!.Invoke(control, new object[] { profile, 14_200_000d, 10_000d });
         using var rendered = window.CaptureRenderedFrame()
             ?? throw new InvalidOperationException("The SSB graph did not render.");
@@ -114,31 +359,175 @@ if (args.Contains("--ssb-chart-only"))
             "The rejected maximum is missing or misaligned.");
         Assert(Enumerable.Range(10, 196).Any(x => ColorNear(x, 32, (r, g, b) => r > 180 && g > 90 && b < 80)),
             "The shape acceptance threshold is missing.");
-        var detectorType = assembly.GetType("FTX1Control.Services.SsbSignalDetector")!;
-        var frameType = assembly.GetType("FTX1Control.Services.FtxSpectrumFrame")!;
-        var modeType = assembly.GetType("FTX1Control.Services.SsbMode")!;
-        var optionsType = assembly.GetType("FTX1Control.Services.SsbDetectorOptions")!;
-        var detector = Activator.CreateInstance(detectorType, nonPublic: true)!;
-        var options = optionsType.GetConstructors().Single().Invoke(
-            optionsType.GetConstructors().Single().GetParameters().Select(p => p.DefaultValue).ToArray());
-        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-        for (int tick = 0; tick <= 20; tick++)
-        {
-            var data = new byte[2048];
-            for (int i = 0; i < data.Length; i++)
-            {
-                var frequency = 14_200_000 + (i - 1024) * 48000d / 2048;
-                var offset = frequency - 14_198_200;
-                var db = offset >= 0 && offset <= 3000 ? -94 - offset / 500 : -120;
-                data[i] = (byte)Math.Round((db + 160) * 255 / 128);
-            }
-            var frame = Activator.CreateInstance(frameType, new object[]
-                { (ushort)1, (ushort)1, (uint)tick, 1u, 0ul, 14_200_000ul, 48000u, (ushort)2048, data, true })!;
-            detectorType.GetMethod("Process", PrivateInstance)!.Invoke(detector,
-                new object[] { frame, Enum.Parse(modeType, "Usb"), 50, now.AddMilliseconds(tick * 250), options, true });
-        }
-        var richProfile = detectorType.GetMethod("GetProfile", PrivateInstance)!.Invoke(detector, null)!;
+        var richProfile = CreateSsbHoverProfile();
         graphType.GetMethod("Update", PrivateInstance)!.Invoke(control, new object[] { richProfile, 14_200_000d, 10_000d });
+        var osdType = assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!;
+        var policy = osdType.GetMethod("ShouldEnableDiagnosticInteraction", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var styles = osdType.GetMethod("GetOsdExtendedStyle", BindingFlags.Static | BindingFlags.NonPublic)!;
+        for (int mask = 0; mask < 32; mask++)
+        {
+            var flags = Enumerable.Range(0, 5).Select(i => (mask & (1 << i)) != 0).ToArray();
+            Assert((bool)policy.Invoke(null, new object[] { flags[0], flags[1], flags[2], flags[3] || flags[4] })!
+                == (flags[0] && flags[1] && flags[2] && (flags[3] || flags[4])),
+                $"Unexpected OSD interaction policy for mask {mask}.");
+        }
+        foreach (var original in new[] { 0L, 0x40020L })
+        {
+            var style = (long)styles.Invoke(null, new object[] { original })!;
+            Assert((style & 0x080800A0) == 0x080800A0 && (style & 0x40000) == 0,
+                "OSD style calculation lost click-through, NOACTIVATE, layered or tool-window flags.");
+        }
+        var pointList = ((System.Collections.IEnumerable)profileType.GetProperty("Points")!.GetValue(richProfile)!)
+            .Cast<object>().ToArray();
+        var selectedIndex = Array.FindIndex(pointList, p => (bool)pointType.GetProperty("Accepted")!.GetValue(p)!
+            && (bool)pointType.GetProperty("LocalMaximum")!.GetValue(p)!);
+        Assert(selectedIndex >= 0, "The hover fixture has no visible accepted candidate.");
+        var selectedHz = (long)pointType.GetProperty("FrequencyHz")!.GetValue(pointList[selectedIndex])!;
+        var selectedValue = (double)pointType.GetProperty("Value")!.GetValue(pointList[selectedIndex])!;
+        if (!double.IsFinite(selectedValue))
+            selectedValue = (double)pointType.GetProperty("Shape")!.GetValue(pointList[selectedIndex])!;
+        Point CandidatePosition() => new(8 + (control.Bounds.Width - 16) * (0.5 + (selectedHz - 14_200_000d) / 10_000),
+            (1 - Math.Clamp(selectedValue, 0, 1)) * (control.Bounds.Height - 1));
+        void Move(Point point)
+        {
+            window.MouseMove(control.TranslatePoint(point, window)!.Value);
+            Dispatcher.UIThread.RunJobs();
+        }
+        string? TooltipText() => SsbTooltipText(control);
+        object? Hovered() => graphType.GetField("_hovered", PrivateInstance)!.GetValue(control);
+        void Layers(SsbDiagnosticLayers layers) =>
+            graphType.GetMethod("SetLayers", PrivateInstance)!.Invoke(control, new object[] { layers });
+        void UpdateProfile(object value) =>
+            graphType.GetMethod("Update", PrivateInstance)!.Invoke(control, new object[] { value, 14_200_000d, 10_000d });
+        var cloneMethod = typeof(object).GetMethod("MemberwiseClone", PrivateInstance)!;
+        var snapshotProperty = profileType.GetProperty("Snapshot")!;
+        var sourceSnapshot = snapshotProperty.GetValue(richProfile)!;
+        var candidatesProperty = sourceSnapshot.GetType().GetProperty("Candidates")!;
+        var sourceCandidates = ((System.Collections.IEnumerable)candidatesProperty.GetValue(sourceSnapshot)!).Cast<object>().ToArray();
+        object ProfileWithCandidate(double score, bool visible = true)
+        {
+            var candidate = cloneMethod.Invoke(sourceCandidates[selectedIndex], null)!;
+            candidate.GetType().GetProperty("Score")!.SetValue(candidate, score);
+            var candidates = Array.CreateInstance(candidate.GetType(), sourceCandidates.Length);
+            for (int i = 0; i < sourceCandidates.Length; i++)
+                candidates.SetValue(i == selectedIndex ? candidate : sourceCandidates[i], i);
+            var snapshot = cloneMethod.Invoke(sourceSnapshot, null)!;
+            candidatesProperty.SetValue(snapshot, candidates);
+            var result = cloneMethod.Invoke(richProfile, null)!;
+            snapshotProperty.SetValue(result, snapshot);
+            if (!visible)
+            {
+                var replacedPoints = Array.CreateInstance(pointType, pointList.Length);
+                for (int i = 0; i < pointList.Length; i++)
+                {
+                    var point = cloneMethod.Invoke(pointList[i], null)!;
+                    pointType.GetProperty("LocalMaximum")!.SetValue(point, false);
+                    replacedPoints.SetValue(point, i);
+                }
+                profileType.GetProperty("Points")!.SetValue(result, replacedPoints);
+            }
+            return result;
+        }
+        Layers(new SsbDiagnosticLayers { Tooltip = true });
+        var target = CandidatePosition();
+        Move(target);
+        Assert(Hovered() is not null && SsbTooltipOpen(control) && TooltipText()!.Contains("EdgeContrastDb"),
+            "Moving over a visible candidate did not open the complete tooltip without clicking.");
+        Assert(SsbTooltip(control) is { IsHitTestVisible: false, Focusable: false }
+            && !ToolTip.GetServiceEnabled(control) && ToolTip.GetTip(control) is null,
+            "The diagnostic tooltip can intercept pointer input or focus.");
+        var tooltip = SsbTooltip(control)!;
+        var opened = 0;
+        var closed = 0;
+        tooltip.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Visual.IsVisibleProperty)
+            {
+                if (SsbTooltipOpen(control)) opened++; else closed++;
+            }
+        };
+        var initialHovered = Hovered();
+        UpdateProfile(ProfileWithCandidate(0.1234));
+        Assert(Hovered() is not null && !ReferenceEquals(initialHovered, Hovered())
+            && ReferenceEquals(tooltip, SsbTooltip(control)) && TooltipText()!.Contains(0.1234.ToString("F4"))
+            && SsbTooltipOpen(control) && opened == 0 && closed == 0,
+            "A stationary pointer lost its tooltip, content or passive window identity on a new snapshot.");
+        UpdateProfile(ProfileWithCandidate(0.2345));
+        Assert(TooltipText()!.Contains(0.2345.ToString("F4")) && opened == 0 && closed == 0,
+            "Subsequent live updates reopened the tooltip or retained obsolete content.");
+        var textChanges = 0;
+        tooltip.GetVisualDescendants().OfType<TextBlock>().First().PropertyChanged += (_, e) =>
+        {
+            if (e.Property == TextBlock.TextProperty) textChanges++;
+        };
+        UpdateProfile(ProfileWithCandidate(0.2345));
+        Assert(textChanges == 0 && opened == 0 && closed == 0,
+            "An equivalent snapshot caused unnecessary tooltip UI updates.");
+        UpdateProfile(ProfileWithCandidate(0.2345, visible: false));
+        Assert(Hovered() is null && !SsbTooltipOpen(control),
+            "A disappearing candidate retained hover or an open tooltip.");
+        UpdateProfile(richProfile);
+        Move(new Point(0, control.Bounds.Height - 1));
+        Assert(Hovered() is null && !SsbTooltipOpen(control), "Moving away retained the candidate tooltip.");
+        Move(target);
+        Layers(new SsbDiagnosticLayers { Regions = true });
+        Assert(Hovered() is not null && !SsbTooltipOpen(control),
+            "Regions-only lost candidate selection or displayed a tooltip.");
+        byte[] RenderPixels()
+        {
+            using var frame = window.CaptureRenderedFrame()!;
+            using var copy = new WriteableBitmap(frame.PixelSize, new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Premul);
+            using var buffer = copy.Lock();
+            frame.CopyPixels(buffer);
+            var pixels = new byte[buffer.RowBytes * frame.PixelSize.Height];
+            Marshal.Copy(buffer.Address, pixels, 0, pixels.Length);
+            return pixels;
+        }
+        var regionsPixels = RenderPixels();
+        Layers(new SsbDiagnosticLayers { Tooltip = true });
+        Assert(Hovered() is not null && SsbTooltipOpen(control)
+            && !regionsPixels.SequenceEqual(RenderPixels()), "Regions did not independently alter the rendered graph.");
+        Layers(new SsbDiagnosticLayers());
+        Assert(Hovered() is null && !SsbTooltipOpen(control), "Disabling both layers retained hover.");
+        Layers(new SsbDiagnosticLayers { Tooltip = true, BeforeSelection = true,
+            Accepted = false, ClassificationRejected = false, NmsRejected = false });
+        var candidateBefore = (bool)sourceCandidates[selectedIndex].GetType().GetProperty("BeforeSelection")!
+            .GetValue(sourceCandidates[selectedIndex])!;
+        Move(target.WithY(Math.Min(control.Bounds.Height - 3, target.Y + 7)));
+        Assert((Hovered() is not null) == candidateBefore,
+            "Before-selection hover does not match the visibility of the yellow marker.");
+        Layers(new SsbDiagnosticLayers { Tooltip = true, Accepted = false,
+            ClassificationRejected = false, NmsRejected = false });
+        Move(target);
+        Assert(Hovered() is null && !SsbTooltipOpen(control), "Invisible markers can still be hovered.");
+        var nearbyPoints = Array.CreateInstance(pointType, 2);
+        var nearbyCandidates = Array.CreateInstance(sourceCandidates[selectedIndex].GetType(), 2);
+        for (int i = 0; i < 2; i++)
+        {
+            var point = cloneMethod.Invoke(pointList[selectedIndex], null)!;
+            pointType.GetProperty("FrequencyHz")!.SetValue(point, selectedHz + i * 500);
+            nearbyPoints.SetValue(point, i);
+            var candidate = cloneMethod.Invoke(sourceCandidates[selectedIndex], null)!;
+            candidate.GetType().GetProperty("EdgeHz")!.SetValue(candidate, (double)selectedHz + i * 500);
+            nearbyCandidates.SetValue(candidate, i);
+        }
+        var nearbySnapshot = cloneMethod.Invoke(sourceSnapshot, null)!;
+        candidatesProperty.SetValue(nearbySnapshot, nearbyCandidates);
+        var nearbyProfile = cloneMethod.Invoke(richProfile, null)!;
+        profileType.GetProperty("Points")!.SetValue(nearbyProfile, nearbyPoints);
+        snapshotProperty.SetValue(nearbyProfile, nearbySnapshot);
+        Layers(new SsbDiagnosticLayers { Tooltip = true });
+        UpdateProfile(nearbyProfile);
+        var findCandidate = graphType.GetMethod("FindCandidate", PrivateInstance)!;
+        object? Find(Point position) => findCandidate.Invoke(control, new object[] { position });
+        Assert(ReferenceEquals(Find(target.WithX(target.X + 6)), nearbyCandidates.GetValue(1)),
+            "Overlapping hover radii did not select the closest candidate.");
+        Assert(ReferenceEquals(Find(target.WithX(target.X - 8.99)), nearbyCandidates.GetValue(0))
+            && Find(target.WithX(target.X - 9.01)) is null,
+            "Candidate hit-testing did not preserve the nine-pixel hover radius.");
+        Assert(Find(new Point(0, target.Y)) is null && Find(new Point(target.X, control.Bounds.Height)) is null,
+            "Hover selected a candidate outside the visible plot.");
+        UpdateProfile(richProfile);
         graphType.GetMethod("SetLayers", PrivateInstance)!.Invoke(control, new object[]
         {
             new SsbDiagnosticLayers { LiveFft = true, Aggregated = true, Smoothed = true, Leakage = true,
@@ -169,10 +558,18 @@ if (args.Contains("--ssb-chart-only"))
             Math.Max(1, (1 - Math.Clamp(score, 0, 1)) * (plotHeight - 1)));
         window.MouseMove(control.TranslatePoint(hoverPosition, window)!.Value);
         Dispatcher.UIThread.RunJobs();
-        var tip = ToolTip.GetTip(control) as string;
+        var tip = TooltipText();
         Assert(tip is not null && tip.Contains("EdgeContrastDb")
             && (tip.Contains("Track", StringComparison.OrdinalIgnoreCase) || tip.Contains("Ślad", StringComparison.Ordinal)),
             $"Frozen candidate tooltip lost measured values or associated track information: {tip ?? "<null>"}; bounds={control.Bounds}; position={hoverPosition}");
+        var frozenTooltip = SsbTooltip(control);
+        UpdateProfile(ProfileWithCandidate(0.9876));
+        Assert(TooltipText() == tip && ReferenceEquals(frozenTooltip, SsbTooltip(control))
+            && SsbTooltipOpen(control), "Live data changed a frozen tooltip.");
+        Move(new Point(0, control.Bounds.Height - 1));
+        Move(hoverPosition);
+        Assert(TooltipText() == tip && Hovered() is not null,
+            "Hovering again while frozen did not use the frozen snapshot.");
         using var layeredFrame = window.CaptureRenderedFrame()
             ?? throw new InvalidOperationException("Frozen diagnostic layers did not render.");
         graphType.GetMethod("SetLayers", PrivateInstance)!.Invoke(control,
@@ -199,12 +596,102 @@ if (args.Contains("--ssb-chart-only"))
             }
         Assert(grayFft, "The independent live FFT layer did not render actual dBFS at the RF-aligned frequency.");
         graphType.GetMethod("Resume", PrivateInstance)!.Invoke(control, null);
+        window.Height = 55;
+        window.UpdateLayout();
+        Layers(new SsbDiagnosticLayers { Tooltip = true, Regions = true });
+        Move(CandidatePosition());
+        UpdateProfile(ProfileWithCandidate(0.9876));
+        Assert(TooltipText()!.Contains(0.9876.ToString("F4")) && SsbTooltipOpen(control),
+            "Resume did not restore stationary-pointer live tooltip updates.");
         graphType.GetMethod("Update", PrivateInstance)!.Invoke(control, new object?[] { null, 14_210_000d, 4000d });
         Assert(graphType.GetProperty("ExportSnapshot", PrivateInstance)!.GetValue(control) is null,
             "Resume did not return the graph to current live data.");
-        Console.WriteLine("SSB diagnostic graph alignment, maxima and threshold checks passed.");
+        Assert(!SsbTooltipOpen(control) && Hovered() is null, "Clearing the profile retained tooltip or regions.");
+        Console.WriteLine("SSB chart rendering, OSD interaction policy/styles, hover, live tooltip continuity, disappearance, independent layers and freeze/resume checks passed.");
     }
     finally { window.Close(); }
+    return;
+}
+
+if (args.Contains("--ssb-osd-native-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The SSB OSD native check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var osdType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!;
+    var foreground = OsdNativeChecks.GetForegroundWindow();
+    var focus = OsdNativeChecks.GetFocus();
+    for (int instance = 0; instance < 2; instance++)
+    {
+        var window = (Window)Activator.CreateInstance(osdType, nonPublic: true)!;
+        void Invoke(string method, params object?[] values) =>
+            osdType.GetMethod(method, PrivateInstance)!.Invoke(window, values);
+        void CheckStyle()
+        {
+            var style = OsdNativeChecks.GetWindowLongPtr(window.TryGetPlatformHandle()!.Handle, -20).ToInt64();
+            Assert((style & 0x08080080) == 0x08080080 && (style & 0x40000) == 0
+                && (style & 0x20) != 0 && !window.IsHitTestVisible,
+                $"Unexpected passive native SSB OSD styles: 0x{style:X}.");
+            Assert(!window.IsActive && OsdNativeChecks.GetForegroundWindow() == foreground
+                && OsdNativeChecks.GetFocus() == focus, "SSB OSD interaction changed activation or keyboard focus.");
+        }
+        try
+        {
+            Invoke("SetContent", CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.200 000", "MHz", 1,
+                isTuning: true, frequencyHz: 14_200_000, modeCode: '2'), true);
+            Invoke("SetRfSpectrumVisible", true);
+            Invoke("SetSsbDiagnosticsEnabled", true);
+            Invoke("SetSsbDiagnosticLayers", new SsbDiagnosticLayers { Tooltip = true });
+            Invoke("ShowPrepared");
+            window.UpdateLayout();
+            var graph = window.FindControl<Control>("SsbDiagnostics")!;
+            var center = new Point(graph.Bounds.Width / 2, graph.Bounds.Height / 2);
+            Invoke("SetDiagnosticPointer", center);
+            CheckStyle();
+            Invoke("SetDiagnosticPointer", (object?)null);
+            CheckStyle();
+            var transparentPoint = window.PointToScreen(new Point(2, 2));
+            Assert(OsdNativeChecks.WindowFromPoint(new OsdNativeChecks.Point(transparentPoint.X, transparentPoint.Y))
+                != window.TryGetPlatformHandle()!.Handle, "Transparent OSD still intercepts native point hit-testing.");
+            var screenPoint = graph.PointToScreen(center);
+            var packed = new IntPtr((long)(ushort)screenPoint.X | ((long)(ushort)screenPoint.Y << 16));
+            OsdNativeChecks.SendMessage(window.TryGetPlatformHandle()!.Handle, 0x0084, IntPtr.Zero, packed);
+            Assert(!SsbTooltipOpen(graph), "Native hit-testing opened a diagnostic tooltip.");
+            CheckStyle();
+            OsdNativeChecks.SendMessage(window.TryGetPlatformHandle()!.Handle, 0x0021, IntPtr.Zero, IntPtr.Zero);
+            CheckStyle();
+            var outside = window.PointToScreen(new Point(2, 2));
+            packed = new IntPtr((long)(ushort)outside.X | ((long)(ushort)outside.Y << 16));
+            OsdNativeChecks.SendMessage(window.TryGetPlatformHandle()!.Handle, 0x0084, IntPtr.Zero, packed);
+            CheckStyle();
+            Invoke("SetSsbDiagnosticLayers", new SsbDiagnosticLayers { Regions = true });
+            Invoke("SetDiagnosticPointer", center);
+            CheckStyle();
+            Invoke("SetSsbDiagnosticLayers", new SsbDiagnosticLayers());
+            CheckStyle();
+            Invoke("SetSsbDiagnosticLayers", new SsbDiagnosticLayers { Tooltip = true, Regions = true });
+            Invoke("SetDiagnosticPointer", center);
+            Invoke("SetSsbDiagnosticsEnabled", false);
+            CheckStyle();
+            Invoke("SetSsbDiagnosticsEnabled", true);
+            Invoke("SetDiagnosticPointer", center);
+            Invoke("SetRfSpectrumVisible", false);
+            CheckStyle();
+            Invoke("SetRfSpectrumVisible", true);
+            Invoke("SetDiagnosticPointer", center);
+            Invoke("SetContent", CreateOsdContent(typeof(MainViewModel), "DNR", "2", "", 2), true);
+            CheckStyle();
+            Invoke("SetContent", CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.200 000", "MHz", 3,
+                isTuning: true, frequencyHz: 14_200_000, modeCode: '2'), true);
+            Invoke("SetDiagnosticPointer", center);
+            window.Hide();
+            CheckStyle();
+            Invoke("ShowPrepared");
+            Invoke("SetDiagnosticPointer", center);
+            CheckStyle();
+        }
+        finally { window.Close(); }
+    }
+    Console.WriteLine("Native passive SSB OSD styles, NOACTIVATE, visibility/layer/frame transitions, hide/show and fresh HWND checks passed.");
     return;
 }
 
@@ -11981,6 +12468,9 @@ sealed class FakeEncoderStream : Stream
 
 static class OsdNativeChecks
 {
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
     public readonly record struct Point(int X, int Y);
 

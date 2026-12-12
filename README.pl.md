@@ -318,6 +318,20 @@ Opcjonalne obszary pod kursorem pokazują dokładne przedziały USB/LSB:
 główne pasmo (zielone), ogon, pasmo przeciwne i obszar przed krawędzią
 (czerwone), kontrast krawędzi, lustrzany kontrast i gradienty dla 100/200/400 Hz
 (żółte). Biała linia oznacza estymowaną wytłumioną nośną przed korektą i rastrem.
+Tooltip i Regions działają niezależnie po najechaniu, także po zamrożeniu.
+Aktualizacje na żywo odświeżają kandydata pod nieruchomym kursorem bez ponownego
+otwierania tooltipu. Całe OSD strojenia pozostaje click-through, bez aktywacji
+okna ani przejmowania fokusu klawiatury. Odczyt kursora działa tylko przy widocznym
+wykresie z włączoną warstwą Tooltip lub Regions. Tooltip jest osobnym pasywnym
+oknem, bez serwisu tooltipów Avalonia ani PopupRoot; długą diagnostykę układa
+w kolumnach dopasowanych do ekranu. Ograniczony bufor cyklu życia jest zapisywany
+do `%LOCALAPPDATA%\FTX1Control\Logs\ssb-tooltip-*.log` tylko przy wyjątku.
+Natywny test regresyjny cyklu życia OSD i tooltipu można uruchomić na Windows
+bez radia (deterministyczne współrzędne kursora, rzeczywiste okna natywne):
+
+```powershell
+dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --ssb-tooltip-native-only
+```
 
 **Zamroź diagnostykę** utrzymuje jeden przebieg, jego osie i osobny podgląd
 wodospadu z historii FFT wykorzystanej w tym przebiegu. Nie zatrzymuje

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -10,6 +12,7 @@ using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
+using Avalonia.Threading;
 using FTX1Control.Services;
 
 namespace FTX1Control.Views;
@@ -32,8 +35,55 @@ internal sealed class SsbDiagnosticControl : Control
     private readonly SsbDiagnosticPresentation _presentation = new();
     private SsbDiagnosticLayers _layers = new();
     private SsbCandidateDiagnostics? _hovered;
+    private Point? _pointerPosition;
+    private SsbDiagnosticTooltipWindow? _tooltipWindow;
+    private bool _hoverEnabled = true;
+    private bool _closed;
+    private bool _refreshing;
+    private bool _refreshPending;
+    private bool _refreshQueued;
+    private readonly string?[] _tooltipEvents = new string?[64];
+    private int _eventIndex;
+    private string? _tooltipText;
     private WriteableBitmap? _frozenWaterfall;
-    public SsbDiagnosticControl() => ToolTip.SetShowDelay(this, 0);
+    public SsbDiagnosticControl()
+    {
+        Focusable = false;
+        ToolTip.SetServiceEnabled(this, false);
+        SizeChanged += (_, _) => RefreshHover();
+        DetachedFromVisualTree += (_, _) => CloseTooltip();
+    }
+
+    internal bool HasInteractiveLayers => _layers.Tooltip || _layers.Regions;
+    internal SsbDiagnosticTooltipWindow? TooltipWindow => _tooltipWindow;
+
+    internal void SetHoverEnabled(bool enabled)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        if (_closed || _hoverEnabled == enabled) return;
+        _hoverEnabled = enabled;
+        RecordTooltipEvent(enabled ? "enabled" : "disabled");
+        if (!enabled) _pointerPosition = null;
+        RefreshHover();
+    }
+
+    internal void CloseTooltip()
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        if (_closed) return;
+        _closed = true;
+        _hoverEnabled = false;
+        _pointerPosition = null;
+        _hovered = null;
+        RecordTooltipEvent("disposed");
+        if (!_refreshing)
+            DisposeTooltipWindow();
+        else
+            _refreshPending = true;
+    }
+
+    internal void RecordTooltipEvent(string message) =>
+        _tooltipEvents[_eventIndex++ % _tooltipEvents.Length] = $"{DateTime.UtcNow:O} [{Environment.CurrentManagedThreadId}] {message}";
     private double PlotHeight => Math.Max(1, Bounds.Height - (_presentation.Frozen ? 65 : 0)
         - (_layers.Legend ? 30 : 0));
 
@@ -43,41 +93,52 @@ internal sealed class SsbDiagnosticControl : Control
 
     internal bool Freeze()
     {
+        Dispatcher.UIThread.VerifyAccess();
+        if (_closed) return false;
         if (!_presentation.Freeze())
             return false;
         BuildFrozenWaterfall();
+        RecordTooltipEvent("freeze");
+        RefreshHover();
         InvalidateVisual();
         return true;
     }
 
     internal void Resume()
     {
+        Dispatcher.UIThread.VerifyAccess();
+        if (_closed) return;
         _presentation.Resume();
         _frozenWaterfall?.Dispose();
         _frozenWaterfall = null;
+        RecordTooltipEvent("resume");
+        RefreshHover();
         InvalidateVisual();
     }
 
     internal void SetLayers(SsbDiagnosticLayers layers)
     {
+        Dispatcher.UIThread.VerifyAccess();
+        if (_closed) return;
         if (_layers == layers)
             return;
         _layers = layers;
-        _hovered = null;
-        ToolTip.SetTip(this, null);
+        RecordTooltipEvent($"layers: tooltip={layers.Tooltip}; regions={layers.Regions}");
+        RefreshHover();
         InvalidateVisual();
     }
 
     internal void Update(SsbDiagnosticProfile? profile, double center, double width)
     {
+        Dispatcher.UIThread.VerifyAccess();
+        if (_closed) return;
         if (_presentation.Frozen)
             return;
         if (ReferenceEquals(_presentation.Profile, profile)
             && _presentation.CenterHz == center && _presentation.WidthHz == Math.Max(1, width))
             return;
         _presentation.Update(profile, center, Math.Max(1, width));
-        _hovered = null;
-        ToolTip.SetTip(this, null);
+        RefreshHover();
         InvalidateVisual();
     }
 
@@ -249,9 +310,135 @@ internal sealed class SsbDiagnosticControl : Control
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
-        if (!_layers.Regions && !_layers.Tooltip)
+        SetPointerPosition(e.GetPosition(this));
+    }
+
+    internal void SetPointerPosition(Point? position)
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        if (_closed) return;
+        if (_pointerPosition == position)
             return;
-        var position = e.GetPosition(this);
+        _pointerPosition = position;
+        RefreshHover();
+    }
+
+    private void RefreshHover()
+    {
+        Dispatcher.UIThread.VerifyAccess();
+        if (_closed) return;
+        if (_refreshing)
+        {
+            if (!_refreshPending) RecordTooltipEvent("deferred reentry");
+            _refreshPending = true;
+            return;
+        }
+        _refreshing = true;
+        try
+        {
+            RefreshHoverCore();
+        }
+        catch (Exception exception)
+        {
+            WriteTooltipFailure(exception);
+            throw;
+        }
+        finally
+        {
+            _refreshing = false;
+            if (_closed)
+                DisposeTooltipWindow();
+            else if (_refreshPending && !_refreshQueued)
+            {
+                _refreshPending = false;
+                _refreshQueued = true;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    _refreshQueued = false;
+                    _refreshPending = false;
+                    RefreshHover();
+                }, DispatcherPriority.Background);
+            }
+        }
+    }
+
+    private void RefreshHoverCore()
+    {
+        var owner = TopLevel.GetTopLevel(this) as Window;
+        var closest = _hoverEnabled && owner?.IsVisible == true && HasInteractiveLayers && _pointerPosition is { } position
+            ? FindCandidate(position) : null;
+        var previous = _hovered;
+        _hovered = closest;
+        if (previous?.EdgeHz != closest?.EdgeHz || previous?.Mode != closest?.Mode)
+            RecordTooltipEvent($"candidate: {closest?.EdgeHz:F1} {closest?.Mode}");
+        if (_layers.Tooltip && closest is not null)
+        {
+            if (!ReferenceEquals(previous, closest) || _tooltipText is null)
+            {
+                var text = FormatTooltip(closest);
+                if (_tooltipText != text) _tooltipText = text;
+            }
+            _tooltipWindow ??= new SsbDiagnosticTooltipWindow();
+            if (_closed || !_hoverEnabled || owner?.IsVisible != true) return;
+            if (!_tooltipWindow.IsVisible) RecordTooltipEvent($"show: {closest.EdgeHz:F1} {closest.Mode}");
+            var anchor = this.PointToScreen(new Point(8, 0));
+            var screen = owner.Screens?.ScreenFromPoint(anchor) ?? owner.Screens?.ScreenFromWindow(owner)
+                ?? owner.Screens?.Primary ?? throw new InvalidOperationException("No screen available for the SSB diagnostic tooltip.");
+            _tooltipWindow.Present(_tooltipText!, owner, anchor, screen);
+        }
+        else if (_tooltipWindow?.IsVisible == true)
+        {
+            RecordTooltipEvent("hide");
+            _tooltipWindow.Hide();
+        }
+        if (_layers.Regions && !ReferenceEquals(previous, closest))
+            InvalidateVisual();
+    }
+
+    private void WriteTooltipFailure(Exception exception)
+    {
+        RecordTooltipEvent($"failure: {exception.GetType().Name}");
+        var report = new StringBuilder();
+        var count = Math.Min(_eventIndex, _tooltipEvents.Length);
+        for (var i = _eventIndex - count; i < _eventIndex; i++)
+            report.AppendLine(_tooltipEvents[i % _tooltipEvents.Length]);
+        report.AppendLine($"enabled={_hoverEnabled}; closed={_closed}; frozen={_presentation.Frozen}; pointer={_pointerPosition}");
+        report.AppendLine($"layers: tooltip={_layers.Tooltip}; regions={_layers.Regions}; candidate={_hovered?.EdgeHz}");
+        report.AppendLine($"owner HWND={TopLevel.GetTopLevel(this)?.TryGetPlatformHandle()?.Handle}; "
+            + $"tooltip HWND={_tooltipWindow?.TryGetPlatformHandle()?.Handle}; visible={_tooltipWindow?.IsVisible}");
+        report.AppendLine(exception.ToString());
+        Trace.TraceError($"SSB tooltip failure: {report}");
+        try
+        {
+            var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "FTX1Control", "Logs");
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, $"ssb-tooltip-{DateTime.UtcNow:yyyyMMdd-HHmmss-fff}.log"), report.ToString());
+        }
+        catch (Exception loggingException) when (loggingException is IOException or UnauthorizedAccessException)
+        {
+            Trace.TraceError($"Unable to save SSB tooltip failure: {loggingException}");
+        }
+    }
+
+    private void DisposeTooltipWindow()
+    {
+        try
+        {
+            _tooltipWindow?.Close();
+        }
+        catch (Exception exception)
+        {
+            WriteTooltipFailure(exception);
+            throw;
+        }
+    }
+
+    private SsbCandidateDiagnostics? FindCandidate(Point position)
+    {
+        if (position.X < 8 || position.X > Bounds.Width - 8
+            || position.Y < 0 || position.Y >= PlotHeight)
+            return null;
         var profile = _presentation.Profile;
         SsbCandidateDiagnostics? closest = null;
         var distance = 9d * 9;
@@ -260,12 +447,18 @@ internal sealed class SsbDiagnosticControl : Control
             {
                 var point = profile.Points[i];
                 var candidate = snapshot.Candidates[i];
-                if (!point.LocalMaximum || (CandidateBrush(candidate, point) is null && !_layers.BeforeSelection))
+                var markerVisible = CandidateBrush(candidate, point) is not null;
+                var beforeVisible = _layers.BeforeSelection && candidate.BeforeSelection;
+                if (!point.LocalMaximum || (!markerVisible && !beforeVisible))
                     continue;
-                var dx = X(point.FrequencyHz) - position.X;
-                var dy = Y(PointValue(point)) - position.Y;
-                var d = dx * dx + dy * dy;
-                if (_layers.BeforeSelection)
+                var x = X(point.FrequencyHz);
+                var y = Y(PointValue(point));
+                if (x < 8 || x > Bounds.Width - 8 || !double.IsFinite(y))
+                    continue;
+                var dx = x - position.X;
+                var dy = y - position.Y;
+                var d = markerVisible ? dx * dx + dy * dy : double.PositiveInfinity;
+                if (beforeVisible)
                 {
                     var yellowDy = Math.Min(PlotHeight - 3, Y(PointValue(point)) + 7) - position.Y;
                     d = Math.Min(d, dx * dx + yellowDy * yellowDy);
@@ -276,19 +469,13 @@ internal sealed class SsbDiagnosticControl : Control
                     closest = candidate;
                 }
             }
-        if (ReferenceEquals(_hovered, closest))
-            return;
-        _hovered = closest;
-        ToolTip.SetTip(this, _layers.Tooltip && closest is not null ? FormatTooltip(closest) : null);
-        InvalidateVisual();
+        return closest;
     }
 
     protected override void OnPointerExited(PointerEventArgs e)
     {
         base.OnPointerExited(e);
-        _hovered = null;
-        ToolTip.SetTip(this, null);
-        InvalidateVisual();
+        SetPointerPosition(null);
     }
 
     private static string FormatTooltip(SsbCandidateDiagnostics candidate)

@@ -6,7 +6,7 @@
         CanResize="False" WindowDecorations="None"
         ShowInTaskbar="False" ShowActivated="False" Topmost="True"
         Background="Transparent" TransparencyLevelHint="Transparent"
-        WindowStartupLocation="Manual" IsHitTestVisible="False">
+        WindowStartupLocation="Manual" IsHitTestVisible="False" Focusable="False">
     <Border x:Name="OsdPanel" Background="#F2161D25" BorderBrush="#73879B"
             BorderThickness="1" CornerRadius="16">
         <Grid>

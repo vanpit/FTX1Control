@@ -294,6 +294,20 @@ contrast and gradient with their actual thresholds.
 Hover regions show the exact USB/LSB main band (green), tail/opposite/pre-edge
 penalty regions (red), edge/mirror contrast and 100/200/400 Hz gradient windows
 (yellow). White marks the estimated suppressed carrier before offset/raster.
+Tooltip and Regions work independently on hover, including while frozen.
+Live updates refresh the candidate under a stationary pointer without reopening
+the tooltip. The entire tuning OSD remains click-through, without activation
+or keyboard focus. Cursor sampling runs only while a visible diagnostic graph
+has Tooltip or Regions enabled. Tooltips use a separate passive window, not
+Avalonia's tooltip service or popup roots; long diagnostics are arranged in
+columns to fit the screen. A bounded lifecycle buffer is saved to
+`%LOCALAPPDATA%\FTX1Control\Logs\ssb-tooltip-*.log` only on an exception.
+Run the native OSD/tooltip lifecycle regression on Windows without a radio
+(deterministic cursor coordinates, real native windows):
+
+```powershell
+dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --ssb-tooltip-native-only
+```
 
 **Freeze diagnostics** holds one analysis, its frequency axis and a separate
 waterfall preview built from that analysis's FFT history. Normal RF waterfall,

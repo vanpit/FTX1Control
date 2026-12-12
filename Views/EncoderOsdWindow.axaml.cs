@@ -7,6 +7,7 @@ using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Threading;
 using FTX1Control.Services;
 using FTX1Control.ViewModels;
 
@@ -38,6 +39,8 @@ internal sealed partial class EncoderOsdWindow : Window
     private const long WsExLayered = 0x80000;
     private const long WsExNoActivate = 0x08000000;
     private IntPtr _styledHandle;
+    private bool _cursorUnavailable;
+    private readonly DispatcherTimer _diagnosticPointerTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
 
     public EncoderOsdWindow()
     {
@@ -45,6 +48,29 @@ internal sealed partial class EncoderOsdWindow : Window
         Win32Properties.AddWindowStylesCallback(this,
             (style, exStyle) => (style, (uint)GetOsdExtendedStyle(exStyle)));
         InitializeComponent();
+        SsbDiagnostics.SetHoverEnabled(false);
+        _diagnosticPointerTimer.Tick += (_, _) => UpdateDiagnosticPointer();
+        PropertyChanged += (_, e) =>
+        {
+            if (e.Property == IsVisibleProperty)
+                UpdateDiagnosticInteractivity();
+        };
+        TuningContent.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == IsVisibleProperty)
+                UpdateDiagnosticInteractivity();
+        };
+        SsbDiagnostics.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == IsVisibleProperty)
+                UpdateDiagnosticInteractivity();
+        };
+        Opened += (_, _) => UpdateDiagnosticInteractivity();
+        Closed += (_, _) =>
+        {
+            _diagnosticPointerTimer.Stop();
+            SsbDiagnostics.CloseTooltip();
+        };
         TuningHeader.SizeChanged += (_, _) => FitTuningModeText();
         try
         {
@@ -57,8 +83,63 @@ internal sealed partial class EncoderOsdWindow : Window
         }
     }
 
-    private static long GetOsdExtendedStyle(long style) =>
+    internal static long GetOsdExtendedStyle(long style) =>
         (style | WsExTransparent | WsExToolWindow | WsExLayered | WsExNoActivate) & ~WsExAppWindow;
+
+    internal static bool ShouldEnableDiagnosticInteraction(bool visible, bool tuning, bool diagnostic,
+        bool interactiveLayers) => visible && tuning && diagnostic && interactiveLayers;
+
+    private bool DiagnosticInteractionEnabled => TopLevel.GetTopLevel(SsbDiagnostics) == this
+        && ShouldEnableDiagnosticInteraction(
+        IsVisible, TuningContent.IsVisible, SsbDiagnostics.IsVisible,
+        SsbDiagnostics.HasInteractiveLayers);
+
+    private void UpdateDiagnosticInteractivity()
+    {
+        SsbDiagnostics.SetHoverEnabled(DiagnosticInteractionEnabled);
+        if (DiagnosticInteractionEnabled)
+        {
+            _diagnosticPointerTimer.Start();
+            UpdateDiagnosticPointer();
+        }
+        else
+        {
+            _diagnosticPointerTimer.Stop();
+            SetDiagnosticPointer(null);
+        }
+    }
+
+    private void UpdateDiagnosticPointer()
+    {
+        if (!DiagnosticInteractionEnabled)
+            return;
+        if (TryGetPlatformHandle()?.Handle != _styledHandle)
+            ApplyWindowStyles();
+        if (!GetCursorPos(out var cursor))
+        {
+            if (!_cursorUnavailable)
+            {
+                _cursorUnavailable = true;
+                var error = Marshal.GetLastPInvokeError();
+                SsbDiagnostics.RecordTooltipEvent($"cursor unavailable: {error}");
+                Trace.TraceWarning($"SSB diagnostic cursor unavailable: {new Win32Exception(error).Message}");
+            }
+            SetDiagnosticPointer(null);
+            return;
+        }
+        if (_cursorUnavailable)
+        {
+            _cursorUnavailable = false;
+            SsbDiagnostics.RecordTooltipEvent("cursor available");
+        }
+        var position = SsbDiagnostics.PointToClient(new PixelPoint(cursor.X, cursor.Y));
+        SetDiagnosticPointer(new Rect(SsbDiagnostics.Bounds.Size).Contains(position) ? position : null);
+    }
+
+    private void SetDiagnosticPointer(Point? position)
+    {
+        SsbDiagnostics.SetPointerPosition(DiagnosticInteractionEnabled ? position : null);
+    }
 
     internal void ShowPrepared()
     {
@@ -74,7 +155,12 @@ internal sealed partial class EncoderOsdWindow : Window
 
     private void ApplyWindowStyles()
     {
-        var handle = TryGetPlatformHandle();
+        _styledHandle = ApplyPassiveWindowStyles(this);
+    }
+
+    internal static IntPtr ApplyPassiveWindowStyles(Window window)
+    {
+        var handle = window.TryGetPlatformHandle();
         if (handle is null || handle.HandleDescriptor != "HWND")
             throw new InvalidOperationException("The encoder OSD requires a Windows window handle.");
 
@@ -91,7 +177,7 @@ internal sealed partial class EncoderOsdWindow : Window
                 throw new Win32Exception(Marshal.GetLastPInvokeError());
             Trace.WriteLine($"OSD styles applied: HWND={handle.Handle}; exStyle=0x{updated:X}", "Debug");
         }
-        _styledHandle = handle.Handle;
+        return handle.Handle;
     }
 
     internal void SetContent(EncoderOsdContent content, bool resizeToContent)
@@ -425,6 +511,7 @@ internal sealed partial class EncoderOsdWindow : Window
     internal void SetSsbDiagnosticLayers(SsbDiagnosticLayers layers)
     {
         SsbDiagnostics.SetLayers(layers);
+        UpdateDiagnosticInteractivity();
         _ssbDiagnosticLegend = layers.Legend;
         UpdateTuningGeometry();
     }
@@ -557,6 +644,17 @@ internal sealed partial class EncoderOsdWindow : Window
     internal static PixelPoint CalculatePosition(PixelRect workingArea, double scale, double width, double height) =>
         new(workingArea.X + (int)Math.Round((workingArea.Width - width * scale) / 2),
             workingArea.Bottom - (int)Math.Round((height + 12) * scale));
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out NativePoint point);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
     private static extern IntPtr GetWindowLongPtr64(IntPtr window, int index);
