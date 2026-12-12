@@ -247,8 +247,9 @@ internal static class Program
                 Marshal.ReleaseComObject(portAgain);
                 Marshal.ReleaseComObject(port);
             }
-            Console.WriteLine("READY prototype architecture={0} pid={1}",
-                IntPtr.Size == 4 ? "x86" : "x64", Process.GetCurrentProcess().Id);
+            Console.WriteLine("READY prototype architecture={0} pid={1} commandSecurity={2}",
+                IntPtr.Size == 4 ? "x86" : "x64", Process.GetCurrentProcess().Id,
+                (string)DispatchGet(root, "LastCommandSecurity"));
             try
             {
                 dynamic first = rig1;

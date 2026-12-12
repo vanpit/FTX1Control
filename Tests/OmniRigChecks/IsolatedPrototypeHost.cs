@@ -11,6 +11,7 @@ public interface ITestPrototypeRoot
 {
     [DispId(1)] object Rig1 { get; }
     [DispId(2)] object Rig2 { get; }
+    [DispId(3)] string LastCommandSecurity { get; }
 }
 
 [ComVisible(true)]
@@ -18,22 +19,46 @@ public interface ITestPrototypeRoot
 public sealed class TestPrototypeRoot : ITestPrototypeRoot
 {
     private readonly OmniRigComServer _server;
+    private readonly TestRadioBridge _bridge;
 
     public TestPrototypeRoot()
     {
         var state = new OmniRigStateCache();
         state.Update(new OmniRigRadioSnapshot(OmniRigRigStatus.Online, true, 14_250_000, 14_100_000,
             true, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false, "Online", "FTX-1"));
-        _server = new OmniRigComServer(state, new OmniRigCommandArbiter(), new TestRadioBridge(state),
+        _bridge = new TestRadioBridge(state);
+        _server = new OmniRigComServer(state, new OmniRigCommandArbiter(), _bridge,
             OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
     }
 
     internal sealed class TestRadioBridge(OmniRigStateCache state) : IOmniRigRadioBridge
     {
+        private readonly object _sync = new();
+        private string _lastCommandSecurity = "not called";
+
+        [DllImport("ole32.dll")]
+        private static extern int CoGetCallContext(ref Guid iid, out IntPtr context);
+        [DllImport("ole32.dll")]
+        private static extern int CoQueryClientBlanket(out uint service, IntPtr authorization, IntPtr principal,
+            out uint level, IntPtr impersonation, IntPtr privileges, IntPtr capabilities);
+
+        internal string LastCommandSecurity
+        {
+            get { lock (_sync) return _lastCommandSecurity; }
+        }
+
         public OmniRigRadioSnapshot GetSnapshot() => state.Snapshot;
 
         public bool SetFrequency(int vfo, int frequencyHz)
         {
+            var iid = new Guid("0000013E-0000-0000-C000-000000000046");
+            var contextResult = CoGetCallContext(ref iid, out var context);
+            if (context != IntPtr.Zero) Marshal.Release(context);
+            var blanketResult = CoQueryClientBlanket(out var service, IntPtr.Zero, IntPtr.Zero,
+                out var level, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            lock (_sync)
+                _lastCommandSecurity = $"{contextResult:X8}/{blanketResult:X8}/{service}/{level}";
+
             var snapshot = state.Snapshot;
             state.Update(vfo switch
             {
@@ -54,6 +79,7 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
 
     public object Rig1 => _server.Rig1;
     public object Rig2 => _server.Rig2;
+    public string LastCommandSecurity => _bridge.LastCommandSecurity;
 }
 
 [ComVisible(true)]

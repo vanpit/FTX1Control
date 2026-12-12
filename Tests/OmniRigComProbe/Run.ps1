@@ -73,7 +73,7 @@ try {
     function Read-PrototypeReady($client, [string] $architecture) {
         $line = Read-ProbeLine $client
         Write-Host $line
-        if ($line -notmatch "^READY prototype architecture=$architecture pid=(\d+)$") {
+        if ($line -notmatch "^READY prototype architecture=$architecture pid=(\d+) commandSecurity=([0-9A-F]{8}/[0-9A-F]{8}/\d+/\d+)$") {
             throw "$architecture prototype client did not report readiness."
         }
         $pidValue = $Matches[1]

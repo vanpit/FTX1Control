@@ -142,6 +142,13 @@ of a command. Rig number, object wrappers, connection-point cookies and caller
 PIDs must not be conflated. Do not assign process names or persistent
 application policies until a trustworthy documented mechanism and its limits
 are tested.
+
+The separate .NET prototype host also queried the call context synchronously
+inside each client's simulated `FreqA` command. Both calls returned success
+from `CoGetCallContext` and `CoQueryClientBlanket` and reported the same
+authentication service and level (`10/6`). These observations do not identify
+either client process or establish that a context survives an asynchronous
+command queue. The client-reported PID remains untrusted.
 [IServerSecurity](https://learn.microsoft.com/en-us/windows/win32/api/objidl/nn-objidl-iserversecurity)
 provides call authentication and impersonation facilities, not a documented
 client-process PID by itself. Its availability depends on the COM security
