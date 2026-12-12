@@ -209,6 +209,7 @@ internal static class Program
             && args[0] != "events-first" && args[0] != "events-second"
             && args[0] != "prototype-first" && args[0] != "prototype-second"
             && args[0] != "prototype-abandon" && args[0] != "prototype-recover"
+            && args[0] != "factory-parents"
             && args[0] != "cat-bridge" && args[0] != "cat-status" && args[0] != "cat-first" && args[0] != "cat-second"
             && args[0] != "cat-stale-routing"
             && args[0] != "cat-status-first" && args[0] != "cat-status-second"
@@ -239,6 +240,8 @@ internal static class Program
                 return TestPrototype(rootObject, args[0] == "prototype-first");
             if (args[0] == "prototype-abandon" || args[0] == "prototype-recover")
                 return TestAbandonedPrototypeSink(rootObject, args[0] == "prototype-abandon");
+            if (args[0] == "factory-parents")
+                return TestFactoryParents();
             if (args[0] == "cat-bridge")
                 return TestCatBridge(rootObject);
             if (args[0] == "cat-status")
@@ -285,6 +288,53 @@ internal static class Program
             if (rootObject != null && Marshal.IsComObject(rootObject))
                 Marshal.ReleaseComObject(rootObject);
             CoUninitialize();
+        }
+    }
+
+    private static int TestFactoryParents()
+    {
+        Guid clsid = new Guid("a698e08f-cc85-4295-a53b-ea67e08e5714");
+        Guid iid = new Guid("501A2858-3331-467A-837A-989FDEDACC7D");
+        IntPtr firstPointer = IntPtr.Zero, secondPointer = IntPtr.Zero;
+        object first = null, second = null;
+        IEarlyBoundRig firstRig = null, secondRig = null;
+        IConnectionPoint firstPoint = null, secondPoint = null;
+        int firstCookie = 0, secondCookie = 0;
+        try
+        {
+            Marshal.ThrowExceptionForHR(CoCreateInstance(ref clsid, IntPtr.Zero, 4, ref iid, out firstPointer));
+            Marshal.ThrowExceptionForHR(CoCreateInstance(ref clsid, IntPtr.Zero, 4, ref iid, out secondPointer));
+            if (firstPointer == secondPointer)
+                throw new InvalidOperationException("The class factory reused a parent object.");
+            first = Marshal.GetObjectForIUnknown(firstPointer);
+            second = Marshal.GetObjectForIUnknown(secondPointer);
+            firstRig = ((IEarlyBoundOmniRig)first).Rig1;
+            secondRig = ((IEarlyBoundOmniRig)second).Rig2;
+            firstRig.FreqA = 14299000;
+            if (secondRig.FreqA != 14299000)
+                throw new InvalidOperationException("Factory parents did not share the radio state.");
+            var eventId = new Guid("2219175F-E561-47E7-AD17-73C4D8891AA1");
+            ((IConnectionPointContainer)first).FindConnectionPoint(ref eventId, out firstPoint);
+            ((IConnectionPointContainer)second).FindConnectionPoint(ref eventId, out secondPoint);
+            var firstSink = new OriginalEventSink();
+            var secondSink = new OriginalEventSink();
+            firstPoint.Advise(firstSink, out firstCookie);
+            secondPoint.Advise(secondSink, out secondCookie);
+            Console.WriteLine("PASS factory parents architecture={0}", IntPtr.Size == 4 ? "x86" : "x64");
+            return 0;
+        }
+        finally
+        {
+            if (firstCookie != 0 && firstPoint != null) firstPoint.Unadvise(firstCookie);
+            if (secondCookie != 0 && secondPoint != null) secondPoint.Unadvise(secondCookie);
+            if (firstPoint != null && Marshal.IsComObject(firstPoint)) Marshal.ReleaseComObject(firstPoint);
+            if (secondPoint != null && Marshal.IsComObject(secondPoint)) Marshal.ReleaseComObject(secondPoint);
+            if (firstRig != null && Marshal.IsComObject(firstRig)) Marshal.ReleaseComObject(firstRig);
+            if (secondRig != null && Marshal.IsComObject(secondRig)) Marshal.ReleaseComObject(secondRig);
+            if (first != null && Marshal.IsComObject(first)) Marshal.ReleaseComObject(first);
+            if (second != null && Marshal.IsComObject(second)) Marshal.ReleaseComObject(second);
+            if (firstPointer != IntPtr.Zero) Marshal.Release(firstPointer);
+            if (secondPointer != IntPtr.Zero) Marshal.Release(secondPointer);
         }
     }
 

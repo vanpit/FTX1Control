@@ -29,9 +29,11 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
     private readonly TestRadioBridge _bridge;
     private readonly OmniRigCommandArbiter _arbiter = new();
     private readonly OmniRigComRig _disabledRig;
+    private readonly string? _independentTypeLibrary;
 
     public TestPrototypeRoot(string? independentTypeLibrary)
     {
+        _independentTypeLibrary = independentTypeLibrary;
         _bridge = new TestRadioBridge(new OmniRigRadioSnapshot(OmniRigRigStatus.Online, true, 14_250_000, 14_100_000,
             true, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false, "Online", "FTX-1",
             IsTransmitStateKnown: true));
@@ -45,6 +47,15 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
             typeof(OmniRigComRig).GetMethod("EnableTypeInformationForTesting", BindingFlags.NonPublic | BindingFlags.Instance)!
                 .Invoke(_disabledRig, new object[] { independentTypeLibrary });
         }
+    }
+
+    internal object CreateParent()
+    {
+        var parent = new OmniRigComServer(_arbiter, _bridge,
+            OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+        if (_independentTypeLibrary is not null)
+            parent.EnableTypeInformationForTesting(_independentTypeLibrary);
+        return parent;
     }
 
     internal sealed class TestRadioBridge(OmniRigRadioSnapshot initialState) : IOmniRigRadioBridge
@@ -175,6 +186,9 @@ internal static class IsolatedPrototypeHost
             var factory = new OmniRigClassFactory(() => root);
             using var registration = new OmniRigClassObjectRegistration(
                 new Guid("f57ae5a4-c735-493e-8aa6-4b060cfec2ac"), factory);
+            using var parentRegistration = new OmniRigClassObjectRegistration(
+                new Guid("a698e08f-cc85-4295-a53b-ea67e08e5714"),
+                new OmniRigClassFactory(root.CreateParent));
             Console.WriteLine("READY");
             Console.ReadLine();
         }

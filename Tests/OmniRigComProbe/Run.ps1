@@ -168,6 +168,16 @@ try {
             throw "$architecture abandoned-event recovery failed."
         }
     }
+    foreach ($architecture in @('x86', 'x64')) {
+        $parentClient = Start-ProbeProcess (Join-Path $output "IsolatedClient-$architecture.exe") 'factory-parents'
+        $processes += $parentClient
+        $line = Read-ProbeLine $parentClient
+        Write-Host $line
+        if ($line -ne "PASS factory parents architecture=$architecture" -or
+            -not $parentClient.WaitForExit(15000) -or $parentClient.ExitCode -ne 0) {
+            throw "$architecture factory parent activation test failed."
+        }
+    }
     $prototypeServer.StandardInput.WriteLine('stop')
     if (-not $prototypeServer.WaitForExit(15000) -or $prototypeServer.ExitCode -ne 0) {
         throw 'Prototype host did not stop cleanly.'

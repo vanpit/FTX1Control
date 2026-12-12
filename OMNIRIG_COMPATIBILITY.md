@@ -300,7 +300,9 @@ support, not a local COM server, and has been removed. The prototype coclass
 is COM-visible for the isolated host, but production activation remains
 disabled. A reusable class factory and same-thread class-object registration
 are exercised only by the isolated host. The factory can create separate
-parents and tracks `LockServer` calls, but neither client references nor
+parents sharing a bridge; independent x86/x64 COM processes tested separate
+parent identities, shared state and independent connection points. It tracks
+`LockServer` calls, but neither client references nor
 factory locks control application lifetime yet. No production
 `CoRegisterClassObject` host, `-Embedding` activation routing,
 proxy/stub deployment or registered type library exists. Lifecycle,
