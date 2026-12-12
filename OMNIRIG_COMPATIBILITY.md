@@ -174,7 +174,10 @@ bridge; a simulated CAT test exercises its reads, writes and confirmations
 without a view model. The view model still controls when lifecycle steps
 occur and owns opening and closing the physical CAT port. The service accepts a diagnostic source but
 does not authenticate or identify a COM client. `IRadioApiController` delegates
-back to the view model and its Avalonia dispatcher. The OmniRig rig reads snapshots from its
+back to the view model and its Avalonia dispatcher. GUI, encoder and SSB
+detector frequency requests now retain their source through coalescing and
+CAT scheduler diagnostics; other command families are not yet uniformly
+classified or arbitrated. The OmniRig rig reads snapshots from its
 injected bridge instead of maintaining a separate cache. `OmniRigRadioBridge`
 uses the shared command service and CAT connection without depending on the
 view-model type; `OmniRigRadioState` builds snapshots from the same shared

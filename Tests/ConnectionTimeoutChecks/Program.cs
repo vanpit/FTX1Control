@@ -6094,9 +6094,10 @@ if (args.Contains("--encoder-osd-only"))
         Assert(FullOsdCount() == frequencyEventCount,
             "The initial frequency read after connection displayed the tuning OSD.");
         var frequencyChangeType = typeof(MainViewModel).GetNestedType("FrequencyChange", PrivateInstance)!;
+        var commandOriginType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Models.RadioCommandOrigin")!;
         var encoderChange = Activator.CreateInstance(frequencyChangeType,
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
-            new object?[] { 0, 14_081_000, null, true, 0L, null, null }, null)!;
+            new object?[] { 0, 14_081_000, null, true, Enum.Parse(commandOriginType, "Encoder"), 0L, null, null }, null)!;
         typeof(MainViewModel).GetField("_activeFrequencyChange", PrivateInstance)!.SetValue(model, encoderChange);
         applyAutoInformation.Invoke(model, new object[] { "FA014081000" });
         Assert(FullOsdCount() == frequencyEventCount && refreshOnlyContent[^1],
@@ -12337,12 +12338,20 @@ if (args.Contains("--encoder-only"))
         Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_101_000),
             "A second CAT command was sent before the first readback.");
         var replacedEntry = connectedModel.SetFrequencyFromUserAsync(0, 7_130_000);
+        object PendingOrigin()
+        {
+            var pending = typeof(MainViewModel).GetField("_pendingFrequencyChange", PrivateInstance)!
+                .GetValue(connectedModel)!;
+            return pending.GetType().GetProperty("Origin")!.GetValue(pending)!;
+        }
+        Assert(PendingOrigin().ToString() == "Gui", "A GUI frequency command lost its source.");
         var replacedWheel = connectedModel.AdjustFrequencyDigitAsync(0, 6, 1);
         Assert(replacedEntry.IsCompleted && Pending(connectedModel) == (0, 7_130_001),
             "Manual and wheel tuning did not replace the queued frequency.");
         Move(connectedModel, -1, true);
         Assert(replacedWheel.IsCompleted && writes.Count == 1 && Pending(connectedModel) == (0, 7_130_000),
             "Encoder motion did not replace the queued wheel change.");
+        Assert(PendingOrigin().ToString() == "Encoder", "A coalesced encoder command lost its source.");
         Move(connectedModel, 2, false, true);
         Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_130_200),
             "Extra-fine motion did not replace the pending frequency while waiting for confirmation.");
@@ -12368,6 +12377,11 @@ if (args.Contains("--encoder-only"))
             "Coalesced encoder motion was not sent.");
         Assert(writes.ToArray().SequenceEqual(new[] { (0, 7_101_000), (0, expectedLatestFrequency) }),
             "The latest queued frequency was not the only frequency sent after readback.");
+        var diagnosticCat = (CatSerialConnection)typeof(MainViewModel).GetField("_cat", PrivateInstance)!
+            .GetValue(connectedModel)!;
+        Assert(diagnosticCat.Diagnostics.GetRecentEvents().Any(item =>
+                item.Event == "operation.queued" && item.Source == "Encoder"),
+            "The CAT scheduler did not receive the encoder command source.");
         object EncoderSnapshot() => encoderState.GetType().GetProperty("Snapshot", PrivateInstance)!.GetValue(encoderState)!;
         int? ConfirmedEncoderFrequency()
         {

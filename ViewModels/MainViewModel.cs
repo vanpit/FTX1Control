@@ -855,6 +855,7 @@ public partial class MainViewModel : ViewModelBase
         long StartedAtMilliseconds);
     private readonly record struct PendingAudioGainUpdate(AudioGainState State, int UpdatedVfoMask, long ReceivedAtMilliseconds);
     private sealed record FrequencyChange(int Vfo, int FrequencyHz, char? ModeCode, bool IsEncoder,
+        RadioCommandOrigin Origin,
         long EncoderGeneration, CancellationTokenSource? Connection, PinnedFrequencyViewModel? PinnedFrequency)
     {
         public TaskCompletionSource<bool> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -6991,12 +6992,12 @@ public partial class MainViewModel : ViewModelBase
             return false;
         if (GetRequestedFrequency(vfo) == frequencyHz)
             return true;
-        _ = QueueFrequencyChange(vfo, (int)frequencyHz);
+        _ = QueueFrequencyChange(vfo, (int)frequencyHz, origin: RadioCommandOrigin.SsbDetector);
         return true;
     }
 
     private Task QueueFrequencyChange(int vfo, int frequencyHz, char? modeCode = null, bool isEncoder = false,
-        PinnedFrequencyViewModel? pinnedFrequency = null)
+        PinnedFrequencyViewModel? pinnedFrequency = null, RadioCommandOrigin origin = RadioCommandOrigin.Gui)
     {
         if (IsTransmitting && (TransmitVfo is null || TransmitVfo == vfo))
         {
@@ -7009,10 +7010,11 @@ public partial class MainViewModel : ViewModelBase
             return Task.CompletedTask;
         }
 
-        var change = new FrequencyChange(vfo, frequencyHz, modeCode, isEncoder, _encoderAdjustmentGeneration, _catOperationsCancellation, pinnedFrequency);
+        var change = new FrequencyChange(vfo, frequencyHz, modeCode, isEncoder,
+            isEncoder ? RadioCommandOrigin.Encoder : origin, _encoderAdjustmentGeneration, _catOperationsCancellation, pinnedFrequency);
         if (_pendingFrequencyChanges.TryGetValue(vfo, out var replaced))
         {
-            _cat.Diagnostics.Record("frequency.command_coalesced", source: isEncoder ? "encoder" : "frequency request",
+            _cat.Diagnostics.Record("frequency.command_coalesced", source: change.Origin.ToString(),
                 frame: $"{(vfo == 0 ? "MAIN" : "SUB")} {replaced.FrequencyHz} -> {frequencyHz}",
                 reason: "Replaced a pending frequency target for the same VFO.");
             replaced.Completion.TrySetResult(false);
@@ -7113,7 +7115,7 @@ public partial class MainViewModel : ViewModelBase
                         _lastEncoderCatSendTimestamp = Stopwatch.GetTimestamp();
                         return change.FrequencyHz;
                     },
-                    canExecute: CanExecute);
+                    canExecute: CanExecute, source: change.Origin.ToString());
             }
             else
             {
@@ -7121,7 +7123,7 @@ public partial class MainViewModel : ViewModelBase
                     () => change.ModeCode is char mode
                         ? _setAndReadFrequencyAndMode(change.Vfo, change.FrequencyHz, mode)
                         : _setAndReadFrequency(change.Vfo, change.FrequencyHz),
-                    canExecute: CanExecute);
+                    canExecute: CanExecute, source: change.Origin.ToString());
             }
             if (!IsConnected || !ReferenceEquals(_catOperationsCancellation, connection))
             {
@@ -8202,10 +8204,11 @@ public partial class MainViewModel : ViewModelBase
         var pin = pins[target];
         if (requested is null && frequency == pin.FrequencyHz && mode == pin.ModeCode) return null;
         if (requested is not null && requested.FrequencyHz == pin.FrequencyHz && requested.ModeCode == pin.ModeCode) return null;
-        return SelectPinnedFrequency(vfo, pin.FrequencyHz, pin.ModeCode, pin);
+        return SelectPinnedFrequency(vfo, pin.FrequencyHz, pin.ModeCode, pin, RadioCommandOrigin.Encoder);
     }
 
-    private Task SelectPinnedFrequency(int vfo, int frequencyHz, char modeCode, PinnedFrequencyViewModel? pinnedFrequency = null)
+    private Task SelectPinnedFrequency(int vfo, int frequencyHz, char modeCode, PinnedFrequencyViewModel? pinnedFrequency = null,
+        RadioCommandOrigin origin = RadioCommandOrigin.Gui)
     {
         if (!IsConnected)
         {
@@ -8223,7 +8226,7 @@ public partial class MainViewModel : ViewModelBase
             _callsignSerial.RequestResend();
         }
 
-        return QueueFrequencyChange(vfo, frequencyHz, modeCode, pinnedFrequency: pinnedFrequency);
+        return QueueFrequencyChange(vfo, frequencyHz, modeCode, pinnedFrequency: pinnedFrequency, origin: origin);
     }
 
     internal static string FormatSMeterValue(int raw)
