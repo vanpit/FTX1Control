@@ -171,6 +171,11 @@ try {
     foreach ($architecture in @('x86', 'x64')) {
         $parentClient = Start-ProbeProcess (Join-Path $output "IsolatedClient-$architecture.exe") 'factory-parents'
         $processes += $parentClient
+        $lockLine = Read-ProbeLine $parentClient
+        Write-Host $lockLine
+        if ($lockLine -notmatch '^Factory lock probe: results 0x[0-9A-F]{8}, 0x[0-9A-F]{8}; counts \d+, \d+, \d+, \d+, \d+\.$') {
+            throw "$architecture factory lock probe did not report its observations."
+        }
         $line = Read-ProbeLine $parentClient
         Write-Host $line
         if ($line -ne "PASS factory parents architecture=$architecture" -or
