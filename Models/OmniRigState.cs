@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 
 namespace FTX1Control.Models;
 
@@ -46,9 +47,157 @@ public sealed class OmniRigCommandArbiter
 {
     private readonly object _sync = new();
     private readonly Dictionary<string, OmniRigCommandReservation> _reservations = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<int, FrequencyReservation> _frequencies = new();
+    private bool _arbitrationEnabled;
+    private OmniRigServerMode _mode = OmniRigServerMode.Compatibility;
 
-    public bool ArbitrationEnabled { get; set; }
-    public OmniRigServerMode Mode { get; set; } = OmniRigServerMode.Compatibility;
+    internal sealed record FrequencyReservation(int Vfo, int FrequencyHz, char? Mode, string Source,
+        int Priority, long SubmittedAt)
+    {
+        internal bool Running { get; set; }
+        internal bool Completed { get; set; }
+        internal long CompletedAt { get; set; }
+        internal bool RetainLease { get; set; } = true;
+    }
+
+    internal bool TryReserveFrequency(int vfo, int frequencyHz, char? mode, string source, int priority,
+        out FrequencyReservation? ticket, out string reason)
+    {
+        lock (_sync)
+        {
+            if (!_arbitrationEnabled || _mode != OmniRigServerMode.Enhanced)
+            {
+                ticket = null;
+                reason = "arbitration disabled";
+                return false;
+            }
+            if (_frequencies.TryGetValue(vfo, out var current))
+            {
+                if (current.Running)
+                {
+                    ticket = null;
+                    reason = $"conflict with running {current.Source}";
+                    return false;
+                }
+                if (Stopwatch.GetElapsedTime(current.Completed ? current.CompletedAt : current.SubmittedAt)
+                    <= TimeSpan.FromMilliseconds(750))
+                {
+                    if (current.Source != source && current.Priority > priority)
+                    {
+                        ticket = null;
+                        reason = $"conflict with {current.Source} priority {current.Priority}";
+                        return false;
+                    }
+                    if (!current.Completed && current.Source == source
+                        && current.FrequencyHz == frequencyHz && current.Mode == mode)
+                    {
+                        ticket = null;
+                        reason = "duplicate target";
+                        return false;
+                    }
+                }
+            }
+            ticket = new(vfo, frequencyHz, mode, source, priority, Stopwatch.GetTimestamp());
+            _frequencies[vfo] = ticket;
+            reason = "";
+            return true;
+        }
+    }
+
+    internal bool IsCurrent(FrequencyReservation ticket, out string reason)
+    {
+        lock (_sync)
+        {
+            return IsQueuedLocked(ticket, out reason);
+        }
+    }
+
+    internal bool TryStart(FrequencyReservation ticket, out string reason)
+    {
+        lock (_sync)
+        {
+            if (!IsQueuedLocked(ticket, out reason)) return false;
+            ticket.Running = true;
+            return true;
+        }
+    }
+
+    private bool IsQueuedLocked(FrequencyReservation ticket, out string reason)
+    {
+        if (!_arbitrationEnabled || _mode != OmniRigServerMode.Enhanced)
+            reason = "arbitration disabled";
+        else if (!_frequencies.TryGetValue(ticket.Vfo, out var current) || !ReferenceEquals(current, ticket))
+            reason = "preempted or superseded";
+        else if (ticket.Running || ticket.Completed)
+            reason = "ticket is not queued";
+        else if (Stopwatch.GetElapsedTime(ticket.SubmittedAt) > TimeSpan.FromMilliseconds(750))
+            reason = "expired";
+        else
+        {
+            reason = "";
+            return true;
+        }
+        return false;
+    }
+
+    internal void Complete(FrequencyReservation ticket, bool succeeded)
+    {
+        lock (_sync)
+            if (_frequencies.TryGetValue(ticket.Vfo, out var current) && ReferenceEquals(current, ticket))
+            {
+                if (succeeded && current.RetainLease)
+                {
+                    current.Running = false;
+                    current.Completed = true;
+                    current.CompletedAt = Stopwatch.GetTimestamp();
+                }
+                else _frequencies.Remove(ticket.Vfo);
+            }
+    }
+
+    internal void ClearFrequencyReservations()
+    {
+        lock (_sync) ClearFrequencyReservationsLocked();
+    }
+
+    private void ClearFrequencyReservationsLocked()
+    {
+        foreach (var pair in new List<KeyValuePair<int, FrequencyReservation>>(_frequencies))
+        {
+            if (pair.Value.Running) pair.Value.RetainLease = false;
+            else _frequencies.Remove(pair.Key);
+        }
+    }
+
+    public bool ArbitrationEnabled
+    {
+        get { lock (_sync) return _arbitrationEnabled; }
+        set
+        {
+            lock (_sync)
+            {
+                if (_arbitrationEnabled == value) return;
+                _arbitrationEnabled = value;
+                ClearFrequencyReservationsLocked();
+                _reservations.Clear();
+            }
+        }
+    }
+
+    public OmniRigServerMode Mode
+    {
+        get { lock (_sync) return _mode; }
+        set
+        {
+            lock (_sync)
+            {
+                if (_mode == value) return;
+                _mode = value;
+                ClearFrequencyReservationsLocked();
+                _reservations.Clear();
+            }
+        }
+    }
 
     public bool TryReserve(string source, OmniRigRigParam parameter, int priority)
     {

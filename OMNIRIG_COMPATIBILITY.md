@@ -203,6 +203,17 @@ view-model factory is not published by
 a COM class factory, and a parameterless COM object has no bridge and reports
 not configured. The bridge's synchronous calls enter the scheduler off the
 caller's synchronization context; this was tested with an unpumped context.
+An experimental frequency-only arbiter connects GUI, encoder, SSB detector
+and prototype bridge requests to the shared scheduler when enabled in
+enhanced mode. It rejects duplicate or lower-priority conflicts, expires
+queued requests, atomically marks an operation running under the transport
+lock, and prevents replacement until it completes. Simulated CAT and
+headless GUI tests exercise these paths and invalidation on reconnect or mode
+changes. Priorities are currently hard-coded; LocalApi, Stream Deck, other
+resources, complete TX protection and SIMPLEX/SPLIT sequences are not
+covered. A sent COM frequency command is not thereby CAT-confirmed. The
+application still prevents enabling its server, and enhanced COM commands
+remain blocked; these tests do not establish production arbitration.
 The physical port-open check and application connection flag are separate
 observations; freshness, complete event delivery and lifecycle ownership are
 not established. The prototype therefore still has no complete GUI-independent
@@ -347,8 +358,9 @@ The prototype passes the logical RIG1 or RIG2 source through every bridge
 command, including each step of multi-step calls; the shared CAT scheduler
 records labels such as `OmniRig.Rig2.SetFrequency`. In-process checks cover
 both rig sources and confirm the label reaches scheduler diagnostics. These
-labels do not identify a process or session, do not implement arbitration,
-and are not yet evidence of production COM operation.
+labels do not identify a process or session and are not evidence of production
+COM operation. Only the experimental frequency paths described above currently
+use them for arbitration.
 
 The separate .NET prototype host also queried the call context synchronously
 inside each client's simulated `FreqA` command. Both calls returned success

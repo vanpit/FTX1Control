@@ -52,6 +52,67 @@ static int CatWaiterCount(MainViewModel model)
     return (int)scheduler.GetType().GetProperty("WaiterCount", PrivateInstance)!.GetValue(scheduler)!;
 }
 
+if (args.Contains("--frequency-arbitration-ui-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+    using var connection = new CancellationTokenSource();
+    var writes = new ConcurrentQueue<int>();
+    type.GetField("_setAndReadFrequency", PrivateInstance)!.SetValue(model,
+        new Func<int, int, int>((_, frequency) => { writes.Enqueue(frequency); return frequency; }));
+    type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
+    type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_100_000);
+    type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+    model.IsConnected = true;
+    model.TransmitVfo = 0;
+    model.SdrSpectrumEnabled = true;
+    model.SdrSsbDetectionEnabled = true;
+    var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
+    arbiter.ArbitrationEnabled = true;
+    arbiter.Mode = OmniRigServerMode.Enhanced;
+    type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
+    gate.Wait();
+    var held = true;
+    try
+    {
+        var first = model.SetFrequencyFromUserAsync(0, 14_200_000);
+        var duplicate = model.SetFrequencyFromUserAsync(0, 14_200_000);
+        Assert(duplicate.IsFaulted, "A duplicate GUI request reported success before execution.");
+        _ = duplicate.Exception;
+        var encoder = (Task)type.GetMethod("OnEncoderMotion", PrivateInstance)!
+            .Invoke(model, new object[] { 1, 100 })!;
+        Assert(encoder.IsFaulted, "Encoder preempted the queued GUI request.");
+        _ = encoder.Exception;
+        Assert(!(bool)type.GetMethod("TryTuneSsbDetectionFrequency", PrivateInstance)!
+            .Invoke(model, new object[] { 14_300_000L, '2' })!, "Detector preempted the GUI request.");
+        Assert(!(bool)type.GetMethod("TryTuneSsbDetectionFrequency", PrivateInstance)!
+            .Invoke(model, new object[] { 14_200_000L, '2' })!,
+            "Detector reported success for an unexecuted duplicate target.");
+        var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+        Assert(cat.Diagnostics.GetRecentEvents().Count(e => e.Event == "arbitration.rejected") >= 3,
+            "GUI, encoder and detector rejections were not diagnosed.");
+        gate.Release();
+        held = false;
+        for (var i = 0; i < 300 && !first.IsCompleted; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(first.IsCompletedSuccessfully && writes.SequenceEqual(new[] { 14_200_000 }),
+            "The accepted GUI request did not complete through the command service.");
+    }
+    finally
+    {
+        if (held) gate.Release();
+        connection.Cancel();
+        model.Dispose();
+    }
+    Console.WriteLine("GUI, encoder and detector arbitration checks passed.");
+    return;
+}
+
 if (args.Contains("--radio-tuning-state-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();

@@ -11,13 +11,14 @@ internal sealed class RadioSession
     private readonly OmniRigStateEvents _events;
 
     internal RadioSession(RadioTuningState state, CatSerialConnection cat, SemaphoreSlim gate,
-        Action<TimeoutException, CancellationTokenSource> handleTimeout)
+        Action<TimeoutException, CancellationTokenSource> handleTimeout,
+        OmniRigCommandArbiter? arbiter = null, Func<bool>? serverEnabled = null)
     {
         _state = state;
         _cat = cat;
         _events = new OmniRigStateEvents(state, cat);
         Scheduler = new CatOperationScheduler(gate, cat.Diagnostics, handleTimeout);
-        Commands = new RadioCommandService(Scheduler);
+        Commands = new RadioCommandService(Scheduler, arbiter, serverEnabled, cat.Diagnostics);
         Confirmations = new RadioStateConfirmation(state, cat, _events);
     }
 
@@ -30,6 +31,7 @@ internal sealed class RadioSession
     internal CancellationTokenSource Begin()
     {
         var connection = Commands.BeginConnection();
+        Commands.InvalidateFrequencyReservations();
         var started = false;
         try
         {
@@ -55,11 +57,16 @@ internal sealed class RadioSession
 
     internal void Cancel()
     {
+        Commands.InvalidateFrequencyReservations();
         StopConfirmations();
         Commands.CancelConnection();
     }
 
-    internal void End() => Commands.EndConnection();
+    internal void End()
+    {
+        Commands.InvalidateFrequencyReservations();
+        Commands.EndConnection();
+    }
 
     internal IOmniRigRadioBridge CreateOmniRigBridge() =>
         new OmniRigRadioBridge(Commands, _cat, new OmniRigRadioState(_state, _cat).GetSnapshot);
