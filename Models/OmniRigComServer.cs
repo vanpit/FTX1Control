@@ -15,20 +15,19 @@ public sealed class OmniRigComServer : IOmniRigX
     private bool _dialogVisible;
 
     public OmniRigComServer()
-        : this(new OmniRigStateCache(), new OmniRigCommandArbiter(),
+        : this(new OmniRigCommandArbiter(),
             null, OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver)
     {
     }
 
     public OmniRigComServer(
-        OmniRigStateCache cache,
         OmniRigCommandArbiter arbiter,
         IOmniRigRadioBridge? bridge,
         OmniRigRigProfile rig1Profile,
         OmniRigRigProfile rig2Profile)
     {
-        _rig1 = new OmniRigComRig(1, cache, arbiter, bridge, rig1Profile);
-        _rig2 = new OmniRigComRig(2, cache, arbiter, bridge, rig2Profile);
+        _rig1 = new OmniRigComRig(1, arbiter, bridge, rig1Profile);
+        _rig2 = new OmniRigComRig(2, arbiter, bridge, rig2Profile);
     }
 
     public int InterfaceVersion => 0x0101;
@@ -50,21 +49,21 @@ public sealed class OmniRigComServer : IOmniRigX
 public sealed class OmniRigComRig : IRigX
 {
     private readonly int _rigNumber;
-    private readonly OmniRigStateCache _cache;
     private readonly OmniRigCommandArbiter _arbiter;
     private readonly IOmniRigRadioBridge? _bridge;
     private readonly OmniRigRigProfile _profile;
     private readonly IPortBits _portBits = new OmniRigComPortBits();
+    private static readonly OmniRigRadioSnapshot NotConfigured = new(
+        OmniRigRigStatus.NotConfigured, false, 0, 0, false, OmniRigRigParam.VfoA,
+        OmniRigRigParam.Unknown, false, "Not configured", "FTX-1");
 
     public OmniRigComRig(
         int rigNumber,
-        OmniRigStateCache cache,
         OmniRigCommandArbiter arbiter,
         IOmniRigRadioBridge? bridge,
         OmniRigRigProfile profile)
     {
         _rigNumber = rigNumber;
-        _cache = cache;
         _arbiter = arbiter;
         _bridge = bridge;
         _profile = profile;
@@ -217,12 +216,12 @@ public sealed class OmniRigComRig : IRigX
         var snapshot = GetSnapshot();
         return snapshot.IsSplit
             ? (snapshot.Vfo == OmniRigRigParam.VfoB ? snapshot.MainFrequencyHz : snapshot.SubFrequencyHz)
-            : GetRxFrequency();
+            : (snapshot.Vfo == OmniRigRigParam.VfoB ? snapshot.SubFrequencyHz : snapshot.MainFrequencyHz);
     }
 
     public IPortBits PortBits => _portBits;
 
-    private OmniRigRadioSnapshot GetSnapshot() => _cache.Snapshot;
+    private OmniRigRadioSnapshot GetSnapshot() => _bridge?.GetSnapshot() ?? NotConfigured;
 
     private void SetFrequency(int vfo, int frequencyHz)
     {

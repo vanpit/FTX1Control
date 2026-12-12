@@ -686,7 +686,6 @@ public partial class MainViewModel : ViewModelBase
     private readonly OmniRigSettingsStore _omniRigSettingsStore;
     private LocalApiSettings _localApiSettings = new();
     private OmniRigSettings _omniRigSettings = new();
-    private readonly OmniRigStateCache _omniRigStateCache = new();
     private readonly OmniRigCommandArbiter _omniRigCommandArbiter = new();
     private readonly SemaphoreSlim _localApiLifecycle = new(1, 1);
     private LocalWebSocketServer? _localApiServer;
@@ -5027,10 +5026,12 @@ public partial class MainViewModel : ViewModelBase
         _ => null
     };
 
-    private void UpdateOmniRigCache()
+    private OmniRigRadioSnapshot CreateOmniRigSnapshot()
     {
-        var activeVfo = TransmitVfo is 1 ? OmniRigRigParam.VfoB : OmniRigRigParam.VfoA;
-        var activeModeCode = TransmitVfo == 1 ? _subModeCode : _mainModeCode;
+        var transmitVfo = TransmitVfo;
+        var activeVfo = transmitVfo is 1 ? OmniRigRigParam.VfoB : OmniRigRigParam.VfoA;
+        var tuning = _radioTuningState.Snapshot;
+        var activeModeCode = transmitVfo == 1 ? tuning.SubModeCode : tuning.MainModeCode;
         var mode = activeModeCode switch
         {
             '1' or 'A' => OmniRigRigParam.CwUpper,
@@ -5043,19 +5044,19 @@ public partial class MainViewModel : ViewModelBase
             '8' or '9' or 'H' or 'I' => OmniRigRigParam.Fm,
             _ => OmniRigRigParam.Unknown
         };
-        _omniRigStateCache.Update(new OmniRigRadioSnapshot(
+        return new OmniRigRadioSnapshot(
             IsConnected
                 ? (OmniRigRigStatus)(_cat.IsPortOpen ? 4 : 3)
                 : OmniRigRigStatus.NotResponding,
             IsConnected,
-            _mainFrequencyHz ?? 0,
-            _subFrequencyHz ?? 0,
+            tuning.MainFrequencyHz ?? 0,
+            tuning.SubFrequencyHz ?? 0,
             _isSplit,
             activeVfo,
             mode,
             IsTransmitting,
             IsConnected ? "Online" : "Not responding",
-            "Yaesu FTX-1"));
+            "Yaesu FTX-1");
     }
 
     private void ApplyFuncKnobFromRadio(int functionCode)
@@ -5234,7 +5235,6 @@ public partial class MainViewModel : ViewModelBase
                 && !_powerOffRequested)
             {
                 ApplyAutoInformation(message);
-                UpdateOmniRigCache();
             }
             else
             {
@@ -9553,8 +9553,7 @@ public partial class MainViewModel : ViewModelBase
     {
         public OmniRigRadioSnapshot GetSnapshot()
         {
-            owner.UpdateOmniRigCache();
-            return owner._omniRigStateCache.Snapshot;
+            return owner.CreateOmniRigSnapshot();
         }
 
         public bool SetFrequency(int vfo, int frequencyHz)
@@ -9626,7 +9625,6 @@ public partial class MainViewModel : ViewModelBase
                 return false;
             try
             {
-                owner.UpdateOmniRigCache();
                 var frequency = vfo == 0 ? owner._mainFrequencyHz ?? 0 : owner._subFrequencyHz ?? 0;
                 owner.RunCatAsync(() => owner._cat.SetFrequencyAndMode(vfo, frequency, code))
                     .GetAwaiter().GetResult();

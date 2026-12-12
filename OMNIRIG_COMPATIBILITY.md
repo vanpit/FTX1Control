@@ -25,7 +25,7 @@ previous registration code could not reliably undo its modifications.
   original TLB. No original implementation or TLB is distributed here.
 - Unit tests in `Tests/OmniRigChecks` check selected managed attributes, four
   enum values, managed and in-process COM wrapper identity, selected native
-  `IRigX` vtable calls and `VARIANT_BOOL` results, a cache assignment, an
+  `IRigX` vtable calls and `VARIANT_BOOL` results, bridge-backed state reads, an
   arbiter example and registration guards. With `--reference-tlb`, the x64
   checks also compare the managed declarations of all four interfaces and both
   enums against the supplied library: DISPIDs, parameter and return types,
@@ -74,13 +74,15 @@ logic. The serialized operation scheduler is extracted into
 `CatOperationScheduler`, reusing the existing gate, connection cancellation
 and timeout handling; it accepts a diagnostic source but does not authenticate
 or identify a COM client. `IRadioApiController` delegates back to the view
-model and its Avalonia dispatcher. The OmniRig snapshot is a separate cache
-updated only on some AI frames; it can be stale or uninitialized. The current
-bridge is private to the view model and synchronous, and is not published by a
-COM class factory. The parameterless COM object creates yet another independent
-cache and has no bridge. The prototype therefore has no authoritative,
-GUI-independent state or shared control entry point. There is no second CAT
-session in this prototype; that does not make the caches correct.
+model and its Avalonia dispatcher. The OmniRig rig reads snapshots from its
+injected bridge instead of maintaining a separate cache. The existing bridge
+builds those snapshots from the view model and the shared tuning state; a
+parameterless COM object has no bridge and reports not configured. This bridge
+is private to the view model, synchronous and not published by a COM class
+factory. Snapshot coherence for the remaining view-model fields and
+cross-thread access are not established. The prototype therefore still has no
+complete GUI-independent state or shared control entry point. There is no
+second CAT session.
 
 Before feature integration: extract a radio state authority with explicit
 unknown/stale/confirmed values and connection lifetime; complete the
@@ -108,7 +110,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IOmniRigX.DialogVisible (5) | D, U | Prototype stores a boolean; reference shows/hides its window and notifies clients. |
 | IRigX.RigType, ReadableParams, WriteableParams (1–3) | D, U, P | `RigType` was read through the test host; the name and masks are hard-coded, capabilities are not verified and advertise unsupported writes. |
 | IRigX.IsParamReadable, IsParamWriteable (4, 5) | D | Prototype applies masks; selected `IsParamReadable` in-process vtable calls verify `VARIANT_BOOL` results, but FTX-1 capability masks are not established. |
-| IRigX.Status, StatusStr (6, 7) | D, U for Status | Cache may be stale; strings and disabled handling differ from reference. |
+| IRigX.Status, StatusStr (6, 7) | D, U for Status | Depends on the bridge snapshot; freshness, strings and disabled handling differ from or are not verified against the reference. |
 | IRigX.Freq, FreqA, FreqB (8–10) | D, U, P | `Freq` and `FreqB` reads and `FreqA` writes were tested through the test host and simulated bridge; radio mappings remain unverified and `Freq` writes MAIN regardless of selected VFO. Writes can silently fail. |
 | IRigX.RitOffset, Pitch (11, 12) | D | Prototype returns zero and ignores writes; reference delegates to radio state. |
 | IRigX.Vfo, Split (13, 14) | D, U | Prototype lacks full VFO variants and reference fallback rules; mappings need hardware verification. |

@@ -39,6 +39,7 @@ internal static class Program
             typeof(OmniRigComServer).GetCustomAttribute<ComVisibleAttribute>()?.Value, false);
         var firstServer = new OmniRigComServer();
         var secondServer = new OmniRigComServer();
+        Check("Unconfigured prototype status", firstServer.Rig1.Status, OmniRigRigStatus.NotConfigured);
         Check("Rig1 wrapper is stable", ReferenceEquals(firstServer.Rig1, firstServer.Rig1), true);
         Check("Rig2 wrapper is stable", ReferenceEquals(firstServer.Rig2, firstServer.Rig2), true);
         Check("Rig wrappers are distinct", ReferenceEquals(firstServer.Rig1, firstServer.Rig2), false);
@@ -75,14 +76,26 @@ internal static class Program
         Check("TX mask", (int)OmniRigRigParam.Tx, 0x00400000);
         Check("FM mask", (int)OmniRigRigParam.Fm, 0x40000000);
 
-        var cache = new OmniRigStateCache();
         var snapshot = new OmniRigRadioSnapshot(
             OmniRigRigStatus.Online, true, 14_250_000, 14_100_000,
             true, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false,
             "Online", "FTX-1");
-        cache.Update(snapshot);
-        Check("Cache snapshot", cache.Snapshot.MainFrequencyHz, 14_250_000);
-        CheckRigVtable(cache);
+        var bridge = new TestPrototypeRoot.TestRadioBridge(snapshot);
+        var liveRig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+            OmniRigRigProfile.FullTransceiver);
+        Check("Bridge snapshot frequency", liveRig.FreqA, 14_250_000);
+        bridge.SetFrequency(0, 14_260_000);
+        Check("Changed bridge snapshot frequency", liveRig.FreqA, 14_260_000);
+        Check("Split TX frequency", liveRig.GetTxFrequency(), 14_100_000);
+        var simplexBridge = new TestPrototypeRoot.TestRadioBridge(snapshot with
+        {
+            IsSplit = false,
+            Vfo = OmniRigRigParam.VfoB
+        });
+        var simplexRig = new OmniRigComRig(1, new OmniRigCommandArbiter(), simplexBridge,
+            OmniRigRigProfile.FullTransceiver);
+        Check("Simplex TX frequency on VFO B", simplexRig.GetTxFrequency(), 14_100_000);
+        CheckRigVtable(bridge);
 
         var arbiter = new OmniRigCommandArbiter
         {
@@ -113,9 +126,9 @@ internal static class Program
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetParameterFlag(IntPtr instance, int parameter, IntPtr value);
 
-    private static void CheckRigVtable(OmniRigStateCache cache)
+    private static void CheckRigVtable(IOmniRigRadioBridge bridge)
     {
-        var rig = new OmniRigComRig(1, cache, new OmniRigCommandArbiter(), null,
+        var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
             OmniRigRigProfile.FullTransceiver);
         var pointer = Marshal.GetComInterfaceForObject(rig, typeof(IRigX));
         var flag = Marshal.AllocHGlobal(sizeof(int));
@@ -126,7 +139,7 @@ internal static class Program
                 Marshal.ReadIntPtr(vtable, (7 + 7) * IntPtr.Size));
             int frequency;
             Check("IRigX Freq vtable HRESULT", getFrequency(pointer, out frequency), 0);
-            Check("IRigX Freq vtable value", frequency, 14_250_000);
+            Check("IRigX Freq vtable value", frequency, 14_260_000);
 
             var isReadable = Marshal.GetDelegateForFunctionPointer<GetParameterFlag>(
                 Marshal.ReadIntPtr(vtable, (7 + 3) * IntPtr.Size));

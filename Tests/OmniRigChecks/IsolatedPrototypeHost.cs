@@ -23,18 +23,17 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
 
     public TestPrototypeRoot()
     {
-        var state = new OmniRigStateCache();
-        state.Update(new OmniRigRadioSnapshot(OmniRigRigStatus.Online, true, 14_250_000, 14_100_000,
+        _bridge = new TestRadioBridge(new OmniRigRadioSnapshot(OmniRigRigStatus.Online, true, 14_250_000, 14_100_000,
             true, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false, "Online", "FTX-1"));
-        _bridge = new TestRadioBridge(state);
-        _server = new OmniRigComServer(state, new OmniRigCommandArbiter(), _bridge,
+        _server = new OmniRigComServer(new OmniRigCommandArbiter(), _bridge,
             OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
     }
 
-    internal sealed class TestRadioBridge(OmniRigStateCache state) : IOmniRigRadioBridge
+    internal sealed class TestRadioBridge(OmniRigRadioSnapshot initialState) : IOmniRigRadioBridge
     {
         private readonly object _sync = new();
         private string _lastCommandSecurity = "not called";
+        private OmniRigRadioSnapshot _snapshot = initialState;
 
         [DllImport("ole32.dll")]
         private static extern int CoGetCallContext(ref Guid iid, out IntPtr context);
@@ -47,7 +46,10 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
             get { lock (_sync) return _lastCommandSecurity; }
         }
 
-        public OmniRigRadioSnapshot GetSnapshot() => state.Snapshot;
+        public OmniRigRadioSnapshot GetSnapshot()
+        {
+            lock (_sync) return _snapshot;
+        }
 
         public bool SetFrequency(int vfo, int frequencyHz)
         {
@@ -57,15 +59,15 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
             var blanketResult = CoQueryClientBlanket(out var service, IntPtr.Zero, IntPtr.Zero,
                 out var level, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
             lock (_sync)
-                _lastCommandSecurity = $"{contextResult:X8}/{blanketResult:X8}/{service}/{level}";
-
-            var snapshot = state.Snapshot;
-            state.Update(vfo switch
             {
-                0 => snapshot with { MainFrequencyHz = frequencyHz },
-                1 => snapshot with { SubFrequencyHz = frequencyHz },
-                _ => throw new ArgumentOutOfRangeException(nameof(vfo))
-            });
+                _lastCommandSecurity = $"{contextResult:X8}/{blanketResult:X8}/{service}/{level}";
+                _snapshot = vfo switch
+                {
+                    0 => _snapshot with { MainFrequencyHz = frequencyHz },
+                    1 => _snapshot with { SubFrequencyHz = frequencyHz },
+                    _ => throw new ArgumentOutOfRangeException(nameof(vfo))
+                };
+            }
             return true;
         }
 

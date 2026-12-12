@@ -87,11 +87,23 @@ if (args.Contains("--radio-tuning-state-only"))
         Assert(Value(initial, "MainFrequencyHz") is null && Value(initial, "MainModeCode") is null,
             "A previously captured tuning snapshot changed.");
 
+        var bridgeType = type.GetNestedType("MainViewModelOmniRigBridge", BindingFlags.NonPublic)!;
+        var bridge = (IOmniRigRadioBridge)Activator.CreateInstance(bridgeType,
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new object[] { model }, null)!;
+        var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+            OmniRigRigProfile.FullTransceiver);
+        Assert(rig.FreqA == 14_074_000 && rig.FreqB == 7_100_000,
+            "The OmniRig bridge did not read the shared tuning state.");
+        updateFrequency.Invoke(model, new object[] { 0, 14_075_000 });
+        Assert(rig.FreqA == 14_075_000, "The OmniRig bridge returned stale tuning data.");
+
         type.GetMethod("ClearRadioReadings", PrivateInstance)!.Invoke(model, null);
         var cleared = Snapshot();
         Assert(Value(cleared, "MainFrequencyHz") is null && Value(cleared, "SubFrequencyHz") is null
             && Value(cleared, "MainModeCode") is null && Value(cleared, "SubModeCode") is null,
             "Disconnect did not clear the shared tuning state.");
+        Assert(rig.FreqA == 0 && rig.FreqB == 0,
+            "The OmniRig bridge retained tuning data after the radio state was cleared.");
 
         var concurrentState = Activator.CreateInstance(stateType, nonPublic: true)!;
         var mainProperty = stateType.GetProperty("MainFrequencyHz", PrivateInstance)!;
