@@ -142,11 +142,11 @@ internal sealed class RadioTuningState
         }
     }
 
-    internal void BeginRadioConfirmations(object connection, bool isTransmitting, int transmitVfo,
+    internal void BeginRadioConfirmations(object connection, bool? isTransmitting, int? transmitVfo,
         int? mainFrequencyHz, int? subFrequencyHz, char? mainModeCode, char? subModeCode)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        if (transmitVfo is not (0 or 1))
+        if (transmitVfo is not (null or 0 or 1))
             throw new ArgumentOutOfRangeException(nameof(transmitVfo));
         lock (_sync)
         {

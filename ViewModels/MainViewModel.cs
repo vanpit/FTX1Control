@@ -3833,6 +3833,9 @@ public partial class MainViewModel : ViewModelBase
                     var baudRate = int.Parse(SelectedBaudRate);
                     using var diagnosticOperation = _cat.Diagnostics.BeginOperation(
                         $"ConnectAsync attempt {attempt}", 0, DateTimeOffset.UtcNow, 0);
+                    var commandConnection = _radioCommandService.BeginConnection();
+                    _radioTuningState.BeginRadioConfirmations(commandConnection, null, null, null, null, null, null);
+                    _cat.RadioStateFrameReceived += OnRadioStateFrameReceived;
                     var connectionReadings = await Task.Run(() =>
                     {
                         _cat.Connect(portName, baudRate);
@@ -3949,13 +3952,6 @@ public partial class MainViewModel : ViewModelBase
                     _mainFilterState = connectionReadings.mainFilterState;
                     _subFilterState = connectionReadings.subFilterState;
                     MicrophoneGainLevel = connectionReadings.microphoneGainLevel;
-                    var commandConnection = _radioCommandService.BeginConnection();
-                    _radioTuningState.BeginRadioConfirmations(commandConnection,
-                        connectionReadings.readings.IsTransmitting, connectionReadings.transmitVfo,
-                        connectionReadings.readings.MainFrequencyHz, connectionReadings.readings.SubFrequencyHz,
-                        char.ToUpperInvariant(connectionReadings.vfoModes.Main),
-                        char.ToUpperInvariant(connectionReadings.vfoModes.Sub));
-                    _cat.RadioStateFrameReceived += OnRadioStateFrameReceived;
                     _cat.AutoInformationReceived += OnAutoInformationReceived;
                     _cat.TransmitMeterReceived += OnTransmitMeterReceived;
                     _cat.AutoInformationError += OnAutoInformationError;

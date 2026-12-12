@@ -141,9 +141,10 @@ frequency and mode for each side. Encoder writes without readback and mode
 writes without mode readback preserve the existing optimistic GUI value but do
 not replace the confirmed value exposed by the prototype OmniRig snapshot;
 subsequent accepted CAT/AI updates replace it, and disconnect clears it.
-Initial connection readings are still collected and supplied by the view
-model before receive-path confirmation begins; the startup snapshot therefore
-remains dependent on the existing connection initialization sequence.
+Confirmation begins with unknown values before the CAT port opens, so startup
+query responses and later frames update the same state in wire order. The
+view model still performs the startup queries and applies their results to the
+GUI. A simulated CAT test covers newer frames arriving alongside query replies.
 The retained confirmation may be stale while another change is pending; there
 is no general freshness or requested-command tracking yet. Individual updates
 and snapshots are synchronized, but a sequence of radio frames is not an

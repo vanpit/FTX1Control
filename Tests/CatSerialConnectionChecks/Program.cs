@@ -26,6 +26,47 @@ static byte[][] NonAlertWrites(SerialPort port)
     return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
 }
 
+if (args.Contains("--radio-startup-confirmation-only"))
+{
+    using var connection = new CatSerialConnection(new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path));
+    var state = new RadioTuningState();
+    var confirmation = new RadioStateConfirmation(state);
+    var session = new object();
+    state.BeginRadioConfirmations(session, null, null, null, null, null, null);
+    connection.RadioStateFrameReceived += message => confirmation.ProcessFrame(session, message);
+    connection.Connect("COM1", 4800);
+    var port = SerialPort.Last;
+    port.AfterWrite = frame =>
+    {
+        var response = frame switch
+        {
+            "RI0;" => "RI00000000;TX1;",
+            "FA;" => "FA014074000;FA014075000;",
+            "FB;" => "FB007100000;",
+            "FT;" => "FT0;FT1;",
+            "MD0;" => "MD02;MD03;",
+            "MD1;" => "MD17;",
+            _ => throw new InvalidOperationException($"Unexpected startup command: {frame}")
+        };
+        _ = port.Inject(response);
+    };
+    var readings = await Task.Run(connection.ReadRadioState);
+    var transmitVfo = await Task.Run(connection.ReadTransmitVfo);
+    var modes = await Task.Run(connection.ReadVfoModes);
+    var snapshot = state.Snapshot;
+    Assert(readings.MainFrequencyHz == 14_074_000 && !readings.IsTransmitting && transmitVfo == 0 && modes.Main == '2',
+        "Startup readback did not return the initial query responses.");
+    Assert(snapshot.ConfirmedMainFrequencyHz == 14_075_000 && snapshot.ConfirmedSubFrequencyHz == 7_100_000
+        && snapshot.ConfirmedTransmitVfo == 1 && snapshot.ConfirmedIsTransmitting == true
+        && snapshot.ConfirmedMainModeCode == '3' && snapshot.ConfirmedSubModeCode == '7',
+        "Newer startup CAT frames did not win over earlier query responses.");
+    state.EndRadioConfirmations(session);
+    Assert(state.Snapshot.ConfirmedMainFrequencyHz is null && state.Snapshot.ConfirmedTransmitVfo is null,
+        "Startup confirmation state survived disconnect.");
+    Console.WriteLine("Radio startup confirmation ordering checks passed.");
+    return;
+}
+
 if (args.Contains("--radio-state-frames-only"))
 {
     using var connection = new CatSerialConnection(new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path));
