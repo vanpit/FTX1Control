@@ -259,6 +259,24 @@ public partial class MainViewModel : ViewModelBase
     private bool _sdrSsbDetectionEnabled;
 
     [ObservableProperty]
+    private bool _ssbDetectionListEnabled = true;
+
+    [ObservableProperty]
+    private int _ssbDetectionOsdSortOrderIndex;
+
+    [ObservableProperty]
+    private bool _ssbDetectionOsdLimitEnabled;
+
+    [ObservableProperty]
+    private int _ssbDetectionOsdMaximumItems = 10;
+
+    [ObservableProperty]
+    private int _ssbDetectionOsdBandPlanFilterIndex;
+
+    [ObservableProperty]
+    private bool _ssbDetectionOsdHamBandsOnly = true;
+
+    [ObservableProperty]
     private bool _sdrSsbAdjacentEmissionDetectionEnabled;
 
     [ObservableProperty]
@@ -1553,6 +1571,7 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             _encoderTuningSettings = _encoderTuningSettingsStore.Load();
+            _isAlwaysOnTop = _encoderTuningSettings.IsAlwaysOnTop;
             _encoderResolutionDivider = _encoderTuningSettings.ResolutionDivider;
             _tuningEncoderDivider = _encoderTuningSettings.TuningResolutionDivider;
             _encoderCatSendIntervalMilliseconds = _encoderTuningSettings.CatTuningIntervalMilliseconds;
@@ -1563,6 +1582,12 @@ public partial class MainViewModel : ViewModelBase
             _disableEncoderTuningForDataU = _encoderTuningSettings.DisableEncoderTuningForDataU;
             _encoderOsdEnabled = _encoderTuningSettings.EncoderOsdEnabled;
             _tuningSpectrumEnabled = _encoderTuningSettings.TuningSpectrumEnabled;
+            _ssbDetectionListEnabled = _encoderTuningSettings.SsbDetectionListEnabled;
+            _ssbDetectionOsdSortOrderIndex = (int)_encoderTuningSettings.SsbDetectionOsdSortOrder;
+            _ssbDetectionOsdLimitEnabled = _encoderTuningSettings.SsbDetectionOsdLimitEnabled;
+            _ssbDetectionOsdMaximumItems = _encoderTuningSettings.SsbDetectionOsdMaximumItems;
+            _ssbDetectionOsdBandPlanFilterIndex = (int)_encoderTuningSettings.SsbDetectionOsdBandPlanFilter;
+            _ssbDetectionOsdHamBandsOnly = _encoderTuningSettings.SsbDetectionOsdHamBandsOnly;
             _tuningOsdShortcutModifiers = _encoderTuningSettings.TuningOsdShortcutModifiers;
             _audioInputDeviceId = _encoderTuningSettings.AudioInputDeviceId;
             _audioChannel = _encoderTuningSettings.AudioChannel;
@@ -1924,6 +1949,85 @@ public partial class MainViewModel : ViewModelBase
         var settings = _encoderTuningSettings with { TuningSpectrumEnabled = value };
         _encoderTuningSettings = settings;
         SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnSsbDetectionListEnabledChanged(bool value)
+    {
+        var settings = _encoderTuningSettings with { SsbDetectionListEnabled = value };
+        _encoderTuningSettings = settings;
+        try
+        {
+            _encoderTuningSettingsStore.Save(settings);
+            EncoderTuningSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save SSB detection list setting: {exception}");
+            EncoderTuningSettingsError = $"Nie można zapisać ustawienia listy detekcji SSB: {exception.Message}";
+        }
+    }
+
+    partial void OnSsbDetectionOsdSortOrderIndexChanged(int value)
+    {
+        if (value is < 0 or > 1)
+        {
+            _ssbDetectionOsdSortOrderIndex = (int)_encoderTuningSettings.SsbDetectionOsdSortOrder;
+            OnPropertyChanged(nameof(SsbDetectionOsdSortOrderIndex));
+            EncoderTuningSettingsError = "Nieprawidłowa kolejność sortowania listy detekcji SSB.";
+            return;
+        }
+        SaveSsbDetectionOsdSettings();
+    }
+
+    partial void OnSsbDetectionOsdLimitEnabledChanged(bool value) =>
+        SaveSsbDetectionOsdSettings();
+
+    partial void OnSsbDetectionOsdMaximumItemsChanged(int value)
+    {
+        if (value is < 1 or > 100)
+        {
+            SsbDetectionOsdMaximumItems = Math.Clamp(value, 1, 100);
+            return;
+        }
+        SaveSsbDetectionOsdSettings();
+    }
+
+    partial void OnSsbDetectionOsdBandPlanFilterIndexChanged(int value)
+    {
+        if (value is < 0 or > 2)
+        {
+            _ssbDetectionOsdBandPlanFilterIndex = (int)_encoderTuningSettings.SsbDetectionOsdBandPlanFilter;
+            OnPropertyChanged(nameof(SsbDetectionOsdBandPlanFilterIndex));
+            EncoderTuningSettingsError = "Nieprawidłowy poziom filtrowania bandplanu listy detekcji SSB.";
+            return;
+        }
+        SaveSsbDetectionOsdSettings();
+    }
+
+    partial void OnSsbDetectionOsdHamBandsOnlyChanged(bool value) =>
+        SaveSsbDetectionOsdSettings();
+
+    private void SaveSsbDetectionOsdSettings()
+    {
+        var settings = _encoderTuningSettings with
+        {
+            SsbDetectionOsdSortOrder = (SsbDetectionOsdSortOrder)SsbDetectionOsdSortOrderIndex,
+            SsbDetectionOsdLimitEnabled = SsbDetectionOsdLimitEnabled,
+            SsbDetectionOsdMaximumItems = SsbDetectionOsdMaximumItems,
+            SsbDetectionOsdBandPlanFilter = (SsbDetectionBandPlanFilter)SsbDetectionOsdBandPlanFilterIndex,
+            SsbDetectionOsdHamBandsOnly = SsbDetectionOsdHamBandsOnly
+        };
+        _encoderTuningSettings = settings;
+        try
+        {
+            _encoderTuningSettingsStore.Save(settings);
+            EncoderTuningSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save SSB detection list presentation settings: {exception}");
+            EncoderTuningSettingsError = $"Nie można zapisać ustawień listy detekcji SSB: {exception.Message}";
+        }
     }
 
     partial void OnSdrSpectrumEnabledChanged(bool value) => SaveSdrSpectrumSettings();
@@ -2739,6 +2843,24 @@ public partial class MainViewModel : ViewModelBase
         {
             Trace.TraceError($"Unable to save the close-after-power-off setting: {exception}");
             CloseAfterPowerOffSettingsError = $"Nie można zapisać ustawienia zamykania po wyłączeniu FTX-1: {exception.Message}";
+        }
+    }
+
+    partial void OnIsAlwaysOnTopChanged(bool value)
+    {
+        var settings = _encoderTuningSettings with { IsAlwaysOnTop = value };
+        _encoderTuningSettings = settings;
+        try
+        {
+            _encoderTuningSettingsStore.Save(settings);
+            EncoderTuningSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save the always-on-top setting: {exception}");
+            EncoderTuningSettingsError = LanguageService.IsEnglish
+                ? $"Unable to save the always-on-top setting: {exception.Message}"
+                : $"Nie można zapisać ustawienia „Zawsze na wierzchu”: {exception.Message}";
         }
     }
 
@@ -6675,6 +6797,19 @@ public partial class MainViewModel : ViewModelBase
 
     public Task SetFrequencyFromUserAsync(int vfo, int frequencyHz) =>
         QueueFrequencyChange(vfo, frequencyHz);
+
+    internal bool TryTuneSsbDetectionFrequency(long frequencyHz, char modeCode)
+    {
+        if (frequencyHz is < 0 or > 999_999_999 || modeCode is not ('1' or '2')
+            || IsTransmitting || !SdrSpectrumEnabled || !SdrSsbDetectionEnabled
+            || GetReceiveModeCode() != modeCode || TransmitVfo is not int vfo
+            || !CanTuneEncoderVfo(vfo))
+            return false;
+        if (GetRequestedFrequency(vfo) == frequencyHz)
+            return true;
+        _ = QueueFrequencyChange(vfo, (int)frequencyHz);
+        return true;
+    }
 
     private Task QueueFrequencyChange(int vfo, int frequencyHz, char? modeCode = null, bool isEncoder = false,
         PinnedFrequencyViewModel? pinnedFrequency = null)

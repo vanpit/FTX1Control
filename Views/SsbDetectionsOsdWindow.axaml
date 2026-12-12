@@ -1,0 +1,42 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="FTX1Control.Views.SsbDetectionsOsdWindow"
+        Width="176" Height="244"
+        CanResize="False" WindowDecorations="None"
+        ShowInTaskbar="False" ShowActivated="False" Topmost="True"
+        Background="Transparent" TransparencyLevelHint="Transparent"
+        WindowStartupLocation="Manual" Focusable="False">
+    <Window.Styles>
+        <Style Selector="Button.ssb-detection-row">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="5,2" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="CornerRadius" Value="5" />
+        </Style>
+        <Style Selector="Button.ssb-detection-row:pointerover">
+            <Setter Property="Background" Value="#354A718F" />
+        </Style>
+        <Style Selector="Button.ssb-detection-row:pressed">
+            <Setter Property="Background" Value="#554A718F" />
+        </Style>
+    </Window.Styles>
+    <Border Background="#F2161D25" BorderBrush="#73879B" BorderThickness="1" CornerRadius="16"
+            Padding="12,10">
+        <Grid RowDefinitions="28,*">
+            <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
+                <TextBlock x:Name="HeaderText" Text="SSB" FontSize="13" FontWeight="Bold"
+                           Foreground="#8ECFF5" VerticalAlignment="Center" />
+                <TextBlock Grid.Column="1" Text="MHz" FontSize="10" FontWeight="SemiBold"
+                           Foreground="#A1B2C5" VerticalAlignment="Center" />
+                <TextBlock x:Name="CountText" Grid.Column="2" FontSize="12" FontWeight="Bold"
+                           Foreground="#F5F8FC" VerticalAlignment="Center" />
+            </Grid>
+            <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="RowsPanel" Spacing="1" />
+            </ScrollViewer>
+        </Grid>
+    </Border>
+</Window>

@@ -7,6 +7,52 @@ optional contextual adjacent-emission classification, candidate NMS/separation,
 carrier stabilization, and optional time-frequency classification. Classification
 does not change radio RF gain.
 
+## Detection list OSD
+
+The adjacent detection list is presentation-only. It uses the current accepted
+detector results, retains their original values, and does not change classifier,
+waterfall markers, diagnostics, or SSB SEEK. It can sort by frequency ascending
+or by `SignalToNoiseDb` descending. Optional limiting first selects the strongest
+results and only then applies the selected display order. Invalid SNR values rank
+as weakest; frequency breaks ties. Signal-strength ordering uses a 1.5 dB
+presentation hysteresis to reduce row movement.
+
+The optional IARU Region 1 filter uses locally stored frequency segments. The
+source is the official HF band plan PDF, effective 16 October 2020:
+[IARU Region 1 HF band plan](https://www.iaru-r1.org/wp-content/uploads/2021/06/hf_r1_bandplan.pdf).
+The adjacent **Restrict detections to amateur radio bands (HAM)** option is
+enabled by default. It checks each result's final tuning frequency against
+locally stored, half-open Region 1 ranges:
+135.7–137.8 kHz, 472–479 kHz, 1.810–2.000 MHz, 3.500–3.800 MHz,
+5.3515–5.3665 MHz, 7.000–7.200 MHz, 10.100–10.150 MHz, 14.000–14.350 MHz,
+18.068–18.168 MHz, 21.000–21.450 MHz, 24.890–24.990 MHz, 28.000–29.700 MHz,
+50–54 MHz, 70–70.5 MHz, 144–146 MHz and 430–440 MHz. The application currently
+supports tuning below 1 GHz, so higher amateur bands are outside this filter.
+
+The official [IARU Region 1 VHF-and-up band-planning page](https://www.iaru-r1.org/about-us/committees-and-working-groups/vhf-uhf-shf-committee-c5/vhf-up-bandplanning/)
+identifies the current Region 1 plans for 50, 70 and 144 MHz and links the UHF
+plan; it was updated on 19 September 2026 and references the [VHF Handbook
+10.03](https://www.iaru-r1.org/wp-content/uploads/2026/02/VHF_Handbook_V10_03_final.pdf).
+The UHF plan page warns that its 432 MHz detail still refers to an older handbook.
+The 60 m band-plan source is the [HF plan PDF](https://www.iaru-r1.org/wp-content/uploads/2021/06/hf_r1_bandplan.pdf),
+effective 16 October 2020.
+
+These are Region 1 reference envelopes, not guarantees of a national allocation
+or permission to transmit. In particular, access to 60 m is nationally
+regulated, 4 m availability varies by country, and the 50–54 MHz allocation is
+not uniform. The HAM option is independent of the DIGI-segment filter; neither
+filter changes detector results, waterfall markers, diagnostics, or SSB SEEK.
+
+The separate DIGI filter uses local segments from the same HF plan. It excludes
+explicitly non-SSB segments, then optionally narrow-band digital segments and
+digital-preferred segments. An emission is excluded only when excluded segments
+cover at least half of its estimated occupied spectrum; overlapping segments
+are combined as a union. The interval boundaries refer to emitted spectrum, not
+the suppressed carrier. When detector band edges are unavailable, the estimate
+uses the carrier, bandwidth (or a 2700 Hz fallback), and USB/LSB direction. This
+is an operator convenience filter, not evidence of the signal's modulation.
+No band-plan data is downloaded at runtime.
+
 ## Classification parameters
 
 - **Sensitivity** relaxes edge, signal-to-noise, asymmetry, leakage and match

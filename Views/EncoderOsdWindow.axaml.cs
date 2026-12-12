@@ -32,15 +32,26 @@ internal sealed partial class EncoderOsdWindow : Window
     private const double TuningModeFontSize = 22;
     private const double MinimumTuningModeFontSize = 8;
     private const double TuningModeTextSafetyMargin = 8;
+    internal const double AdjacentOsdGap = 8;
+    private const double DefaultTuningFrameWidth = 820;
+    private const double MinimumAdjacentWidth = 80;
     private const int GwlExStyle = -20;
-    private const long WsExTransparent = 0x20;
+    internal const long WsExTransparentStyle = 0x20;
+    private const long WsExTransparent = WsExTransparentStyle;
     private const long WsExToolWindow = 0x80;
     private const long WsExAppWindow = 0x40000;
     private const long WsExLayered = 0x80000;
     private const long WsExNoActivate = 0x08000000;
     private IntPtr _styledHandle;
     private bool _cursorUnavailable;
+    private bool _interactionRegionHovered;
+    private PixelRect? _adjacentWindowBounds;
+    private double _adjacentWindowWidth;
+    private double _tuningFrameWidth = DefaultTuningFrameWidth;
     private readonly DispatcherTimer _diagnosticPointerTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
+    internal event Action<bool>? InteractionRegionChanged;
+    internal event Action? GeometryChanged;
+    internal double AdjacentWindowWidth => _adjacentWindowWidth;
 
     public EncoderOsdWindow()
     {
@@ -54,6 +65,8 @@ internal sealed partial class EncoderOsdWindow : Window
         {
             if (e.Property == IsVisibleProperty)
                 UpdateDiagnosticInteractivity();
+            if (e.Property == WidthProperty || e.Property == HeightProperty)
+                GeometryChanged?.Invoke();
         };
         TuningContent.PropertyChanged += (_, e) =>
         {
@@ -70,6 +83,7 @@ internal sealed partial class EncoderOsdWindow : Window
         {
             _diagnosticPointerTimer.Stop();
             SsbDiagnostics.CloseTooltip();
+            SetInteractionRegionHovered(false);
         };
         TuningHeader.SizeChanged += (_, _) => FitTuningModeText();
         try
@@ -89,6 +103,86 @@ internal sealed partial class EncoderOsdWindow : Window
     internal static bool ShouldEnableDiagnosticInteraction(bool visible, bool tuning, bool diagnostic,
         bool interactiveLayers) => visible && tuning && diagnostic && interactiveLayers;
 
+    internal static PixelPoint CalculateAdjacentPosition(PixelPoint tuningPosition, double tuningWidth,
+        double scale, double gapDip) =>
+        new(tuningPosition.X + (int)Math.Round((tuningWidth + gapDip) * scale), tuningPosition.Y);
+
+    internal static PixelPoint CalculateTuningGroupPosition(PixelRect workingArea, double scale,
+        double tuningWidth, double height, double adjacentWidth, double gapDip)
+    {
+        var position = CalculatePosition(workingArea, scale, tuningWidth, height);
+        if (adjacentWidth <= 0)
+            return position;
+        var totalWidth = (int)Math.Ceiling((tuningWidth + gapDip + adjacentWidth) * scale);
+        var x = workingArea.X + (int)Math.Round((workingArea.Width - totalWidth) / 2d);
+        x = Math.Clamp(x, workingArea.X, Math.Max(workingArea.X, workingArea.Right - totalWidth));
+        return new PixelPoint(x, position.Y);
+    }
+
+    internal static (double TuningWidth, double AdjacentWidth) CalculateTuningGroupWidths(
+        double availableWidth, double preferredAdjacentWidth, double gapDip, double preferredTuningWidth)
+    {
+        var adjacentWidth = Math.Min(preferredAdjacentWidth,
+            Math.Max(MinimumAdjacentWidth, availableWidth - preferredTuningWidth - gapDip));
+        var tuningWidth = Math.Max(1, Math.Min(preferredTuningWidth,
+            availableWidth - adjacentWidth - gapDip));
+        return (tuningWidth, adjacentWidth);
+    }
+
+    internal void SetAdjacentWindowBounds(PixelRect? bounds)
+    {
+        _adjacentWindowBounds = bounds;
+        if (IsPointerMonitoringEnabled)
+            UpdateDiagnosticPointer();
+    }
+
+    internal void SetAdjacentWindowWidth(double width)
+    {
+        var previousWidth = _adjacentWindowWidth;
+        var previousFrameWidth = _tuningFrameWidth;
+        if (width <= 0)
+        {
+            _adjacentWindowWidth = 0;
+            _tuningFrameWidth = DefaultTuningFrameWidth;
+        }
+        else
+        {
+            var screen = Screens.Primary
+                ?? throw new InvalidOperationException("No primary screen is available for the encoder OSD.");
+            var availableWidth = screen.WorkingArea.Width / screen.Scaling;
+            (_tuningFrameWidth, _adjacentWindowWidth) = CalculateTuningGroupWidths(
+                availableWidth, width, AdjacentOsdGap, DefaultTuningFrameWidth);
+        }
+
+        if (previousWidth == _adjacentWindowWidth && previousFrameWidth == _tuningFrameWidth)
+            return;
+        if (TuningContent.IsVisible && Width != _tuningFrameWidth)
+            Width = _tuningFrameWidth;
+        PositionOnPrimaryScreen();
+    }
+
+    internal bool IsCursorWithinInteractionRegion()
+    {
+        if (!IsPointerMonitoringEnabled || !GetCursorPos(out var cursor))
+            return false;
+        return IsPointInInteractionRegion(new PixelPoint(cursor.X, cursor.Y));
+    }
+
+    internal bool IsPointInInteractionRegion(PixelPoint point)
+    {
+        var scale = Screens.Primary?.Scaling ?? 1;
+        var mainBounds = new PixelRect(Position,
+            new PixelSize((int)Math.Ceiling(Width * scale), (int)Math.Ceiling(Height * scale)));
+        var groupBounds = _adjacentWindowBounds is PixelRect adjacent
+            ? new PixelRect(mainBounds.X, Math.Min(mainBounds.Y, adjacent.Y),
+                Math.Max(mainBounds.Right, adjacent.Right) - mainBounds.X,
+                Math.Max(mainBounds.Bottom, adjacent.Bottom) - Math.Min(mainBounds.Y, adjacent.Y))
+            : mainBounds;
+        return groupBounds.Contains(point);
+    }
+
+    private bool IsPointerMonitoringEnabled => IsVisible && TuningContent.IsVisible;
+
     private bool DiagnosticInteractionEnabled => TopLevel.GetTopLevel(SsbDiagnostics) == this
         && ShouldEnableDiagnosticInteraction(
         IsVisible, TuningContent.IsVisible, SsbDiagnostics.IsVisible,
@@ -97,7 +191,7 @@ internal sealed partial class EncoderOsdWindow : Window
     private void UpdateDiagnosticInteractivity()
     {
         SsbDiagnostics.SetHoverEnabled(DiagnosticInteractionEnabled);
-        if (DiagnosticInteractionEnabled)
+        if (IsPointerMonitoringEnabled)
         {
             _diagnosticPointerTimer.Start();
             UpdateDiagnosticPointer();
@@ -106,12 +200,13 @@ internal sealed partial class EncoderOsdWindow : Window
         {
             _diagnosticPointerTimer.Stop();
             SetDiagnosticPointer(null);
+            SetInteractionRegionHovered(false);
         }
     }
 
     private void UpdateDiagnosticPointer()
     {
-        if (!DiagnosticInteractionEnabled)
+        if (!IsPointerMonitoringEnabled)
             return;
         if (TryGetPlatformHandle()?.Handle != _styledHandle)
             ApplyWindowStyles();
@@ -121,24 +216,42 @@ internal sealed partial class EncoderOsdWindow : Window
             {
                 _cursorUnavailable = true;
                 var error = Marshal.GetLastPInvokeError();
-                SsbDiagnostics.RecordTooltipEvent($"cursor unavailable: {error}");
+                if (DiagnosticInteractionEnabled)
+                    SsbDiagnostics.RecordTooltipEvent($"cursor unavailable: {error}");
                 Trace.TraceWarning($"SSB diagnostic cursor unavailable: {new Win32Exception(error).Message}");
             }
+            SetInteractionRegionHovered(false);
             SetDiagnosticPointer(null);
             return;
         }
         if (_cursorUnavailable)
         {
             _cursorUnavailable = false;
-            SsbDiagnostics.RecordTooltipEvent("cursor available");
+            if (DiagnosticInteractionEnabled)
+                SsbDiagnostics.RecordTooltipEvent("cursor available");
         }
-        var position = SsbDiagnostics.PointToClient(new PixelPoint(cursor.X, cursor.Y));
-        SetDiagnosticPointer(new Rect(SsbDiagnostics.Bounds.Size).Contains(position) ? position : null);
+        var pixelPosition = new PixelPoint(cursor.X, cursor.Y);
+        SetInteractionRegionHovered(IsPointInInteractionRegion(pixelPosition));
+        if (DiagnosticInteractionEnabled)
+        {
+            var position = SsbDiagnostics.PointToClient(pixelPosition);
+            SetDiagnosticPointer(new Rect(SsbDiagnostics.Bounds.Size).Contains(position) ? position : null);
+        }
+        else
+            SetDiagnosticPointer(null);
     }
 
     private void SetDiagnosticPointer(Point? position)
     {
         SsbDiagnostics.SetPointerPosition(DiagnosticInteractionEnabled ? position : null);
+    }
+
+    private void SetInteractionRegionHovered(bool hovered)
+    {
+        if (_interactionRegionHovered == hovered)
+            return;
+        _interactionRegionHovered = hovered;
+        InteractionRegionChanged?.Invoke(hovered);
     }
 
     internal void ShowPrepared()
@@ -479,10 +592,10 @@ internal sealed partial class EncoderOsdWindow : Window
             return;
 
         var height = TuningFrameHeight + rfHeight + diagnosticsHeight;
-        if (Width == 820 && Height == height)
+        if (Width == _tuningFrameWidth && Height == height)
             return;
-        if (Width != 820)
-            Width = 820;
+        if (Width != _tuningFrameWidth)
+            Width = _tuningFrameWidth;
         if (Height != height)
             Height = height;
         PositionOnPrimaryScreen();
@@ -633,10 +746,12 @@ internal sealed partial class EncoderOsdWindow : Window
     internal void PositionOnPrimaryScreen()
     {
         var screen = Screens.Primary ?? throw new InvalidOperationException("No primary screen is available for the encoder OSD.");
-        var position = CalculatePosition(screen.WorkingArea, screen.Scaling, Width, Height);
+        var position = CalculateTuningGroupPosition(screen.WorkingArea, screen.Scaling,
+            Width, Height, _adjacentWindowWidth, AdjacentOsdGap);
         if (Position == position)
             return;
         Position = position;
+        GeometryChanged?.Invoke();
         Trace.WriteLine(
             $"OSD position updated: X={Position.X}; Y={Position.Y}; width={Width}; height={Height}; clientSize={ClientSize}", "Debug");
     }

@@ -225,6 +225,17 @@ internal sealed class SsbDetectionWorker : IDisposable
                 ? _snapshot : Array.Empty<SsbDetection>();
     }
 
+    internal bool TryGetCurrentSnapshot(out IReadOnlyList<SsbDetection> snapshot)
+    {
+        lock (_gate)
+        {
+            var current = !_transmitting && _enabled && _hasFreshAnalysis && _lastFrameTimestamp != 0
+                && Stopwatch.GetElapsedTime(_lastFrameTimestamp).TotalMilliseconds <= _timeoutMilliseconds;
+            snapshot = current ? _snapshot : Array.Empty<SsbDetection>();
+            return current;
+        }
+    }
+
     public long? FindNext(long frequencyHz, bool seekRight, char? mode)
     {
         int raster;

@@ -97,7 +97,7 @@
                       Content="{DynamicResource SsbMainDetectorSwitch}"
                       IsChecked="{Binding SdrSsbDetectionEnabled, Mode=TwoWay}" />
             <Border Height="1" Background="#40515D" Margin="0,2,0,4" />
-            <TabControl Margin="0,8,0,0">
+            <TabControl x:Name="SsbDetectionSettingsTabs" Margin="0,8,0,0">
                 <TabItem Header="{DynamicResource SsbClassificationTab}"
                          IsEnabled="{Binding SdrSsbDetectionEnabled}">
                     <StackPanel Spacing="8" Margin="0,12,0,0">
@@ -356,6 +356,64 @@
                                 <TextBlock Text="{Binding SdrDynamicRangeText, StringFormat='Zakres dynamiczny: {0}'}" />
                                 <TextBlock Text="{Binding SdrVisibilityChanges, StringFormat='Zmiany widoczności: {0}'}" />
                                 <TextBlock Text="{Binding SdrLastHideReason, StringFormat='Ostatnia przyczyna ukrycia: {0}'}" />
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </TabItem>
+
+                <TabItem Header="{DynamicResource SsbDetectionListTab}"
+                         IsEnabled="{Binding SdrSsbDetectionEnabled}">
+                    <StackPanel Spacing="8" Margin="0,12,0,0">
+                        <CheckBox x:Name="SsbDetectionListEnabledCheckBox"
+                                  Content="{DynamicResource SsbDetectionListEnabled}"
+                                  IsChecked="{Binding SsbDetectionListEnabled, Mode=TwoWay}" />
+                        <Expander IsExpanded="True">
+                            <Expander.Header>
+                                <TextBlock Text="{DynamicResource SsbDetectionListSortingSection}" FontWeight="SemiBold" />
+                            </Expander.Header>
+                            <StackPanel Spacing="6">
+                                <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                    <TextBlock Text="{DynamicResource SsbDetectionListSortOrder}" />
+                                    <ComboBox Classes="ssb-input" Grid.Column="1"
+                                              SelectedIndex="{Binding SsbDetectionOsdSortOrderIndex, Mode=TwoWay}">
+                                        <ComboBoxItem Content="{DynamicResource SsbDetectionListSortFrequency}" />
+                                        <ComboBoxItem Content="{DynamicResource SsbDetectionListSortSignal}" />
+                                    </ComboBox>
+                                </Grid>
+                                <CheckBox Content="{DynamicResource SsbDetectionListLimitEnabled}"
+                                          IsChecked="{Binding SsbDetectionOsdLimitEnabled, Mode=TwoWay}" />
+                                <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12"
+                                      IsEnabled="{Binding SsbDetectionOsdLimitEnabled}">
+                                    <TextBlock Text="{DynamicResource SsbDetectionListMaximumItems}" />
+                                    <NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="1" Maximum="100"
+                                                   Increment="1" FormatString="0"
+                                                   Value="{Binding SsbDetectionOsdMaximumItems, Mode=TwoWay}" />
+                                </Grid>
+                            </StackPanel>
+                        </Expander>
+                        <Expander IsExpanded="True">
+                            <Expander.Header>
+                                <TextBlock Text="{DynamicResource SsbDetectionListBandPlanSection}" FontWeight="SemiBold" />
+                            </Expander.Header>
+                            <StackPanel Spacing="6">
+                                <CheckBox x:Name="SsbDetectionListHamBandsOnlyCheckBox"
+                                          Content="{DynamicResource SsbDetectionListHamBandsOnly}"
+                                          IsChecked="{Binding SsbDetectionOsdHamBandsOnly, Mode=TwoWay}" />
+                                <TextBlock Text="{DynamicResource SsbDetectionListHamBandsHint}"
+                                           Classes="settings-hint" TextWrapping="Wrap" />
+                                <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                    <TextBlock Text="{DynamicResource SsbDetectionListBandPlanFilter}" TextWrapping="Wrap" />
+                                    <ComboBox Classes="ssb-input" Grid.Column="1"
+                                              SelectedIndex="{Binding SsbDetectionOsdBandPlanFilterIndex, Mode=TwoWay}">
+                                        <ComboBoxItem Content="{DynamicResource SsbDetectionListBandPlanNone}" />
+                                        <ComboBoxItem Content="{DynamicResource SsbDetectionListBandPlanNarrow}" />
+                                        <ComboBoxItem Content="{DynamicResource SsbDetectionListBandPlanPreferred}" />
+                                    </ComboBox>
+                                </Grid>
+                                <TextBlock Text="{DynamicResource SsbDetectionListBandPlanHint}"
+                                           Classes="settings-hint" TextWrapping="Wrap" />
+                                <TextBlock Text="{DynamicResource SsbDetectionListHamBandCaution}"
+                                           Classes="settings-hint" TextWrapping="Wrap" />
                             </StackPanel>
                         </Expander>
                     </StackPanel>

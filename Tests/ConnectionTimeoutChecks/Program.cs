@@ -37,6 +37,7 @@ using FTX1Control.ViewModels;
 using FTX1Control.Views;
 
 const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+const BindingFlags PrivateStatic = BindingFlags.Static | BindingFlags.NonPublic;
 static void Assert(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
@@ -100,6 +101,124 @@ static bool SsbTooltipOpen(Control graph) => SsbTooltip(graph)?.IsVisible == tru
 static string? SsbTooltipText(Control graph) => SsbTooltipOpen(graph)
     ? (string?)SsbTooltip(graph)!.GetType().GetProperty("DiagnosticText", PrivateInstance)!.GetValue(SsbTooltip(graph))
     : null;
+
+if (args.Contains("--encoder-osd-interaction-native-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The encoder OSD interaction check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var cursorAvailable = OsdNativeChecks.GetCursorPos(out var originalCursor);
+    var model = CreateIsolatedModel();
+    var serviceType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+    var osdType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!;
+    var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+    var show = serviceType.GetMethod("Show", PrivateInstance)!;
+    var interaction = serviceType.GetMethod("OnTuningOsdInteractionRegionChanged", PrivateInstance)!;
+    var windowField = serviceType.GetField("_window", PrivateInstance)!;
+    var pausedField = serviceType.GetField("_cursorPausedIdleTimer", PrivateInstance)!;
+    var timerField = serviceType.GetField("_idleTimer", PrivateInstance)!;
+    try
+    {
+        model.TuningOsdDurationSeconds = 10;
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.200 000", "MHz", 1,
+                isTuning: true, frequencyHz: 14_200_000, modeCode: '2')
+        });
+        Dispatcher.UIThread.RunJobs();
+        var window = (Window)windowField.GetValue(service)!;
+        var screen = window.Screens.Primary;
+        Assert(screen is not null, "No primary screen is available.");
+        if (cursorAvailable)
+            OsdNativeChecks.SetCursorPos(screen!.WorkingArea.X + 4, screen.WorkingArea.Y + 4);
+        osdType.GetMethod("SetSsbDiagnosticsEnabled", PrivateInstance)!
+            .Invoke(window, new object[] { false });
+        var pointerTimer = (DispatcherTimer)osdType
+            .GetField("_diagnosticPointerTimer", PrivateInstance)!.GetValue(window)!;
+        Assert(window.IsVisible && pointerTimer.IsEnabled,
+            "The global cursor monitor did not run for tuning OSD with diagnostics disabled.");
+
+        var scale = window.RenderScaling;
+        var mainBounds = new PixelRect(window.Position,
+            new PixelSize((int)Math.Ceiling(window.Width * scale),
+                (int)Math.Ceiling(window.Height * scale)));
+        var mainPoint = new PixelPoint(mainBounds.X + mainBounds.Width / 2,
+            mainBounds.Y + mainBounds.Height / 2);
+        var isInInteractionRegion = osdType.GetMethod("IsPointInInteractionRegion", PrivateInstance)!;
+        Assert((bool)isInInteractionRegion.Invoke(window, new object[] { mainPoint })!,
+            "The single tuning OSD was not included in its interaction region.");
+        var setAdjacentBounds = osdType.GetMethod("SetAdjacentWindowBounds", PrivateInstance)!;
+        setAdjacentBounds.Invoke(window, new object?[] { null });
+        Assert((bool)isInInteractionRegion.Invoke(window, new object[] { mainPoint })!,
+            "The tuning OSD stopped holding visibility when no adjacent window was available.");
+
+        var gap = (int)Math.Round(8 * scale);
+        var adjacentBounds = new PixelRect(mainBounds.Right + gap, mainBounds.Y,
+            (int)Math.Ceiling(176 * scale), mainBounds.Height);
+        setAdjacentBounds.Invoke(window, new object?[] { adjacentBounds });
+        var adjacentPoint = new PixelPoint(adjacentBounds.X + adjacentBounds.Width / 2,
+            adjacentBounds.Y + adjacentBounds.Height / 2);
+        var gapPoint = new PixelPoint(mainBounds.Right + Math.Max(0, gap / 2), mainPoint.Y);
+        Assert((bool)isInInteractionRegion.Invoke(window, new object[] { mainPoint })!
+            && (bool)isInInteractionRegion.Invoke(window, new object[] { adjacentPoint })!
+            && (bool)isInInteractionRegion.Invoke(window, new object[] { gapPoint })!,
+            "The two OSD windows or the gap between them were excluded from the interaction region.");
+
+        var idleTimer = (DispatcherTimer)timerField.GetValue(service)!;
+        var timeoutTicks = (long)(model.TuningOsdDurationSeconds * Stopwatch.Frequency);
+        interaction.Invoke(service, new object[] { true });
+        Assert((bool)pausedField.GetValue(service)! && !idleTimer.IsEnabled && window.IsVisible,
+            "Hovering over the OSD did not pause auto-hide without hiding the window.");
+        Thread.Sleep(40);
+        interaction.Invoke(service, new object[] { false });
+        var resumedDeadline = (long)serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!
+            .GetValue(service)!;
+        Assert(!(bool)pausedField.GetValue(service)! && idleTimer.IsEnabled
+            && resumedDeadline >= Stopwatch.GetTimestamp() + timeoutTicks - Stopwatch.Frequency / 4,
+            "Leaving the combined OSD region did not restart the full configured timeout.");
+        interaction.Invoke(service, new object[] { true });
+        interaction.Invoke(service, new object[] { false });
+        Assert(idleTimer.IsEnabled
+            && (long)serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!
+                .GetValue(service)! >= Stopwatch.GetTimestamp() + timeoutTicks - Stopwatch.Frequency / 4,
+            "A repeated hover did not restart a fresh full auto-hide timeout.");
+
+        interaction.Invoke(service, new object[] { true });
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Głośność MAIN", "30", "%", 2)
+        });
+        Dispatcher.UIThread.RunJobs();
+        Assert(!(bool)pausedField.GetValue(service)! && idleTimer.IsEnabled
+            && !window.FindControl<Grid>("TuningContent")!.IsVisible,
+            "Replacing tuning OSD with a functional frame was delayed by cursor hold.");
+
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.201 000", "MHz", 3,
+                isTuning: true, frequencyHz: 14_201_000, modeCode: '2')
+        });
+        interaction.Invoke(service, new object[] { true });
+        model.IsTransmitting = true;
+        Dispatcher.UIThread.RunJobs();
+        Assert((bool)serviceType.GetField("_transmitFrameVisible", PrivateInstance)!.GetValue(service)!
+            && !window.FindControl<Grid>("TuningContent")!.IsVisible
+            && !(bool)pausedField.GetValue(service)!,
+            "Starting TX while cursor-held did not immediately replace the tuning frame.");
+
+        serviceType.GetMethod("HideWindow", PrivateInstance)!.Invoke(service, null);
+        Assert(!window.IsVisible && !pointerTimer.IsEnabled && !idleTimer.IsEnabled,
+            "Cursor monitoring or auto-hide remained active after the OSD was hidden.");
+        Console.WriteLine("Encoder OSD single/group cursor hold, gap, full timeout restart, frame replacement, TX, diagnostics-off and hide lifecycle checks passed.");
+    }
+    finally
+    {
+        ((IDisposable)service).Dispose();
+        model.Dispose();
+        if (cursorAvailable)
+            OsdNativeChecks.SetCursorPos(originalCursor.X, originalCursor.Y);
+    }
+    return;
+}
 
 if (args.Contains("--ssb-tooltip-native-only"))
 {
@@ -239,7 +358,8 @@ if (args.Contains("--ssb-tooltip-native-only"))
             Invoke("SetSsbDiagnosticLayers", new SsbDiagnosticLayers { Regions = true });
             Assert(!SsbTooltipOpen(graph), "Regions-only retained a native tooltip.");
             Invoke("SetSsbDiagnosticLayers", new SsbDiagnosticLayers());
-            Assert(!cursorTimer.IsEnabled, "Disabling both layers retained cursor sampling.");
+            Assert(cursorTimer.IsEnabled,
+                "Disabling diagnostic layers also stopped the tuning OSD interaction monitor.");
             Invoke("SetSsbDiagnosticLayers", new SsbDiagnosticLayers { Tooltip = true, Regions = true });
             cursorTimer.Stop();
             Invoke("SetDiagnosticPointer", target);
@@ -302,6 +422,545 @@ if (args.Contains("--ssb-tooltip-native-only"))
         Pump();
         Assert(!tip.IsVisible && !cursorTimer.IsEnabled, "A late update reopened the tooltip after OSD disposal.");
         Console.WriteLine("Native OSD + candidate tooltip: repeated open/close, candidate transitions, live updates, layers, hide/show, freeze/resume, deferred reentrancy, passive styles, screen limits and active-tooltip disposal passed.");
+    }
+    finally { window.Close(); }
+    return;
+}
+
+if (args.Contains("--ssb-detections-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseSkia()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+    var assembly = typeof(MainViewModel).Assembly;
+    var logicType = assembly.GetType("FTX1Control.Services.SsbDetectionOsdLogic")!;
+    var modeType = assembly.GetType("FTX1Control.Services.SsbMode")!;
+    var detectionType = assembly.GetType("FTX1Control.Services.SsbDetection")!;
+    object Detection(long frequencyHz, string mode, double snr, double bandStartHz = 0, double bandEndHz = 0,
+        double estimatedFrequencyHz = 0)
+    {
+        var detection = Activator.CreateInstance(detectionType, new object[]
+        {
+            frequencyHz, Enum.Parse(modeType, mode), 0.8, snr, 2600d,
+            DateTime.UnixEpoch, DateTime.UnixEpoch
+        })!;
+        detectionType.GetProperty("BandStartFrequencyHz")!.SetValue(detection, bandStartHz);
+        detectionType.GetProperty("BandEndFrequencyHz")!.SetValue(detection, bandEndHz);
+        detectionType.GetProperty("EstimatedFrequencyHz")!.SetValue(detection, estimatedFrequencyHz);
+        return detection;
+    }
+    var getLevel = logicType.GetMethod("GetSignalStrengthLevel", PrivateStatic)!;
+    foreach (var (snr, expected) in new[]
+    {
+        (-1d, 1), (3.99, 1), (4d, 2), (7.99, 2), (8d, 3),
+        (11.99, 3), (12d, 4), (17.99, 4), (18d, 5),
+        (double.NaN, 0), (double.PositiveInfinity, 0)
+    })
+        Assert((int)getLevel.Invoke(null, new object[] { snr })! == expected,
+            $"SNR {snr} mapped to the wrong visual level.");
+
+    var detections = Array.CreateInstance(detectionType, 6);
+    detections.SetValue(Detection(14_200_000, "Usb", 10), 0);
+    detections.SetValue(Detection(14_100_000, "Usb", 8), 1);
+    detections.SetValue(Detection(14_100_000, "Usb", 12), 2);
+    detections.SetValue(Detection(14_150_000, "Lsb", 20), 3);
+    detections.SetValue(Detection(14_250_000, "Usb", 18), 4);
+    detections.SetValue(Detection(14_500_000, "Usb", 18), 5);
+    var selectItems = logicType.GetMethod("SelectItems", PrivateStatic)!;
+    var sortType = assembly.GetType("FTX1Control.Services.SsbDetectionOsdSortOrder")!;
+    var filterType = assembly.GetType("FTX1Control.Services.SsbDetectionBandPlanFilter")!;
+    var selectionType = assembly.GetType("FTX1Control.Services.SsbDetectionOsdSelection")!;
+    object Select(Array source, string mode = "Usb", string filter = "None",
+        bool limit = false, int maximum = 10, string sort = "Frequency", bool hamOnly = true) =>
+        selectItems.Invoke(null, new object[]
+        {
+            source, 14_000_000d, 14_400_000d, 14_100_000d, 14_200_000d,
+            Enum.Parse(modeType, mode), Enum.Parse(filterType, filter), limit, maximum,
+            Enum.Parse(sortType, sort), hamOnly
+        })!;
+    object CreateSelection(object items, int total, int bandPlanFiltered = 0, int limitFiltered = 0) =>
+        Activator.CreateInstance(selectionType, new[]
+        {
+            items, (object)total, bandPlanFiltered, limitFiltered
+        })!;
+    object[] GetItems(object selection) =>
+        ((System.Collections.IEnumerable)selectionType.GetProperty("Items")!.GetValue(selection)!)
+            .Cast<object>().ToArray();
+
+    var selection = Select(detections);
+    var selectedItemsArray = GetItems(selection);
+    var frequencies = selectedItemsArray
+        .Select(item => (long)item.GetType().GetProperty("FrequencyHz")!.GetValue(item)!).ToArray();
+    var inWaterfall = selectedItemsArray
+        .Select(item => (bool)item.GetType().GetProperty("IsInWaterfallRange")!.GetValue(item)!).ToArray();
+    Assert(frequencies.SequenceEqual(new long[] { 14_100_000, 14_200_000, 14_250_000 })
+        && inWaterfall.SequenceEqual(new[] { true, true, false }),
+        "SSB detections were not FFT-range filtered, mode filtered, deduplicated, sorted and marked by viewport.");
+    Assert((double)detectionType.GetProperty("SignalToNoiseDb")!.GetValue(detections.GetValue(0))! == 10
+        && (long)detectionType.GetProperty("FrequencyHz")!.GetValue(detections.GetValue(0))! == 14_200_000,
+        "Presentational list processing mutated an original detector result.");
+
+    var sortAndLimitDetections = Array.CreateInstance(detectionType, 4);
+    sortAndLimitDetections.SetValue(Detection(14_200_000, "Usb", 10), 0);
+    sortAndLimitDetections.SetValue(Detection(14_100_000, "Usb", 18), 1);
+    sortAndLimitDetections.SetValue(Detection(14_300_000, "Usb", 18), 2);
+    sortAndLimitDetections.SetValue(Detection(14_400_000, "Usb", double.NaN), 3);
+    var strongestFrequencySelection = GetItems(Select(sortAndLimitDetections,
+        limit: true, maximum: 2));
+    Assert(strongestFrequencySelection
+            .Select(item => (long)item.GetType().GetProperty("FrequencyHz")!.GetValue(item)!)
+            .SequenceEqual(new long[] { 14_100_000, 14_300_000 }),
+        "The strongest-N selection did not precede frequency sorting or break SNR ties by frequency.");
+    var strongestSignalSelection = GetItems(Select(sortAndLimitDetections,
+        limit: true, maximum: 2, sort: "SignalStrength"));
+    Assert(strongestSignalSelection
+            .Select(item => (long)item.GetType().GetProperty("FrequencyHz")!.GetValue(item)!)
+            .SequenceEqual(new long[] { 14_100_000, 14_300_000 }),
+        "Signal-strength sorting returned a non-deterministic tie order.");
+    var signalSortedSelection = GetItems(Select(sortAndLimitDetections,
+        sort: "SignalStrength", hamOnly: false));
+    Assert(signalSortedSelection
+            .Select(item => (long)item.GetType().GetProperty("FrequencyHz")!.GetValue(item)!)
+            .SequenceEqual(new long[] { 14_100_000, 14_300_000, 14_200_000, 14_400_000 }),
+        "Signal-strength sorting did not order all results by SNR and frequency.");
+    var invalidSnrSelection = GetItems(Select(sortAndLimitDetections,
+        limit: true, maximum: 1, sort: "SignalStrength", hamOnly: false));
+    Assert((long)invalidSnrSelection[0].GetType().GetProperty("FrequencyHz")!.GetValue(invalidSnrSelection[0])!
+        == 14_100_000,
+        "A missing SNR value was not ranked as weakest.");
+    var stabilizeSignalOrder = logicType.GetMethod("StabilizeSignalStrengthOrder", PrivateStatic)!;
+    var tupleType = typeof(ValueTuple<,>).MakeGenericType(typeof(long), modeType);
+    var previousSignalOrder = Array.CreateInstance(tupleType, 2);
+    previousSignalOrder.SetValue(Activator.CreateInstance(tupleType,
+        new object[] { 14_200_000L, Enum.Parse(modeType, "Usb") }), 0);
+    previousSignalOrder.SetValue(Activator.CreateInstance(tupleType,
+        new object[] { 14_100_000L, Enum.Parse(modeType, "Usb") }), 1);
+    var jitterDetections = Array.CreateInstance(detectionType, 2);
+    jitterDetections.SetValue(Detection(14_100_000, "Usb", 11), 0);
+    jitterDetections.SetValue(Detection(14_200_000, "Usb", 10), 1);
+    var jitterSelection = Select(jitterDetections, sort: "SignalStrength");
+    var stabilized = ((System.Collections.IEnumerable)stabilizeSignalOrder.Invoke(null,
+        new[] { selectionType.GetProperty("Items")!.GetValue(jitterSelection)!, previousSignalOrder })!)
+        .Cast<object>().ToArray();
+    Assert((long)stabilized[0].GetType().GetProperty("FrequencyHz")!.GetValue(stabilized[0])!
+        == 14_200_000,
+        "Small SNR fluctuations did not preserve the previous signal-strength row order.");
+
+    var boundaryDetection = Detection(7_040_000, "Usb", 12, 7_039_000, 7_041_000);
+    var bandPlanType = assembly.GetType("FTX1Control.Services.IaruRegion1BandPlan")!;
+    var isAmateurFrequency = bandPlanType.GetMethod("IsAmateurFrequency", PrivateStatic)!;
+    foreach (var (frequency, expected) in new[]
+    {
+        (135_699L, false), (135_700L, true), (137_799L, true), (137_800L, false),
+        (471_999L, false), (472_000L, true), (478_999L, true), (479_000L, false),
+        (1_809_999L, false), (1_810_000L, true), (1_999_999L, true), (2_000_000L, false),
+        (3_499_999L, false), (3_500_000L, true), (3_799_999L, true), (3_800_000L, false),
+        (5_351_499L, false), (5_351_500L, true), (5_366_499L, true), (5_366_500L, false),
+        (6_999_999L, false), (7_000_000L, true), (7_199_999L, true), (7_200_000L, false),
+        (10_099_999L, false), (10_100_000L, true), (10_149_999L, true), (10_150_000L, false),
+        (13_999_999L, false), (14_000_000L, true), (14_349_999L, true), (14_350_000L, false),
+        (18_067_999L, false), (18_068_000L, true), (18_167_999L, true), (18_168_000L, false),
+        (20_999_999L, false), (21_000_000L, true), (21_449_999L, true), (21_450_000L, false),
+        (24_889_999L, false), (24_890_000L, true), (24_989_999L, true), (24_990_000L, false),
+        (27_999_999L, false), (28_000_000L, true), (29_699_999L, true), (29_700_000L, false),
+        (49_999_999L, false), (50_000_000L, true), (53_999_999L, true), (54_000_000L, false),
+        (69_999_999L, false), (70_000_000L, true), (70_500_000L, false),
+        (143_999_999L, false), (144_000_000L, true), (146_000_000L, false),
+        (429_999_999L, false), (430_000_000L, true), (440_000_000L, false)
+    })
+        Assert((bool)isAmateurFrequency.Invoke(null, new object[] { frequency })! == expected,
+            $"HAM membership was incorrect at {frequency} Hz.");
+
+    var hamDetections = Array.CreateInstance(detectionType, 4);
+    hamDetections.SetValue(Detection(5_351_500, "Usb", 15), 0);
+    hamDetections.SetValue(Detection(5_400_000, "Usb", 35), 1);
+    hamDetections.SetValue(Detection(14_200_000, "Usb", 20), 2);
+    hamDetections.SetValue(Detection(54_000_000, "Usb", 40), 3);
+    object SelectAllSpectrum(Array source, string mode = "Usb", string filter = "None",
+        bool limit = false, int maximum = 10, string sort = "Frequency", bool hamOnly = true) =>
+        selectItems.Invoke(null, new object[]
+        {
+            source, 1d, 999_999_999d, 1d, 999_999_999d,
+            Enum.Parse(modeType, mode), Enum.Parse(filterType, filter), limit, maximum,
+            Enum.Parse(sortType, sort), hamOnly
+        })!;
+    var hamOnlySelection = GetItems(SelectAllSpectrum(hamDetections));
+    Assert(hamOnlySelection.Select(item => (long)item.GetType().GetProperty("FrequencyHz")!.GetValue(item)!)
+            .SequenceEqual(new long[] { 5_351_500, 14_200_000 }),
+        "The default HAM filter did not restrict only the displayed list to amateur-band frequencies.");
+    var hamSelectionMetadata = SelectAllSpectrum(hamDetections);
+    Assert((int)selectionType.GetProperty("TotalDetectionCount")!.GetValue(hamSelectionMetadata)! == 4
+        && (int)selectionType.GetProperty("BandPlanFilteredCount")!.GetValue(hamSelectionMetadata)! == 2,
+        "The HAM filter did not preserve the pre-filter total and report filtered results.");
+    var hamFilterDisabled = GetItems(SelectAllSpectrum(hamDetections, hamOnly: false));
+    Assert(hamFilterDisabled.Length == 4,
+        "Disabling the HAM filter did not restore detections outside amateur bands.");
+    var hamAndDigiFilter = GetItems(SelectAllSpectrum(hamDetections,
+        filter: "ExcludeNarrowAndPreferredDigital"));
+    Assert(hamAndDigiFilter.Select(item => (long)item.GetType().GetProperty("FrequencyHz")!.GetValue(item)!)
+            .SequenceEqual(new long[] { 14_200_000 }),
+        "The HAM and DIGI filters did not compose independently.");
+    var strongestHam = GetItems(SelectAllSpectrum(hamDetections,
+        limit: true, maximum: 1, hamOnly: true));
+    Assert(strongestHam.Length == 1
+        && (long)strongestHam[0].GetType().GetProperty("FrequencyHz")!.GetValue(strongestHam[0])! == 14_200_000,
+        "The strongest-N selection did not choose from HAM-filtered results before sorting.");
+
+    var isFiltered = bandPlanType.GetMethod("IsFiltered", PrivateStatic)!;
+    Assert((bool)isFiltered.Invoke(null,
+            new[] { boundaryDetection, Enum.Parse(filterType, "ExcludeNarrowDigital") })!,
+        "A signal with half its occupied spectrum in a narrow digital segment was not filtered.");
+    var justOutsideBoundary = Detection(7_050_000, "Usb", 12, 7_050_000, 7_052_000);
+    Assert(!(bool)isFiltered.Invoke(null,
+            new[] { justOutsideBoundary, Enum.Parse(filterType, "ExcludeNarrowDigital") })!,
+        "A signal beginning at the end of a narrow digital segment was incorrectly filtered.");
+    var digiPreferredDetection = Detection(7_055_000, "Usb", 12, 7_050_000, 7_060_000);
+    Assert(!(bool)isFiltered.Invoke(null,
+            new[] { digiPreferredDetection, Enum.Parse(filterType, "ExcludeNarrowDigital") })!
+        && (bool)isFiltered.Invoke(null,
+            new[] { digiPreferredDetection, Enum.Parse(filterType, "ExcludeNarrowAndPreferredDigital") })!,
+        "The preferred-digital filter level did not distinguish preferred segments.");
+    var usbFallback = Detection(7_051_300, "Usb", 12, estimatedFrequencyHz: 7_051_300);
+    var lsbFallback = Detection(7_051_300, "Lsb", 12, estimatedFrequencyHz: 7_051_300);
+    Assert(!(bool)isFiltered.Invoke(null,
+            new[] { usbFallback, Enum.Parse(filterType, "ExcludeNarrowDigital") })!
+        && (bool)isFiltered.Invoke(null,
+            new[] { lsbFallback, Enum.Parse(filterType, "ExcludeNarrowDigital") })!,
+        "The band-plan fallback did not account for USB and LSB emission direction.");
+    var overlapDetection = Detection(3_600_000, "Usb", 12, 3_550_000, 3_650_000);
+    Assert((bool)isFiltered.Invoke(null,
+            new[] { overlapDetection, Enum.Parse(filterType, "ExcludeNarrowAndPreferredDigital") })!,
+        "Overlapping 80 m digital and SSB-preferred segments were not handled by excluded-spectrum coverage.");
+    var fmSimplexDetection = Detection(29_150_000, "Usb", 12, 29_149_000, 29_151_000);
+    Assert((bool)isFiltered.Invoke(null,
+            new[] { fmSimplexDetection, Enum.Parse(filterType, "ExcludeNarrowDigital") })!,
+        "The 29.1-29.2 MHz FM simplex segment was not excluded for SSB.");
+    var allModesDetection = Detection(28_250_000, "Usb", 12, 28_249_000, 28_251_000);
+    Assert(!(bool)isFiltered.Invoke(null,
+            new[] { allModesDetection, Enum.Parse(filterType, "ExcludeNarrowAndPreferredDigital") })!,
+        "An all-modes segment was incorrectly treated as digital-preferred.");
+
+    var filteredSelectionInput = Array.CreateInstance(detectionType, 2);
+    filteredSelectionInput.SetValue(Detection(14_080_000, "Usb", 18, 14_070_000, 14_099_000), 0);
+    filteredSelectionInput.SetValue(Detection(14_200_000, "Usb", 10), 1);
+    var filteredSelection = Select(filteredSelectionInput,
+        filter: "ExcludeNarrowAndPreferredDigital", limit: true, maximum: 1);
+    Assert(GetItems(filteredSelection).Length == 1
+        && (int)selectionType.GetProperty("BandPlanFilteredCount")!.GetValue(filteredSelection)! == 1
+        && (int)selectionType.GetProperty("LimitFilteredCount")!.GetValue(filteredSelection)! == 0,
+        "The band-plan filter and strongest-N limit did not compose in the required order.");
+
+    var shouldShow = logicType.GetMethod("ShouldShow", PrivateStatic)!;
+    var conditions = new object?[]
+    {
+        true, true, true, true, true, Enum.Parse(modeType, "Usb"), false
+    };
+    Assert((bool)shouldShow.Invoke(null, conditions)!,
+        "The eligible SSB detection frame was hidden.");
+    foreach (var index in new[] { 0, 1, 2, 3, 4, 6 })
+    {
+        var invalid = (object?[])conditions.Clone();
+        invalid[index] = index == 6 ? true : false;
+        Assert(!(bool)shouldShow.Invoke(null, invalid)!,
+            $"SSB detection visibility ignored condition {index}.");
+    }
+    var nonSsb = (object?[])conditions.Clone();
+    nonSsb[5] = null;
+    Assert(!(bool)shouldShow.Invoke(null, nonSsb)!, "A non-SSB mode displayed the detection window.");
+
+    var osdType = assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!;
+    var groupPosition = osdType.GetMethod("CalculateTuningGroupPosition", PrivateStatic)!;
+    var adjacentPosition = osdType.GetMethod("CalculateAdjacentPosition", PrivateStatic)!;
+    var widths = osdType.GetMethod("CalculateTuningGroupWidths", PrivateStatic)!;
+    var workArea = new PixelRect(-1920, 0, 1920, 1080);
+    var mainPosition = (PixelPoint)groupPosition.Invoke(null,
+        new object[] { workArea, 1.5, 820d, 244d, 176d, 8d })!;
+    var sidePosition = (PixelPoint)adjacentPosition.Invoke(null,
+        new object[] { mainPosition, 820d, 1.5, 8d })!;
+    Assert(sidePosition.X > mainPosition.X && sidePosition.Y == mainPosition.Y
+        && sidePosition.X + 176 * 1.5 <= workArea.Right
+        && mainPosition.X >= workArea.X,
+        "The adjacent OSD position ignored DPI or the monitor work area.");
+    var narrowWidths = ((double TuningWidth, double AdjacentWidth))widths.Invoke(null,
+        new object[] { 900d, 176d, 8d, 820d })!;
+    Assert(narrowWidths.TuningWidth < 820 && narrowWidths.AdjacentWidth >= 80
+        && narrowWidths.TuningWidth + narrowWidths.AdjacentWidth + 8 <= 900,
+        "The OSD group did not fit a narrow work area.");
+
+    var windowType = assembly.GetType("FTX1Control.Views.SsbDetectionsOsdWindow")!;
+    var window = (Window)Activator.CreateInstance(windowType, nonPublic: true)!;
+    var itemType = assembly.GetType("FTX1Control.Services.SsbDetectionOsdItem")!;
+    var rowItems = Array.CreateInstance(itemType, 3);
+    rowItems.SetValue(Activator.CreateInstance(itemType,
+        new object[] { 14_100_000L, Enum.Parse(modeType, "Usb"), 3d, true }), 0);
+    rowItems.SetValue(Activator.CreateInstance(itemType,
+        new object[] { 14_200_000L, Enum.Parse(modeType, "Usb"), 12d, true }), 1);
+    rowItems.SetValue(Activator.CreateInstance(itemType,
+        new object[] { 14_250_000L, Enum.Parse(modeType, "Usb"), 18d, false }), 2);
+    windowType.GetMethod("UpdateItems", PrivateInstance)!.Invoke(window,
+        new object[] { CreateSelection(rowItems, 3), 14_100_000L, 100,
+            Enum.Parse(sortType, "Frequency"), false });
+    long selectedFrequency = 0;
+    object? selectedMode = null;
+    Action<long, object> captureSelection = (frequency, mode) =>
+    {
+        selectedFrequency = frequency;
+        selectedMode = mode;
+    };
+    var selectedEvent = windowType.GetEvent("DetectionSelected", BindingFlags.Instance | BindingFlags.NonPublic)!;
+    var selectedParameters = selectedEvent.EventHandlerType!.GetMethod("Invoke")!.GetParameters()
+        .Select(parameter => Expression.Parameter(parameter.ParameterType)).ToArray();
+    var selectedHandler = Expression.Lambda(selectedEvent.EventHandlerType,
+        Expression.Invoke(Expression.Constant(captureSelection), selectedParameters[0],
+            Expression.Convert(selectedParameters[1], typeof(object))),
+        selectedParameters).Compile();
+    selectedEvent.GetAddMethod(true)!.Invoke(window, new object[] { selectedHandler });
+    try
+    {
+        window.Show();
+        window.UpdateLayout();
+        var panel = window.FindControl<StackPanel>("RowsPanel")!;
+        Assert(panel.Children.Count == 3
+            && window.FindControl<TextBlock>("CountText")?.Text == "3",
+            "The detection rows or count did not render.");
+        using var rendered = window.CaptureRenderedFrame()
+            ?? throw new InvalidOperationException("The SSB detections OSD did not render.");
+        var firstButton = (Button)panel.Children[0];
+        Assert(!firstButton.Focusable && !firstButton.IsTabStop,
+            "An SSB detection row can capture keyboard focus.");
+        firstButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert(selectedFrequency == 14_100_000
+            && selectedMode?.ToString() == "Usb",
+            "Clicking a frequency did not return its stable target.");
+        var outsideViewportRow = (Button)panel.Children[2];
+        var insideFrequency = ((Grid)firstButton.Content!).Children.OfType<TextBlock>().Single();
+        var outsideFrequency = ((Grid)outsideViewportRow.Content!).Children.OfType<TextBlock>().Single();
+        var insideBars = ((Grid)firstButton.Content!).Children.OfType<Canvas>().Single()
+            .Children.OfType<Avalonia.Controls.Shapes.Rectangle>().ToArray();
+        var outsideBars = ((Grid)outsideViewportRow.Content!).Children.OfType<Canvas>().Single()
+            .Children.OfType<Avalonia.Controls.Shapes.Rectangle>().ToArray();
+        Assert(((SolidColorBrush)insideFrequency.Foreground!).Color
+                != ((SolidColorBrush)outsideFrequency.Foreground!).Color
+            && ((SolidColorBrush)insideBars[0].Fill!).Color != ((SolidColorBrush)outsideBars[0].Fill!).Color,
+            "An out-of-viewport detection was not rendered with subdued text and signal bars.");
+        outsideViewportRow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert(selectedFrequency == 14_250_000,
+            "Clicking an out-of-viewport detection did not select its full-FFT target frequency.");
+        var rowIdentity = panel.Children[0];
+        var refreshed = Array.CreateInstance(itemType, 3);
+        refreshed.SetValue(Activator.CreateInstance(itemType,
+            new object[] { 14_100_000L, Enum.Parse(modeType, "Usb"), 3d, true }), 0);
+        refreshed.SetValue(Activator.CreateInstance(itemType,
+            new object[] { 14_200_000L, Enum.Parse(modeType, "Usb"), 15d, true }), 1);
+        refreshed.SetValue(Activator.CreateInstance(itemType,
+            new object[] { 14_250_000L, Enum.Parse(modeType, "Usb"), 18d, false }), 2);
+        windowType.GetMethod("UpdateItems", PrivateInstance)!.Invoke(window,
+            new object[] { CreateSelection(refreshed, 3), 14_100_000L, 100,
+                Enum.Parse(sortType, "Frequency"), false });
+        Assert(ReferenceEquals(rowIdentity, panel.Children[0]),
+            "An SNR refresh recreated or reordered a stable frequency row.");
+
+        var hoveredTargetField = windowType.GetField("_hoveredTarget", PrivateInstance)!;
+        var hoveredTupleType = Nullable.GetUnderlyingType(hoveredTargetField.FieldType)!;
+        hoveredTargetField.SetValue(window, Activator.CreateInstance(hoveredTupleType,
+            new object[] { 14_100_000L, Enum.Parse(modeType, "Usb") }));
+        windowType.GetMethod("UpdateItems", PrivateInstance)!.Invoke(window,
+            new object[] { CreateSelection(refreshed, 3), 14_100_000L, 100,
+                Enum.Parse(sortType, "SignalStrength"), true });
+        Assert(ReferenceEquals(rowIdentity, panel.Children[0])
+            && selectedFrequency == 14_250_000,
+            "A dynamic sort changed the row under the pointer before the interaction ended.");
+        hoveredTargetField.SetValue(window, null);
+        windowType.GetMethod("FlushPendingItems", PrivateInstance)!.Invoke(window, null);
+        Assert(ReferenceEquals(outsideViewportRow, panel.Children[0])
+            && window.FindControl<TextBlock>("CountText")?.Text == "3/3",
+            "The pending signal-strength order was not applied after the pointer left the row.");
+        var noRows = Array.CreateInstance(itemType, 0);
+        windowType.GetMethod("UpdateItems", PrivateInstance)!.Invoke(window,
+            new object[] { CreateSelection(noRows, 3, 3), 14_100_000L, 100,
+                Enum.Parse(sortType, "Frequency"), true });
+        var filteredMessage = panel.Children.OfType<Button>().Single().Content as TextBlock;
+        var isEnglish = (bool)assembly.GetType("FTX1Control.Services.LanguageService")!
+            .GetProperty("IsEnglish")!.GetValue(null)!;
+        Assert(window.FindControl<TextBlock>("CountText")?.Text == "0/3"
+            && filteredMessage?.Text == (isEnglish ? "All detections filtered" : "Wszystkie detekcje odfiltrowane"),
+            "The OSD did not distinguish an empty filtered list from no detections.");
+        windowType.GetMethod("UpdateItems", PrivateInstance)!.Invoke(window,
+            new object[] { CreateSelection(noRows, 0), 14_100_000L, 100,
+                Enum.Parse(sortType, "Frequency"), false });
+        Assert(window.FindControl<TextBlock>("CountText")?.Text == "0"
+            && filteredMessage?.Text == (isEnglish ? "No detections" : "Brak detekcji"),
+            "The OSD did not show the no-detections state.");
+    }
+    finally { window.Close(); }
+
+    var tuningModel = CreateIsolatedModel();
+    try
+    {
+        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!
+            .SetValue(tuningModel, 14_100_000);
+        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!
+            .SetValue(tuningModel, '2');
+        tuningModel.TransmitVfo = 0;
+        tuningModel.SdrSpectrumEnabled = true;
+        tuningModel.SdrSsbDetectionEnabled = true;
+        tuningModel.IsConnected = true;
+        var tuneDetection = typeof(MainViewModel).GetMethod("TryTuneSsbDetectionFrequency", PrivateInstance)!;
+        Assert((bool)tuneDetection.Invoke(tuningModel, new object[] { selectedFrequency, '2' })!
+            && tuningModel.MainModeCode == '2',
+            "The out-of-viewport detection target was rejected by the normal mode-preserving tuning path.");
+    }
+    finally { tuningModel.Dispose(); }
+
+    var tuningStoreType = assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!;
+    var settingsPath = Path.Combine(Path.GetTempPath(), $"ftx1-ssb-osd-{Guid.NewGuid():N}.json");
+    var settingsStore = Activator.CreateInstance(tuningStoreType, BindingFlags.Instance | BindingFlags.Public
+        | BindingFlags.NonPublic, null, new object[] { settingsPath }, null)!;
+    File.WriteAllText(settingsPath, "{}");
+    var model = CreateModelWithStores(null, settingsStore);
+    try
+    {
+        Assert(model.SsbDetectionListEnabled && model.SsbDetectionOsdHamBandsOnly
+            && model.IsAlwaysOnTop && File.ReadAllText(settingsPath) == "{}",
+            "The migrated defaults were incorrect or initialization persisted defaults over the legacy file.");
+        var settings = new SdrSettingsView { DataContext = model };
+        var checkbox = settings.FindControl<CheckBox>("SsbDetectionListEnabledCheckBox")!;
+        var hamCheckbox = settings.FindControl<CheckBox>("SsbDetectionListHamBandsOnlyCheckBox")!;
+        var detectorTabs = settings.FindControl<TabControl>("SsbDetectionSettingsTabs")!;
+        var generalSettings = new GeneralSettingsView { DataContext = model };
+        var alwaysOnTopCheckbox = generalSettings.FindControl<CheckBox>("AlwaysOnTopCheckBox")!;
+        Assert(detectorTabs.Items.Count == 4,
+            "The detection-list settings were not moved to a fourth tab.");
+        Assert(checkbox.IsChecked == true && model.SsbDetectionOsdSortOrderIndex == 0
+            && !model.SsbDetectionOsdLimitEnabled && model.SsbDetectionOsdMaximumItems == 10
+            && model.SsbDetectionOsdBandPlanFilterIndex == 0
+            && hamCheckbox.IsChecked == true && alwaysOnTopCheckbox.IsChecked == true,
+            "The detection-list settings did not use their required defaults and bindings.");
+        model.IsAlwaysOnTop = false;
+        Assert(alwaysOnTopCheckbox.IsChecked == false,
+            "The Always on top setting did not update its bound control immediately.");
+        model.SsbDetectionListEnabled = false;
+        model.SsbDetectionOsdSortOrderIndex = 1;
+        model.SsbDetectionOsdLimitEnabled = true;
+        model.SsbDetectionOsdMaximumItems = 12;
+        model.SsbDetectionOsdBandPlanFilterIndex = 2;
+        model.SsbDetectionOsdHamBandsOnly = false;
+        var reloadedStore = Activator.CreateInstance(tuningStoreType, BindingFlags.Instance
+            | BindingFlags.Public | BindingFlags.NonPublic, null, new object[] { settingsPath }, null)!;
+        var restored = CreateModelWithStores(null, reloadedStore);
+        try
+        {
+            Assert(!restored.SsbDetectionListEnabled && restored.SsbDetectionOsdSortOrderIndex == 1
+                && restored.SsbDetectionOsdLimitEnabled && restored.SsbDetectionOsdMaximumItems == 12
+                && restored.SsbDetectionOsdBandPlanFilterIndex == 2
+                && !restored.SsbDetectionOsdHamBandsOnly && !restored.IsAlwaysOnTop,
+                "The detection-list preferences were not persisted.");
+            restored.IsAlwaysOnTop = true;
+            var enabledTopmost = CreateModelWithStores(null,
+                Activator.CreateInstance(tuningStoreType, BindingFlags.Instance | BindingFlags.Public
+                    | BindingFlags.NonPublic, null, new object[] { settingsPath }, null)!);
+            try
+            {
+                Assert(enabledTopmost.IsAlwaysOnTop,
+                    "The enabled Always on top setting was not restored after restart.");
+                enabledTopmost.IsAlwaysOnTop = false;
+            }
+            finally { enabledTopmost.Dispose(); }
+            var disabledTopmost = CreateModelWithStores(null,
+                Activator.CreateInstance(tuningStoreType, BindingFlags.Instance | BindingFlags.Public
+                    | BindingFlags.NonPublic, null, new object[] { settingsPath }, null)!);
+            try
+            {
+                Assert(!disabledTopmost.IsAlwaysOnTop,
+                    "The disabled Always on top setting was not restored after restart.");
+            }
+            finally { disabledTopmost.Dispose(); }
+        }
+        finally { restored.Dispose(); }
+    }
+    finally
+    {
+        model.Dispose();
+        try { File.Delete(settingsPath); }
+        catch (IOException) { }
+    }
+    Console.WriteLine("SSB detection OSD SNR levels, filtering, visibility, DPI placement, stable row rendering/clicks and settings persistence passed.");
+    return;
+}
+
+if (args.Contains("--ssb-detections-native-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The native SSB detections OSD check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var assembly = typeof(MainViewModel).Assembly;
+    var windowType = assembly.GetType("FTX1Control.Views.SsbDetectionsOsdWindow")!;
+    var modeType = assembly.GetType("FTX1Control.Services.SsbMode")!;
+    var itemType = assembly.GetType("FTX1Control.Services.SsbDetectionOsdItem")!;
+    var selectionType = assembly.GetType("FTX1Control.Services.SsbDetectionOsdSelection")!;
+    var sortType = assembly.GetType("FTX1Control.Services.SsbDetectionOsdSortOrder")!;
+    var window = (Window)Activator.CreateInstance(windowType, nonPublic: true)!;
+    var screen = window.Screens.Primary
+        ?? throw new InvalidOperationException("No primary screen is available.");
+    var scale = screen.Scaling;
+    var position = new PixelPoint(screen.WorkingArea.X + (int)Math.Ceiling(24 * scale),
+        screen.WorkingArea.Y + (int)Math.Ceiling(24 * scale));
+    var items = Array.CreateInstance(itemType, 1);
+    items.SetValue(Activator.CreateInstance(itemType, new object[]
+    {
+        14_100_000L, Enum.Parse(modeType, "Usb"), 12d, true
+    }), 0);
+    var selection = Activator.CreateInstance(selectionType,
+        new object[] { items, 1, 0, 0 })!;
+    windowType.GetMethod("UpdateItems", PrivateInstance)!.Invoke(window,
+        new object[] { selection, 14_100_000L, 100,
+            Enum.Parse(sortType, "Frequency"), false });
+    windowType.GetMethod("SetWindowGeometry", PrivateInstance)!.Invoke(window,
+        new object[] { position, 176d, 244d });
+    var foreground = OsdNativeChecks.GetForegroundWindow();
+    var focus = OsdNativeChecks.GetFocus();
+    var selectedFrequency = 0L;
+    Action<long, object> captureSelection = (frequency, _) => selectedFrequency = frequency;
+    var selectedEvent = windowType.GetEvent("DetectionSelected", BindingFlags.Instance | BindingFlags.NonPublic)!;
+    var selectedParameters = selectedEvent.EventHandlerType!.GetMethod("Invoke")!.GetParameters()
+        .Select(parameter => Expression.Parameter(parameter.ParameterType)).ToArray();
+    var selectedHandler = Expression.Lambda(selectedEvent.EventHandlerType,
+        Expression.Invoke(Expression.Constant(captureSelection), selectedParameters[0],
+            Expression.Convert(selectedParameters[1], typeof(object))),
+        selectedParameters).Compile();
+    selectedEvent.GetAddMethod(true)!.Invoke(window, new object[] { selectedHandler });
+    try
+    {
+        windowType.GetMethod("ShowPrepared", PrivateInstance)!.Invoke(window, null);
+        window.UpdateLayout();
+        var handle = window.TryGetPlatformHandle()!.Handle;
+        var extendedStyle = OsdNativeChecks.GetWindowLongPtr(handle, -20).ToInt64();
+        var nativeStyle = OsdNativeChecks.GetWindowLongPtr(handle, -16).ToInt64();
+        Assert((extendedStyle & 0x08080080) == 0x08080080
+            && (extendedStyle & (0x40000 | 0x20)) == 0
+            && (nativeStyle & 0x00C00000) == 0
+            && (extendedStyle & 0x8) != 0,
+            $"The interactive OSD has unsuitable native styles: ex=0x{extendedStyle:X}, style=0x{nativeStyle:X}.");
+        Assert(!window.IsActive && OsdNativeChecks.GetForegroundWindow() == foreground
+            && OsdNativeChecks.GetFocus() == focus,
+            "Showing the interactive OSD activated it or changed keyboard focus.");
+
+        var rows = window.FindControl<StackPanel>("RowsPanel")!;
+        var row = (Button)rows.Children[0];
+        var screenPoint = row.PointToScreen(new Point(row.Bounds.Width / 2, row.Bounds.Height / 2));
+        var nativePoint = new OsdNativeChecks.Point(screenPoint.X, screenPoint.Y);
+        Assert(OsdNativeChecks.WindowFromPoint(nativePoint) == handle,
+            "The interactive SSB row did not receive native hit-testing.");
+        Assert(OsdNativeChecks.SendMessage(handle, 0x0021, IntPtr.Zero, IntPtr.Zero).ToInt32() == 3,
+            "WM_MOUSEACTIVATE did not return MA_NOACTIVATE.");
+        Assert(!window.IsActive && OsdNativeChecks.GetForegroundWindow() == foreground
+            && OsdNativeChecks.GetFocus() == focus,
+            "WM_MOUSEACTIVATE changed window activation or keyboard focus.");
+        row.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert(selectedFrequency == 14_100_000 && !window.IsActive,
+            "The rendered row did not route its click to the selected frequency.");
+        Assert(window.IsVisible && row.IsVisible && window.FindControl<TextBlock>("CountText")?.Text == "1",
+            "The native SSB detection OSD did not render its visible row and count.");
+        Console.WriteLine("Native SSB detections OSD rendering, hit-testing, routed click, no-activation styles and focus retention passed.");
     }
     finally { window.Close(); }
     return;
@@ -13160,6 +13819,14 @@ sealed class FakeEncoderStream : Stream
 
 static class OsdNativeChecks
 {
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool GetCursorPos(out Point point);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool SetCursorPos(int x, int y);
+
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
 

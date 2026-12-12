@@ -4,6 +4,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Linq;
 using System.Threading;
+using Avalonia;
 using Avalonia.Threading;
 using FTX1Control.ViewModels;
 using FTX1Control.Views;
@@ -14,6 +15,7 @@ internal sealed class EncoderOsdService : IDisposable
 {
     private static readonly TimeSpan RfCoverageDebounce = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan SdrDataAlertTimeout = TimeSpan.FromSeconds(3);
+    private const double SsbDetectionWindowWidth = 176;
     private readonly MainViewModel _model;
     private readonly DispatcherTimer _idleTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer _shortcutHoldTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
@@ -60,11 +62,13 @@ internal sealed class EncoderOsdService : IDisposable
     private long _lastAudioStatusLogTimestamp;
     private long _lastSdrDiagnosticsTimestamp;
     private EncoderOsdWindow? _window;
+    private SsbDetectionsOsdWindow? _ssbDetectionsWindow;
     private PinFrequencyOsdWindow? _pinWindow;
     private long _presentationGeneration;
     private long _transmitStartTimestamp;
     private long _transmitDeadlineTimestamp;
     private bool _transmitFrameVisible;
+    private bool _cursorPausedIdleTimer;
     private bool _disposed;
 
     public EncoderOsdService(MainViewModel model)
@@ -271,6 +275,11 @@ internal sealed class EncoderOsdService : IDisposable
         }
         if (content.IsFilterOverride)
             _filterOverrideActive = true;
+        if (!content.IsTuning)
+        {
+            _cursorPausedIdleTimer = false;
+            HideSsbDetectionsWindow();
+        }
         try
         {
             if (_window is null)
@@ -281,6 +290,8 @@ internal sealed class EncoderOsdService : IDisposable
                 _window.SetRfPassbandColorScheme(_model.RfPassbandColorScheme);
                 _window.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
                 _window.SetSsbDiagnosticLayers(_model.SdrSsbLayers.Layers);
+                _window.GeometryChanged += OnTuningOsdGeometryChanged;
+                _window.InteractionRegionChanged += OnTuningOsdInteractionRegionChanged;
                 Trace.TraceInformation("Encoder OSD window and spectrum component created.");
             }
             var resizeToContent = !_window.IsVisible || _lastContent is null
@@ -338,6 +349,9 @@ internal sealed class EncoderOsdService : IDisposable
             + (long)(duration.TotalSeconds * Stopwatch.Frequency);
         _idleTimer.Interval = duration;
         _idleTimer.Start();
+        if (_lastContent?.IsTuning == true && !_filterOverrideActive && !_shortcutHoldActive
+            && _window?.IsCursorWithinInteractionRegion() == true)
+            PauseTuningIdleTimer();
     }
 
     private void OnEscapePressed()
@@ -447,6 +461,8 @@ internal sealed class EncoderOsdService : IDisposable
     {
         if (_disposed || !_model.TransmitOsdEnabled)
             return;
+        HideSsbDetectionsWindow();
+        _cursorPausedIdleTimer = false;
         _transmitPostTimer.Stop();
         _transmitDeadlineTimestamp = 0;
         _transmitStartTimestamp = Stopwatch.GetTimestamp();
@@ -473,6 +489,8 @@ internal sealed class EncoderOsdService : IDisposable
                 _window.SetRfPassbandColorScheme(_model.RfPassbandColorScheme);
                 _window.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
                 _window.SetSsbDiagnosticLayers(_model.SdrSsbLayers.Layers);
+                _window.GeometryChanged += OnTuningOsdGeometryChanged;
+                _window.InteractionRegionChanged += OnTuningOsdInteractionRegionChanged;
             }
             _transmitFrameVisible = true;
             _window.ShowTransmitFrame(_model, _transmitPeak.GetValue(_transmitStartTimestamp, _model.TransmitPeakHoldMilliseconds));
@@ -599,6 +617,11 @@ internal sealed class EncoderOsdService : IDisposable
             return;
         if (_disposed || !_idleTimer.IsEnabled || _idleDeadlineTimestamp == 0)
             return;
+        if (_lastContent?.IsTuning == true && _window?.IsCursorWithinInteractionRegion() == true)
+        {
+            PauseTuningIdleTimer();
+            return;
+        }
         FlushPendingContent();
         if (!_idleTimer.IsEnabled || _idleDeadlineTimestamp == 0)
             return;
@@ -614,6 +637,8 @@ internal sealed class EncoderOsdService : IDisposable
     private void HideWindow()
     {
         Dispatcher.UIThread.VerifyAccess();
+        HideSsbDetectionsWindow();
+        _cursorPausedIdleTimer = false;
         _idleTimer.Stop();
         _audioRefreshTimer.Stop();
         _rfCoverageTimer.Stop();
@@ -713,7 +738,11 @@ internal sealed class EncoderOsdService : IDisposable
         {
             _sdr.SetTransmitting(_model.IsTransmitting);
             if (_model.IsTransmitting)
+            {
+                HideSsbDetectionsWindow();
+                _cursorPausedIdleTimer = false;
                 OnTransmitStarted();
+            }
             else
                 OnTransmitEnded();
         }
@@ -763,6 +792,13 @@ internal sealed class EncoderOsdService : IDisposable
             UpdateSsbDetectionConfiguration();
             EnqueueRfPresentation();
         }
+        if (e.PropertyName is nameof(MainViewModel.SsbDetectionListEnabled)
+            or nameof(MainViewModel.SsbDetectionOsdSortOrderIndex)
+            or nameof(MainViewModel.SsbDetectionOsdLimitEnabled)
+            or nameof(MainViewModel.SsbDetectionOsdMaximumItems)
+            or nameof(MainViewModel.SsbDetectionOsdBandPlanFilterIndex)
+            or nameof(MainViewModel.SsbDetectionOsdHamBandsOnly))
+            EnqueueRfPresentation();
         if (e.PropertyName is nameof(MainViewModel.IsConnected)
             or nameof(MainViewModel.MainFrequencyHz)
             or nameof(MainViewModel.SubFrequencyHz)
@@ -1305,6 +1341,7 @@ internal sealed class EncoderOsdService : IDisposable
         if (_window?.IsVisible != true || _lastTuningContent is null)
         {
             _rfCoverageTimer.Stop();
+            HideSsbDetectionsWindow();
             UpdateSdrDiagnostics();
             return;
         }
@@ -1323,6 +1360,7 @@ internal sealed class EncoderOsdService : IDisposable
         {
             _rfCoverageTimer.Stop();
             _window.SetRfSsbDetections([]);
+            HideSsbDetectionsWindow();
             SetRfVisible(false, "integracja wyłączona", prepareGeometry);
             UpdateSdrDiagnostics();
             return;
@@ -1339,6 +1377,7 @@ internal sealed class EncoderOsdService : IDisposable
             var coverage = packetMin <= viewportMin && packetMax >= viewportMax;
             _window.SetRfSsbDetections(coverage && !_model.IsTransmitting
                 ? GetSsbDetections() : []);
+            UpdateSsbDetectionsPresentation();
             _window.UpdateSsbDiagnostics(coverage && !_model.IsTransmitting
                 ? _ssbDetector.GetProfile() : null, centerHz, _model.SdrViewWidthHz);
             if (SdrTimingDiagnostics.Enabled)
@@ -1375,6 +1414,7 @@ internal sealed class EncoderOsdService : IDisposable
 
         _rfCoverageTimer.Stop();
         _window.SetRfSsbDetections([]);
+        HideSsbDetectionsWindow();
         SetRfVisible(false, "brak prawidłowych danych", prepareGeometry);
         UpdateSdrDiagnostics();
     }
@@ -1387,6 +1427,158 @@ internal sealed class EncoderOsdService : IDisposable
         if (remaining > TimeSpan.Zero)
             _rfCoverageTimer.Interval = remaining;
         UpdateRfPresentation();
+    }
+
+    private void UpdateSsbDetectionsPresentation()
+    {
+        var mode = _model.GetReceiveModeCode() switch
+        {
+            '1' => SsbMode.Lsb,
+            '2' => SsbMode.Usb,
+            _ => (SsbMode?)null
+        };
+        var hasCurrentFrame = _sdr.TryGetCurrentPresentation(out var currentFrame, out _);
+        var visible = SsbDetectionOsdLogic.ShouldShow(
+            _model.EncoderOsdEnabled && !_transmitFrameVisible
+                && _window?.IsVisible == true && _lastContent?.IsTuning == true,
+            _model.SdrSpectrumEnabled, _model.SdrSsbDetectionEnabled,
+            _model.SsbDetectionListEnabled, hasCurrentFrame, mode,
+            _model.IsTransmitting);
+        if (!visible || mode is not SsbMode activeMode
+            || currentFrame is not { FrequencyTrusted: true } frame
+            || !_ssbDetector.TryGetCurrentSnapshot(out var snapshot))
+        {
+            HideSsbDetectionsWindow();
+            return;
+        }
+
+        var centerHz = _lastTuningContent?.FrequencyHz ?? 0;
+        var viewportMinimumHz = centerHz - _model.SdrViewWidthHz / 2d;
+        var viewportMaximumHz = centerHz + _model.SdrViewWidthHz / 2d;
+        var sortOrder = (SsbDetectionOsdSortOrder)_model.SsbDetectionOsdSortOrderIndex;
+        var selection = SsbDetectionOsdLogic.SelectItems(snapshot,
+            frame.LowerEdgeHz, frame.UpperEdgeHz, viewportMinimumHz, viewportMaximumHz, activeMode,
+            (SsbDetectionBandPlanFilter)_model.SsbDetectionOsdBandPlanFilterIndex,
+            _model.SsbDetectionOsdLimitEnabled, _model.SsbDetectionOsdMaximumItems, sortOrder,
+            _model.SsbDetectionOsdHamBandsOnly);
+        var currentFrequency = _model.TransmitVfo switch
+        {
+            0 => _model.MainFrequencyHz,
+            1 => _model.SubFrequencyHz,
+            _ => null
+        };
+        EnsureSsbDetectionsWindow();
+        _window!.SetAdjacentWindowWidth(SsbDetectionWindowWidth);
+        _ssbDetectionsWindow!.UpdateItems(selection, currentFrequency,
+            _model.SdrSsbFrequencyRasterHz, sortOrder,
+            _model.SsbDetectionOsdHamBandsOnly || _model.SsbDetectionOsdBandPlanFilterIndex != 0
+                || _model.SsbDetectionOsdLimitEnabled);
+        SyncSsbDetectionsWindowGeometry();
+        _ssbDetectionsWindow.ShowPrepared();
+    }
+
+    private void EnsureSsbDetectionsWindow()
+    {
+        if (_ssbDetectionsWindow is not null)
+            return;
+        _ssbDetectionsWindow = new SsbDetectionsOsdWindow();
+        var window = _ssbDetectionsWindow;
+        window.DetectionSelected += OnSsbDetectionSelected;
+        window.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_ssbDetectionsWindow, window))
+                _ssbDetectionsWindow = null;
+        };
+    }
+
+    private void SyncSsbDetectionsWindowGeometry()
+    {
+        if (_window is null || _ssbDetectionsWindow is null
+            || _window.AdjacentWindowWidth <= 0)
+            return;
+        var screen = _window.Screens.Primary
+            ?? throw new InvalidOperationException("No primary screen is available for the SSB detections OSD.");
+        var scale = screen.Scaling;
+        var adjacentPosition = EncoderOsdWindow.CalculateAdjacentPosition(
+            _window.Position, _window.Width, scale, EncoderOsdWindow.AdjacentOsdGap);
+        _ssbDetectionsWindow.SetWindowGeometry(adjacentPosition,
+            _window.AdjacentWindowWidth, _window.Height);
+        var bounds = new PixelRect(adjacentPosition,
+            new PixelSize((int)Math.Ceiling(_ssbDetectionsWindow.Width * scale),
+                (int)Math.Ceiling(_ssbDetectionsWindow.Height * scale)));
+        _window.SetAdjacentWindowBounds(bounds);
+    }
+
+    private void OnTuningOsdGeometryChanged()
+    {
+        if (_ssbDetectionsWindow?.IsVisible == true)
+            SyncSsbDetectionsWindowGeometry();
+    }
+
+    private void HideSsbDetectionsWindow()
+    {
+        if (_ssbDetectionsWindow?.IsVisible == true)
+            _ssbDetectionsWindow.Hide();
+        _window?.SetAdjacentWindowBounds(null);
+        _window?.SetAdjacentWindowWidth(0);
+    }
+
+    private void OnSsbDetectionSelected(long frequencyHz, SsbMode mode)
+    {
+        if (_disposed || _ssbDetectionsWindow?.IsVisible != true
+            || !_model.EncoderOsdEnabled || _transmitFrameVisible
+            || _window?.IsVisible != true || _lastContent?.IsTuning != true
+            || _model.IsTransmitting || !_model.SdrSpectrumEnabled
+            || !_model.SdrSsbDetectionEnabled || !_model.SsbDetectionListEnabled
+            || !_ssbDetector.TryGetCurrentSnapshot(out var snapshot)
+            || !_sdr.TryGetCurrentPresentation(out var currentFrame, out _)
+            || currentFrame is not { } frame || !frame.FrequencyTrusted)
+            return;
+        var modeCode = mode == SsbMode.Usb ? '2' : '1';
+        if (_model.GetReceiveModeCode() != modeCode)
+            return;
+        var centerHz = _lastTuningContent?.FrequencyHz ?? 0;
+        var viewportMin = centerHz - _model.SdrViewWidthHz / 2d;
+        var viewportMax = centerHz + _model.SdrViewWidthHz / 2d;
+        var currentSelection = SsbDetectionOsdLogic.SelectItems(snapshot,
+            frame.LowerEdgeHz, frame.UpperEdgeHz, viewportMin, viewportMax, mode,
+            (SsbDetectionBandPlanFilter)_model.SsbDetectionOsdBandPlanFilterIndex,
+            _model.SsbDetectionOsdLimitEnabled, _model.SsbDetectionOsdMaximumItems,
+            (SsbDetectionOsdSortOrder)_model.SsbDetectionOsdSortOrderIndex,
+            _model.SsbDetectionOsdHamBandsOnly);
+        var stillAvailable = currentSelection.Items.Any(item => item.FrequencyHz == frequencyHz);
+        if (!stillAvailable || !_model.TryTuneSsbDetectionFrequency(frequencyHz, modeCode))
+            return;
+        ExtendVisibility(TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds));
+    }
+
+    private void OnTuningOsdInteractionRegionChanged(bool inside)
+    {
+        if (_disposed)
+            return;
+        if (inside)
+        {
+            if (_window?.IsVisible == true && _lastContent?.IsTuning == true
+                && !_filterOverrideActive && !_shortcutHoldActive && _idleTimer.IsEnabled)
+                PauseTuningIdleTimer();
+            return;
+        }
+
+        if (!_cursorPausedIdleTimer)
+            return;
+        _cursorPausedIdleTimer = false;
+        if (_window?.IsVisible == true && _lastContent?.IsTuning == true
+            && !_filterOverrideActive && !_shortcutHoldActive && !_transmitFrameVisible)
+            ExtendVisibility(TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds));
+    }
+
+    private void PauseTuningIdleTimer()
+    {
+        if (!_idleTimer.IsEnabled || _lastContent?.IsTuning != true)
+            return;
+        _idleTimer.Stop();
+        _idleDeadlineTimestamp = 0;
+        _cursorPausedIdleTimer = true;
     }
 
     private void OnAvailableChannelsChanged(int channels)
@@ -1512,6 +1704,8 @@ internal sealed class EncoderOsdService : IDisposable
         _transmitPostTimer.Stop();
         if (_window is not null)
             Trace.TraceInformation("Encoder OSD window and spectrum component disposed.");
+        _ssbDetectionsWindow?.Close();
+        _ssbDetectionsWindow = null;
         _window?.Close();
         _pinWindow?.Close();
         _window = null;
