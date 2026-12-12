@@ -64,23 +64,27 @@ previous registration code could not reliably undo its modifications.
 
 ## Architecture
 
-`MainViewModel` owns the physical radio state, CAT operation gate and much of
-the command logic. `IRadioApiController` delegates back to that view model and
-its Avalonia dispatcher. The OmniRig snapshot is a separate cache updated only
-on some AI frames; it can be stale or uninitialized. The current bridge is
-private to the view model and synchronous, and is not published by a COM class
-factory. The parameterless COM object creates yet another independent cache and
-has no bridge. The prototype therefore has no authoritative, GUI-independent
-state or shared control entry point. There is no second CAT session in this
-prototype; that does not make the caches correct.
+`MainViewModel` owns the physical radio state, CAT connection lifetime and much
+of the command logic. The serialized operation scheduler is extracted into
+`CatOperationScheduler`, reusing the existing gate, connection cancellation
+and timeout handling; it accepts a diagnostic source but does not authenticate
+or identify a COM client. `IRadioApiController` delegates back to the view
+model and its Avalonia dispatcher. The OmniRig snapshot is a separate cache
+updated only on some AI frames; it can be stale or uninitialized. The current
+bridge is private to the view model and synchronous, and is not published by a
+COM class factory. The parameterless COM object creates yet another independent
+cache and has no bridge. The prototype therefore has no authoritative,
+GUI-independent state or shared control entry point. There is no second CAT
+session in this prototype; that does not make the caches correct.
 
 Before feature integration: extract a radio state authority with explicit
-unknown/stale/confirmed values and connection lifetime; extract asynchronous,
-serialized command operations with source identity and existing cancellation,
-coalescing and hardware protections; migrate GUI, encoder, SSB and LocalApi
-callers without behavior changes, with focused regression tests; then build a
-COM adapter against those interfaces. Preserve AI and avoid another CAT session,
-cache authority or client-driven polling.
+unknown/stale/confirmed values and connection lifetime; complete the
+asynchronous command service around the extracted scheduler, including source
+identity and existing cancellation, coalescing and hardware protections;
+migrate GUI, encoder, SSB and LocalApi callers without behavior changes, with
+focused regression tests; then build a COM adapter against those interfaces.
+Preserve AI and avoid another CAT session, cache authority or client-driven
+polling.
 
 ## Public contract matrix
 

@@ -25,8 +25,6 @@ namespace FTX1Control.ViewModels;
 
 public partial class MainViewModel : ViewModelBase
 {
-    private const int MaxQueuedCatOperations = 64;
-
     private const int MaximumCatLogLines = 300;
     private const int MaximumPinnedFrequencies = 5;
     private const int FrequencyRefreshDelayMilliseconds = 200;
@@ -723,9 +721,7 @@ public partial class MainViewModel : ViewModelBase
     private long _transmitMeterGeneration;
     private readonly SemaphoreSlim _dLevelOperation = new(1, 1);
     private readonly SemaphoreSlim _catOperation = new(1, 1);
-    private int _catOperationWaiterCount;
-    private int _catMaximumQueueLength;
-    private long _catSkippedPollCount;
+    private readonly CatOperationScheduler _catOperationScheduler;
     private readonly SemaphoreSlim _meterSelectionOperation = new(1, 1);
     private CancellationTokenSource? _catOperationsCancellation;
     private bool _isCatTimeoutMessageDismissed;
@@ -1655,6 +1651,7 @@ public partial class MainViewModel : ViewModelBase
         _swrAlarmSettingsStore = swrAlarmSettingsStore ?? SwrAlarmSettingsStore.CreateDefault();
         _localApiSettingsStore = localApiSettingsStore;
         _omniRigSettingsStore = omniRigSettingsStore ?? OmniRigSettingsStore.CreateDefault();
+        _catOperationScheduler = new CatOperationScheduler(_catOperation, _cat.Diagnostics, HandleCatTimeout);
         _swrAlarmClearTimer.Tick += OnSwrAlarmClearTimerTick;
         _statusPanelSMeterTimer.Tick += OnStatusPanelSMeterTimerTick;
         _radioApiController = new MainViewModelRadioApiController(this);
@@ -4063,95 +4060,7 @@ public partial class MainViewModel : ViewModelBase
     {
         var cancellation = _catOperationsCancellation
             ?? throw new InvalidOperationException("Connect to the radio before sending CAT commands.");
-        var connectionToken = cancellation.Token;
-        using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(connectionToken, cancellationToken);
-        var token = linkedCancellation.Token;
-        var queuedAt = Stopwatch.GetTimestamp();
-        var enqueuedUtc = DateTimeOffset.UtcNow;
-        _cat.Diagnostics.Record("operation.queued", source: source, queueLength: Volatile.Read(ref _catOperationWaiterCount),
-            enqueuedUtc: enqueuedUtc, reason: "Waiting for the serialized CAT operation gate.");
-        bool acquiredImmediately;
-        try
-        {
-            acquiredImmediately = await _catOperation.WaitAsync(0, token);
-        }
-        catch (OperationCanceledException exception)
-        {
-            _cat.Diagnostics.Record("operation.cancelled", source: source, enqueuedUtc: enqueuedUtc,
-                reason: GetCatCancellationReason(cancellationToken, connectionToken,
-                    exception.Message, "Cancelled before acquiring the CAT operation gate."),
-                critical: true);
-            throw;
-        }
-        var queueLength = 0;
-        if (!acquiredImmediately)
-        {
-            queueLength = Interlocked.Increment(ref _catOperationWaiterCount);
-            if (queueLength > MaxQueuedCatOperations)
-            {
-                Interlocked.Decrement(ref _catOperationWaiterCount);
-                _cat.Diagnostics.Record("operation.queue_overflow", source: source, queueLength: queueLength,
-                    enqueuedUtc: enqueuedUtc, reason: $"CAT operation wait queue capacity is {MaxQueuedCatOperations}.",
-                    critical: true);
-                throw new InvalidOperationException("CAT operation queue is full; retry the operation after current radio activity settles.");
-            }
-            UpdateMaximum(ref _catMaximumQueueLength, queueLength);
-            try
-            {
-                await _catOperation.WaitAsync(token);
-            }
-            catch (OperationCanceledException exception)
-            {
-                _cat.Diagnostics.Record("operation.cancelled", source: source, queueLength: queueLength,
-                    enqueuedUtc: enqueuedUtc, queueWaitMilliseconds: Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds,
-                    reason: GetCatCancellationReason(cancellationToken, connectionToken,
-                        exception.Message, "Cancelled while waiting for the CAT operation gate."),
-                    critical: true);
-                throw;
-            }
-            finally
-            {
-                Interlocked.Decrement(ref _catOperationWaiterCount);
-            }
-        }
-        var queueWaitMilliseconds = Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds;
-        using var diagnosticOperation = _cat.Diagnostics.BeginOperation(source, queueLength, enqueuedUtc, queueWaitMilliseconds);
-        try
-        {
-            if (canExecute is not null && !canExecute())
-            {
-                throw new OperationCanceledException("CAT operation became inapplicable before execution.");
-            }
-            return await Task.Run(async () =>
-            {
-                token.ThrowIfCancellationRequested();
-                return await action();
-            }, token);
-        }
-        catch (TimeoutException exception)
-        {
-            HandleCatTimeout(exception, cancellation);
-            throw;
-        }
-        catch (OperationCanceledException exception)
-        {
-            _cat.Diagnostics.Record("operation.cancelled", source: source, queueLength: queueLength,
-                enqueuedUtc: enqueuedUtc, queueWaitMilliseconds: queueWaitMilliseconds,
-                reason: GetCatCancellationReason(cancellationToken, connectionToken, exception.Message),
-                critical: true);
-            throw;
-        }
-        catch (Exception exception)
-        {
-            _cat.Diagnostics.Record("operation.failed", source: source, queueLength: queueLength,
-                enqueuedUtc: enqueuedUtc, queueWaitMilliseconds: queueWaitMilliseconds,
-                reason: exception.Message, critical: true);
-            throw;
-        }
-        finally
-        {
-            _catOperation.Release();
-        }
+        return await _catOperationScheduler.RunAsync(action, cancellation, cancellationToken, canExecute, source);
     }
 
     private async Task<bool> TryRunCatAsync(Action action, CancellationToken cancellationToken,
@@ -4159,90 +4068,7 @@ public partial class MainViewModel : ViewModelBase
     {
         var cancellation = _catOperationsCancellation
             ?? throw new InvalidOperationException("Connect to the radio before sending CAT commands.");
-        var connectionToken = cancellation.Token;
-        using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(connectionToken, cancellationToken);
-        var token = linkedCancellation.Token;
-        bool acquired;
-        try
-        {
-            acquired = await _catOperation.WaitAsync(0, token);
-        }
-        catch (OperationCanceledException exception)
-        {
-            _cat.Diagnostics.Record("operation.cancelled", source: source,
-                reason: GetCatCancellationReason(cancellationToken, connectionToken, exception.Message),
-                critical: true);
-            throw;
-        }
-        if (!acquired)
-        {
-            var skipped = Interlocked.Increment(ref _catSkippedPollCount);
-            _cat.Diagnostics.Record("poll.skipped", source: source,
-                reason: $"Active CAT operation owns the gate; cumulative skipped polls={skipped}.");
-            return false;
-        }
-
-        using var diagnosticOperation = _cat.Diagnostics.BeginOperation(source, 0,
-            DateTimeOffset.UtcNow, 0);
-        try
-        {
-            token.ThrowIfCancellationRequested();
-            await Task.Run(() =>
-            {
-                token.ThrowIfCancellationRequested();
-                action();
-            }, token);
-            return true;
-        }
-        catch (TimeoutException exception)
-        {
-            HandleCatTimeout(exception, cancellation);
-            throw;
-        }
-        catch (OperationCanceledException exception)
-        {
-            _cat.Diagnostics.Record("operation.cancelled", source: source,
-                reason: GetCatCancellationReason(cancellationToken, connectionToken, exception.Message),
-                critical: true);
-            throw;
-        }
-        catch (Exception exception)
-        {
-            _cat.Diagnostics.Record("operation.failed", reason: exception.Message, critical: true);
-            throw;
-        }
-        finally
-        {
-            _catOperation.Release();
-        }
-    }
-
-    private static string GetCatCancellationReason(CancellationToken callerToken,
-        CancellationToken connectionToken, string fallback, string? defaultReason = null)
-    {
-        if (callerToken.IsCancellationRequested)
-        {
-            return "Caller-provided cancellation token was cancelled.";
-        }
-        if (connectionToken.IsCancellationRequested)
-        {
-            return "CAT connection cancellation token was cancelled (disconnect or shutdown).";
-        }
-        return string.IsNullOrWhiteSpace(fallback) ? defaultReason ?? "CAT operation was cancelled." : fallback;
-    }
-
-    private static void UpdateMaximum(ref int maximum, int value)
-    {
-        var current = Volatile.Read(ref maximum);
-        while (value > current)
-        {
-            var observed = Interlocked.CompareExchange(ref maximum, value, current);
-            if (observed == current)
-            {
-                return;
-            }
-            current = observed;
-        }
+        return await _catOperationScheduler.TryRunAsync(action, cancellation, cancellationToken, source);
     }
 
     private void HandleCatTimeout(TimeoutException exception, CancellationTokenSource cancellation)

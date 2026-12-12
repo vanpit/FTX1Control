@@ -46,6 +46,68 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+static int CatWaiterCount(MainViewModel model)
+{
+    var scheduler = typeof(MainViewModel).GetField("_catOperationScheduler", PrivateInstance)!.GetValue(model)!;
+    return (int)scheduler.GetType().GetProperty("WaiterCount", PrivateInstance)!.GetValue(scheduler)!;
+}
+
+if (args.Contains("--cat-scheduler-only"))
+{
+    using var gate = new SemaphoreSlim(1, 1);
+    using var connection = new CancellationTokenSource();
+    using var diagnostics = new CatDiagnosticsService(Path.Combine(Path.GetTempPath(), "FTX1Control-tests",
+        Guid.NewGuid().ToString("N"), "diagnostics"));
+    var schedulerType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.CatOperationScheduler")!;
+    var timeoutCount = 0;
+    var scheduler = Activator.CreateInstance(schedulerType, PrivateInstance | BindingFlags.Public, null,
+        new object[] { gate, diagnostics, new Action<TimeoutException, CancellationTokenSource>((_, _) => timeoutCount++) },
+        null)!;
+    var run = schedulerType.GetMethod("RunAsync", PrivateInstance)!.MakeGenericMethod(typeof(int));
+    var tryRun = schedulerType.GetMethod("TryRunAsync", PrivateInstance)!;
+    var waiterCount = schedulerType.GetProperty("WaiterCount", PrivateInstance)!;
+    Task<int> Enqueue(Func<Task<int>> action, CancellationToken token, string source) =>
+        (Task<int>)run.Invoke(scheduler, new object?[] { action, connection, token, null, source })!;
+
+    var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var order = new ConcurrentQueue<string>();
+    var first = Enqueue(async () =>
+    {
+        order.Enqueue(diagnostics.CurrentOperationSource!);
+        started.SetResult(true);
+        await release.Task;
+        return 1;
+    }, CancellationToken.None, "client-a");
+    await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    var second = Enqueue(() =>
+    {
+        order.Enqueue(diagnostics.CurrentOperationSource!);
+        return Task.FromResult(2);
+    }, CancellationToken.None, "client-b");
+    Assert((int)waiterCount.GetValue(scheduler)! == 1, "The second operation was not queued.");
+    var skipped = (Task<bool>)tryRun.Invoke(scheduler,
+        new object[] { (Action)(() => throw new InvalidOperationException("Poll must be skipped.")),
+            connection, CancellationToken.None, "poll" })!;
+    Assert(!await skipped, "A poll did not yield to an active command.");
+    using var cancelled = new CancellationTokenSource();
+    var cancelledTask = Enqueue(() => Task.FromResult(3), cancelled.Token, "cancelled");
+    cancelled.Cancel();
+    try { await cancelledTask; throw new InvalidOperationException("Queued cancellation was not propagated."); }
+    catch (OperationCanceledException) { }
+    release.SetResult(true);
+    Assert(await first == 1 && await second == 2 && order.SequenceEqual(new[] { "client-a", "client-b" }),
+        "Serialized commands lost their order or diagnostic sources.");
+    Assert((int)waiterCount.GetValue(scheduler)! == 0 && gate.CurrentCount == 1,
+        "The scheduler did not restore its queue and gate.");
+    var timeout = Enqueue(() => throw new TimeoutException("test"), CancellationToken.None, "timeout");
+    try { await timeout; throw new InvalidOperationException("Timeout was not propagated."); }
+    catch (TimeoutException) { }
+    Assert(timeoutCount == 1 && gate.CurrentCount == 1, "Timeout handling did not restore the gate.");
+    Console.WriteLine("Independent CAT scheduler checks passed.");
+    return;
+}
+
 if (args.Contains("--omnirig-settings-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -5756,8 +5818,7 @@ if (args.Contains("--encoder-osd-only"))
                     && !apiState.RootElement.GetProperty("contourEnabled").GetBoolean(),
                     "The dynamic API did not expose disabled NOTCH and CONTOUR as OFF.");
             }
-            Assert((int)typeof(MainViewModel).GetField("_catOperationWaiterCount", PrivateInstance)!
-                .GetValue(model)! <= 1,
+            Assert(CatWaiterCount(model) <= 1,
                 "Rapid filter turns queued multiple CAT operations instead of coalescing to the latest state.");
 
             typeof(MainViewModel).GetField("_encoderOverrideDeadlineTimestamp", PrivateInstance)!.SetValue(model, 1L);
@@ -13366,8 +13427,7 @@ try
         try { await queuedOperations[64]; }
         catch (InvalidOperationException) { overflowWasRejected = true; }
         Assert(overflowWasRejected, "The CAT operation queue accepted more than its configured capacity.");
-        Assert((int)typeof(MainViewModel).GetField("_catOperationWaiterCount", PrivateInstance)!
-            .GetValue(boundedQueueModel)! == 0,
+        Assert(CatWaiterCount(boundedQueueModel) == 0,
             "The CAT operation queue count was not restored after reaching capacity.");
     }
     finally
