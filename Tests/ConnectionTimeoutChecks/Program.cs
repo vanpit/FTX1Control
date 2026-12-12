@@ -8465,6 +8465,7 @@ if (args.Contains("--sdr-settings-only"))
         var temporalOverlap = sdr.FindControl<NumericUpDown>("SdrSsbTemporalOverlapInput")!;
         var temporalSampleRate = sdr.FindControl<NumericUpDown>("SdrSsbTemporalSampleRateInput")!;
         var temporalAggregation = sdr.FindControl<ComboBox>("SdrSsbTemporalAggregationInput")!;
+        var temporalResolution = sdr.FindControl<ComboBox>("SdrSsbTemporalResolutionInput")!;
         var temporalTolerance = sdr.FindControl<NumericUpDown>("SdrSsbTemporalFrequencyToleranceInput")!;
         var temporalConfirmations = sdr.FindControl<NumericUpDown>("SdrSsbTemporalConfirmationsInput")!;
         var temporalConfidence = sdr.FindControl<NumericUpDown>("SdrSsbTemporalConfidenceInput")!;
@@ -8485,6 +8486,8 @@ if (args.Contains("--sdr-settings-only"))
         temporalOverlap.Value = 25m;
         temporalSampleRate.Value = 15m;
         temporalAggregation.SelectedIndex = 4;
+        Assert(temporalResolution.SelectedIndex == 2, "Temporal spectrum resolution default was not 100 Hz.");
+        temporalResolution.SelectedIndex = 1;
         temporalTolerance.Value = 300m;
         temporalConfirmations.Value = 4m;
         temporalConfidence.Value = 0.75m;
@@ -8517,6 +8520,7 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrSsbTemporalModeIndex == 2 && model.SdrSsbTemporalHistorySeconds == 6.5
             && model.SdrSsbTemporalWindowMilliseconds == 750 && model.SdrSsbTemporalOverlapPercent == 25
             && model.SdrSsbTemporalSampleRateHz == 15 && model.SdrSsbTemporalAggregationIndex == 4
+            && model.SdrSsbTemporalResolutionIndex == 1
             && model.SdrSsbTemporalFrequencyToleranceHz == 300
             && model.SdrSsbTemporalMinimumConfirmations == 4
             && model.SdrSsbTemporalMinimumConfidence == 0.75
@@ -8614,6 +8618,8 @@ if (args.Contains("--sdr-settings-only"))
                                 : temporalModeIndex == 1 ? "DiagnosticsOnly" : "AdditionalDetections")
                         && (double)temporal.GetType().GetProperty("HistorySeconds")!.GetValue(temporal)! == 6.5,
                         "A live temporal mode or configuration was not propagated to the worker and recorder.");
+                    Assert(temporal.GetType().GetProperty("Resolution")!.GetValue(temporal)!.ToString() == "Hz50",
+                        "Temporal resolution was not propagated to the worker and recorder.");
                 }
             }
         }
@@ -8629,6 +8635,8 @@ if (args.Contains("--sdr-settings-only"))
                     == "AdditionalDetections"
             && (double)loadedSettings.GetType().GetProperty("SsbTemporal")!.GetValue(loadedSettings)!.GetType()
                 .GetProperty("HistorySeconds")!.GetValue(loadedSettings.GetType().GetProperty("SsbTemporal")!.GetValue(loadedSettings))! == 6.5
+            && loadedSettings.GetType().GetProperty("SsbTemporal")!.GetValue(loadedSettings)!.GetType()
+                .GetProperty("Resolution")!.GetValue(loadedSettings.GetType().GetProperty("SsbTemporal")!.GetValue(loadedSettings))!.ToString() == "Hz50"
             && loadedSettings.GetType().GetProperty("SsbAggregation")!.GetValue(loadedSettings)!.ToString() == "Percentile90"
             && (double)loadedSettings.GetType().GetProperty("SsbHistorySeconds")!.GetValue(loadedSettings)! == 1.5
             && (double)loadedSettings.GetType().GetProperty("SsbHoldSeconds")!.GetValue(loadedSettings)! == 12
@@ -8680,6 +8688,7 @@ if (args.Contains("--sdr-settings-only"))
         Assert(model.SdrSsbTemporalModeIndex == 0 && model.SdrSsbTemporalHistorySeconds == 5
             && model.SdrSsbTemporalWindowMilliseconds == 500 && model.SdrSsbTemporalOverlapPercent == 50
             && model.SdrSsbTemporalSampleRateHz == 20 && model.SdrSsbTemporalAggregationIndex == 2
+            && model.SdrSsbTemporalResolutionIndex == 2
             && model.SdrSsbTemporalFrequencyToleranceHz == 200
             && model.SdrSsbTemporalMinimumConfirmations == 3 && model.SdrSsbTemporalMinimumConfidence == 0.65
             && model.SdrSsbLevelExponent == 0.5,

@@ -289,6 +289,12 @@ public partial class MainViewModel : ViewModelBase
     private int _sdrSsbTemporalAggregationIndex = (int)SsbAggregationMethod.Percentile75;
 
     [ObservableProperty]
+    private int _sdrSsbTemporalResolutionIndex = (int)SsbTemporalResolution.Hz100;
+
+    [ObservableProperty]
+    private string _sdrSsbTemporalStatisticsText = "—";
+
+    [ObservableProperty]
     private double _sdrSsbTemporalFrequencyToleranceHz = 200;
 
     [ObservableProperty]
@@ -1581,6 +1587,7 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbTemporalOverlapPercent = _sdrSpectrumSettings.SsbTemporal.OverlapPercent;
             _sdrSsbTemporalSampleRateHz = _sdrSpectrumSettings.SsbTemporal.SampleRateHz;
             _sdrSsbTemporalAggregationIndex = (int)_sdrSpectrumSettings.SsbTemporal.Aggregation;
+            _sdrSsbTemporalResolutionIndex = (int)_sdrSpectrumSettings.SsbTemporal.Resolution;
             _sdrSsbTemporalFrequencyToleranceHz = _sdrSpectrumSettings.SsbTemporal.FrequencyToleranceHz;
             _sdrSsbTemporalMinimumConfirmations = _sdrSpectrumSettings.SsbTemporal.MinimumIndependentConfirmations;
             _sdrSsbTemporalMinimumConfidence = _sdrSpectrumSettings.SsbTemporal.MinimumConfidence;
@@ -1948,6 +1955,7 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSdrSsbTemporalOverlapPercentChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbTemporalSampleRateHzChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbTemporalAggregationIndexChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbTemporalResolutionIndexChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbTemporalFrequencyToleranceHzChanged(double value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbTemporalMinimumConfirmationsChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbTemporalMinimumConfidenceChanged(double value) => SaveSdrSpectrumSettings();
@@ -2039,6 +2047,7 @@ public partial class MainViewModel : ViewModelBase
         SdrSsbTemporalOverlapPercent = 50;
         SdrSsbTemporalSampleRateHz = 20;
         SdrSsbTemporalAggregationIndex = (int)SsbAggregationMethod.Percentile75;
+        SdrSsbTemporalResolutionIndex = (int)SsbTemporalResolution.Hz100;
         SdrSsbTemporalFrequencyToleranceHz = 200;
         SdrSsbTemporalMinimumConfirmations = 3;
         SdrSsbTemporalMinimumConfidence = 0.65;
@@ -2137,7 +2146,8 @@ public partial class MainViewModel : ViewModelBase
         (SsbAggregationMethod)SdrSsbTemporalAggregationIndex,
         SdrSsbTemporalFrequencyToleranceHz,
         SdrSsbTemporalMinimumConfirmations,
-        SdrSsbTemporalMinimumConfidence);
+        SdrSsbTemporalMinimumConfidence)
+        { Resolution = (SsbTemporalResolution)SdrSsbTemporalResolutionIndex };
 
     partial void OnSpectrumGainModeChanged(SpectrumGainMode value)
     {

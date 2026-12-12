@@ -143,7 +143,16 @@
                                        FormatString="0.00" Value="{Binding SdrSsbTemporalMinimumConfidence, Mode=TwoWay}" />
                     </Grid>
                 </StackPanel>
+                <Grid ColumnDefinitions="*,Auto">
+                    <TextBlock Text="{DynamicResource SsbTemporalResolution}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <ComboBox x:Name="SdrSsbTemporalResolutionInput" Grid.Column="1" SelectedIndex="{Binding SdrSsbTemporalResolutionIndex, Mode=TwoWay}">
+                        <ComboBoxItem Content="{DynamicResource SsbTemporalResolutionNative}" />
+                        <ComboBoxItem Content="≈ 50 Hz" />
+                        <ComboBoxItem Content="≈ 100 Hz" />
+                    </ComboBox>
+                </Grid>
                 <TextBlock Text="{DynamicResource SsbTemporalHint}" TextWrapping="Wrap" Classes="settings-hint" />
+                <TextBlock Text="{Binding SdrSsbTemporalStatisticsText}" TextWrapping="Wrap" Classes="settings-hint" />
                 <Button x:Name="SdrSsbTemporalRestoreDefaultsButton"
                         Content="{DynamicResource SsbTemporalRestoreDefaults}"
                         Click="OnRestoreSsbTemporalDefaults" />

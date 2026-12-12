@@ -317,8 +317,9 @@ rzeczywistych ramkach; braków nie uzupełnia sztucznymi próbkami. Domyślne
 ustawienia to 5 sekund historii, okno 500 ms, nakładanie 50%, agregacja P75,
 tolerancja grupowania 200 Hz, trzy niezależne potwierdzenia i minimalna pewność
 0,65. Nakładające się okna nie są liczone jako niezależne potwierdzenia.
-Widma o wysokiej rozdzielczości są w tym przebiegu uśredniane mocą do binów
-około 100 Hz; podstawowy detektor i jego śledzenie pozostają bez zmian.
+Rozdzielczość przebiegu czasowego może być natywna, około 50 Hz lub około
+100 Hz (domyślnie); dane o niższej rozdzielczości nie są sztucznie zwiększane.
+Podstawowy detektor i jego śledzenie pozostają bez zmian.
 
 Temporal Score jest 75. percentylem wyników MatchScore z okien. Temporal
 Confidence to heurystyczne połączenie niezależnej powtarzalności (40%),
@@ -326,11 +327,14 @@ stabilności częstotliwości (20%), zagregowanego Shape Confidence (20%),
 zgodności szerokości (10%) i SNR (10%); nie jest prawdopodobieństwem.
 Temporal MatchScore wynosi
 `0.65 * Temporal Score + 0.35 * Temporal Confidence`. Kandydat musi spełnić
-progi liczby potwierdzeń i pewności. Dodatkowe detekcje nigdy nie zastępują
-podstawowych; są porównywane z nimi oraz wzajemnie według skonfigurowanej
-minimalnej separacji. Okno z ponad ośmioma jednocześnie potwierdzonymi
-kandydatami jest odrzucane jako prawdopodobne gęste zakłócenie; ten
-konserwatywny filtr może również odrzucić zatłoczone pasmo rzeczywistych stacji.
+progi liczby potwierdzeń i pewności; Temporal MatchScore nie jest progiem
+akceptacji. Dodatkowe detekcje nigdy nie zastępują podstawowych; sprawdzane
+jest nakładanie pasm oraz, jeśli włączono, minimalna separacja. Globalna blokada
+ponad ośmiu grup została usunięta. Syntetyczny test zakłócenia szerokopasmowego
+ujawnia teraz fałszywe detekcje; syntetyczna grupa tonów cyfrowych również
+wytworzyła grupy czasowe przy rozdzielczości 100 Hz i minimalnej pewności 0,40.
+Dodatkowe detekcje czasowe wymagają ostrożności do czasu rozwiązania tych
+ograniczeń.
 Dowody wygasają wraz z historią, więc znacznik wyłącznie czasowy może pozostać
 widoczny do czasu określonej długości historii po ustaniu sygnału. Heurystykę
 sprawdzono na syntetycznych emisjach USB/LSB, słabych i przerywanych sygnałach,
@@ -338,6 +342,19 @@ nierównych poziomem sąsiadujących i częściowo nakładających się emisjach
 przecieku, zakłóceniach szerokopasmowych, szumie, CW i impulsach; do wniosków
 o pracy na antenie potrzebne są jeszcze rzeczywiste nagrania SDR. Nagrania FFT
 i ich odtwarzanie zachowują ustawienia oraz dowody analizy czasowej.
+Aby odtworzyć starsze nagranie z jawnymi ustawieniami analizy czasowej bez
+zmiany nagrania, użyj `dotnet run --project Tests\SsbSignalDetectorChecks -- --temporal-replay recording.json temporal-options.json`;
+drugi plik zawiera obiekt JSON `SsbTemporalOptions`. Statystyki obejmują
+częstotliwości wejścia i historii, pominięte okna oraz pierwszą niespełnioną
+przyczynę odrzucenia. Liczniki są zerowane przy nieciągłości strumienia lub
+zmianie ustawień. Eksport zachowuje do 256 ostatnich odrzuconych częstotliwości
+oraz wszystkie częstotliwości niestanowiące maksimów w ostatnim przeanalizowanym
+oknie, a nie pełną historię. Akumulacja jest
+ograniczona do 256 zakwalifikowanych obserwacji na okno i 2048 aktywnych grup;
+po osiągnięciu limitu tylko niepotwierdzone grupy mogą zostać zastąpione
+obserwacjami o wyższej ocenie kształtu. Analiza podokna nadal współdzieli
+blokadę workera odbioru, więc rozdzielczość natywna może opóźniać odbiór ramek;
+testy należy rozpocząć od 100 Hz.
 Warstwy metryk czasowych pokazują krótkie kreski przy częstotliwościach
 zgrupowanych kandydatów, bez interpolacji przez brakujące dane. Powtarzające
 się częstotliwości są uśredniane wyłącznie na wykresie. Potwierdzenia mają

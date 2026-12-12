@@ -296,20 +296,23 @@ overlapping subwindows using real frames only; gaps are never padded with
 synthetic samples. Defaults are 5 seconds of history, 500 ms windows, 50%
 overlap, P75 spectrum aggregation, 200 Hz grouping tolerance, three independent
 confirmations and 0.65 minimum confidence. Overlapping windows do not count as
-independent confirmations. High-resolution spectra are power-averaged to
-approximately 100 Hz bins for the temporal pass; the basic detector and its
-tracking remain unchanged.
+independent confirmations. Temporal resolution can be native, approximately
+50 Hz, or approximately 100 Hz (default); coarser input is never upsampled.
+The basic detector and its tracking remain unchanged.
 
 The Temporal Score is the 75th percentile of window MatchScores. Temporal
 Confidence is a heuristic combining independent repeatability (40%), frequency
 stability (20%), aggregated Shape Confidence (20%), width consistency (10%) and
 SNR (10%); it is not a probability. Temporal MatchScore is
 `0.65 * Temporal Score + 0.35 * Temporal Confidence`. Candidates must meet the
-configured confirmation and confidence minima. Additional detections never
-replace basic detections and are checked against both basic results and other
-temporal candidates using the configured minimum separation. A window with
-more than eight concurrently confirmed candidates is rejected as likely dense
-interference; this conservative veto can also reject a genuinely crowded band.
+configured confirmation and confidence minima; Temporal MatchScore is not an
+acceptance threshold. Additional detections never replace basic detections and
+are checked for band overlap and, when enabled, minimum separation.
+There is no longer a global veto for more than eight confirmed groups. The
+synthetic broadband-interference regression now exposes false positives; a
+synthetic group of digital tones also produced temporal groups at 100 Hz with
+the confidence minimum set to 0.40. Additional temporal detections require
+caution until these limitations are addressed.
 Evidence expires with the configured history, so a temporal-only marker can
 remain visible for up to that history duration after activity stops. This
 experimental heuristic has been checked against synthetic USB/LSB, weak and
@@ -317,6 +320,17 @@ intermittent signals, unequal adjacent and overlapping emissions, leakage,
 wideband interference, noise, CW and impulses; real recorded SDR captures are
 still needed for on-air performance conclusions. FFT recordings and replay
 preserve the temporal settings and evidence.
+To replay an older recording with explicit temporal settings without changing
+the recording, run `dotnet run --project Tests\SsbSignalDetectorChecks -- --temporal-replay recording.json temporal-options.json`;
+the second file contains an `SsbTemporalOptions` JSON object. Temporal
+statistics include input/stored rates, skipped windows and first-failed
+qualification criteria. Counters reset on a stream discontinuity or settings
+change. The export retains up to 256 recent rejected frequencies and all
+non-maxima frequencies from the latest analyzed window, not a complete history. Accumulation is bounded to 256
+qualified observations per window and 2048 active groups; when full, only
+unconfirmed groups can be displaced by higher-shape-confidence observations.
+Window analysis still shares the receiver worker lock, so native resolution
+can delay incoming frames; test 100 Hz first.
 Temporal metric layers show short strokes at grouped candidate frequencies;
 they do not interpolate across unobserved frequencies. Duplicate frequencies
 use the mean for display only. Confirmations use a 0–10 scale, capped at 1;

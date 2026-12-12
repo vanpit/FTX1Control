@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Linq;
 using System.Threading;
 using Avalonia.Threading;
 using FTX1Control.ViewModels;
@@ -737,6 +738,7 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbTemporalOverlapPercent)
             or nameof(MainViewModel.SdrSsbTemporalSampleRateHz)
             or nameof(MainViewModel.SdrSsbTemporalAggregationIndex)
+            or nameof(MainViewModel.SdrSsbTemporalResolutionIndex)
             or nameof(MainViewModel.SdrSsbTemporalFrequencyToleranceHz)
             or nameof(MainViewModel.SdrSsbTemporalMinimumConfirmations)
             or nameof(MainViewModel.SdrSsbTemporalMinimumConfidence)
@@ -780,6 +782,7 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbTemporalOverlapPercent)
             or nameof(MainViewModel.SdrSsbTemporalSampleRateHz)
             or nameof(MainViewModel.SdrSsbTemporalAggregationIndex)
+            or nameof(MainViewModel.SdrSsbTemporalResolutionIndex)
             or nameof(MainViewModel.SdrSsbTemporalFrequencyToleranceHz)
             or nameof(MainViewModel.SdrSsbTemporalMinimumConfirmations)
             or nameof(MainViewModel.SdrSsbTemporalMinimumConfidence)
@@ -1032,6 +1035,7 @@ internal sealed class EncoderOsdService : IDisposable
                 _model.SdrSsbTemporalFrequencyToleranceHz,
                 _model.SdrSsbTemporalMinimumConfirmations,
                 _model.SdrSsbTemporalMinimumConfidence)
+                { Resolution = (SsbTemporalResolution)_model.SdrSsbTemporalResolutionIndex }
         };
     }
 
@@ -1200,6 +1204,27 @@ internal sealed class EncoderOsdService : IDisposable
             && Stopwatch.GetElapsedTime(_lastSdrDiagnosticsTimestamp, now) < TimeSpan.FromMilliseconds(250))
             return;
         _lastSdrDiagnosticsTimestamp = now;
+        var temporal = _ssbDetector.GetTemporalStatistics();
+        if (temporal is not null)
+        _model.SdrSsbTemporalStatisticsText = LanguageService.IsEnglish
+            ? $"FFT received/stored: {temporal.ReceivedFrames}/{temporal.StoredFrames}; input/history: {temporal.ObservedInputRateHz:F1}/{temporal.ObservedHistoryRateHz:F1} Hz\n"
+                + $"Windows analyzed/skipped: {temporal.AnalyzedWindows}/{temporal.SkippedWindows} "
+                + $"({temporal.AnalyzedWindowsPerSecond:F1}/s; samples/coverage/backlog: {temporal.InsufficientSamplesWindows}/{temporal.InsufficientCoverageWindows}/{temporal.BacklogWindows})\n"
+                + $"Non-maxima: {temporal.LocalMaximumRejections}; observations potential/admitted: {temporal.PotentialObservations}/{temporal.AdmittedObservations}; "
+                + $"rejections: {string.Join(", ", temporal.ObservationRejections.Select(item => $"{LanguageService.TemporalRejectionLabel(item.Key)}={item.Value}"))}\n"
+                + $"Groups active/confirmed/confident: {temporal.ActiveGroups}/{temporal.ConfirmedGroups}/{temporal.ConfidentGroups}; "
+                + $"unconfirmed/low confidence/conflicts/detections: {temporal.UnconfirmedGroups}/{temporal.LowConfidenceGroups}/{temporal.Conflicts}/{temporal.AdditionalDetections}\n"
+                + $"Window mean/max: {temporal.AverageAnalysisMilliseconds:F1}/{temporal.MaximumAnalysisMilliseconds:F1} ms; "
+                + $"mean allocation: {temporal.AverageAllocatedBytes} B"
+            : $"Ramki FFT odebrane/zapisane: {temporal.ReceivedFrames}/{temporal.StoredFrames}; wejście/historia: {temporal.ObservedInputRateHz:F1}/{temporal.ObservedHistoryRateHz:F1} Hz\n"
+                + $"Podokna przeanalizowane/pominięte: {temporal.AnalyzedWindows}/{temporal.SkippedWindows} "
+                + $"({temporal.AnalyzedWindowsPerSecond:F1}/s; próbki/pokrycie/zaległości: {temporal.InsufficientSamplesWindows}/{temporal.InsufficientCoverageWindows}/{temporal.BacklogWindows})\n"
+                + $"Odrzucone niestanowiące maksimów: {temporal.LocalMaximumRejections}; obserwacje potencjalne/przyjęte: {temporal.PotentialObservations}/{temporal.AdmittedObservations}; "
+                + $"odrzucenia: {string.Join(", ", temporal.ObservationRejections.Select(item => $"{LanguageService.TemporalRejectionLabel(item.Key)}={item.Value}"))}\n"
+                + $"Grupy aktywne/potwierdzone/pewne: {temporal.ActiveGroups}/{temporal.ConfirmedGroups}/{temporal.ConfidentGroups}; "
+                + $"bez potwierdzeń/niska pewność/konflikty/detekcje: {temporal.UnconfirmedGroups}/{temporal.LowConfidenceGroups}/{temporal.Conflicts}/{temporal.AdditionalDetections}\n"
+                + $"Czas podokna średni/maks.: {temporal.AverageAnalysisMilliseconds:F1}/{temporal.MaximumAnalysisMilliseconds:F1} ms; "
+                + $"średnia alokacja: {temporal.AverageAllocatedBytes} B";
 
         var age = _sdr.HasCurrentValidData(out var ageMilliseconds)
             ? ageMilliseconds

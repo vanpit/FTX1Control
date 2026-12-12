@@ -78,6 +78,8 @@ public static class LanguageService
         ("SsbTemporalOverlap", "Nakładanie podokien (%)", "Window overlap (%)"),
         ("SsbTemporalSampleRate", "Częstotliwość próbkowania historii (Hz)", "History sampling rate (Hz)"),
         ("SsbTemporalAggregation", "Agregacja widma podokna", "Subwindow spectrum aggregation"),
+        ("SsbTemporalResolution", "Rozdzielczość widma analizy czasowej", "Temporal spectrum resolution"),
+        ("SsbTemporalResolutionNative", "Natywna rozdzielczość FFT", "Native FFT resolution"),
         ("SsbTemporalFrequencyTolerance", "Tolerancja grupowania częstotliwości (Hz)", "Frequency grouping tolerance (Hz)"),
         ("SsbTemporalConfirmations", "Minimalna liczba niezależnych potwierdzeń", "Minimum independent confirmations"),
         ("SsbTemporalConfidence", "Minimalna pewność czasowa", "Minimum temporal confidence"),
@@ -431,6 +433,37 @@ public static class LanguageService
     };
 
     public static bool IsEnglish { get; private set; }
+
+    internal static string TemporalRejectionLabel(string reason) => (IsEnglish, reason) switch
+    {
+        (false, "MissingData") => "brak danych",
+        (false, "InsufficientSnr") => "zbyt niski SNR",
+        (false, "Bandwidth") => "szerokość",
+        (false, "OccupiedFraction") => "zajętość",
+        (false, "EffectiveBandwidth") => "zajęte pasmo",
+        (false, "EdgeContrast") => "kontrast krawędzi",
+        (false, "Shape") => "kształt",
+        (false, "Leakage") => "przeciek",
+        (false, "Asymmetry") => "asymetria",
+        (false, "DuplicateWindowObservation") => "duplikat podokna",
+        (false, "WindowObservationLimit") => "limit obserwacji",
+        (false, "EvidenceGroupLimit") => "limit grup",
+        (false, "EvidenceGroupEvicted") => "zastąpiona grupa",
+        (_, "MissingData") => "missing data",
+        (_, "InsufficientSnr") => "insufficient SNR",
+        (_, "Bandwidth") => "bandwidth",
+        (_, "OccupiedFraction") => "occupancy",
+        (_, "EffectiveBandwidth") => "occupied bandwidth",
+        (_, "EdgeContrast") => "edge contrast",
+        (_, "Shape") => "shape",
+        (_, "Leakage") => "leakage",
+        (_, "Asymmetry") => "asymmetry",
+        (_, "DuplicateWindowObservation") => "duplicate window",
+        (_, "WindowObservationLimit") => "observation limit",
+        (_, "EvidenceGroupLimit") => "group limit",
+        (_, "EvidenceGroupEvicted") => "group displaced",
+        _ => reason
+    };
 
     public static int LoadPreferredLanguageIndex()
     {

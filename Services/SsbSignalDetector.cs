@@ -14,6 +14,7 @@ public enum SsbDiagnosticView { Spectrum, Gradient, MatchScore }
 internal enum SsbMode { Usb, Lsb }
 
 internal enum SsbTemporalMode { Disabled, DiagnosticsOnly, AdditionalDetections }
+internal enum SsbTemporalResolution { Native, Hz50, Hz100 }
 
 internal sealed record SsbTemporalOptions(
     SsbTemporalMode Mode = SsbTemporalMode.Disabled,
@@ -24,7 +25,10 @@ internal sealed record SsbTemporalOptions(
     SsbAggregationMethod Aggregation = SsbAggregationMethod.Percentile75,
     double FrequencyToleranceHz = 200,
     int MinimumIndependentConfirmations = 3,
-    double MinimumConfidence = 0.65);
+    double MinimumConfidence = 0.65)
+{
+    public SsbTemporalResolution Resolution { get; init; } = SsbTemporalResolution.Hz100;
+}
 
 internal sealed record SsbDetectorOptions(
     SsbAggregationMethod Aggregation = SsbAggregationMethod.Percentile75,
@@ -101,6 +105,8 @@ internal sealed record SsbDiagnosticProfile(
         Array.Empty<SsbCandidateDiagnostics>();
     public IReadOnlyList<SsbCandidateDiagnostics> TemporalCandidates { get; init; } =
         Array.Empty<SsbCandidateDiagnostics>();
+    internal int TemporalNonMaxima { get; init; }
+    internal IReadOnlyList<double> TemporalNonMaximumFrequencies { get; init; } = Array.Empty<double>();
 }
 
 /// <summary>Experimental, spectrum-only SSB detector. Process is called by one worker.</summary>
@@ -302,29 +308,35 @@ internal sealed class SsbSignalDetector
         && Enum.IsDefined(options.Aggregation)
         && double.IsFinite(options.FrequencyToleranceHz) && options.FrequencyToleranceHz is >= 100 and <= 500
         && options.MinimumIndependentConfirmations is >= 2 and <= 10
-        && double.IsFinite(options.MinimumConfidence) && options.MinimumConfidence is >= 0.4 and <= 0.95;
+        && double.IsFinite(options.MinimumConfidence) && options.MinimumConfidence is >= 0.4 and <= 0.95
+        && Enum.IsDefined(options.Resolution);
 
     internal static bool HasTemporalOccupiedBandwidth(double widthHz, double occupiedFraction) =>
         occupiedFraction >= Settings.EdgeMinOccupiedFraction
         && widthHz * occupiedFraction >= Settings.MinBandwidthHz;
+    internal static bool HasTemporalOccupiedFraction(double occupiedFraction) =>
+        occupiedFraction >= Settings.EdgeMinOccupiedFraction;
 
-    internal static IReadOnlyList<SsbCandidateDiagnostics> AnalyzeTemporalWindow(
+    internal sealed record TemporalWindowResult(IReadOnlyList<SsbCandidateDiagnostics> Candidates,
+        int NonMaxima, IReadOnlyList<double> NonMaximumFrequencies);
+
+    internal static TemporalWindowResult AnalyzeTemporalWindow(
         IReadOnlyList<SsbTemporalFrame> frames, SsbMode mode, int sensitivity, SsbDetectorOptions options)
     {
         var isolated = new SsbSignalDetector();
         return isolated.AnalyzeTemporalWindowCore(frames, mode, sensitivity, options);
     }
 
-    private IReadOnlyList<SsbCandidateDiagnostics> AnalyzeTemporalWindowCore(
+    private TemporalWindowResult AnalyzeTemporalWindowCore(
         IReadOnlyList<SsbTemporalFrame> frames, SsbMode mode, int sensitivity, SsbDetectorOptions options)
     {
         if (frames.Count < 5)
-            return Array.Empty<SsbCandidateDiagnostics>();
+            return new TemporalWindowResult(Array.Empty<SsbCandidateDiagnostics>(), 0, Array.Empty<double>());
         lock (_gate)
         {
             var reducedFrames = frames.Select(item => item with
             {
-                Frame = ReduceTemporalResolution(item.Frame)
+                Frame = ReduceTemporalResolution(item.Frame, options.Temporal.Resolution)
             }).ToArray();
             var latest = reducedFrames[^1];
             var frame = latest.Frame;
@@ -335,7 +347,7 @@ internal sealed class SsbSignalDetector
                 if (!sample.FrequencyTrusted || sample.SpectrumData.Length != geometry.Length
                     || sample.StreamId != geometry.StreamId || sample.SampleRateHz != geometry.SampleRateHz
                     || sample.FftSize != geometry.FftSize || (sample.Flags & Settings.DiscontinuityFlags) != 0)
-                    return Array.Empty<SsbCandidateDiagnostics>();
+                    return new TemporalWindowResult(Array.Empty<SsbCandidateDiagnostics>(), 0, Array.Empty<double>());
                 _history.Add(new Sample(item.ReceivedUtc, sample.SpectrumData, null, sample.CenterFrequencyHz,
                     sample.SampleRateHz, sample.FftSize, sample.SpectrumData.Length));
             }
@@ -369,7 +381,7 @@ internal sealed class SsbSignalDetector
                 Array.Clear(sampleValidity, 0, sampleValidity.Length);
             }
             if (!valid.Any(value => value))
-                return Array.Empty<SsbCandidateDiagnostics>();
+                return new TemporalWindowResult(Array.Empty<SsbCandidateDiagnostics>(), 0, Array.Empty<double>());
             var analysisOptions = options with
             {
                 SuppressionEnabled = false,
@@ -382,7 +394,7 @@ internal sealed class SsbSignalDetector
             ProcessEdgeShape(aggregated, valid, frame.SpectrumData, frame.FirstBinCenterHz,
                 frame.BinSpacingHz, mode, sensitivity, latest.ReceivedUtc, null, analysisOptions, true,
                 CaptureState(), frame, aligned, captureSnapshot: false, compactDiagnostics: true);
-            return _profile?.Candidates.Select(candidate =>
+            var candidates = _profile?.Candidates.Select(candidate =>
             {
                 var components = new Dictionary<string, double>(candidate.Components)
                 {
@@ -390,18 +402,28 @@ internal sealed class SsbSignalDetector
                 };
                 return candidate with { Components = components };
             }).ToArray() ?? Array.Empty<SsbCandidateDiagnostics>();
+            return new TemporalWindowResult(candidates, _profile?.TemporalNonMaxima ?? 0,
+                _profile?.TemporalNonMaximumFrequencies ?? Array.Empty<double>());
         }
     }
 
-    internal static FtxSpectrumFrame ReduceTemporalResolution(FtxSpectrumFrame frame)
+    internal static FtxSpectrumFrame ReduceTemporalResolution(FtxSpectrumFrame frame,
+        SsbTemporalResolution resolution = SsbTemporalResolution.Hz100)
     {
         var source = frame.SpectrumData;
         var oldSpacing = frame.BinSpacingHz;
-        if (source.Length < 2 || oldSpacing >= 100)
+        var targetSpacing = resolution switch
+        {
+            SsbTemporalResolution.Native => 0,
+            SsbTemporalResolution.Hz50 => 50,
+            SsbTemporalResolution.Hz100 => 100,
+            _ => throw new ArgumentOutOfRangeException(nameof(resolution))
+        };
+        if (targetSpacing == 0 || source.Length < 2 || oldSpacing >= targetSpacing)
             return frame;
 
         var span = oldSpacing * source.Length;
-        var targetBins = Math.Min(source.Length, (int)Math.Ceiling(span / 100));
+        var targetBins = Math.Min(source.Length, (int)Math.Ceiling(span / targetSpacing));
         if (targetBins >= source.Length || targetBins < 2 || targetBins > ushort.MaxValue)
             return frame;
         var targetRate = (uint)Math.Max(targetBins, Math.Round(span));
@@ -688,6 +710,13 @@ internal sealed class SsbSignalDetector
                     && (i == candidates.Count - 1 || candidates[i].Shape >= candidates[i + 1].Shape))
                     maxima.Add(i);
             maxima.Sort((a, b) => candidates[b].Shape.CompareTo(candidates[a].Shape));
+            var temporalNonMaxima = compactDiagnostics ? candidates.Count - maxima.Count : 0;
+            var maximumIndices = compactDiagnostics ? new HashSet<int>(maxima) : null;
+            var temporalNonMaximumFrequencies = compactDiagnostics
+                ? candidates.Where((candidate, index) => !maximumIndices!.Contains(index))
+                    .Select(candidate => candidate.EdgeFrequency).ToArray()
+                : Array.Empty<double>();
+            var temporalContextual = compactDiagnostics ? new List<SsbCandidateDiagnostics>() : null;
             if (diagnostics)
                 foreach (var index in maxima)
                 {
@@ -771,7 +800,7 @@ internal sealed class SsbSignalDetector
             if (options.AdjacentEmissionDetectionEnabled)
             {
                 var contextual = BuildContextualCandidates(smoothed, firstCenter, spacing, valid,
-                    mode, sensitivity, options, now, candidates, selected, diagnostics);
+                    mode, sensitivity, options, now, candidates, selected, diagnostics, temporalContextual);
                 foreach (var candidate in contextual)
                 {
                     if (!candidate.Eligible)
@@ -1228,7 +1257,8 @@ internal sealed class SsbSignalDetector
             if (diagnostics && _profile is not null)
             {
                 var observations = candidates.Where(candidate => candidate.Diagnostics is not null)
-                    .Select(candidate => candidate.Diagnostics!).ToArray();
+                    .Select(candidate => candidate.Diagnostics!)
+                    .Concat(temporalContextual ?? Enumerable.Empty<SsbCandidateDiagnostics>()).ToArray();
                 for (int i = 0; i < observations.Length; i++)
                 {
                     var observation = observations[i];
@@ -1265,7 +1295,9 @@ internal sealed class SsbSignalDetector
                 {
                     Tracking = Array.AsReadOnly(trackingDiagnostics.ToArray()),
                     Snapshot = snapshot,
-                    Candidates = Array.AsReadOnly(observations)
+                    Candidates = Array.AsReadOnly(observations),
+                    TemporalNonMaxima = temporalNonMaxima,
+                    TemporalNonMaximumFrequencies = temporalNonMaximumFrequencies
                 };
             }
             return candidates.Count > 0;
@@ -1538,7 +1570,8 @@ internal sealed class SsbSignalDetector
         private IReadOnlyList<EdgeCandidate> BuildContextualCandidates(
             double[] smoothed, double firstCenter, double spacing, bool[] valid,
             SsbMode mode, int sensitivity, SsbDetectorOptions options, DateTime now,
-            List<EdgeCandidate> candidates, List<int> selected, bool diagnostics)
+            List<EdgeCandidate> candidates, List<int> selected, bool diagnostics,
+            List<SsbCandidateDiagnostics>? temporalCandidates = null)
         {
             var result = new List<EdgeCandidate>();
             if (selected.Count == 0)
@@ -1613,6 +1646,8 @@ internal sealed class SsbSignalDetector
                 var lastRaster = (long)(Math.Floor((region.End - 200) / Settings.RasterHz) * Settings.RasterHz);
                 EdgeCandidate best = default;
                 var bestScore = double.NegativeInfinity;
+                SsbCandidateDiagnostics? temporalBest = null;
+                var temporalBestScore = double.NegativeInfinity;
                 for (long carrier = firstRaster; carrier <= lastRaster; carrier += Settings.RasterHz)
                 {
                     var edge = (double)carrier;
@@ -1709,15 +1744,15 @@ internal sealed class SsbSignalDetector
                             && shape >= scoreThreshold;
                         var fit = shape + Math.Min(0.06, width / 150_000d);
 
-                        if (eligible && fit > bestScore)
+                        if ((eligible && fit > bestScore)
+                            || (temporalCandidates is not null && credibleSlope && fit > temporalBestScore))
                         {
-                            bestScore = fit;
-                            best = new EdgeCandidate(
+                            var evaluated = new EdgeCandidate(
                                 (long)Math.Round(carrier / (double)Settings.RasterHz) * Settings.RasterHz,
                                 edge, bandStart, bandEnd, shape, snr, effectiveWidth, noise,
                                 0.22, edgeContrast, Math.Max(positiveGradient, Math.Abs(negativeGradient)),
                                 ToDisplayLevel(SpectrumAt(smoothed, firstCenter, spacing, edge)),
-                                asymmetry, occupied, trend, true)
+                                asymmetry, occupied, trend, eligible)
                             {
                                 Contextual = true,
                                 Diagnostics = diagnostics
@@ -1793,11 +1828,23 @@ internal sealed class SsbSignalDetector
                                     }
                                     : null
                             };
+                            if (eligible && fit > bestScore)
+                            {
+                                bestScore = fit;
+                                best = evaluated;
+                            }
+                            if (temporalCandidates is not null && credibleSlope && fit > temporalBestScore)
+                            {
+                                temporalBestScore = fit;
+                                temporalBest = evaluated.Diagnostics;
+                            }
                         }
                     }
                 }
                 if (best.Eligible)
                     result.Add(best);
+                if (temporalBest is not null)
+                    temporalCandidates!.Add(temporalBest);
             }
             return result;
         }

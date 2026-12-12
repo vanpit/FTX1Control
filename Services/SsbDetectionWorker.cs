@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace FTX1Control.Services;
@@ -97,6 +98,7 @@ internal sealed class SsbDetectionWorker : IDisposable
 
     public void Submit(FtxSpectrumFrame frame)
     {
+        var receivedUtc = DateTime.UtcNow;
         lock (_gate)
         {
             if (_disposed || _faulted || !_enabled || _transmitting || _mode is null)
@@ -104,7 +106,7 @@ internal sealed class SsbDetectionWorker : IDisposable
             if (!frame.FrequencyTrusted)
             {
                 _pending = null;
-                _temporalAnalyzer.Observe(frame, DateTime.UtcNow, _transmitting);
+                _temporalAnalyzer.Observe(frame, receivedUtc, _transmitting);
                 return;
             }
             var geometry = (frame.StreamId, frame.SampleRateHz, frame.FftSize, frame.SpectrumData.Length);
@@ -119,7 +121,7 @@ internal sealed class SsbDetectionWorker : IDisposable
                 _hasFreshAnalysis = false;
             }
             _lastFrameTimestamp = now;
-            _temporalAnalyzer.Observe(frame, DateTime.UtcNow, _transmitting);
+            _temporalAnalyzer.Observe(frame, receivedUtc, _transmitting);
             _pending = frame;
             if (_running)
                 return;
@@ -134,6 +136,17 @@ internal sealed class SsbDetectionWorker : IDisposable
             return !_transmitting && _hasFreshAnalysis && _diagnostics && _lastFrameTimestamp != 0
                 && Stopwatch.GetElapsedTime(_lastFrameTimestamp).TotalMilliseconds <= _timeoutMilliseconds
                 ? _profile : null;
+    }
+
+    internal SsbTemporalDiagnosticsSnapshot? GetTemporalStatistics()
+    {
+        if (!Monitor.TryEnter(_gate))
+            return null;
+        try
+        {
+            return _temporalAnalyzer.GetDiagnosticsSnapshot();
+        }
+        finally { Monitor.Exit(_gate); }
     }
 
     public IReadOnlyList<SsbDetection> GetSnapshot()
