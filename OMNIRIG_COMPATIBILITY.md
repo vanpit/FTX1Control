@@ -122,7 +122,9 @@ previous registration code could not reliably undo its modifications.
   Confirmed frequency changes also produced `ParamsChange` callbacks through
   the original event IID to simultaneous x86/x64 clients with separate
   parents, including reentrant reads. Duplicate frames and unconfirmed writes
-  did not generate events. It does not activate the production application or
+  did not generate events. A separate in-process simulated CAT test also
+  replaces a subscription while its callback is blocked and checks that queued
+  events are not delivered to the replacement. It does not activate the production application or
   test full arbitration, independent proxy deployment or physical radio behavior.
 
 ## Architecture

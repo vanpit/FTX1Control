@@ -41,6 +41,8 @@ if (args.Contains("--radio-state-events-only"))
     using var gate = new SemaphoreSlim(1, 1);
     using var slowEntered = new ManualResetEventSlim();
     using var releaseSlow = new ManualResetEventSlim();
+    using var replacementEntered = new ManualResetEventSlim();
+    using var releaseReplacement = new ManualResetEventSlim();
     var state = new RadioTuningState();
     var session = new RadioSession(state, cat, gate, (_, _) => { });
     session.Begin();
@@ -54,13 +56,17 @@ if (args.Contains("--radio-state-events-only"))
         OmniRigRigProfile.MainReceiver, OmniRigRigProfile.SubReceiver);
     var fullServer = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
         OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+    var replacementServer = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+        OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
     var eventId = typeof(IOmniRigXEvents).GUID;
     slowServer.FindConnectionPoint(ref eventId, out IConnectionPoint slowPoint);
     fastServer.FindConnectionPoint(ref eventId, out IConnectionPoint fastPoint);
     fullServer.FindConnectionPoint(ref eventId, out IConnectionPoint fullPoint);
+    replacementServer.FindConnectionPoint(ref eventId, out IConnectionPoint replacementPoint);
     var slowCalls = 0;
     var fastMasks = new int[2];
     var fullMasks = new int[2];
+    var replacementCalls = 0;
     var slowSink = new CatEventSink((_, _) =>
     {
         Interlocked.Increment(ref slowCalls);
@@ -69,13 +75,21 @@ if (args.Contains("--radio-state-events-only"))
     });
     var fastSink = new CatEventSink((rig, mask) => Interlocked.Or(ref fastMasks[rig - 1], mask));
     var fullSink = new CatEventSink((rig, mask) => Interlocked.Or(ref fullMasks[rig - 1], mask));
+    var blockedReplacement = new CatEventSink((_, _) =>
+    {
+        replacementEntered.Set();
+        if (!releaseReplacement.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Replacement sink was not released.");
+    });
+    var newSink = new CatEventSink((_, _) => Interlocked.Increment(ref replacementCalls));
     slowPoint.Advise(slowSink, out var slowCookie);
     fastPoint.Advise(fastSink, out var fastCookie);
     fullPoint.Advise(fullSink, out var fullCookie);
+    replacementPoint.Advise(blockedReplacement, out var replacementCookie);
     try
     {
         await port.Inject("FA014075000;");
         Assert(slowEntered.Wait(TimeSpan.FromSeconds(5)), "The slow event sink was not entered.");
+        Assert(replacementEntered.Wait(TimeSpan.FromSeconds(5)), "The replacement event sink was not entered.");
         await port.Inject("FB007101000;" + string.Concat(Enumerable.Range(0, 200)
             .Select(i => $"FA{14_076_000 + i:D9};")));
         Assert(SpinWait.SpinUntil(() => (Volatile.Read(ref fastMasks[0]) & 6) == 6
@@ -91,6 +105,16 @@ if (args.Contains("--radio-state-events-only"))
                 && (Volatile.Read(ref fastMasks[0]) & (int)OmniRigRigParam.CwUpper) != 0
                 && (Volatile.Read(ref fastMasks[1]) & (int)OmniRigRigParam.Fm) != 0, TimeSpan.FromSeconds(5)),
             "Confirmed mode, routing or transmit changes did not produce the expected profile event masks.");
+        replacementPoint.Unadvise(replacementCookie);
+        replacementCookie = 0;
+        replacementPoint.Advise(newSink, out replacementCookie);
+        releaseReplacement.Set();
+        await Task.Delay(200);
+        Assert(Volatile.Read(ref replacementCalls) == 0,
+            "A replacement sink received queued events from the previous subscription.");
+        await port.Inject("FA014300000;");
+        Assert(SpinWait.SpinUntil(() => Volatile.Read(ref replacementCalls) > 0, TimeSpan.FromSeconds(5)),
+            "The replacement sink did not receive a new confirmed change.");
         session.Cancel();
         session.End();
         releaseSlow.Set();
@@ -101,9 +125,11 @@ if (args.Contains("--radio-state-events-only"))
     finally
     {
         releaseSlow.Set();
+        releaseReplacement.Set();
         slowPoint.Unadvise(slowCookie);
         fastPoint.Unadvise(fastCookie);
         fullPoint.Unadvise(fullCookie);
+        if (replacementCookie != 0) replacementPoint.Unadvise(replacementCookie);
         session.Cancel();
         session.End();
     }
