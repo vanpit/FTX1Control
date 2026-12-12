@@ -231,9 +231,10 @@ public sealed class OmniRigComRig : IRigX
                 if (!snapshot.IsSplitKnown)
                     throw new COMException("The radio SPLIT state is unknown.", unchecked((int)0x80004005));
                 if (snapshot.IsSplit) vfo = 1 - vfo;
-                EnsureAccepted(bridge.SetSplit(_source, false), "simplex split");
+                EnsureAccepted(bridge.SetSimplexMode(_source, snapshot, vfo, freq), "simplex");
             }
-            EnsureAccepted(bridge.SetFrequency(_source, vfo, freq), "simplex frequency");
+            else
+                EnsureAccepted(bridge.SetFrequency(_source, vfo, freq), "simplex frequency");
         }
     }
 
@@ -248,9 +249,7 @@ public sealed class OmniRigComRig : IRigX
         if (!snapshot.IsSplit) rxVfo = 1 - rxVfo;
         var txVfo = 1 - rxVfo;
         var bridge = GetCommandBridge();
-        EnsureAccepted(bridge.SetFrequency(_source, rxVfo, rxFreq), "split receive frequency");
-        EnsureAccepted(bridge.SetFrequency(_source, txVfo, txFreq), "split transmit frequency");
-        EnsureAccepted(bridge.SetSplit(_source, true), "split");
+        EnsureAccepted(bridge.SetSplitMode(_source, snapshot, rxVfo, rxFreq, txVfo, txFreq), "split mode");
     }
 
     public int FrequencyOfTone(int tone) => GetRxFrequency() + tone;

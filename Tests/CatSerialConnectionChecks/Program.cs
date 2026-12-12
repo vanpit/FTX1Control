@@ -26,6 +26,120 @@ static byte[][] NonAlertWrites(SerialPort port)
     return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
 }
 
+if (args.Contains("--omnirig-sequence-only"))
+{
+    using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
+    using var connection = new CatSerialConnection(diagnostics);
+    connection.Connect("COM1", 4800);
+    var port = SerialPort.Last;
+    using var gate = new SemaphoreSlim(1, 1);
+    using var cancellation = new CancellationTokenSource();
+    var scheduler = new CatOperationScheduler(gate, diagnostics, (_, _) => { });
+    var commands = new RadioCommandService(scheduler) { Connection = cancellation };
+    var snapshot = new OmniRigRadioSnapshot(OmniRigRigStatus.Online, true, 14_250_000, 7_050_000,
+        false, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false, "Online", "FTX-1");
+    var bridge = new OmniRigRadioBridge(commands, connection, () => Volatile.Read(ref snapshot));
+    var split = false;
+    using var entered = new ManualResetEventSlim();
+    using var resume = new ManualResetEventSlim();
+    var holdFirst = true;
+    port.AfterWrite = frame =>
+    {
+        if (frame == "ST1;") split = true;
+        if (frame == "ST0;") split = false;
+        if (frame == "ST;") _ = port.Inject(split ? "ST1;" : "ST0;");
+        if (holdFirst && frame == "FB007100000;")
+        {
+            holdFirst = false;
+            entered.Set();
+            if (!resume.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Sequence test timed out.");
+        }
+    };
+    var before = port.Writes.Length;
+    var operation = Task.Run(() => bridge.SetSplitMode(OmniRigCommandSource.Rig2, snapshot,
+        1, 7_100_000, 0, 14_200_000));
+    Assert(entered.Wait(TimeSpan.FromSeconds(5)), "Split sequence did not start.");
+    var competing = commands.RunAsync(() =>
+    {
+        connection.SetFrequencyNoReadback(0, 14_300_000);
+        return Task.FromResult(true);
+    }, CancellationToken.None, null, "local");
+    try
+    {
+        Assert(SpinWait.SpinUntil(() => scheduler.WaiterCount == 1, TimeSpan.FromSeconds(5)),
+            "The local command did not wait for the full split sequence.");
+    }
+    finally { resume.Set(); }
+    Assert(await operation && await competing, "The split sequence or competing command failed.");
+    Assert(port.Writes.Skip(before).SequenceEqual(new[]
+        { "FB007100000;", "FA014200000;", "ST1;", "ST;", "FA014300000;" }),
+        "Another CAT operation interleaved with the split sequence.");
+
+    snapshot = snapshot with { IsSplit = true, Vfo = OmniRigRigParam.VfoB };
+    before = port.Writes.Length;
+    Assert(bridge.SetSimplexMode(OmniRigCommandSource.Rig1, snapshot, 0, 14_220_000),
+        "The simplex sequence failed.");
+    Assert(port.Writes.Skip(before).SequenceEqual(new[] { "ST0;", "ST;", "FA014220000;" }),
+        "The simplex sequence sent incorrect frames.");
+
+    before = port.Writes.Length;
+    var expected = snapshot;
+    port.AfterWrite = frame =>
+    {
+        if (frame == "ST0;")
+            Volatile.Write(ref snapshot, snapshot with { IsSplit = false, Vfo = OmniRigRigParam.VfoB });
+        if (frame == "ST;") _ = port.Inject("ST0;");
+    };
+    Assert(!bridge.SetSimplexMode(OmniRigCommandSource.Rig1, expected, 0, 14_220_000),
+        "The simplex sequence ignored a changed transmit VFO.");
+    Assert(port.Writes.Skip(before).SequenceEqual(new[] { "ST0;", "ST;" }),
+        "The simplex sequence sent a frequency after the transmit VFO changed.");
+
+    expected = snapshot;
+    await gate.WaitAsync();
+    var gateHeld = true;
+    try
+    {
+        before = port.Writes.Length;
+        var stale = Task.Run(() => bridge.SetSplitMode(OmniRigCommandSource.Rig1, expected,
+            0, 7_100_000, 1, 14_200_000));
+        Assert(SpinWait.SpinUntil(() => scheduler.WaiterCount == 1, TimeSpan.FromSeconds(5)),
+            "The stale request did not reach the CAT queue.");
+        Volatile.Write(ref snapshot, snapshot with { Vfo = OmniRigRigParam.VfoA });
+        gate.Release();
+        gateHeld = false;
+        Assert(!await stale && port.Writes.Length == before,
+            "A sequence with outdated routing sent CAT frames.");
+    }
+    finally { if (gateHeld) gate.Release(); }
+
+    expected = snapshot;
+    before = port.Writes.Length;
+    port.AfterWrite = frame =>
+    {
+        if (frame.StartsWith("FB", StringComparison.Ordinal))
+            Volatile.Write(ref snapshot, snapshot with { IsTransmitting = true });
+    };
+    Assert(!bridge.SetSplitMode(OmniRigCommandSource.Rig1, expected, 1, 7_100_000, 0, 14_200_000),
+        "A sequence continued after observing transmit.");
+    Assert(port.Writes.Skip(before).SequenceEqual(new[] { "FB007100000;" }),
+        "The sequence sent further frames after observing transmit.");
+    before = port.Writes.Length;
+    Assert(!bridge.SetSplitMode(OmniRigCommandSource.Rig1, snapshot, 1, 7_100_000, 0, 14_200_000)
+        && port.Writes.Length == before, "A sequence started while transmit was observed.");
+    Volatile.Write(ref snapshot, snapshot with { IsTransmitting = false });
+    Assert(!bridge.SetSplitMode(OmniRigCommandSource.Rig1, snapshot, 0, 7_100_000, 1, 14_200_000)
+        && port.Writes.Length == before, "A sequence accepted VFOs inconsistent with its snapshot.");
+    Volatile.Write(ref snapshot, snapshot with { IsSplit = true, Vfo = OmniRigRigParam.VfoB });
+    port.AfterWrite = frame => { if (frame == "ST;") _ = port.Inject("ST1;"); };
+    Assert(!bridge.SetSimplexMode(OmniRigCommandSource.Rig1, snapshot, 0, 14_220_000),
+        "An unconfirmed simplex change was accepted.");
+    Assert(port.Writes.Skip(before).SequenceEqual(new[] { "ST0;", "ST;" }),
+        "A frequency was sent after the radio rejected simplex.");
+    Console.WriteLine("OmniRig serialized sequence checks passed.");
+    return;
+}
+
 if (args.Contains("--omnirig-mode-only"))
 {
     using var connection = new CatSerialConnection(new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path));

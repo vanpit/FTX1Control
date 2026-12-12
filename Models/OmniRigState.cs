@@ -33,6 +33,9 @@ public interface IOmniRigRadioBridge
     bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode);
     bool SetTransmit(OmniRigCommandSource source, bool enabled);
     bool SendCustomCommand(OmniRigCommandSource source, object command, int replyLength, object replyEnd, out object reply);
+    bool SetSimplexMode(OmniRigCommandSource source, OmniRigRadioSnapshot expected, int vfo, int frequencyHz);
+    bool SetSplitMode(OmniRigCommandSource source, OmniRigRadioSnapshot expected,
+        int rxVfo, int rxFrequencyHz, int txVfo, int txFrequencyHz);
 }
 
 public sealed class OmniRigCommandArbiter

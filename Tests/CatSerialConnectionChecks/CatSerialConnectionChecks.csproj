@@ -10,7 +10,12 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\..\Models\CatSerialConnection.cs" Link="CatSerialConnection.cs" />
+    <Compile Include="..\..\Models\OmniRigContracts.cs" Link="OmniRigContracts.cs" />
+    <Compile Include="..\..\Models\OmniRigState.cs" Link="OmniRigState.cs" />
     <Compile Include="..\..\Services\CatDiagnosticsService.cs" Link="CatDiagnosticsService.cs" />
+    <Compile Include="..\..\Services\CatOperationScheduler.cs" Link="CatOperationScheduler.cs" />
+    <Compile Include="..\..\Services\RadioCommandService.cs" Link="RadioCommandService.cs" />
+    <Compile Include="..\..\Services\OmniRigRadioBridge.cs" Link="OmniRigRadioBridge.cs" />
     <Compile Include="..\..\Services\CallsignSerialConnection.cs" Link="CallsignSerialConnection.cs" />
     <Compile Include="..\..\Services\CallsignSerialSettingsStore.cs" Link="CallsignSerialSettingsStore.cs" />
     <Compile Include="..\..\Services\FpgaSpectrumProtocol.cs" Link="FpgaSpectrumProtocol.cs" />

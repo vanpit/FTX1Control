@@ -451,6 +451,12 @@ internal static class Program
         { Sources.Add(source); CommandCount++; LastModeVfo = vfo; return true; }
         public bool SetTransmit(OmniRigCommandSource source, bool enabled)
         { Sources.Add(source); CommandCount++; return true; }
+        public bool SetSimplexMode(OmniRigCommandSource source, OmniRigRadioSnapshot expected, int vfo, int frequencyHz) =>
+            SetSplit(source, false) && SetFrequency(source, vfo, frequencyHz);
+        public bool SetSplitMode(OmniRigCommandSource source, OmniRigRadioSnapshot expected,
+            int rxVfo, int rxFrequencyHz, int txVfo, int txFrequencyHz) =>
+            SetFrequency(source, rxVfo, rxFrequencyHz) && SetFrequency(source, txVfo, txFrequencyHz)
+            && SetSplit(source, true);
         public bool SendCustomCommand(OmniRigCommandSource source, object command, int replyLength, object replyEnd, out object reply)
         {
             Sources.Add(source);
@@ -469,6 +475,12 @@ internal static class Program
         public bool SetTransmitVfo(OmniRigCommandSource source, int vfo) => Record("vfo");
         public bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode) => Record("mode");
         public bool SetTransmit(OmniRigCommandSource source, bool enabled) => Record("transmit");
+        public bool SetSimplexMode(OmniRigCommandSource source, OmniRigRadioSnapshot expected, int vfo, int frequencyHz) =>
+            SetSplit(source, false) && SetFrequency(source, vfo, frequencyHz);
+        public bool SetSplitMode(OmniRigCommandSource source, OmniRigRadioSnapshot expected,
+            int rxVfo, int rxFrequencyHz, int txVfo, int txFrequencyHz) =>
+            SetFrequency(source, rxVfo, rxFrequencyHz) && SetFrequency(source, txVfo, txFrequencyHz)
+            && SetSplit(source, true);
         public bool SendCustomCommand(OmniRigCommandSource source, object command, int replyLength, object replyEnd, out object reply)
         {
             reply = Array.Empty<byte>();

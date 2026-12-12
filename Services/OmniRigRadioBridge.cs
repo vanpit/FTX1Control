@@ -16,12 +16,8 @@ internal sealed class OmniRigRadioBridge(
 
     public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz)
     {
-        if (vfo is not (0 or 1) || frequencyHz is < 0 or > 999_999_999)
-        {
-            Trace.TraceWarning("OmniRig frequency request has an invalid VFO or frequency.");
+        if (!ValidFrequency(vfo, frequencyHz))
             return false;
-        }
-
         return Execute(source, () =>
         {
             cat.SetFrequencyNoReadback(vfo, frequencyHz);
@@ -76,6 +72,100 @@ internal sealed class OmniRigRadioBridge(
         return false;
     }
 
+    public bool SetSimplexMode(OmniRigCommandSource source, OmniRigRadioSnapshot expected, int vfo, int frequencyHz)
+    {
+        if (!ValidFrequency(vfo, frequencyHz))
+            return false;
+        if (TransmitVfo(expected) != vfo)
+        {
+            Trace.TraceWarning("OmniRig simplex request does not match the confirmed transmit VFO.");
+            return false;
+        }
+        return Execute(source, () =>
+        {
+            if (!HasSameSafeRouting(expected))
+                return false;
+            if (cat.SetSplitState(false))
+                return false;
+            if (!IsSafeToContinue(expected))
+                return false;
+            cat.SetFrequencyNoReadback(vfo, frequencyHz);
+            return true;
+        }, "SetSimplexMode");
+    }
+
+    public bool SetSplitMode(OmniRigCommandSource source, OmniRigRadioSnapshot expected,
+        int rxVfo, int rxFrequencyHz, int txVfo, int txFrequencyHz)
+    {
+        if (!ValidFrequency(rxVfo, rxFrequencyHz) || !ValidFrequency(txVfo, txFrequencyHz)
+            || rxVfo == txVfo || TransmitVfo(expected) != txVfo)
+        {
+            Trace.TraceWarning("OmniRig split request has invalid frequencies or VFOs.");
+            return false;
+        }
+        return Execute(source, () =>
+        {
+            if (!HasSameSafeRouting(expected))
+                return false;
+            cat.SetFrequencyNoReadback(rxVfo, rxFrequencyHz);
+            if (!HasSameSafeRouting(expected))
+                return false;
+            cat.SetFrequencyNoReadback(txVfo, txFrequencyHz);
+            if (!HasSameSafeRouting(expected))
+                return false;
+            return cat.SetSplitState(true);
+        }, "SetSplitMode");
+    }
+
+    private bool HasSameSafeRouting(OmniRigRadioSnapshot expected)
+    {
+        var current = getSnapshot();
+        if (!current.IsConnected || current.Status != OmniRigRigStatus.Online)
+            Trace.TraceWarning("OmniRig sequence rejected: radio is not online.");
+        else if (current.IsTransmitting)
+            Trace.TraceWarning("OmniRig sequence rejected: transmit is active.");
+        else if (!expected.IsSplitKnown || !current.IsSplitKnown || current.IsSplit != expected.IsSplit
+            || current.Vfo != expected.Vfo || current.Vfo is not (OmniRigRigParam.VfoA or OmniRigRigParam.VfoB))
+            Trace.TraceWarning("OmniRig sequence rejected: receive routing is unknown or changed.");
+        else
+            return true;
+        return false;
+    }
+
+    private bool IsSafeToContinue(OmniRigRadioSnapshot expected)
+    {
+        var current = getSnapshot();
+        if (!current.IsConnected || current.Status != OmniRigRigStatus.Online)
+            Trace.TraceWarning("OmniRig sequence stopped: radio is not online.");
+        else if (current.IsTransmitting)
+            Trace.TraceWarning("OmniRig sequence stopped: transmit is active.");
+        else if (TransmitVfo(current) is not int vfo || vfo != TransmitVfo(expected))
+            Trace.TraceWarning("OmniRig sequence stopped: transmit routing is unknown or changed.");
+        else
+            return true;
+        return false;
+    }
+
+    private static int? TransmitVfo(OmniRigRadioSnapshot snapshot)
+    {
+        var receiveVfo = snapshot.Vfo switch
+        {
+            OmniRigRigParam.VfoA => 0,
+            OmniRigRigParam.VfoB => 1,
+            _ => -1
+        };
+        return !snapshot.IsSplitKnown || receiveVfo < 0 ? null
+            : snapshot.IsSplit ? 1 - receiveVfo : receiveVfo;
+    }
+
+    private static bool ValidFrequency(int vfo, int frequencyHz)
+    {
+        if (vfo is 0 or 1 && frequencyHz is >= 0 and <= 999_999_999)
+            return true;
+        Trace.TraceWarning("OmniRig frequency request has an invalid VFO or frequency.");
+        return false;
+    }
+
     public bool SendCustomCommand(OmniRigCommandSource source, object command, int replyLength, object replyEnd, out object reply)
     {
         reply = new object();
@@ -96,7 +186,7 @@ internal sealed class OmniRigRadioBridge(
             var result = Task.Run(() => commands.RunAsync(() => Task.FromResult(action()),
                 CancellationToken.None, null, $"OmniRig.{rig}.{operation}")).GetAwaiter().GetResult();
             if (!result)
-                Trace.TraceWarning($"OmniRig {operation} was not confirmed by the radio.");
+                Trace.TraceWarning($"OmniRig {operation} was rejected or not confirmed.");
             return result;
         }
         catch (Exception exception) when (exception is OperationCanceledException

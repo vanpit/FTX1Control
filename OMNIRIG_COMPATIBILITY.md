@@ -143,9 +143,15 @@ convention used by the application's `GetReceiveVfo`: FT is the transmit side,
 and SPLIT selects the opposite receive side. Unknown SPLIT or FT is not
 silently treated as VFO A. In-process tests cover both FT sides and both SPLIT
 states, including simulated simplex/split transitions. This establishes
-consistency with the application's model, not physical FTX-1 behavior. Split
-operations are still separate CAT transactions without an atomic reservation or
-complete TX protection; do not enable production control on this basis.
+consistency with the application's model, not physical FTX-1 behavior. Full
+profile SIMPLEX and SPLIT sequences now occupy the shared CAT scheduler for
+their entire sequence. They recheck the cached routing and observed TX state
+at execution, stop on a detected conflict, and do not roll back earlier
+frames. Simulated serial tests check non-interleaving with another scheduler
+operation, stale routing and observed TX transitions. Physical radio changes,
+delayed UI-dispatched AI, frequency confirmation, arbitration and complete TX
+protection remain unresolved; the sequence is not an atomic radio transaction.
+Do not enable production control on this basis.
 The prototype MAIN and SUB receiver profiles report their respective
 radio-confirmed modes, independent of the model's selected receive side; mode
 writes remain disabled for these profiles. In-process shared-state tests cover
@@ -184,7 +190,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IRigX.Rit, Xit (15, 16) | D | Prototype reports OFF and ignores writes; not confirmed on hardware. |
 | IRigX.Tx, Mode (17, 18) | D, U for Mode | Full-profile mode follows the model's receive side. MAIN and SUB profiles read their respective confirmed mode and advertise it as read-only. The bridge sends a mode-only CAT frame without rewriting frequency, verified on a simulated serial port. Rejected bridge calls return a COM error; mode mapping and TX behavior are unverified on hardware. |
 | IRigX.ClearRit (19) | D, U | Empty prototype method. |
-| IRigX.SetSimplexMode, SetSplitMode (20, 21) | D, U | Simulated transitions use the application's RX/TX convention and stop on the first rejected bridge operation. Operations are not atomic, earlier steps are not rolled back, and complete TX protection is absent. Reference selects commands based on capability masks and clears RIT/XIT; prototype does not. Hardware and differential behavior are unverified. |
+| IRigX.SetSimplexMode, SetSplitMode (20, 21) | D, U | Simulated transitions use the application's RX/TX convention. Full-profile steps are serialized together on the CAT scheduler, with cached-state checks and stop-on-failure; already sent steps are not rolled back. Delayed AI, complete TX protection and arbitration remain unresolved. Reference selects commands based on capability masks and clears RIT/XIT; prototype does not. Hardware and differential behavior are unverified. |
 | IRigX.FrequencyOfTone (22) | D | Incorrect: reference accounts for CW pitch and lower-sideband sign. |
 | IRigX.SendCustomCommand (23) | D, U | Not implemented end-to-end; reference accepts specific VARIANT forms and routes reply to originating parent. |
 | IRigX.GetRxFrequency, GetTxFrequency (24, 25) | D, U | Prototype omits VFO combinations, RIT/XIT and reference fallbacks. |
