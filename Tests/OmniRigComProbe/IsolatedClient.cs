@@ -535,6 +535,24 @@ internal static class Program
                     || (int)DispatchGet(root, "WriteCount") != before)
                     throw new InvalidOperationException("A queued command survived a transmit transition.");
             }
+            int beforeExpiry = (int)DispatchGet(root, "WriteCount");
+            DispatchSet(root, "HoldCommands", true);
+            Task<bool> expired = null;
+            try
+            {
+                expired = Task.Run(() =>
+                {
+                    try { DispatchSet(rig, "FreqA", 14079000); return true; }
+                    catch (COMException) { return false; }
+                });
+                if (!SpinWait.SpinUntil(() => (int)DispatchGet(root, "QueuedCommands") == 1, TimeSpan.FromSeconds(5)))
+                    throw new InvalidOperationException("The expiring command did not reach the CAT queue.");
+                Thread.Sleep(900);
+            }
+            finally { DispatchSet(root, "HoldCommands", false); }
+            if (!expired.Wait(TimeSpan.FromSeconds(5)) || expired.Result
+                || (int)DispatchGet(root, "WriteCount") != beforeExpiry)
+                throw new InvalidOperationException("An expired COM command reached CAT.");
             Console.WriteLine("PASS CAT stale routing architecture={0}", IntPtr.Size == 4 ? "x86" : "x64");
             return 0;
         }

@@ -339,6 +339,23 @@ if (args.Contains("--radio-session-bridge-only"))
     await duplicateSafe.WaitAsync(TimeSpan.FromSeconds(5));
     Assert(port.Writes.Length == beforeDuplicate + 1,
         "Unchanged confirmations incorrectly invalidated a queued command.");
+    var beforeExpiry = port.Writes.Length;
+    await gate.WaitAsync();
+    Task<bool> expired;
+    try
+    {
+        expired = Task.Run(() =>
+        {
+            try { rig.FreqA = 14_079_000; return false; }
+            catch (System.Runtime.InteropServices.COMException) { return true; }
+        });
+        Assert(SpinWait.SpinUntil(() => session.Scheduler.WaiterCount == 1, TimeSpan.FromSeconds(5)),
+            "The expiring command was not queued.");
+        await Task.Delay(900);
+    }
+    finally { gate.Release(); }
+    Assert(await expired.WaitAsync(TimeSpan.FromSeconds(5)) && port.Writes.Length == beforeExpiry,
+        "An expired OmniRig command reached CAT.");
     session.Cancel();
     Assert(token.IsCancellationRequested, "Ending the session did not cancel its command token.");
     session.End();
@@ -631,6 +648,27 @@ if (args.Contains("--omnirig-sequence-only"))
     finally { releaseTransport.Set(); }
     Assert(await heldTransport && !await pendingWrite && port.Writes.Length == before,
         "A write passed the TX guard before acquiring the transport lock.");
+    Volatile.Write(ref snapshot, snapshot with { IsTransmitting = false });
+    using var expiryTransportEntered = new ManualResetEventSlim();
+    using var releaseExpiryTransport = new ManualResetEventSlim();
+    var expiryTransport = Task.Run(() => connection.RunSynchronized(() =>
+    {
+        expiryTransportEntered.Set();
+        if (!releaseExpiryTransport.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Transport test timed out.");
+        return true;
+    }));
+    Assert(expiryTransportEntered.Wait(TimeSpan.FromSeconds(5)), "The transport lock was not held for expiry.");
+    before = port.Writes.Length;
+    var expiredWrite = Task.Run(() => bridge.SetFrequency(OmniRigCommandSource.Rig2, 0, 14_230_000));
+    try
+    {
+        Assert(SpinWait.SpinUntil(() => gate.CurrentCount == 0, TimeSpan.FromSeconds(5)),
+            "The expiring operation did not acquire the scheduler gate.");
+        await Task.Delay(900);
+    }
+    finally { releaseExpiryTransport.Set(); }
+    Assert(await expiryTransport && !await expiredWrite && port.Writes.Length == before,
+        "A command expired while waiting for the transport lock but still reached CAT.");
     Console.WriteLine("OmniRig serialized sequence checks passed.");
     return;
 }

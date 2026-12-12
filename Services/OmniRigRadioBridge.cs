@@ -12,6 +12,8 @@ internal sealed class OmniRigRadioBridge(
     CatSerialConnection cat,
     Func<OmniRigRadioSnapshot> getSnapshot) : IOmniRigRadioBridge
 {
+    private static readonly TimeSpan MaximumQueueAge = TimeSpan.FromMilliseconds(750);
+
     public OmniRigRadioSnapshot GetSnapshot() => getSnapshot();
 
     public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz,
@@ -198,10 +200,18 @@ internal sealed class OmniRigRadioBridge(
             OmniRigCommandSource.Rig2 => "Rig2",
             _ => throw new ArgumentOutOfRangeException(nameof(source))
         };
+        var submittedAt = Stopwatch.GetTimestamp();
+        bool IsFresh()
+        {
+            if (Stopwatch.GetElapsedTime(submittedAt) <= MaximumQueueAge) return true;
+            Trace.TraceWarning($"OmniRig {rig} {operation} expired before execution.");
+            return false;
+        }
         try
         {
-            var result = Task.Run(() => commands.RunAsync(() => Task.FromResult(cat.RunSynchronized(action)),
-                CancellationToken.None, null, $"OmniRig.{rig}.{operation}")).GetAwaiter().GetResult();
+            var result = Task.Run(() => commands.RunAsync(
+                () => Task.FromResult(cat.RunSynchronized(() => IsFresh() && action())),
+                CancellationToken.None, IsFresh, $"OmniRig.{rig}.{operation}")).GetAwaiter().GetResult();
             if (!result)
                 Trace.TraceWarning($"OmniRig {operation} was rejected or not confirmed.");
             return result;

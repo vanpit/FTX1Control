@@ -225,6 +225,11 @@ even if RX resumed before execution; route-dependent commands are also
 rejected after a routing transition that subsequently reverted. Identical
 repeated frames do not invalidate commands. These checks are not a replacement
 for complete arbitration or a guarantee against delayed CAT reports.
+Prototype COM writes also expire after 750 ms waiting for the CAT scheduler or
+transport lock. The expiry is checked again after acquiring the transport
+lock; tests cover both wait locations and out-of-process x86/x64 callers. The
+limit starts when the bridge accepts the operation, not while the COM caller
+is obtaining its initial snapshot, and does not apply to local commands.
 Do not enable production control on this basis.
 The prototype MAIN and SUB receiver profiles report their respective
 radio-confirmed modes, independent of the model's selected receive side; mode
