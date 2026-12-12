@@ -864,8 +864,18 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private string _selectedBaudRate = "4800";
 
-    [ObservableProperty]
-    private bool _isConnected;
+    public bool IsConnected
+    {
+        get => _radioTuningState.IsConnected;
+        set
+        {
+            if (_radioTuningState.IsConnected == value) return;
+            OnPropertyChanging();
+            _radioTuningState.IsConnected = value;
+            OnIsConnectedChanged(value);
+            OnPropertyChanged();
+        }
+    }
 
     [ObservableProperty]
     private bool _isAlwaysOnTop = true;
@@ -5047,39 +5057,6 @@ public partial class MainViewModel : ViewModelBase
         0x0E => "MONI LEVEL",
         _ => null
     };
-
-    private OmniRigRadioSnapshot CreateOmniRigSnapshot()
-    {
-        var tuning = _radioTuningState.Snapshot;
-        var transmitVfo = tuning.TransmitVfo;
-        var activeVfo = transmitVfo is 1 ? OmniRigRigParam.VfoB : OmniRigRigParam.VfoA;
-        var activeModeCode = transmitVfo == 1 ? tuning.SubModeCode : tuning.MainModeCode;
-        var mode = activeModeCode switch
-        {
-            '1' or 'A' => OmniRigRigParam.CwUpper,
-            '2' or 'B' => OmniRigRigParam.CwLower,
-            '3' or 'C' => OmniRigRigParam.SsbUpper,
-            '4' or 'D' => OmniRigRigParam.SsbLower,
-            '5' or 'E' => OmniRigRigParam.DigitalUpper,
-            '6' or 'F' => OmniRigRigParam.DigitalLower,
-            '7' => OmniRigRigParam.Am,
-            '8' or '9' or 'H' or 'I' => OmniRigRigParam.Fm,
-            _ => OmniRigRigParam.Unknown
-        };
-        return new OmniRigRadioSnapshot(
-            IsConnected
-                ? (OmniRigRigStatus)(_cat.IsPortOpen ? 4 : 3)
-                : OmniRigRigStatus.NotResponding,
-            IsConnected,
-            tuning.MainFrequencyHz ?? 0,
-            tuning.SubFrequencyHz ?? 0,
-            tuning.IsSplit,
-            activeVfo,
-            mode,
-            tuning.IsTransmitting,
-            IsConnected ? "Online" : "Not responding",
-            "Yaesu FTX-1");
-    }
 
     private void ApplyFuncKnobFromRadio(int functionCode)
     {
@@ -9572,7 +9549,7 @@ public partial class MainViewModel : ViewModelBase
         _encoderTuningSettings.EncoderOverrideTimeoutSeconds);
 
     private IOmniRigRadioBridge CreateOmniRigBridge() =>
-        new OmniRigRadioBridge(_radioCommandService, _cat, CreateOmniRigSnapshot);
+        new OmniRigRadioBridge(_radioCommandService, _cat, new OmniRigRadioState(_radioTuningState, _cat).GetSnapshot);
 
     private sealed class MainViewModelRadioApiController(MainViewModel owner) : IRadioApiController
     {
@@ -9836,7 +9813,7 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    partial void OnIsConnectedChanged(bool value)
+    private void OnIsConnectedChanged(bool value)
     {
         OnPropertyChanged(nameof(IsSplitActive));
         if (!value)

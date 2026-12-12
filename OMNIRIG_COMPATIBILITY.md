@@ -81,8 +81,8 @@ previous registration code could not reliably undo its modifications.
 
 ## Architecture
 
-The main and sub frequency and mode values, split state, transmit VFO and TX
-state now live in an injectable, Avalonia-independent `RadioTuningState`; the
+The main and sub frequency and mode values, split state, transmit VFO, TX and
+application connection state now live in an injectable, Avalonia-independent `RadioTuningState`; the
 view model and its consumers use that same instance. Null frequency, mode or
 transmit VFO means unknown. The existing boolean split and TX states do not
 represent unknown; split retains its previous value across disconnect, as
@@ -98,15 +98,16 @@ does not authenticate or identify a COM client. `IRadioApiController` delegates
 back to the view model and its Avalonia dispatcher. The OmniRig rig reads snapshots from its
 injected bridge instead of maintaining a separate cache. `OmniRigRadioBridge`
 uses the shared command service and CAT connection without depending on the
-view-model type; its current snapshot provider still builds snapshots from the
-view model and shared tuning state. The view-model factory is not published by
+view-model type; `OmniRigRadioState` builds snapshots from the same shared
+state and existing CAT port, also without a view-model dependency. The
+view-model factory is not published by
 a COM class factory, and a parameterless COM object has no bridge and reports
 not configured. The bridge's synchronous calls enter the scheduler off the
 caller's synchronization context; this was tested with an unpumped context.
-Snapshot coherence for the remaining view-model fields and
-cross-thread access are not established. The prototype therefore still has no
-complete GUI-independent state or shared control entry point. There is no
-second CAT session.
+The physical port-open check and application connection flag are separate
+observations; freshness, event delivery and complete lifecycle ownership are
+not established. The prototype therefore still has no complete GUI-independent
+state or control lifecycle. There is no second CAT session.
 
 Before feature integration: extract a radio state authority with explicit
 unknown/stale/confirmed values and connection lifetime; complete the

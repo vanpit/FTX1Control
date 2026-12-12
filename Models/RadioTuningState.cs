@@ -7,7 +7,8 @@ internal readonly record struct RadioTuningSnapshot(
     char? SubModeCode,
     bool IsSplit,
     int? TransmitVfo,
-    bool IsTransmitting);
+    bool IsTransmitting,
+    bool IsConnected);
 
 internal sealed class RadioTuningState
 {
@@ -59,5 +60,11 @@ internal sealed class RadioTuningState
     {
         get { lock (_sync) return _snapshot.IsTransmitting; }
         set { lock (_sync) _snapshot = _snapshot with { IsTransmitting = value }; }
+    }
+
+    internal bool IsConnected
+    {
+        get { lock (_sync) return _snapshot.IsConnected; }
+        set { lock (_sync) _snapshot = _snapshot with { IsConnected = value }; }
     }
 }

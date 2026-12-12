@@ -100,13 +100,15 @@ if (args.Contains("--radio-tuning-state-only"))
         };
         model.TransmitVfo = 1;
         model.IsTransmitting = true;
+        model.IsConnected = true;
         model.TransmitVfo = 1;
         model.IsTransmitting = true;
         type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { true });
         var operating = Snapshot();
         Assert((int?)Value(operating, "TransmitVfo") == 1
             && (bool)Value(operating, "IsTransmitting")!
-            && (bool)Value(operating, "IsSplit")!,
+            && (bool)Value(operating, "IsSplit")!
+            && (bool)Value(operating, "IsConnected")!,
             "Operating state updates were not reflected in the shared snapshot.");
         Assert(notifications.SequenceEqual(new[]
         {
@@ -122,16 +124,21 @@ if (args.Contains("--radio-tuning-state-only"))
             "The OmniRig bridge did not read the shared tuning state.");
         var omniSnapshot = bridge.GetSnapshot();
         Assert(omniSnapshot.Vfo == OmniRigRigParam.VfoB && omniSnapshot.IsSplit
-            && omniSnapshot.IsTransmitting && omniSnapshot.Mode == OmniRigRigParam.SsbUpper,
+            && omniSnapshot.IsTransmitting && omniSnapshot.IsConnected
+            && omniSnapshot.Status == OmniRigRigStatus.NotResponding
+            && omniSnapshot.StatusText == "Not responding"
+            && omniSnapshot.Mode == OmniRigRigParam.SsbUpper,
             "The OmniRig bridge did not use the shared operating snapshot.");
         updateFrequency.Invoke(model, new object[] { 0, 14_075_000 });
         Assert(rig.FreqA == 14_075_000, "The OmniRig bridge returned stale tuning data.");
 
+        model.IsConnected = false;
         type.GetMethod("ClearRadioReadings", PrivateInstance)!.Invoke(model, null);
         var cleared = Snapshot();
         Assert(Value(cleared, "MainFrequencyHz") is null && Value(cleared, "SubFrequencyHz") is null
             && Value(cleared, "MainModeCode") is null && Value(cleared, "SubModeCode") is null
-            && Value(cleared, "TransmitVfo") is null && !(bool)Value(cleared, "IsTransmitting")!,
+            && Value(cleared, "TransmitVfo") is null && !(bool)Value(cleared, "IsTransmitting")!
+            && !(bool)Value(cleared, "IsConnected")!,
             "Disconnect did not clear the shared tuning state.");
         Assert(rig.FreqA == 0 && rig.FreqB == 0,
             "The OmniRig bridge retained tuning data after the radio state was cleared.");
@@ -168,6 +175,22 @@ if (args.Contains("--radio-tuning-state-only"))
                 "Concurrent tuning-state updates lost a value.");
         }
         await Task.WhenAll(mainWriter, subWriter);
+
+        var standaloneState = Activator.CreateInstance(stateType, nonPublic: true)!;
+        stateType.GetProperty("MainFrequencyHz", PrivateInstance)!.SetValue(standaloneState, 7_074_000);
+        stateType.GetProperty("MainModeCode", PrivateInstance)!.SetValue(standaloneState, '3');
+        stateType.GetProperty("TransmitVfo", PrivateInstance)!.SetValue(standaloneState, 0);
+        using var standaloneCat = new CatSerialConnection(new CatDiagnosticsService(
+            Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "diagnostics")));
+        var providerType = type.Assembly.GetType("FTX1Control.Services.OmniRigRadioState")!;
+        var provider = Activator.CreateInstance(providerType, PrivateInstance | BindingFlags.Public, null,
+            new[] { standaloneState, standaloneCat }, null)!;
+        var standaloneSnapshot = (OmniRigRadioSnapshot)providerType.GetMethod("GetSnapshot", PrivateInstance)!
+            .Invoke(provider, null)!;
+        Assert(standaloneSnapshot.MainFrequencyHz == 7_074_000
+            && standaloneSnapshot.Mode == OmniRigRigParam.SsbUpper
+            && standaloneSnapshot.Status == OmniRigRigStatus.NotResponding,
+            "The OmniRig snapshot provider depended on the view model.");
     }
     finally { model.Dispose(); }
     Console.WriteLine("Shared radio tuning state checks passed.");
