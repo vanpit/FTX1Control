@@ -91,11 +91,14 @@ cancellation and timeout handling. The view model still creates, cancels and
 disposes that connection token. The service accepts a diagnostic source but
 does not authenticate or identify a COM client. `IRadioApiController` delegates
 back to the view model and its Avalonia dispatcher. The OmniRig rig reads snapshots from its
-injected bridge instead of maintaining a separate cache. The existing bridge
-builds those snapshots from the view model and the shared tuning state; a
-parameterless COM object has no bridge and reports not configured. This bridge
-is private to the view model, synchronous and not published by a COM class
-factory. Snapshot coherence for the remaining view-model fields and
+injected bridge instead of maintaining a separate cache. `OmniRigRadioBridge`
+uses the shared command service and CAT connection without depending on the
+view-model type; its current snapshot provider still builds snapshots from the
+view model and shared tuning state. The view-model factory is not published by
+a COM class factory, and a parameterless COM object has no bridge and reports
+not configured. The bridge's synchronous calls enter the scheduler off the
+caller's synchronization context; this was tested with an unpumped context.
+Snapshot coherence for the remaining view-model fields and
 cross-thread access are not established. The prototype therefore still has no
 complete GUI-independent state or shared control entry point. There is no
 second CAT session.

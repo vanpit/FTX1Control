@@ -87,9 +87,8 @@ if (args.Contains("--radio-tuning-state-only"))
         Assert(Value(initial, "MainFrequencyHz") is null && Value(initial, "MainModeCode") is null,
             "A previously captured tuning snapshot changed.");
 
-        var bridgeType = type.GetNestedType("MainViewModelOmniRigBridge", BindingFlags.NonPublic)!;
-        var bridge = (IOmniRigRadioBridge)Activator.CreateInstance(bridgeType,
-            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new object[] { model }, null)!;
+        var bridge = (IOmniRigRadioBridge)type.GetMethod("CreateOmniRigBridge", PrivateInstance)!
+            .Invoke(model, null)!;
         var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
             OmniRigRigProfile.FullTransceiver);
         Assert(rig.FreqA == 14_074_000 && rig.FreqB == 7_100_000,
@@ -217,6 +216,46 @@ if (args.Contains("--cat-scheduler-only"))
     }
     catch (OperationCanceledException) { }
     Console.WriteLine("Independent radio command service and CAT scheduler checks passed.");
+    return;
+}
+
+if (args.Contains("--omnirig-bridge-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    var connectionProperty = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
+    var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+    using var connection = new CancellationTokenSource();
+    var gateHeld = false;
+    try
+    {
+        connectionProperty.SetValue(model, connection);
+        var bridge = (IOmniRigRadioBridge)type.GetMethod("CreateOmniRigBridge", PrivateInstance)!
+            .Invoke(model, null)!;
+        gate.Wait();
+        gateHeld = true;
+        var call = Task.Run(() =>
+        {
+            var previous = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(new QueuedOnlySynchronizationContext());
+            try { return bridge.SetFrequency(0, 14_250_000); }
+            finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        });
+        Assert(SpinWait.SpinUntil(() => CatWaiterCount(model) == 1, TimeSpan.FromSeconds(5)),
+            "The OmniRig command did not use the shared CAT gate.");
+        gate.Release();
+        gateHeld = false;
+        Assert(call.Wait(TimeSpan.FromSeconds(5)), "The OmniRig command deadlocked on a synchronization context.");
+        Assert(!call.GetAwaiter().GetResult(), "The bridge accepted a command with no open CAT port.");
+    }
+    finally
+    {
+        if (gateHeld) gate.Release();
+        connectionProperty.SetValue(model, null);
+        model.Dispose();
+    }
+    Console.WriteLine("Independent OmniRig command bridge checks passed.");
     return;
 }
 
@@ -14712,6 +14751,13 @@ sealed class FakeEncoderStream : Stream
         }
         return crc;
     }
+}
+
+sealed class QueuedOnlySynchronizationContext : SynchronizationContext
+{
+    private readonly ConcurrentQueue<(SendOrPostCallback Callback, object? State)> _callbacks = new();
+
+    public override void Post(SendOrPostCallback callback, object? state) => _callbacks.Enqueue((callback, state));
 }
 
 static class OsdNativeChecks
