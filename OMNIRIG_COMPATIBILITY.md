@@ -379,3 +379,9 @@ and register the replacement only when its registration and recovery are
 implemented, then repeat. Restore the VM snapshot afterwards. Until there is
 an operational replacement host and those clients, this is a procedure, not
 a completed test.
+
+The four default regression projects were run after the CAT confirmation
+refactoring. CAT, connection/UI, and LocalApi passed. The SSB suite failed
+its temporal broadband-interference assertion (43 PASS, 1 FAIL, 2 XFAIL);
+the documented broadband false positives predate this refactoring, and the
+SSB suite and detector sources are unchanged from checkpoint `cb25c87`.
