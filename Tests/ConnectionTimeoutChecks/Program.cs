@@ -8329,6 +8329,218 @@ if (args.Contains("--encoder-modifiers-only"))
     return;
 }
 
+if (args.Contains("--ssb-layout-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    model.SdrSsbDetectionEnabled = true;
+    model.BottomPanelModeIndex = 1;
+    var window = new SettingsWindow(model) { Width = 1280, Height = 1000 };
+    window.Show();
+    void SelectCategory(string category)
+    {
+        window.FindControl<Button>(category + "Category")!
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+    }
+
+    SelectCategory("Sdr");
+    var sdr = window.FindControl<ContentPresenter>("SettingsCategoryContent")!.Content as SdrSettingsView
+        ?? throw new InvalidOperationException("The SDR settings page is missing.");
+    sdr.UpdateLayout();
+    var tabs = sdr.GetVisualDescendants().OfType<TabControl>().Single();
+    for (var index = 0; index < 3; index++)
+    {
+        tabs.SelectedIndex = index;
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        sdr.UpdateLayout();
+        Assert(tabs.SelectedItem is TabItem selectedTab && selectedTab.IsEnabled,
+            $"SSB settings tab {index} did not become active.");
+        Assert(tabs.GetVisualDescendants().OfType<Expander>().Any(expander => expander.IsVisible),
+            $"SSB settings tab {index} did not render its sections.");
+    }
+    tabs.SelectedIndex = 0;
+    Dispatcher.UIThread.RunJobs();
+    window.UpdateLayout();
+    sdr.UpdateLayout();
+
+    var sensitivity = sdr.FindControl<NumericUpDown>("SdrSsbDetectionSensitivityInput")!;
+    var preset = sdr.FindControl<ComboBox>("SdrSsbSensitivityPresetInput")!;
+    preset.SelectedIndex = 3;
+    sensitivity.ApplyTemplate();
+    preset.ApplyTemplate();
+    window.UpdateLayout();
+    sdr.UpdateLayout();
+    var numericTextBox = sensitivity.GetVisualDescendants().OfType<TextBox>()
+        .FirstOrDefault(control => control.Name == "PART_TextBox")
+        ?? throw new InvalidOperationException("The SSB NumericUpDown template did not provide its text box part.");
+    var numericSpinner = sensitivity.GetVisualDescendants().OfType<Control>()
+        .FirstOrDefault(control => control.Name == "PART_Spinner")
+        ?? throw new InvalidOperationException("The SSB NumericUpDown template did not provide its spinner part.");
+    Assert(numericTextBox.IsVisible && !string.IsNullOrWhiteSpace(numericTextBox.Text)
+        && numericSpinner.IsVisible && numericSpinner.Bounds.Width > 0 && numericSpinner.Bounds.Height > 0,
+        "The SSB NumericUpDown value or spinner is not visible after layout.");
+    var selectedPreset = preset.SelectedItem as ComboBoxItem
+        ?? throw new InvalidOperationException("The selected SSB preset has no ComboBoxItem container.");
+    var selectedPresetText = selectedPreset.Content switch
+    {
+        string text => text,
+        TextBlock textBlock => textBlock.Text,
+        _ => selectedPreset.Content?.ToString()
+    };
+    var renderedPresetText = preset.GetVisualDescendants().OfType<TextBlock>()
+        .FirstOrDefault(textBlock => textBlock.Text == selectedPresetText)
+        ?? throw new InvalidOperationException("The selected SSB preset text was not rendered in the ComboBox.");
+    Assert(preset.SelectedIndex == 3
+        && selectedPresetText is "Weak signals (DX)" or "Słabe sygnały (DX)"
+        && preset.Bounds.Width > 0 && preset.Bounds.Height > 0
+        && renderedPresetText.Bounds.Width > 0
+        && renderedPresetText.Bounds.Width >= renderedPresetText.DesiredSize.Width - 0.1,
+        "The SSB preset ComboBox did not display its full selected item after layout.");
+    Assert(Math.Abs(sensitivity.Bounds.Width - preset.Bounds.Width) < 0.1
+        && sensitivity.Bounds.Height > 0 && preset.Bounds.Height > 0,
+        "SSB input controls do not share the parameter column width or natural height.");
+    Assert(sensitivity.HorizontalAlignment.ToString() == "Stretch"
+        && sensitivity.VerticalAlignment.ToString() == "Center"
+        && sensitivity.VerticalContentAlignment.ToString() == "Center"
+        && preset.HorizontalAlignment.ToString() == "Stretch"
+        && preset.VerticalAlignment.ToString() == "Center"
+        && preset.VerticalContentAlignment.ToString() == "Center",
+        "The SSB control alignments do not match the explicit local input styles.");
+
+    var frame = sdr.GetVisualDescendants().OfType<Border>()
+        .Single(border => border.Classes.Contains("ssb-detector-frame"));
+    var firstExpander = tabs.GetVisualDescendants().OfType<Expander>().First();
+    firstExpander.ApplyTemplate();
+    window.UpdateLayout();
+    var headerBackground = firstExpander.GetVisualDescendants().OfType<Border>()
+        .FirstOrDefault(border => border.Name == "ToggleButtonBackground")
+        ?? throw new InvalidOperationException("The Fluent Expander header template background was not found.");
+    Assert(headerBackground.Background is ISolidColorBrush headerBrush
+        && headerBrush.Color == Color.Parse("#1C3244"),
+        "The Fluent Expander header template did not resolve its local SSB background resource.");
+    Assert(firstExpander.Background is ISolidColorBrush contentBrush
+        && contentBrush.Color == Color.Parse("#14212C")
+        && firstExpander.BorderBrush is ISolidColorBrush contentBorderBrush
+        && contentBorderBrush.Color == Color.Parse("#405462"),
+        "The Fluent Expander content did not resolve its local SSB background and border resources.");
+    foreach (var (key, color) in new[]
+    {
+        ("ExpanderHeaderBackground", "#1C3244"),
+        ("ExpanderHeaderBackgroundPointerOver", "#254258"),
+        ("ExpanderHeaderBackgroundPressed", "#193044"),
+        ("ExpanderHeaderBackgroundDisabled", "#1C3244"),
+        ("ExpanderHeaderForeground", "#C0DFF2"),
+        ("ExpanderHeaderForegroundPointerOver", "#C0DFF2"),
+        ("ExpanderHeaderForegroundPressed", "#C0DFF2"),
+        ("ExpanderHeaderForegroundDisabled", "#90A5B7"),
+        ("ExpanderHeaderBorderBrush", "#405462"),
+        ("ExpanderHeaderBorderBrushPointerOver", "#405462"),
+        ("ExpanderHeaderBorderBrushPressed", "#405462"),
+        ("ExpanderHeaderBorderBrushDisabled", "#405462"),
+        ("ExpanderChevronBackground", "#1C3244"),
+        ("ExpanderChevronBackgroundPointerOver", "#254258"),
+        ("ExpanderChevronBackgroundPressed", "#193044"),
+        ("ExpanderChevronBackgroundDisabled", "#1C3244"),
+        ("ExpanderChevronForeground", "#C0DFF2"),
+        ("ExpanderChevronForegroundPointerOver", "#C0DFF2"),
+        ("ExpanderChevronForegroundPressed", "#C0DFF2"),
+        ("ExpanderChevronForegroundDisabled", "#90A5B7"),
+        ("ExpanderContentBackground", "#14212C"),
+        ("ExpanderContentBorderBrush", "#405462")
+    })
+    {
+        Assert(frame.Resources[key] is ISolidColorBrush brush && brush.Color == Color.Parse(color),
+            $"The local SSB FluentTheme resource '{key}' has an unexpected value.");
+    }
+    firstExpander.IsExpanded = false;
+    Dispatcher.UIThread.RunJobs();
+    window.UpdateLayout();
+    Assert(headerBackground.Background is ISolidColorBrush collapsedBrush
+        && collapsedBrush.Color == Color.Parse("#1C3244"),
+        "The collapsed Fluent Expander header lost its SSB background.");
+    firstExpander.IsExpanded = true;
+    Dispatcher.UIThread.RunJobs();
+    window.UpdateLayout();
+    var headerPoint = headerBackground.TranslatePoint(
+        new Point(headerBackground.Bounds.Width / 2, headerBackground.Bounds.Height / 2), window)
+        ?? throw new InvalidOperationException("The Fluent Expander header could not be positioned in the window.");
+    window.MouseMove(headerPoint);
+    Dispatcher.UIThread.RunJobs();
+    Assert(headerBackground.Background is ISolidColorBrush hoverBrush
+        && hoverBrush.Color == Color.Parse("#254258"),
+        "The Fluent Expander header did not resolve its SSB pointer-over color.");
+    window.MouseDown(headerPoint, MouseButton.Left, RawInputModifiers.LeftMouseButton);
+    Dispatcher.UIThread.RunJobs();
+    Assert(headerBackground.Background is ISolidColorBrush pressedBrush
+        && pressedBrush.Color == Color.Parse("#193044"),
+        "The Fluent Expander header did not resolve its SSB pressed color.");
+    window.MouseUp(headerPoint, MouseButton.Left, RawInputModifiers.None);
+    Dispatcher.UIThread.RunJobs();
+
+    string DescribeLayout(Control control)
+    {
+        var type = control.GetType();
+        return $"Bounds={control.Bounds}, DesiredSize={control.DesiredSize}, "
+            + $"HorizontalAlignment={control.HorizontalAlignment}, "
+            + $"VerticalAlignment={control.VerticalAlignment}, "
+            + $"HorizontalContentAlignment={type.GetProperty("HorizontalContentAlignment")?.GetValue(control)}, "
+            + $"VerticalContentAlignment={type.GetProperty("VerticalContentAlignment")?.GetValue(control)}, "
+            + $"Width={control.Width}, MinWidth={control.MinWidth}, MaxWidth={control.MaxWidth}, "
+            + $"Height={control.Height}, MinHeight={control.MinHeight}, MaxHeight={control.MaxHeight}, "
+            + $"Padding={type.GetProperty("Padding")?.GetValue(control)}, Margin={control.Margin}";
+    }
+
+    Console.WriteLine("SSB NumericUpDown: " + DescribeLayout(sensitivity));
+    Console.WriteLine("SSB PART_TextBox: " + DescribeLayout(numericTextBox));
+    Console.WriteLine("SSB PART_Spinner: " + DescribeLayout(numericSpinner));
+    Console.WriteLine("SSB preset ComboBox: " + DescribeLayout(preset));
+
+    SelectCategory("Fpga");
+    var fpga = window.FindControl<ContentPresenter>("SettingsCategoryContent")!.Content as FpgaSettingsView
+        ?? throw new InvalidOperationException("The FPGA settings page is missing.");
+    fpga.UpdateLayout();
+    var fpgaNumeric = fpga.GetVisualDescendants().OfType<NumericUpDown>()
+        .Single(control => control.ShowButtonSpinner && control.AllowSpin
+            && control.Minimum == 5 && control.Maximum == 30 && control.Increment == 5);
+    fpgaNumeric.ApplyTemplate();
+    window.UpdateLayout();
+    fpga.UpdateLayout();
+    var fpgaTextBox = fpgaNumeric.GetVisualDescendants().OfType<TextBox>()
+        .FirstOrDefault(control => control.Name == "PART_TextBox")
+        ?? throw new InvalidOperationException("The FPGA NumericUpDown template did not provide its text box part.");
+    var fpgaSpinner = fpgaNumeric.GetVisualDescendants().OfType<Control>()
+        .FirstOrDefault(control => control.Name == "PART_Spinner")
+        ?? throw new InvalidOperationException("The FPGA NumericUpDown template did not provide its spinner part.");
+    Assert(fpgaNumeric.IsEffectivelyEnabled && fpgaTextBox.IsVisible && fpgaSpinner.IsVisible
+        && fpgaTextBox.Bounds.Height > 0 && fpgaSpinner.Bounds.Height > 0,
+        "The FPGA NumericUpDown comparison control did not render its active template parts.");
+    Console.WriteLine("FPGA NumericUpDown: " + DescribeLayout(fpgaNumeric));
+    Console.WriteLine("FPGA PART_TextBox: " + DescribeLayout(fpgaTextBox));
+    Console.WriteLine("FPGA PART_Spinner: " + DescribeLayout(fpgaSpinner));
+    var sameNumericHeight = Math.Abs(sensitivity.Bounds.Height - fpgaNumeric.Bounds.Height) < 0.1
+        && Math.Abs(sensitivity.DesiredSize.Height - fpgaNumeric.DesiredSize.Height) < 0.1;
+    var sameTextBoxHeight = Math.Abs(numericTextBox.Bounds.Height - fpgaTextBox.Bounds.Height) < 0.1
+        && Math.Abs(numericTextBox.DesiredSize.Height - fpgaTextBox.DesiredSize.Height) < 0.1;
+    var sameSpinnerHeight = Math.Abs(numericSpinner.Bounds.Height - fpgaSpinner.Bounds.Height) < 0.1
+        && Math.Abs(numericSpinner.DesiredSize.Height - fpgaSpinner.DesiredSize.Height) < 0.1;
+    var naturalControlHeight = double.IsNaN(sensitivity.Height) && double.IsNaN(preset.Height);
+    var centeredText = numericTextBox.GetType().GetProperty("VerticalContentAlignment")?
+        .GetValue(numericTextBox) is { } textAlignment
+        && Equals(textAlignment, sensitivity.VerticalContentAlignment);
+    Console.WriteLine($"Layout comparisons: numericHeight={sameNumericHeight}, "
+        + $"textBoxHeight={sameTextBoxHeight}, spinnerHeight={sameSpinnerHeight}, "
+        + $"naturalHeight={naturalControlHeight}, centeredText={centeredText}");
+    Assert(sameNumericHeight && sameTextBoxHeight && sameSpinnerHeight
+        && naturalControlHeight && centeredText,
+        "SSB NumericUpDown sizing or template-part dimensions differ from the working FPGA control.");
+    window.Close();
+    Console.WriteLine("SSB runtime layout checks passed.");
+    return;
+}
+
 if (args.Contains("--sdr-settings-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
