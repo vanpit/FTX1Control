@@ -14,10 +14,12 @@ previous registration code could not reliably undo its modifications.
   ProgID is `OmniRig.OmniRigX`; the 32-bit CLSID registration points to the
   installed executable. The installed type library is embedded in that file.
 - Read-only `LoadTypeLibEx(REGKIND_NONE)` inspection compared the installed
-  library and the repository TLB: library GUID, version and SYSKIND, type names,
-  GUIDs, kinds, method names, DISPIDs, invocation kinds, vtable offsets and
-  argument counts matched. Argument types, flags, marshaling, dependencies,
-  binary equality and runtime behavior were **not** fully compared.
+  library and the repository TLB. Library and type attributes, implemented-type
+  references, method and parameter names, DISPIDs, calling conventions,
+  invocation kinds, vtable offsets, argument and return type descriptors,
+  parameter flags and enum constants matched in x86 and x64 inspections. Default
+  values, custom data, all dependencies, binary equality, proxy deployment and
+  runtime behavior were **not** fully compared.
 - Repository `LICENSE` says MIT, but the inspected Pascal files have MPL-2.0
   headers. Resolve that discrepancy before distributing copied code or the
   original TLB. No original implementation or TLB is distributed here.
@@ -145,6 +147,22 @@ x86/x64 proxies in a disposable VM. .NET's documented
 [COM hosting](https://learn.microsoft.com/en-us/dotnet/core/native-interop/expose-components-to-com)
 can embed a precompiled TLB in a COM host, but that does not itself implement
 the required local-server class factory or verify binary compatibility.
+
+`Tests\OmniRigComProbe\CompareTypeLibraries.cs` provides the read-only metadata
+comparison. Compile it with the Windows .NET Framework C# compiler, after
+checking the active branch, and pass the reference TLB and installed EXE paths:
+
+```powershell
+git branch --show-current
+& "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe" /nologo /target:exe /platform:x64 /out:Tests\OmniRigComProbe\obj\CompareTypeLibraries.exe Tests\OmniRigComProbe\CompareTypeLibraries.cs
+& .\Tests\OmniRigComProbe\obj\CompareTypeLibraries.exe 'C:\path\OmniRig.tlb' 'C:\path\OmniRig.exe'
+```
+
+Run the probe script first to create its isolated `obj` directory. The
+comparison fails explicitly on unsupported C-style array descriptors; it does
+not compare parameter default values or custom data, and it does not register
+either library. A deliberately modified test copy produced differences, as
+expected.
 
 ## Isolated test procedure and outstanding work
 
