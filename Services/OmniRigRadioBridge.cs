@@ -43,18 +43,7 @@ internal sealed class OmniRigRadioBridge(
 
     public bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode)
     {
-        var code = mode switch
-        {
-            OmniRigRigParam.CwUpper => '1',
-            OmniRigRigParam.CwLower => '2',
-            OmniRigRigParam.SsbUpper => '3',
-            OmniRigRigParam.SsbLower => '4',
-            OmniRigRigParam.DigitalUpper => '5',
-            OmniRigRigParam.DigitalLower => '6',
-            OmniRigRigParam.Am => '7',
-            OmniRigRigParam.Fm => '9',
-            _ => '\0'
-        };
+        var code = OmniRigModeMap.ToCat(mode);
         if (vfo is not (0 or 1) || code == '\0')
         {
             Trace.TraceWarning("OmniRig mode request has an invalid VFO or unsupported mode.");

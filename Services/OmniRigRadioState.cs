@@ -14,8 +14,8 @@ internal sealed class OmniRigRadioState(RadioTuningState state, CatSerialConnect
             1 => OmniRigRigParam.VfoB,
             _ => OmniRigRigParam.Unknown
         };
-        var mainMode = MapMode(radio.ConfirmedMainModeCode);
-        var subMode = MapMode(radio.ConfirmedSubModeCode);
+        var mainMode = OmniRigModeMap.FromCat(radio.ConfirmedMainModeCode);
+        var subMode = OmniRigModeMap.FromCat(radio.ConfirmedSubModeCode);
         var mode = receiveVfo switch
         {
             0 => mainMode,
@@ -42,16 +42,4 @@ internal sealed class OmniRigRadioState(RadioTuningState state, CatSerialConnect
             radio.ConfirmedIsTransmitting.HasValue);
     }
 
-    private static OmniRigRigParam MapMode(char? code) => code switch
-    {
-        '1' or 'A' => OmniRigRigParam.CwUpper,
-        '2' or 'B' => OmniRigRigParam.CwLower,
-        '3' or 'C' => OmniRigRigParam.SsbUpper,
-        '4' or 'D' => OmniRigRigParam.SsbLower,
-        '5' or 'E' => OmniRigRigParam.DigitalUpper,
-        '6' or 'F' => OmniRigRigParam.DigitalLower,
-        '7' => OmniRigRigParam.Am,
-        '8' or '9' or 'H' or 'I' => OmniRigRigParam.Fm,
-        _ => OmniRigRigParam.Unknown
-    };
 }

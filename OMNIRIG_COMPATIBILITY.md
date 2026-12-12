@@ -168,6 +168,12 @@ The prototype MAIN and SUB receiver profiles report their respective
 radio-confirmed modes, independent of the model's selected receive side; mode
 writes remain disabled for these profiles. In-process shared-state tests cover
 both profiles, optimistic updates and disconnection, not production COM.
+Mode mapping follows the existing application CAT labels: LSB/USB are `1`/`2`,
+CW-U/CW-L are `3`/`7`, FM and AM are `4` and `5`, and DATA-L/DATA-U
+writes are `8`/`C`. RTTY-L/RTTY-U and narrow FM/AM read back as the
+corresponding OmniRig digital, FM or AM modes. DATA-FM, PSK and C4FM variants
+are reported as unknown rather than asserted equivalent. This mapping has not
+been verified against physical hardware or differentially against OmniRig.
 
 Before feature integration: extract a radio state authority with explicit
 unknown/stale/confirmed values and connection lifetime; complete the

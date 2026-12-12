@@ -180,8 +180,24 @@ if (args.Contains("--omnirig-sequence-only"))
     before = port.Writes.Length;
     Assert(bridge.SetFrequency(OmniRigCommandSource.Rig1, 0, 14_220_000)
         && bridge.SetMode(OmniRigCommandSource.Rig2, 1, OmniRigRigParam.CwUpper)
-        && port.Writes.Skip(before).SequenceEqual(new[] { "FA014220000;", "MD11;" }),
+        && port.Writes.Skip(before).SequenceEqual(new[] { "FA014220000;", "MD13;" }),
         "Safe tuning commands failed or added CAT polling.");
+    foreach (var (mode, frame) in new[]
+    {
+        (OmniRigRigParam.SsbLower, "MD01;"), (OmniRigRigParam.SsbUpper, "MD02;"),
+        (OmniRigRigParam.CwUpper, "MD03;"), (OmniRigRigParam.Fm, "MD04;"),
+        (OmniRigRigParam.Am, "MD05;"), (OmniRigRigParam.CwLower, "MD07;"),
+        (OmniRigRigParam.DigitalLower, "MD08;"), (OmniRigRigParam.DigitalUpper, "MD0C;")
+    })
+    {
+        before = port.Writes.Length;
+        Assert(bridge.SetMode(OmniRigCommandSource.Rig1, 0, mode)
+            && port.Writes.Skip(before).SequenceEqual(new[] { frame }),
+            $"Incorrect CAT frame for OmniRig mode {mode}.");
+    }
+    before = port.Writes.Length;
+    Assert(!bridge.SetMode(OmniRigCommandSource.Rig1, 0, OmniRigRigParam.Unknown)
+        && port.Writes.Length == before, "An unsupported OmniRig mode sent a CAT frame.");
     using var transportHeld = new ManualResetEventSlim();
     using var releaseTransport = new ManualResetEventSlim();
     var heldTransport = Task.Run(() => connection.RunSynchronized(() =>
