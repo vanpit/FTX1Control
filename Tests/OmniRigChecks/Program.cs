@@ -26,6 +26,14 @@ internal static class Program
         Check("Interface version", new OmniRigComServer().InterfaceVersion, 0x0101);
         Check("Prototype class not COM-visible",
             typeof(OmniRigComServer).GetCustomAttribute<ComVisibleAttribute>()?.Value, false);
+        var firstServer = new OmniRigComServer();
+        var secondServer = new OmniRigComServer();
+        Check("Rig1 wrapper is stable", ReferenceEquals(firstServer.Rig1, firstServer.Rig1), true);
+        Check("Rig2 wrapper is stable", ReferenceEquals(firstServer.Rig2, firstServer.Rig2), true);
+        Check("Rig wrappers are distinct", ReferenceEquals(firstServer.Rig1, firstServer.Rig2), false);
+        Check("Parents have distinct rig wrappers", ReferenceEquals(firstServer.Rig1, secondServer.Rig1), false);
+        Check("PortBits wrapper is stable", ReferenceEquals(firstServer.Rig1.PortBits, firstServer.Rig1.PortBits), true);
+        Check("Rigs have distinct PortBits wrappers", ReferenceEquals(firstServer.Rig1.PortBits, firstServer.Rig2.PortBits), false);
 
         CheckDispId("IOmniRigX", typeof(IOmniRigX), "InterfaceVersion", 1);
         CheckDispId("IOmniRigX", typeof(IOmniRigX), "SoftwareVersion", 2);

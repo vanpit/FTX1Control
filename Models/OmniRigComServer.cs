@@ -10,11 +10,8 @@ namespace FTX1Control.Models;
 [ClassInterface(ClassInterfaceType.None)]
 public sealed class OmniRigComServer : IOmniRigX
 {
-    private readonly OmniRigStateCache _cache;
-    private readonly OmniRigCommandArbiter _arbiter;
-    private readonly IOmniRigRadioBridge? _bridge;
-    private readonly OmniRigRigProfile _rig1Profile;
-    private readonly OmniRigRigProfile _rig2Profile;
+    private readonly IRigX _rig1;
+    private readonly IRigX _rig2;
     private bool _dialogVisible;
 
     public OmniRigComServer()
@@ -30,21 +27,16 @@ public sealed class OmniRigComServer : IOmniRigX
         OmniRigRigProfile rig1Profile,
         OmniRigRigProfile rig2Profile)
     {
-        _cache = cache;
-        _arbiter = arbiter;
-        _bridge = bridge;
-        _rig1Profile = rig1Profile;
-        _rig2Profile = rig2Profile;
+        _rig1 = new OmniRigComRig(1, cache, arbiter, bridge, rig1Profile);
+        _rig2 = new OmniRigComRig(2, cache, arbiter, bridge, rig2Profile);
     }
 
     public int InterfaceVersion => 0x0101;
     public int SoftwareVersion => 1;
 
-    public IRigX Rig1 => new OmniRigComRig(
-        1, _cache, _arbiter, _bridge, _rig1Profile);
+    public IRigX Rig1 => _rig1;
 
-    public IRigX Rig2 => new OmniRigComRig(
-        2, _cache, _arbiter, _bridge, _rig2Profile);
+    public IRigX Rig2 => _rig2;
 
     public bool DialogVisible
     {
@@ -62,6 +54,7 @@ public sealed class OmniRigComRig : IRigX
     private readonly OmniRigCommandArbiter _arbiter;
     private readonly IOmniRigRadioBridge? _bridge;
     private readonly OmniRigRigProfile _profile;
+    private readonly IPortBits _portBits = new OmniRigComPortBits();
 
     public OmniRigComRig(
         int rigNumber,
@@ -227,7 +220,7 @@ public sealed class OmniRigComRig : IRigX
             : GetRxFrequency();
     }
 
-    public IPortBits PortBits => new OmniRigComPortBits();
+    public IPortBits PortBits => _portBits;
 
     private OmniRigRadioSnapshot GetSnapshot() => _cache.Snapshot;
 
