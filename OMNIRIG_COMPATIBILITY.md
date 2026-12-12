@@ -22,7 +22,8 @@ previous registration code could not reliably undo its modifications.
   headers. Resolve that discrepancy before distributing copied code or the
   original TLB. No original implementation or TLB is distributed here.
 - Unit tests in `Tests/OmniRigChecks` check selected managed attributes, four
-  enum values, wrapper identity, a cache assignment, an arbiter example and registration guards.
+  enum values, managed and in-process COM wrapper identity, a cache assignment,
+  an arbiter example and registration guards.
   They are not COM contract or interoperability tests.
 - Separate x86 and x64 processes called Windows `CoCreateInstance` with
   `CLSCTX_LOCAL_SERVER` and an unregistered, test-only CLSID. Both returned
@@ -68,7 +69,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 |---|---|---|
 | IOmniRigX.InterfaceVersion (1) | D, U | Prototype returns `0x0101` as in reference source; no COM comparison yet. |
 | IOmniRigX.SoftwareVersion (2) | D, U | Incorrect hard-coded 1; reference derives the major/minor word from executable version metadata. |
-| IOmniRigX.Rig1, Rig2 (3, 4) | D, U | Prototype retains distinct wrappers per parent, consistent with the reference source; managed identity is unit-tested, COM identity is not. |
+| IOmniRigX.Rig1, Rig2 (3, 4) | D, U | Prototype retains distinct wrappers per parent, consistent with the reference source; managed and in-process `IUnknown` identity are tested, cross-process identity is not. |
 | IOmniRigX.DialogVisible (5) | D, U | Prototype stores a boolean; reference shows/hides its window and notifies clients. |
 | IRigX.RigType, ReadableParams, WriteableParams (1–3) | D, U | Prototype hard-codes name and masks; capabilities are not verified and advertise unsupported writes. |
 | IRigX.IsParamReadable, IsParamWriteable (4, 5) | D | Prototype applies masks; FTX-1 capability masks are not established. |
@@ -83,7 +84,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IRigX.FrequencyOfTone (22) | D | Incorrect: reference accounts for CW pitch and lower-sideband sign. |
 | IRigX.SendCustomCommand (23) | D, U | Not implemented end-to-end; reference accepts specific VARIANT forms and routes reply to originating parent. |
 | IRigX.GetRxFrequency, GetTxFrequency (24, 25) | D, U | Prototype omits VFO combinations, RIT/XIT and reference fallbacks. |
-| IRigX.PortBits (26) | D, U | Prototype retains a wrapper per rig as in reference source; managed identity is unit-tested, COM identity and simulated bit behavior are not. |
+| IRigX.PortBits (26) | D, U | Prototype retains a wrapper per rig as in reference source; managed and in-process `IUnknown` identity are tested, cross-process identity and simulated bit behavior are not. |
 | IPortBits.Lock, Rts, Dtr, Cts, Dsr, Unlock (1–6) | D | Prototype simulates static bits. Reference accesses port bits; reference Lock/Unlock bodies are empty, and their runtime behavior needs testing. |
 | IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D | Not emitted. Connection points/Advise/Unadvise not implemented or tested. |
 | RigParamX and RigStatusX | D, U for four masks | Definitions exist; exhaustive value and marshaling tests absent. |

@@ -34,6 +34,7 @@ internal static class Program
         Check("Parents have distinct rig wrappers", ReferenceEquals(firstServer.Rig1, secondServer.Rig1), false);
         Check("PortBits wrapper is stable", ReferenceEquals(firstServer.Rig1.PortBits, firstServer.Rig1.PortBits), true);
         Check("Rigs have distinct PortBits wrappers", ReferenceEquals(firstServer.Rig1.PortBits, firstServer.Rig2.PortBits), false);
+        CheckComIdentity(firstServer);
 
         CheckDispId("IOmniRigX", typeof(IOmniRigX), "InterfaceVersion", 1);
         CheckDispId("IOmniRigX", typeof(IOmniRigX), "SoftwareVersion", 2);
@@ -91,6 +92,32 @@ internal static class Program
         {
             Console.WriteLine($"OmniRig contract checks failed: {_failures}");
             Environment.ExitCode = 1;
+        }
+    }
+
+    private static void CheckComIdentity(OmniRigComServer server)
+    {
+        var rig1 = Marshal.GetIUnknownForObject(server.Rig1);
+        var rig1Again = Marshal.GetIUnknownForObject(server.Rig1);
+        var rig2 = Marshal.GetIUnknownForObject(server.Rig2);
+        var port = Marshal.GetIUnknownForObject(server.Rig1.PortBits);
+        var portAgain = Marshal.GetIUnknownForObject(server.Rig1.PortBits);
+        var otherPort = Marshal.GetIUnknownForObject(server.Rig2.PortBits);
+        try
+        {
+            Check("Rig1 IUnknown identity", rig1 == rig1Again, true);
+            Check("Distinct rig IUnknown identities", rig1 == rig2, false);
+            Check("PortBits IUnknown identity", port == portAgain, true);
+            Check("Distinct PortBits IUnknown identities", port == otherPort, false);
+        }
+        finally
+        {
+            Marshal.Release(otherPort);
+            Marshal.Release(portAgain);
+            Marshal.Release(port);
+            Marshal.Release(rig2);
+            Marshal.Release(rig1Again);
+            Marshal.Release(rig1);
         }
     }
 
