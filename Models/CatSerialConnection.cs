@@ -321,6 +321,12 @@ public sealed class CatSerialConnection : IDisposable
         response.Length == 3 && response.StartsWith("FT", StringComparison.OrdinalIgnoreCase)
         && response[2] is '0' or '1';
 
+    internal static bool TryParseAutoTransmitVfo(string message, out int transmitVfo)
+    {
+        transmitVfo = IsValidTransmitVfo(message) ? message[2] - '0' : -1;
+        return transmitVfo >= 0;
+    }
+
     public (bool IsTransmitting, int Target, int Confirmed) ToggleTransmitVfo()
     {
         lock (_sync)

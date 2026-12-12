@@ -102,8 +102,10 @@ if (args.Contains("--radio-tuning-state-only"))
         model.TransmitVfo = 1;
         model.IsTransmitting = true;
         model.IsConnected = true;
-        stateType.GetMethod("BeginTransmitConfirmations", PrivateInstance)!
-            .Invoke(state, new object[] { new object(), true });
+        var confirmationConnection = new object();
+        var confirmVfo = stateType.GetMethod("ConfirmTransmitVfo", PrivateInstance)!;
+        stateType.GetMethod("BeginRadioConfirmations", PrivateInstance)!
+            .Invoke(state, new object[] { confirmationConnection, true, 1 });
         model.TransmitVfo = 1;
         model.IsTransmitting = true;
         type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { true });
@@ -144,6 +146,7 @@ if (args.Contains("--radio-tuning-state-only"))
         foreach (var split in new[] { false, true })
         {
             model.TransmitVfo = txVfo;
+            confirmVfo.Invoke(state, new object[] { confirmationConnection, txVfo });
             type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { split });
             var rxVfo = split ? 1 - txVfo : txVfo;
             var routed = bridge.GetSnapshot();
@@ -155,6 +158,7 @@ if (args.Contains("--radio-tuning-state-only"))
                 $"Incorrect shared-state RX/TX routing for FT={txVfo}, SPLIT={split}.");
         }
         model.TransmitVfo = 1;
+        confirmVfo.Invoke(state, new object[] { confirmationConnection, 1 });
         type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { true });
 
         type.GetMethod("UpdateFrequencyUnconfirmed", PrivateInstance)!
@@ -191,6 +195,7 @@ if (args.Contains("--radio-tuning-state-only"))
             && Value(cleared, "ConfirmedMainFrequencyHz") is null && Value(cleared, "ConfirmedSubFrequencyHz") is null
             && Value(cleared, "ConfirmedMainModeCode") is null && Value(cleared, "ConfirmedSubModeCode") is null
             && Value(cleared, "ConfirmedSplit") is null && Value(cleared, "ConfirmedIsTransmitting") is null
+            && Value(cleared, "ConfirmedTransmitVfo") is null
             && Value(cleared, "TransmitVfo") is null && !(bool)Value(cleared, "IsTransmitting")!
             && !(bool)Value(cleared, "IsConnected")!,
             "Disconnect did not clear the shared tuning state.");
@@ -243,6 +248,8 @@ if (args.Contains("--radio-tuning-state-only"))
         stateType.GetProperty("MainFrequencyHz", PrivateInstance)!.SetValue(standaloneState, 7_074_000);
         stateType.GetProperty("MainModeCode", PrivateInstance)!.SetValue(standaloneState, '3');
         stateType.GetProperty("TransmitVfo", PrivateInstance)!.SetValue(standaloneState, 0);
+        stateType.GetMethod("BeginRadioConfirmations", PrivateInstance)!
+            .Invoke(standaloneState, new object[] { new object(), false, 0 });
         using var standaloneCat = new CatSerialConnection(new CatDiagnosticsService(
             Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "diagnostics")));
         var providerType = type.Assembly.GetType("FTX1Control.Services.OmniRigRadioState")!;
@@ -279,9 +286,10 @@ if (args.Contains("--transmit-confirmation-only"))
     var type = typeof(MainViewModel);
     var state = type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
     var stateType = state.GetType();
-    var begin = stateType.GetMethod("BeginTransmitConfirmations", PrivateInstance)!;
+    var begin = stateType.GetMethod("BeginRadioConfirmations", PrivateInstance)!;
     var confirm = stateType.GetMethod("ConfirmTransmitState", PrivateInstance)!;
-    var end = stateType.GetMethod("EndTransmitConfirmations", PrivateInstance)!;
+    var confirmVfo = stateType.GetMethod("ConfirmTransmitVfo", PrivateInstance)!;
+    var end = stateType.GetMethod("EndRadioConfirmations", PrivateInstance)!;
     var connectionProperty = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
     var receive = type.GetMethod("OnAutoInformationReceived", PrivateInstance)!;
     using var first = new CancellationTokenSource();
@@ -289,14 +297,21 @@ if (args.Contains("--transmit-confirmation-only"))
     try
     {
         model.IsConnected = true;
+        model.TransmitVfo = 0;
         connectionProperty.SetValue(model, first);
-        begin.Invoke(state, new object[] { first, false });
+        begin.Invoke(state, new object[] { first, false, 0 });
+        stateType.GetMethod("ConfirmSplit", PrivateInstance)!.Invoke(state, new object[] { false });
         var bridge = (IOmniRigRadioBridge)type.GetMethod("CreateOmniRigBridge", PrivateInstance)!.Invoke(model, null)!;
         var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge, OmniRigRigProfile.FullTransceiver);
         Assert(rig.Tx == OmniRigRigParam.Rx, "The initial confirmed transmit state was not exposed.");
         receive.Invoke(model, new object[] { "TX1" });
         Assert(rig.Tx == OmniRigRigParam.Tx && !model.IsTransmitting,
             "Confirmed TX was not updated before the UI dispatcher.");
+        receive.Invoke(model, new object[] { "FT1" });
+        Assert(rig.Vfo == OmniRigRigParam.VfoB && model.TransmitVfo == 0,
+            "Confirmed FT was not updated before the UI dispatcher.");
+        receive.Invoke(model, new object[] { "FT9" });
+        Assert(rig.Vfo == OmniRigRigParam.VfoB, "An invalid FT frame changed confirmed routing.");
         receive.Invoke(model, new object[] { "RI00000000" });
         Assert(rig.Tx == OmniRigRigParam.Rx, "A radio RI RX frame did not confirm receive.");
         receive.Invoke(model, new object[] { "RI00010000" });
@@ -309,14 +324,17 @@ if (args.Contains("--transmit-confirmation-only"))
         Assert(rig.Tx == OmniRigRigParam.Tx, "A TX2 frame did not confirm transmit.");
         receive.Invoke(model, new object[] { "RI00090000" });
         Assert(rig.Tx == OmniRigRigParam.Tx, "An invalid RI frame changed confirmed state.");
-        begin.Invoke(state, new object[] { second, false });
+        begin.Invoke(state, new object[] { second, false, 0 });
         connectionProperty.SetValue(model, second);
         confirm.Invoke(state, new object[] { first, true });
+        confirmVfo.Invoke(state, new object[] { first, 1 });
         end.Invoke(state, new object[] { first });
-        Assert(rig.Tx == OmniRigRigParam.Rx, "A previous connection changed the current TX confirmation.");
+        Assert(rig.Tx == OmniRigRigParam.Rx && rig.Vfo == OmniRigRigParam.VfoA,
+            "A previous connection changed the current TX or FT confirmation.");
         end.Invoke(state, new object[] { second });
         receive.Invoke(model, new object[] { "TX" });
-        Assert(rig.Tx == OmniRigRigParam.Unknown, "An ended connection revived confirmed TX state.");
+        Assert(rig.Tx == OmniRigRigParam.Unknown && rig.Vfo == OmniRigRigParam.Unknown,
+            "An ended connection revived confirmed radio state.");
     }
     finally
     {

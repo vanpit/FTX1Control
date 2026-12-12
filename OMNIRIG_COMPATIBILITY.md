@@ -109,8 +109,9 @@ before. The shared state separately records the last confirmed TX state and
 whether SPLIT has been confirmed
 during the current connection attempt, including an unchanged initial value;
 these confirmations are cleared on disconnect and failed connection attempts.
-TX and RX Auto Information updates the confirmed TX value on the CAT receive
-path before posting the existing GUI update, with a connection identity guard.
+TX, RX and FT Auto Information updates confirmed TX and transmit VFO values on
+the CAT receive path before posting the existing GUI update, with a connection
+identity guard.
 The prototype reports unknown TX until a confirmation is available and rejects
 its tuning commands while the last confirmed state is TX or unknown. This is
 checked under the CAT transport lock shared with incoming frames, but is still
@@ -159,7 +160,7 @@ their entire sequence. They recheck the cached routing and observed TX state
 at execution, stop on a detected conflict, and do not roll back earlier
 frames. Simulated serial tests check non-interleaving with another scheduler
 operation, stale routing and observed TX transitions. Physical radio changes,
-delayed UI-dispatched routing AI, frequency confirmation, arbitration and complete TX
+delayed UI-dispatched SPLIT AI, frequency confirmation, arbitration and complete TX
 protection remain unresolved; the sequence is not an atomic radio transaction.
 Do not enable production control on this basis.
 The prototype MAIN and SUB receiver profiles report their respective

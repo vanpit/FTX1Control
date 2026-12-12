@@ -16,11 +16,12 @@ internal readonly record struct RadioTuningSnapshot(
     char? ConfirmedMainModeCode,
     char? ConfirmedSubModeCode,
     bool? ConfirmedSplit,
-    bool? ConfirmedIsTransmitting)
+    bool? ConfirmedIsTransmitting,
+    int? ConfirmedTransmitVfo)
 {
     internal int? ReceiveVfo => GetReceiveVfo(TransmitVfo, IsConnected && IsSplit);
     internal int? ConfirmedReceiveVfo => ConfirmedSplit is bool split
-        ? GetReceiveVfo(TransmitVfo, split)
+        ? GetReceiveVfo(ConfirmedTransmitVfo, split)
         : null;
 
     private static int? GetReceiveVfo(int? transmitVfo, bool split) =>
@@ -31,7 +32,7 @@ internal sealed class RadioTuningState
 {
     private readonly object _sync = new();
     private RadioTuningSnapshot _snapshot;
-    private object? _transmitConfirmationConnection;
+    private object? _confirmationConnection;
 
     internal RadioTuningSnapshot Snapshot
     {
@@ -95,7 +96,7 @@ internal sealed class RadioTuningState
     {
         lock (_sync)
         {
-            _transmitConfirmationConnection = null;
+            _confirmationConnection = null;
             _snapshot = _snapshot with
             {
                 ConfirmedMainFrequencyHz = null,
@@ -103,18 +104,21 @@ internal sealed class RadioTuningState
                 ConfirmedMainModeCode = null,
                 ConfirmedSubModeCode = null,
                 ConfirmedSplit = null,
-                ConfirmedIsTransmitting = null
+                ConfirmedIsTransmitting = null,
+                ConfirmedTransmitVfo = null
             };
         }
     }
 
-    internal void BeginTransmitConfirmations(object connection, bool isTransmitting)
+    internal void BeginRadioConfirmations(object connection, bool isTransmitting, int transmitVfo)
     {
         ArgumentNullException.ThrowIfNull(connection);
+        if (transmitVfo is not (0 or 1))
+            throw new ArgumentOutOfRangeException(nameof(transmitVfo));
         lock (_sync)
         {
-            _transmitConfirmationConnection = connection;
-            _snapshot = _snapshot with { ConfirmedIsTransmitting = isTransmitting };
+            _confirmationConnection = connection;
+            _snapshot = _snapshot with { ConfirmedIsTransmitting = isTransmitting, ConfirmedTransmitVfo = transmitVfo };
         }
     }
 
@@ -123,20 +127,32 @@ internal sealed class RadioTuningState
         ArgumentNullException.ThrowIfNull(connection);
         lock (_sync)
         {
-            if (ReferenceEquals(_transmitConfirmationConnection, connection))
+            if (ReferenceEquals(_confirmationConnection, connection))
                 _snapshot = _snapshot with { ConfirmedIsTransmitting = isTransmitting };
         }
     }
 
-    internal void EndTransmitConfirmations(object connection)
+    internal void ConfirmTransmitVfo(object connection, int? transmitVfo)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        if (transmitVfo is not (null or 0 or 1))
+            throw new ArgumentOutOfRangeException(nameof(transmitVfo));
+        lock (_sync)
+        {
+            if (ReferenceEquals(_confirmationConnection, connection))
+                _snapshot = _snapshot with { ConfirmedTransmitVfo = transmitVfo };
+        }
+    }
+
+    internal void EndRadioConfirmations(object connection)
     {
         ArgumentNullException.ThrowIfNull(connection);
         lock (_sync)
         {
-            if (ReferenceEquals(_transmitConfirmationConnection, connection))
+            if (ReferenceEquals(_confirmationConnection, connection))
             {
-                _transmitConfirmationConnection = null;
-                _snapshot = _snapshot with { ConfirmedIsTransmitting = null };
+                _confirmationConnection = null;
+                _snapshot = _snapshot with { ConfirmedIsTransmitting = null, ConfirmedTransmitVfo = null };
             }
         }
     }

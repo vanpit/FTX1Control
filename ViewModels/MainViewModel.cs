@@ -3548,7 +3548,7 @@ public partial class MainViewModel : ViewModelBase
             try
             {
                 CancelFrequencyRefresh();
-                EndTransmitConfirmations();
+                EndRadioConfirmations();
                 _radioCommandService.CancelConnection();
                 await StopConfirmationMonitorAsync();
                 await _catOperation.WaitAsync();
@@ -3946,7 +3946,8 @@ public partial class MainViewModel : ViewModelBase
                     _subFilterState = connectionReadings.subFilterState;
                     MicrophoneGainLevel = connectionReadings.microphoneGainLevel;
                     var commandConnection = _radioCommandService.BeginConnection();
-                    _radioTuningState.BeginTransmitConfirmations(commandConnection, connectionReadings.readings.IsTransmitting);
+                    _radioTuningState.BeginRadioConfirmations(commandConnection,
+                        connectionReadings.readings.IsTransmitting, connectionReadings.transmitVfo);
                     _cat.AutoInformationReceived += OnAutoInformationReceived;
                     _cat.TransmitMeterReceived += OnTransmitMeterReceived;
                     _cat.AutoInformationError += OnAutoInformationError;
@@ -4017,7 +4018,7 @@ public partial class MainViewModel : ViewModelBase
                 catch (Exception exception)
                 {
                     _isInitializingSplit = false;
-                    EndTransmitConfirmations();
+                    EndRadioConfirmations();
                     _radioCommandService.CancelConnection();
                     _radioCommandService.EndConnection();
                     _cat.AutoInformationReceived -= OnAutoInformationReceived;
@@ -5213,9 +5214,13 @@ public partial class MainViewModel : ViewModelBase
     private void OnAutoInformationReceived(string message)
     {
         var connection = _catOperationsCancellation;
-        if (connection is not null && !Volatile.Read(ref _powerOffRequested)
-            && CatSerialConnection.TryParseAutoTransmitState(message, out var isTransmitting))
-            _radioTuningState.ConfirmTransmitState(connection, isTransmitting);
+        if (connection is not null && !Volatile.Read(ref _powerOffRequested))
+        {
+            if (CatSerialConnection.TryParseAutoTransmitState(message, out var isTransmitting))
+                _radioTuningState.ConfirmTransmitState(connection, isTransmitting);
+            else if (CatSerialConnection.TryParseAutoTransmitVfo(message, out var transmitVfo))
+                _radioTuningState.ConfirmTransmitVfo(connection, transmitVfo);
+        }
         Dispatcher.UIThread.Post(() =>
         {
             if (!ReferenceEquals(connection, _catOperationsCancellation))
@@ -8327,10 +8332,10 @@ public partial class MainViewModel : ViewModelBase
         return true;
     }
 
-    private void EndTransmitConfirmations()
+    private void EndRadioConfirmations()
     {
         if (_catOperationsCancellation is { } connection)
-            _radioTuningState.EndTransmitConfirmations(connection);
+            _radioTuningState.EndRadioConfirmations(connection);
     }
 
     private static bool TryParseVfoMode(string message, out int vfo, out string modeDisplay)
@@ -8935,7 +8940,11 @@ public partial class MainViewModel : ViewModelBase
         }
         catch (TimeoutException exception)
         {
-            if (ReferenceEquals(connection, _catOperationsCancellation)) TransmitVfo = null;
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                if (connection is not null) _radioTuningState.ConfirmTransmitVfo(connection, null);
+                TransmitVfo = null;
+            }
             SetStatusError($"Nie udało się potwierdzić strony nadawczej: {exception.Message}");
             return new RadioApiCommandOutcome(false, ErrorCode: "confirmation_timeout",
                 ErrorMessage: "The radio did not confirm the transmit side before the timeout.");
@@ -8943,7 +8952,11 @@ public partial class MainViewModel : ViewModelBase
         catch (Exception exception) when (exception is IOException or InvalidOperationException
             or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
         {
-            if (ReferenceEquals(connection, _catOperationsCancellation)) TransmitVfo = null;
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                if (connection is not null) _radioTuningState.ConfirmTransmitVfo(connection, null);
+                TransmitVfo = null;
+            }
             SetStatusError($"Nie udało się przełączyć strony nadawczej: {exception.Message}");
             return new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
                 ErrorMessage: $"CAT communication failed: {exception.Message}");
@@ -10261,7 +10274,7 @@ public partial class MainViewModel : ViewModelBase
         _meterDetectorReadCompletion?.TrySetCanceled();
         _meterDetectorReadCompletion = null;
         _confirmationMonitorCancellation?.Cancel();
-        EndTransmitConfirmations();
+        EndRadioConfirmations();
         _radioCommandService.CancelConnection();
         _cat.AutoInformationReceived -= OnAutoInformationReceived;
         _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
