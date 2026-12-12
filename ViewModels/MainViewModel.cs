@@ -1608,6 +1608,21 @@ public partial class MainViewModel : ViewModelBase
         SwrAlarmSettingsStore? swrAlarmSettingsStore, SdrSpectrumSettingsStore? sdrSpectrumSettingsStore,
         ConnectionSettingsStore? connectionSettingsStore, bool startEncoderMonitor,
         AlertSettingsStore? alertSettingsStore = null)
+        : this(catLogSettingsStore, hfPowerWarningSettingsStore, log4OmSettingsStore, closeAfterPowerOffSettingsStore,
+            callsignSerialSettingsStore, setAndReadFrequency, encoderTuningSettingsStore, setAudioGain,
+            localApiSettingsStore, startLocalApiServer, swrAlarmSettingsStore, sdrSpectrumSettingsStore,
+            connectionSettingsStore, startEncoderMonitor, alertSettingsStore, null)
+    {
+    }
+
+    internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore,
+        Log4OmSettingsStore log4OmSettingsStore, CloseAfterPowerOffSettingsStore closeAfterPowerOffSettingsStore,
+        CallsignSerialSettingsStore callsignSerialSettingsStore, Func<int, int, int>? setAndReadFrequency,
+        EncoderTuningSettingsStore encoderTuningSettingsStore, Action<int, int>? setAudioGain,
+        LocalApiSettingsStore localApiSettingsStore, bool startLocalApiServer,
+        SwrAlarmSettingsStore? swrAlarmSettingsStore, SdrSpectrumSettingsStore? sdrSpectrumSettingsStore,
+        ConnectionSettingsStore? connectionSettingsStore, bool startEncoderMonitor,
+        AlertSettingsStore? alertSettingsStore, OmniRigSettingsStore? omniRigSettingsStore)
     {
         AlertSettings = new AlertSettingsViewModel(alertSettingsStore ?? AlertSettingsStore.CreateDefault());
         AlertSettings.PresentationChanged += OnAlertPresentationChanged;
@@ -1639,7 +1654,7 @@ public partial class MainViewModel : ViewModelBase
         _encoderTuningSettingsStore = encoderTuningSettingsStore;
         _swrAlarmSettingsStore = swrAlarmSettingsStore ?? SwrAlarmSettingsStore.CreateDefault();
         _localApiSettingsStore = localApiSettingsStore;
-        _omniRigSettingsStore = OmniRigSettingsStore.CreateDefault();
+        _omniRigSettingsStore = omniRigSettingsStore ?? OmniRigSettingsStore.CreateDefault();
         _swrAlarmClearTimer.Tick += OnSwrAlarmClearTimerTick;
         _statusPanelSMeterTimer.Tick += OnStatusPanelSMeterTimerTick;
         _radioApiController = new MainViewModelRadioApiController(this);
@@ -1888,14 +1903,15 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             _omniRigSettings = _omniRigSettingsStore.Load();
-            IsOmniRigServerEnabled = _omniRigSettings.Enabled;
-            OmniRigAutomaticStartup = _omniRigSettings.AutomaticStartup;
-            OmniRigStartMinimized = _omniRigSettings.StartMinimized;
-            OmniRigKeepInSystemTray = _omniRigSettings.KeepInSystemTray;
-            OmniRigArbitrationEnabled = _omniRigSettings.ArbitrationEnabled;
-            OmniRigModeIndex = _omniRigSettings.Mode == OmniRigServerMode.Compatibility ? 0 : 1;
-            OmniRigRig1ProfileIndex = (int)_omniRigSettings.Rig1Profile;
-            OmniRigRig2ProfileIndex = (int)_omniRigSettings.Rig2Profile;
+            _omniRigAutomaticStartup = _omniRigSettings.AutomaticStartup;
+            _omniRigStartMinimized = _omniRigSettings.StartMinimized;
+            _omniRigKeepInSystemTray = _omniRigSettings.KeepInSystemTray;
+            _omniRigArbitrationEnabled = _omniRigSettings.ArbitrationEnabled;
+            _omniRigModeIndex = _omniRigSettings.Mode == OmniRigServerMode.Compatibility ? 0 : 1;
+            _omniRigRig1ProfileIndex = (int)_omniRigSettings.Rig1Profile;
+            _omniRigRig2ProfileIndex = (int)_omniRigSettings.Rig2Profile;
+            if (_omniRigSettings.Enabled)
+                OmniRigSettingsError = "Serwer COM jest niedostępny — implementacja nieukończona.";
             _omniRigCommandArbiter.ArbitrationEnabled = _omniRigSettings.ArbitrationEnabled;
             _omniRigCommandArbiter.Mode = _omniRigSettings.Mode;
         }

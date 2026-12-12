@@ -46,6 +46,43 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+if (args.Contains("--omnirig-settings-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-OmniRig-" + Guid.NewGuid().ToString("N"));
+    var path = Path.Combine(directory, "settings.json");
+    try
+    {
+        var store = new OmniRigSettingsStore(path);
+        var settings = new OmniRigSettings(Enabled: true, AutomaticStartup: false, StartMinimized: true,
+            KeepInSystemTray: false, Mode: OmniRigServerMode.Enhanced, ArbitrationEnabled: true,
+            Rig1Profile: OmniRigRigProfile.MainReceiver, Rig2Profile: OmniRigRigProfile.Disabled,
+            RegistrationBackupPath: "preserved");
+        store.Save(settings);
+        var original = File.ReadAllText(path);
+        var model = CreateIsolatedModel(store);
+        Assert(File.ReadAllText(path) == original, "Loading OmniRig settings must not rewrite them.");
+        Assert(!model.IsOmniRigServerEnabled && !string.IsNullOrEmpty(model.OmniRigSettingsError),
+            "The unfinished server must remain disabled and report the saved enabled setting.");
+        Assert(!model.OmniRigAutomaticStartup && model.OmniRigStartMinimized && !model.OmniRigKeepInSystemTray
+            && model.OmniRigModeIndex == 1 && model.OmniRigArbitrationEnabled
+            && model.OmniRigRig1ProfileIndex == (int)settings.Rig1Profile
+            && model.OmniRigRig2ProfileIndex == (int)settings.Rig2Profile,
+            "Loading OmniRig settings must preserve all configured options.");
+        model.OmniRigStartMinimized = false;
+        var saved = store.Load();
+        Assert(!saved.Enabled && !saved.StartMinimized && saved.RegistrationBackupPath == "preserved",
+            "An explicit settings change must save the disabled server and preserve unrelated settings.");
+        Console.WriteLine("OmniRig settings initialization checks passed.");
+    }
+    finally
+    {
+        if (File.Exists(path)) File.Delete(path);
+        if (Directory.Exists(directory)) Directory.Delete(directory);
+    }
+    return;
+}
+
 static object CreateOsdContent(Type assemblyType, string functionName, string value, string unit, long sequence,
     bool isTuning = false, int? frequencyHz = null, char? modeCode = null, bool refreshOnly = false,
     object? filters = null, bool isFilterOverride = false, string? activeFilterParameter = null,
@@ -12761,7 +12798,7 @@ static MainViewModel CreateModelWithStores(object? callsignStore, object? encode
 {
     var assembly = typeof(MainViewModel).Assembly;
     var names = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore", "CloseAfterPowerOffSettingsStore" };
-    var args = new object?[15];
+    var args = new object?[16];
     for (var i = 0; i < names.Length; i++)
     {
         var type = assembly.GetType("FTX1Control.Services." + names[i])!;
@@ -12791,6 +12828,10 @@ static MainViewModel CreateModelWithStores(object? callsignStore, object? encode
     args[14] = stores.FirstOrDefault(store => alertStoreType.IsInstanceOfType(store))
         ?? Activator.CreateInstance(alertStoreType,
             Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "alerts.json"))!;
+    var omniRigStoreType = assembly.GetType("FTX1Control.Services.OmniRigSettingsStore")!;
+    args[15] = stores.FirstOrDefault(store => omniRigStoreType.IsInstanceOfType(store))
+        ?? Activator.CreateInstance(omniRigStoreType,
+            Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "omnirig.json"))!;
     return (MainViewModel)Activator.CreateInstance(
         typeof(MainViewModel), PrivateInstance, null, args, null)!;
 }
