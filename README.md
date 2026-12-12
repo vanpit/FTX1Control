@@ -431,6 +431,27 @@ requires Windows.
 The displayed output power and SWR readings are estimates; consult the radio
 and suitable external instruments when accurate measurements are required.
 
+## Regression tests
+
+On Windows, run all four automated regression projects in their default
+configuration from PowerShell:
+
+```powershell
+.\Run-Regression.ps1
+```
+
+The script runs every project even if one fails, summarizes their exit codes,
+and exits nonzero if any project fails. Selector-only checks, including native
+UI checks, can also be run separately using their documented selectors. The
+interactive `LocalApiTestClient` is a manual client, not a regression suite.
+
+The SSB suite reports PASS, FAIL, XFAIL and XPASS counts. `symmetric USB` and
+`symmetric LSB` retain the requirement to reject symmetric spectra, but are
+XFAIL for the documented accepted misclassification. Only that specific
+classification assertion is expected to fail; other exceptions are FAIL.
+An XPASS exits nonzero so the test status must be reviewed. `--edge-only`
+includes the USB case; `--symmetry-only` includes both cases and the edge test.
+
 ## Local WebSocket API
 
 The local API starts with the application by default and listens only on

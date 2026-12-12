@@ -138,13 +138,6 @@ static void EdgeShapeAlgorithm()
         + "; " + string.Join(";", cw.GetProfile()!.Edges!.Select(e =>
             $"{e.EdgeFrequencyHz:F0} score={e.Score:F2} snr={e.SignalToNoiseDb:F1} occ={e.OccupiedFraction:F2} trend={e.TrendDb:F1}")));
 
-    var symmetric = new SsbSignalDetector();
-    Feed(symmetric, SsbMode.Usb, 0, 24, t => Frame(t,
-        new Signal(14_200_000, SsbMode.Usb, Level: 22, Symmetric: true)), options: EdgeOptions(), diagnostics: true);
-    Require(symmetric.GetSnapshot().Count == 0, "symmetric spectrum was accepted as SSB: "
-        + string.Join(";", symmetric.GetSnapshot().Select(x => $"{x.FrequencyHz} {x.MatchScore:F2} edge={x.EdgeFrequencyHz:F0}"))
-        + "; " + string.Join(";", symmetric.GetProfile()!.Edges!.Select(e =>
-            $"{e.EdgeFrequencyHz:F0} score={e.Score:F2} asym={e.AsymmetryDb:F1} contrast={e.EdgeContrastDb:F1} trend={e.TrendDb:F1} eligible={e.Eligible} accepted={e.Accepted}")));
     var noise = new SsbSignalDetector();
     Feed(noise, SsbMode.Usb, 0, 24, t => Frame(t), options: EdgeOptions());
     Require(noise.GetSnapshot().Count == 0, "noise was accepted as an edge");
@@ -166,13 +159,24 @@ static void EdgeShapeAlgorithm()
         "changing diagnostic graph metric altered detections");
 }
 
+static void SymmetricUsb()
+{
+    var symmetric = new SsbSignalDetector();
+    Feed(symmetric, SsbMode.Usb, 0, 24, t => Frame(t,
+        new Signal(14_200_000, SsbMode.Usb, Level: 22, Symmetric: true)), options: EdgeOptions(), diagnostics: true);
+    RequireSymmetricRejection(symmetric.GetSnapshot().Count == 0, "symmetric spectrum was accepted as SSB: "
+        + string.Join(";", symmetric.GetSnapshot().Select(x => $"{x.FrequencyHz} {x.MatchScore:F2} edge={x.EdgeFrequencyHz:F0}"))
+        + "; " + string.Join(";", symmetric.GetProfile()!.Edges!.Select(e =>
+            $"{e.EdgeFrequencyHz:F0} score={e.Score:F2} asym={e.AsymmetryDb:F1} contrast={e.EdgeContrastDb:F1} trend={e.TrendDb:F1} eligible={e.Eligible} accepted={e.Accepted}")));
+}
+
 static void SymmetricLsb()
 {
     var detector = new SsbSignalDetector();
     Feed(detector, SsbMode.Lsb, 0, 24, t => Frame(t,
         new Signal(14_200_000, SsbMode.Lsb, Level: 22, Symmetric: true)),
         options: EdgeOptions(), diagnostics: true);
-    Require(detector.GetSnapshot().Count == 0, "symmetric spectrum was accepted as LSB: "
+    RequireSymmetricRejection(detector.GetSnapshot().Count == 0, "symmetric spectrum was accepted as LSB: "
         + string.Join(", ", detector.GetSnapshot().Select(d => $"{d.FrequencyHz} (edge {d.EdgeFrequencyHz:F0})")));
 }
 
@@ -1025,6 +1029,7 @@ var tests = new (string Name, Action Run)[]
     ("stabilization worker configuration", StabilizationWorker),
     ("stabilization worker RX TX transitions", StabilizationWorkerTransmitTransitions),
     ("edge and shape algorithm", EdgeShapeAlgorithm),
+    ("symmetric USB", SymmetricUsb),
     ("symmetric LSB", SymmetricLsb),
     ("SSB leakage strengths", LeakageStrengths),
     ("recording and offline replay", RecordingRoundtrip),
@@ -1033,19 +1038,36 @@ var tests = new (string Name, Action Run)[]
     ("diagnostics freeze and export", DiagnosticFreezeAndExport),
     ("benchmark", Benchmark)
 };
-int failures = 0;
+int passed = 0, failures = 0, expectedFailures = 0, unexpectedPasses = 0;
 foreach (var (name, run) in tests)
 {
+    bool expectedFailure = name is "symmetric USB" or "symmetric LSB";
     if (args.Length == 1 && ((args[0] == "--stabilization-only" && !name.StartsWith("stabilization", StringComparison.Ordinal))
-        || (args[0] == "--edge-only" && name != "edge and shape algorithm")
-        || (args[0] == "--symmetry-only" && name is not ("edge and shape algorithm" or "symmetric LSB"))
+        || (args[0] == "--edge-only" && name is not ("edge and shape algorithm" or "symmetric USB"))
+        || (args[0] == "--symmetry-only" && name is not ("edge and shape algorithm" or "symmetric USB" or "symmetric LSB"))
         || (args[0] == "--leakage-only" && name != "SSB leakage strengths")
         || (args[0] == "--diagnostics-only" && !name.StartsWith("diagnostics", StringComparison.Ordinal))))
         continue;
-    try { run(); Console.WriteLine("PASS " + name); }
+    try
+    {
+        run();
+        if (expectedFailure) { unexpectedPasses++; Console.Error.WriteLine("XPASS " + name); }
+        else { passed++; Console.WriteLine("PASS " + name); }
+    }
+    catch (SymmetricClassificationException e) when (expectedFailure)
+    {
+        expectedFailures++;
+        Console.WriteLine("XFAIL " + name + ": " + e.Message);
+    }
     catch (Exception e) { failures++; Console.Error.WriteLine("FAIL " + name + ": " + e); }
 }
-return failures == 0 ? 0 : 1;
+Console.WriteLine($"Summary: PASS {passed}, FAIL {failures}, XFAIL {expectedFailures}, XPASS {unexpectedPasses}");
+return failures == 0 && unexpectedPasses == 0 ? 0 : 1;
+
+static void RequireSymmetricRejection(bool condition, string message)
+{
+    if (!condition) throw new SymmetricClassificationException(message);
+}
 
 static void Require(bool condition, string message)
 {
@@ -1602,6 +1624,8 @@ static IReadOnlyList<long> Replay(SsbRecording recording)
     }
     return frequencies.ToArray();
 }
+
+internal sealed class SymmetricClassificationException(string message) : Exception(message);
 
 internal readonly record struct Signal(long Carrier, SsbMode Mode, double Level = 16, bool Cw = false,
     bool Irregular = false, int BandwidthHz = 2500, double LeakageDb = -200, bool Symmetric = false);

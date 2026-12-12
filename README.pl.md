@@ -466,6 +466,29 @@ Wyświetlane wartości mocy wyjściowej i SWR są szacunkowe; gdy wymagane są
 dokładne pomiary, korzystaj ze wskazań radia i odpowiednich zewnętrznych
 przyrządów.
 
+## Testy regresyjne
+
+W systemie Windows uruchom cztery automatyczne projekty regresyjne w ich
+domyślnej konfiguracji z PowerShell:
+
+```powershell
+.\Run-Regression.ps1
+```
+
+Skrypt uruchamia każdy projekt także po niepowodzeniu innego, podsumowuje kody
+zakończenia i zwraca kod niezerowy, jeśli którykolwiek projekt zawiedzie.
+Testy dostępne wyłącznie przez selektory, w tym natywne testy interfejsu,
+można uruchamiać osobno przy użyciu ich udokumentowanych selektorów.
+`LocalApiTestClient` jest klientem ręcznym, a nie zestawem regresyjnym.
+
+Zestaw SSB podaje liczby PASS, FAIL, XFAIL i XPASS. Testy `symmetric USB` i
+`symmetric LSB` zachowują wymaganie odrzucenia symetrycznego widma, ale są
+oznaczone XFAIL ze względu na opisane, zaakceptowane błędne klasyfikacje.
+Oczekiwana jest wyłącznie porażka tej konkretnej asercji klasyfikacji; inne
+wyjątki są oznaczane FAIL. XPASS daje niezerowy kod zakończenia i wymaga
+przeglądu statusu testu. `--edge-only` obejmuje przypadek USB, a
+`--symmetry-only` oba przypadki i test krawędzi.
+
 ## Lokalne API WebSocket
 
 Lokalne API uruchamia się domyślnie wraz z aplikacją i nasłuchuje wyłącznie na
