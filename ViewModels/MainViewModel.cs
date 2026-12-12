@@ -685,7 +685,12 @@ public partial class MainViewModel : ViewModelBase
     private readonly Log4OmSettingsStore _log4OmSettingsStore;
     private readonly CloseAfterPowerOffSettingsStore _closeAfterPowerOffSettingsStore;
     private readonly LocalApiSettingsStore _localApiSettingsStore;
+    private readonly OmniRigSettingsStore _omniRigSettingsStore;
     private LocalApiSettings _localApiSettings = new();
+    private OmniRigSettings _omniRigSettings = new();
+    private readonly OmniRigStateCache _omniRigStateCache = new();
+    private readonly OmniRigCommandArbiter _omniRigCommandArbiter = new();
+    private OmniRigComServer? _omniRigComServer;
     private readonly SemaphoreSlim _localApiLifecycle = new(1, 1);
     private LocalWebSocketServer? _localApiServer;
     private MainViewModelRadioApiController? _radioApiController;
@@ -872,6 +877,39 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private string _localApiPort = "18765";
+
+    [ObservableProperty]
+    private bool _isOmniRigServerEnabled;
+
+    [ObservableProperty]
+    private bool _omniRigAutomaticStartup = true;
+
+    [ObservableProperty]
+    private bool _omniRigStartMinimized;
+
+    [ObservableProperty]
+    private bool _omniRigKeepInSystemTray = true;
+
+    [ObservableProperty]
+    private bool _omniRigArbitrationEnabled;
+
+    [ObservableProperty]
+    private int _omniRigModeIndex;
+
+    [ObservableProperty]
+    private int _omniRigRig1ProfileIndex;
+
+    [ObservableProperty]
+    private int _omniRigRig2ProfileIndex;
+
+    [ObservableProperty]
+    private string _omniRigStatus = "Serwer wyłączony";
+
+    [ObservableProperty]
+    private string _omniRigRegistrationStatus = "Rejestracja nie zmodyfikowana";
+
+    [ObservableProperty]
+    private string _omniRigSettingsError = string.Empty;
 
     [ObservableProperty]
     private int _selectedLanguageIndex;
@@ -1602,6 +1640,7 @@ public partial class MainViewModel : ViewModelBase
         _encoderTuningSettingsStore = encoderTuningSettingsStore;
         _swrAlarmSettingsStore = swrAlarmSettingsStore ?? SwrAlarmSettingsStore.CreateDefault();
         _localApiSettingsStore = localApiSettingsStore;
+        _omniRigSettingsStore = OmniRigSettingsStore.CreateDefault();
         _swrAlarmClearTimer.Tick += OnSwrAlarmClearTimerTick;
         _statusPanelSMeterTimer.Tick += OnStatusPanelSMeterTimerTick;
         _radioApiController = new MainViewModelRadioApiController(this);
@@ -1846,6 +1885,26 @@ public partial class MainViewModel : ViewModelBase
         {
             Trace.TraceError($"Unable to read local radio API settings: {exception}");
             LocalApiSettingsError = $"Nie można odczytać ustawień lokalnego API: {exception.Message}";
+        }
+        try
+        {
+            _omniRigSettings = _omniRigSettingsStore.Load();
+            IsOmniRigServerEnabled = _omniRigSettings.Enabled;
+            OmniRigAutomaticStartup = _omniRigSettings.AutomaticStartup;
+            OmniRigStartMinimized = _omniRigSettings.StartMinimized;
+            OmniRigKeepInSystemTray = _omniRigSettings.KeepInSystemTray;
+            OmniRigArbitrationEnabled = _omniRigSettings.ArbitrationEnabled;
+            OmniRigModeIndex = _omniRigSettings.Mode == OmniRigServerMode.Compatibility ? 0 : 1;
+            OmniRigRig1ProfileIndex = (int)_omniRigSettings.Rig1Profile;
+            OmniRigRig2ProfileIndex = (int)_omniRigSettings.Rig2Profile;
+            _omniRigCommandArbiter.ArbitrationEnabled = _omniRigSettings.ArbitrationEnabled;
+            _omniRigCommandArbiter.Mode = _omniRigSettings.Mode;
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException
+            or UnauthorizedAccessException or SecurityException or JsonException)
+        {
+            Trace.TraceError($"Unable to read OmniRig server settings: {exception}");
+            OmniRigSettingsError = $"Nie można odczytać ustawień OmniRig: {exception.Message}";
         }
         try
         {
@@ -3043,6 +3102,105 @@ public partial class MainViewModel : ViewModelBase
         {
             Trace.TraceError($"Unable to save local radio API settings: {exception}");
             LocalApiSettingsError = $"Nie można zapisać ustawień lokalnego API: {exception.Message}";
+        }
+    }
+
+    partial void OnIsOmniRigServerEnabledChanged(bool value)
+    {
+        SaveOmniRigConfiguration();
+        if (value)
+            OmniRigStatus = "Serwer COM gotowy";
+        else
+            OmniRigStatus = "Serwer wyłączony";
+    }
+
+    partial void OnOmniRigAutomaticStartupChanged(bool value) => SaveOmniRigConfiguration();
+    partial void OnOmniRigStartMinimizedChanged(bool value) => SaveOmniRigConfiguration();
+    partial void OnOmniRigKeepInSystemTrayChanged(bool value) => SaveOmniRigConfiguration();
+    partial void OnOmniRigArbitrationEnabledChanged(bool value) => SaveOmniRigConfiguration();
+    partial void OnOmniRigModeIndexChanged(int value) => SaveOmniRigConfiguration();
+    partial void OnOmniRigRig1ProfileIndexChanged(int value) => SaveOmniRigConfiguration();
+    partial void OnOmniRigRig2ProfileIndexChanged(int value) => SaveOmniRigConfiguration();
+
+    [RelayCommand]
+    private void SaveOmniRigConfiguration()
+    {
+        _omniRigSettings = new OmniRigSettings(
+            IsOmniRigServerEnabled,
+            OmniRigAutomaticStartup,
+            OmniRigStartMinimized,
+            OmniRigKeepInSystemTray,
+            OmniRigModeIndex == 1 ? OmniRigServerMode.Enhanced : OmniRigServerMode.Compatibility,
+            OmniRigArbitrationEnabled,
+            (OmniRigRigProfile)Math.Clamp(OmniRigRig1ProfileIndex, 0, 3),
+            (OmniRigRigProfile)Math.Clamp(OmniRigRig2ProfileIndex, 0, 3),
+            _omniRigSettings.RegistrationBackupPath);
+        _omniRigCommandArbiter.ArbitrationEnabled = OmniRigArbitrationEnabled;
+        _omniRigCommandArbiter.Mode = _omniRigSettings.Mode;
+        try
+        {
+            _omniRigSettingsStore.Save(_omniRigSettings);
+            OmniRigSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save OmniRig server settings: {exception}");
+            OmniRigSettingsError = $"Nie można zapisać ustawień OmniRig: {exception.Message}";
+        }
+    }
+
+    [RelayCommand]
+    private void InstallOmniRigServer()
+    {
+        if (!IsOmniRigServerEnabled)
+        {
+            OmniRigSettingsError = "Najpierw włącz serwer OmniRig.";
+            return;
+        }
+
+        try
+        {
+            var executable = Environment.ProcessPath;
+            if (string.IsNullOrWhiteSpace(executable))
+                throw new InvalidOperationException("Nie można ustalić ścieżki FTX1Control.exe.");
+            var registration = new OmniRigRegistration();
+            registration.Install(executable);
+            _omniRigComServer = new OmniRigComServer(
+                _omniRigStateCache,
+                _omniRigCommandArbiter,
+                new MainViewModelOmniRigBridge(this),
+                (OmniRigRigProfile)Math.Clamp(OmniRigRig1ProfileIndex, 0, 3),
+                (OmniRigRigProfile)Math.Clamp(OmniRigRig2ProfileIndex, 0, 3));
+            OmniRigRegistrationStatus = "Rejestracja przejęta przez FTX1Control";
+            OmniRigStatus = "Serwer COM zarejestrowany";
+            OmniRigSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+            or InvalidOperationException or ArgumentException)
+        {
+            Trace.TraceError($"Unable to install OmniRig COM registration: {exception}");
+            OmniRigSettingsError = $"Nie można przejąć rejestracji OmniRig: {exception.Message}";
+            OmniRigRegistrationStatus = "Rejestracja niezmieniona";
+        }
+    }
+
+    [RelayCommand]
+    private void RestoreOmniRigRegistration()
+    {
+        try
+        {
+            new OmniRigRegistration().RestoreLatest();
+            IsOmniRigServerEnabled = false;
+            SaveOmniRigConfiguration();
+            OmniRigRegistrationStatus = "Przywrócono ostatnią kopię rejestracji";
+            OmniRigStatus = "Serwer wyłączony";
+            OmniRigSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+            or InvalidOperationException or ArgumentException)
+        {
+            Trace.TraceError($"Unable to restore OmniRig COM registration: {exception}");
+            OmniRigSettingsError = $"Nie można przywrócić rejestracji OmniRig: {exception.Message}";
         }
     }
 
@@ -5031,6 +5189,37 @@ public partial class MainViewModel : ViewModelBase
         _ => null
     };
 
+    private void UpdateOmniRigCache()
+    {
+        var activeVfo = TransmitVfo is 1 ? OmniRigRigParam.VfoB : OmniRigRigParam.VfoA;
+        var activeModeCode = TransmitVfo == 1 ? _subModeCode : _mainModeCode;
+        var mode = activeModeCode switch
+        {
+            '1' or 'A' => OmniRigRigParam.CwUpper,
+            '2' or 'B' => OmniRigRigParam.CwLower,
+            '3' or 'C' => OmniRigRigParam.SsbUpper,
+            '4' or 'D' => OmniRigRigParam.SsbLower,
+            '5' or 'E' => OmniRigRigParam.DigitalUpper,
+            '6' or 'F' => OmniRigRigParam.DigitalLower,
+            '7' => OmniRigRigParam.Am,
+            '8' or '9' or 'H' or 'I' => OmniRigRigParam.Fm,
+            _ => OmniRigRigParam.Unknown
+        };
+        _omniRigStateCache.Update(new OmniRigRadioSnapshot(
+            IsConnected
+                ? (OmniRigRigStatus)(_cat.IsPortOpen ? 4 : 3)
+                : OmniRigRigStatus.NotResponding,
+            IsConnected,
+            _mainFrequencyHz ?? 0,
+            _subFrequencyHz ?? 0,
+            _isSplit,
+            activeVfo,
+            mode,
+            IsTransmitting,
+            IsConnected ? "Online" : "Not responding",
+            "Yaesu FTX-1"));
+    }
+
     private void ApplyFuncKnobFromRadio(int functionCode)
     {
         _funcKnobCode = functionCode;
@@ -5207,6 +5396,7 @@ public partial class MainViewModel : ViewModelBase
                 && !_powerOffRequested)
             {
                 ApplyAutoInformation(message);
+                UpdateOmniRigCache();
             }
             else
             {
@@ -9520,6 +9710,110 @@ public partial class MainViewModel : ViewModelBase
         _encoderOverrideFunction is not null,
         _encoderOverrideFunction,
         _encoderTuningSettings.EncoderOverrideTimeoutSeconds);
+
+    private sealed class MainViewModelOmniRigBridge(MainViewModel owner) : IOmniRigRadioBridge
+    {
+        public OmniRigRadioSnapshot GetSnapshot()
+        {
+            owner.UpdateOmniRigCache();
+            return owner._omniRigStateCache.Snapshot;
+        }
+
+        public bool SetFrequency(int vfo, int frequencyHz)
+        {
+            if (vfo is not (0 or 1) || frequencyHz is < 0 or > 999_999_999)
+                return false;
+            try
+            {
+                owner.RunCatAsync(() => owner._cat.SetFrequencyNoReadback(vfo, frequencyHz)).GetAwaiter().GetResult();
+                return true;
+            }
+            catch (Exception exception) when (exception is OperationCanceledException
+                or IOException or TimeoutException or InvalidOperationException
+                or UnauthorizedAccessException or InvalidDataException)
+            {
+                return false;
+            }
+        }
+
+        public bool SetSplit(bool enabled)
+        {
+            try
+            {
+                var confirmed = false;
+                owner.RunCatAsync(() => confirmed = owner._cat.SetSplitState(enabled))
+                    .GetAwaiter().GetResult();
+                return confirmed == enabled;
+            }
+            catch (Exception exception) when (exception is OperationCanceledException
+                or IOException or TimeoutException or InvalidOperationException
+                or UnauthorizedAccessException or InvalidDataException)
+            {
+                return false;
+            }
+        }
+
+        public bool SetTransmitVfo(int vfo)
+        {
+            if (vfo is not (0 or 1))
+                return false;
+            try
+            {
+                var result = owner.RunCatAsync(owner._cat.ToggleTransmitVfo).GetAwaiter().GetResult();
+                return result.Confirmed == vfo;
+            }
+            catch (Exception exception) when (exception is OperationCanceledException
+                or IOException or TimeoutException or InvalidOperationException
+                or UnauthorizedAccessException or InvalidDataException)
+            {
+                return false;
+            }
+        }
+
+        public bool SetMode(int vfo, OmniRigRigParam mode)
+        {
+            var code = mode switch
+            {
+                OmniRigRigParam.CwUpper => '1',
+                OmniRigRigParam.CwLower => '2',
+                OmniRigRigParam.SsbUpper => '3',
+                OmniRigRigParam.SsbLower => '4',
+                OmniRigRigParam.DigitalUpper => '5',
+                OmniRigRigParam.DigitalLower => '6',
+                OmniRigRigParam.Am => '7',
+                OmniRigRigParam.Fm => '9',
+                _ => '\0'
+            };
+            if (vfo is not (0 or 1) || code == '\0')
+                return false;
+            try
+            {
+                owner.UpdateOmniRigCache();
+                var frequency = vfo == 0 ? owner._mainFrequencyHz ?? 0 : owner._subFrequencyHz ?? 0;
+                owner.RunCatAsync(() => owner._cat.SetFrequencyAndMode(vfo, frequency, code))
+                    .GetAwaiter().GetResult();
+                return true;
+            }
+            catch (Exception exception) when (exception is OperationCanceledException
+                or IOException or TimeoutException or InvalidOperationException
+                or UnauthorizedAccessException or InvalidDataException)
+            {
+                return false;
+            }
+        }
+
+        public bool SetTransmit(bool enabled)
+        {
+            // FTX-1 PTT is not exposed by the non-transmitting CAT bridge.
+            return false;
+        }
+
+        public bool SendCustomCommand(object command, int replyLength, object replyEnd, out object reply)
+        {
+            reply = new object();
+            return false;
+        }
+    }
 
     private sealed class MainViewModelRadioApiController(MainViewModel owner) : IRadioApiController
     {

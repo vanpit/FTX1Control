@@ -1,0 +1,66 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FTX1Control.ViewModels"
+             x:Class="FTX1Control.Views.OmniRigSettingsView"
+             x:DataType="vm:MainViewModel">
+    <Border Classes="settings-section">
+        <StackPanel Spacing="12">
+            <TextBlock Text="OmniRig Server" Classes="section-title" />
+            <CheckBox Content="Enable OmniRig Server"
+                      IsChecked="{Binding IsOmniRigServerEnabled, Mode=TwoWay}" />
+            <CheckBox Content="Automatic startup on COM activation"
+                      IsChecked="{Binding OmniRigAutomaticStartup, Mode=TwoWay}" />
+            <CheckBox Content="Start minimized"
+                      IsChecked="{Binding OmniRigStartMinimized, Mode=TwoWay}" />
+            <CheckBox Content="Keep running in system tray"
+                      IsChecked="{Binding OmniRigKeepInSystemTray, Mode=TwoWay}" />
+            <CheckBox Content="Enable command arbitration"
+                      IsChecked="{Binding OmniRigArbitrationEnabled, Mode=TwoWay}" />
+
+            <Grid ColumnDefinitions="180,*" ColumnSpacing="12" RowDefinitions="Auto,Auto,Auto" RowSpacing="8">
+                <TextBlock Text="Mode" VerticalAlignment="Center" />
+                <ComboBox Grid.Column="1"
+                          SelectedIndex="{Binding OmniRigModeIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="Compatibility" />
+                    <ComboBoxItem Content="Enhanced" />
+                </ComboBox>
+                <TextBlock Grid.Row="1" Text="Rig1 profile" VerticalAlignment="Center" />
+                <ComboBox Grid.Row="1" Grid.Column="1"
+                          SelectedIndex="{Binding OmniRigRig1ProfileIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="Full transceiver" />
+                    <ComboBoxItem Content="MAIN receiver" />
+                    <ComboBoxItem Content="SUB receiver" />
+                    <ComboBoxItem Content="Disabled" />
+                </ComboBox>
+                <TextBlock Grid.Row="2" Text="Rig2 profile" VerticalAlignment="Center" />
+                <ComboBox Grid.Row="2" Grid.Column="1"
+                          SelectedIndex="{Binding OmniRigRig2ProfileIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="Full transceiver" />
+                    <ComboBoxItem Content="MAIN receiver" />
+                    <ComboBoxItem Content="SUB receiver" />
+                    <ComboBoxItem Content="Disabled" />
+                </ComboBox>
+            </Grid>
+
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Classes="detector" Content="Save settings"
+                        Command="{Binding SaveOmniRigConfigurationCommand}" />
+                <Button Classes="detector" Content="Install COM registration"
+                        Command="{Binding InstallOmniRigServerCommand}" />
+                <Button Classes="detector" Content="Restore original registration"
+                        Command="{Binding RestoreOmniRigRegistrationCommand}" />
+            </StackPanel>
+
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                <TextBlock Text="Server status" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="1" Text="{Binding OmniRigStatus}" TextWrapping="Wrap" />
+            </Grid>
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                <TextBlock Text="Registration" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="1" Text="{Binding OmniRigRegistrationStatus}" TextWrapping="Wrap" />
+            </Grid>
+            <TextBlock Text="{Binding OmniRigSettingsError}"
+                       Foreground="#E74C3C" TextWrapping="Wrap" />
+        </StackPanel>
+    </Border>
+</UserControl>

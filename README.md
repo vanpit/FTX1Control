@@ -18,6 +18,23 @@ radio control commands are intended to work alongside SDRuno via OmniRig.
 > **Work in progress:** This project is under active development. Features and
 > behavior may change.
 
+## OmniRig Server
+
+FTX1Control includes an optional, native OmniRig-compatible COM server. It is
+disabled by default. When enabled, the OmniRig settings page provides two
+logical rigs, compatibility/enhanced operation modes, command arbitration and
+transactional per-user COM registration with restore support.
+
+The audited OmniRig reference is the installed 1.0.0.0 server:
+ProgID `OmniRig.OmniRigX`, CLSID
+`{0839E8C6-ED30-4950-8087-966F970F0CAE}`, and LIBID
+`{4FE359C5-A58F-459D-BE95-CA559FB4F270}`. The public DISPIDs and parameter masks
+are documented in `OMNIRIG_COMPATIBILITY.md`.
+
+COM registration must point to a released application build. Development and
+Debug builds are rejected to prevent a transient branch build from becoming the
+system OmniRig server.
+
 ## SSB research acquisition
 
 The settings section **Data acquisition** provides a separate, long-running SSB

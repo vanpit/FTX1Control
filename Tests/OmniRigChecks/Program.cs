@@ -1,0 +1,108 @@
+using System;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using FTX1Control.Models;
+
+namespace OmniRigChecks;
+
+internal static class Program
+{
+    private static int _failures;
+
+    private static void Main()
+    {
+        Check("OmniRigX IID", typeof(IOmniRigX).GUID,
+            Guid.Parse("501A2858-3331-467A-837A-989FDEDACC7D"));
+        Check("IRigX IID", typeof(IRigX).GUID,
+            Guid.Parse("D30A7E51-5862-45B7-BFFA-6415917DA0CF"));
+        Check("IPortBits IID", typeof(IPortBits).GUID,
+            Guid.Parse("3DEE2CC8-1EA3-46E7-B8B4-3E7321F2446A"));
+        Check("Events IID", typeof(IOmniRigXEvents).GUID,
+            Guid.Parse("2219175F-E561-47E7-AD17-73C4D8891AA1"));
+        Check("CLSID", typeof(OmniRigComServer).GUID,
+            Guid.Parse("0839E8C6-ED30-4950-8087-966F970F0CAE"));
+
+        CheckDispId("IOmniRigX", typeof(IOmniRigX), "InterfaceVersion", 1);
+        CheckDispId("IOmniRigX", typeof(IOmniRigX), "SoftwareVersion", 2);
+        CheckDispId("IOmniRigX", typeof(IOmniRigX), "Rig1", 3);
+        CheckDispId("IOmniRigX", typeof(IOmniRigX), "Rig2", 4);
+        CheckDispId("IOmniRigX", typeof(IOmniRigX), "DialogVisible", 5);
+        CheckDispId("IRigX", typeof(IRigX), "RigType", 1);
+        CheckDispId("IRigX", typeof(IRigX), "ReadableParams", 2);
+        CheckDispId("IRigX", typeof(IRigX), "WriteableParams", 3);
+        CheckDispId("IRigX", typeof(IRigX), "Status", 6);
+        CheckDispId("IRigX", typeof(IRigX), "Freq", 8);
+        CheckDispId("IRigX", typeof(IRigX), "FreqA", 9);
+        CheckDispId("IRigX", typeof(IRigX), "FreqB", 10);
+        CheckDispId("IRigX", typeof(IRigX), "Vfo", 13);
+        CheckDispId("IRigX", typeof(IRigX), "Split", 14);
+        CheckDispId("IRigX", typeof(IRigX), "Mode", 18);
+        CheckDispId("IRigX", typeof(IRigX), "ClearRit", 19);
+        CheckDispId("IRigX", typeof(IRigX), "SetSimplexMode", 20);
+        CheckDispId("IRigX", typeof(IRigX), "SetSplitMode", 21);
+        CheckDispId("IRigX", typeof(IRigX), "SendCustomCommand", 23);
+        CheckDispId("IRigX", typeof(IRigX), "GetRxFrequency", 24);
+        CheckDispId("IRigX", typeof(IRigX), "GetTxFrequency", 25);
+        CheckDispId("IRigX", typeof(IRigX), "PortBits", 26);
+
+        Check("Unknown mask", (int)OmniRigRigParam.Unknown, 0x00000001);
+        Check("Freq mask", (int)OmniRigRigParam.Freq, 0x00000002);
+        Check("TX mask", (int)OmniRigRigParam.Tx, 0x00400000);
+        Check("FM mask", (int)OmniRigRigParam.Fm, 0x40000000);
+
+        var cache = new OmniRigStateCache();
+        var snapshot = new OmniRigRadioSnapshot(
+            OmniRigRigStatus.Online, true, 14_250_000, 14_100_000,
+            true, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false,
+            "Online", "FTX-1");
+        cache.Update(snapshot);
+        Check("Cache snapshot", cache.Snapshot.MainFrequencyHz, 14_250_000);
+
+        var arbiter = new OmniRigCommandArbiter
+        {
+            ArbitrationEnabled = true,
+            Mode = OmniRigServerMode.Enhanced
+        };
+        Check("Initial reservation", arbiter.TryReserve("low", OmniRigRigParam.Freq, 20), true);
+        Check("Higher priority replaces", arbiter.TryReserve("high", OmniRigRigParam.Freq, 50), true);
+        Check("Lower priority conflict rejected", arbiter.TryReserve("low", OmniRigRigParam.Freq, 20), false);
+
+        if (_failures == 0)
+        {
+            Console.WriteLine("OmniRig contract checks passed.");
+            Environment.ExitCode = 0;
+        }
+        else
+        {
+            Console.WriteLine($"OmniRig contract checks failed: {_failures}");
+            Environment.ExitCode = 1;
+        }
+    }
+
+    private static void CheckDispId(string typeName, Type type, string memberName, int expected)
+    {
+        var member = type.GetMember(memberName).FirstOrDefault();
+        if (member is null)
+        {
+            Fail($"{typeName}.{memberName} missing");
+            return;
+        }
+        var attribute = member.GetCustomAttribute<DispIdAttribute>();
+        Check($"{typeName}.{memberName} DISPID", attribute?.Value, expected);
+    }
+
+    private static void Check<T>(string name, T actual, T expected)
+    {
+        if (!Equals(actual, expected))
+        {
+            Fail($"{name}: expected {expected}, actual {actual}");
+        }
+    }
+
+    private static void Fail(string message)
+    {
+        _failures++;
+        Console.Error.WriteLine(message);
+    }
+}
