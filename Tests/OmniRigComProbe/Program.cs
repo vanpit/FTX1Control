@@ -5,7 +5,11 @@ using Microsoft.Win32;
 internal static class Program
 {
     // This CLSID is reserved for the isolated test server, never the installed OmniRig.
-    private static readonly Guid TestClass = new Guid("f57ae5a4-c735-493e-8aa6-4b060cfec2ac");
+    private static readonly Guid[] TestClasses =
+    {
+        new Guid("f57ae5a4-c735-493e-8aa6-4b060cfec2ac"),
+        new Guid("a698e08f-cc85-4295-a53b-ea67e08e5714")
+    };
     private static readonly Guid IUnknown = new Guid("00000000-0000-0000-C000-000000000046");
 
     [DllImport("ole32.dll")]
@@ -27,15 +31,16 @@ internal static class Program
             return 2;
         }
 
+        foreach (var testClass in TestClasses)
         foreach (RegistryHive hive in new[] { RegistryHive.CurrentUser, RegistryHive.LocalMachine })
         foreach (RegistryView view in new[] { RegistryView.Registry32, RegistryView.Registry64 })
         {
             using (var root = RegistryKey.OpenBaseKey(hive, view))
-            using (var key = root.OpenSubKey(@"Software\Classes\CLSID\" + TestClass.ToString("B")))
+            using (var key = root.OpenSubKey(@"Software\Classes\CLSID\" + testClass.ToString("B")))
             {
                 if (key != null)
                 {
-                    Console.Error.WriteLine("The isolated test CLSID is registered; refusing activation.");
+                    Console.Error.WriteLine("The isolated test CLSID {0} is registered; refusing activation.", testClass);
                     return 2;
                 }
             }
@@ -49,15 +54,19 @@ internal static class Program
         }
         try
         {
-            var clsid = TestClass;
-            var iid = IUnknown;
-            IntPtr instance;
-            int hr = CoCreateInstance(ref clsid, IntPtr.Zero, 4, ref iid, out instance);
-            if (instance != IntPtr.Zero)
-                Marshal.Release(instance);
-            Console.WriteLine("architecture={0}; CLSCTX_LOCAL_SERVER; HRESULT=0x{1:X8}",
-                IntPtr.Size == 4 ? "x86" : "x64", unchecked((uint)hr));
-            return hr == unchecked((int)0x80040154) ? 0 : 1;
+            foreach (var testClass in TestClasses)
+            {
+                var clsid = testClass;
+                var iid = IUnknown;
+                IntPtr instance;
+                int hr = CoCreateInstance(ref clsid, IntPtr.Zero, 4, ref iid, out instance);
+                if (instance != IntPtr.Zero)
+                    Marshal.Release(instance);
+                Console.WriteLine("architecture={0}; CLSID={1}; CLSCTX_LOCAL_SERVER; HRESULT=0x{2:X8}",
+                    IntPtr.Size == 4 ? "x86" : "x64", clsid, unchecked((uint)hr));
+                if (hr != unchecked((int)0x80040154)) return 1;
+            }
+            return 0;
         }
         finally
         {
