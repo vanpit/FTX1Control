@@ -48,6 +48,7 @@ internal sealed record SsbAcquisitionStats(
     DateTime? StartedUtc,
     TimeSpan Duration,
     long RecordedBytes,
+    long LogicalBytes,
     long FftFrameCount,
     long AutomaticEventCount,
     long OperatorAnnotationCount,
@@ -61,11 +62,18 @@ internal sealed record SsbAcquisitionStats(
     long InFlightWrites,
     long AcceptedFftFrames,
     long AcceptedAnalyses,
+    long AcceptedBaseAnalyses,
+    long AcceptedTemporalAnalyses,
     long AcceptedAnnotations,
     long AcceptedEvents,
     long AcceptedSnapshots,
     long WrittenAnalyses,
+    long WrittenBaseAnalyses,
+    long WrittenTemporalAnalyses,
     long WrittenSnapshots,
+    double AnalysisSerializationMilliseconds,
+    double AnalysisWriteMilliseconds,
+    double MaximumAnalysisWriteMilliseconds,
     long AcceptedSnapshotHistoryFrames,
     long WrittenSnapshotHistoryFrames,
     long RejectedAfterCutoff,
@@ -113,7 +121,56 @@ internal sealed record SsbAcquisitionAnalysis(
     string? TemporalFrameId,
     IReadOnlyList<SsbDetection> Detections,
     IReadOnlyList<SsbCandidateDiagnostics>? Candidates,
-    SsbTemporalDiagnosticsSnapshot? TemporalStatistics);
+    SsbTemporalDiagnosticsSnapshot? TemporalStatistics)
+{
+    public long? BaseAnalysisId { get; init; }
+    public long? TemporalAnalysisId { get; init; }
+    public int TemporalWindowsAnalyzed { get; init; }
+    public long? BaseFrameOrdinal { get; init; }
+    public IReadOnlyList<SsbFrameIdentity> TemporalFrameReferences { get; init; } = Array.Empty<SsbFrameIdentity>();
+    public bool BaseDiagnosticsChanged { get; init; } = true;
+    public bool TemporalDiagnosticsChanged { get; init; } = true;
+    public IReadOnlyList<SsbAcquisitionFrameReference> FrameReferences { get; init; } =
+        Array.Empty<SsbAcquisitionFrameReference>();
+}
+
+internal sealed record SsbAcquisitionFrameReference(
+    string FrameId, long SourceOrdinal, string Availability);
+
+internal sealed record SsbAcquisitionAnalysisJournal(
+    string AnalysisId,
+    string SessionId,
+    DateTime TimeUtc,
+    long MonotonicTicks,
+    string ConfigurationId,
+    string? BaseFrameId,
+    string? TemporalFrameId,
+    long? BaseAnalysisId,
+    long? TemporalAnalysisId,
+    bool BaseDiagnosticsChanged,
+    bool TemporalDiagnosticsChanged,
+    string? DiagnosticSnapshotId,
+    IReadOnlyList<SsbDetection> Detections,
+    IReadOnlyList<SsbAcquisitionFrameReference> FrameReferences,
+    int TemporalWindowsAnalyzed,
+    int TemporalAnalyzedWindows,
+    long TemporalReceivedFrames,
+    long TemporalStoredFrames,
+    long TemporalPotentialObservations,
+    long TemporalAdmittedObservations,
+    int TemporalSkippedWindows);
+
+internal sealed record SsbAcquisitionDiagnosticSnapshot(
+    string AnalysisId,
+    string SessionId,
+    DateTime TimeUtc,
+    long? BaseAnalysisId,
+    long? TemporalAnalysisId,
+    IReadOnlyList<SsbCandidateDiagnostics>? BaseCandidates,
+    SsbTemporalDiagnosticsSnapshot? TemporalStatistics,
+    IReadOnlyList<SsbAcquisitionFrameReference> FrameReferences,
+    bool BaseDiagnosticsChanged,
+    bool TemporalDiagnosticsChanged);
 
 internal sealed record SsbAcquisitionFrame(
     string FrameId,
@@ -135,15 +192,25 @@ internal sealed record SsbAcquisitionFrame(
     byte[] SpectrumData,
     string? RadioMode,
     long? VfoFrequencyHz,
-    int? Receiver);
+    int? Receiver)
+{
+    public long SourceOrdinal { get; init; }
+    public long StreamEpoch { get; init; }
+    public ulong ExtendedSequence { get; init; }
+    public ulong MissingFramesBefore { get; init; }
+}
 
 internal sealed class SsbAcquisitionService : IDisposable
 {
     private const long SafeFreeSpaceBytes = 512L * 1024 * 1024;
     private const int QueueCapacity = 4096;
+    private const long MaximumQueuedPayloadBytes = 64L * 1024 * 1024;
     private const int DeduplicationFrequencyToleranceHz = 100;
     private static readonly TimeSpan DeduplicationInterval = TimeSpan.FromSeconds(10);
     private readonly object _gate = new();
+    private readonly SsbFrameIdentityTracker _identityTracker = new();
+    private readonly HashSet<long> _acceptedFrameOrdinals = [];
+    private readonly CompressionLevel _compressionLevel;
     private Channel<AcquisitionItem> _channel = CreateChannel();
     private readonly JsonSerializerOptions _jsonOptions = new()
     {
@@ -161,6 +228,8 @@ internal sealed class SsbAcquisitionService : IDisposable
     private TimeSpan _finalDuration;
     private long _revision;
     private long _recordedBytes;
+    private long _logicalBytes;
+    private long _existingSessionBytes;
     private long _fftFrameCount;
     private long _automaticEventCount;
     private long _operatorAnnotationCount;
@@ -174,16 +243,21 @@ internal sealed class SsbAcquisitionService : IDisposable
     private long _inFlightWrites;
     private long _acceptedFftFrames;
     private long _acceptedAnalyses;
+    private long _acceptedBaseAnalyses;
+    private long _acceptedTemporalAnalyses;
     private long _acceptedAnnotations;
     private long _acceptedEvents;
     private long _acceptedSnapshots;
     private long _writtenAnalyses;
+    private long _writtenBaseAnalyses;
+    private long _writtenTemporalAnalyses;
     private long _writtenSnapshots;
     private long _acceptedSnapshotHistoryFrames;
     private long _writtenSnapshotHistoryFrames;
     private long _rejectedAfterCutoff;
     private long _pendingPayloadBytes;
     private long _inFlightPayloadBytes;
+    private long _unflushedPayloadBytes;
     private long _analysisSerializationTicks;
     private long _analysisWriteTicks;
     private long _maximumAnalysisWriteTicks;
@@ -197,18 +271,19 @@ internal sealed class SsbAcquisitionService : IDisposable
     private bool _initialTemporalHistoryStored;
     private long _lastFinalizationProgressTimestamp;
     private long _configurationRevision;
-    private long _frameSequence;
-    private long _analysisSequence;
     private long _annotationSequence;
+    private string? _lastAnalysisId;
     private readonly Random _random = new();
     private DateTime _lastRandomSampleUtc = DateTime.MinValue;
 
     internal event Action<SsbAcquisitionStats>? StatsChanged;
     internal event Action<string>? AnnotationWritten;
 
-    internal SsbAcquisitionService(SsbAcquisitionSettings? settings = null)
+    internal SsbAcquisitionService(SsbAcquisitionSettings? settings = null,
+        CompressionLevel compressionLevel = CompressionLevel.Fastest)
     {
         _settings = settings ?? new SsbAcquisitionSettings();
+        _compressionLevel = compressionLevel;
     }
 
     internal SsbAcquisitionSettings Settings
@@ -253,6 +328,11 @@ internal sealed class SsbAcquisitionService : IDisposable
             FullMode = BoundedChannelFullMode.Wait
         });
 
+    private static long GetPreviousSessionBytes(string folder) =>
+        Directory.GetDirectories(Path.GetFullPath(folder), "SSB-Session-*", SearchOption.TopDirectoryOnly)
+            .Sum(directory => Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
+                .Sum(file => new FileInfo(file).Length));
+
     internal static string ValidateOutputFolder(string? folder, long maximumGigabytes)
     {
         if (string.IsNullOrWhiteSpace(folder))
@@ -270,9 +350,7 @@ internal sealed class SsbAcquisitionService : IDisposable
                 : Math.Min((long)maximumGigabytes * 1024 * 1024 * 1024, Math.Max(SafeFreeSpaceBytes, 1024L * 1024 * 1024));
             if (drive.AvailableFreeSpace < required + SafeFreeSpaceBytes)
                 return $"Za mało miejsca na dysku. Dostępne: {FormatBytes(drive.AvailableFreeSpace)}.";
-            var previousBytes = Directory.GetDirectories(fullPath, "SSB-Session-*", SearchOption.TopDirectoryOnly)
-                .Sum(directory => Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)
-                    .Sum(file => new FileInfo(file).Length));
+            var previousBytes = GetPreviousSessionBytes(fullPath);
             if (maximumGigabytes > 0
                 && previousBytes >= (long)maximumGigabytes * 1024 * 1024 * 1024)
                 return "Limit miejsca obejmuje wcześniejsze sesje; dostępny limit został już wykorzystany.";
@@ -312,6 +390,8 @@ internal sealed class SsbAcquisitionService : IDisposable
             _finalDuration = TimeSpan.Zero;
             _lastError = null;
             _recordedBytes = 0;
+            _logicalBytes = 0;
+            _existingSessionBytes = 0;
             _fftFrameCount = 0;
             _automaticEventCount = 0;
             _operatorAnnotationCount = 0;
@@ -325,16 +405,22 @@ internal sealed class SsbAcquisitionService : IDisposable
             _inFlightWrites = 0;
             _acceptedFftFrames = 0;
             _acceptedAnalyses = 0;
+            _acceptedBaseAnalyses = 0;
+            _acceptedTemporalAnalyses = 0;
             _acceptedAnnotations = 0;
             _acceptedEvents = 0;
             _acceptedSnapshots = 0;
             _writtenAnalyses = 0;
+            _writtenBaseAnalyses = 0;
+            _writtenTemporalAnalyses = 0;
             _writtenSnapshots = 0;
             _acceptedSnapshotHistoryFrames = 0;
             _writtenSnapshotHistoryFrames = 0;
             _rejectedAfterCutoff = 0;
             _pendingPayloadBytes = 0;
             _inFlightPayloadBytes = 0;
+            _unflushedPayloadBytes = 0;
+            _acceptedFrameOrdinals.Clear();
             _analysisSerializationTicks = 0;
             _analysisWriteTicks = 0;
             _maximumAnalysisWriteTicks = 0;
@@ -345,9 +431,8 @@ internal sealed class SsbAcquisitionService : IDisposable
             _initialTemporalHistoryStored = false;
             _lastFinalizationProgressTimestamp = 0;
             _configurationRevision++;
-            _frameSequence = 0;
-            _analysisSequence = 0;
             _annotationSequence = 0;
+            _lastAnalysisId = null;
             var context = new AcquisitionSessionContext(sessionId, sessionDirectory, settings, _channel);
             SetStatusLocked(SsbAcquisitionStatus.Starting, "Rozpoczynanie sesji.", "start requested");
             _startTask = Task.Run(() => StartSessionAsync(context));
@@ -390,6 +475,7 @@ internal sealed class SsbAcquisitionService : IDisposable
                     context.Settings.OutputFolder, context.Settings.MaximumSessionGigabytes);
             if (!string.IsNullOrEmpty(validationError))
                     throw new IOException(validationError);
+            var existingSessionBytes = GetPreviousSessionBytes(context.Settings.OutputFolder!);
 
             Directory.CreateDirectory(context.Directory);
             Directory.CreateDirectory(Path.Combine(context.Directory, "spectrum"));
@@ -406,6 +492,7 @@ internal sealed class SsbAcquisitionService : IDisposable
             {
                     if (_sessionId != context.SessionId)
                         throw new InvalidOperationException("The acquisition session changed during startup.");
+                    _existingSessionBytes = existingSessionBytes;
                     _writerTask = writerTask;
             }
             await writerReady.Task.ConfigureAwait(false);
@@ -511,11 +598,18 @@ internal sealed class SsbAcquisitionService : IDisposable
                     EndedUtc = endedUtc,
                     DurationSeconds = snapshot.Duration.TotalSeconds,
                     RecordedBytes = snapshot.RecordedBytes,
+                    LogicalBytes = snapshot.LogicalBytes,
                     FftFrameCount = snapshot.FftFrameCount,
                     AutomaticEventCount = snapshot.AutomaticEventCount,
                     OperatorAnnotationCount = snapshot.OperatorAnnotationCount,
                     LostFftFrames = snapshot.LostFftFrames,
                     SkippedDiagnosticSnapshots = snapshot.SkippedDiagnosticSnapshots,
+                    AcceptedBaseAnalyses = snapshot.AcceptedBaseAnalyses,
+                    AcceptedTemporalAnalyses = snapshot.AcceptedTemporalAnalyses,
+                    WrittenBaseAnalyses = snapshot.WrittenBaseAnalyses,
+                    WrittenTemporalAnalyses = snapshot.WrittenTemporalAnalyses,
+                    AnalysisSerializationMilliseconds = snapshot.AnalysisSerializationMilliseconds,
+                    AnalysisWriteMilliseconds = snapshot.AnalysisWriteMilliseconds,
                     WriteErrors = snapshot.WriteErrors,
                     LastError = snapshot.LastError,
                     FinalizationStages = snapshot.FinalizationStages
@@ -551,6 +645,8 @@ internal sealed class SsbAcquisitionService : IDisposable
                     Trace.TraceError($"SSB acquisition finalizer ignored: stale session={context.SessionId}, current={_sessionId}.");
                     return;
                 }
+                _recordedBytes = CalculateRecordedBytes(context.Directory, null, null, null, null, null);
+                _unflushedPayloadBytes = 0;
                 var finalState = succeeded && string.IsNullOrEmpty(_lastError)
                     ? SsbAcquisitionStatus.Standby
                     : SsbAcquisitionStatus.Error;
@@ -622,6 +718,10 @@ internal sealed class SsbAcquisitionService : IDisposable
     }
 
     internal void Observe(FtxSpectrumFrame frame, bool transmitting)
+        => ObserveIdentified(frame, transmitting, _identityTracker.Observe(frame));
+
+    internal void ObserveIdentified(
+        FtxSpectrumFrame frame, bool transmitting, SsbFrameIdentity identity)
     {
         string sessionId;
         bool timeLimitReached;
@@ -648,9 +748,8 @@ internal sealed class SsbAcquisitionService : IDisposable
             return;
         }
 
-        var item = new AcquisitionItem.AcquisitionFrame(
-            new SsbAcquisitionFrame(
-                "fft-" + Interlocked.Increment(ref _frameSequence).ToString("D12", CultureInfo.InvariantCulture),
+        var acquiredFrame = new SsbAcquisitionFrame(
+                identity.FrameId,
                 DateTime.UtcNow,
                 Stopwatch.GetTimestamp(),
                 frame.TimestampUs,
@@ -669,7 +768,15 @@ internal sealed class SsbAcquisitionService : IDisposable
                 (byte[])frame.SpectrumData.Clone(),
                 null,
                 null,
-                null));
+                null)
+            {
+                SourceOrdinal = identity.Ordinal,
+                StreamEpoch = identity.StreamEpoch,
+                ExtendedSequence = identity.ExtendedSequence,
+                MissingFramesBefore = identity.MissingFramesBefore
+            };
+        var item = new AcquisitionItem.AcquisitionFrame(
+            acquiredFrame, acquiredFrame.SpectrumData.LongLength + 320);
         lock (_gate)
         {
             if (!CanAcceptDataLocked() || _sessionId != sessionId)
@@ -704,7 +811,7 @@ internal sealed class SsbAcquisitionService : IDisposable
             sessionId = _sessionId;
             annotationSequence = ++_annotationSequence;
             configurationId = "config-" + _configurationRevision.ToString(CultureInfo.InvariantCulture);
-            analysisId = "analysis-" + _analysisSequence.ToString("D12", CultureInfo.InvariantCulture);
+            analysisId = _lastAnalysisId ?? "analysis-unavailable";
         }
         var annotation = new SsbAcquisitionAnnotation(
             "annotation-" + annotationSequence.ToString("D12", CultureInfo.InvariantCulture),
@@ -723,6 +830,8 @@ internal sealed class SsbAcquisitionService : IDisposable
             analysisId,
             detections,
             candidates ?? Array.Empty<SsbCandidateDiagnostics>());
+        var item = new AcquisitionItem.AcquisitionAnnotation(
+            annotation, EstimateAnnotationPayloadBytes(annotation));
         lock (_gate)
         {
             if (!CanAcceptDataLocked() || _sessionId != sessionId)
@@ -730,7 +839,7 @@ internal sealed class SsbAcquisitionService : IDisposable
                 RejectAfterCutoffLocked(_status, _sessionId == sessionId);
                 return false;
             }
-            if (!TryEnqueueLocked(new AcquisitionItem.AcquisitionAnnotation(annotation)))
+            if (!TryEnqueueLocked(item))
             {
                 _writeErrors++;
                 _lastError = "Nie udało się umieścić oznaczenia operatora w kolejce.";
@@ -753,12 +862,65 @@ internal sealed class SsbAcquisitionService : IDisposable
                 RejectAfterCutoffLocked(_status, _sessionId is not null);
                 return false;
             }
-            return TryEnqueueLocked(new AcquisitionItem.AcquisitionEvent(automaticEvent));
+        }
+        var item = new AcquisitionItem.AcquisitionEvent(automaticEvent,
+            JsonSerializer.SerializeToUtf8Bytes(automaticEvent, _jsonOptions).LongLength + 128);
+        lock (_gate)
+        {
+            if (!CanAcceptDataLocked())
+            {
+                RejectAfterCutoffLocked(_status, _sessionId is not null);
+                return false;
+            }
+            return TryEnqueueLocked(item);
         }
     }
 
     internal void RecordAnalysis(SsbAcquisitionAnalysis analysis) =>
-        TryRecordAnalysis(() => analysis);
+        TryRecordAnalysis(analysis);
+
+    internal bool TryRecordAnalysis(SsbDetectionAnalysisSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        var temporalFrameIds = snapshot.TemporalFrames;
+        var analysis = new SsbAcquisitionAnalysis(
+            "analysis-" + snapshot.AnalysisId.ToString("D12", CultureInfo.InvariantCulture),
+            "",
+            snapshot.AnalysisUtc,
+            snapshot.MonotonicTicks,
+            "ssb-settings-" + snapshot.SettingsRevision.ToString(CultureInfo.InvariantCulture),
+            snapshot.BaseFrame?.FrameId,
+            temporalFrameIds.Count == 0 ? null : temporalFrameIds[^1].FrameId,
+            snapshot.Detections,
+            snapshot.DiagnosticProfile?.Candidates,
+            snapshot.TemporalStatistics)
+        {
+            BaseAnalysisId = snapshot.BaseAnalysisId,
+            TemporalAnalysisId = snapshot.TemporalAnalysisId,
+            TemporalWindowsAnalyzed = snapshot.TemporalWindowsAnalyzed,
+            BaseFrameOrdinal = snapshot.BaseFrame?.Ordinal,
+            TemporalFrameReferences = temporalFrameIds,
+            BaseDiagnosticsChanged = snapshot.BaseDiagnosticsChanged,
+            TemporalDiagnosticsChanged = snapshot.TemporalDiagnosticsChanged
+        };
+        return TryRecordAnalysis(analysis);
+    }
+
+    internal bool TryRecordAnalysis(SsbAcquisitionAnalysis analysis)
+    {
+        ArgumentNullException.ThrowIfNull(analysis);
+        var estimatedPayloadBytes = EstimateAnalysisPayloadBytes(analysis,
+            analysis.TemporalStatistics?.History.Count ?? 0);
+        lock (_gate)
+        {
+            if (!CanAcceptDataLocked() || _sessionId is null)
+            {
+                RejectAfterCutoffLocked(_status, _sessionId is not null);
+                return false;
+            }
+            return TryRecordAnalysisLocked(analysis, estimatedPayloadBytes);
+        }
+    }
 
     internal bool TryRecordAnalysis(Func<SsbAcquisitionAnalysis> createAnalysis)
     {
@@ -772,29 +934,111 @@ internal sealed class SsbAcquisitionService : IDisposable
             }
 
             var analysis = createAnalysis();
-            var originalHistoryFrames = analysis.TemporalStatistics?.History.Count ?? 0;
-            var persistInitialHistory = analysis.TemporalStatistics is not null
-                && !_initialTemporalHistoryStored;
-            var temporalStatistics = analysis.TemporalStatistics;
-            // The first snapshot preserves pre-session history; new session frames are stored individually.
-            if (temporalStatistics is not null && !persistInitialHistory)
-                temporalStatistics = temporalStatistics with { History = Array.Empty<SsbTemporalFrame>() };
-            var sessionId = _sessionId;
-            _analysisSequence++;
-            var enriched = analysis with { SessionId = sessionId, TemporalStatistics = temporalStatistics };
-            var persistedHistoryFrames = persistInitialHistory ? originalHistoryFrames : 0;
-            if (!TryEnqueueLocked(new AcquisitionItem.AcquisitionAnalysis(
-                enriched, originalHistoryFrames, persistedHistoryFrames)))
-            {
-                _skippedDiagnostics++;
-                _revision++;
-                return false;
-            }
-            if (persistInitialHistory)
-                _initialTemporalHistoryStored = true;
-            return true;
+            return TryRecordAnalysisLocked(analysis, EstimateAnalysisPayloadBytes(
+                analysis, analysis.TemporalStatistics?.History.Count ?? 0));
         }
     }
+
+    private bool TryRecordAnalysisLocked(SsbAcquisitionAnalysis analysis, long estimatedPayloadBytes)
+    {
+        var originalHistoryFrames = analysis.TemporalStatistics?.History.Count ?? 0;
+        var persistInitialHistory = analysis.TemporalStatistics is not null
+            && !_initialTemporalHistoryStored;
+        var temporalDiagnosticsChanged = analysis.TemporalDiagnosticsChanged || persistInitialHistory;
+        var temporalStatistics = analysis.TemporalStatistics;
+        // The first snapshot preserves pre-session history; new session frames are stored individually.
+        if (temporalStatistics is not null)
+        {
+            if (!temporalDiagnosticsChanged)
+                temporalStatistics = temporalStatistics with
+                {
+                    Candidates = Array.Empty<SsbCandidateDiagnostics>(),
+                    RecentRejections = Array.Empty<SsbTemporalRejection>(),
+                    LatestNonMaximumFrequencies = Array.Empty<double>(),
+                    ObservationRejections = new Dictionary<string, long>()
+                };
+            if (!persistInitialHistory)
+                temporalStatistics = temporalStatistics with { History = Array.Empty<SsbTemporalFrame>() };
+        }
+
+        var references = new List<SsbAcquisitionFrameReference>(analysis.TemporalFrameReferences.Count + 1);
+        if (analysis.BaseFrameId is { } baseFrameId && analysis.BaseFrameOrdinal is { } baseOrdinal)
+            references.Add(CreateFrameReference(baseFrameId, baseOrdinal, analysis, persistInitialHistory));
+        foreach (var identity in analysis.TemporalFrameReferences)
+            if (!references.Any(reference => reference.SourceOrdinal == identity.Ordinal))
+                references.Add(CreateFrameReference(identity.FrameId, identity.Ordinal, analysis, persistInitialHistory));
+
+        var enriched = analysis with
+        {
+            SessionId = _sessionId!,
+            Candidates = analysis.BaseDiagnosticsChanged ? analysis.Candidates : null,
+            TemporalDiagnosticsChanged = temporalDiagnosticsChanged,
+            TemporalStatistics = temporalStatistics,
+            FrameReferences = references
+        };
+        var persistedHistoryFrames = persistInitialHistory ? originalHistoryFrames : 0;
+        if (!TryEnqueueLocked(new AcquisitionItem.AcquisitionAnalysis(
+            enriched, originalHistoryFrames, persistedHistoryFrames, estimatedPayloadBytes)))
+        {
+            _skippedDiagnostics++;
+            _revision++;
+            return false;
+        }
+        if (persistInitialHistory)
+            _initialTemporalHistoryStored = true;
+        _lastAnalysisId = enriched.AnalysisId;
+        return true;
+    }
+
+    private SsbAcquisitionFrameReference CreateFrameReference(
+        string frameId, long ordinal, SsbAcquisitionAnalysis analysis, bool persistedHistory)
+    {
+        var availability = _acceptedFrameOrdinals.Contains(ordinal)
+            ? "recorded-spectrum"
+            : persistedHistory && analysis.TemporalStatistics?.History.Any(frame =>
+                frame.Identity?.Ordinal == ordinal && frame.Identity.Value.FrameId == frameId) == true
+                    ? "included-in-initial-temporal-history"
+                    : "not-recorded-before-or-during-session";
+        return new SsbAcquisitionFrameReference(frameId, ordinal, availability);
+    }
+
+    private static SsbAcquisitionAnalysisJournal CreateAnalysisJournal(
+        SsbAcquisitionAnalysis analysis, string? diagnosticSnapshotId)
+    {
+        var temporal = analysis.TemporalStatistics;
+        return new SsbAcquisitionAnalysisJournal(
+            analysis.AnalysisId,
+            analysis.SessionId,
+            analysis.TimeUtc,
+            analysis.MonotonicTicks,
+            analysis.ConfigurationId,
+            analysis.BaseFrameId,
+            analysis.TemporalFrameId,
+            analysis.BaseAnalysisId,
+            analysis.TemporalAnalysisId,
+            analysis.BaseDiagnosticsChanged,
+            analysis.TemporalDiagnosticsChanged,
+            diagnosticSnapshotId,
+            analysis.Detections,
+            analysis.FrameReferences,
+            analysis.TemporalWindowsAnalyzed,
+            temporal?.AnalyzedWindows ?? 0,
+            temporal?.ReceivedFrames ?? 0,
+            temporal?.StoredFrames ?? 0,
+            temporal?.PotentialObservations ?? 0,
+            temporal?.AdmittedObservations ?? 0,
+            temporal?.SkippedWindows ?? 0);
+    }
+
+    private static SsbAcquisitionDiagnosticSnapshot CreateDiagnosticSnapshot(
+        SsbAcquisitionAnalysis analysis) =>
+        new(analysis.AnalysisId, analysis.SessionId, analysis.TimeUtc,
+            analysis.BaseAnalysisId, analysis.TemporalAnalysisId,
+            analysis.BaseDiagnosticsChanged ? analysis.Candidates : null,
+            analysis.TemporalDiagnosticsChanged ? analysis.TemporalStatistics : null,
+            analysis.FrameReferences,
+            analysis.BaseDiagnosticsChanged,
+            analysis.TemporalDiagnosticsChanged);
 
     private async Task WriteLoopAsync(
         AcquisitionSessionContext context, TaskCompletionSource<bool> writerReady)
@@ -802,16 +1046,23 @@ internal sealed class SsbAcquisitionService : IDisposable
         var spectrumPath = Path.Combine(context.Directory, "spectrum",
             context.Settings.CompressData ? "frames.jsonl.gz" : "frames.jsonl");
         var spectrumStream = (FileStream?)null;
+        FileStream? analysisStream = null;
+        FileStream? eventsStream = null;
+        FileStream? snapshotsStream = null;
         Stream? spectrumOutput = null;
         StreamWriter? spectrumWriter = null;
         StreamWriter? analysisWriter = null;
         StreamWriter? eventsWriter = null;
+        StreamWriter? snapshotsWriter = null;
+        var annotationFileBytes = 0L;
+        var writesSinceFlush = 0;
+        var lastProgressFlush = Stopwatch.GetTimestamp();
         try
         {
             spectrumStream = new FileStream(spectrumPath, FileMode.CreateNew, FileAccess.Write,
                 FileShare.Read, 65536, useAsync: true);
             spectrumOutput = context.Settings.CompressData
-                ? new GZipStream(spectrumStream, CompressionLevel.SmallestSize, leaveOpen: true)
+                ? new GZipStream(spectrumStream, _compressionLevel, leaveOpen: true)
                 : spectrumStream;
             spectrumWriter = new StreamWriter(spectrumOutput, new UTF8Encoding(false), 65536, leaveOpen: true);
             writerReady.TrySetResult(true);
@@ -832,7 +1083,7 @@ internal sealed class SsbAcquisitionService : IDisposable
                                 if (_sessionId == context.SessionId)
                                 {
                                     _fftFrameCount++;
-                                    _recordedBytes += GetSerializedLineBytes(frameJson);
+                                    _logicalBytes += GetSerializedLineBytes(frameJson);
                                     _revision++;
                                     requestStop = _fftFrameCount % 32 == 0 && CheckLimitsLocked();
                                 }
@@ -840,14 +1091,17 @@ internal sealed class SsbAcquisitionService : IDisposable
                             break;
                         case AcquisitionItem.AcquisitionAnnotation annotation:
                             var annotationJson = JsonSerializer.Serialize(annotation.Annotation, _jsonOptions);
-                            await AppendJsonLineAsync(Path.Combine(context.Directory, "annotations.jsonl"),
-                                annotationJson).ConfigureAwait(false);
+                            annotationFileBytes = await AppendJsonLineAsync(
+                                Path.Combine(context.Directory, "annotations.jsonl"), annotationJson).ConfigureAwait(false);
                             lock (_gate)
                             {
                                 if (_sessionId == context.SessionId)
                                 {
                                     _operatorAnnotationCount++;
-                                    _recordedBytes += GetSerializedLineBytes(annotationJson);
+                                    _logicalBytes += GetSerializedLineBytes(annotationJson);
+                                    _recordedBytes = CalculateRecordedBytes(context.Directory,
+                                        spectrumStream, analysisStream, eventsStream, snapshotsStream,
+                                        annotationFileBytes);
                                     _revision++;
                                     PublishStatsLocked();
                                 }
@@ -859,26 +1113,51 @@ internal sealed class SsbAcquisitionService : IDisposable
                             {
                                 var path = Path.Combine(context.Directory,
                                     context.Settings.CompressData ? "analysis.jsonl.gz" : "analysis.jsonl");
-                                analysisWriter = OpenJsonLinesWriter(path, context.Settings.CompressData);
+                                analysisWriter = OpenJsonLinesWriter(path, context.Settings.CompressData,
+                                    out analysisStream);
                             }
                             var serializationStarted = Stopwatch.GetTimestamp();
-                            var analysisJson = JsonSerializer.Serialize(analysis.Analysis, _jsonOptions);
+                            var writeSnapshot = analysis.Analysis.BaseDiagnosticsChanged
+                                || analysis.Analysis.TemporalDiagnosticsChanged;
+                            var journal = CreateAnalysisJournal(analysis.Analysis,
+                                writeSnapshot ? analysis.Analysis.AnalysisId : null);
+                            var analysisJson = JsonSerializer.Serialize(journal, _jsonOptions);
+                            var snapshotJson = writeSnapshot
+                                ? JsonSerializer.Serialize(CreateDiagnosticSnapshot(analysis.Analysis), _jsonOptions)
+                                : null;
                             var serializationTicks = Stopwatch.GetTimestamp() - serializationStarted;
                             var writeStarted = Stopwatch.GetTimestamp();
                             await analysisWriter.WriteLineAsync(analysisJson).ConfigureAwait(false);
+                            if (snapshotJson is not null)
+                            {
+                                if (snapshotsWriter is null)
+                                {
+                                    var path = Path.Combine(context.Directory, "snapshots",
+                                        context.Settings.CompressData ? "diagnostics.jsonl.gz" : "diagnostics.jsonl");
+                                    snapshotsWriter = OpenJsonLinesWriter(path, context.Settings.CompressData,
+                                        out snapshotsStream);
+                                }
+                                await snapshotsWriter.WriteLineAsync(snapshotJson).ConfigureAwait(false);
+                            }
                             var analysisWriteTicks = Stopwatch.GetTimestamp() - writeStarted;
                             lock (_gate)
                             {
                                 if (_sessionId == context.SessionId)
                                 {
                                     _writtenAnalyses++;
-                                    if (analysis.Analysis.TemporalStatistics is not null)
+                                    if (analysis.Analysis.BaseAnalysisId.HasValue)
+                                        _writtenBaseAnalyses++;
+                                    if (analysis.Analysis.TemporalAnalysisId.HasValue)
+                                        _writtenTemporalAnalyses++;
+                                    if (writeSnapshot)
                                         _writtenSnapshots++;
                                     _writtenSnapshotHistoryFrames += analysis.PersistedHistoryFrames;
                                     _analysisSerializationTicks += serializationTicks;
                                     _analysisWriteTicks += analysisWriteTicks;
                                     _maximumAnalysisWriteTicks = Math.Max(_maximumAnalysisWriteTicks, analysisWriteTicks);
-                                    _recordedBytes += GetSerializedLineBytes(analysisJson);
+                                    _logicalBytes += GetSerializedLineBytes(analysisJson);
+                                    if (snapshotJson is not null)
+                                        _logicalBytes += GetSerializedLineBytes(snapshotJson);
                                     _revision++;
                                 }
                             }
@@ -888,7 +1167,8 @@ internal sealed class SsbAcquisitionService : IDisposable
                             {
                                 var path = Path.Combine(context.Directory,
                                     context.Settings.CompressData ? "events.jsonl.gz" : "events.jsonl");
-                                eventsWriter = OpenJsonLinesWriter(path, context.Settings.CompressData);
+                                eventsWriter = OpenJsonLinesWriter(path, context.Settings.CompressData,
+                                    out eventsStream);
                             }
                             var eventJson = JsonSerializer.Serialize(automaticEvent.Event, _jsonOptions);
                             await eventsWriter.WriteLineAsync(eventJson).ConfigureAwait(false);
@@ -897,7 +1177,7 @@ internal sealed class SsbAcquisitionService : IDisposable
                                 if (_sessionId == context.SessionId)
                                 {
                                     _automaticEventCount++;
-                                    _recordedBytes += GetSerializedLineBytes(eventJson);
+                                    _logicalBytes += GetSerializedLineBytes(eventJson);
                                     _revision++;
                                 }
                             }
@@ -920,6 +1200,27 @@ internal sealed class SsbAcquisitionService : IDisposable
                 }
                 if (requestStop)
                     _ = StopAsync(_lastError is null ? "disk limit" : "write error");
+                writesSinceFlush++;
+                if (writesSinceFlush >= 64
+                    || Stopwatch.GetElapsedTime(lastProgressFlush).TotalMilliseconds >= 500)
+                {
+                    await FlushProgressWritersAsync(spectrumWriter, analysisWriter, eventsWriter, snapshotsWriter)
+                        .ConfigureAwait(false);
+                    lock (_gate)
+                    {
+                        if (_sessionId == context.SessionId)
+                        {
+                            _recordedBytes = CalculateRecordedBytes(context.Directory,
+                                spectrumStream, analysisStream, eventsStream, snapshotsStream,
+                                annotationFileBytes);
+                            _unflushedPayloadBytes = 0;
+                            _revision++;
+                            PublishStatsLocked();
+                        }
+                    }
+                    writesSinceFlush = 0;
+                    lastProgressFlush = Stopwatch.GetTimestamp();
+                }
             }
         }
         catch (Exception exception)
@@ -937,6 +1238,18 @@ internal sealed class SsbAcquisitionService : IDisposable
                 analysisWriter, null, null).ConfigureAwait(false);
             await FlushAndCloseWriterAsync(context.SessionId, "Flush and close event stream",
                 eventsWriter, null, null).ConfigureAwait(false);
+            await FlushAndCloseWriterAsync(context.SessionId, "Flush and close diagnostic snapshots",
+                snapshotsWriter, null, null).ConfigureAwait(false);
+            lock (_gate)
+            {
+                if (_sessionId == context.SessionId)
+                {
+                    _recordedBytes = CalculateRecordedBytes(context.Directory, null, null, null, null, null);
+                    _unflushedPayloadBytes = 0;
+                    _revision++;
+                    PublishStatsLocked();
+                }
+            }
         }
     }
 
@@ -961,15 +1274,54 @@ internal sealed class SsbAcquisitionService : IDisposable
         }
     }
 
-    private StreamWriter OpenJsonLinesWriter(string path, bool compressed)
+    private static async Task FlushProgressWritersAsync(
+        StreamWriter? spectrum, StreamWriter? analysis, StreamWriter? events, StreamWriter? snapshots)
     {
-        var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write,
+        if (spectrum is not null)
+            await spectrum.FlushAsync().ConfigureAwait(false);
+        if (analysis is not null)
+            await analysis.FlushAsync().ConfigureAwait(false);
+        if (events is not null)
+            await events.FlushAsync().ConfigureAwait(false);
+        if (snapshots is not null)
+            await snapshots.FlushAsync().ConfigureAwait(false);
+    }
+
+    private StreamWriter OpenJsonLinesWriter(string path, bool compressed, out FileStream stream)
+    {
+        stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write,
             FileShare.Read, 65536, useAsync: true);
         Stream output = compressed
-            ? new GZipStream(stream, CompressionLevel.SmallestSize, leaveOpen: false)
+            ? new GZipStream(stream, _compressionLevel, leaveOpen: false)
             : stream;
         return new StreamWriter(output, new UTF8Encoding(false), 65536, leaveOpen: false);
     }
+
+    private static long CalculateRecordedBytes(
+        string directory, FileStream? spectrum, FileStream? analysis, FileStream? events,
+        FileStream? snapshots, long? annotations)
+    {
+        var spectrumPath = Path.Combine(directory, "spectrum");
+        var length = GetLength(spectrum, Path.Combine(spectrumPath, "frames.jsonl.gz"),
+            Path.Combine(spectrumPath, "frames.jsonl"));
+        length += GetLength(analysis, Path.Combine(directory, "analysis.jsonl.gz"),
+            Path.Combine(directory, "analysis.jsonl"));
+        length += GetLength(events, Path.Combine(directory, "events.jsonl.gz"),
+            Path.Combine(directory, "events.jsonl"));
+        length += GetLength(snapshots, Path.Combine(directory, "snapshots", "diagnostics.jsonl.gz"),
+            Path.Combine(directory, "snapshots", "diagnostics.jsonl"));
+        length += annotations ?? GetFileLength(Path.Combine(directory, "annotations.jsonl"));
+        length += GetFileLength(Path.Combine(directory, "configuration.jsonl"));
+        length += GetFileLength(Path.Combine(directory, "manifest.json"));
+        length += GetFileLength(Path.Combine(directory, "summary.json"));
+        return length;
+    }
+
+    private static long GetLength(FileStream? stream, string compressedPath, string uncompressedPath) =>
+        stream?.Length ?? GetFileLength(File.Exists(compressedPath) ? compressedPath : uncompressedPath);
+
+    private static long GetFileLength(string path) =>
+        File.Exists(path) ? new FileInfo(path).Length : 0;
 
     private void MarkWriteStarted(string sessionId, AcquisitionItem item)
     {
@@ -990,24 +1342,35 @@ internal sealed class SsbAcquisitionService : IDisposable
             if (_sessionId != sessionId)
                 return;
             _inFlightWrites = Math.Max(0, _inFlightWrites - 1);
-            _inFlightPayloadBytes = Math.Max(0, _inFlightPayloadBytes - EstimatePayloadBytes(item));
+            var payloadBytes = GetEstimatedPayloadBytes(item);
+            _inFlightPayloadBytes = Math.Max(0, _inFlightPayloadBytes - payloadBytes);
+            _unflushedPayloadBytes += payloadBytes;
             _revision++;
         }
     }
 
     private bool TryEnqueueLocked(AcquisitionItem item)
     {
+        var payloadBytes = GetEstimatedPayloadBytes(item);
+        if (payloadBytes < 0 || _pendingPayloadBytes + _inFlightPayloadBytes
+                > MaximumQueuedPayloadBytes - payloadBytes)
+            return false;
         if (!_channel.Writer.TryWrite(item))
             return false;
         UpdatePendingLocked(item, 1);
         switch (item)
         {
-            case AcquisitionItem.AcquisitionFrame:
+            case AcquisitionItem.AcquisitionFrame frame:
                 _acceptedFftFrames++;
+                _acceptedFrameOrdinals.Add(frame.Frame.SourceOrdinal);
                 break;
             case AcquisitionItem.AcquisitionAnalysis analysis:
                 _acceptedAnalyses++;
-                if (analysis.Analysis.TemporalStatistics is not null)
+                if (analysis.Analysis.BaseAnalysisId.HasValue)
+                    _acceptedBaseAnalyses++;
+                if (analysis.Analysis.TemporalAnalysisId.HasValue)
+                    _acceptedTemporalAnalyses++;
+                if (analysis.Analysis.BaseDiagnosticsChanged || analysis.Analysis.TemporalDiagnosticsChanged)
                 {
                     _acceptedSnapshots++;
                     _acceptedSnapshotHistoryFrames += analysis.OriginalHistoryFrames;
@@ -1026,7 +1389,7 @@ internal sealed class SsbAcquisitionService : IDisposable
 
     private void UpdatePendingLocked(AcquisitionItem item, int delta)
     {
-        var payloadBytes = EstimatePayloadBytes(item);
+        var payloadBytes = GetEstimatedPayloadBytes(item);
         switch (item)
         {
             case AcquisitionItem.AcquisitionFrame:
@@ -1047,18 +1410,61 @@ internal sealed class SsbAcquisitionService : IDisposable
             _inFlightPayloadBytes += payloadBytes;
     }
 
-    private long EstimatePayloadBytes(AcquisitionItem item) => item switch
+    private static long GetEstimatedPayloadBytes(AcquisitionItem item) => item switch
     {
-        AcquisitionItem.AcquisitionFrame frame => frame.Frame.SpectrumData.LongLength + 256,
-        AcquisitionItem.AcquisitionAnalysis analysis =>
-            512L + analysis.Analysis.Detections.Count * 512L
-            + (analysis.Analysis.Candidates?.Count ?? 0) * 1024L
-            + analysis.PersistedHistoryFrames * 4352L,
-        AcquisitionItem.AcquisitionAnnotation annotation =>
-            512L + annotation.Annotation.Detections.Count * 512L
-            + annotation.Annotation.Candidates.Count * 1024L,
-        _ => 512L
+        AcquisitionItem.AcquisitionFrame frame => frame.EstimatedPayloadBytes,
+        AcquisitionItem.AcquisitionAnnotation annotation => annotation.EstimatedPayloadBytes,
+        AcquisitionItem.AcquisitionAnalysis analysis => analysis.EstimatedPayloadBytes,
+        AcquisitionItem.AcquisitionEvent automaticEvent => automaticEvent.EstimatedPayloadBytes,
+        _ => throw new InvalidOperationException("Unknown SSB acquisition queue item.")
     };
+
+    private static long EstimateAnalysisPayloadBytes(
+        SsbAcquisitionAnalysis analysis, long historyFrameCount)
+    {
+        var bytes = 1024L + analysis.Detections.Count * 256L
+            + (analysis.Candidates?.Sum(EstimateCandidatePayloadBytes) ?? 0)
+            + analysis.FrameReferences.Count * 128L
+            + analysis.TemporalFrameReferences.Count * 128L;
+        if (analysis.TemporalStatistics is { } temporal)
+            bytes += EstimateTemporalStatisticsPayloadBytes(temporal, historyFrameCount);
+        return bytes;
+    }
+
+    private static long EstimateAnnotationPayloadBytes(SsbAcquisitionAnnotation annotation) =>
+        768L + annotation.Detections.Count * 256L
+        + annotation.Candidates.Sum(EstimateCandidatePayloadBytes)
+        + (annotation.BaseFrameId?.Length ?? 0) * sizeof(char)
+        + (annotation.PostFrameId?.Length ?? 0) * sizeof(char);
+
+    private static long EstimateCandidatePayloadBytes(SsbCandidateDiagnostics candidate)
+    {
+        long bytes = 320L + candidate.Components.Sum(component => 64L + component.Key.Length * sizeof(char))
+            + candidate.Measurements.Sum(EstimateMeasurementPayloadBytes)
+            + candidate.Regions.Count * 64L
+            + (candidate.StabilizationMeasurements?.Sum(EstimateMeasurementPayloadBytes) ?? 0)
+            + (candidate.LiveActivityMeasurements?.Sum(EstimateMeasurementPayloadBytes) ?? 0)
+            + (candidate.ConflictMetrics?.Sum(component => 64L + component.Key.Length * sizeof(char)) ?? 0);
+        return bytes;
+    }
+
+    private static long EstimateMeasurementPayloadBytes(SsbDiagnosticMeasurement measurement) =>
+        96L + (measurement.Name.Length + measurement.Comparison.Length) * sizeof(char);
+
+    private static long EstimateTemporalStatisticsPayloadBytes(
+        SsbTemporalDiagnosticsSnapshot temporal, long historyFrameCount)
+    {
+        long bytes = 1024L + temporal.Candidates.Sum(EstimateCandidatePayloadBytes)
+            + temporal.RecentRejections.Count * 128L
+            + temporal.LatestNonMaximumFrequencies.Count * sizeof(double)
+            + temporal.ObservationRejections.Sum(item => 64L + item.Key.Length * sizeof(char));
+        if (historyFrameCount > 0)
+        {
+            foreach (var frame in temporal.History.Take(checked((int)Math.Min(historyFrameCount, int.MaxValue))))
+                bytes += frame.Frame.SpectrumData.LongLength + 192L;
+        }
+        return bytes;
+    }
 
     private bool CanAcceptDataLocked() =>
         !_disposed && _acceptingData && _status == SsbAcquisitionStatus.Recording && _sessionId is not null;
@@ -1078,17 +1484,20 @@ internal sealed class SsbAcquisitionService : IDisposable
         var limitBytes = _settings.MaximumSessionGigabytes <= 0
             ? long.MaxValue
             : (long)_settings.MaximumSessionGigabytes * 1024 * 1024 * 1024;
-        if (_recordedBytes >= limitBytes)
+        var pendingReserve = _pendingPayloadBytes + _inFlightPayloadBytes + _unflushedPayloadBytes;
+        if (_existingSessionBytes + _recordedBytes + pendingReserve >= limitBytes)
             return true;
-        return GetAvailableBytes(_settings.OutputFolder) < SafeFreeSpaceBytes;
+        return GetAvailableBytes(_settings.OutputFolder) < SafeFreeSpaceBytes + pendingReserve;
     }
 
-    private async Task AppendJsonLineAsync(string path, string json)
+    private async Task<long> AppendJsonLineAsync(string path, string json)
     {
         await using var stream = new FileStream(path, FileMode.Append, FileAccess.Write,
             FileShare.Read, 65536, useAsync: true);
         await using var writer = new StreamWriter(stream, new UTF8Encoding(false), 65536, leaveOpen: true);
         await writer.WriteLineAsync(json);
+        await writer.FlushAsync().ConfigureAwait(false);
+        return stream.Length;
     }
 
     private void SaveJson(string path, object value)
@@ -1218,11 +1627,15 @@ internal sealed class SsbAcquisitionService : IDisposable
             ? Stopwatch.GetElapsedTime(_startedTimestamp)
             : _finalDuration;
         return new SsbAcquisitionStats(_sessionId, _revision, _status, _startedUtc, duration,
-            _recordedBytes, _fftFrameCount, _automaticEventCount, _operatorAnnotationCount,
+            _recordedBytes, _logicalBytes, _fftFrameCount, _automaticEventCount, _operatorAnnotationCount,
             _lostFftFrames, _skippedDiagnostics, _writeErrors, _pendingFftFrames,
             _pendingAnalyses, _pendingAnnotations, _pendingEvents, _inFlightWrites,
-            _acceptedFftFrames, _acceptedAnalyses, _acceptedAnnotations, _acceptedEvents,
-            _acceptedSnapshots, _writtenAnalyses, _writtenSnapshots,
+            _acceptedFftFrames, _acceptedAnalyses, _acceptedBaseAnalyses, _acceptedTemporalAnalyses,
+            _acceptedAnnotations, _acceptedEvents, _acceptedSnapshots, _writtenAnalyses,
+            _writtenBaseAnalyses, _writtenTemporalAnalyses, _writtenSnapshots,
+            _analysisSerializationTicks * 1000d / Stopwatch.Frequency,
+            _analysisWriteTicks * 1000d / Stopwatch.Frequency,
+            _maximumAnalysisWriteTicks * 1000d / Stopwatch.Frequency,
             _acceptedSnapshotHistoryFrames, _writtenSnapshotHistoryFrames, _rejectedAfterCutoff,
             _pendingPayloadBytes, _inFlightPayloadBytes,
             _finalizationStages.ToArray(), _lastError, GetAvailableBytes(_settings.OutputFolder),
@@ -1363,12 +1776,14 @@ internal sealed class SsbAcquisitionService : IDisposable
 
     private abstract record AcquisitionItem
     {
-        internal sealed record AcquisitionFrame(SsbAcquisitionFrame Frame) : AcquisitionItem;
-        internal sealed record AcquisitionAnnotation(SsbAcquisitionAnnotation Annotation) : AcquisitionItem;
+        internal sealed record AcquisitionFrame(SsbAcquisitionFrame Frame, long EstimatedPayloadBytes) : AcquisitionItem;
+        internal sealed record AcquisitionAnnotation(
+            SsbAcquisitionAnnotation Annotation, long EstimatedPayloadBytes) : AcquisitionItem;
         internal sealed record AcquisitionAnalysis(
-            SsbAcquisitionAnalysis Analysis, long OriginalHistoryFrames, long PersistedHistoryFrames)
+            SsbAcquisitionAnalysis Analysis, long OriginalHistoryFrames, long PersistedHistoryFrames,
+            long EstimatedPayloadBytes)
             : AcquisitionItem;
-        internal sealed record AcquisitionEvent(object Event) : AcquisitionItem;
+        internal sealed record AcquisitionEvent(object Event, long EstimatedPayloadBytes) : AcquisitionItem;
     }
 }
 

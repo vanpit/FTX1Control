@@ -22,6 +22,61 @@ internal readonly record struct FtxSpectrumFrame(
     internal double UpperEdgeHz => FirstBinCenterHz + (SpectrumData.Length - 0.5) * BinSpacingHz;
 }
 
+internal readonly record struct SsbFrameIdentity(
+    string FrameId,
+    long Ordinal,
+    long StreamEpoch,
+    ulong ExtendedSequence,
+    ulong MissingFramesBefore);
+
+internal sealed class SsbFrameIdentityTracker
+{
+    private readonly object _gate = new();
+    private uint? _streamId;
+    private uint? _lastSequence;
+    private ulong _wrapCount;
+    private ulong? _lastExtendedSequence;
+    private long _streamEpoch;
+    private long _ordinal;
+
+    internal SsbFrameIdentity Observe(FtxSpectrumFrame frame)
+    {
+        lock (_gate)
+        {
+            if (_streamId != frame.StreamId)
+            {
+                _streamId = frame.StreamId;
+                _lastSequence = null;
+                _lastExtendedSequence = null;
+                _wrapCount = 0;
+                _streamEpoch++;
+            }
+            else if (_lastSequence is { } previous && frame.SequenceNumber < previous)
+            {
+                if (previous > 0xF0000000 && frame.SequenceNumber < 0x0FFFFFFF)
+                    _wrapCount++;
+                else
+                {
+                    _streamEpoch++;
+                    _wrapCount = 0;
+                    _lastExtendedSequence = null;
+                }
+            }
+
+            var extendedSequence = (_wrapCount << 32) | frame.SequenceNumber;
+            var missingFrames = _lastExtendedSequence is { } last && extendedSequence > last + 1
+                ? extendedSequence - last - 1
+                : 0;
+            var ordinal = ++_ordinal;
+            var frameId = FormattableString.Invariant(
+                $"sdr-{frame.StreamId:X8}-e{_streamEpoch:D8}-n{extendedSequence:D20}-t{frame.TimestampUs:D20}-o{ordinal:D16}");
+            _lastSequence = frame.SequenceNumber;
+            _lastExtendedSequence = extendedSequence;
+            return new SsbFrameIdentity(frameId, ordinal, _streamEpoch, extendedSequence, missingFrames);
+        }
+    }
+}
+
 internal static class FtxSpectrumProtocol
 {
     public const uint HeaderSize = 40;

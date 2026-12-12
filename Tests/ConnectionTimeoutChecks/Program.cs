@@ -146,7 +146,8 @@ if (args.Contains("--ssb-acquisition-lifecycle-only"))
             _ => parameter.DefaultValue
         }).ToArray());
     var service = Activator.CreateInstance(serviceType,
-        BindingFlags.Instance | BindingFlags.NonPublic, null, new[] { settings }, null)!;
+        BindingFlags.Instance | BindingFlags.NonPublic, null,
+        new object[] { settings, CompressionLevel.Fastest }, null)!;
     var snapshots = new List<object>();
     var changed = serviceType.GetEvent("StatsChanged", PrivateInstance)!;
     var delegateType = changed.EventHandlerType!;
@@ -161,10 +162,12 @@ if (args.Contains("--ssb-acquisition-lifecycle-only"))
     var observe = serviceType.GetMethod("Observe", PrivateInstance)!;
     var recordAnnotation = serviceType.GetMethod("RecordAnnotation", PrivateInstance)!;
     var recordAutomaticEvent = serviceType.GetMethod("RecordAutomaticEvent", PrivateInstance)!;
-    var tryRecordAnalysis = serviceType.GetMethod("TryRecordAnalysis", PrivateInstance)!;
     var getStats = serviceType.GetMethod("GetStats", PrivateInstance)!;
     var frameType = assembly.GetType("FTX1Control.Services.FtxSpectrumFrame")!;
     var analysisType = assembly.GetType("FTX1Control.Services.SsbAcquisitionAnalysis")!;
+    var analysisFactoryType = typeof(Func<>).MakeGenericType(analysisType);
+    var tryRecordAnalysis = serviceType.GetMethod("TryRecordAnalysis", PrivateInstance, null,
+        new[] { analysisFactoryType }, null)!;
     var recordAnalysis = serviceType.GetMethod("RecordAnalysis", PrivateInstance, null,
         new[] { analysisType }, null)!;
     var temporalStatisticsType = assembly.GetType("FTX1Control.Services.SsbTemporalDiagnosticsSnapshot")!;
@@ -313,7 +316,6 @@ if (args.Contains("--ssb-acquisition-lifecycle-only"))
             Interlocked.Increment(ref factoryCalls);
             return MakeAnalysis(999);
         };
-        var analysisFactoryType = typeof(Func<>).MakeGenericType(analysisType);
         var invokeFactory = Expression.Call(Expression.Constant(deferredAnalysisFactory),
             typeof(Func<object>).GetMethod(nameof(Func<object>.Invoke))!);
         var typedAnalysisFactory = Expression.Lambda(analysisFactoryType,
@@ -362,7 +364,7 @@ if (args.Contains("--ssb-acquisition-lifecycle-only"))
             && File.ReadAllLines(Path.Combine(sessionDirectory, "annotations.jsonl")).Length == 1
             && CountGZipLines(Path.Combine(sessionDirectory, "events.jsonl.gz")) == 1,
             "The short session did not persist its accepted analyses, annotation and event.");
-        var temporalHistoryFrameCounts = ReadGZipLines(Path.Combine(sessionDirectory, "analysis.jsonl.gz"))
+        var temporalHistoryFrameCounts = ReadGZipLines(Path.Combine(sessionDirectory, "snapshots", "diagnostics.jsonl.gz"))
             .Select(line => JsonDocument.Parse(line))
             .Select(document =>
             {

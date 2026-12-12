@@ -34,6 +34,7 @@ internal sealed class EncoderOsdService : IDisposable
     private readonly AudioSpectrumService _audio = new();
     private readonly SdrSpectrumService _sdr = new();
     private readonly SsbDetectionWorker _ssbDetector = new();
+    private readonly SsbFrameIdentityTracker _ssbFrameIdentityTracker = new();
     private readonly SsbSpectrumRecorder _ssbRecorder = new();
     private readonly SsbAcquisitionService _ssbAcquisition = new();
     private readonly object _pendingContentGate = new();
@@ -86,6 +87,7 @@ internal sealed class EncoderOsdService : IDisposable
         _ssbAcquisition.UpdateSettings(CreateSsbAcquisitionSettings());
         _ssbAcquisition.StatsChanged += OnSsbAcquisitionStatsChanged;
         _ssbAcquisition.AnnotationWritten += OnSsbAcquisitionAnnotationWritten;
+        _ssbDetector.AnalysisCompleted += OnSsbAnalysisCompleted;
         _model.SetSsbSeekResolver((frequencyHz, seekRight, mode) =>
             _ssbDetector.FindNext(frequencyHz, seekRight, mode));
         _model.EncoderFunctionUsed += OnEncoderFunctionUsed;
@@ -1304,34 +1306,20 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void OnSdrDetectionFrame(FtxSpectrumFrame frame)
     {
-        _ssbDetector.Submit(frame);
-        _ssbAcquisition.Observe(frame, _model.IsTransmitting);
-        if (_ssbAcquisition.Status == SsbAcquisitionStatus.Recording
-            && _ssbDetector.TryGetCurrentSnapshot(out var detections)
-            && !_model.IsTransmitting)
-        {
-            _ssbAcquisition.TryRecordAnalysis(() =>
-            {
-                var profile = _ssbDetector.GetProfile();
-                return new SsbAcquisitionAnalysis(
-                    "analysis-" + frame.SequenceNumber.ToString(CultureInfo.InvariantCulture),
-                    "",
-                    DateTime.UtcNow,
-                    Stopwatch.GetTimestamp(),
-                    "ssb-detector-" + _model.SdrSsbDetectionSensitivity.ToString(CultureInfo.InvariantCulture),
-                    "fft-" + frame.SequenceNumber.ToString("D12", CultureInfo.InvariantCulture),
-                    null,
-                    detections,
-                    profile?.Snapshot?.Candidates,
-                    _ssbDetector.GetTemporalStatistics());
-            });
-        }
+        var identity = _ssbFrameIdentityTracker.Observe(frame);
+        _ssbAcquisition.ObserveIdentified(frame, _model.IsTransmitting, identity);
+        _ssbDetector.SubmitIdentified(frame, identity);
         if (_model.SsbAcquisitionStartAutomatically
             && _ssbAcquisition.Status == SsbAcquisitionStatus.Standby
             && _ssbAcquisition.GetStats().SessionId is null)
             OnSsbAcquisitionStartRequested();
         if (!frame.FrequencyTrusted)
             EnqueueRfPresentation();
+    }
+
+    private void OnSsbAnalysisCompleted(SsbDetectionAnalysisSnapshot snapshot)
+    {
+        _ssbAcquisition.TryRecordAnalysis(snapshot);
     }
 
     private void UpdateSsbRecordingRadioState()
@@ -2081,6 +2069,7 @@ internal sealed class EncoderOsdService : IDisposable
         _ssbRecorder.Dispose();
         _ssbAcquisition.StatsChanged -= OnSsbAcquisitionStatsChanged;
         _ssbAcquisition.AnnotationWritten -= OnSsbAcquisitionAnnotationWritten;
+        _ssbDetector.AnalysisCompleted -= OnSsbAnalysisCompleted;
         _ = _ssbAcquisition.StopAsync("application shutdown");
         _ssbAcquisition.Dispose();
     }

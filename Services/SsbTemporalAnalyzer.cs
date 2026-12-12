@@ -5,7 +5,10 @@ using System.Linq;
 
 namespace FTX1Control.Services;
 
-internal sealed record SsbTemporalFrame(DateTime ReceivedUtc, FtxSpectrumFrame Frame);
+internal sealed record SsbTemporalFrame(DateTime ReceivedUtc, FtxSpectrumFrame Frame)
+{
+    public SsbFrameIdentity? Identity { get; init; }
+}
 internal sealed record SsbTemporalRejection(DateTime WindowEndUtc, double FrequencyHz, string Reason);
 
 internal sealed record SsbTemporalDiagnosticsSnapshot(
@@ -104,6 +107,8 @@ internal sealed class SsbTemporalAnalyzer
     private int _analyzedWindows;
     private int _timeoutMilliseconds = 2000;
     private bool _enabled;
+
+    internal int AnalyzedWindows => _analyzedWindows;
 
     internal SsbTemporalAnalyzer CaptureState()
     {
@@ -217,7 +222,8 @@ internal sealed class SsbTemporalAnalyzer
             Temporal = new SsbTemporalOptions()
         };
 
-    internal void Observe(FtxSpectrumFrame frame, DateTime receivedUtc, bool transmitting)
+    internal void Observe(FtxSpectrumFrame frame, DateTime receivedUtc, bool transmitting,
+        SsbFrameIdentity? identity = null)
     {
         if (!_enabled || transmitting || _mode is null)
             return;
@@ -261,7 +267,7 @@ internal sealed class SsbTemporalAnalyzer
         }
 
         var ownedFrame = frame with { SpectrumData = (byte[])frame.SpectrumData.Clone() };
-        _history.AddLast(new SsbTemporalFrame(receivedUtc, ownedFrame));
+        _history.AddLast(new SsbTemporalFrame(receivedUtc, ownedFrame) { Identity = identity });
         _storedFrames++;
         while (_history.First is { } first
             && receivedUtc - first.Value.ReceivedUtc > TimeSpan.FromSeconds(_options.HistorySeconds))

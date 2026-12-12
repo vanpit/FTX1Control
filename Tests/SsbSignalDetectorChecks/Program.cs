@@ -76,7 +76,7 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
     ("--stabilization-only" or "--edge-only" or "--leakage-only" or "--symmetry-only" or "--diagnostics-only"
         or "--temporal-only" or "--temporal-corrections-only" or "--temporal-resolution-only"
         or "--temporal-worker-benchmark" or "--temporal-scenarios-only" or "--thresholds-only"
-        or "--presets-only" or "--worker-concurrency-only")))
+        or "--presets-only" or "--worker-concurrency-only" or "--acquisition-integration-only")))
 {
     Console.Error.WriteLine("Usage: --replay <recording.json>");
     return 2;
@@ -931,16 +931,7 @@ static void EdgeShapeAlgorithm(bool temporalOnly = false)
     }
 
     static FtxSpectrumFrame BroadbandInterferenceFrame(int tick)
-    {
-        var frame = Frame(tick);
-        var data = (byte[])frame.SpectrumData.Clone();
-        for (int i = 0; i < data.Length; i++)
-        {
-            var db = -105 + 7 * Math.Sin(i * 0.17 + tick * 0.3);
-            data[i] = (byte)Math.Clamp((int)Math.Round((db + 160) * 255 / 128), 0, 255);
-        }
-        return frame with { SpectrumData = data };
-    }
+        => SsbTestFixtures.BroadbandInterferenceFrame(tick);
 
     if (temporalOnly)
     {
@@ -2285,6 +2276,7 @@ var tests = new (string Name, Action Run)[]
     ("worker center change", WorkerConcurrencyChecks.CenterChangeDiscardsInFlight),
     ("worker fault recovery", WorkerConcurrencyChecks.FaultRecovery),
     ("temporal configuration independence", WorkerConcurrencyChecks.TemporalConfiguration),
+    ("real SSB acquisition integration", () => SsbAcquisitionIntegrationChecks.RunAsync().GetAwaiter().GetResult()),
     ("low threshold interference", LowThresholdInterference),
     ("edge and shape algorithm", () => EdgeShapeAlgorithm()),
     ("time-frequency temporal evidence", () => EdgeShapeAlgorithm(temporalOnly: true)),
@@ -2314,6 +2306,7 @@ foreach (var (name, run) in tests)
         || (args[0] == "--temporal-scenarios-only" && name != "time-frequency resolution scenarios")
         || (args[0] == "--thresholds-only" && name is not ("threshold regulation and diagnostics" or "classification option independence" or "low threshold interference"))
         || (args[0] == "--presets-only" && name != "SSB preset catalog")
+        || (args[0] == "--acquisition-integration-only" && name != "real SSB acquisition integration")
         || (args[0] == "--worker-concurrency-only" && name is not ("worker nonblocking concurrency" or "worker controlled sequence" or "worker dispose and configuration stress" or "worker center change" or "worker fault recovery" or "temporal configuration independence"))
         || (args[0] == "--symmetry-only" && name is not ("edge and shape algorithm" or "symmetric USB" or "symmetric LSB"))
         || (args[0] == "--leakage-only" && name != "SSB leakage strengths")
@@ -2348,52 +2341,10 @@ static void Require(bool condition, string message)
 static DateTime Epoch() => new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
 static FtxSpectrumFrame Frame(int tick, params Signal[] signals) =>
-    MakeFrame(tick, 14_200_000, 48_000, 512, 512, 1, signals);
+    SsbTestFixtures.Frame(tick, signals);
 
 static FtxSpectrumFrame MakeFrame(int tick, ulong center, uint rate, ushort fft, int bins, uint stream,
-    params Signal[] signals)
-{
-    var random = new Random(10000 + tick * 97);
-    var data = new byte[bins];
-    double spacing = (double)rate / fft;
-    for (int i = 0; i < bins; i++)
-    {
-        double hz = center + (i - bins / 2) * spacing;
-        // Independent, low-level FFT noise with slowly changing speech-like spectral ripples.
-        double db = -120 + (random.NextDouble() + random.NextDouble() - 1) * 3;
-        double power = 1;
-        foreach (var signal in signals)
-        {
-            double offset = (hz - signal.Carrier) * (signal.Mode == SsbMode.Usb ? 1 : -1);
-            if (signal.Cw)
-            {
-                if (Math.Abs(offset - 800) < 70) power += Math.Pow(10, 28.0 / 10) - 1;
-            }
-            else if (offset >= 300 && offset <= 300 + signal.BandwidthHz)
-            {
-                double envelope = 1 - 0.25 * (offset - 300) / Math.Max(1, signal.BandwidthHz);
-                double ripple = 1.5 * Math.Sin(offset / 260 + tick * 0.7);
-                double irregular = signal.Irregular ? 7 * Math.Sin(offset / 140) + 4 * Math.Sin(offset / 53) : 0;
-                power += Math.Pow(10, Math.Max(0, signal.Level * envelope + ripple + irregular) / 10) - 1;
-            }
-            else if (signal.LeakageDb > -100 && Math.Abs(offset) >= 300
-                && Math.Abs(offset) <= 300 + signal.BandwidthHz)
-            {
-                var leakEnvelope = 1 - 0.25 * (Math.Abs(offset) - 300) / Math.Max(1, signal.BandwidthHz);
-                var leak = signal.Level + signal.LeakageDb;
-                power += Math.Pow(10, Math.Max(0, leak * leakEnvelope) / 10) - 1;
-            }
-            if (signal.Symmetric && offset <= -300 && offset >= -300 - signal.BandwidthHz)
-            {
-                var symmetricLevel = signal.Level * (1 - 0.25 * (-offset - 300) / signal.BandwidthHz);
-                power += Math.Pow(10, Math.Max(0, symmetricLevel) / 10) - 1;
-            }
-        }
-        db += 10 * Math.Log10(power);
-        data[i] = (byte)Math.Clamp((int)Math.Round((db + 160) * 255 / 128), 0, 255);
-    }
-    return new FtxSpectrumFrame(1, 1, (uint)tick, stream, 0, center, rate, fft, data, true);
-}
+    params Signal[] signals) => SsbTestFixtures.MakeFrame(tick, center, rate, fft, bins, stream, signals);
 
 static void Feed(SsbSignalDetector detector, SsbMode mode, int firstTick, int lastTick,
     Func<int, FtxSpectrumFrame> frames, int sensitivity = 50, SsbDetectorOptions? options = null, bool diagnostics = false)
