@@ -1,7 +1,15 @@
 using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Text;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using FTX1Control.Services;
 
 namespace FTX1Control.Views;
@@ -12,94 +20,373 @@ internal sealed class SsbDiagnosticControl : Control
     private static readonly IBrush AcceptedBrush = new SolidColorBrush(Color.Parse("#52E08A"));
     private static readonly IBrush RejectedBrush = new SolidColorBrush(Color.Parse("#FF6D69"));
     private static readonly IBrush SuppressedBrush = new SolidColorBrush(Color.Parse("#FFB000"));
+    private static readonly IBrush BeforeBrush = Brushes.Yellow;
+    private static readonly IBrush BlockedBrush = Brushes.DodgerBlue;
     private static readonly Pen ScorePen = new(new SolidColorBrush(Color.Parse("#6DCAFF")), 1);
-    private static readonly Pen ThresholdPen = new(new SolidColorBrush(Color.Parse("#FFB000")), 1, dashStyle: DashStyle.Dash);
-    private SsbDiagnosticProfile? _profile;
-    private double _center;
-    private double _width = 1;
+    private static readonly Pen ThresholdPen = new(SuppressedBrush, 1, dashStyle: DashStyle.Dash);
+    private static readonly Pen FftPen = new(Brushes.Gray, 1);
+    private static readonly Pen AggregatedPen = new(Brushes.LightBlue, 1);
+    private static readonly Pen SmoothedPen = new(Brushes.DodgerBlue, 1);
+    private static readonly Pen LeakagePen = new(Brushes.Orange, 1);
+    private static readonly Pen EdgePen = new(Brushes.MediumOrchid, 1);
+    private readonly SsbDiagnosticPresentation _presentation = new();
+    private SsbDiagnosticLayers _layers = new();
+    private SsbCandidateDiagnostics? _hovered;
+    private WriteableBitmap? _frozenWaterfall;
+    public SsbDiagnosticControl() => ToolTip.SetShowDelay(this, 0);
+    private double PlotHeight => Math.Max(1, Bounds.Height - (_presentation.Frozen ? 65 : 0)
+        - (_layers.Legend ? 30 : 0));
 
-    internal void Update(SsbDiagnosticProfile? profile, double center, double width)
+    internal SsbDiagnosticSnapshot? ExportSnapshot => _presentation.Profile?.Snapshot is { } snapshot
+        ? snapshot with { ViewportCenterHz = _presentation.CenterHz, ViewportWidthHz = _presentation.WidthHz,
+            PresentationFrozen = _presentation.Frozen } : null;
+
+    internal bool Freeze()
     {
-        _profile = profile;
-        _center = center;
-        _width = Math.Max(1, width);
+        if (!_presentation.Freeze())
+            return false;
+        BuildFrozenWaterfall();
+        InvalidateVisual();
+        return true;
+    }
+
+    internal void Resume()
+    {
+        _presentation.Resume();
+        _frozenWaterfall?.Dispose();
+        _frozenWaterfall = null;
         InvalidateVisual();
     }
 
+    internal void SetLayers(SsbDiagnosticLayers layers)
+    {
+        if (_layers == layers)
+            return;
+        _layers = layers;
+        _hovered = null;
+        ToolTip.SetTip(this, null);
+        InvalidateVisual();
+    }
+
+    internal void Update(SsbDiagnosticProfile? profile, double center, double width)
+    {
+        if (_presentation.Frozen)
+            return;
+        if (ReferenceEquals(_presentation.Profile, profile)
+            && _presentation.CenterHz == center && _presentation.WidthHz == Math.Max(1, width))
+            return;
+        _presentation.Update(profile, center, Math.Max(1, width));
+        _hovered = null;
+        ToolTip.SetTip(this, null);
+        InvalidateVisual();
+    }
+
+    private double X(double frequency) =>
+        8 + Math.Max(0, Bounds.Width - 16) * (0.5 + (frequency - _presentation.CenterHz) / _presentation.WidthHz);
+    private double Y(double value) => (1 - Math.Clamp(value, 0, 1)) * (PlotHeight - 1);
+    private static double DbLevel(double db) => (db + 140) / 100;
+
+    private void DrawCurve(DrawingContext context, IEnumerable<(double Frequency, double Value)> values, Pen pen)
+    {
+        var geometry = new StreamGeometry();
+        using (var path = geometry.Open())
+        {
+            var started = false;
+            foreach (var (frequency, value) in values)
+            {
+                if (!double.IsFinite(value))
+                {
+                    if (started)
+                        path.EndFigure(false);
+                    started = false;
+                    continue;
+                }
+                var point = new Point(X(frequency), Y(value));
+                if (!started)
+                {
+                    path.BeginFigure(point, false);
+                    started = true;
+                }
+                else
+                    path.LineTo(point);
+            }
+            if (started)
+                path.EndFigure(false);
+        }
+        context.DrawGeometry(null, pen, geometry);
+    }
+
+    private IBrush? CandidateBrush(SsbCandidateDiagnostics candidate, SsbDiagnosticPoint point) =>
+        candidate.Status switch
+        {
+            SsbCandidateStatus.ClassificationRejected => _layers.ClassificationRejected ? RejectedBrush : null,
+            SsbCandidateStatus.NmsRejected => _layers.NmsRejected ? SuppressedBrush : null,
+            SsbCandidateStatus.StabilizationBlocked when _layers.StabilizationBlocked => BlockedBrush,
+            _ => point.Accepted && _layers.Accepted ? AcceptedBrush : null
+        };
+
+    private double PointValue(SsbDiagnosticPoint point) => double.IsFinite(point.Value) ? point.Value : point.Shape;
+
     public override void Render(DrawingContext context)
     {
-        var left = 8d;
         var width = Math.Max(0, Bounds.Width - 16);
-        var height = Bounds.Height;
-        if (width <= 0 || height <= 0)
+        if (width <= 0 || Bounds.Height <= 0)
             return;
-        context.DrawRectangle(BackgroundBrush, null, new Rect(0, 0, Bounds.Width, height));
-        if (_profile is null)
+        context.DrawRectangle(BackgroundBrush, null, new Rect(Bounds.Size));
+        var profile = _presentation.Profile;
+        if (profile is null)
             return;
-        using (context.PushClip(new Rect(left, 0, width, height)))
+        using (context.PushClip(new Rect(8, 0, width, PlotHeight)))
         {
-            var score = new StreamGeometry();
-            var threshold = new StreamGeometry();
-            using (var scorePath = score.Open())
-            using (var thresholdPath = threshold.Open())
+            if (_layers.Regions && _hovered is { } hovered)
+                DrawRegions(context, hovered);
+            if (_layers.MatchScore)
             {
-                var started = false;
-                foreach (var point in _profile.Points)
-                {
-                    var x = left + width * (0.5 + (point.FrequencyHz - _center) / _width);
-                    var value = double.IsFinite(point.Value) ? point.Value : point.Shape;
-                    var y = (1 - Math.Clamp(value, 0, 1)) * (height - 1);
-                    var thresholdY = (1 - Math.Clamp(point.Threshold, 0, 1)) * (height - 1);
-                    if (!started)
-                    {
-                        scorePath.BeginFigure(new Point(x, y), false);
-                        thresholdPath.BeginFigure(new Point(x, thresholdY), false);
-                        started = true;
-                    }
-                    else
-                    {
-                        scorePath.LineTo(new Point(x, y));
-                        thresholdPath.LineTo(new Point(x, thresholdY));
-                    }
-                }
-                if (started)
-                {
-                    scorePath.EndFigure(false);
-                    thresholdPath.EndFigure(false);
-                }
+                DrawCurve(context, profile.Points.Select(p => ((double)p.FrequencyHz, p.Threshold)), ThresholdPen);
+                DrawCurve(context, profile.Points.Select(p => ((double)p.FrequencyHz, p.Shape)), ScorePen);
             }
-            if (_profile.View == SsbDiagnosticView.MatchScore)
-                context.DrawGeometry(null, ThresholdPen, threshold);
-            context.DrawGeometry(null, ScorePen, score);
-            if (_profile.Edges is { } edges)
+            if (profile.View != SsbDiagnosticView.MatchScore)
+                DrawCurve(context, profile.Points.Select(p => ((double)p.FrequencyHz, PointValue(p))), ScorePen);
+            if (profile.Snapshot is { } snapshot)
             {
-                var acceptedBoundaryPen = new Pen(AcceptedBrush, 1, dashStyle: DashStyle.Dash);
-                var rejectedBoundaryPen = new Pen(RejectedBrush, 1, dashStyle: DashStyle.Dot);
-                var suppressedBoundaryPen = new Pen(SuppressedBrush, 1, dashStyle: DashStyle.Dot);
+                void Spectrum(IReadOnlyList<double> data, Pen pen) => DrawCurve(context,
+                    data.Select((v, i) => (snapshot.FirstBinCenterHz + i * snapshot.BinSpacingHz, DbLevel(v))), pen);
+                if (_layers.LiveFft) Spectrum(snapshot.LiveDbFs, FftPen);
+                if (_layers.Aggregated) Spectrum(snapshot.AggregatedDbFs, AggregatedPen);
+                if (_layers.Smoothed) Spectrum(snapshot.SmoothedDbFs, SmoothedPen);
+                if (_layers.Leakage)
+                    DrawCurve(context, snapshot.Candidates.Select(c => (c.EdgeHz, c.Components["LeakagePenalty"])), LeakagePen);
+                if (_layers.EdgeScore)
+                    DrawCurve(context, snapshot.Candidates.Select(c => (c.EdgeHz, c.Components["EdgeScore"])), EdgePen);
+                for (int i = 0; i < profile.Points.Count; i++)
+                {
+                    var point = profile.Points[i];
+                    if (!point.LocalMaximum)
+                        continue;
+                    var candidate = snapshot.Candidates[i];
+                    var position = new Point(X(point.FrequencyHz), Y(PointValue(point)));
+                    var brush = CandidateBrush(candidate, point);
+                    if (brush is not null)
+                        context.DrawEllipse(brush, null, position, 2.5, 2.5);
+                    if (_layers.BeforeSelection && candidate.BeforeSelection)
+                        context.DrawEllipse(BeforeBrush, null, position.WithY(Math.Min(PlotHeight - 3, position.Y + 7)), 2.5, 2.5);
+                }
+                if (_layers.Tracks)
+                    foreach (var track in snapshot.After.Tracks)
+                    {
+                        var x = X(track.EstimatedFrequencyHz);
+                        var y = Y(track.MatchScore);
+                        var diamond = new StreamGeometry();
+                        using (var path = diamond.Open())
+                        {
+                            path.BeginFigure(new Point(x, y - 4), false);
+                            path.LineTo(new Point(x + 4, y));
+                            path.LineTo(new Point(x, y + 4));
+                            path.LineTo(new Point(x - 4, y));
+                            path.EndFigure(true);
+                        }
+                        context.DrawGeometry(null, new Pen(AcceptedBrush, 1), diamond);
+                    }
+            }
+            if (profile.Snapshot is null)
+                foreach (var point in profile.Points)
+                {
+                    if (!point.LocalMaximum)
+                        continue;
+                    var brush = point.Accepted ? (_layers.Accepted ? AcceptedBrush : null)
+                        : point.SuppressedBySeparation ? (_layers.NmsRejected ? SuppressedBrush : null)
+                        : _layers.ClassificationRejected ? RejectedBrush : null;
+                    if (brush is not null)
+                        context.DrawEllipse(brush, null, new Point(X(point.FrequencyHz), Y(PointValue(point))), 2.5, 2.5);
+                }
+            // Retain the existing passband boundary presentation for the original layers.
+            if (profile.Edges is { } edges)
                 foreach (var edge in edges)
                 {
-                    var pen = edge.Accepted ? acceptedBoundaryPen
-                        : edge.SuppressedBySeparation ? suppressedBoundaryPen : rejectedBoundaryPen;
-                    foreach (var frequency in new[] { edge.BandStartFrequencyHz, edge.BandEndFrequencyHz })
-                    {
-                        var x = left + width * (0.5 + (frequency - _center) / _width);
-                        if (x >= left && x <= left + width)
-                            context.DrawLine(pen, new Point(x, 0), new Point(x, height));
-                    }
+                    var brush = edge.Accepted ? (_layers.Accepted ? AcceptedBrush : null)
+                        : edge.SuppressedBySeparation ? (_layers.NmsRejected ? SuppressedBrush : null)
+                        : _layers.ClassificationRejected ? RejectedBrush : null;
+                    if (brush is null)
+                        continue;
+                    var pen = new Pen(brush, 1, dashStyle: edge.Accepted ? DashStyle.Dash : DashStyle.Dot);
+                    context.DrawLine(pen, new Point(X(edge.BandStartFrequencyHz), 0), new Point(X(edge.BandStartFrequencyHz), PlotHeight));
+                    context.DrawLine(pen, new Point(X(edge.BandEndFrequencyHz), 0), new Point(X(edge.BandEndFrequencyHz), PlotHeight));
+                }
+        }
+        if (_layers.Legend)
+            DrawLegend(context);
+        if (_frozenWaterfall is { } bitmap)
+        {
+            context.DrawImage(bitmap, new Rect(0, 0, bitmap.PixelSize.Width, bitmap.PixelSize.Height),
+                new Rect(8, Bounds.Height - 60, width, 60));
+            var snapshot = _presentation.Profile!.Snapshot!;
+            var label = new FormattedText(
+                $"{_presentation.CenterHz - _presentation.WidthHz / 2:F0} – {_presentation.CenterHz + _presentation.WidthHz / 2:F0} Hz"
+                + $" · {snapshot.AnalysisUtc:HH:mm:ss.fff} UTC · {(LanguageService.IsEnglish ? "Frozen" : "Zamrożone")}",
+                CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), 9, Brushes.White);
+            context.DrawRectangle(BackgroundBrush, null, new Rect(8, Bounds.Height - 60, label.Width + 4, 12));
+            context.DrawText(label, new Point(10, Bounds.Height - 60));
+        }
+    }
+
+    private void DrawRegions(DrawingContext context, SsbCandidateDiagnostics candidate)
+    {
+        foreach (var region in candidate.Regions)
+        {
+            var color = region.Role == "Main" ? Color.FromArgb(45, 82, 224, 138)
+                : region.Role.Contains("Penalty", StringComparison.Ordinal) ? Color.FromArgb(45, 255, 109, 105)
+                : region.Role.StartsWith("Edge", StringComparison.Ordinal)
+                    || region.Role.StartsWith("Gradient", StringComparison.Ordinal)
+                    || region.Role.StartsWith("Mirror", StringComparison.Ordinal) ? Color.FromArgb(30, 255, 255, 0)
+                : Colors.Transparent;
+            if (color.A != 0)
+                context.DrawRectangle(new SolidColorBrush(color), null,
+                    new Rect(X(region.StartHz), 0, Math.Max(0, X(region.EndHz) - X(region.StartHz)), PlotHeight));
+        }
+        context.DrawLine(new Pen(Brushes.White, 1), new Point(X(candidate.EdgeHz), 0), new Point(X(candidate.EdgeHz), PlotHeight));
+    }
+
+    protected override void OnPointerMoved(PointerEventArgs e)
+    {
+        base.OnPointerMoved(e);
+        if (!_layers.Regions && !_layers.Tooltip)
+            return;
+        var position = e.GetPosition(this);
+        var profile = _presentation.Profile;
+        SsbCandidateDiagnostics? closest = null;
+        var distance = 9d * 9;
+        if (profile?.Snapshot is { } snapshot)
+            for (int i = 0; i < profile.Points.Count; i++)
+            {
+                var point = profile.Points[i];
+                var candidate = snapshot.Candidates[i];
+                if (!point.LocalMaximum || (CandidateBrush(candidate, point) is null && !_layers.BeforeSelection))
+                    continue;
+                var dx = X(point.FrequencyHz) - position.X;
+                var dy = Y(PointValue(point)) - position.Y;
+                var d = dx * dx + dy * dy;
+                if (_layers.BeforeSelection)
+                {
+                    var yellowDy = Math.Min(PlotHeight - 3, Y(PointValue(point)) + 7) - position.Y;
+                    d = Math.Min(d, dx * dx + yellowDy * yellowDy);
+                }
+                if (d < distance)
+                {
+                    distance = d;
+                    closest = candidate;
                 }
             }
-            foreach (var point in _profile.Points)
+        if (ReferenceEquals(_hovered, closest))
+            return;
+        _hovered = closest;
+        ToolTip.SetTip(this, _layers.Tooltip && closest is not null ? FormatTooltip(closest) : null);
+        InvalidateVisual();
+    }
+
+    protected override void OnPointerExited(PointerEventArgs e)
+    {
+        base.OnPointerExited(e);
+        _hovered = null;
+        ToolTip.SetTip(this, null);
+        InvalidateVisual();
+    }
+
+    private static string FormatTooltip(SsbCandidateDiagnostics candidate)
+    {
+        var english = LanguageService.IsEnglish;
+        var text = new StringBuilder();
+        text.AppendLine($"{candidate.EdgeHz:F1} Hz · {candidate.Mode.ToString().ToUpperInvariant()}");
+        text.AppendLine($"{(english ? "Match" : "Dopasowanie")}: {candidate.Score:F4}");
+        text.AppendLine($"{(english ? "Status / reason" : "Status / przyczyna")}: {candidate.Status} / {candidate.Reason}");
+        foreach (var check in candidate.Measurements
+            .Concat(candidate.LiveActivityMeasurements ?? Array.Empty<SsbDiagnosticMeasurement>())
+            .Concat(candidate.StabilizationMeasurements ?? Array.Empty<SsbDiagnosticMeasurement>()))
+            text.AppendLine($"{check.Name}: {check.Value:F3} {check.Comparison} {check.Threshold:F3} [{(check.Passed ? "OK" : "FAIL")}]");
+        foreach (var component in candidate.Components)
+            text.AppendLine($"{component.Key}: {component.Value:F4}");
+        if (candidate.ConflictMetrics is { } conflictMetrics)
+            foreach (var metric in conflictMetrics)
+                text.AppendLine($"{metric.Key}: {metric.Value:F4}");
+        if (candidate.ConflictHz is { } conflict)
+            text.AppendLine($"{(english ? "Conflict" : "Konflikt")}: {conflict:F1} Hz");
+        if (candidate.PreviousEdgeScore is { } previousScore)
+            text.AppendLine($"PreviousEdgeScore: {previousScore:F4}, PreviousEdgeEligible: {candidate.PreviousEdgeEligible}");
+        if (candidate.TrackBefore is { } before)
+            text.AppendLine($"{(english ? "Track before" : "Ślad przed")}: {before.EstimatedFrequencyHz:F1} Hz / {before.FrequencyHz} Hz");
+        if (candidate.TrackAfter is { } after)
+            text.AppendLine($"{(english ? "Track now" : "Ślad teraz")}: {after.EstimatedFrequencyHz:F1} Hz / {after.FrequencyHz} Hz");
+        if (candidate.Confirmation is { } confirmation)
+            text.AppendLine($"{(english ? "Confirmations" : "Potwierdzenia")}: {confirmation.Count} · {confirmation.FirstUtc:O} – {confirmation.LastUtc:O}");
+        foreach (var region in candidate.Regions)
+            text.AppendLine($"{region.Role}: {region.StartHz:F1}–{region.EndHz:F1} Hz");
+        return text.ToString();
+    }
+
+    private void DrawLegend(DrawingContext context)
+    {
+        var entries = new List<(string Label, IBrush Brush)>();
+        var en = LanguageService.IsEnglish;
+        if (_layers.LiveFft) entries.Add(("FFT", Brushes.Gray));
+        if (_layers.Aggregated) entries.Add((en ? "Aggregated" : "Agregacja", Brushes.LightBlue));
+        if (_layers.Smoothed) entries.Add((en ? "Smoothed" : "Wygładzone", Brushes.DodgerBlue));
+        if (_layers.MatchScore) entries.Add((en ? "Match" : "Dopasowanie", ScorePen.Brush!));
+        if (_presentation.Profile?.View is { } view && view != SsbDiagnosticView.MatchScore)
+            entries.Add((view == SsbDiagnosticView.Gradient
+                ? (en ? "Legacy gradient: 0…16 dB" : "Gradient bazowy: 0…16 dB")
+                : (en ? "Legacy spectrum" : "Widmo bazowe"), ScorePen.Brush!));
+        if (_layers.Leakage) entries.Add((en ? "Leakage multiplier" : "Mnożnik przecieku", Brushes.Orange));
+        if (_layers.EdgeScore) entries.Add((en ? "Edge" : "Krawędź", Brushes.MediumOrchid));
+        if (_layers.Accepted) entries.Add((en ? "Selected" : "Wybrane", AcceptedBrush));
+        if (_layers.BeforeSelection) entries.Add((en ? "Before selection" : "Przed selekcją", BeforeBrush));
+        if (_layers.ClassificationRejected) entries.Add((en ? "Classification" : "Klasyfikacja", RejectedBrush));
+        if (_layers.NmsRejected) entries.Add(("NMS", SuppressedBrush));
+        if (_layers.StabilizationBlocked) entries.Add((en ? "Stabilization" : "Stabilizacja", BlockedBrush));
+        if (_layers.Tracks) entries.Add((en ? "◇ Tracks" : "◇ Ślady", AcceptedBrush));
+        var x = 8d;
+        var y = PlotHeight;
+        foreach (var (label, brush) in entries)
+        {
+            var text = new FormattedText(label + "  ", CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                new Typeface("Segoe UI"), 9, brush);
+            if (x + text.Width > Bounds.Width - 8)
             {
-                if (!point.LocalMaximum)
-                    continue;
-                var x = left + width * (0.5 + (point.FrequencyHz - _center) / _width);
-                if (x < left || x > left + width)
-                    continue;
-                var value = double.IsFinite(point.Value) ? point.Value : point.Shape;
-                var y = (1 - Math.Clamp(value, 0, 1)) * (height - 1);
-                var brush = point.Accepted ? AcceptedBrush : point.SuppressedBySeparation ? SuppressedBrush : RejectedBrush;
-                context.DrawEllipse(brush, null, new Point(x, y), 2.5, 2.5);
+                x = 8;
+                y += 10;
             }
+            context.DrawText(text, new Point(x, y));
+            x += text.Width;
         }
+        var scale = new FormattedText(en ? "FFT: −140…−40 dBFS (clipped); scores: 0…1; orange: 1 = no penalty"
+            : "FFT: −140…−40 dBFS (obcięcie); oceny: 0…1; pomarańcz: 1 = brak kary",
+            CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface("Segoe UI"), 9, Brushes.White);
+        context.DrawText(scale, new Point(8, PlotHeight + 20));
+    }
+
+    private void BuildFrozenWaterfall()
+    {
+        var snapshot = _presentation.Profile!.Snapshot!;
+        const int width = 800;
+        var rows = snapshot.AlignedHistory.Count;
+        var pixels = new byte[width * rows * 4];
+        for (int row = 0; row < rows; row++)
+            for (int x = 0; x < width; x++)
+            {
+                var frequency = _presentation.CenterHz + ((x + 0.5) / width - 0.5) * _presentation.WidthHz;
+                var bin = (int)Math.Round((frequency - snapshot.FirstBinCenterHz) / snapshot.BinSpacingHz);
+                var sample = snapshot.AlignedHistory[rows - 1 - row];
+                var level = bin >= 0 && bin < sample.Data.Length && (sample.Valid is null || sample.Valid[bin])
+                    ? (byte)Math.Clamp(((-160 + sample.Data[bin] * 128d / 255) + 140) * 2.55, 0, 255) : (byte)0;
+                var offset = (row * width + x) * 4;
+                pixels[offset] = level;
+                pixels[offset + 1] = (byte)(level * 0.75);
+                pixels[offset + 2] = (byte)(level * 0.35);
+                pixels[offset + 3] = 255;
+            }
+        _frozenWaterfall?.Dispose();
+        _frozenWaterfall = new WriteableBitmap(new PixelSize(width, rows), new Vector(96, 96),
+            PixelFormat.Bgra8888, AlphaFormat.Opaque);
+        using var buffer = _frozenWaterfall.Lock();
+        for (int row = 0; row < rows; row++)
+            Marshal.Copy(pixels, row * width * 4, IntPtr.Add(buffer.Address, row * buffer.RowBytes), width * 4);
     }
 }

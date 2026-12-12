@@ -174,6 +174,7 @@
                 </Grid>
                 <TextBlock Text="{DynamicResource SsbMinimumSeparationHint}" TextWrapping="Wrap" Classes="settings-hint" />
             </StackPanel>
+            <TextBlock Text="{DynamicResource SsbDiagnosticsTitle}" Classes="section-title" />
             <CheckBox x:Name="SdrSsbDiagnosticsCheckBox" Content="{DynamicResource SsbDiagnosticsEnabled}"
                       IsChecked="{Binding SdrSsbDiagnosticsEnabled, Mode=TwoWay}" />
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
@@ -184,7 +185,36 @@
                     <ComboBoxItem Content="{DynamicResource SsbDiagnosticMatch}" />
                 </ComboBox>
             </Grid>
-            <Button Content="{DynamicResource SsbRecord}" Click="OnRecordSsbSpectrum" />
+            <TextBlock Text="{DynamicResource SsbDiagnosticCurves}" Classes="settings-hint" />
+            <WrapPanel>
+                <CheckBox Content="{DynamicResource SsbLayerLiveFft}" IsChecked="{Binding SdrSsbLayers.LiveFft, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerAggregated}" IsChecked="{Binding SdrSsbLayers.Aggregated, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerSmoothed}" IsChecked="{Binding SdrSsbLayers.Smoothed, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerMatchScore}" IsChecked="{Binding SdrSsbLayers.MatchScore, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerLeakage}" IsChecked="{Binding SdrSsbLayers.Leakage, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerEdgeScore}" IsChecked="{Binding SdrSsbLayers.EdgeScore, Mode=TwoWay}" />
+            </WrapPanel>
+            <TextBlock Text="{DynamicResource SsbDiagnosticCandidates}" Classes="settings-hint" />
+            <WrapPanel>
+                <CheckBox Content="{DynamicResource SsbLayerAccepted}" IsChecked="{Binding SdrSsbLayers.Accepted, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerBeforeSelection}" IsChecked="{Binding SdrSsbLayers.BeforeSelection, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerClassificationRejected}" IsChecked="{Binding SdrSsbLayers.ClassificationRejected, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerNmsRejected}" IsChecked="{Binding SdrSsbLayers.NmsRejected, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerStabilizationBlocked}" IsChecked="{Binding SdrSsbLayers.StabilizationBlocked, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerTracks}" IsChecked="{Binding SdrSsbLayers.Tracks, Mode=TwoWay}" />
+            </WrapPanel>
+            <TextBlock Text="{DynamicResource SsbDiagnosticExtras}" Classes="settings-hint" />
+            <WrapPanel>
+                <CheckBox Content="{DynamicResource SsbLayerRegions}" IsChecked="{Binding SdrSsbLayers.Regions, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerTooltip}" IsChecked="{Binding SdrSsbLayers.Tooltip, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerLegend}" IsChecked="{Binding SdrSsbLayers.Legend, Mode=TwoWay}" />
+            </WrapPanel>
+            <WrapPanel>
+                <Button Content="{DynamicResource SsbRecord}" Click="OnRecordSsbSpectrum" Margin="0,0,8,0" />
+                <Button Content="{DynamicResource SsbFreeze}" Click="OnFreezeSsbDiagnostics" IsVisible="{Binding !SdrSsbDiagnosticFrozen}" Margin="0,0,8,0" />
+                <Button Content="{DynamicResource SsbResume}" Click="OnFreezeSsbDiagnostics" IsVisible="{Binding SdrSsbDiagnosticFrozen}" Margin="0,0,8,0" />
+                <Button Content="{DynamicResource SsbExport}" Click="OnExportSsbSnapshot" />
+            </WrapPanel>
             <Button x:Name="SdrSsbRestoreDefaultsButton" Content="{DynamicResource SsbRestoreDefaults}" Click="OnRestoreSsbDefaults" />
             <TextBlock Text="{Binding SdrSsbCaptureStatus}" TextWrapping="Wrap" />
             <Border Background="#101923" BorderBrush="#40515D" BorderThickness="1"

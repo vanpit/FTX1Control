@@ -32,6 +32,7 @@ internal sealed record SdrSpectrumSettings(
     public double SsbHistorySeconds { get; init; } = 3;
     public double SsbHoldSeconds { get; init; } = 5;
     public bool SsbDiagnosticsEnabled { get; init; }
+    public SsbDiagnosticLayers SsbDiagnosticLayers { get; init; } = new();
     public double SsbMinimumBandwidthHz { get; init; } = 2500;
     public double SsbMaximumBandwidthHz { get; init; } = 3500;
     public double SsbSmoothingHz { get; init; } = 200;
@@ -97,6 +98,7 @@ internal sealed class SdrSpectrumSettingsStore
         && settings.SsbDetectionSensitivity is >= 0 and <= 100
         && Enum.IsDefined(settings.SsbAggregation)
         && Enum.IsDefined(settings.SsbDiagnosticView)
+        && settings.SsbDiagnosticLayers is not null
         && double.IsFinite(settings.SsbHistorySeconds) && settings.SsbHistorySeconds is >= 0.5 and <= 5
         && double.IsFinite(settings.SsbHoldSeconds) && settings.SsbHoldSeconds is >= 1 and <= 15
         && double.IsFinite(settings.SsbMinimumBandwidthHz) && settings.SsbMinimumBandwidthHz is >= 2000 and <= 3500

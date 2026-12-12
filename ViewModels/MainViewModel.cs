@@ -84,6 +84,20 @@ public partial class MainViewModel : ViewModelBase
     internal event Action<EncoderOsdContent>? EncoderFunctionUsed;
     internal event Action<string, bool, long>? EncoderFunctionChanged;
     internal event Action<string>? SsbCaptureRequested;
+    internal event Action<string>? SsbSnapshotExportRequested;
+    internal event Action? SsbDiagnosticFreezeRequested;
+    public SsbDiagnosticLayersViewModel SdrSsbLayers { get; } = new();
+    [ObservableProperty]
+    private bool _sdrSsbDiagnosticFrozen;
+
+    internal void ToggleSsbDiagnosticFreeze() => SsbDiagnosticFreezeRequested?.Invoke();
+    internal void RequestSsbSnapshotExport(string path)
+    {
+        if (SsbSnapshotExportRequested is null)
+            SetSsbCaptureStatus(LanguageService.IsEnglish ? "SDR receiver unavailable." : "Odbiornik SDR jest niedostępny.");
+        else
+            SsbSnapshotExportRequested(path);
+    }
     private string _ssbCaptureStatus = string.Empty;
     public string SdrSsbCaptureStatus => LanguageService.TranslateStatus(_ssbCaptureStatus);
 
@@ -1523,6 +1537,12 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbHistorySeconds = _sdrSpectrumSettings.SsbHistorySeconds;
             _sdrSsbHoldSeconds = _sdrSpectrumSettings.SsbHoldSeconds;
             _sdrSsbDiagnosticsEnabled = _sdrSpectrumSettings.SsbDiagnosticsEnabled;
+            SdrSsbLayers.Load(_sdrSpectrumSettings.SsbDiagnosticLayers);
+            SdrSsbLayers.Changed += () =>
+            {
+                SaveSdrSpectrumSettings();
+                OnPropertyChanged(nameof(SdrSsbLayers));
+            };
             _sdrSsbMinimumBandwidthHz = _sdrSpectrumSettings.SsbMinimumBandwidthHz;
             _sdrSsbMaximumBandwidthHz = _sdrSpectrumSettings.SsbMaximumBandwidthHz;
             _sdrSsbSmoothingHz = _sdrSpectrumSettings.SsbSmoothingHz;
@@ -1953,6 +1973,7 @@ public partial class MainViewModel : ViewModelBase
             SsbHistorySeconds = SdrSsbHistorySeconds,
             SsbHoldSeconds = SdrSsbHoldSeconds,
             SsbDiagnosticsEnabled = SdrSsbDiagnosticsEnabled,
+            SsbDiagnosticLayers = SdrSsbLayers.Layers,
             SsbMinimumBandwidthHz = SdrSsbMinimumBandwidthHz,
             SsbMaximumBandwidthHz = SdrSsbMaximumBandwidthHz,
             SsbSmoothingHz = SdrSsbSmoothingHz,

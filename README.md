@@ -269,6 +269,49 @@ green, red and amber respectively; dashed bounds
 show their estimated main passbands. The displayed metric does not alter
 detection, and the score is not a calibrated probability.
 
+**SSB detector diagnostics** adds independent live FFT (gray), temporal
+aggregation (light blue), spatial smoothing (blue), match, leakage multiplier
+(orange) and edge score (purple) layers, captured from existing calculations.
+Spectra use −140…−40 dBFS with display clipping; scores use 0…1, and a leakage
+multiplier of 1 means no penalty. New layers default to off; existing curves,
+markers and boundaries remain available. Layer settings persist and also
+apply to frozen diagnostics.
+The existing spectrum/gradient selector retains that legacy curve and marker
+scale; the match checkbox independently shows the actual final score even when
+the legacy spectrum or gradient is selected.
+
+Yellow markers show local maxima before selection, red indicates actual
+classification threshold failures, orange indicates overlap/separation conflicts,
+and blue indicates blocked track updates, including new-track confirmations.
+Green retains the existing accepted-maximum meaning; enabling blue distinguishes
+a selected maximum from an accepted track update. Hollow diamonds show held
+estimated carrier positions, not rounded tuning frequencies. Optional tooltips
+include actual components, measurements/thresholds, final status/reason, conflicts
+and associated track state. Technical names/reason codes match export fields.
+The algorithm does not calculate match-maximum prominence; it supplies edge
+contrast and gradient with their actual thresholds.
+
+Hover regions show the exact USB/LSB main band (green), tail/opposite/pre-edge
+penalty regions (red), edge/mirror contrast and 100/200/400 Hz gradient windows
+(yellow). White marks the estimated suppressed carrier before offset/raster.
+
+**Freeze diagnostics** holds one analysis, its frequency axis and a separate
+waterfall preview built from that analysis's FFT history. Normal RF waterfall,
+detector, SDR, tuning and automation continue unaffected. **Resume diagnostics**
+returns to live data. **Export snapshot** writes the displayed, possibly frozen,
+analysis as JSON v1: raw frame metadata, original/aligned FFT history, validity,
+processing spectra and score curve, all raster candidates/components/thresholds,
+regions, reasons/conflicts, complete detector options, before/after tracking,
+confirmation and clock state, timestamps, viewport and application version.
+Missing spectrum coverage may produce `"NaN"` entries, never invented levels.
+Collection/export require the diagnostic graph to be enabled. Replay one run,
+checking its decisions and resulting state, or run focused diagnostic checks:
+
+```powershell
+dotnet run --project .\Tests\SsbSignalDetectorChecks\SsbSignalDetectorChecks.csproj -- --replay-snapshot <snapshot.json>
+dotnet run --project .\Tests\SsbSignalDetectorChecks\SsbSignalDetectorChecks.csproj -- --diagnostics-only
+```
+
 **Record 15 seconds of RF spectrum** saves raw SDR frames and metadata as JSON,
 including receive/source timestamps, RF mapping, TX state, radio frequency and
 mode, and per-frame detector settings. Recording also captures TX and untrusted

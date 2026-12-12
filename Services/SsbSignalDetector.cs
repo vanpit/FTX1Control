@@ -50,13 +50,13 @@ internal sealed record SsbDetection(
     long FrequencyHz, SsbMode Mode, double MatchScore, double SignalToNoiseDb,
     double BandwidthHz, DateTime FirstDetectedUtc, DateTime LastDetectedUtc)
 {
-    internal double BandStartFrequencyHz { get; init; }
-    internal double BandEndFrequencyHz { get; init; }
-    internal double EdgeFrequencyHz { get; init; }
-    internal double EstimatedFrequencyHz { get; init; }
-    internal DateTime LastActivityUtc { get; init; }
-    internal SsbEdgeConfirmation? EdgeConfirmation { get; init; }
-    internal DateTime? EdgeUntrustedSinceUtc { get; init; }
+    public double BandStartFrequencyHz { get; init; }
+    public double BandEndFrequencyHz { get; init; }
+    public double EdgeFrequencyHz { get; init; }
+    public double EstimatedFrequencyHz { get; init; }
+    public DateTime LastActivityUtc { get; init; }
+    public SsbEdgeConfirmation? EdgeConfirmation { get; init; }
+    public DateTime? EdgeUntrustedSinceUtc { get; init; }
 }
 
 internal readonly record struct SsbDiagnosticPoint(
@@ -73,7 +73,10 @@ internal sealed record SsbDiagnosticProfile(
     IReadOnlyList<SsbDiagnosticPoint> Points,
     SsbDiagnosticView View = SsbDiagnosticView.MatchScore,
     IReadOnlyList<SsbDiagnosticEdge>? Edges = null,
-    IReadOnlyList<SsbTrackDiagnostic>? Tracking = null);
+    IReadOnlyList<SsbTrackDiagnostic>? Tracking = null)
+{
+    public SsbDiagnosticSnapshot? Snapshot { get; init; }
+}
 
 /// <summary>Experimental, spectrum-only SSB detector. Process is called by one worker.</summary>
 internal sealed class SsbSignalDetector
@@ -101,12 +104,22 @@ internal sealed class SsbSignalDetector
     }
 
     private sealed record Sample(DateTime Time, byte[] Data, bool[]? Valid, ulong Center, uint Rate, ushort Fft, int Bins);
-    private readonly record struct EdgeCandidate(
+    internal readonly record struct EdgeCandidate(
         long Frequency, double EdgeFrequency, double BandStart, double BandEnd, double Shape,
         double Snr, double Bandwidth, double Noise, double Threshold, double Contrast,
-        double Gradient, double Spectrum, double Asymmetry, double Occupied, double Trend, bool Eligible);
-    private sealed record PendingEdgeCandidate(
+        double Gradient, double Spectrum, double Asymmetry, double Occupied, double Trend, bool Eligible)
+    {
+        public SsbCandidateDiagnostics? Diagnostics { get; init; }
+    }
+    internal sealed record PendingEdgeCandidate(
         EdgeCandidate Candidate, DateTime FirstDetectedUtc, DateTime LastDetectedUtc, int Confirmations);
+    internal sealed record DiagnosticGeometry(uint Stream, uint Rate, ushort Fft, int Bins);
+    internal sealed record DiagnosticState(
+        IReadOnlyList<SsbDiagnosticSample> History, IReadOnlyList<SsbDetection> Tracks,
+        IReadOnlyList<PendingEdgeCandidate> Pending, DiagnosticGeometry? Geometry, SsbMode? Mode,
+        DateTime? LastTime, DateTime? LastSample, DateTime? LastAnalysis,
+        SsbDetectorOptions? LastClassificationOptions, int? LastSensitivity, bool NeedsReclassification,
+        int FrequencyRasterHz, double CarrierOffsetHz, bool DirectionalTrackingEnabled, int DirectionalTrackingStrength);
     private readonly object _gate = new();
     private readonly List<Sample> _history = new();
     private readonly List<SsbDetection> _detections = new();
@@ -153,6 +166,7 @@ internal sealed class SsbSignalDetector
                 || options.MinimumSeparationHz is not (0 or 1000 or 1500 or 2000 or 2500 or 3000)
                 || options.DirectionalTrackingStrength is < 0 or > 100)
                 throw new ArgumentOutOfRangeException(nameof(options));
+            var diagnosticBefore = diagnostics ? CaptureState() : null;
             ConfigureOutput(options);
             now = now.Kind == DateTimeKind.Local ? now.ToUniversalTime() :
                 DateTime.SpecifyKind(now, DateTimeKind.Utc);
@@ -241,13 +255,14 @@ internal sealed class SsbSignalDetector
                 return false;
             }
             return ProcessEdgeShape(aggregated, valid, frame.SpectrumData, firstCenter, spacing, mode, sensitivity, now,
-                previousAnalysis, options, diagnostics);
+                previousAnalysis, options, diagnostics, diagnosticBefore, frame, alignedHistory);
         }
     }
 
     private bool ProcessEdgeShape(double[] aggregated, bool[] valid, byte[] live, double firstCenter, double spacing,
             SsbMode mode, int sensitivity, DateTime now, DateTime? previousAnalysis,
-            SsbDetectorOptions options, bool diagnostics)
+            SsbDetectorOptions options, bool diagnostics, DiagnosticState? diagnosticBefore,
+            FtxSpectrumFrame frame, List<Sample> alignedHistory)
         {
             var availableMin = firstCenter - spacing / 2d;
             var availableMax = firstCenter + (aggregated.Length - 0.5) * spacing;
@@ -360,6 +375,68 @@ internal sealed class SsbSignalDetector
                             edge, low, high, shape, signalSnr, width * occupied, noise, scoreThreshold,
                             edgeContrast, gradient, ToDisplayLevel(SpectrumAt(smoothed, firstCenter, spacing, edge)),
                             asymmetry, occupied, trend, eligible);
+                        if (diagnostics)
+                        {
+                            var checks = new[]
+                            {
+                                new SsbDiagnosticMeasurement("EdgeContrastDb", edgeContrast, ">=", minProminence, edgeContrast >= minProminence),
+                                new SsbDiagnosticMeasurement("GradientDb", gradient, ">=", minProminence * 0.65, gradient >= minProminence * 0.65),
+                                new SsbDiagnosticMeasurement("SignalToNoiseDb", signalSnr, ">=", minSnr, signalSnr >= minSnr),
+                                new SsbDiagnosticMeasurement("AsymmetryScore", asymmetryScore, asymmetryEnabled ? ">=" : "disabled", requiredAsymmetryScore,
+                                    !asymmetryEnabled || asymmetryScore >= requiredAsymmetryScore),
+                                new SsbDiagnosticMeasurement("AsymmetryDb", asymmetry, asymmetryEnabled ? ">=" : "disabled", options.RequiredAsymmetryDb * (1 - sensitivity * 0.003),
+                                    !asymmetryEnabled || asymmetry >= options.RequiredAsymmetryDb * (1 - sensitivity * 0.003)),
+                                new SsbDiagnosticMeasurement("TrendDb", trend, ">=", -0.5 - sensitivity * 0.005, trend >= -0.5 - sensitivity * 0.005),
+                                new SsbDiagnosticMeasurement("OccupiedFraction", occupied, ">=", Settings.EdgeMinOccupiedFraction, occupied >= Settings.EdgeMinOccupiedFraction),
+                                new SsbDiagnosticMeasurement("OccupiedBandwidthHz", width * occupied, ">=", Settings.MinBandwidthHz, width * occupied >= Settings.MinBandwidthHz),
+                                new SsbDiagnosticMeasurement("LeakagePenalty", leakagePenalty, ">=", 0.5 - sensitivity * 0.001, leakagePenalty >= 0.5 - sensitivity * 0.001),
+                                new SsbDiagnosticMeasurement("MatchScore", shape, ">=", scoreThreshold, shape >= scoreThreshold)
+                            };
+                            var components = new Dictionary<string, double>
+                            {
+                                ["LevelScore"] = levelScore, ["EdgeScore"] = edgeScore, ["TrendScore"] = trendScore,
+                                ["ReturnScore"] = returnScore, ["AsymmetryScore"] = asymmetryScore,
+                                ["OccupiedScore"] = occupiedScore, ["LeakageScore"] = leakageScore,
+                                ["LeakagePenalty"] = leakagePenalty, ["OnsetScore"] = onsetScore,
+                                ["OppositeLeakRatio"] = oppositeLeakRatio, ["PreEdgeLeakRatio"] = preEdgeLeakRatio,
+                                ["TailLeakRatio"] = tailLeakRatio, ["NoiseDbFs"] = noise,
+                                ["EarlyDbFs"] = early, ["MiddleDbFs"] = middle, ["LateDbFs"] = late,
+                                ["TailDbFs"] = tail, ["MainMeanDbFs"] = mainMean,
+                                ["OppositeMeanDbFs"] = oppositeMean, ["PreEdgeMeanDbFs"] = preEdgeMean,
+                                ["MirrorRiseDb"] = mirrorRise, ["WidthHz"] = width, ["WidthFit"] = widthFit
+                            };
+                            var regions = new List<SsbAnalysisRegion>();
+                            void Region(string role, double from, double to, double orientation = 0)
+                            {
+                                var sign = orientation == 0 ? direction : orientation;
+                                var a = edge + sign * from;
+                                var b = edge + sign * to;
+                                regions.Add(new SsbAnalysisRegion(role, Math.Min(a, b), Math.Max(a, b)));
+                            }
+                            Region("Main", 0, width);
+                            Region("Early", 0, Math.Min(700, width));
+                            Region("Middle", middleStart, middleEnd);
+                            Region("Late", lateStart, width);
+                            Region("TailPenalty", width, width + 600);
+                            Region("OppositePenalty", 300, 3000, -direction);
+                            Region("PreEdgePenalty", -420, -80);
+                            Region("EdgeInside", 80, 480);
+                            Region("EdgeOutside", -420, -80);
+                            Region("MirrorInside", 80, 480, -direction);
+                            Region("MirrorOutside", -420, -80, -direction);
+                            foreach (var scale in new[] { 100d, 200d, 400d })
+                            {
+                                Region("GradientInside" + scale, 0, scale);
+                                Region("GradientOutside" + scale, -scale, 0);
+                            }
+                            Region("LocalNoise", -radiusHz, radiusHz, 1);
+                            best = best with { Diagnostics = new SsbCandidateDiagnostics(edge, mode, shape, components,
+                                Array.AsReadOnly(checks), regions.AsReadOnly())
+                            {
+                                Status = eligible ? SsbCandidateStatus.NotLocalMaximum : SsbCandidateStatus.ClassificationRejected,
+                                Reason = eligible ? "NotLocalMaximum" : string.Join(", ", checks.Where(c => !c.Passed).Select(c => c.Name))
+                            }};
+                        }
                     }
                 }
                 candidates.Add(best with { Eligible = bestEligible });
@@ -418,6 +495,17 @@ internal sealed class SsbSignalDetector
                     && (i == candidates.Count - 1 || candidates[i].Shape >= candidates[i + 1].Shape))
                     maxima.Add(i);
             maxima.Sort((a, b) => candidates[b].Shape.CompareTo(candidates[a].Shape));
+            if (diagnostics)
+                foreach (var index in maxima)
+                {
+                    var candidate = candidates[index];
+                    candidates[index] = candidate with { Diagnostics = candidate.Diagnostics! with
+                    {
+                        BeforeSelection = true,
+                        Status = candidate.Eligible ? SsbCandidateStatus.StabilizationBlocked : SsbCandidateStatus.ClassificationRejected,
+                        Reason = candidate.Eligible ? "AwaitingTrackUpdate" : candidate.Diagnostics!.Reason
+                    }};
+                }
 
             var selected = new List<int>();
             foreach (var index in maxima)
@@ -437,8 +525,28 @@ internal sealed class SsbSignalDetector
                     var sameMainRegion = overlapRatio >= 0.65
                         && edgeDistance <= smallerBand * 0.65
                         && candidate.Shape < stronger.Shape * 0.7;
-                    return sameMainRegion || (edgeDistance <= Math.Max(600, options.SmoothingHz * 3)
+                    var conflict = sameMainRegion || (edgeDistance <= Math.Max(600, options.SmoothingHz * 3)
                         && overlapRatio >= 0.55);
+                    if (diagnostics && conflict)
+                    {
+                        var conflictMetrics = new Dictionary<string, double>
+                        {
+                            ["EdgeDistanceHz"] = edgeDistance, ["OverlapRatio"] = overlapRatio,
+                            ["SmallerBandHz"] = smallerBand, ["StrongerScore"] = stronger.Shape,
+                            ["MaximumEdgeDistanceHz"] = sameMainRegion ? smallerBand * 0.65 : Math.Max(600, options.SmoothingHz * 3),
+                            ["MinimumOverlapRatio"] = sameMainRegion ? 0.65 : 0.55
+                        };
+                        if (sameMainRegion)
+                            conflictMetrics["MaximumWeakerScore"] = stronger.Shape * 0.7;
+                        candidates[index] = candidate with { Diagnostics = candidate.Diagnostics! with
+                        {
+                            Status = SsbCandidateStatus.NmsRejected,
+                            Reason = sameMainRegion ? "SameMainRegion" : "NearbyOverlappingEdge",
+                            ConflictHz = stronger.EdgeFrequency,
+                            ConflictMetrics = conflictMetrics
+                        }};
+                    }
+                    return conflict;
                 });
                 if (!duplicate)
                     selected.Add(index);
@@ -455,6 +563,18 @@ internal sealed class SsbSignalDetector
                 var kept = SelectBySeparation(ranked, separation);
                 suppressed.UnionWith(selected.Except(kept));
                 selected = kept;
+                if (diagnostics)
+                    foreach (var index in suppressed)
+                    {
+                        var candidate = candidates[index];
+                        candidates[index] = candidate with { Diagnostics = candidate.Diagnostics! with
+                        {
+                            Status = SsbCandidateStatus.NmsRejected, Reason = "MinimumSeparation",
+                            ConflictMetrics = new Dictionary<string, double> { ["MinimumSeparationHz"] = separation },
+                            ConflictHz = candidates[kept.First(k =>
+                                Math.Abs(candidates[k].EdgeFrequency - candidate.EdgeFrequency) < separation)].EdgeFrequency
+                        }};
+                    }
             }
 
             if (directionalTracking)
@@ -523,6 +643,16 @@ internal sealed class SsbSignalDetector
             foreach (var index in selected)
             {
                 var candidate = candidates[index];
+                void Observe(SsbCandidateStatus status, string reason, SsbDetection? before = null,
+                    SsbDetection? after = null, SsbEdgeConfirmation? confirmation = null)
+                {
+                    if (diagnostics)
+                        candidates[index] = candidates[index] with { Diagnostics = candidate.Diagnostics! with
+                        {
+                            Status = status, Reason = reason, TrackBefore = before,
+                            TrackAfter = after, Confirmation = confirmation
+                        }};
+                }
                 var estimatedCarrier = candidate.EdgeFrequency;
                 var carrier = OutputFrequency(estimatedCarrier, mode);
                 var recoveryTrack = -1;
@@ -562,6 +692,19 @@ internal sealed class SsbSignalDetector
                         matchedTracks.Add(recoveryTrack);
                         trackingDiagnostics.Add(new SsbTrackDiagnostic(previous.EstimatedFrequencyHz,
                             SsbTrackingReason.AwaitingConfirmations));
+                        Observe(SsbCandidateStatus.StabilizationBlocked, "RelocationAwaitingConfirmations",
+                            previous, _detections[recoveryTrack], confirmation);
+                        if (diagnostics)
+                            candidates[index] = candidates[index] with { Diagnostics = candidates[index].Diagnostics! with
+                            {
+                                StabilizationMeasurements = Array.AsReadOnly(new[]
+                                {
+                                    new SsbDiagnosticMeasurement("RelocationConfirmations", confirmation.Count, ">=",
+                                        Settings.RelocationConfirmations, confirmation.Count >= Settings.RelocationConfirmations),
+                                    new SsbDiagnosticMeasurement("RelocationDurationSeconds", (now - confirmation.FirstUtc).TotalSeconds, ">=",
+                                        Settings.RelocationConfirmationDuration.TotalSeconds, now - confirmation.FirstUtc >= Settings.RelocationConfirmationDuration)
+                                })
+                            }};
                         continue;
                     }
 
@@ -582,6 +725,7 @@ internal sealed class SsbSignalDetector
                     };
                     matchedTracks.Add(recoveryTrack);
                     trackingDiagnostics.Add(new SsbTrackDiagnostic(estimatedCarrier, SsbTrackingReason.Relocation));
+                    Observe(SsbCandidateStatus.Accepted, "Relocation", previous, _detections[recoveryTrack]);
                     continue;
                 }
 
@@ -620,15 +764,26 @@ internal sealed class SsbSignalDetector
                     {
                         trackingDiagnostics.Add(new SsbTrackDiagnostic(
                             previous.EstimatedFrequencyHz, SsbTrackingReason.SameTransmission));
+                        Observe(SsbCandidateStatus.StabilizationBlocked, "EdgeRecoveryDelay", previous, previous);
                         continue;
                     }
                     bestTrack = -1;
                 }
                 if (bestTrack < 0)
                 {
-                    if (!HasLiveActivity(liveSmoothed, firstCenter, spacing, candidate.EdgeFrequency,
-                        direction, candidate.BandStart, candidate.BandEnd, minSnr))
+                    var activityMeasurements = diagnostics ? new List<SsbDiagnosticMeasurement>() : null;
+                    var hasActivity = HasLiveActivity(liveSmoothed, firstCenter, spacing, candidate.EdgeFrequency,
+                        direction, candidate.BandStart, candidate.BandEnd, minSnr, activityMeasurements);
+                    if (diagnostics)
+                        candidate = candidate with { Diagnostics = candidate.Diagnostics! with
+                        {
+                            LiveActivityMeasurements = activityMeasurements!.AsReadOnly()
+                        }};
+                    if (!hasActivity)
+                    {
+                        Observe(SsbCandidateStatus.StabilizationBlocked, "NoLiveActivity");
                         continue;
+                    }
                     int bestPending = -1;
                     double pendingDistance = double.PositiveInfinity;
                     for (int i = 0; i < _pendingEdges.Count; i++)
@@ -648,8 +803,9 @@ internal sealed class SsbSignalDetector
 
                     if (bestPending < 0)
                     {
-                        _pendingEdges.Add(new PendingEdgeCandidate(candidate, now, now, 1));
+                        _pendingEdges.Add(new PendingEdgeCandidate(candidate with { Diagnostics = null }, now, now, 1));
                         matchedPending.Add(_pendingEdges.Count - 1);
+                        Observe(SsbCandidateStatus.StabilizationBlocked, "NewTrackAwaitingConfirmation");
                     }
                     else
                     {
@@ -668,14 +824,18 @@ internal sealed class SsbSignalDetector
                             });
                             matchedTracks.Add(_detections.Count - 1);
                             _pendingEdges[bestPending] = pending with { Confirmations = 0 };
+                            Observe(SsbCandidateStatus.Accepted, "NewTrack", after: _detections[^1]);
                         }
                         else
+                        {
                             _pendingEdges[bestPending] = pending with
                             {
-                                Candidate = candidate,
+                                Candidate = candidate with { Diagnostics = null },
                                 LastDetectedUtc = now,
                                 Confirmations = pending.Confirmations + 1
                             };
+                            Observe(SsbCandidateStatus.StabilizationBlocked, "NewTrackAwaitingConfirmation");
+                        }
                     }
                 }
                 else
@@ -685,6 +845,7 @@ internal sealed class SsbSignalDetector
                         ? previous.EstimatedFrequencyHz : previous.FrequencyHz;
                     SsbEdgeConfirmation? confirmation = null;
                     var accept = true;
+                    var blockedReason = "";
                     if (directionalTracking
                         && (estimatedCarrier - previousEstimated) * direction > Settings.DirectionalDeadbandHz)
                     {
@@ -695,9 +856,22 @@ internal sealed class SsbSignalDetector
                                 firstCenter, spacing, fullExtent, firstCarrier, lastCarrier)
                             && oldCandidate.HasValue
                             && Math.Abs(oldCandidate.Value.EdgeFrequency - previousEstimated) <= Settings.RasterHz;
+                        if (diagnostics && oldAvailable)
+                            candidate = candidate with { Diagnostics = candidate.Diagnostics! with
+                            {
+                                PreviousEdgeEligible = oldCandidate!.Value.Eligible,
+                                PreviousEdgeScore = oldCandidate.Value.Shape,
+                                StabilizationMeasurements = Array.AsReadOnly(new[]
+                                {
+                                    new SsbDiagnosticMeasurement("QualityAdvantage", candidate.Shape, oldCandidate.Value.Eligible ? ">=" : "bypassed (old edge ineligible)",
+                                        oldCandidate.Value.Shape + DirectionalScoreImprovement(options.DirectionalTrackingStrength),
+                                        !oldCandidate.Value.Eligible || candidate.Shape >= oldCandidate.Value.Shape + DirectionalScoreImprovement(options.DirectionalTrackingStrength))
+                                })
+                            }};
                         if (!oldAvailable)
                         {
                             accept = false;
+                            blockedReason = "NoData";
                             trackingDiagnostics.Add(new SsbTrackDiagnostic(previousEstimated, SsbTrackingReason.NoData));
                         }
                         else if (HasDirectionalEvidence(true, oldCandidate!.Value.Eligible,
@@ -712,8 +886,22 @@ internal sealed class SsbSignalDetector
                             accept = confirmation.Count >= DirectionalConfirmations(options.DirectionalTrackingStrength)
                                 && now - confirmation.FirstUtc >= TimeSpan.FromSeconds(
                                     options.HistorySeconds * Settings.DirectionalHistoryFraction);
+                            if (diagnostics)
+                                candidate = candidate with { Diagnostics = candidate.Diagnostics! with
+                                {
+                                    StabilizationMeasurements = Array.AsReadOnly(candidate.Diagnostics!.StabilizationMeasurements!.Concat(new[]
+                                    {
+                                        new SsbDiagnosticMeasurement("DirectionalConfirmations", confirmation.Count, ">=",
+                                            DirectionalConfirmations(options.DirectionalTrackingStrength),
+                                            confirmation.Count >= DirectionalConfirmations(options.DirectionalTrackingStrength)),
+                                        new SsbDiagnosticMeasurement("DirectionalDurationSeconds", (now - confirmation.FirstUtc).TotalSeconds, ">=",
+                                            options.HistorySeconds * Settings.DirectionalHistoryFraction,
+                                            now - confirmation.FirstUtc >= TimeSpan.FromSeconds(options.HistorySeconds * Settings.DirectionalHistoryFraction))
+                                    }).ToArray())
+                                }};
                             if (!accept)
                             {
+                                blockedReason = "DirectionalHysteresisAwaitingConfirmations";
                                 trackingDiagnostics.Add(new SsbTrackDiagnostic(previousEstimated,
                                     SsbTrackingReason.DirectionalHysteresis));
                                 trackingDiagnostics.Add(new SsbTrackDiagnostic(previousEstimated,
@@ -723,6 +911,7 @@ internal sealed class SsbSignalDetector
                         else
                         {
                             accept = false;
+                            blockedReason = "InsufficientQualityAdvantage";
                             trackingDiagnostics.Add(new SsbTrackDiagnostic(previousEstimated,
                                 SsbTrackingReason.DirectionalHysteresis));
                             trackingDiagnostics.Add(new SsbTrackDiagnostic(previousEstimated,
@@ -737,6 +926,8 @@ internal sealed class SsbSignalDetector
                             EdgeConfirmation = confirmation
                         };
                         matchedTracks.Add(bestTrack);
+                        Observe(SsbCandidateStatus.StabilizationBlocked, blockedReason,
+                            previous, _detections[bestTrack], confirmation);
                         continue;
                     }
                     var estimated = previousEstimated * 0.85 + estimatedCarrier * 0.15;
@@ -759,6 +950,7 @@ internal sealed class SsbSignalDetector
                     if (directionalTracking)
                         trackingDiagnostics.Add(new SsbTrackDiagnostic(estimated,
                             SsbTrackingReason.SameTransmission));
+                    Observe(SsbCandidateStatus.Accepted, "SameTransmission", previous, _detections[bestTrack], confirmation);
                 }
             }
             _pendingEdges.RemoveAll(p => p.Confirmations == 0);
@@ -786,7 +978,38 @@ internal sealed class SsbSignalDetector
             }
             SuppressTracks(options);
             if (diagnostics && _profile is not null)
-                _profile = _profile with { Tracking = Array.AsReadOnly(trackingDiagnostics.ToArray()) };
+            {
+                var observations = candidates.Select(c => c.Diagnostics!).ToArray();
+                for (int i = 0; i < observations.Length; i++)
+                {
+                    var observation = observations[i];
+                    if (observation.TrackAfter is { } after)
+                    {
+                        var held = _detections.FirstOrDefault(d => d.FirstDetectedUtc == after.FirstDetectedUtc
+                            && d.EstimatedFrequencyHz == after.EstimatedFrequencyHz);
+                        observations[i] = observation with { TrackAfter = held };
+                        if (held is null && observation.Status == SsbCandidateStatus.Accepted)
+                            observations[i] = observations[i] with
+                            {
+                                Status = SsbCandidateStatus.NmsRejected, Reason = "TrackMinimumSeparation",
+                                ConflictMetrics = new Dictionary<string, double> { ["MinimumSeparationHz"] = MinimumSeparation(options) },
+                                ConflictHz = _detections.FirstOrDefault(d =>
+                                    Math.Abs(d.EstimatedFrequencyHz - after.EstimatedFrequencyHz) < MinimumSeparation(options))?.EstimatedFrequencyHz
+                            };
+                    }
+                }
+                var snapshot = new SsbDiagnosticSnapshot(1, SsbDiagnosticExport.ApplicationVersion, now, mode,
+                    sensitivity, options, frame with { SpectrumData = _history[^1].Data },
+                    firstCenter, spacing, Array.AsReadOnly(alignedHistory.Select(ToDiagnosticSample).ToArray()),
+                    Array.AsReadOnly(liveDb), Array.AsReadOnly(aggregated), Array.AsReadOnly(smoothed),
+                    Array.AsReadOnly(liveSmoothed), Array.AsReadOnly(valid), Array.AsReadOnly(observations),
+                    diagnosticBefore!, CaptureState())
+                {
+                    ScoreCurve = _profile.Points,
+                    TrackingEvents = Array.AsReadOnly(trackingDiagnostics.ToArray())
+                };
+                _profile = _profile with { Tracking = Array.AsReadOnly(trackingDiagnostics.ToArray()), Snapshot = snapshot };
+            }
             return candidates.Count > 0;
         }
 
@@ -869,7 +1092,8 @@ internal sealed class SsbSignalDetector
         }
 
         private static bool HasLiveActivity(double[] live, double firstCenter, double spacing,
-            double edge, double direction, double bandStart, double bandEnd, double minSnr)
+                double edge, double direction, double bandStart, double bandEnd, double minSnr,
+                List<SsbDiagnosticMeasurement>? measurements = null)
         {
             var lo = Math.Max(0, (int)Math.Ceiling((edge - Settings.LocalNoiseRadiusHz - firstCenter) / spacing));
             var hi = Math.Min(live.Length - 1, (int)Math.Floor((edge + Settings.LocalNoiseRadiusHz - firstCenter) / spacing));
@@ -880,8 +1104,15 @@ internal sealed class SsbSignalDetector
             Array.Sort(noiseSamples);
             var noise = noiseSamples[(noiseSamples.Length - 1) / Settings.NoisePercentileDivisor];
             var width = bandEnd - bandStart;
-            return MeanOriented(live, firstCenter, spacing, edge, direction, 0, width) - noise >= Math.Max(2, minSnr * 0.65)
-                && OccupiedFraction(live, firstCenter, spacing, edge, direction, width, noise + 2) >= 0.12;
+            var snr = MeanOriented(live, firstCenter, spacing, edge, direction, 0, width) - noise;
+            var threshold = Math.Max(2, minSnr * 0.65);
+            var passed = snr >= threshold;
+            measurements?.Add(new SsbDiagnosticMeasurement("LiveSignalToNoiseDb", snr, ">=", threshold, passed));
+            if (!passed)
+                return false;
+            var occupied = OccupiedFraction(live, firstCenter, spacing, edge, direction, width, noise + 2);
+            measurements?.Add(new SsbDiagnosticMeasurement("LiveOccupiedFraction", occupied, ">=", 0.12, occupied >= 0.12));
+            return occupied >= 0.12;
         }
 
         private static double[] SmoothSpectrum(double[] spectrum, double spacing, double widthHz)
@@ -1076,6 +1307,39 @@ internal sealed class SsbSignalDetector
     internal SsbDiagnosticProfile? GetProfile()
     {
         lock (_gate) return _profile;
+    }
+
+    private static SsbDiagnosticSample ToDiagnosticSample(Sample sample) =>
+        new(sample.Time, sample.Data, sample.Valid, sample.Center, sample.Rate, sample.Fft, sample.Bins);
+
+    private DiagnosticState CaptureState() => new(
+        Array.AsReadOnly(_history.Select(ToDiagnosticSample).ToArray()),
+        Array.AsReadOnly(_detections.ToArray()), Array.AsReadOnly(_pendingEdges.ToArray()),
+        _configuration is { } geometry ? new DiagnosticGeometry(geometry.Stream, geometry.Rate, geometry.Fft, geometry.Bins) : null,
+        _mode, _lastTime, _lastSample, _lastAnalysis, _lastClassificationOptions, _lastSensitivity,
+        _needsReclassification, _frequencyRasterHz, _carrierOffsetHz, _directionalTrackingEnabled, _directionalTrackingStrength);
+
+    internal void RestoreDiagnosticState(DiagnosticState state)
+    {
+        lock (_gate)
+        {
+            Clear();
+            _history.AddRange(state.History.Select(s => new Sample(s.Time, s.Data, s.Valid, s.Center, s.Rate, s.Fft, s.Bins)));
+            _detections.AddRange(state.Tracks);
+            _pendingEdges.AddRange(state.Pending);
+            _configuration = state.Geometry is { } g ? (g.Stream, g.Rate, g.Fft, g.Bins) : null;
+            _mode = state.Mode;
+            _lastTime = state.LastTime;
+            _lastSample = state.LastSample;
+            _lastAnalysis = state.LastAnalysis;
+            _lastClassificationOptions = state.LastClassificationOptions;
+            _lastSensitivity = state.LastSensitivity;
+            _needsReclassification = state.NeedsReclassification;
+            _frequencyRasterHz = state.FrequencyRasterHz;
+            _carrierOffsetHz = state.CarrierOffsetHz;
+            _directionalTrackingEnabled = state.DirectionalTrackingEnabled;
+            _directionalTrackingStrength = state.DirectionalTrackingStrength;
+        }
     }
 
     /// <summary>Returns the nearest held detection, or null; no maximum distance is imposed.</summary>

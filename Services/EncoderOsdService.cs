@@ -82,6 +82,8 @@ internal sealed class EncoderOsdService : IDisposable
         _sdr.FrameReceived += OnSdrDetectionFrame;
         _sdr.RecordingFrameReceived += _ssbRecorder.Observe;
         _model.SsbCaptureRequested += OnSsbCaptureRequested;
+        _model.SsbSnapshotExportRequested += OnSsbSnapshotExportRequested;
+        _model.SsbDiagnosticFreezeRequested += OnSsbDiagnosticFreezeRequested;
         _ssbRecorder.StatusChanged += OnSsbCaptureStatusChanged;
         EncoderKeyboardStateTracker.EscapePressed += OnEscapePressed;
         EncoderKeyboardStateTracker.TuningOsdShortcutPressed += OnTuningOsdShortcutPressed;
@@ -277,6 +279,7 @@ internal sealed class EncoderOsdService : IDisposable
                 _window.SetRfPassbandBoundaryLinesEnabled(_model.RfPassbandBoundaryLinesEnabled);
                 _window.SetRfPassbandColorScheme(_model.RfPassbandColorScheme);
                 _window.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
+                _window.SetSsbDiagnosticLayers(_model.SdrSsbLayers.Layers);
                 Trace.TraceInformation("Encoder OSD window and spectrum component created.");
             }
             var resizeToContent = !_window.IsVisible || _lastContent is null
@@ -468,6 +471,7 @@ internal sealed class EncoderOsdService : IDisposable
                 _window.SetRfPassbandBoundaryLinesEnabled(_model.RfPassbandBoundaryLinesEnabled);
                 _window.SetRfPassbandColorScheme(_model.RfPassbandColorScheme);
                 _window.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
+                _window.SetSsbDiagnosticLayers(_model.SdrSsbLayers.Layers);
             }
             _transmitFrameVisible = true;
             _window.ShowTransmitFrame(_model, _transmitPeak.GetValue(_transmitStartTimestamp, _model.TransmitPeakHoldMilliseconds));
@@ -691,6 +695,12 @@ internal sealed class EncoderOsdService : IDisposable
 
         if (e.PropertyName == nameof(MainViewModel.RfPassbandHighlightIntensity))
             _window?.SetRfPassbandHighlightIntensity(_model.RfPassbandHighlightIntensity);
+
+        if (e.PropertyName == nameof(MainViewModel.SdrSsbLayers))
+        {
+            _window?.SetSsbDiagnosticLayers(_model.SdrSsbLayers.Layers);
+            EnqueueRfPresentation();
+        }
 
         if (e.PropertyName == nameof(MainViewModel.RfPassbandBoundaryLinesEnabled))
             _window?.SetRfPassbandBoundaryLinesEnabled(_model.RfPassbandBoundaryLinesEnabled);
@@ -977,6 +987,7 @@ internal sealed class EncoderOsdService : IDisposable
             _model.SdrSsbDirectionalTrackingEnabled, _model.SdrSsbDirectionalTrackingStrength),
             _model.SdrSsbDiagnosticsEnabled);
         _window?.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
+        _window?.SetSsbDiagnosticLayers(_model.SdrSsbLayers.Layers);
     }
 
     internal IReadOnlyList<SsbDetection> GetSsbDetections() => _ssbDetector.GetSnapshot();
@@ -1019,6 +1030,44 @@ internal sealed class EncoderOsdService : IDisposable
         _model.SetSsbCaptureStatus(_ssbRecorder.Start(path)
             ? "Trwa 15-sekundowy zapis widma."
             : "Nie można zapisać widma: zapis jest już aktywny.");
+    }
+
+    private void OnSsbDiagnosticFreezeRequested()
+    {
+        if (_model.SdrSsbDiagnosticFrozen)
+        {
+            _window?.ResumeSsbDiagnostics();
+            _model.SdrSsbDiagnosticFrozen = false;
+            EnqueueRfPresentation();
+        }
+        else if (_window?.FreezeSsbDiagnostics() == true)
+            _model.SdrSsbDiagnosticFrozen = true;
+        else
+            _model.SetSsbCaptureStatus(LanguageService.IsEnglish
+                ? "No diagnostic snapshot. Enable SSB diagnostics and wait for an analysis."
+                : "Brak migawki diagnostycznej. Włącz diagnostykę SSB i poczekaj na analizę.");
+    }
+
+    private async void OnSsbSnapshotExportRequested(string path)
+    {
+        var snapshot = _window?.GetSsbDiagnosticSnapshot();
+        if (snapshot is null)
+        {
+            _model.SetSsbCaptureStatus(LanguageService.IsEnglish
+                ? "No diagnostic snapshot to export." : "Brak migawki diagnostycznej do eksportu.");
+            return;
+        }
+        try
+        {
+            await System.Threading.Tasks.Task.Run(() => SsbDiagnosticExport.SaveAsync(path, snapshot));
+            _model.SetSsbCaptureStatus(LanguageService.IsEnglish ? "Diagnostic snapshot exported." : "Wyeksportowano migawkę diagnostyczną.");
+        }
+        catch (Exception exception) when (exception is System.IO.IOException or UnauthorizedAccessException
+            or System.Text.Json.JsonException or NotSupportedException or ArgumentException or System.Security.SecurityException)
+        {
+            Trace.TraceError($"SSB diagnostic snapshot export failed: {exception}");
+            _model.SetSsbCaptureStatus((LanguageService.IsEnglish ? "Snapshot export failed: " : "Błąd eksportu migawki: ") + exception.Message);
+        }
     }
 
     private void OnSsbCaptureStatusChanged(string status) =>
@@ -1380,6 +1429,8 @@ internal sealed class EncoderOsdService : IDisposable
         _sdr.FrameReceived -= OnSdrDetectionFrame;
         _sdr.RecordingFrameReceived -= _ssbRecorder.Observe;
         _model.SsbCaptureRequested -= OnSsbCaptureRequested;
+        _model.SsbSnapshotExportRequested -= OnSsbSnapshotExportRequested;
+        _model.SsbDiagnosticFreezeRequested -= OnSsbDiagnosticFreezeRequested;
         _ssbRecorder.StatusChanged -= OnSsbCaptureStatusChanged;
         _idleTimer.Stop();
         _shortcutHoldTimer.Stop();

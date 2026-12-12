@@ -1,0 +1,43 @@
+using System;
+using System.Runtime.CompilerServices;
+using CommunityToolkit.Mvvm.ComponentModel;
+using FTX1Control.Services;
+
+namespace FTX1Control.ViewModels;
+
+public sealed class SsbDiagnosticLayersViewModel : ObservableObject
+{
+    public SsbDiagnosticLayers Layers { get; private set; } = new();
+    internal event Action? Changed;
+
+    internal void Load(SsbDiagnosticLayers layers)
+    {
+        Layers = layers;
+        OnPropertyChanged(string.Empty);
+    }
+
+    private void Set(SsbDiagnosticLayers layers, [CallerMemberName] string? name = null)
+    {
+        if (Layers == layers)
+            return;
+        Layers = layers;
+        OnPropertyChanged(name);
+        Changed?.Invoke();
+    }
+
+    public bool LiveFft { get => Layers.LiveFft; set => Set(Layers with { LiveFft = value }); }
+    public bool Aggregated { get => Layers.Aggregated; set => Set(Layers with { Aggregated = value }); }
+    public bool Smoothed { get => Layers.Smoothed; set => Set(Layers with { Smoothed = value }); }
+    public bool MatchScore { get => Layers.MatchScore; set => Set(Layers with { MatchScore = value }); }
+    public bool Leakage { get => Layers.Leakage; set => Set(Layers with { Leakage = value }); }
+    public bool EdgeScore { get => Layers.EdgeScore; set => Set(Layers with { EdgeScore = value }); }
+    public bool Accepted { get => Layers.Accepted; set => Set(Layers with { Accepted = value }); }
+    public bool BeforeSelection { get => Layers.BeforeSelection; set => Set(Layers with { BeforeSelection = value }); }
+    public bool ClassificationRejected { get => Layers.ClassificationRejected; set => Set(Layers with { ClassificationRejected = value }); }
+    public bool NmsRejected { get => Layers.NmsRejected; set => Set(Layers with { NmsRejected = value }); }
+    public bool StabilizationBlocked { get => Layers.StabilizationBlocked; set => Set(Layers with { StabilizationBlocked = value }); }
+    public bool Tracks { get => Layers.Tracks; set => Set(Layers with { Tracks = value }); }
+    public bool Regions { get => Layers.Regions; set => Set(Layers with { Regions = value }); }
+    public bool Tooltip { get => Layers.Tooltip; set => Set(Layers with { Tooltip = value }); }
+    public bool Legend { get => Layers.Legend; set => Set(Layers with { Legend = value }); }
+}

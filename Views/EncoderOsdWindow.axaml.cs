@@ -20,6 +20,8 @@ internal sealed partial class EncoderOsdWindow : Window
     private const double TransmitFrameHeight = 280;
     private const double RfSectionHeight = 140;
     private const double SsbDiagnosticsHeight = 55;
+    private bool _ssbDiagnosticFrozen;
+    private bool _ssbDiagnosticLegend;
     private bool _ssbDiagnosticsEnabled;
     private const double HorizontalChromeWidth = 116;
     private const double InitialValueReserve = 42;
@@ -380,7 +382,8 @@ internal sealed partial class EncoderOsdWindow : Window
     private void UpdateTuningGeometry()
     {
         var rfHeight = RfSpectrumBorder.IsVisible ? RfSectionHeight : 0;
-        var diagnosticsHeight = RfSpectrumBorder.IsVisible && _ssbDiagnosticsEnabled ? SsbDiagnosticsHeight : 0;
+        var diagnosticsHeight = RfSpectrumBorder.IsVisible && _ssbDiagnosticsEnabled
+            ? SsbDiagnosticsHeight + (_ssbDiagnosticFrozen ? 65 : 0) + (_ssbDiagnosticLegend ? 30 : 0) : 0;
         SsbDiagnostics.IsVisible = diagnosticsHeight > 0;
         TuningContent.RowDefinitions[2].Height = new GridLength(diagnosticsHeight);
         var rowHeight = new GridLength(rfHeight);
@@ -418,6 +421,31 @@ internal sealed partial class EncoderOsdWindow : Window
 
     internal void UpdateSsbDiagnostics(SsbDiagnosticProfile? profile, long centerHz, int widthHz) =>
         SsbDiagnostics.Update(RfSpectrum.HasRenderedViewport(centerHz, widthHz) ? profile : null, centerHz, widthHz);
+
+    internal void SetSsbDiagnosticLayers(SsbDiagnosticLayers layers)
+    {
+        SsbDiagnostics.SetLayers(layers);
+        _ssbDiagnosticLegend = layers.Legend;
+        UpdateTuningGeometry();
+    }
+
+    internal bool FreezeSsbDiagnostics()
+    {
+        if (!SsbDiagnostics.Freeze())
+            return false;
+        _ssbDiagnosticFrozen = true;
+        UpdateTuningGeometry();
+        return true;
+    }
+
+    internal void ResumeSsbDiagnostics()
+    {
+        SsbDiagnostics.Resume();
+        _ssbDiagnosticFrozen = false;
+        UpdateTuningGeometry();
+    }
+
+    internal SsbDiagnosticSnapshot? GetSsbDiagnosticSnapshot() => SsbDiagnostics.ExportSnapshot;
 
     internal void SetRfPassbandHighlightIntensity(int intensity) =>
         RfSpectrum.SetPassbandHighlightIntensity(intensity);

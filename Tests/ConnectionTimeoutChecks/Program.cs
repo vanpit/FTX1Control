@@ -114,6 +114,94 @@ if (args.Contains("--ssb-chart-only"))
             "The rejected maximum is missing or misaligned.");
         Assert(Enumerable.Range(10, 196).Any(x => ColorNear(x, 32, (r, g, b) => r > 180 && g > 90 && b < 80)),
             "The shape acceptance threshold is missing.");
+        var detectorType = assembly.GetType("FTX1Control.Services.SsbSignalDetector")!;
+        var frameType = assembly.GetType("FTX1Control.Services.FtxSpectrumFrame")!;
+        var modeType = assembly.GetType("FTX1Control.Services.SsbMode")!;
+        var optionsType = assembly.GetType("FTX1Control.Services.SsbDetectorOptions")!;
+        var detector = Activator.CreateInstance(detectorType, nonPublic: true)!;
+        var options = optionsType.GetConstructors().Single().Invoke(
+            optionsType.GetConstructors().Single().GetParameters().Select(p => p.DefaultValue).ToArray());
+        var now = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        for (int tick = 0; tick <= 20; tick++)
+        {
+            var data = new byte[2048];
+            for (int i = 0; i < data.Length; i++)
+            {
+                var frequency = 14_200_000 + (i - 1024) * 48000d / 2048;
+                var offset = frequency - 14_198_200;
+                var db = offset >= 0 && offset <= 3000 ? -94 - offset / 500 : -120;
+                data[i] = (byte)Math.Round((db + 160) * 255 / 128);
+            }
+            var frame = Activator.CreateInstance(frameType, new object[]
+                { (ushort)1, (ushort)1, (uint)tick, 1u, 0ul, 14_200_000ul, 48000u, (ushort)2048, data, true })!;
+            detectorType.GetMethod("Process", PrivateInstance)!.Invoke(detector,
+                new object[] { frame, Enum.Parse(modeType, "Usb"), 50, now.AddMilliseconds(tick * 250), options, true });
+        }
+        var richProfile = detectorType.GetMethod("GetProfile", PrivateInstance)!.Invoke(detector, null)!;
+        graphType.GetMethod("Update", PrivateInstance)!.Invoke(control, new object[] { richProfile, 14_200_000d, 10_000d });
+        graphType.GetMethod("SetLayers", PrivateInstance)!.Invoke(control, new object[]
+        {
+            new SsbDiagnosticLayers { LiveFft = true, Aggregated = true, Smoothed = true, Leakage = true,
+                EdgeScore = true, BeforeSelection = true, StabilizationBlocked = true,
+                Tracks = true, Regions = true, Tooltip = true, Legend = true }
+        });
+        Assert((bool)graphType.GetMethod("Freeze", PrivateInstance)!.Invoke(control, null)!,
+            "A complete diagnostic graph could not be frozen.");
+        window.Height = 150;
+        window.UpdateLayout();
+        var frozen = graphType.GetProperty("ExportSnapshot", PrivateInstance)!.GetValue(control)!;
+        Assert((bool)frozen.GetType().GetProperty("PresentationFrozen")!.GetValue(frozen)!
+            && (double)frozen.GetType().GetProperty("ViewportCenterHz")!.GetValue(frozen)! == 14_200_000
+            && (double)frozen.GetType().GetProperty("ViewportWidthHz")!.GetValue(frozen)! == 10_000,
+            "Frozen export lost the diagnostic viewport.");
+        graphType.GetMethod("Update", PrivateInstance)!.Invoke(control, new object?[] { null, 14_210_000d, 4000d });
+        var stillFrozen = graphType.GetProperty("ExportSnapshot", PrivateInstance)!.GetValue(control)!;
+        Assert(stillFrozen.GetType().GetProperty("AnalysisUtc")!.GetValue(stillFrozen)!.Equals(
+            frozen.GetType().GetProperty("AnalysisUtc")!.GetValue(frozen))
+            && (double)stillFrozen.GetType().GetProperty("ViewportCenterHz")!.GetValue(stillFrozen)! == 14_200_000,
+            "Live RF updates replaced frozen diagnostic data.");
+        var richPoints = (System.Collections.IEnumerable)profileType.GetProperty("Points")!.GetValue(richProfile)!;
+        var acceptedPoint = richPoints.Cast<object>().First(p => (bool)pointType.GetProperty("Accepted")!.GetValue(p)!);
+        var hz = (long)pointType.GetProperty("FrequencyHz")!.GetValue(acceptedPoint)!;
+        var score = (double)pointType.GetProperty("Shape")!.GetValue(acceptedPoint)!;
+        var plotHeight = control.Bounds.Height - 95;
+        var hoverPosition = new Point(8 + (control.Bounds.Width - 16) * (0.5 + (hz - 14_200_000d) / 10_000),
+            Math.Max(1, (1 - Math.Clamp(score, 0, 1)) * (plotHeight - 1)));
+        window.MouseMove(control.TranslatePoint(hoverPosition, window)!.Value);
+        Dispatcher.UIThread.RunJobs();
+        var tip = ToolTip.GetTip(control) as string;
+        Assert(tip is not null && tip.Contains("EdgeContrastDb")
+            && (tip.Contains("Track", StringComparison.OrdinalIgnoreCase) || tip.Contains("Ślad", StringComparison.Ordinal)),
+            $"Frozen candidate tooltip lost measured values or associated track information: {tip ?? "<null>"}; bounds={control.Bounds}; position={hoverPosition}");
+        using var layeredFrame = window.CaptureRenderedFrame()
+            ?? throw new InvalidOperationException("Frozen diagnostic layers did not render.");
+        graphType.GetMethod("SetLayers", PrivateInstance)!.Invoke(control,
+            new object[] { new SsbDiagnosticLayers { LiveFft = true, MatchScore = false, Tooltip = true,
+                Accepted = false, ClassificationRejected = false, NmsRejected = false } });
+        Assert(graphType.GetProperty("ExportSnapshot", PrivateInstance)!.GetValue(control) is not null,
+            "Toggling layers discarded the frozen snapshot.");
+        using var fftOnly = window.CaptureRenderedFrame()!;
+        using var fftBitmap = new WriteableBitmap(fftOnly.PixelSize, new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Premul);
+        using var fftBuffer = fftBitmap.Lock();
+        fftOnly.CopyPixels(fftBuffer);
+        var fftPixels = new byte[fftBuffer.RowBytes * fftOnly.PixelSize.Height];
+        Marshal.Copy(fftBuffer.Address, fftPixels, 0, fftPixels.Length);
+        var liveLevels = ((System.Collections.IEnumerable)frozen.GetType().GetProperty("LiveDbFs")!.GetValue(frozen)!)
+            .Cast<double>().ToArray();
+        var expectedFftY = (int)Math.Round((1 - (liveLevels[1024] + 140) / 100) * (control.Bounds.Height - 66));
+        var grayFft = false;
+        for (int y = expectedFftY - 2; y <= expectedFftY + 2; y++)
+            for (int x = 106; x <= 110; x++)
+            {
+                var p = y * fftBuffer.RowBytes + x * 4;
+                grayFft |= fftPixels[p] > 80 && Math.Abs(fftPixels[p] - fftPixels[p + 1]) < 8
+                    && Math.Abs(fftPixels[p + 1] - fftPixels[p + 2]) < 8;
+            }
+        Assert(grayFft, "The independent live FFT layer did not render actual dBFS at the RF-aligned frequency.");
+        graphType.GetMethod("Resume", PrivateInstance)!.Invoke(control, null);
+        graphType.GetMethod("Update", PrivateInstance)!.Invoke(control, new object?[] { null, 14_210_000d, 4000d });
+        Assert(graphType.GetProperty("ExportSnapshot", PrivateInstance)!.GetValue(control) is null,
+            "Resume did not return the graph to current live data.");
         Console.WriteLine("SSB diagnostic graph alignment, maxima and threshold checks passed.");
     }
     finally { window.Close(); }
@@ -7565,6 +7653,26 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrSsbMinimumSeparationHz == 2000
             && model.SdrSsbDiagnosticViewIndex == 1,
             "The moved SDR controls lost their two-way settings bindings.");
+        var layerChecks = sdr.GetVisualDescendants().OfType<CheckBox>()
+            .Where(c => Equals(c.Content, "Live FFT spectrum") || Equals(c.Content, "Diagnostic tooltip")).ToArray();
+        Assert(layerChecks.Length == 2 && layerChecks.All(c => c.IsChecked == false),
+            "New diagnostic layers were enabled by default.");
+        foreach (var check in layerChecks)
+            check.IsChecked = true;
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.SdrSsbLayers.LiveFft && model.SdrSsbLayers.Tooltip
+            && !model.SdrSsbLayers.Aggregated && !model.SdrSsbLayers.Legend,
+            "Diagnostic layer checkboxes were not independent or lost two-way bindings.");
+        using (var savedLayers = JsonDocument.Parse(File.ReadAllText(settingsPath)))
+        {
+            var layers = savedLayers.RootElement.GetProperty("SsbDiagnosticLayers");
+            Assert(layers.GetProperty("LiveFft").GetBoolean() && layers.GetProperty("Tooltip").GetBoolean()
+                && !layers.GetProperty("Aggregated").GetBoolean(), "Diagnostic layer settings were not saved.");
+        }
+        var layerSettings = storeType.GetMethod("Load")!.Invoke(store, null)!;
+        var restoredLayers = (SsbDiagnosticLayers)layerSettings.GetType().GetProperty("SsbDiagnosticLayers")!.GetValue(layerSettings)!;
+        Assert(restoredLayers.LiveFft && restoredLayers.Tooltip && !restoredLayers.Aggregated,
+            "Diagnostic layer visibility did not survive settings reload.");
         using (var saved = JsonDocument.Parse(File.ReadAllText(settingsPath)))
             Assert(saved.RootElement.GetProperty("SsbDetectionEnabled").GetBoolean()
                 && saved.RootElement.GetProperty("SsbDetectionSensitivity").GetInt32() == 72

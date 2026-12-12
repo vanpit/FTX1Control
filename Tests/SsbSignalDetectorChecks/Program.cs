@@ -9,6 +9,17 @@ using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Services;
 
+if (args.Length > 0 && args[0] == "--replay-snapshot")
+{
+    if (args.Length != 2)
+        return 2;
+    var snapshot = JsonSerializer.Deserialize<SsbDiagnosticSnapshot>(File.ReadAllText(args[1]), SsbDiagnosticExport.JsonOptions)
+        ?? throw new InvalidDataException("Empty diagnostic snapshot.");
+    VerifyDiagnosticReplay(snapshot);
+    Console.WriteLine($"PASS diagnostic snapshot replay at {snapshot.AnalysisUtc:O}");
+    return 0;
+}
+
 if (args.Length > 0 && args[0] == "--replay")
 {
     if (args.Length != 2)
@@ -35,7 +46,7 @@ if (args.Length > 0 && args[0] == "--replay")
 }
 
 if (args.Length > 0 && (args.Length != 1 || args[0] is not
-    ("--stabilization-only" or "--edge-only" or "--leakage-only" or "--symmetry-only")))
+    ("--stabilization-only" or "--edge-only" or "--leakage-only" or "--symmetry-only" or "--diagnostics-only")))
 {
     Console.Error.WriteLine("Usage: --replay <recording.json>");
     return 2;
@@ -1018,6 +1029,8 @@ var tests = new (string Name, Action Run)[]
     ("SSB leakage strengths", LeakageStrengths),
     ("recording and offline replay", RecordingRoundtrip),
     ("recording failure handling", RecordingFailures),
+    ("diagnostics observational snapshots", DiagnosticSnapshots),
+    ("diagnostics freeze and export", DiagnosticFreezeAndExport),
     ("benchmark", Benchmark)
 };
 int failures = 0;
@@ -1026,7 +1039,8 @@ foreach (var (name, run) in tests)
     if (args.Length == 1 && ((args[0] == "--stabilization-only" && !name.StartsWith("stabilization", StringComparison.Ordinal))
         || (args[0] == "--edge-only" && name != "edge and shape algorithm")
         || (args[0] == "--symmetry-only" && name is not ("edge and shape algorithm" or "symmetric LSB"))
-        || (args[0] == "--leakage-only" && name != "SSB leakage strengths")))
+        || (args[0] == "--leakage-only" && name != "SSB leakage strengths")
+        || (args[0] == "--diagnostics-only" && !name.StartsWith("diagnostics", StringComparison.Ordinal))))
         continue;
     try { run(); Console.WriteLine("PASS " + name); }
     catch (Exception e) { failures++; Console.Error.WriteLine("FAIL " + name + ": " + e); }
@@ -1412,6 +1426,148 @@ static void RecordingFailures()
         Require(status == "Przekroczono limit pamięci zapisu widma." && !File.Exists(path),
             "recording frame limit was not reported");
     }
+}
+
+static void VerifyDiagnosticReplay(SsbDiagnosticSnapshot snapshot)
+{
+    Require(snapshot.FormatVersion == 1, "unsupported diagnostic snapshot format");
+    var detector = new SsbSignalDetector();
+    detector.RestoreDiagnosticState(snapshot.Before);
+    Require(detector.Process(snapshot.Frame, snapshot.Mode, snapshot.Sensitivity, snapshot.AnalysisUtc,
+        snapshot.Options, diagnostics: true), "snapshot replay did not analyze");
+    var replay = detector.GetProfile()!.Snapshot!;
+    string Json<T>(T value) => JsonSerializer.Serialize(value, SsbDiagnosticExport.JsonOptions);
+    Require(Json(replay.After) == Json(snapshot.After), "replay tracking state differs");
+    Require(Json(replay.Candidates) == Json(snapshot.Candidates), "replay candidate decisions differ");
+    Require(replay.AggregatedDbFs.SequenceEqual(snapshot.AggregatedDbFs)
+        && replay.SmoothedDbFs.SequenceEqual(snapshot.SmoothedDbFs)
+        && replay.LiveDbFs.SequenceEqual(snapshot.LiveDbFs)
+        && replay.ScoreCurve.SequenceEqual(snapshot.ScoreCurve), "replay processing stages differ");
+}
+
+static void DiagnosticSnapshots()
+{
+    var statuses = new HashSet<SsbCandidateStatus>();
+    foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+    {
+        var enabled = new SsbSignalDetector();
+        var disabled = new SsbSignalDetector();
+        for (int t = 0; t <= 40; t++)
+        {
+            var options = EdgeOptions() with { MinimumSeparationHz = t < 24 ? 1000 : 3000 };
+            var frame = Frame(t,
+                new Signal(14_198_000 + (t >= 16 ? 300 : 0), mode, Level: 26, BandwidthHz: 2700),
+                new Signal(14_201_000, mode, Level: 14, BandwidthHz: 2500));
+            if (t >= 32)
+                frame = frame with { CenterFrequencyHz = 14_200_037 };
+            var now = Epoch().AddMilliseconds(t * 250);
+            var a = enabled.Process(frame, mode, 50, now, options, diagnostics: true);
+            var b = disabled.Process(frame, mode, 50, now, options, diagnostics: false);
+            Require(a == b && enabled.GetSnapshot().SequenceEqual(disabled.GetSnapshot()),
+                $"diagnostics changed detector results at {mode}/{t}");
+            Require(disabled.GetProfile() is null, "disabled diagnostics collected a profile");
+            if (enabled.GetProfile()?.Snapshot is not { } snapshot)
+                continue;
+            Require(snapshot.Candidates.Count == snapshot.ScoreCurve.Count
+                && snapshot.Valid.Count == frame.SpectrumData.Length
+                && snapshot.AlignedHistory[^1].Time == now, "snapshot contains mixed runs");
+            Require(snapshot.Frame.SequenceNumber == frame.SequenceNumber
+                && snapshot.FirstBinCenterHz == frame.FirstBinCenterHz
+                && snapshot.BinSpacingHz == frame.BinSpacingHz, "snapshot frequency metadata differs");
+            foreach (var candidate in snapshot.Candidates)
+            {
+                statuses.Add(candidate.Status);
+                var main = candidate.Regions.Single(r => r.Role == "Main");
+                var tail = candidate.Regions.Single(r => r.Role == "TailPenalty");
+                var opposite = candidate.Regions.Single(r => r.Role == "OppositePenalty");
+                var inside = candidate.Regions.Single(r => r.Role == "EdgeInside");
+                var outside = candidate.Regions.Single(r => r.Role == "EdgeOutside");
+                var sign = mode == SsbMode.Usb ? 1 : -1;
+                var width = candidate.Components["WidthHz"];
+                void Range(SsbAnalysisRegion region, double start, double end)
+                {
+                    var a = candidate.EdgeHz + sign * start;
+                    var b = candidate.EdgeHz + sign * end;
+                    Require(region.StartHz == Math.Min(a, b) && region.EndHz == Math.Max(a, b),
+                        $"incorrect {mode} {region.Role} analysis range");
+                }
+                Range(main, 0, width);
+                Range(tail, width, width + 600);
+                Range(opposite, -3000, -300);
+                Range(inside, 80, 480);
+                Range(outside, -420, -80);
+                var failures = candidate.Measurements.Where(m => !m.Passed).Select(m => m.Name).ToArray();
+                if (candidate.Status == SsbCandidateStatus.ClassificationRejected)
+                    Require(failures.Length > 0 && candidate.Reason == string.Join(", ", failures),
+                        "classification reason differs from evaluated thresholds");
+                if (candidate.Status == SsbCandidateStatus.NmsRejected)
+                    Require(candidate.ConflictHz is not null && candidate.ConflictHz != candidate.EdgeHz
+                        && candidate.Reason is "SameMainRegion" or "NearbyOverlappingEdge" or "MinimumSeparation" or "TrackMinimumSeparation",
+                        "NMS rejection has no real conflict");
+                if (candidate.Status == SsbCandidateStatus.StabilizationBlocked)
+                    Require(candidate.BeforeSelection && candidate.Reason.Length > 0
+                        && candidate.Reason != "AwaitingTrackUpdate", "blocked update lacks its exact reason");
+            }
+            if (t is 16 or 40)
+                VerifyDiagnosticReplay(snapshot);
+        }
+    }
+    var conflicts = new SsbSignalDetector();
+    for (int t = 0; t <= 20; t++)
+    {
+        conflicts.Process(Frame(t, new Signal(14_198_000, SsbMode.Usb, Level: 26,
+            BandwidthHz: 3500, Irregular: true)), SsbMode.Usb, 100, Epoch().AddMilliseconds(t * 250),
+            EdgeOptions() with { SmoothingHz = 50, MinimumEdgeProminenceDb = 0.5,
+                RequiredAsymmetryDb = 0, LeakageTolerancePercent = 100 }, diagnostics: true);
+        if (conflicts.GetProfile()?.Snapshot is { } snapshot)
+            foreach (var candidate in snapshot.Candidates.Where(c => c.Status == SsbCandidateStatus.NmsRejected))
+            {
+                statuses.Add(candidate.Status);
+                Require(candidate.ConflictHz is not null && snapshot.Candidates.Any(c => c.EdgeHz == candidate.ConflictHz),
+                    "conflict does not point to an evaluated candidate");
+            }
+    }
+    Require(statuses.Contains(SsbCandidateStatus.Accepted)
+        && statuses.Contains(SsbCandidateStatus.ClassificationRejected)
+        && statuses.Contains(SsbCandidateStatus.StabilizationBlocked)
+        && statuses.Contains(SsbCandidateStatus.NmsRejected), "synthetic cases did not exercise candidate stages: " + string.Join(", ", statuses));
+}
+
+static void DiagnosticFreezeAndExport()
+{
+    var detector = new SsbSignalDetector();
+    Feed(detector, SsbMode.Usb, 0, 20, t => Frame(t,
+        new Signal(14_198_000, SsbMode.Usb, Level: 22)), options: EdgeOptions(), diagnostics: true);
+    var presentation = new SsbDiagnosticPresentation();
+    Require(!presentation.Freeze(), "empty presentation was frozen");
+    presentation.Update(detector.GetProfile(), 14_200_000, 10_000);
+    var original = presentation.Profile!.Snapshot!;
+    Require(presentation.Freeze(), "usable diagnostic presentation did not freeze");
+    var originalJson = JsonSerializer.Serialize(original, SsbDiagnosticExport.JsonOptions);
+    Feed(detector, SsbMode.Usb, 21, 40, t => Frame(t,
+        new Signal(14_204_000, SsbMode.Usb, Level: 22)), options: EdgeOptions(), diagnostics: true);
+    presentation.Update(detector.GetProfile(), 14_205_000, 6000);
+    Require(ReferenceEquals(presentation.Profile!.Snapshot, original)
+        && presentation.CenterHz == 14_200_000 && presentation.WidthHz == 10_000,
+        "freeze changed curves, candidates or frequency axis");
+    Require(detector.GetProfile()!.Snapshot!.AnalysisUtc > original.AnalysisUtc
+        && detector.GetSnapshot().Any(d => d.FrequencyHz > 14_202_000),
+        "presentation freeze stopped detection");
+    var path = Path.Combine(Path.GetTempPath(), "ssb-snapshot-" + Guid.NewGuid().ToString("N") + ".json");
+    try
+    {
+        SsbDiagnosticExport.SaveAsync(path, original).GetAwaiter().GetResult();
+        var restored = JsonSerializer.Deserialize<SsbDiagnosticSnapshot>(File.ReadAllText(path), SsbDiagnosticExport.JsonOptions)!;
+        Require(JsonSerializer.Serialize(restored, SsbDiagnosticExport.JsonOptions) == originalJson,
+            "snapshot export lost candidates, tracking state, FFT history or metadata");
+        Require(!string.IsNullOrEmpty(restored.ApplicationVersion), "application version is absent");
+        VerifyDiagnosticReplay(restored);
+    }
+    finally { if (File.Exists(path)) File.Delete(path); }
+    presentation.Resume();
+    presentation.Update(detector.GetProfile(), 14_205_000, 6000);
+    Require(ReferenceEquals(presentation.Profile, detector.GetProfile())
+        && presentation.CenterHz == 14_205_000, "resume did not return to live diagnostics");
 }
 
 static IReadOnlyList<long> Replay(SsbRecording recording)

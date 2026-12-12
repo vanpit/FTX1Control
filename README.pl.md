@@ -289,6 +289,54 @@ wyeliminowane przez separację;
 przerywane granice pokazują oszacowane główne pasma transmisji. Wykres nie zmienia
 detekcji, a wynik nie jest skalibrowanym prawdopodobieństwem.
 
+Sekcja **Diagnostyka detektora SSB** udostępnia niezależne warstwy FFT (szare),
+agregacji czasowej (jasnoniebieskie), wygładzania (niebieskie), dopasowania,
+mnożnika kary za przeciek (pomarańczowe) i oceny krawędzi (fioletowe).
+Są to dane istniejących obliczeń, nie nowy detektor. Widma mają skalę
+−140…−40 dBFS z obcięciem prezentacji; składowe oceny mają skalę 0…1.
+Mnożnik przecieku równy 1 oznacza brak kary. Nowe warstwy są domyślnie
+wyłączone, a dotychczasowy wykres, punkty i granice pozostają dostępne.
+Ustawienia warstw są zapisywane i działają także po zamrożeniu.
+Dotychczasowy wybór widma lub gradientu pozostawia tę bazową krzywą i skalę
+punktów; checkbox funkcji dopasowania niezależnie pokazuje rzeczywisty wynik
+końcowy, również przy wybranym widmie lub gradiencie.
+
+Żółte punkty oznaczają lokalne maksima przed selekcją, czerwone — odrzucenie
+przez rzeczywiste progi klasyfikacji, pomarańczowe — konflikt nakładania pasm,
+minimalnej separacji lub śladów, niebieskie — wstrzymanie aktualizacji śladu
+(w tym oczekiwanie na potwierdzenie nowego śladu). Zielone punkty zachowują
+znaczenie zaakceptowanych maksimów z dotychczasowego wykresu; po włączeniu
+warstwy stabilizacji niebieski punkt odróżnia maksimum od zaakceptowanej
+aktualizacji. Puste romby pokazują estymowane pozycje utrzymywanych śladów,
+nie zaokrąglone częstotliwości strojenia. Tooltip podaje końcowy status,
+składowe, pomiary i progi, konflikt oraz stan powiązanego śladu. Nazwy techniczne
+i kody powodów odpowiadają polom eksportu. Algorytm nie mierzy osobnej
+prominencji lokalnego maksimum funkcji dopasowania: dostępne są kontrast
+krawędzi i gradient oraz ich faktyczne progi.
+
+Opcjonalne obszary pod kursorem pokazują dokładne przedziały USB/LSB:
+główne pasmo (zielone), ogon, pasmo przeciwne i obszar przed krawędzią
+(czerwone), kontrast krawędzi, lustrzany kontrast i gradienty dla 100/200/400 Hz
+(żółte). Biała linia oznacza estymowaną wytłumioną nośną przed korektą i rastrem.
+
+**Zamroź diagnostykę** utrzymuje jeden przebieg, jego osie i osobny podgląd
+wodospadu z historii FFT wykorzystanej w tym przebiegu. Nie zatrzymuje
+normalnego wodospadu RF, detektora, SDR, strojenia ani automatyki.
+**Wznów diagnostykę** wraca do aktualnych danych. **Eksportuj migawkę**
+zapisuje aktualnie prezentowany (również zamrożony) przebieg jako JSON v1:
+surową ramkę z metadanymi, oryginalną i wyrównaną historię FFT, ważność binów,
+widma pośrednie, krzywą oceny, kandydatów, składowe, progi, zakresy i powody,
+pełne parametry detektora, stan śladów, potwierdzeń i zegarów przed/po przebiegu,
+znaczniki czasu, viewport oraz wersję aplikacji. Brak pokrycia może dać
+`"NaN"` w tablicach widma — nie jest zastępowany sztucznym poziomem.
+Eksport i zbieranie nowych danych wymagają włączenia wykresu diagnostycznego.
+Odtworzenie pojedynczego przebiegu i porównanie decyzji oraz stanu końcowego:
+
+```powershell
+dotnet run --project .\Tests\SsbSignalDetectorChecks\SsbSignalDetectorChecks.csproj -- --replay-snapshot <migawka.json>
+dotnet run --project .\Tests\SsbSignalDetectorChecks\SsbSignalDetectorChecks.csproj -- --diagnostics-only
+```
+
 Przycisk **Zapisz 15 sekund widma RF** zapisuje w JSON surowe ramki SDR i ich
 metadane, w tym czasy odbioru i źródła, mapowanie RF, stan TX, częstotliwość i
 emisję radia oraz parametry detektora dla każdej ramki. Zapis obejmuje również

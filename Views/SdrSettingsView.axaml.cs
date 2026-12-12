@@ -49,4 +49,38 @@ public partial class SdrSettingsView : UserControl
             model.SetSsbCaptureStatus($"Nie można zapisać widma: {exception.Message}");
         }
     }
+
+    private void OnFreezeSsbDiagnostics(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel model)
+            model.ToggleSsbDiagnosticFreeze();
+    }
+
+    private async void OnExportSsbSnapshot(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is not MainViewModel model)
+            return;
+        try
+        {
+            var top = TopLevel.GetTopLevel(this) ?? throw new InvalidOperationException("Brak okna ustawień.");
+            if (!top.StorageProvider.CanSave)
+                throw new NotSupportedException("Zapis pliku nie jest obsługiwany.");
+            var file = await top.StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = LanguageService.IsEnglish ? "Export SSB diagnostic snapshot" : "Eksportuj migawkę diagnostyczną SSB",
+                SuggestedFileName = "ssb-diagnostic-snapshot.json",
+                DefaultExtension = "json",
+                FileTypeChoices = [new FilePickerFileType("JSON") { Patterns = ["*.json"] }]
+            });
+            if (file is not null)
+                model.RequestSsbSnapshotExport(file.TryGetLocalPath()
+                    ?? throw new NotSupportedException("Wybrany plik nie ma lokalnej ścieżki."));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+            or System.Security.SecurityException or InvalidOperationException or NotSupportedException)
+        {
+            Trace.TraceError($"Unable to choose SSB snapshot file: {exception}");
+            model.SetSsbCaptureStatus((LanguageService.IsEnglish ? "Snapshot export failed: " : "Błąd eksportu migawki: ") + exception.Message);
+        }
+    }
 }
