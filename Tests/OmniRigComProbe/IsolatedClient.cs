@@ -49,6 +49,11 @@ internal interface INativeDispatch
 
 internal static class Program
 {
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetFrequency(IntPtr instance, out int frequency);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int SetFrequency(IntPtr instance, int frequency);
+
     [DllImport("ole32.dll")]
     private static extern int CoInitializeEx(IntPtr reserved, uint flags);
     [DllImport("ole32.dll")]
@@ -264,6 +269,53 @@ internal static class Program
                 Marshal.ThrowExceptionForHR(typeInfoResult);
             Console.WriteLine("TYPEINFO countHRESULT=0x{0:X8} count={1} infoHRESULT=0x{2:X8}",
                 countResult, typeInfoCount, typeInfoResult);
+            IntPtr unknown = Marshal.GetIUnknownForObject(rig1);
+            try
+            {
+                var rigId = new Guid("D30A7E51-5862-45B7-BFFA-6415917DA0CF");
+                IntPtr nativeRig;
+                int queryResult = Marshal.QueryInterface(unknown, ref rigId, out nativeRig);
+                try
+                {
+                    if (queryResult == 0)
+                    {
+                        var vtable = Marshal.ReadIntPtr(nativeRig);
+                        var frequencyGetter = (GetFrequency)Marshal.GetDelegateForFunctionPointer(
+                            Marshal.ReadIntPtr(vtable, 14 * IntPtr.Size), typeof(GetFrequency));
+                        int frequency;
+                        Marshal.ThrowExceptionForHR(frequencyGetter(nativeRig, out frequency));
+                        if (frequency != 14250000)
+                            throw new InvalidOperationException("Native IRigX frequency differs.");
+                        var frequencyAGetter = (GetFrequency)Marshal.GetDelegateForFunctionPointer(
+                            Marshal.ReadIntPtr(vtable, 16 * IntPtr.Size), typeof(GetFrequency));
+                        var frequencyASetter = (SetFrequency)Marshal.GetDelegateForFunctionPointer(
+                            Marshal.ReadIntPtr(vtable, 17 * IntPtr.Size), typeof(SetFrequency));
+                        Marshal.ThrowExceptionForHR(frequencyASetter(nativeRig, 14270000));
+                        try
+                        {
+                            int writtenFrequency;
+                            Marshal.ThrowExceptionForHR(frequencyAGetter(nativeRig, out writtenFrequency));
+                            if (writtenFrequency != 14270000 || (int)DispatchGet(rig2, "FreqA") != 14270000)
+                                throw new InvalidOperationException("Native IRigX frequency write did not reach the simulated radio.");
+                        }
+                        finally
+                        {
+                            Marshal.ThrowExceptionForHR(frequencyASetter(nativeRig, 14250000));
+                        }
+                        Console.WriteLine("EARLY_BINDING QI=0x00000000 frequency={0} write=14270000", frequency);
+                    }
+                    else
+                        Console.WriteLine("EARLY_BINDING QI=0x{0:X8}", queryResult);
+                }
+                finally
+                {
+                    if (nativeRig != IntPtr.Zero) Marshal.Release(nativeRig);
+                }
+            }
+            finally
+            {
+                Marshal.Release(unknown);
+            }
             try
             {
                 dynamic first = rig1;

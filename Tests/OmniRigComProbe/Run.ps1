@@ -82,6 +82,13 @@ try {
         if ($typeInfoResult -notmatch '^TYPEINFO countHRESULT=0x[0-9A-F]{8} count=\d+ infoHRESULT=0x[0-9A-F]{8}$') {
             throw "$architecture prototype type-info probe failed."
         }
+        $earlyBindingResult = Read-ProbeLine $client
+        Write-Host $earlyBindingResult
+        if ($earlyBindingResult -ne 'EARLY_BINDING QI=0x00000000 frequency=14250000 write=14270000' -and
+            ($earlyBindingResult -notmatch '^EARLY_BINDING QI=0x[0-9A-F]{8}$' -or
+                $earlyBindingResult -eq 'EARLY_BINDING QI=0x00000000')) {
+            throw "$architecture prototype early-binding probe failed."
+        }
         $dynamicResult = Read-ProbeLine $client
         Write-Host $dynamicResult
         if ($dynamicResult -notin @('DYNAMIC_OK', 'DYNAMIC_TYPEINFO_UNAVAILABLE HRESULT=0x80131165')) {
