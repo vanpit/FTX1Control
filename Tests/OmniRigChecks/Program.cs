@@ -15,15 +15,15 @@ internal static class Program
 
     private static void Main(string[] args)
     {
-        if (args.Length == 1 && args[0] == "--isolated-com-host")
+        if (args.Length is 1 or 2 && args[0] == "--isolated-com-host")
         {
-            Environment.ExitCode = IsolatedPrototypeHost.Run();
+            Environment.ExitCode = IsolatedPrototypeHost.Run(args.Length == 2 ? args[1] : null);
             return;
         }
         if (args.Length != 0)
         {
-            if (args.Length != 2 || args[0] != "--reference-tlb")
-                throw new ArgumentException("Expected --reference-tlb <path>.");
+            if (args.Length != 2 || args[0] is not ("--reference-tlb" or "--independent-tlb"))
+                throw new ArgumentException("Expected --reference-tlb <path> or --independent-tlb <path>.");
             ReferenceContractChecks.Check(args[1], Fail);
         }
         Check("OmniRigX IID", typeof(IOmniRigX).GUID,
@@ -107,6 +107,8 @@ internal static class Program
         CheckRigCommandSources(snapshot);
         CheckUnidentifiedClientArbitration(snapshot);
         CheckEventConnectionPoint();
+        if (args.Length == 2 && args[0] == "--independent-tlb")
+            CheckDispatchLifetime(args[1]);
 
         var arbiter = new OmniRigCommandArbiter
         {
@@ -303,6 +305,57 @@ internal static class Program
         arbiter.Mode = OmniRigServerMode.Compatibility;
         rig.FreqA = 14_260_000;
         Check("Compatibility mode still permits COM commands", bridge.GetSnapshot().MainFrequencyHz, 14_260_000);
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int NativeTypeInfoCount(IntPtr instance, out uint count);
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static (WeakReference Rig, IntPtr Dispatch) CreateTypeInfoRig(string libraryPath)
+    {
+        var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), null, OmniRigRigProfile.FullTransceiver);
+        typeof(OmniRigComRig).GetMethod("EnableTypeInformationForTesting", BindingFlags.NonPublic | BindingFlags.Instance)!
+            .Invoke(rig, new object[] { libraryPath });
+        var unknown = Marshal.GetIUnknownForObject(rig);
+        try
+        {
+            var iid = new Guid("00020400-0000-0000-C000-000000000046");
+            Marshal.ThrowExceptionForHR(Marshal.QueryInterface(unknown, in iid, out var dispatch));
+            return (new WeakReference(rig), dispatch);
+        }
+        finally { Marshal.Release(unknown); }
+    }
+
+    private static void CheckDispatchLifetime(string libraryPath)
+    {
+        var rigWithoutLibrary = new OmniRigComRig(1, new OmniRigCommandArbiter(), null, OmniRigRigProfile.FullTransceiver);
+        try
+        {
+            typeof(OmniRigComRig).GetMethod("EnableTypeInformationForTesting", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(rigWithoutLibrary, new object[] { libraryPath + ".missing" });
+            Fail("A missing type library was accepted.");
+        }
+        catch (TargetInvocationException exception) when (exception.InnerException is System.IO.FileNotFoundException)
+        {
+        }
+        var (rig, dispatch) = CreateTypeInfoRig(libraryPath);
+        try
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            Check("COM reference retains the type-info rig", rig.IsAlive, true);
+            var vtable = Marshal.ReadIntPtr(dispatch);
+            var count = Marshal.GetDelegateForFunctionPointer<NativeTypeInfoCount>(
+                Marshal.ReadIntPtr(vtable, 3 * IntPtr.Size));
+            Check("Type-info dispatch remains callable after collection", count(dispatch, out var result), 0);
+            Check("Type-info dispatch reports one type", result, 1u);
+        }
+        finally { Marshal.Release(dispatch); }
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        Check("Released type-info rig can be collected", rig.IsAlive, false);
     }
 
     private static void CheckEventConnectionPoint()

@@ -81,9 +81,18 @@ previous registration code could not reliably undo its modifications.
   `0x80131165` (the runtime's type-library-export registration error); the
   returned count is not meaningful when its HRESULT indicates failure. This
   does not establish that registering the original TLB would resolve the
-  problem, and no such registration was attempted. This host
-  is not the production server and does not establish standalone
-  type-library/proxy deployment or generated early binding.
+  problem, and no such registration was attempted.
+- An opt-in prototype path loads the independently generated type library
+  without registration and uses Windows' standard aggregated `IDispatch`.
+  Independent x86 and x64 processes obtained the correct `IRigX` type
+  information and used C# `dynamic` for parent, rig and port properties,
+  methods and writes. Existing typed early binding still worked. However,
+  `GetTypeInfoCount` called directly through the typed `IRigX` vtable still
+  returned `0x80131165`, and production activation does not enable this
+  experimental path. A managed lifetime check verified collection after one
+  dispatch reference was released; it is not a comprehensive leak test. The
+  prototype tests may use an existing system proxy registration and do not
+  establish standalone type-library/proxy deployment.
 - The same test host exposes the prototype parent's `IConnectionPointContainer`
   and original event IID. Independent x86 and x64 clients exercised
   `FindConnectionPoint`, `Advise`, `Unadvise`, enumeration, invalid IID/sink/
@@ -289,9 +298,9 @@ matched the reference metadata covered by the comparison below, ignoring type
 declaration order and the `VT_INT` versus `VT_I4` type of enum constants.
 The enumerator values and their 32-bit representation match. Default values,
 custom data, binary equality and actual proxy deployment are not established.
-The independent TLB is not yet embedded, registered, deployed or used by the
-prototype host; existing cross-process tests may still depend on the installed
-original proxy and type-library registration. The two additional coclasses in
+The independent TLB is not embedded, registered or deployed; it is loaded
+explicitly only by the optional prototype test. Cross-process tests may still
+depend on an existing system proxy or type-library registration. The two additional coclasses in
 the type library are contract declarations, not evidence that separate
 activation of those classes is implemented.
 
@@ -304,8 +313,9 @@ git branch --show-current
 
 The script writes generated test files only below the probe's ignored `obj`
 directory, compares with `LoadTypeLibEx(REGKIND_NONE)` and makes no registry
-changes. The generated independent library still needs isolated x86/x64
-marshaling and generated-client tests. .NET's documented
+changes. The script also runs the optional x86/x64 prototype dispatch test.
+Generated-client tests and isolated deployment without an existing proxy still
+remain. .NET's documented
 [COM hosting](https://learn.microsoft.com/en-us/dotnet/core/native-interop/expose-components-to-com)
 can embed a precompiled TLB in a COM host, but that does not itself implement
 the required local-server class factory or verify binary compatibility.
@@ -342,6 +352,14 @@ if their dedicated test CLSID exists in either user or machine registry view.
 Only the test hosts' in-memory COM class registrations are used and revoked;
 no registry keys are written. The GUI application and physical radio are not
 started.
+To enable the experimental type-info path, first generate the independent
+library with the procedure above, or supply another copy generated from this
+project's IDL, and run:
+
+```powershell
+git branch --show-current
+.\Tests\OmniRigComProbe\Run.ps1 -IndependentTypeLibrary 'C:\path\OmniRig-independent.tlb'
+```
 
 For the original identifiers, use a disposable, offline Windows VM with a
 snapshot and a simulated radio. Install the exact reference version and take a

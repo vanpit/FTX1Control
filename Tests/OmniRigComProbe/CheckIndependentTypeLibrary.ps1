@@ -39,8 +39,10 @@ try {
     if ($LASTEXITCODE -ne 0 -or $currentBranch -ne $branch) {
         throw 'The active branch changed before building the contract checks.'
     }
-    & dotnet run --project (Join-Path $root 'Tests\OmniRigChecks\OmniRigChecks.csproj') --no-restore -- --reference-tlb $candidate
+    & dotnet run --project (Join-Path $root 'Tests\OmniRigChecks\OmniRigChecks.csproj') --no-restore -p:Platform=AnyCPU -- --independent-tlb $candidate
     if ($LASTEXITCODE -ne 0) { throw 'Independent type library failed the managed contract checks.' }
+    & (Join-Path $PSScriptRoot 'Run.ps1') -IndependentTypeLibrary $candidate
+    if ($LASTEXITCODE -ne 0) { throw 'Independent type library failed the cross-process COM checks.' }
 }
 finally {
     if ($locked) { $mutex.ReleaseMutex() }

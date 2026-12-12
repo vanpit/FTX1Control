@@ -1,3 +1,5 @@
+param([string] $IndependentTypeLibrary)
+
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $branch = & git -C $root branch --show-current
@@ -63,11 +65,16 @@ try {
         throw 'The active branch changed before building the prototype host.'
     }
     $project = Join-Path $root 'Tests\OmniRigChecks\OmniRigChecks.csproj'
-    & dotnet build $project -c Debug --no-restore -v minimal
+    & dotnet build $project -c Debug --no-restore -v minimal -p:Platform=AnyCPU
     if ($LASTEXITCODE -ne 0) { throw 'Prototype host compilation failed.' }
     $hostDll = Join-Path $root 'Tests\OmniRigChecks\bin\Debug\net10.0-windows\OmniRigChecks.dll'
     $dotnet = (Get-Command dotnet -ErrorAction Stop).Source
-    $prototypeServer = Start-ProbeProcess $dotnet ('"{0}" --isolated-com-host' -f $hostDll)
+    $hostArguments = '"{0}" --isolated-com-host' -f $hostDll
+    if ($IndependentTypeLibrary) {
+        $library = (Resolve-Path -LiteralPath $IndependentTypeLibrary).Path
+        $hostArguments += ' "{0}"' -f $library
+    }
+    $prototypeServer = Start-ProbeProcess $dotnet $hostArguments
     $processes += $prototypeServer
     if ((Read-ProbeLine $prototypeServer) -ne 'READY') { throw 'Prototype host failed to start.' }
     function Read-PrototypeReady($client, [string] $architecture) {
@@ -87,6 +94,9 @@ try {
         if ($typeInfoResult -notmatch '^TYPEINFO countHRESULT=0x[0-9A-F]{8} count=\d+ infoHRESULT=0x[0-9A-F]{8}$') {
             throw "$architecture prototype type-info probe failed."
         }
+        if ($IndependentTypeLibrary -and $typeInfoResult -ne 'TYPEINFO countHRESULT=0x00000000 count=1 infoHRESULT=0x00000000') {
+            throw "$architecture prototype did not expose the supplied type library."
+        }
         $earlyBindingResult = Read-ProbeLine $client
         Write-Host $earlyBindingResult
         if ($earlyBindingResult -ne 'EARLY_BINDING QI=0x00000000 frequency=14250000 write=14270000' -and
@@ -100,10 +110,26 @@ try {
             $typedBindingResult -notmatch '^EARLY_BOUND_TYPED unavailable QI=0x[0-9A-F]{8}$') {
             throw "$architecture typed early-binding probe failed."
         }
+        $typedTypeInfoResult = Read-ProbeLine $client
+        Write-Host $typedTypeInfoResult
+        if ($typedTypeInfoResult -notmatch '^TYPED_TYPEINFO (countHRESULT=0x[0-9A-F]{8} count=\d+|unavailable QI=0x[0-9A-F]{8})$') {
+            throw "$architecture typed type-info probe failed."
+        }
         $dynamicResult = Read-ProbeLine $client
         Write-Host $dynamicResult
         if ($dynamicResult -notin @('DYNAMIC_OK', 'DYNAMIC_TYPEINFO_UNAVAILABLE HRESULT=0x80131165')) {
             throw "$architecture prototype client failed."
+        }
+        if ($IndependentTypeLibrary -and $dynamicResult -ne 'DYNAMIC_OK') {
+            throw "$architecture prototype dynamic binding did not use the supplied type library."
+        }
+        $dynamicParentPort = Read-ProbeLine $client
+        Write-Host $dynamicParentPort
+        if ($dynamicParentPort -notin @('DYNAMIC_PARENT_PORT_OK', 'DYNAMIC_PARENT_PORT_UNAVAILABLE HRESULT=0x80131165')) {
+            throw "$architecture parent/port dynamic probe failed."
+        }
+        if ($IndependentTypeLibrary -and $dynamicParentPort -ne 'DYNAMIC_PARENT_PORT_OK') {
+            throw "$architecture parent/port did not expose the supplied type library."
         }
         return $pidValue
     }

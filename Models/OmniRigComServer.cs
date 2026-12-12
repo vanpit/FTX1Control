@@ -11,11 +11,12 @@ namespace FTX1Control.Models;
 [ComSourceInterfaces(typeof(IOmniRigXEvents))]
 [ComDefaultInterface(typeof(IOmniRigX))]
 [ClassInterface(ClassInterfaceType.None)]
-public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer
+public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer, ICustomQueryInterface
 {
-    private readonly IRigX _rig1;
-    private readonly IRigX _rig2;
+    private readonly OmniRigComRig _rig1;
+    private readonly OmniRigComRig _rig2;
     private readonly OmniRigEventConnectionPoint _events;
+    private OmniRigTypeInfoDispatch? _typeInfoDispatch;
     private bool _dialogVisible;
 
     public OmniRigComServer()
@@ -48,6 +49,23 @@ public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer
         set => _dialogVisible = value;
     }
 
+    internal void EnableTypeInformationForTesting(string libraryPath)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        if (_typeInfoDispatch is not null) throw new InvalidOperationException("Type information is already enabled.");
+        _rig1.EnableTypeInformationForTesting(libraryPath);
+        _rig2.EnableTypeInformationForTesting(libraryPath);
+        _typeInfoDispatch = OmniRigTypeInfoDispatch.Create(this, typeof(IOmniRigX), libraryPath);
+    }
+
+    public CustomQueryInterfaceResult GetInterface(ref Guid iid, out IntPtr pointer)
+    {
+        if (OperatingSystem.IsWindows() && _typeInfoDispatch is not null)
+            return _typeInfoDispatch.GetInterface(ref iid, out pointer);
+        pointer = IntPtr.Zero;
+        return CustomQueryInterfaceResult.NotHandled;
+    }
+
     public void EnumConnectionPoints(out IEnumConnectionPoints points) =>
         points = new OmniRigConnectionPointEnumerator(new IConnectionPoint[] { _events });
 
@@ -68,14 +86,15 @@ public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer
 
 [ComVisible(true)]
 [ClassInterface(ClassInterfaceType.None)]
-public sealed class OmniRigComRig : IRigX
+public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 {
     private readonly int _rigNumber;
     private readonly OmniRigCommandSource _source;
     private readonly OmniRigCommandArbiter _arbiter;
     private readonly IOmniRigRadioBridge? _bridge;
     private readonly OmniRigRigProfile _profile;
-    private readonly IPortBits _portBits = new OmniRigComPortBits();
+    private readonly OmniRigComPortBits _portBits = new();
+    private OmniRigTypeInfoDispatch? _typeInfoDispatch;
     private static readonly OmniRigRadioSnapshot NotConfigured = new(
         OmniRigRigStatus.NotConfigured, false, 0, 0, false, OmniRigRigParam.Unknown,
         OmniRigRigParam.Unknown, false, "Not configured", "FTX-1", false);
@@ -96,6 +115,22 @@ public sealed class OmniRigComRig : IRigX
         _arbiter = arbiter;
         _bridge = bridge;
         _profile = profile;
+    }
+
+    internal void EnableTypeInformationForTesting(string libraryPath)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        if (_typeInfoDispatch is not null) throw new InvalidOperationException("Type information is already enabled.");
+        _portBits.EnableTypeInformationForTesting(libraryPath);
+        _typeInfoDispatch = OmniRigTypeInfoDispatch.Create(this, typeof(IRigX), libraryPath);
+    }
+
+    public CustomQueryInterfaceResult GetInterface(ref Guid iid, out IntPtr pointer)
+    {
+        if (OperatingSystem.IsWindows() && _typeInfoDispatch is not null)
+            return _typeInfoDispatch.GetInterface(ref iid, out pointer);
+        pointer = IntPtr.Zero;
+        return CustomQueryInterfaceResult.NotHandled;
     }
 
     public string RigType => _bridge is null ? "NONE"
@@ -368,13 +403,29 @@ public sealed class OmniRigComRig : IRigX
 
 [ComVisible(true)]
 [ClassInterface(ClassInterfaceType.None)]
-public sealed class OmniRigComPortBits : IPortBits
+public sealed class OmniRigComPortBits : IPortBits, ICustomQueryInterface
 {
+    private OmniRigTypeInfoDispatch? _typeInfoDispatch;
     private static readonly object Sync = new();
     private static bool _rts;
     private static bool _dtr;
     private static bool _locked;
     private static DateTimeOffset _lockExpires;
+
+    internal void EnableTypeInformationForTesting(string libraryPath)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        if (_typeInfoDispatch is not null) throw new InvalidOperationException("Type information is already enabled.");
+        _typeInfoDispatch = OmniRigTypeInfoDispatch.Create(this, typeof(IPortBits), libraryPath);
+    }
+
+    public CustomQueryInterfaceResult GetInterface(ref Guid iid, out IntPtr pointer)
+    {
+        if (OperatingSystem.IsWindows() && _typeInfoDispatch is not null)
+            return _typeInfoDispatch.GetInterface(ref iid, out pointer);
+        pointer = IntPtr.Zero;
+        return CustomQueryInterfaceResult.NotHandled;
+    }
 
     public bool Lock()
     {

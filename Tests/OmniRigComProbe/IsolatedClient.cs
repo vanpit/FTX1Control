@@ -123,6 +123,8 @@ internal static class Program
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int SetFrequency(IntPtr instance, int frequency);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
+    private delegate int GetTypeInfoCount(IntPtr instance, out uint count);
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     private delegate int GetInterfacePointer(IntPtr instance, out IntPtr value);
 
     [DllImport("ole32.dll")]
@@ -602,7 +604,28 @@ internal static class Program
                 throw new InvalidOperationException("Unexpected number of IDispatch type descriptions.");
             IntPtr typeInfo;
             int typeInfoResult = nativeDispatch.GetTypeInfo(0, 0, out typeInfo);
-            if (typeInfo != IntPtr.Zero) Marshal.Release(typeInfo);
+            if (typeInfo != IntPtr.Zero)
+            {
+                try
+                {
+                    var info = (ITypeInfo)Marshal.GetObjectForIUnknown(typeInfo);
+                    try
+                    {
+                        IntPtr attributes;
+                        info.GetTypeAttr(out attributes);
+                        try
+                        {
+                            var typeAttributes = (System.Runtime.InteropServices.ComTypes.TYPEATTR)
+                                Marshal.PtrToStructure(attributes, typeof(System.Runtime.InteropServices.ComTypes.TYPEATTR));
+                            if (typeAttributes.guid != new Guid("D30A7E51-5862-45B7-BFFA-6415917DA0CF"))
+                                throw new InvalidOperationException("Type information describes a different interface.");
+                        }
+                        finally { info.ReleaseTypeAttr(attributes); }
+                    }
+                    finally { Marshal.ReleaseComObject(info); }
+                }
+                finally { Marshal.Release(typeInfo); }
+            }
             if (typeInfoResult != 0 && typeInfoResult != unchecked((int)0x80131165))
                 Marshal.ThrowExceptionForHR(typeInfoResult);
             Console.WriteLine("TYPEINFO countHRESULT=0x{0:X8} count={1} infoHRESULT=0x{2:X8}",
@@ -667,11 +690,18 @@ internal static class Program
                         if (typedRig.FreqA != 14250000)
                             throw new InvalidOperationException("Rejected typed IRigX write changed the radio state.");
                         Console.WriteLine("EARLY_BOUND_TYPED frequency=14250000 write=14280000");
+                        var typedTypeInfoCount = (GetTypeInfoCount)Marshal.GetDelegateForFunctionPointer(
+                            Marshal.ReadIntPtr(vtable, 3 * IntPtr.Size), typeof(GetTypeInfoCount));
+                        uint typedCount;
+                        var typedCountResult = typedTypeInfoCount(nativeRig, out typedCount);
+                        Console.WriteLine("TYPED_TYPEINFO countHRESULT=0x{0:X8} count={1}",
+                            typedCountResult, typedCount);
                     }
                     else
                     {
                         Console.WriteLine("EARLY_BINDING QI=0x{0:X8}", queryResult);
                         Console.WriteLine("EARLY_BOUND_TYPED unavailable QI=0x{0:X8}", queryResult);
+                        Console.WriteLine("TYPED_TYPEINFO unavailable QI=0x{0:X8}", queryResult);
                     }
                 }
                 finally
@@ -688,12 +718,48 @@ internal static class Program
                 dynamic first = rig1;
                 if ((int)first.Freq != 14250000)
                     throw new InvalidOperationException("Dynamic prototype frequency differs.");
+                if ((int)first.GetRxFrequency() != 14250000 || (int)first.FrequencyOfTone(100) != 14250100)
+                    throw new InvalidOperationException("Dynamic prototype method results differ.");
+                first.FreqA = 14290000;
+                try
+                {
+                    if ((int)first.FreqA != 14290000 || (int)DispatchGet(rig2, "FreqA") != 14290000)
+                        throw new InvalidOperationException("Dynamic prototype write did not reach the simulated radio.");
+                }
+                finally { first.FreqA = 14250000; }
                 Console.WriteLine("DYNAMIC_OK");
             }
             catch (COMException exception)
             {
                 if (exception.ErrorCode != unchecked((int)0x80131165)) throw;
                 Console.WriteLine("DYNAMIC_TYPEINFO_UNAVAILABLE HRESULT=0x80131165");
+            }
+            object dynamicParentObject = DispatchGet(root, "OmniRig");
+            object dynamicPortObject = DispatchGet(rig1, "PortBits");
+            try
+            {
+                dynamic dynamicParent = dynamicParentObject;
+                dynamic dynamicPort = dynamicPortObject;
+                if ((int)dynamicParent.InterfaceVersion != 0x101 || (bool)dynamicPort.Cts)
+                    throw new InvalidOperationException("Dynamic parent or port values differ.");
+                dynamicPort.Rts = true;
+                try
+                {
+                    if (!(bool)dynamicPort.Rts)
+                        throw new InvalidOperationException("Dynamic port write was not retained.");
+                }
+                finally { dynamicPort.Rts = false; }
+                Console.WriteLine("DYNAMIC_PARENT_PORT_OK");
+            }
+            catch (COMException exception)
+            {
+                if (exception.ErrorCode != unchecked((int)0x80131165)) throw;
+                Console.WriteLine("DYNAMIC_PARENT_PORT_UNAVAILABLE HRESULT=0x80131165");
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(dynamicPortObject);
+                Marshal.ReleaseComObject(dynamicParentObject);
             }
             if (firstClient)
             {

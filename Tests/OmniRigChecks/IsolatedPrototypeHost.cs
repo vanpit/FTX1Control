@@ -26,13 +26,18 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
     private readonly TestRadioBridge _bridge;
     private readonly OmniRigCommandArbiter _arbiter = new();
 
-    public TestPrototypeRoot()
+    public TestPrototypeRoot(string? independentTypeLibrary)
     {
         _bridge = new TestRadioBridge(new OmniRigRadioSnapshot(OmniRigRigStatus.Online, true, 14_250_000, 14_100_000,
             true, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false, "Online", "FTX-1",
             IsTransmitStateKnown: true));
         _server = new OmniRigComServer(_arbiter, _bridge,
             OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+        if (independentTypeLibrary is not null)
+        {
+            typeof(OmniRigComServer).GetMethod("EnableTypeInformationForTesting", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(_server, new object[] { independentTypeLibrary });
+        }
     }
 
     internal sealed class TestRadioBridge(OmniRigRadioSnapshot initialState) : IOmniRigRadioBridge
@@ -143,7 +148,9 @@ public interface ITestPrototypeFactory
 [ClassInterface(ClassInterfaceType.None)]
 public sealed class TestPrototypeFactory : ITestPrototypeFactory
 {
-    private readonly TestPrototypeRoot _root = new();
+    private readonly TestPrototypeRoot _root;
+
+    public TestPrototypeFactory(string? independentTypeLibrary) => _root = new(independentTypeLibrary);
 
     public int CreateInstance(IntPtr outer, ref Guid iid, out IntPtr instance)
     {
@@ -168,7 +175,7 @@ internal static class IsolatedPrototypeHost
     [DllImport("ole32.dll")]
     private static extern int CoRevokeClassObject(uint cookie);
 
-    internal static int Run()
+    internal static int Run(string? independentTypeLibrary)
     {
         var result = CoInitializeEx(IntPtr.Zero, 0);
         if (result < 0)
@@ -177,7 +184,7 @@ internal static class IsolatedPrototypeHost
             return 1;
         }
 
-        var factory = new TestPrototypeFactory();
+        var factory = new TestPrototypeFactory(independentTypeLibrary);
         var pointer = Marshal.GetIUnknownForObject(factory);
         uint cookie = 0;
         var exitCode = 0;
