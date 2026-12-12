@@ -22,6 +22,8 @@ public interface ITestCatRoot
     [DispId(8)] bool Connected { get; set; }
     [DispId(9)] object OmniRig { get; }
     [DispId(10)] object NewOmniRig { get; }
+    [DispId(11)] bool HoldCommands { set; }
+    [DispId(12)] int QueuedCommands { get; }
 }
 
 [ComVisible(true)]
@@ -36,6 +38,7 @@ public sealed class TestCatRoot : ITestCatRoot, IDisposable
     private readonly OmniRigComServer _server;
     private readonly OmniRigComRig _mainRig;
     private readonly OmniRigComRig _subRig;
+    private bool _commandsHeld;
 
     public TestCatRoot()
     {
@@ -56,6 +59,17 @@ public sealed class TestCatRoot : ITestCatRoot, IDisposable
     public object OmniRig => _server;
     public object NewOmniRig => _session.CreateOmniRigServer(new OmniRigCommandArbiter(),
         OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+    public bool HoldCommands
+    {
+        set
+        {
+            if (value == _commandsHeld) return;
+            if (value) _gate.Wait();
+            else _gate.Release();
+            _commandsHeld = value;
+        }
+    }
+    public int QueuedCommands => _session.Scheduler.WaiterCount;
     public string Frame { set => _port.Inject(value).GetAwaiter().GetResult(); }
     public int WriteCount => _port.Writes.Length;
     public string LastWrite => _port.Writes.LastOrDefault() ?? string.Empty;
@@ -86,6 +100,7 @@ public sealed class TestCatRoot : ITestCatRoot, IDisposable
 
     public void Dispose()
     {
+        HoldCommands = false;
         Connected = false;
         _cat.Dispose();
         _gate.Dispose();

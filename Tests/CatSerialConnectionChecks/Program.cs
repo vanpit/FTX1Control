@@ -274,6 +274,32 @@ if (args.Contains("--radio-session-bridge-only"))
     await port.Inject("FA014075000;");
     Assert(bridge.GetSnapshot().MainFrequencyHz == 14_075_000,
         "CAT Auto Information did not confirm the requested frequency.");
+    var rig = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+        OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver).Rig1;
+    async Task VerifyStaleRoutingRejected(Action command)
+    {
+        await port.Inject("FT0;ST0;");
+        var writesBefore = port.Writes.Length;
+        await gate.WaitAsync();
+        Task<bool> queued;
+        try
+        {
+            queued = Task.Run(() =>
+            {
+                try { command(); return false; }
+                catch (System.Runtime.InteropServices.COMException) { return true; }
+            });
+            Assert(SpinWait.SpinUntil(() => session.Scheduler.WaiterCount == 1, TimeSpan.FromSeconds(5)),
+                "The route-dependent command was not queued.");
+            await port.Inject("FT1;");
+        }
+        finally { gate.Release(); }
+        Assert(await queued.WaitAsync(TimeSpan.FromSeconds(5)) && port.Writes.Length == writesBefore,
+            "A command based on stale receive routing reached CAT.");
+    }
+    await VerifyStaleRoutingRejected(() => rig.Freq = 14_076_000);
+    await VerifyStaleRoutingRejected(() => rig.Mode = OmniRigRigParam.SsbLower);
+    await VerifyStaleRoutingRejected(() => rig.Vfo = OmniRigRigParam.VfoB);
     session.Cancel();
     Assert(token.IsCancellationRequested, "Ending the session did not cancel its command token.");
     session.End();

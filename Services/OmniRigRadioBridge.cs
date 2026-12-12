@@ -14,13 +14,13 @@ internal sealed class OmniRigRadioBridge(
 {
     public OmniRigRadioSnapshot GetSnapshot() => getSnapshot();
 
-    public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz)
+    public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz, OmniRigRadioSnapshot? expected = null)
     {
         if (!ValidFrequency(vfo, frequencyHz))
             return false;
         return Execute(source, () =>
         {
-            if (!IsKnownReceiving())
+            if (expected is null ? !IsKnownReceiving() : !HasSameSafeRouting(expected))
                 return false;
             cat.SetFrequencyNoReadback(vfo, frequencyHz);
             return true;
@@ -30,7 +30,7 @@ internal sealed class OmniRigRadioBridge(
     public bool SetSplit(OmniRigCommandSource source, bool enabled) =>
         Execute(source, () => IsKnownReceiving() && cat.SetSplitState(enabled) == enabled, "SetSplit");
 
-    public bool SetTransmitVfo(OmniRigCommandSource source, int vfo)
+    public bool SetTransmitVfo(OmniRigCommandSource source, int vfo, OmniRigRadioSnapshot? expected = null)
     {
         if (vfo is not (0 or 1))
         {
@@ -38,10 +38,11 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
 
-        return Execute(source, () => IsKnownReceiving() && cat.SetTransmitVfo(vfo) == vfo, "SetTransmitVfo");
+        return Execute(source, () => (expected is null ? IsKnownReceiving() : HasSameSafeRouting(expected))
+            && cat.SetTransmitVfo(vfo) == vfo, "SetTransmitVfo");
     }
 
-    public bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode)
+    public bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode, OmniRigRadioSnapshot? expected = null)
     {
         var code = OmniRigModeMap.ToCat(mode);
         if (vfo is not (0 or 1) || code == '\0')
@@ -52,7 +53,7 @@ internal sealed class OmniRigRadioBridge(
 
         return Execute(source, () =>
         {
-            if (!IsKnownReceiving())
+            if (expected is null ? !IsKnownReceiving() : !HasSameSafeRouting(expected))
                 return false;
             cat.SetModeNoReadback(vfo, code);
             return true;

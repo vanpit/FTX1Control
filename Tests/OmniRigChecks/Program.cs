@@ -570,7 +570,7 @@ internal static class Program
         internal int LastModeVfo { get; private set; } = -1;
         internal List<OmniRigCommandSource> Sources { get; } = new();
         public OmniRigRadioSnapshot GetSnapshot() => _snapshot;
-        public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz)
+        public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz, OmniRigRadioSnapshot? expected = null)
         {
             Sources.Add(source);
             CommandCount++;
@@ -589,7 +589,7 @@ internal static class Program
                 Vfo = receiveVfo == 0 ? OmniRigRigParam.VfoA : OmniRigRigParam.VfoB };
             return true;
         }
-        public bool SetTransmitVfo(OmniRigCommandSource source, int vfo)
+        public bool SetTransmitVfo(OmniRigCommandSource source, int vfo, OmniRigRadioSnapshot? expected = null)
         {
             Sources.Add(source);
             CommandCount++;
@@ -598,7 +598,7 @@ internal static class Program
             _snapshot = _snapshot with { Vfo = receiveVfo == 0 ? OmniRigRigParam.VfoA : OmniRigRigParam.VfoB };
             return true;
         }
-        public bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode)
+        public bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode, OmniRigRadioSnapshot? expected = null)
         { Sources.Add(source); CommandCount++; LastModeVfo = vfo; return true; }
         public bool SetTransmit(OmniRigCommandSource source, bool enabled)
         { Sources.Add(source); CommandCount++; return true; }
@@ -621,10 +621,10 @@ internal static class Program
     {
         internal List<string> Calls { get; } = new();
         public OmniRigRadioSnapshot GetSnapshot() => snapshot;
-        public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz) => Record($"frequency{vfo}");
+        public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz, OmniRigRadioSnapshot? expected = null) => Record($"frequency{vfo}");
         public bool SetSplit(OmniRigCommandSource source, bool enabled) => Record("split");
-        public bool SetTransmitVfo(OmniRigCommandSource source, int vfo) => Record("vfo");
-        public bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode) => Record("mode");
+        public bool SetTransmitVfo(OmniRigCommandSource source, int vfo, OmniRigRadioSnapshot? expected = null) => Record("vfo");
+        public bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode, OmniRigRadioSnapshot? expected = null) => Record("mode");
         public bool SetTransmit(OmniRigCommandSource source, bool enabled) => Record("transmit");
         public bool SetSimplexMode(OmniRigCommandSource source, OmniRigRadioSnapshot expected, int vfo, int frequencyHz) =>
             SetSplit(source, false) && SetFrequency(source, vfo, frequencyHz);

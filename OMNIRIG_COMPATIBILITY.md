@@ -214,6 +214,11 @@ frames. Simulated serial tests check non-interleaving with another scheduler
 operation, stale routing and observed TX transitions. Physical radio changes,
 frequency confirmation, arbitration and complete TX
 protection remain unresolved; the sequence is not an atomic radio transaction.
+Single-step full-profile `Freq`, `Mode` and `Vfo` writes also recheck their
+captured routing after reaching the CAT gate. Independent x86/x64 COM clients
+verified that a simulated routing change while queued rejects those writes,
+while an explicit `FreqA` write still targets MAIN. This does not detect
+physical changes that have not yet been reported by CAT.
 Do not enable production control on this basis.
 The prototype MAIN and SUB receiver profiles report their respective
 radio-confirmed modes, independent of the model's selected receive side; mode

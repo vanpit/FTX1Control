@@ -208,6 +208,16 @@ try {
             throw "$architecture COM status event test failed."
         }
     }
+    foreach ($architecture in @('x86', 'x64')) {
+        $staleClient = Start-ProbeProcess (Join-Path $output "IsolatedClient-$architecture.exe") 'cat-stale-routing'
+        $processes += $staleClient
+        $line = Read-ProbeLine $staleClient
+        Write-Host $line
+        if ($line -ne "PASS CAT stale routing architecture=$architecture" -or
+            -not $staleClient.WaitForExit(15000) -or $staleClient.ExitCode -ne 0) {
+            throw "$architecture COM stale-routing test failed."
+        }
+    }
     $statusFirst = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x86.exe') 'cat-status-first'
     $processes += $statusFirst
     if ((Read-ProbeLine $statusFirst) -ne 'READY CAT status observer') { throw 'Status observer did not start.' }

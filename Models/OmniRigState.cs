@@ -28,10 +28,10 @@ public enum OmniRigCommandSource
 public interface IOmniRigRadioBridge
 {
     OmniRigRadioSnapshot GetSnapshot();
-    bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz);
+    bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz, OmniRigRadioSnapshot? expected = null);
     bool SetSplit(OmniRigCommandSource source, bool enabled);
-    bool SetTransmitVfo(OmniRigCommandSource source, int vfo);
-    bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode);
+    bool SetTransmitVfo(OmniRigCommandSource source, int vfo, OmniRigRadioSnapshot? expected = null);
+    bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode, OmniRigRadioSnapshot? expected = null);
     bool SetTransmit(OmniRigCommandSource source, bool enabled);
     bool SendCustomCommand(OmniRigCommandSource source, object command, int replyLength, object replyEnd, out object reply);
     bool SetSimplexMode(OmniRigCommandSource source, OmniRigRadioSnapshot expected, int vfo, int frequencyHz);

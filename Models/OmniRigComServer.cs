@@ -154,7 +154,12 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
     public int Freq
     {
         get => GetRxFrequency();
-        set => SetFrequency(RequireReceiveVfo(GetSnapshot()), value);
+        set
+        {
+            var snapshot = GetSnapshot();
+            SetFrequency(RequireReceiveVfo(snapshot), value,
+                _profile == OmniRigRigProfile.FullTransceiver ? snapshot : null);
+        }
     }
 
     public int FreqA
@@ -194,7 +199,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
                     throw new COMException("The radio SPLIT state is unknown.", unchecked((int)0x80004005));
                 var receiveVfo = value == OmniRigRigParam.VfoB ? 1 : 0;
                 var vfo = snapshot.IsSplit ? 1 - receiveVfo : receiveVfo;
-                EnsureAccepted(GetCommandBridge().SetTransmitVfo(_source, vfo), "VFO");
+                EnsureAccepted(GetCommandBridge().SetTransmitVfo(_source, vfo, snapshot), "VFO");
             }
         }
     }
@@ -249,7 +254,10 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         set
         {
             if (TrySetParameter(OmniRigRigParam.CwUpper))
-                EnsureAccepted(GetCommandBridge().SetMode(_source, RequireReceiveVfo(GetSnapshot()), value), "mode");
+            {
+                var snapshot = GetSnapshot();
+                EnsureAccepted(GetCommandBridge().SetMode(_source, RequireReceiveVfo(snapshot), value, snapshot), "mode");
+            }
         }
     }
 
@@ -362,7 +370,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         GetReceiveVfo(snapshot)
         ?? throw new COMException("The radio receive VFO is unknown.", unchecked((int)0x80004005));
 
-    private void SetFrequency(int vfo, int frequencyHz)
+    private void SetFrequency(int vfo, int frequencyHz, OmniRigRadioSnapshot? expected = null)
     {
         if ((_profile == OmniRigRigProfile.MainReceiver && vfo == 1)
             || (_profile == OmniRigRigProfile.SubReceiver && vfo == 0))
@@ -371,7 +379,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
             return;
         }
         if (TrySetParameter(OmniRigRigParam.Freq))
-            EnsureAccepted(GetCommandBridge().SetFrequency(_source, vfo, frequencyHz), "frequency");
+            EnsureAccepted(GetCommandBridge().SetFrequency(_source, vfo, frequencyHz, expected), "frequency");
     }
 
     private IOmniRigRadioBridge GetCommandBridge() =>

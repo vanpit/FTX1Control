@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Threading;
+using System.Threading.Tasks;
 using DISPPARAMS = System.Runtime.InteropServices.ComTypes.DISPPARAMS;
 using EXCEPINFO = System.Runtime.InteropServices.ComTypes.EXCEPINFO;
 using CONNECTDATA = System.Runtime.InteropServices.ComTypes.CONNECTDATA;
@@ -209,6 +210,7 @@ internal static class Program
             && args[0] != "prototype-first" && args[0] != "prototype-second"
             && args[0] != "prototype-abandon" && args[0] != "prototype-recover"
             && args[0] != "cat-bridge" && args[0] != "cat-status" && args[0] != "cat-first" && args[0] != "cat-second"
+            && args[0] != "cat-stale-routing"
             && args[0] != "cat-status-first" && args[0] != "cat-status-second"
             && args[0] != "cat-events-first" && args[0] != "cat-events-second"))
             return 2;
@@ -241,6 +243,8 @@ internal static class Program
                 return TestCatBridge(rootObject);
             if (args[0] == "cat-status")
                 return TestCatStatus(rootObject);
+            if (args[0] == "cat-stale-routing")
+                return TestStaleCatRouting(rootObject);
             if (args[0] == "cat-status-first" || args[0] == "cat-status-second")
                 return TestConcurrentCatStatus(rootObject, args[0] == "cat-status-first");
             if (args[0] == "cat-first" || args[0] == "cat-second")
@@ -475,6 +479,46 @@ internal static class Program
             if (Marshal.IsComObject(rig2)) Marshal.ReleaseComObject(rig2);
             if (Marshal.IsComObject(rig1)) Marshal.ReleaseComObject(rig1);
             if (Marshal.IsComObject(parent)) Marshal.ReleaseComObject(parent);
+        }
+    }
+
+    private static int TestStaleCatRouting(object root)
+    {
+        object rig = DispatchGet(root, "Rig1");
+        try
+        {
+            DispatchSet(root, "Frame", "RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;");
+            foreach (string property in new[] { "Freq", "Mode", "Vfo", "FreqA" })
+            {
+                DispatchSet(root, "Frame", "FT0;ST0;");
+                int before = (int)DispatchGet(root, "WriteCount");
+                DispatchSet(root, "HoldCommands", true);
+                Task<bool> command = null;
+                try
+                {
+                    int value = property == "Mode" ? 0x04000000 : property == "Vfo" ? 0x00001000 : 14077000;
+                    command = Task.Run(() =>
+                    {
+                        try { DispatchSet(rig, property, value); return true; }
+                        catch (COMException) { return false; }
+                    });
+                    if (!SpinWait.SpinUntil(() => (int)DispatchGet(root, "QueuedCommands") == 1, TimeSpan.FromSeconds(5)))
+                        throw new InvalidOperationException("The COM command did not reach the shared CAT queue.");
+                    DispatchSet(root, "Frame", "FT1;");
+                }
+                finally { DispatchSet(root, "HoldCommands", false); }
+                if (!command.Wait(TimeSpan.FromSeconds(5)))
+                    throw new InvalidOperationException("The queued COM command did not complete.");
+                bool fixedVfo = property == "FreqA";
+                if (command.Result != fixedVfo || (int)DispatchGet(root, "WriteCount") != before + (fixedVfo ? 1 : 0))
+                    throw new InvalidOperationException("A stale route was accepted or an explicit VFO was rejected.");
+            }
+            Console.WriteLine("PASS CAT stale routing architecture={0}", IntPtr.Size == 4 ? "x86" : "x64");
+            return 0;
+        }
+        finally
+        {
+            if (Marshal.IsComObject(rig)) Marshal.ReleaseComObject(rig);
         }
     }
 
