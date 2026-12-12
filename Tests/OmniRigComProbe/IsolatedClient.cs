@@ -216,10 +216,23 @@ internal static class Program
     {
         object rig1 = DispatchGet(root, "Rig1");
         object rig2 = DispatchGet(root, "Rig2");
+        object mainRig = DispatchGet(root, "MainRig");
+        object subRig = DispatchGet(root, "SubRig");
         try
         {
             DispatchSet(root, "Frame", "RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;");
+            if ((int)DispatchGet(mainRig, "Freq") != 14074000 || (int)DispatchGet(subRig, "Freq") != 7100000
+                || (int)DispatchGet(mainRig, "Mode") != 0x02000000 || (int)DispatchGet(subRig, "Mode") != 0x01000000)
+                throw new InvalidOperationException("MAIN and SUB profiles did not expose their own CAT state.");
             int before = (int)DispatchGet(root, "WriteCount");
+            DispatchSet(mainRig, "FreqB", 7101000);
+            if ((int)DispatchGet(root, "WriteCount") != before)
+                throw new InvalidOperationException("MAIN profile wrote the SUB frequency.");
+            DispatchSet(root, "Frame", "FT1;ST1;");
+            if ((int)DispatchGet(mainRig, "Freq") != 14074000 || (int)DispatchGet(subRig, "Freq") != 7100000
+                || (int)DispatchGet(rig1, "Freq") != 14074000)
+                throw new InvalidOperationException("Profiles did not retain their receive sides during SPLIT.");
+            DispatchSet(root, "Frame", "FT0;ST0;");
             for (int i = 0; i < 200; i++)
                 if ((int)DispatchGet(rig1, "FreqA") != 14074000 || (int)DispatchGet(rig2, "FreqB") != 7100000)
                     throw new InvalidOperationException("COM did not read shared confirmed CAT state.");
@@ -250,11 +263,28 @@ internal static class Program
             DispatchSet(root, "Frame", "FB007101000;");
             if ((int)DispatchGet(rig1, "FreqB") != 7101000 || (int)DispatchGet(rig2, "FreqB") != 7101000)
                 throw new InvalidOperationException("RIG2 confirmation was not shared.");
+            DispatchSet(root, "Connected", false);
+            if ((int)DispatchGet(rig1, "FreqA") != 0 || (int)DispatchGet(rig2, "Status") != 3)
+                throw new InvalidOperationException("Disconnect retained a confirmed frequency or online status.");
+            try
+            {
+                DispatchSet(rig1, "FreqA", 14076000);
+                throw new InvalidOperationException("A disconnected radio accepted a COM command.");
+            }
+            catch (COMException) { }
+            DispatchSet(root, "Connected", true);
+            if ((int)DispatchGet(rig1, "FreqA") != 0)
+                throw new InvalidOperationException("Reconnect reused a stale confirmation.");
+            DispatchSet(root, "Frame", "RI00000000;FT0;ST0;FA014080000;FB007110000;MD02;MD17;");
+            if ((int)DispatchGet(rig1, "FreqA") != 14080000 || (int)DispatchGet(rig2, "FreqB") != 7110000)
+                throw new InvalidOperationException("COM did not observe the reconnected CAT session.");
             Console.WriteLine("PASS CAT bridge architecture={0}", IntPtr.Size == 4 ? "x86" : "x64");
             return 0;
         }
         finally
         {
+            if (Marshal.IsComObject(subRig)) Marshal.ReleaseComObject(subRig);
+            if (Marshal.IsComObject(mainRig)) Marshal.ReleaseComObject(mainRig);
             if (Marshal.IsComObject(rig2)) Marshal.ReleaseComObject(rig2);
             if (Marshal.IsComObject(rig1)) Marshal.ReleaseComObject(rig1);
         }

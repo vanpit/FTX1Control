@@ -115,7 +115,9 @@ previous registration code could not reliably undo its modifications.
   issue frequency writes, inject simulated CAT/AI frames and observe confirmed
   changes on both rigs. Repeated reads generated no CAT commands; TX-time
   tuning was rejected before writing. Simultaneously connected x86 and x64
-  clients also observed each other's confirmed changes. The test publishes
+  clients also observed each other's confirmed changes. The simulated test
+  covers MAIN/SUB profile reads during SPLIT and disconnect/reconnect without
+  retaining old confirmations. The test publishes
   only the dedicated test CLSID in memory and does not transmit on a radio.
   It does not activate the production application or test real COM events,
   full arbitration, independent proxy deployment or physical radio behavior.

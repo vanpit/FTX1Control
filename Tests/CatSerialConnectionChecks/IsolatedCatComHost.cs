@@ -17,6 +17,9 @@ public interface ITestCatRoot
     [DispId(3)] string Frame { set; }
     [DispId(4)] int WriteCount { get; }
     [DispId(5)] string LastWrite { get; }
+    [DispId(6)] object MainRig { get; }
+    [DispId(7)] object SubRig { get; }
+    [DispId(8)] bool Connected { get; set; }
 }
 
 [ComVisible(true)]
@@ -27,20 +30,23 @@ public sealed class TestCatRoot : ITestCatRoot, IDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly RadioSession _session;
     private readonly RadioTuningState _state = new();
-    private readonly SerialPort _port;
+    private SerialPort _port = null!;
     private readonly OmniRigComServer _server;
+    private readonly OmniRigComRig _mainRig;
+    private readonly OmniRigComRig _subRig;
 
     public TestCatRoot()
     {
         _cat = new CatSerialConnection(new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path));
         _session = new RadioSession(_state, _cat, _gate, (_, _) => { });
-        _session.Begin();
-        _cat.Connect("COM1", 4800);
-        _port = SerialPort.Last;
-        _state.IsConnected = true;
+        Connected = true;
         Frame = "RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;";
-        _server = new OmniRigComServer(new OmniRigCommandArbiter(), _session.CreateOmniRigBridge(),
+        var arbiter = new OmniRigCommandArbiter();
+        var bridge = _session.CreateOmniRigBridge();
+        _server = new OmniRigComServer(arbiter, bridge,
             OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+        _mainRig = new OmniRigComRig(1, arbiter, bridge, OmniRigRigProfile.MainReceiver);
+        _subRig = new OmniRigComRig(2, arbiter, bridge, OmniRigRigProfile.SubReceiver);
     }
 
     public object Rig1 => _server.Rig1;
@@ -48,12 +54,34 @@ public sealed class TestCatRoot : ITestCatRoot, IDisposable
     public string Frame { set => _port.Inject(value).GetAwaiter().GetResult(); }
     public int WriteCount => _port.Writes.Length;
     public string LastWrite => _port.Writes.LastOrDefault() ?? string.Empty;
+    public object MainRig => _mainRig;
+    public object SubRig => _subRig;
+    public bool Connected
+    {
+        get => _state.IsConnected;
+        set
+        {
+            if (value == _state.IsConnected) return;
+            if (value)
+            {
+                _session.Begin();
+                _cat.Connect("COM1", 4800);
+                _port = SerialPort.Last;
+                _state.IsConnected = true;
+            }
+            else
+            {
+                _session.Cancel();
+                _session.End();
+                _state.IsConnected = false;
+                _cat.Disconnect("user initiated");
+            }
+        }
+    }
 
     public void Dispose()
     {
-        _session.Cancel();
-        _session.End();
-        _state.IsConnected = false;
+        Connected = false;
         _cat.Dispose();
         _gate.Dispose();
     }
