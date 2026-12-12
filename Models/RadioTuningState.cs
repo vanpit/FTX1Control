@@ -14,7 +14,13 @@ internal readonly record struct RadioTuningSnapshot(
     int? ConfirmedMainFrequencyHz,
     int? ConfirmedSubFrequencyHz,
     char? ConfirmedMainModeCode,
-    char? ConfirmedSubModeCode);
+    char? ConfirmedSubModeCode,
+    bool? ConfirmedSplit)
+{
+    internal int? ReceiveVfo => TransmitVfo is 0 or 1
+        ? IsConnected && IsSplit ? 1 - TransmitVfo.Value : TransmitVfo
+        : null;
+}
 
 internal sealed class RadioTuningState
 {
@@ -72,6 +78,24 @@ internal sealed class RadioTuningState
     {
         get { lock (_sync) return _snapshot.IsSplit; }
         set { lock (_sync) _snapshot = _snapshot with { IsSplit = value }; }
+    }
+
+    internal void ConfirmSplit(bool split)
+    {
+        lock (_sync) _snapshot = _snapshot with { ConfirmedSplit = split };
+    }
+
+    internal void ClearConfirmations()
+    {
+        lock (_sync)
+            _snapshot = _snapshot with
+            {
+                ConfirmedMainFrequencyHz = null,
+                ConfirmedSubFrequencyHz = null,
+                ConfirmedMainModeCode = null,
+                ConfirmedSubModeCode = null,
+                ConfirmedSplit = null
+            };
     }
 
     internal int? TransmitVfo

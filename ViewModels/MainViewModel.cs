@@ -4033,6 +4033,7 @@ public partial class MainViewModel : ViewModelBase
                     }
 
                     _cat.CatFrameLogged -= OnCatFrameLogged;
+                    _radioTuningState.ClearConfirmations();
                     IsConnected = false;
 
                     if (exception is TimeoutException)
@@ -6334,6 +6335,7 @@ public partial class MainViewModel : ViewModelBase
 
     private void ClearRadioReadings()
     {
+        _radioTuningState.ClearConfirmations();
         CancelFrequencyRefresh();
         CancelPendingReceiverFilterAdjustment();
         _meterDetectorReadCompletion?.TrySetCanceled();
@@ -6442,10 +6444,7 @@ public partial class MainViewModel : ViewModelBase
 
     internal int? GetReceiveVfo()
     {
-        var receiveVfo = IsSplitActive
-            ? TransmitVfo == 0 ? 1 : TransmitVfo == 1 ? 0 : TransmitVfo
-            : TransmitVfo;
-        return receiveVfo is 0 or 1 ? receiveVfo : null;
+        return _radioTuningState.Snapshot.ReceiveVfo;
     }
 
     internal char? GetReceiveModeCode()
@@ -9103,6 +9102,7 @@ public partial class MainViewModel : ViewModelBase
 
     private void ApplySplitFromRadio(bool split)
     {
+        _radioTuningState.ConfirmSplit(split);
         if (_isSplit == split)
         {
             return;

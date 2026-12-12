@@ -100,7 +100,10 @@ application connection state now live in an injectable, Avalonia-independent `Ra
 view model and its consumers use that same instance. Null frequency, mode or
 transmit VFO means unknown. The existing boolean split and TX states do not
 represent unknown; split retains its previous value across disconnect, as
-before. The same state authority separately retains the last radio-confirmed
+before. The shared state separately records whether SPLIT has been confirmed
+during the current connection attempt, including an unchanged initial value;
+this confirmation is cleared on disconnect and failed connection attempts.
+The same state authority separately retains the last radio-confirmed
 frequency and mode for each side. Encoder writes without readback and mode
 writes without mode readback preserve the existing optimistic GUI value but do
 not replace the confirmed value exposed by the prototype OmniRig snapshot;

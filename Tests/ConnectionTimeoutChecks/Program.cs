@@ -68,7 +68,8 @@ if (args.Contains("--radio-tuning-state-only"))
         object? Value(object snapshot, string name) => snapshot.GetType().GetProperty(name)!.GetValue(snapshot);
         var initial = Snapshot();
         Assert(Value(initial, "MainFrequencyHz") is null && Value(initial, "SubFrequencyHz") is null
-            && Value(initial, "MainModeCode") is null && Value(initial, "SubModeCode") is null,
+            && Value(initial, "MainModeCode") is null && Value(initial, "SubModeCode") is null
+            && Value(initial, "ConfirmedSplit") is null,
             "The independent tuning state must begin unknown.");
 
         var updateFrequency = type.GetMethod("UpdateFrequency", PrivateInstance)!;
@@ -108,8 +109,11 @@ if (args.Contains("--radio-tuning-state-only"))
         Assert((int?)Value(operating, "TransmitVfo") == 1
             && (bool)Value(operating, "IsTransmitting")!
             && (bool)Value(operating, "IsSplit")!
-            && (bool)Value(operating, "IsConnected")!,
+            && (bool)Value(operating, "IsConnected")!
+            && (bool?)Value(operating, "ConfirmedSplit") == true,
             "Operating state updates were not reflected in the shared snapshot.");
+        Assert((int?)type.GetMethod("GetReceiveVfo", PrivateInstance | BindingFlags.Public)!
+            .Invoke(model, null) == 0, "SPLIT did not distinguish the receive side from CAT FT.");
         Assert(notifications.SequenceEqual(new[]
         {
             "changing:TransmitVfo", "changed:TransmitVfo",
@@ -161,11 +165,16 @@ if (args.Contains("--radio-tuning-state-only"))
             && Value(cleared, "MainModeCode") is null && Value(cleared, "SubModeCode") is null
             && Value(cleared, "ConfirmedMainFrequencyHz") is null && Value(cleared, "ConfirmedSubFrequencyHz") is null
             && Value(cleared, "ConfirmedMainModeCode") is null && Value(cleared, "ConfirmedSubModeCode") is null
+            && Value(cleared, "ConfirmedSplit") is null
             && Value(cleared, "TransmitVfo") is null && !(bool)Value(cleared, "IsTransmitting")!
             && !(bool)Value(cleared, "IsConnected")!,
             "Disconnect did not clear the shared tuning state.");
         Assert(rig.FreqA == 0 && rig.FreqB == 0,
             "The OmniRig bridge retained tuning data after the radio state was cleared.");
+        type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { true });
+        Assert((bool?)Value(Snapshot(), "ConfirmedSplit") == true,
+            "An unchanged but freshly reported SPLIT value was not confirmed.");
+        type.GetMethod("ClearRadioReadings", PrivateInstance)!.Invoke(model, null);
 
         var concurrentState = Activator.CreateInstance(stateType, nonPublic: true)!;
         var mainProperty = stateType.GetProperty("MainFrequencyHz", PrivateInstance)!;
