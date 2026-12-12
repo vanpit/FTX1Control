@@ -89,7 +89,11 @@ previous registration code could not reliably undo its modifications.
   methods and writes. Existing typed early binding still worked. However,
   `GetTypeInfoCount` called directly through the typed `IRigX` vtable still
   returned `0x80131165`, and production activation does not enable this
-  experimental path. A managed lifetime check verified collection after one
+  experimental path. Inspection of the installed .NET 10.0.15
+  [runtime source](https://github.com/dotnet/runtime/blob/v10.0.15/src/coreclr/vm/stdinterfaces.cpp#L1173)
+  indicates that the typed CCW resolves its assembly type library through
+  `LoadRegTypeLib`; this is an inference from the source and HRESULT, not a
+  captured call stack. A managed lifetime check verified collection after one
   dispatch reference was released; it is not a comprehensive leak test. The
   prototype tests may use an existing system proxy registration and do not
   establish standalone type-library/proxy deployment.
@@ -129,7 +133,10 @@ previous registration code could not reliably undo its modifications.
   independent x86/x64 COM clients, including simultaneous subscribers and
   reentrant status reads. A simulated test covers disabled profiles, unchanged
   state and slow subscribers; pending status notifications are coalesced to
-  the latest observed state. It does not activate the production application or
+  the latest observed state. Notifications follow the application's logical
+  connection transition; an unexpectedly closed port can change the status
+  getter before the application's recovery path publishes the transition.
+  It does not activate the production application or
   test full arbitration, independent proxy deployment or physical radio behavior.
 
 ## Architecture
