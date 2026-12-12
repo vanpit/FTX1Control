@@ -308,9 +308,13 @@ is COM-visible for the isolated host, but production activation remains
 disabled. A reusable class factory and same-thread class-object registration
 are exercised only by the isolated host. The factory can create separate
 parents sharing a bridge; independent x86/x64 COM processes tested separate
-parent identities, shared state and independent connection points. It tracks
-`LockServer` calls, but neither client references nor
-factory locks control application lifetime yet. No production
+parent identities, shared state and independent connection points. In an
+x86/x64 out-of-process test, `CoGetClassObject` raised the factory's tracked
+lock count from zero to one; balanced client `LockServer(TRUE/FALSE)` calls
+succeeded without changing that count, and releasing the proxy returned it
+to zero. This count therefore cannot be assumed to count individual remote
+calls. Neither client references nor factory locks control application lifetime
+yet; shutdown with locked clients remains unverified. No production
 `CoRegisterClassObject` host, `-Embedding` activation routing,
 proxy/stub deployment or registered type library exists. Lifecycle,
 cross-bitness, early/late binding, real radio events, disconnection, reference

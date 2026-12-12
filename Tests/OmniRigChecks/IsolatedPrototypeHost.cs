@@ -19,6 +19,7 @@ public interface ITestPrototypeRoot
     [DispId(6)] void FireOriginalEvents();
     [DispId(7)] int TestMode { get; set; }
     [DispId(8)] object DisabledRig { get; }
+    [DispId(9)] int ParentFactoryLocks { get; }
 }
 
 [ComVisible(true)]
@@ -30,6 +31,7 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
     private readonly OmniRigCommandArbiter _arbiter = new();
     private readonly OmniRigComRig _disabledRig;
     private readonly string? _independentTypeLibrary;
+    internal Func<int>? ReadParentFactoryLocks { private get; set; }
 
     public TestPrototypeRoot(string? independentTypeLibrary)
     {
@@ -123,6 +125,8 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
     public object Rig2 => _server.Rig2;
     public object DisabledRig => _disabledRig;
     public object OmniRig => _server;
+    public int ParentFactoryLocks => ReadParentFactoryLocks?.Invoke()
+        ?? throw new InvalidOperationException("Parent factory has not been installed.");
     public string LastCommandSecurity => _bridge.LastCommandSecurity;
     public int TestMode
     {
@@ -184,11 +188,13 @@ internal static class IsolatedPrototypeHost
         {
             var root = new TestPrototypeRoot(independentTypeLibrary);
             var factory = new OmniRigClassFactory(() => root);
+            var parentFactory = new OmniRigClassFactory(root.CreateParent);
+            root.ReadParentFactoryLocks = () => parentFactory.ServerLocks;
             using var registration = new OmniRigClassObjectRegistration(
                 new Guid("f57ae5a4-c735-493e-8aa6-4b060cfec2ac"), factory);
             using var parentRegistration = new OmniRigClassObjectRegistration(
                 new Guid("a698e08f-cc85-4295-a53b-ea67e08e5714"),
-                new OmniRigClassFactory(root.CreateParent));
+                parentFactory);
             Console.WriteLine("READY");
             Console.ReadLine();
         }

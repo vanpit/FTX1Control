@@ -32,6 +32,9 @@ internal static class ClassFactoryChecks
         hr = factory.CreateInstance(IntPtr.Zero, ref iid, out pointer);
         Check(hr == 0 && pointer != IntPtr.Zero, "Factory did not expose the requested IID.");
         if (pointer != IntPtr.Zero) Marshal.Release(pointer);
+        var failingFactory = new OmniRigClassFactory(() => throw new InvalidOperationException("test failure"));
+        hr = failingFactory.CreateInstance(IntPtr.Zero, ref iid, out pointer);
+        Check(hr < 0 && pointer == IntPtr.Zero, "Factory did not return a failed HRESULT when object creation failed.");
         var independentFactory = new OmniRigClassFactory(() => new TestPrototypeRoot(null));
         iid = typeof(ITestPrototypeRoot).GUID;
         var firstHr = independentFactory.CreateInstance(IntPtr.Zero, ref iid, out var first);

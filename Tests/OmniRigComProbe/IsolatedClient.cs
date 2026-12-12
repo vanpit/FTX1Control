@@ -181,6 +181,15 @@ internal interface IEarlyBoundOmniRig
     [DispId(5)] bool DialogVisible { get; set; }
 }
 
+[ComImport]
+[Guid("00000001-0000-0000-C000-000000000046")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface INativeClassFactory
+{
+    [PreserveSig] int CreateInstance(IntPtr outer, ref Guid iid, out IntPtr instance);
+    [PreserveSig] int LockServer(int locked);
+}
+
 internal static class Program
 {
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -199,6 +208,9 @@ internal static class Program
     [DllImport("ole32.dll")]
     private static extern int CoCreateInstance(ref Guid clsid, IntPtr outer, uint context,
         ref Guid iid, out IntPtr instance);
+    [DllImport("ole32.dll")]
+    private static extern int CoGetClassObject(ref Guid clsid, uint context, IntPtr serverInfo,
+        ref Guid iid, out IntPtr factory);
     [DllImport("oleaut32.dll")]
     private static extern int VariantClear(IntPtr variant);
 
@@ -241,7 +253,7 @@ internal static class Program
             if (args[0] == "prototype-abandon" || args[0] == "prototype-recover")
                 return TestAbandonedPrototypeSink(rootObject, args[0] == "prototype-abandon");
             if (args[0] == "factory-parents")
-                return TestFactoryParents();
+                return TestFactoryParents(rootObject);
             if (args[0] == "cat-bridge")
                 return TestCatBridge(rootObject);
             if (args[0] == "cat-status")
@@ -291,17 +303,45 @@ internal static class Program
         }
     }
 
-    private static int TestFactoryParents()
+    private static int TestFactoryParents(object root)
     {
         Guid clsid = new Guid("a698e08f-cc85-4295-a53b-ea67e08e5714");
         Guid iid = new Guid("501A2858-3331-467A-837A-989FDEDACC7D");
         IntPtr firstPointer = IntPtr.Zero, secondPointer = IntPtr.Zero;
-        object first = null, second = null;
+        IntPtr factoryPointer = IntPtr.Zero;
+        object first = null, second = null, factoryObject = null;
         IEarlyBoundRig firstRig = null, secondRig = null;
         IConnectionPoint firstPoint = null, secondPoint = null;
         int firstCookie = 0, secondCookie = 0;
         try
         {
+            int initialLocks = (int)DispatchGet(root, "ParentFactoryLocks");
+            Guid factoryId = new Guid("00000001-0000-0000-C000-000000000046");
+            Marshal.ThrowExceptionForHR(CoGetClassObject(ref clsid, 4, IntPtr.Zero, ref factoryId, out factoryPointer));
+            factoryObject = Marshal.GetObjectForIUnknown(factoryPointer);
+            var factory = (INativeClassFactory)factoryObject;
+            int beforeLocks = (int)DispatchGet(root, "ParentFactoryLocks");
+            int lockResult = factory.LockServer(1);
+            int afterLock = (int)DispatchGet(root, "ParentFactoryLocks");
+            int unlockResult = factory.LockServer(0);
+            int afterUnlock = (int)DispatchGet(root, "ParentFactoryLocks");
+            Marshal.ReleaseComObject(factoryObject);
+            factoryObject = null;
+            Marshal.Release(factoryPointer);
+            factoryPointer = IntPtr.Zero;
+            int afterRelease = (int)DispatchGet(root, "ParentFactoryLocks");
+            for (int attempt = 0; afterRelease != initialLocks && attempt < 100; attempt++)
+            {
+                System.Threading.Thread.Sleep(50);
+                afterRelease = (int)DispatchGet(root, "ParentFactoryLocks");
+            }
+            Console.WriteLine("Factory lock probe: results 0x{0:X8}, 0x{1:X8}; counts {2}, {3}, {4}, {5}, {6}.",
+                unchecked((uint)lockResult), unchecked((uint)unlockResult), initialLocks, beforeLocks, afterLock,
+                afterUnlock, afterRelease);
+            if (lockResult != 0 || unlockResult != 0)
+                throw new InvalidOperationException("Remote LockServer failed.");
+            if (afterRelease != initialLocks)
+                throw new InvalidOperationException("The released factory proxy retained a server lock.");
             Marshal.ThrowExceptionForHR(CoCreateInstance(ref clsid, IntPtr.Zero, 4, ref iid, out firstPointer));
             Marshal.ThrowExceptionForHR(CoCreateInstance(ref clsid, IntPtr.Zero, 4, ref iid, out secondPointer));
             if (firstPointer == secondPointer)
@@ -333,8 +373,10 @@ internal static class Program
             if (secondRig != null && Marshal.IsComObject(secondRig)) Marshal.ReleaseComObject(secondRig);
             if (first != null && Marshal.IsComObject(first)) Marshal.ReleaseComObject(first);
             if (second != null && Marshal.IsComObject(second)) Marshal.ReleaseComObject(second);
+            if (factoryObject != null && Marshal.IsComObject(factoryObject)) Marshal.ReleaseComObject(factoryObject);
             if (firstPointer != IntPtr.Zero) Marshal.Release(firstPointer);
             if (secondPointer != IntPtr.Zero) Marshal.Release(secondPointer);
+            if (factoryPointer != IntPtr.Zero) Marshal.Release(factoryPointer);
         }
     }
 
