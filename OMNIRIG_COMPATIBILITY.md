@@ -130,6 +130,15 @@ observations; freshness, event delivery and complete lifecycle ownership are
 not established. The prototype therefore still has no complete GUI-independent
 state or control lifecycle. There is no second CAT session.
 
+The current OmniRig snapshot maps its `Vfo` to CAT `FT`, which the application
+identifies as the transmit side. The prototype's `GetRxFrequency` instead
+treats that value as the receive side and, in SPLIT, `GetTxFrequency` selects
+the opposite side. This conflicts with the application's existing
+`GetReceiveVfo` calculation. The required RX/TX mapping and safe split
+transitions are not established by the prototype tests; do not enable
+production control on that basis. Physical FTX-1 behavior still requires
+hardware verification without transmitting.
+
 Before feature integration: extract a radio state authority with explicit
 unknown/stale/confirmed values and connection lifetime; complete the
 asynchronous command service around the extracted scheduler, including source
