@@ -53,6 +53,24 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     int SsbDetectionOsdMaximumItems = 10,
     SsbDetectionBandPlanFilter SsbDetectionOsdBandPlanFilter = SsbDetectionBandPlanFilter.None,
     bool SsbDetectionOsdHamBandsOnly = true,
+    bool SsbAcquisitionShowOsd = false,
+    string? SsbAcquisitionOutputFolder = null,
+    bool SsbAcquisitionStartAutomatically = false,
+    int SsbAcquisitionMaximumSessionMinutes = 60,
+    int SsbAcquisitionMaximumSessionGigabytes = 5,
+    int SsbAcquisitionBeforeEventSeconds = 10,
+    int SsbAcquisitionAfterEventSeconds = 5,
+    bool SsbAcquisitionCompressData = true,
+    bool SsbAcquisitionNewBasicDetections = true,
+    bool SsbAcquisitionContextualDetections = true,
+    bool SsbAcquisitionTemporalDetections = true,
+    bool SsbAcquisitionClassifierDisagreements = true,
+    bool SsbAcquisitionNearAcceptanceThreshold = true,
+    bool SsbAcquisitionNmsConflicts = true,
+    bool SsbAcquisitionStabilizationBlocks = true,
+    bool SsbAcquisitionRelocations = true,
+    bool SsbAcquisitionCandidateClusters = true,
+    bool SsbAcquisitionRandomSpectrumSamples = true,
     bool IsAlwaysOnTop = true,
     EncoderModifiers SsbSeekModifiers = EncoderModifiers.None,
     EncoderModifiers PinOsdShortcut = EncoderModifiers.Control | EncoderModifiers.AltGr,
@@ -91,6 +109,10 @@ internal sealed class EncoderTuningSettingsStore
         && Enum.IsDefined(settings.SsbDetectionOsdSortOrder)
         && settings.SsbDetectionOsdMaximumItems is >= 1 and <= 100
         && Enum.IsDefined(settings.SsbDetectionOsdBandPlanFilter)
+        && settings.SsbAcquisitionMaximumSessionMinutes is 0 or 15 or 30 or 60 or 120
+        && settings.SsbAcquisitionMaximumSessionGigabytes is 1 or 2 or 5 or 10 or 20 or 50
+        && settings.SsbAcquisitionBeforeEventSeconds is >= 5 and <= 30
+        && settings.SsbAcquisitionAfterEventSeconds is >= 0 and <= 15
         && Enum.IsDefined(settings.RfPassbandColorScheme)
         && EncoderKeyboardStateTracker.IsValidShortcut(settings.TuningOsdShortcutModifiers)
         && EncoderKeyboardStateTracker.IsValidShortcut(settings.PinOsdShortcut)
@@ -142,6 +164,28 @@ internal sealed class EncoderTuningSettingsStore
                 settings = settings with { SsbDetectionOsdBandPlanFilter = SsbDetectionBandPlanFilter.None };
             if (!document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.SsbDetectionOsdHamBandsOnly), out _))
                 settings = settings with { SsbDetectionOsdHamBandsOnly = true };
+            if (!document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.SsbAcquisitionShowOsd), out _))
+                settings = settings with
+                {
+                    SsbAcquisitionShowOsd = false,
+                    SsbAcquisitionOutputFolder = null,
+                    SsbAcquisitionStartAutomatically = false,
+                    SsbAcquisitionMaximumSessionMinutes = 60,
+                    SsbAcquisitionMaximumSessionGigabytes = 5,
+                    SsbAcquisitionBeforeEventSeconds = 10,
+                    SsbAcquisitionAfterEventSeconds = 5,
+                    SsbAcquisitionCompressData = true,
+                    SsbAcquisitionNewBasicDetections = true,
+                    SsbAcquisitionContextualDetections = true,
+                    SsbAcquisitionTemporalDetections = true,
+                    SsbAcquisitionClassifierDisagreements = true,
+                    SsbAcquisitionNearAcceptanceThreshold = true,
+                    SsbAcquisitionNmsConflicts = true,
+                    SsbAcquisitionStabilizationBlocks = true,
+                    SsbAcquisitionRelocations = true,
+                    SsbAcquisitionCandidateClusters = true,
+                    SsbAcquisitionRandomSpectrumSamples = true
+                };
             if (!document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.IsAlwaysOnTop), out _))
                 settings = settings with { IsAlwaysOnTop = true };
         }

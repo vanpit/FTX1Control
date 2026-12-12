@@ -102,6 +102,186 @@ static string? SsbTooltipText(Control graph) => SsbTooltipOpen(graph)
     ? (string?)SsbTooltip(graph)!.GetType().GetProperty("DiagnosticText", PrivateInstance)!.GetValue(SsbTooltip(graph))
     : null;
 
+if (args.Contains("--ssb-acquisition-osd-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The SSB acquisition OSD check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    model.SsbAcquisitionShowOsd = true;
+    var assembly = typeof(MainViewModel).Assembly;
+    var serviceType = assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+    var mainWindowType = assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!;
+    var acquisitionWindowType = assembly.GetType("FTX1Control.Views.SsbAcquisitionOsdWindow")!;
+    var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+    var show = serviceType.GetMethod("Show", PrivateInstance)!;
+    var acqWindowField = serviceType.GetField("_ssbAcquisitionWindow", PrivateInstance)!;
+    var acquisitionService = serviceType.GetField("_ssbAcquisition", PrivateInstance)!.GetValue(service)!;
+    var mainWindowField = serviceType.GetField("_window", PrivateInstance)!;
+    void ShowTuning(long sequence) => show.Invoke(service, new[]
+    {
+        CreateOsdContent(assembly.GetType("FTX1Control.ViewModels.MainViewModel")!,
+            "Strojenie", "14.200 000", "MHz", sequence, isTuning: true,
+            frequencyHz: 14_200_000, modeCode: '2')
+    });
+
+    try
+    {
+        ShowTuning(1);
+        Dispatcher.UIThread.RunJobs();
+        var mainWindow = (Window)mainWindowField.GetValue(service)!;
+        var acquisitionWindow = (Window)acqWindowField.GetValue(service)!;
+        Assert(mainWindow.IsVisible && acquisitionWindow.IsVisible,
+            "The acquisition frame did not appear with a visible tuning OSD.");
+
+        acquisitionWindow.UpdateLayout();
+        var buttonNames = new[] { "OkButton", "FalseButton", "MissedButton", "MarkButton", "RecButton" };
+        var buttons = buttonNames.Select(name => acquisitionWindow.FindControl<Button>(name)!).ToArray();
+        Assert(buttons.All(button => Math.Abs(button.Bounds.Width - buttons[0].Bounds.Width) < 0.1
+                && Math.Abs(button.Bounds.Height - 32) < 0.1),
+            "Acquisition OSD buttons did not render with uniform width and 32-DIP height: "
+            + string.Join(", ", buttons.Select(button =>
+                $"{button.Name} width={button.Width}/{button.Bounds.Width}, height={button.Bounds.Height}")));
+        var setState = acquisitionWindowType.GetMethod("UpdateState", PrivateInstance)!;
+        setState.Invoke(acquisitionWindow, new object[]
+            { "STANDBY", "00:00:00", "0 B", false, false, true, "ready" });
+        acquisitionWindow.UpdateLayout();
+        Assert(acquisitionWindow.FindControl<TextBlock>("RecLabel")?.Text == "REC"
+            && string.Equals(acquisitionWindow.FindControl<TextBlock>("RecLabel")?.Foreground?.ToString(),
+                "#FFF87171", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(acquisitionWindow.FindControl<Avalonia.Controls.Shapes.Ellipse>("RecIcon")?.Fill?.ToString(),
+                "#FFF87171", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(acquisitionWindow.FindControl<Button>("RecButton")?.Background?.ToString(),
+                "#FF38272E", StringComparison.OrdinalIgnoreCase),
+            "The ready-to-record action did not use the red REC semantics.");
+        setState.Invoke(acquisitionWindow, new object[]
+            { "REC", "00:00:01", "1 MB", true, true, true, "active" });
+        acquisitionWindow.UpdateLayout();
+        Assert(acquisitionWindow.FindControl<TextBlock>("StatusText")?.Text == "REC"
+            && acquisitionWindow.FindControl<TextBlock>("RecLabel")?.Text == "STOP"
+            && acquisitionWindow.FindControl<Control>("StopIcon")?.IsVisible == true,
+            "The REC/STOP visual state was not updated.");
+        Assert(string.Equals(acquisitionWindow.FindControl<Button>("RecButton")?.Background?.ToString(),
+                "#FF40272D", StringComparison.OrdinalIgnoreCase),
+            "The STOP action was not visually distinct from starting REC.");
+        var activeColors = new[] { "#203B33", "#38272E", "#393424", "#20384B", "#40272D" };
+        var activeButtons = buttonNames.Select(name => acquisitionWindow.FindControl<Button>(name)!).ToArray();
+        acquisitionWindow.UpdateLayout();
+        Assert(activeButtons.Select((button, index) => string.Equals(button.Background?.ToString(),
+                "#FF" + activeColors[index].Substring(1), StringComparison.OrdinalIgnoreCase))
+            .All(matches => matches),
+            "Active acquisition controls did not render their designated local colors.");
+        acquisitionWindowType.GetMethod("ShowAnnotationFeedback", PrivateInstance)!
+            .Invoke(acquisitionWindow, new object[] { "OK", false });
+        Assert(buttons[0].Classes.Contains("acq-feedback"),
+            "Accepting an annotation did not highlight its button.");
+        acquisitionWindowType.GetMethod("ShowAnnotationFeedback", PrivateInstance)!
+            .Invoke(acquisitionWindow, new object[] { "OK", true });
+        Assert(buttons[0].Classes.Contains("acq-saved"),
+            "Confirming an annotation write did not show success feedback.");
+        var savedWidth = buttons[0].Bounds.Width;
+        var savedHeight = buttons[0].Bounds.Height;
+        setState.Invoke(acquisitionWindow, new object[]
+            { "SAVING", "00:00:02", "1 MB", false, false, false, "finalizing" });
+        acquisitionWindow.UpdateLayout();
+        var savingIndicator = acquisitionWindow.FindControl<ProgressBar>("SavingIndicator")!;
+        var innerWidth = acquisitionWindow.Width - 18;
+        Assert(acquisitionWindow.FindControl<ProgressBar>("SavingIndicator")?.IsVisible == true
+            && savingIndicator.Bounds.Width / innerWidth is >= 0.35 and <= 0.50
+            && savingIndicator.Bounds.Height <= 8
+            && Math.Abs(buttons[0].Bounds.Width - savedWidth) < 0.1
+            && Math.Abs(buttons[0].Bounds.Height - savedHeight) < 0.1,
+            "Finalizing changed the fixed button geometry or omitted its activity indicator.");
+        setState.Invoke(acquisitionWindow, new object[]
+            { "STANDBY", "00:00:02", "1 MB", false, false, false, "standby" });
+        acquisitionWindow.UpdateLayout();
+        Assert(!buttons[0].IsEnabled && string.Equals(buttons[0].Background?.ToString(),
+                "#FF202830", StringComparison.OrdinalIgnoreCase),
+            $"Disabled acquisition controls used the default system button appearance: enabled={buttons[0].IsEnabled}, background={buttons[0].Background}.");
+
+        var nativeStyle = (long)acquisitionWindowType.GetMethod(
+            "GetInteractiveExtendedStyle", PrivateStatic)!.Invoke(null, new object[] { 0L })!;
+        Assert((nativeStyle & (0x08000000 | 0x80 | 0x80000)) == (0x08000000 | 0x80 | 0x80000)
+            && (nativeStyle & (0x40000 | 0x20)) == 0,
+            "The acquisition frame does not retain interactive, no-activate tool-window styles.");
+        var pixelScale = acquisitionWindow.RenderScaling;
+        var panelPoint = new PixelPoint(acquisitionWindow.Position.X + (int)(acquisitionWindow.Width * pixelScale / 2),
+            acquisitionWindow.Position.Y + (int)(acquisitionWindow.Height * pixelScale / 2));
+        var isPointInRegion = mainWindowType.GetMethod("IsPointInInteractionRegion", PrivateInstance)!;
+        Assert((bool)isPointInRegion.Invoke(mainWindow, new object[] { panelPoint })!,
+            "The visible acquisition frame was not included in the shared cursor interaction area.");
+        var interactionChanged = serviceType.GetMethod("OnTuningOsdInteractionRegionChanged", PrivateInstance)!;
+        var cursorPausedField = serviceType.GetField("_cursorPausedIdleTimer", PrivateInstance)!;
+        interactionChanged.Invoke(service, new object[] { true });
+        Assert((bool)cursorPausedField.GetValue(service)!,
+            "Hovering over the visible acquisition frame did not pause the shared OSD auto-hide timer.");
+        interactionChanged.Invoke(service, new object[] { false });
+        Assert(!(bool)cursorPausedField.GetValue(service)!,
+            "Leaving the acquisition frame did not resume the shared OSD auto-hide timer.");
+
+        var statsType = assembly.GetType("FTX1Control.Services.SsbAcquisitionStats")!;
+        var statusType = assembly.GetType("FTX1Control.Services.SsbAcquisitionStatus")!;
+        var acquisitionStatusField = acquisitionService.GetType().GetField("_status", PrivateInstance)!;
+        var acquisitionStatus = acquisitionService.GetType().GetProperty("Status", PrivateInstance)!;
+        acquisitionStatusField.SetValue(acquisitionService, Enum.Parse(statusType, "Active"));
+        serviceType.GetMethod("HideWindow", PrivateInstance)!.Invoke(service, null);
+        Assert(!mainWindow.IsVisible && !acquisitionWindow.IsVisible
+            && !(bool)isPointInRegion.Invoke(mainWindow, new object[] { panelPoint })!,
+            "Hiding the tuning OSD left the acquisition frame visible.");
+        Assert(acquisitionStatus.GetValue(acquisitionService)?.ToString() == "Active",
+            "Hiding OSD changed the active acquisition status.");
+        acquisitionStatusField.SetValue(acquisitionService, Enum.Parse(statusType, "Finalizing"));
+        var stats = Activator.CreateInstance(statsType, new object[]
+        {
+            Enum.Parse(statusType, "Finalizing"), DateTime.UtcNow, 1024L, 1L, 0L, 0L,
+            0L, 0L, 0L, 1_000_000L, "finalizing"
+        })!;
+        serviceType.GetMethod("OnSsbAcquisitionStatsChanged", PrivateInstance)!
+            .Invoke(service, new[] { stats });
+        Dispatcher.UIThread.RunJobs();
+        Assert(!acquisitionWindow.IsVisible
+            && acquisitionStatus.GetValue(acquisitionService)?.ToString() == "Finalizing",
+            "A delayed statistics callback reopened the acquisition frame after OSD hide.");
+
+        ShowTuning(2);
+        Dispatcher.UIThread.RunJobs();
+        Assert(((Window)acqWindowField.GetValue(service)!).IsVisible,
+            "The acquisition frame did not return with a new tuning presentation.");
+        model.SsbAcquisitionShowOsd = false;
+        Assert(!((Window)acqWindowField.GetValue(service)!).IsVisible,
+            "Disabling acquisition-frame visibility did not hide it immediately.");
+        model.SsbAcquisitionShowOsd = true;
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(assembly.GetType("FTX1Control.ViewModels.MainViewModel")!,
+                "Głośność MAIN", "30", "%", 3)
+        });
+        Dispatcher.UIThread.RunJobs();
+        Assert(!((Window)acqWindowField.GetValue(service)!).IsVisible,
+            "Replacing tuning OSD with a functional frame left acquisition OSD visible.");
+
+        ShowTuning(4);
+        Dispatcher.UIThread.RunJobs();
+        serviceType.GetMethod("OnEscapePressed", PrivateInstance)!.Invoke(service, null);
+        Dispatcher.UIThread.RunJobs();
+        Assert(!mainWindow.IsVisible && !((Window)acqWindowField.GetValue(service)!).IsVisible,
+            "Escape did not hide both tuning and acquisition OSD frames.");
+        ShowTuning(5);
+        Dispatcher.UIThread.RunJobs();
+        model.IsTransmitting = true;
+        Dispatcher.UIThread.RunJobs();
+        Assert(!((Window)acqWindowField.GetValue(service)!).IsVisible
+            && !mainWindow.FindControl<Grid>("TuningContent")!.IsVisible,
+            "TX replacement left acquisition OSD visible or failed to replace tuning content.");
+            Console.WriteLine("SSB acquisition OSD native layout/colors/states, feedback, shared cursor area, active/finalizing hide, deferred stats, settings toggle, functional replacement, Escape and TX checks passed.");
+    }
+    finally
+    {
+        ((IDisposable)service).Dispose();
+        model.Dispose();
+    }
+    return;
+}
+
 if (args.Contains("--encoder-osd-interaction-native-only"))
 {
     Assert(OperatingSystem.IsWindows(), "The encoder OSD interaction check requires Windows.");

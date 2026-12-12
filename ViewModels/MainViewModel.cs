@@ -86,11 +86,17 @@ public partial class MainViewModel : ViewModelBase
     internal event Action<string>? SsbCaptureRequested;
     internal event Action<string>? SsbSnapshotExportRequested;
     internal event Action? SsbDiagnosticFreezeRequested;
+    internal event Action? SsbAcquisitionStartRequested;
+    internal event Action? SsbAcquisitionStopRequested;
+    internal event Action<string>? SsbAcquisitionExportRequested;
     public SsbDiagnosticLayersViewModel SdrSsbLayers { get; } = new();
     [ObservableProperty]
     private bool _sdrSsbDiagnosticFrozen;
 
     internal void ToggleSsbDiagnosticFreeze() => SsbDiagnosticFreezeRequested?.Invoke();
+    internal void RequestSsbAcquisitionStart() => SsbAcquisitionStartRequested?.Invoke();
+    internal void RequestSsbAcquisitionStop() => SsbAcquisitionStopRequested?.Invoke();
+    internal void RequestSsbAcquisitionExport(string path) => SsbAcquisitionExportRequested?.Invoke(path);
     internal void RequestSsbSnapshotExport(string path)
     {
         if (SsbSnapshotExportRequested is null)
@@ -275,6 +281,37 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _ssbDetectionOsdHamBandsOnly = true;
+
+    [ObservableProperty] private bool _ssbAcquisitionShowOsd;
+    [ObservableProperty] private string? _ssbAcquisitionOutputFolder;
+    [ObservableProperty] private bool _ssbAcquisitionStartAutomatically;
+    [ObservableProperty] private int _ssbAcquisitionMaximumSessionMinutes = 60;
+    [ObservableProperty] private int _ssbAcquisitionMaximumSessionGigabytes = 5;
+    [ObservableProperty] private int _ssbAcquisitionBeforeEventSeconds = 10;
+    [ObservableProperty] private int _ssbAcquisitionAfterEventSeconds = 5;
+    [ObservableProperty] private bool _ssbAcquisitionCompressData = true;
+    [ObservableProperty] private bool _ssbAcquisitionNewBasicDetections = true;
+    [ObservableProperty] private bool _ssbAcquisitionContextualDetections = true;
+    [ObservableProperty] private bool _ssbAcquisitionTemporalDetections = true;
+    [ObservableProperty] private bool _ssbAcquisitionClassifierDisagreements = true;
+    [ObservableProperty] private bool _ssbAcquisitionNearAcceptanceThreshold = true;
+    [ObservableProperty] private bool _ssbAcquisitionNmsConflicts = true;
+    [ObservableProperty] private bool _ssbAcquisitionStabilizationBlocks = true;
+    [ObservableProperty] private bool _ssbAcquisitionRelocations = true;
+    [ObservableProperty] private bool _ssbAcquisitionCandidateClusters = true;
+    [ObservableProperty] private bool _ssbAcquisitionRandomSpectrumSamples = true;
+    [ObservableProperty] private string _ssbAcquisitionStatus = "Gotowy";
+    [ObservableProperty] private string _ssbAcquisitionStatusDetail = "";
+    [ObservableProperty] private bool _ssbAcquisitionActive;
+    [ObservableProperty] private string _ssbAcquisitionDuration = "00:00";
+    [ObservableProperty] private string _ssbAcquisitionRecordedSize = "0 B";
+    [ObservableProperty] private long _ssbAcquisitionFftFrames;
+    [ObservableProperty] private long _ssbAcquisitionAutomaticEvents;
+    [ObservableProperty] private long _ssbAcquisitionOperatorAnnotations;
+    [ObservableProperty] private long _ssbAcquisitionLostFrames;
+    [ObservableProperty] private long _ssbAcquisitionSkippedSnapshots;
+    [ObservableProperty] private long _ssbAcquisitionWriteErrors;
+    [ObservableProperty] private string _ssbAcquisitionAvailableSpace = "—";
 
     [ObservableProperty]
     private bool _sdrSsbAdjacentEmissionDetectionEnabled;
@@ -1588,6 +1625,24 @@ public partial class MainViewModel : ViewModelBase
             _ssbDetectionOsdMaximumItems = _encoderTuningSettings.SsbDetectionOsdMaximumItems;
             _ssbDetectionOsdBandPlanFilterIndex = (int)_encoderTuningSettings.SsbDetectionOsdBandPlanFilter;
             _ssbDetectionOsdHamBandsOnly = _encoderTuningSettings.SsbDetectionOsdHamBandsOnly;
+            _ssbAcquisitionShowOsd = _encoderTuningSettings.SsbAcquisitionShowOsd;
+            _ssbAcquisitionOutputFolder = _encoderTuningSettings.SsbAcquisitionOutputFolder;
+            _ssbAcquisitionStartAutomatically = _encoderTuningSettings.SsbAcquisitionStartAutomatically;
+            _ssbAcquisitionMaximumSessionMinutes = _encoderTuningSettings.SsbAcquisitionMaximumSessionMinutes;
+            _ssbAcquisitionMaximumSessionGigabytes = _encoderTuningSettings.SsbAcquisitionMaximumSessionGigabytes;
+            _ssbAcquisitionBeforeEventSeconds = _encoderTuningSettings.SsbAcquisitionBeforeEventSeconds;
+            _ssbAcquisitionAfterEventSeconds = _encoderTuningSettings.SsbAcquisitionAfterEventSeconds;
+            _ssbAcquisitionCompressData = _encoderTuningSettings.SsbAcquisitionCompressData;
+            _ssbAcquisitionNewBasicDetections = _encoderTuningSettings.SsbAcquisitionNewBasicDetections;
+            _ssbAcquisitionContextualDetections = _encoderTuningSettings.SsbAcquisitionContextualDetections;
+            _ssbAcquisitionTemporalDetections = _encoderTuningSettings.SsbAcquisitionTemporalDetections;
+            _ssbAcquisitionClassifierDisagreements = _encoderTuningSettings.SsbAcquisitionClassifierDisagreements;
+            _ssbAcquisitionNearAcceptanceThreshold = _encoderTuningSettings.SsbAcquisitionNearAcceptanceThreshold;
+            _ssbAcquisitionNmsConflicts = _encoderTuningSettings.SsbAcquisitionNmsConflicts;
+            _ssbAcquisitionStabilizationBlocks = _encoderTuningSettings.SsbAcquisitionStabilizationBlocks;
+            _ssbAcquisitionRelocations = _encoderTuningSettings.SsbAcquisitionRelocations;
+            _ssbAcquisitionCandidateClusters = _encoderTuningSettings.SsbAcquisitionCandidateClusters;
+            _ssbAcquisitionRandomSpectrumSamples = _encoderTuningSettings.SsbAcquisitionRandomSpectrumSamples;
             _tuningOsdShortcutModifiers = _encoderTuningSettings.TuningOsdShortcutModifiers;
             _audioInputDeviceId = _encoderTuningSettings.AudioInputDeviceId;
             _audioChannel = _encoderTuningSettings.AudioChannel;
@@ -2027,6 +2082,93 @@ public partial class MainViewModel : ViewModelBase
         {
             Trace.TraceError($"Unable to save SSB detection list presentation settings: {exception}");
             EncoderTuningSettingsError = $"Nie można zapisać ustawień listy detekcji SSB: {exception.Message}";
+        }
+    }
+
+    partial void OnSsbAcquisitionShowOsdChanged(bool value) => SaveSsbAcquisitionSettings();
+    partial void OnSsbAcquisitionOutputFolderChanged(string? value) => SaveSsbAcquisitionSettings();
+    partial void OnSsbAcquisitionStartAutomaticallyChanged(bool value) => SaveSsbAcquisitionSettings();
+    partial void OnSsbAcquisitionMaximumSessionMinutesChanged(int value)
+    {
+        if (value is not (0 or 15 or 30 or 60 or 120))
+        {
+            _ssbAcquisitionMaximumSessionMinutes = 60;
+            OnPropertyChanged(nameof(SsbAcquisitionMaximumSessionMinutes));
+        }
+        SaveSsbAcquisitionSettings();
+    }
+    partial void OnSsbAcquisitionMaximumSessionGigabytesChanged(int value)
+    {
+        if (value is not (1 or 2 or 5 or 10 or 20 or 50))
+        {
+            _ssbAcquisitionMaximumSessionGigabytes = 5;
+            OnPropertyChanged(nameof(SsbAcquisitionMaximumSessionGigabytes));
+        }
+        SaveSsbAcquisitionSettings();
+    }
+    partial void OnSsbAcquisitionBeforeEventSecondsChanged(int value)
+    {
+        if (value is < 5 or > 30)
+        {
+            _ssbAcquisitionBeforeEventSeconds = Math.Clamp(value, 5, 30);
+            OnPropertyChanged(nameof(SsbAcquisitionBeforeEventSeconds));
+        }
+        SaveSsbAcquisitionSettings();
+    }
+    partial void OnSsbAcquisitionAfterEventSecondsChanged(int value)
+    {
+        if (value is < 0 or > 15)
+        {
+            _ssbAcquisitionAfterEventSeconds = Math.Clamp(value, 0, 15);
+            OnPropertyChanged(nameof(SsbAcquisitionAfterEventSeconds));
+        }
+        SaveSsbAcquisitionSettings();
+    }
+    partial void OnSsbAcquisitionCompressDataChanged(bool value) => SaveSsbAcquisitionSettings();
+    partial void OnSsbAcquisitionNewBasicDetectionsChanged(bool value) => SaveSsbAcquisitionSettings();
+    partial void OnSsbAcquisitionContextualDetectionsChanged(bool value) => SaveSsbAcquisitionSettings();
+    partial void OnSsbAcquisitionTemporalDetectionsChanged(bool value) => SaveSsbAcquisitionSettings();
+    partial void OnSsbAcquisitionClassifierDisagreementsChanged(bool value) => SaveSsbAcquisitionSettings();
+    partial void OnSsbAcquisitionNearAcceptanceThresholdChanged(bool value) => SaveSsbAcquisitionSettings();
+    partial void OnSsbAcquisitionNmsConflictsChanged(bool value) => SaveSsbAcquisitionSettings();
+    partial void OnSsbAcquisitionStabilizationBlocksChanged(bool value) => SaveSsbAcquisitionSettings();
+    partial void OnSsbAcquisitionRelocationsChanged(bool value) => SaveSsbAcquisitionSettings();
+    partial void OnSsbAcquisitionCandidateClustersChanged(bool value) => SaveSsbAcquisitionSettings();
+    partial void OnSsbAcquisitionRandomSpectrumSamplesChanged(bool value) => SaveSsbAcquisitionSettings();
+
+    internal void SaveSsbAcquisitionSettings()
+    {
+        var settings = _encoderTuningSettings with
+        {
+            SsbAcquisitionShowOsd = SsbAcquisitionShowOsd,
+            SsbAcquisitionOutputFolder = SsbAcquisitionOutputFolder,
+            SsbAcquisitionStartAutomatically = SsbAcquisitionStartAutomatically,
+            SsbAcquisitionMaximumSessionMinutes = SsbAcquisitionMaximumSessionMinutes,
+            SsbAcquisitionMaximumSessionGigabytes = SsbAcquisitionMaximumSessionGigabytes,
+            SsbAcquisitionBeforeEventSeconds = SsbAcquisitionBeforeEventSeconds,
+            SsbAcquisitionAfterEventSeconds = SsbAcquisitionAfterEventSeconds,
+            SsbAcquisitionCompressData = SsbAcquisitionCompressData,
+            SsbAcquisitionNewBasicDetections = SsbAcquisitionNewBasicDetections,
+            SsbAcquisitionContextualDetections = SsbAcquisitionContextualDetections,
+            SsbAcquisitionTemporalDetections = SsbAcquisitionTemporalDetections,
+            SsbAcquisitionClassifierDisagreements = SsbAcquisitionClassifierDisagreements,
+            SsbAcquisitionNearAcceptanceThreshold = SsbAcquisitionNearAcceptanceThreshold,
+            SsbAcquisitionNmsConflicts = SsbAcquisitionNmsConflicts,
+            SsbAcquisitionStabilizationBlocks = SsbAcquisitionStabilizationBlocks,
+            SsbAcquisitionRelocations = SsbAcquisitionRelocations,
+            SsbAcquisitionCandidateClusters = SsbAcquisitionCandidateClusters,
+            SsbAcquisitionRandomSpectrumSamples = SsbAcquisitionRandomSpectrumSamples
+        };
+        _encoderTuningSettings = settings;
+        try
+        {
+            _encoderTuningSettingsStore.Save(settings);
+            EncoderTuningSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save SSB acquisition settings: {exception}");
+            EncoderTuningSettingsError = $"Nie można zapisać ustawień akwizycji SSB: {exception.Message}";
         }
     }
 

@@ -46,6 +46,7 @@ internal sealed partial class EncoderOsdWindow : Window
     private bool _cursorUnavailable;
     private bool _interactionRegionHovered;
     private PixelRect? _adjacentWindowBounds;
+    private PixelRect? _leftAdjacentWindowBounds;
     private double _adjacentWindowWidth;
     private double _tuningFrameWidth = DefaultTuningFrameWidth;
     private readonly DispatcherTimer _diagnosticPointerTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
@@ -136,6 +137,13 @@ internal sealed partial class EncoderOsdWindow : Window
             UpdateDiagnosticPointer();
     }
 
+    internal void SetLeftAdjacentWindowBounds(PixelRect? bounds)
+    {
+        _leftAdjacentWindowBounds = bounds;
+        if (IsPointerMonitoringEnabled)
+            UpdateDiagnosticPointer();
+    }
+
     internal void SetAdjacentWindowWidth(double width)
     {
         var previousWidth = _adjacentWindowWidth;
@@ -173,11 +181,21 @@ internal sealed partial class EncoderOsdWindow : Window
         var scale = Screens.Primary?.Scaling ?? 1;
         var mainBounds = new PixelRect(Position,
             new PixelSize((int)Math.Ceiling(Width * scale), (int)Math.Ceiling(Height * scale)));
-        var groupBounds = _adjacentWindowBounds is PixelRect adjacent
-            ? new PixelRect(mainBounds.X, Math.Min(mainBounds.Y, adjacent.Y),
-                Math.Max(mainBounds.Right, adjacent.Right) - mainBounds.X,
-                Math.Max(mainBounds.Bottom, adjacent.Bottom) - Math.Min(mainBounds.Y, adjacent.Y))
-            : mainBounds;
+        var left = _leftAdjacentWindowBounds is PixelRect leftBounds ? leftBounds.X : mainBounds.X;
+        var right = _adjacentWindowBounds is PixelRect adjacent ? adjacent.Right : mainBounds.Right;
+        var top = mainBounds.Y;
+        var bottom = mainBounds.Bottom;
+        if (_leftAdjacentWindowBounds is PixelRect leftAdjacent)
+        {
+            top = Math.Min(top, leftAdjacent.Y);
+            bottom = Math.Max(bottom, leftAdjacent.Bottom);
+        }
+        if (_adjacentWindowBounds is PixelRect rightAdjacent)
+        {
+            top = Math.Min(top, rightAdjacent.Y);
+            bottom = Math.Max(bottom, rightAdjacent.Bottom);
+        }
+        var groupBounds = new PixelRect(left, top, right - left, bottom - top);
         return groupBounds.Contains(point);
     }
 

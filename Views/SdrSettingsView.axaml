@@ -1,6 +1,7 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:vm="using:FTX1Control.ViewModels"
+             xmlns:views="using:FTX1Control.Views"
              x:Class="FTX1Control.Views.SdrSettingsView"
              x:DataType="vm:MainViewModel">
     <UserControl.Styles>
@@ -417,6 +418,9 @@
                             </StackPanel>
                         </Expander>
                     </StackPanel>
+                </TabItem>
+                <TabItem Header="{DynamicResource SsbAcquisitionTab}">
+                    <views:SsbAcquisitionSettingsView Margin="0,12,0,0" />
                 </TabItem>
             </TabControl>
         </StackPanel>
