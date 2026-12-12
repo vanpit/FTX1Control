@@ -41,6 +41,9 @@ internal static class Program
         var firstServer = new OmniRigComServer();
         var secondServer = new OmniRigComServer();
         Check("Unconfigured prototype status", firstServer.Rig1.Status, OmniRigRigStatus.NotConfigured);
+        Check("Unconfigured rig type", firstServer.Rig1.RigType, "NONE");
+        Check("Unconfigured readable parameters", firstServer.Rig1.ReadableParams, 0);
+        Check("Unconfigured writeable parameters", firstServer.Rig1.WriteableParams, 0);
         Check("Rig1 wrapper is stable", ReferenceEquals(firstServer.Rig1, firstServer.Rig1), true);
         Check("Rig2 wrapper is stable", ReferenceEquals(firstServer.Rig2, firstServer.Rig2), true);
         Check("Rig wrappers are distinct", ReferenceEquals(firstServer.Rig1, firstServer.Rig2), false);
@@ -98,6 +101,7 @@ internal static class Program
         Check("Simplex TX frequency on VFO B", simplexRig.GetTxFrequency(), 14_100_000);
         CheckRigVtable(bridge);
         CheckCommandFailures(snapshot);
+        CheckProfileCapabilities(snapshot);
 
         var arbiter = new OmniRigCommandArbiter
         {
@@ -166,6 +170,40 @@ internal static class Program
         {
             Check("Missing bridge HRESULT", exception.ErrorCode, unchecked((int)0x80004005));
         }
+    }
+
+    private static void CheckProfileCapabilities(OmniRigRadioSnapshot snapshot)
+    {
+        var bridge = new TestPrototypeRoot.TestRadioBridge(snapshot with { Vfo = OmniRigRigParam.VfoB });
+        var full = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+            OmniRigRigProfile.FullTransceiver);
+        Check("TX is readable", full.IsParamReadable(OmniRigRigParam.Tx), true);
+        Check("Unsupported TX write is not advertised", full.IsParamWriteable(OmniRigRigParam.Tx), false);
+        Check("Unsupported VFO swap is not advertised", full.IsParamWriteable(OmniRigRigParam.VfoSwap), false);
+        full.Freq = 14_150_000;
+        Check("Freq uses selected VFO", bridge.GetSnapshot().SubFrequencyHz, 14_150_000);
+        Check("Freq preserves other VFO", bridge.GetSnapshot().MainFrequencyHz, 14_250_000);
+
+        var main = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+            OmniRigRigProfile.MainReceiver);
+        Check("Main-only RX is not writeable", main.IsParamWriteable(OmniRigRigParam.Rx), false);
+        Check("Main-only FreqB is not writeable", main.IsParamWriteable(OmniRigRigParam.FreqB), false);
+        main.FreqB = 14_300_000;
+        Check("Main profile did not modify SUB", bridge.GetSnapshot().SubFrequencyHz, 14_150_000);
+        main.Freq = 14_260_000;
+        Check("Main profile Freq targets MAIN", bridge.GetSnapshot().MainFrequencyHz, 14_260_000);
+
+        var sub = new OmniRigComRig(2, new OmniRigCommandArbiter(), bridge,
+            OmniRigRigProfile.SubReceiver);
+        Check("Sub-only FreqA is not writeable", sub.IsParamWriteable(OmniRigRigParam.FreqA), false);
+        sub.FreqA = 14_300_000;
+        Check("Sub profile did not modify MAIN", bridge.GetSnapshot().MainFrequencyHz, 14_260_000);
+        sub.Freq = 14_160_000;
+        Check("Sub profile Freq targets SUB", bridge.GetSnapshot().SubFrequencyHz, 14_160_000);
+        sub.SetSimplexMode(14_170_000);
+        Check("Receiver simplex targets only its VFO", bridge.GetSnapshot().SubFrequencyHz, 14_170_000);
+        sub.SetSplitMode(14_180_000, 14_190_000);
+        Check("Receiver profile rejected split mode", bridge.GetSnapshot().SubFrequencyHz, 14_170_000);
     }
 
     private sealed class RejectingBridge(OmniRigRadioSnapshot snapshot, string rejected) : IOmniRigRadioBridge

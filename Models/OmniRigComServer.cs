@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace FTX1Control.Models;
@@ -69,7 +70,8 @@ public sealed class OmniRigComRig : IRigX
         _profile = profile;
     }
 
-    public string RigType => _profile == OmniRigRigProfile.Disabled ? "Disabled" : "Yaesu FTX-1";
+    public string RigType => _bridge is null ? "NONE"
+        : _profile == OmniRigRigProfile.Disabled ? "Disabled" : "Yaesu FTX-1";
     public int ReadableParams => _profile == OmniRigRigProfile.Disabled ? 0 : GetMask(true);
     public int WriteableParams => _profile == OmniRigRigProfile.Disabled ? 0 : GetMask(false);
     public OmniRigRigStatus Status => GetSnapshot().Status;
@@ -78,7 +80,7 @@ public sealed class OmniRigComRig : IRigX
     public int Freq
     {
         get => GetRxFrequency();
-        set => SetFrequency(0, value);
+        set => SetFrequency(GetReceiveVfo(GetSnapshot()), value);
     }
 
     public int FreqA
@@ -110,8 +112,8 @@ public sealed class OmniRigComRig : IRigX
         get => GetSnapshot().Vfo;
         set
         {
-            if (TrySetParameter(OmniRigRigParam.VfoA, 50)
-                && value is OmniRigRigParam.VfoA or OmniRigRigParam.VfoB)
+            if (value is OmniRigRigParam.VfoA or OmniRigRigParam.VfoB
+                && TrySetParameter(OmniRigRigParam.VfoA, 50))
             {
                 var vfo = value == OmniRigRigParam.VfoB ? 1 : 0;
                 EnsureAccepted(GetCommandBridge().SetTransmitVfo(vfo), "VFO");
@@ -176,9 +178,10 @@ public sealed class OmniRigComRig : IRigX
         if (TrySetParameter(OmniRigRigParam.Freq, 50))
         {
             var snapshot = GetSnapshot();
-            var vfo = snapshot.Vfo == OmniRigRigParam.VfoB ? 1 : 0;
+            var vfo = GetReceiveVfo(snapshot);
             var bridge = GetCommandBridge();
-            EnsureAccepted(bridge.SetSplit(false), "simplex split");
+            if (_profile == OmniRigRigProfile.FullTransceiver)
+                EnsureAccepted(bridge.SetSplit(false), "simplex split");
             EnsureAccepted(bridge.SetFrequency(vfo, freq), "simplex frequency");
         }
     }
@@ -208,9 +211,7 @@ public sealed class OmniRigComRig : IRigX
     public int GetRxFrequency()
     {
         var snapshot = GetSnapshot();
-        return snapshot.Vfo == OmniRigRigParam.VfoB
-            ? snapshot.SubFrequencyHz
-            : snapshot.MainFrequencyHz;
+        return GetReceiveVfo(snapshot) == 1 ? snapshot.SubFrequencyHz : snapshot.MainFrequencyHz;
     }
 
     public int GetTxFrequency()
@@ -225,8 +226,21 @@ public sealed class OmniRigComRig : IRigX
 
     private OmniRigRadioSnapshot GetSnapshot() => _bridge?.GetSnapshot() ?? NotConfigured;
 
+    private int GetReceiveVfo(OmniRigRadioSnapshot snapshot) => _profile switch
+    {
+        OmniRigRigProfile.MainReceiver => 0,
+        OmniRigRigProfile.SubReceiver => 1,
+        _ => snapshot.Vfo == OmniRigRigParam.VfoB ? 1 : 0
+    };
+
     private void SetFrequency(int vfo, int frequencyHz)
     {
+        if ((_profile == OmniRigRigProfile.MainReceiver && vfo == 1)
+            || (_profile == OmniRigRigProfile.SubReceiver && vfo == 0))
+        {
+            Trace.TraceWarning("The selected OmniRig receiver profile does not permit this VFO.");
+            return;
+        }
         if (TrySetParameter(OmniRigRigParam.Freq, 50))
             EnsureAccepted(GetCommandBridge().SetFrequency(vfo, frequencyHz), "frequency");
     }
@@ -243,32 +257,38 @@ public sealed class OmniRigComRig : IRigX
     private bool TrySetParameter(OmniRigRigParam parameter, int priority)
     {
         if (_profile == OmniRigRigProfile.Disabled)
+        {
+            Trace.TraceWarning("The selected OmniRig rig is disabled.");
             return false;
-        if (_profile == OmniRigRigProfile.MainReceiver && parameter == OmniRigRigParam.FreqB)
+        }
+        if (_profile is OmniRigRigProfile.MainReceiver or OmniRigRigProfile.SubReceiver
+            && parameter != OmniRigRigParam.Freq)
+        {
+            Trace.TraceWarning("The selected OmniRig receiver profile does not permit this command.");
             return false;
-        if (_profile == OmniRigRigProfile.SubReceiver && parameter == OmniRigRigParam.FreqA)
-            return false;
-        return _arbiter.TryReserve($"Rig{_rigNumber}", parameter, priority);
+        }
+        var reserved = _arbiter.TryReserve($"Rig{_rigNumber}", parameter, priority);
+        if (!reserved)
+            Trace.TraceWarning("The OmniRig command was rejected by the command arbiter.");
+        return reserved;
     }
 
     private int GetMask(bool readable)
     {
-        var freqMask = readable
-            ? (int)OmniRigRigParam.Freq | (int)OmniRigRigParam.FreqA | (int)OmniRigRigParam.FreqB
-            : (int)OmniRigRigParam.Freq | (int)OmniRigRigParam.FreqA | (int)OmniRigRigParam.FreqB;
+        if (_bridge is null)
+            return 0;
+        var freqMask = (int)OmniRigRigParam.Freq | (int)OmniRigRigParam.FreqA | (int)OmniRigRigParam.FreqB;
         var common = (int)OmniRigRigParam.VfoA | (int)OmniRigRigParam.VfoB
-            | (int)OmniRigRigParam.VfoEqual | (int)OmniRigRigParam.VfoSwap
             | (int)OmniRigRigParam.SplitOn | (int)OmniRigRigParam.SplitOff
-            | (int)OmniRigRigParam.Rx | (int)OmniRigRigParam.Tx
             | (int)OmniRigRigParam.CwUpper | (int)OmniRigRigParam.CwLower
             | (int)OmniRigRigParam.SsbUpper | (int)OmniRigRigParam.SsbLower
             | (int)OmniRigRigParam.DigitalUpper | (int)OmniRigRigParam.DigitalLower
             | (int)OmniRigRigParam.Am | (int)OmniRigRigParam.Fm;
         if (_profile == OmniRigRigProfile.MainReceiver)
-            return freqMask & ~((int)OmniRigRigParam.FreqB) | (int)OmniRigRigParam.Rx;
+            return freqMask & ~((int)OmniRigRigParam.FreqB) | (readable ? (int)OmniRigRigParam.Rx : 0);
         if (_profile == OmniRigRigProfile.SubReceiver)
-            return freqMask & ~((int)OmniRigRigParam.FreqA) | (int)OmniRigRigParam.Rx;
-        return freqMask | common;
+            return freqMask & ~((int)OmniRigRigParam.FreqA) | (readable ? (int)OmniRigRigParam.Rx : 0);
+        return freqMask | common | (readable ? (int)(OmniRigRigParam.Rx | OmniRigRigParam.Tx) : 0);
     }
 }
 
