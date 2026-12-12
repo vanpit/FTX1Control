@@ -84,7 +84,7 @@ internal static class Program
         var snapshot = new OmniRigRadioSnapshot(
             OmniRigRigStatus.Online, true, 14_250_000, 14_100_000,
             true, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false,
-            "Online", "FTX-1");
+            "Online", "FTX-1", IsTransmitStateKnown: true);
         var bridge = new TestPrototypeRoot.TestRadioBridge(snapshot);
         var liveRig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
             OmniRigRigProfile.FullTransceiver);

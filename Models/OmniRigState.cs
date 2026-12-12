@@ -16,7 +16,8 @@ public sealed record OmniRigRadioSnapshot(
     string RigType,
     bool IsSplitKnown = true,
     OmniRigRigParam MainMode = OmniRigRigParam.Unknown,
-    OmniRigRigParam SubMode = OmniRigRigParam.Unknown);
+    OmniRigRigParam SubMode = OmniRigRigParam.Unknown,
+    bool IsTransmitStateKnown = false);
 
 public enum OmniRigCommandSource
 {

@@ -29,7 +29,8 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
     public TestPrototypeRoot()
     {
         _bridge = new TestRadioBridge(new OmniRigRadioSnapshot(OmniRigRigStatus.Online, true, 14_250_000, 14_100_000,
-            true, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false, "Online", "FTX-1"));
+            true, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false, "Online", "FTX-1",
+            IsTransmitStateKnown: true));
         _server = new OmniRigComServer(_arbiter, _bridge,
             OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
     }

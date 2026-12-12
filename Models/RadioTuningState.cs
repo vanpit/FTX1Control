@@ -15,7 +15,8 @@ internal readonly record struct RadioTuningSnapshot(
     int? ConfirmedSubFrequencyHz,
     char? ConfirmedMainModeCode,
     char? ConfirmedSubModeCode,
-    bool? ConfirmedSplit)
+    bool? ConfirmedSplit,
+    bool? ConfirmedIsTransmitting)
 {
     internal int? ReceiveVfo => GetReceiveVfo(TransmitVfo, IsConnected && IsSplit);
     internal int? ConfirmedReceiveVfo => ConfirmedSplit is bool split
@@ -30,6 +31,7 @@ internal sealed class RadioTuningState
 {
     private readonly object _sync = new();
     private RadioTuningSnapshot _snapshot;
+    private object? _transmitConfirmationConnection;
 
     internal RadioTuningSnapshot Snapshot
     {
@@ -92,14 +94,51 @@ internal sealed class RadioTuningState
     internal void ClearConfirmations()
     {
         lock (_sync)
+        {
+            _transmitConfirmationConnection = null;
             _snapshot = _snapshot with
             {
                 ConfirmedMainFrequencyHz = null,
                 ConfirmedSubFrequencyHz = null,
                 ConfirmedMainModeCode = null,
                 ConfirmedSubModeCode = null,
-                ConfirmedSplit = null
+                ConfirmedSplit = null,
+                ConfirmedIsTransmitting = null
             };
+        }
+    }
+
+    internal void BeginTransmitConfirmations(object connection, bool isTransmitting)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        lock (_sync)
+        {
+            _transmitConfirmationConnection = connection;
+            _snapshot = _snapshot with { ConfirmedIsTransmitting = isTransmitting };
+        }
+    }
+
+    internal void ConfirmTransmitState(object connection, bool isTransmitting)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        lock (_sync)
+        {
+            if (ReferenceEquals(_transmitConfirmationConnection, connection))
+                _snapshot = _snapshot with { ConfirmedIsTransmitting = isTransmitting };
+        }
+    }
+
+    internal void EndTransmitConfirmations(object connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        lock (_sync)
+        {
+            if (ReferenceEquals(_transmitConfirmationConnection, connection))
+            {
+                _transmitConfirmationConnection = null;
+                _snapshot = _snapshot with { ConfirmedIsTransmitting = null };
+            }
+        }
     }
 
     internal int? TransmitVfo

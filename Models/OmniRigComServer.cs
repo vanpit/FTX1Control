@@ -183,7 +183,12 @@ public sealed class OmniRigComRig : IRigX
 
     public OmniRigRigParam Tx
     {
-        get => GetSnapshot().IsTransmitting ? OmniRigRigParam.Tx : OmniRigRigParam.Rx;
+        get
+        {
+            var snapshot = GetSnapshot();
+            return !snapshot.IsTransmitStateKnown ? OmniRigRigParam.Unknown
+                : snapshot.IsTransmitting ? OmniRigRigParam.Tx : OmniRigRigParam.Rx;
+        }
         set
         {
             if (value is OmniRigRigParam.Tx or OmniRigRigParam.Rx

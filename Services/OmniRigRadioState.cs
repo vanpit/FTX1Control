@@ -33,12 +33,13 @@ internal sealed class OmniRigRadioState(RadioTuningState state, CatSerialConnect
             radio.ConfirmedSplit ?? false,
             activeVfo,
             mode,
-            radio.IsTransmitting,
+            radio.ConfirmedIsTransmitting ?? false,
             status == OmniRigRigStatus.Online ? "Online" : "Not responding",
             "Yaesu FTX-1",
             radio.ConfirmedSplit.HasValue,
             mainMode,
-            subMode);
+            subMode,
+            radio.ConfirmedIsTransmitting.HasValue);
     }
 
     private static OmniRigRigParam MapMode(char? code) => code switch

@@ -37,7 +37,8 @@ if (args.Contains("--omnirig-sequence-only"))
     var scheduler = new CatOperationScheduler(gate, diagnostics, (_, _) => { });
     var commands = new RadioCommandService(scheduler) { Connection = cancellation };
     var snapshot = new OmniRigRadioSnapshot(OmniRigRigStatus.Online, true, 14_250_000, 7_050_000,
-        false, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false, "Online", "FTX-1");
+        false, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false, "Online", "FTX-1",
+        IsTransmitStateKnown: true);
     var bridge = new OmniRigRadioBridge(commands, connection, () => Volatile.Read(ref snapshot));
     var split = false;
     using var entered = new ManualResetEventSlim();
@@ -136,6 +137,50 @@ if (args.Contains("--omnirig-sequence-only"))
         "An unconfirmed simplex change was accepted.");
     Assert(port.Writes.Skip(before).SequenceEqual(new[] { "ST0;", "ST;" }),
         "A frequency was sent after the radio rejected simplex.");
+    foreach (var txState in new bool?[] { null, true })
+    {
+        Volatile.Write(ref snapshot, snapshot with
+        {
+            IsTransmitStateKnown = txState.HasValue,
+            IsTransmitting = txState.GetValueOrDefault()
+        });
+        before = port.Writes.Length;
+        Assert(!bridge.SetFrequency(OmniRigCommandSource.Rig1, 0, 14_220_000)
+            && !bridge.SetMode(OmniRigCommandSource.Rig2, 1, OmniRigRigParam.CwUpper)
+            && !bridge.SetSplit(OmniRigCommandSource.Rig1, false)
+            && !bridge.SetTransmitVfo(OmniRigCommandSource.Rig2, 0)
+            && !bridge.SetSimplexMode(OmniRigCommandSource.Rig1, snapshot, 0, 14_220_000)
+            && !bridge.SetSplitMode(OmniRigCommandSource.Rig2, snapshot, 1, 7_100_000, 0, 14_200_000)
+            && port.Writes.Length == before,
+            "A tuning command sent CAT traffic while TX was active or unknown.");
+    }
+    Volatile.Write(ref snapshot, snapshot with { IsTransmitStateKnown = true, IsTransmitting = false });
+    before = port.Writes.Length;
+    Assert(bridge.SetFrequency(OmniRigCommandSource.Rig1, 0, 14_220_000)
+        && bridge.SetMode(OmniRigCommandSource.Rig2, 1, OmniRigRigParam.CwUpper)
+        && port.Writes.Skip(before).SequenceEqual(new[] { "FA014220000;", "MD11;" }),
+        "Safe tuning commands failed or added CAT polling.");
+    using var transportHeld = new ManualResetEventSlim();
+    using var releaseTransport = new ManualResetEventSlim();
+    var heldTransport = Task.Run(() => connection.RunSynchronized(() =>
+    {
+        transportHeld.Set();
+        if (!releaseTransport.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Transport test timed out.");
+        Volatile.Write(ref snapshot, snapshot with { IsTransmitting = true });
+        return true;
+    }));
+    Assert(transportHeld.Wait(TimeSpan.FromSeconds(5)), "The simulated transport lock was not held.");
+    before = port.Writes.Length;
+    var pendingWrite = Task.Run(() => bridge.SetFrequency(OmniRigCommandSource.Rig2, 0, 14_230_000));
+    try
+    {
+        Assert(SpinWait.SpinUntil(() => diagnostics.GetRecentEvents().Any(item => item.Event == "operation.started"
+                && item.Source == "OmniRig.Rig2.SetFrequency"), TimeSpan.FromSeconds(5)),
+            "The tuning command did not reach the scheduler.");
+    }
+    finally { releaseTransport.Set(); }
+    Assert(await heldTransport && !await pendingWrite && port.Writes.Length == before,
+        "A write passed the TX guard before acquiring the transport lock.");
     Console.WriteLine("OmniRig serialized sequence checks passed.");
     return;
 }

@@ -103,11 +103,20 @@ previous registration code could not reliably undo its modifications.
 The main and sub frequency and mode values, split state, transmit VFO, TX and
 application connection state now live in an injectable, Avalonia-independent `RadioTuningState`; the
 view model and its consumers use that same instance. Null frequency, mode or
-transmit VFO means unknown. The existing boolean split and TX states do not
+transmit VFO means unknown. The existing GUI boolean split and TX states do not
 represent unknown; split retains its previous value across disconnect, as
-before. The shared state separately records whether SPLIT has been confirmed
+before. The shared state separately records the last confirmed TX state and
+whether SPLIT has been confirmed
 during the current connection attempt, including an unchanged initial value;
-this confirmation is cleared on disconnect and failed connection attempts.
+these confirmations are cleared on disconnect and failed connection attempts.
+TX and RX Auto Information updates the confirmed TX value on the CAT receive
+path before posting the existing GUI update, with a connection identity guard.
+The prototype reports unknown TX until a confirmation is available and rejects
+its tuning commands while the last confirmed state is TX or unknown. This is
+checked under the CAT transport lock shared with incoming frames, but is still
+not a guarantee of TX safety: a radio transition can precede its received CAT
+frame and confirmations can become stale. Other radio state and AI handling
+still depend on the view model and UI dispatcher.
 The same state authority separately retains the last radio-confirmed
 frequency and mode for each side. Encoder writes without readback and mode
 writes without mode readback preserve the existing optimistic GUI value but do
@@ -149,7 +158,7 @@ their entire sequence. They recheck the cached routing and observed TX state
 at execution, stop on a detected conflict, and do not roll back earlier
 frames. Simulated serial tests check non-interleaving with another scheduler
 operation, stale routing and observed TX transitions. Physical radio changes,
-delayed UI-dispatched AI, frequency confirmation, arbitration and complete TX
+delayed UI-dispatched routing AI, frequency confirmation, arbitration and complete TX
 protection remain unresolved; the sequence is not an atomic radio transaction.
 Do not enable production control on this basis.
 The prototype MAIN and SUB receiver profiles report their respective
@@ -188,7 +197,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IRigX.RitOffset, Pitch (11, 12) | D | Prototype returns zero and ignores writes; reference delegates to radio state. |
 | IRigX.Vfo, Split (13, 14) | D, U | VFO represents the model's receive side; its setter converts to an absolute FT transmit-side request using confirmed SPLIT. FT writes retain the CAT TX guard and readback. Unknown SPLIT is reported as unknown and prevents a VFO write. Simulated-port checks are not hardware verification; full VFO variants and reference fallbacks are missing. |
 | IRigX.Rit, Xit (15, 16) | D | Prototype reports OFF and ignores writes; not confirmed on hardware. |
-| IRigX.Tx, Mode (17, 18) | D, U for Mode | Full-profile mode follows the model's receive side. MAIN and SUB profiles read their respective confirmed mode and advertise it as read-only. The bridge sends a mode-only CAT frame without rewriting frequency, verified on a simulated serial port. Rejected bridge calls return a COM error; mode mapping and TX behavior are unverified on hardware. |
+| IRigX.Tx, Mode (17, 18) | D, U | Tx uses the last confirmed radio TX state, or unknown when unavailable; TX writes remain unsupported. Full-profile mode follows the model's receive side. MAIN and SUB profiles read their respective confirmed mode and advertise it as read-only. The bridge sends a mode-only CAT frame without rewriting frequency, verified on a simulated serial port. Rejected bridge calls return a COM error; mode mapping and TX behavior are unverified on hardware. |
 | IRigX.ClearRit (19) | D, U | Empty prototype method. |
 | IRigX.SetSimplexMode, SetSplitMode (20, 21) | D, U | Simulated transitions use the application's RX/TX convention. Full-profile steps are serialized together on the CAT scheduler, with cached-state checks and stop-on-failure; already sent steps are not rolled back. Delayed AI, complete TX protection and arbitration remain unresolved. Reference selects commands based on capability masks and clears RIT/XIT; prototype does not. Hardware and differential behavior are unverified. |
 | IRigX.FrequencyOfTone (22) | D | Incorrect: reference accounts for CW pitch and lower-sideband sign. |

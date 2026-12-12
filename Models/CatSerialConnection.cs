@@ -136,7 +136,14 @@ public sealed class CatSerialConnection : IDisposable
             {
                 return _serialPort?.IsOpen == true;
             }
+
         }
+    }
+
+    internal bool RunSynchronized(Func<bool> operation)
+    {
+        lock (_sync)
+            return operation();
     }
 
     public void Connect(string portName, int baudRate)
@@ -265,6 +272,33 @@ public sealed class CatSerialConnection : IDisposable
             || status[5] is not ('0' or '1' or '2'))
             return false;
         return true;
+    }
+
+    internal static bool TryParseAutoTransmitState(string message, out bool isTransmitting)
+    {
+        if (message.Equals("TX", StringComparison.OrdinalIgnoreCase))
+        {
+            isTransmitting = true;
+            return true;
+        }
+        if (message.Equals("RX", StringComparison.OrdinalIgnoreCase))
+        {
+            isTransmitting = false;
+            return true;
+        }
+        if (message.Length == 3 && message.StartsWith("TX", StringComparison.OrdinalIgnoreCase)
+            && message[2] is '0' or '1' or '2')
+        {
+            isTransmitting = message[2] != '0';
+            return true;
+        }
+        if (IsValidTransmitStatus(message))
+        {
+            isTransmitting = message[5] == '1';
+            return true;
+        }
+        isTransmitting = false;
+        return false;
     }
 
     public int ReadTransmitVfo() => ReadTransmitVfo(false);

@@ -3548,6 +3548,7 @@ public partial class MainViewModel : ViewModelBase
             try
             {
                 CancelFrequencyRefresh();
+                EndTransmitConfirmations();
                 _catOperationsCancellation?.Cancel();
                 await StopConfirmationMonitorAsync();
                 await _catOperation.WaitAsync();
@@ -3945,10 +3946,11 @@ public partial class MainViewModel : ViewModelBase
                     _mainFilterState = connectionReadings.mainFilterState;
                     _subFilterState = connectionReadings.subFilterState;
                     MicrophoneGainLevel = connectionReadings.microphoneGainLevel;
+                    _catOperationsCancellation = new CancellationTokenSource();
+                    _radioTuningState.BeginTransmitConfirmations(_catOperationsCancellation, connectionReadings.readings.IsTransmitting);
                     _cat.AutoInformationReceived += OnAutoInformationReceived;
                     _cat.TransmitMeterReceived += OnTransmitMeterReceived;
                     _cat.AutoInformationError += OnAutoInformationError;
-                    _catOperationsCancellation = new CancellationTokenSource();
                     _isInitializingSplit = true;
                     _cat.EnableAutoInformation();
                     await RunCatAsync(_cat.RequestInitialSplitState);
@@ -4016,6 +4018,7 @@ public partial class MainViewModel : ViewModelBase
                 catch (Exception exception)
                 {
                     _isInitializingSplit = false;
+                    EndTransmitConfirmations();
                     _catOperationsCancellation?.Cancel();
                     _catOperationsCancellation?.Dispose();
                     _catOperationsCancellation = null;
@@ -5212,6 +5215,9 @@ public partial class MainViewModel : ViewModelBase
     private void OnAutoInformationReceived(string message)
     {
         var connection = _catOperationsCancellation;
+        if (connection is not null && !Volatile.Read(ref _powerOffRequested)
+            && CatSerialConnection.TryParseAutoTransmitState(message, out var isTransmitting))
+            _radioTuningState.ConfirmTransmitState(connection, isTransmitting);
         Dispatcher.UIThread.Post(() =>
         {
             if (!ReferenceEquals(connection, _catOperationsCancellation))
@@ -8323,6 +8329,12 @@ public partial class MainViewModel : ViewModelBase
         return true;
     }
 
+    private void EndTransmitConfirmations()
+    {
+        if (_catOperationsCancellation is { } connection)
+            _radioTuningState.EndTransmitConfirmations(connection);
+    }
+
     private static bool TryParseVfoMode(string message, out int vfo, out string modeDisplay)
     {
         vfo = -1;
@@ -10251,6 +10263,7 @@ public partial class MainViewModel : ViewModelBase
         _meterDetectorReadCompletion?.TrySetCanceled();
         _meterDetectorReadCompletion = null;
         _confirmationMonitorCancellation?.Cancel();
+        EndTransmitConfirmations();
         _catOperationsCancellation?.Cancel();
         _cat.AutoInformationReceived -= OnAutoInformationReceived;
         _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
