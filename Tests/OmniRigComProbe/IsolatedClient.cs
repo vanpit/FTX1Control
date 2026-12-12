@@ -720,6 +720,23 @@ internal static class Program
                     throw new InvalidOperationException("Dynamic prototype frequency differs.");
                 if ((int)first.GetRxFrequency() != 14250000 || (int)first.FrequencyOfTone(100) != 14250100)
                     throw new InvalidOperationException("Dynamic prototype method results differ.");
+                DispatchSet(root, "TestMode", 0x04000000);
+                try
+                {
+                    if ((int)first.FrequencyOfTone(100) != 14249900)
+                        throw new InvalidOperationException("Lower-sideband tone direction differs.");
+                    DispatchSet(root, "TestMode", 0x00800000);
+                    try
+                    {
+                        int unused = (int)first.FrequencyOfTone(100);
+                        throw new InvalidOperationException("A CW tone was returned without a known pitch.");
+                    }
+                    catch (NotImplementedException exception)
+                    {
+                        if (exception.HResult != unchecked((int)0x80004001)) throw;
+                    }
+                }
+                finally { DispatchSet(root, "TestMode", 0x02000000); }
                 first.FreqA = 14290000;
                 try
                 {

@@ -100,6 +100,7 @@ internal static class Program
         var simplexRig = new OmniRigComRig(1, new OmniRigCommandArbiter(), simplexBridge,
             OmniRigRigProfile.FullTransceiver);
         Check("Simplex TX frequency on VFO B", simplexRig.GetTxFrequency(), 14_100_000);
+        CheckToneFrequency(snapshot);
         CheckRigVtable(bridge);
         CheckCommandFailures(snapshot);
         CheckProfileCapabilities(snapshot);
@@ -130,6 +131,39 @@ internal static class Program
         {
             Console.WriteLine($"OmniRig contract checks failed: {_failures}");
             Environment.ExitCode = 1;
+        }
+    }
+
+    private static void CheckToneFrequency(OmniRigRadioSnapshot snapshot)
+    {
+        OmniRigComRig Rig(OmniRigRadioSnapshot state, OmniRigRigProfile profile = OmniRigRigProfile.FullTransceiver) =>
+            new(1, new OmniRigCommandArbiter(), new TestPrototypeRoot.TestRadioBridge(state), profile);
+
+        Check("Upper-sideband tone", Rig(snapshot).FrequencyOfTone(1000), 14_251_000);
+        Check("Lower-sideband tone", Rig(snapshot with { Mode = OmniRigRigParam.SsbLower }).FrequencyOfTone(1000), 14_249_000);
+        Check("Receiver profile tone", Rig(snapshot with { MainMode = OmniRigRigParam.SsbLower },
+            OmniRigRigProfile.MainReceiver).FrequencyOfTone(1000), 14_249_000);
+        foreach (var mode in new[] { OmniRigRigParam.CwUpper, OmniRigRigParam.CwLower, OmniRigRigParam.Unknown })
+        {
+            try
+            {
+                Rig(snapshot with { Mode = mode }).FrequencyOfTone(1000);
+                Fail($"Tone frequency was invented for {mode}.");
+            }
+            catch (COMException exception)
+            {
+                Check($"Unavailable {mode} tone HRESULT", exception.ErrorCode,
+                    mode == OmniRigRigParam.Unknown ? unchecked((int)0x80004005) : unchecked((int)0x80004001));
+            }
+        }
+        try
+        {
+            Rig(snapshot with { MainFrequencyHz = 0 }).FrequencyOfTone(1000);
+            Fail("Tone frequency was invented without a confirmed receive frequency.");
+        }
+        catch (COMException exception)
+        {
+            Check("Unknown tone frequency HRESULT", exception.ErrorCode, unchecked((int)0x80004005));
         }
     }
 

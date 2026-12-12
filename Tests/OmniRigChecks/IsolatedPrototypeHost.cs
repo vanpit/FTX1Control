@@ -16,6 +16,7 @@ public interface ITestPrototypeRoot
     [DispId(4)] bool EnhancedArbitration { get; set; }
     [DispId(5)] object OmniRig { get; }
     [DispId(6)] void FireOriginalEvents();
+    [DispId(7)] int TestMode { get; set; }
 }
 
 [ComVisible(true)]
@@ -62,6 +63,11 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
             lock (_sync) return _snapshot;
         }
 
+        internal void SetTestMode(OmniRigRigParam mode)
+        {
+            lock (_sync) _snapshot = _snapshot with { Mode = mode };
+        }
+
         public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz)
         {
             if (frequencyHz < 0)
@@ -100,6 +106,11 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
     public object Rig2 => _server.Rig2;
     public object OmniRig => _server;
     public string LastCommandSecurity => _bridge.LastCommandSecurity;
+    public int TestMode
+    {
+        get => (int)_bridge.GetSnapshot().Mode;
+        set => _bridge.SetTestMode((OmniRigRigParam)value);
+    }
     public void FireOriginalEvents()
     {
         void Notify(string name, params object[] arguments) =>

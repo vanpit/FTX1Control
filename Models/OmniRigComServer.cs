@@ -234,16 +234,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 
     public OmniRigRigParam Mode
     {
-        get
-        {
-            var snapshot = GetSnapshot();
-            return _profile switch
-            {
-                OmniRigRigProfile.MainReceiver => snapshot.MainMode,
-                OmniRigRigProfile.SubReceiver => snapshot.SubMode,
-                _ => snapshot.Mode
-            };
-        }
+        get => GetMode(GetSnapshot());
         set
         {
             if (TrySetParameter(OmniRigRigParam.CwUpper))
@@ -292,7 +283,21 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         EnsureAccepted(bridge.SetSplitMode(_source, snapshot, rxVfo, rxFreq, txVfo, txFreq), "split mode");
     }
 
-    public int FrequencyOfTone(int tone) => GetRxFrequency() + tone;
+    public int FrequencyOfTone(int tone)
+    {
+        var snapshot = GetSnapshot();
+        var frequency = GetReceiveFrequency(snapshot);
+        if (frequency == 0)
+            throw new COMException("The radio receive frequency is unknown.", unchecked((int)0x80004005));
+        var mode = GetMode(snapshot);
+        if (mode is OmniRigRigParam.CwUpper or OmniRigRigParam.CwLower)
+            throw new COMException("The radio CW pitch is not available.", unchecked((int)0x80004001));
+        if (mode == OmniRigRigParam.Unknown)
+            throw new COMException("The radio receive mode is unknown.", unchecked((int)0x80004005));
+        return mode == OmniRigRigParam.SsbLower
+            ? checked(frequency - tone)
+            : checked(frequency + tone);
+    }
 
     public void SendCustomCommand(object command, int replyLength, object replyEnd)
     {
@@ -303,14 +308,16 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 
     public int GetRxFrequency()
     {
-        var snapshot = GetSnapshot();
-        return GetReceiveVfo(snapshot) switch
+        return GetReceiveFrequency(GetSnapshot());
+    }
+
+    private int GetReceiveFrequency(OmniRigRadioSnapshot snapshot) =>
+        GetReceiveVfo(snapshot) switch
         {
             0 => snapshot.MainFrequencyHz,
             1 => snapshot.SubFrequencyHz,
             _ => 0
         };
-    }
 
     public int GetTxFrequency()
     {
@@ -356,6 +363,13 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 
     private IOmniRigRadioBridge GetCommandBridge() =>
         _bridge ?? throw new COMException("The OmniRig radio bridge is not configured.", unchecked((int)0x80004005));
+
+    private OmniRigRigParam GetMode(OmniRigRadioSnapshot snapshot) => _profile switch
+    {
+        OmniRigRigProfile.MainReceiver => snapshot.MainMode,
+        OmniRigRigProfile.SubReceiver => snapshot.SubMode,
+        _ => snapshot.Mode
+    };
 
     private static void EnsureAccepted(bool accepted, string operation)
     {
