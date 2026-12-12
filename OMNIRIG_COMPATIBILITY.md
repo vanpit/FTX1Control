@@ -85,11 +85,12 @@ that same instance, and null means unknown. Its individual updates and
 snapshots are synchronized, but a sequence of radio frames is not an atomic
 transaction and freshness is not yet represented. `MainViewModel` still owns
 the remaining radio state, CAT connection lifetime and much of the command
-logic. The serialized operation scheduler is extracted into
-`CatOperationScheduler`, reusing the existing gate, connection cancellation
-and timeout handling; it accepts a diagnostic source but does not authenticate
-or identify a COM client. `IRadioApiController` delegates back to the view
-model and its Avalonia dispatcher. The OmniRig rig reads snapshots from its
+logic. `RadioCommandService` is a GUI-independent entry point for the active
+connection token and `CatOperationScheduler`, reusing the existing gate,
+cancellation and timeout handling. The view model still creates, cancels and
+disposes that connection token. The service accepts a diagnostic source but
+does not authenticate or identify a COM client. `IRadioApiController` delegates
+back to the view model and its Avalonia dispatcher. The OmniRig rig reads snapshots from its
 injected bridge instead of maintaining a separate cache. The existing bridge
 builds those snapshots from the view model and the shared tuning state; a
 parameterless COM object has no bridge and reports not configured. This bridge

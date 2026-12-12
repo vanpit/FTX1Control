@@ -154,11 +154,16 @@ if (args.Contains("--cat-scheduler-only"))
     var scheduler = Activator.CreateInstance(schedulerType, PrivateInstance | BindingFlags.Public, null,
         new object[] { gate, diagnostics, new Action<TimeoutException, CancellationTokenSource>((_, _) => timeoutCount++) },
         null)!;
-    var run = schedulerType.GetMethod("RunAsync", PrivateInstance)!.MakeGenericMethod(typeof(int));
-    var tryRun = schedulerType.GetMethod("TryRunAsync", PrivateInstance)!;
+    var serviceType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.RadioCommandService")!;
+    var service = Activator.CreateInstance(serviceType, PrivateInstance | BindingFlags.Public, null,
+        new[] { scheduler }, null)!;
+    var serviceConnection = serviceType.GetProperty("Connection", PrivateInstance)!;
+    serviceConnection.SetValue(service, connection);
+    var run = serviceType.GetMethod("RunAsync", PrivateInstance)!.MakeGenericMethod(typeof(int));
+    var tryRun = serviceType.GetMethod("TryRunAsync", PrivateInstance)!;
     var waiterCount = schedulerType.GetProperty("WaiterCount", PrivateInstance)!;
     Task<int> Enqueue(Func<Task<int>> action, CancellationToken token, string source) =>
-        (Task<int>)run.Invoke(scheduler, new object?[] { action, connection, token, null, source })!;
+        (Task<int>)run.Invoke(service, new object?[] { action, token, null, source })!;
 
     var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
     var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -177,9 +182,9 @@ if (args.Contains("--cat-scheduler-only"))
         return Task.FromResult(2);
     }, CancellationToken.None, "client-b");
     Assert((int)waiterCount.GetValue(scheduler)! == 1, "The second operation was not queued.");
-    var skipped = (Task<bool>)tryRun.Invoke(scheduler,
+    var skipped = (Task<bool>)tryRun.Invoke(service,
         new object[] { (Action)(() => throw new InvalidOperationException("Poll must be skipped.")),
-            connection, CancellationToken.None, "poll" })!;
+            CancellationToken.None, "poll" })!;
     Assert(!await skipped, "A poll did not yield to an active command.");
     using var cancelled = new CancellationTokenSource();
     var cancelledTask = Enqueue(() => Task.FromResult(3), cancelled.Token, "cancelled");
@@ -195,7 +200,23 @@ if (args.Contains("--cat-scheduler-only"))
     try { await timeout; throw new InvalidOperationException("Timeout was not propagated."); }
     catch (TimeoutException) { }
     Assert(timeoutCount == 1 && gate.CurrentCount == 1, "Timeout handling did not restore the gate.");
-    Console.WriteLine("Independent CAT scheduler checks passed.");
+    serviceConnection.SetValue(service, null);
+    try
+    {
+        _ = Enqueue(() => Task.FromResult(4), CancellationToken.None, "disconnected");
+        throw new InvalidOperationException("Disconnected commands were accepted.");
+    }
+    catch (TargetInvocationException exception) when (exception.InnerException is InvalidOperationException) { }
+    using var cancelledConnection = new CancellationTokenSource();
+    serviceConnection.SetValue(service, cancelledConnection);
+    cancelledConnection.Cancel();
+    try
+    {
+        await Enqueue(() => Task.FromResult(5), CancellationToken.None, "cancelled-connection");
+        throw new InvalidOperationException("A cancelled connection accepted a command.");
+    }
+    catch (OperationCanceledException) { }
+    Console.WriteLine("Independent radio command service and CAT scheduler checks passed.");
     return;
 }
 
@@ -4218,7 +4239,7 @@ if (args.Contains("--clar-only"))
     var type = typeof(MainViewModel);
     using var cancellation = new CancellationTokenSource();
     var writes = new ConcurrentQueue<(int Side, int Kind, int Value)>();
-    type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+    type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
     type.GetField("_setClarifier", PrivateInstance)!.SetValue(model,
         (Action<int, int, int>)((side, kind, value) => writes.Enqueue((side, kind, value))));
     var apply = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
@@ -4357,7 +4378,7 @@ if (args.Contains("--amc-mic-eq-only"))
     var type = typeof(MainViewModel);
     using var cancellation = new CancellationTokenSource();
     var writes = new ConcurrentQueue<string>();
-    type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+    type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
     type.GetField("_setAmcLevel", PrivateInstance)!.SetValue(model, (Action<int>)(value => writes.Enqueue($"AO{value:D3};")));
     type.GetField("_setMicrophoneEqualizerEnabled", PrivateInstance)!.SetValue(model, (Action<bool>)(value => writes.Enqueue(value ? "PR11;" : "PR10;")));
     var apply = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
@@ -4499,7 +4520,7 @@ if (args.Contains("--dsp-only"))
     var agcReads = new ConcurrentQueue<int>();
     var dnfPollReads = new ConcurrentQueue<int>();
     type.GetProperty("_subModeCode", PrivateInstance)!.SetValue(model, 'H');
-    type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+    type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
     type.GetField("_readDigitalNotchEnabled", PrivateInstance)!.SetValue(model, (Func<int, bool>)(vfo =>
     {
         dnfPollReads.Enqueue(vfo);
@@ -4840,7 +4861,7 @@ if (args.Contains("--filter-timing-only"))
 
     try
     {
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
         type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
         model.IsConnected = true;
         model.TransmitVfo = 0;
@@ -4947,7 +4968,7 @@ if (args.Contains("--filter-toggle-only"))
     var setOverride = type.GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
     try
     {
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
         type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
         model.IsConnected = true;
         model.TransmitVfo = 0;
@@ -5079,7 +5100,7 @@ if (args.Contains("--cat-polling-only"))
     var model = CreateIsolatedModel();
     var type = typeof(MainViewModel);
     var cancellation = new CancellationTokenSource();
-    var operationsCancellation = type.GetField("_catOperationsCancellation", PrivateInstance)!;
+    var operationsCancellation = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
     var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
     var tryRun = type.GetMethod("TryRunCatAsync", PrivateInstance)!;
     var writes = 0;
@@ -5801,7 +5822,7 @@ if (args.Contains("--encoder-osd-only"))
                 $"The active OSD function did not update to '{expected}' without encoder rotation.");
         }
         var cancellation = new CancellationTokenSource();
-        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+        typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
         typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
         var filterStateField = typeof(MainViewModel).GetField("_mainFilterState", PrivateInstance)!;
         var getFunctions = typeof(MainViewModel).GetMethod("GetEncoderFunctionsFromApi", PrivateInstance)!;
@@ -6040,9 +6061,9 @@ if (args.Contains("--meter-diagnostics-only"))
         Frame("RM4001000");
         Frame("RX");
         using var oldConnection = new CancellationTokenSource();
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, oldConnection);
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, oldConnection);
         receive("RM4128000");
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, null);
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, null);
         Dispatcher.UIThread.RunJobs();
         var events = cat.Diagnostics.GetRecentEvents().Where(e => e.Event.StartsWith("meter.", StringComparison.Ordinal)).ToArray();
         Assert(events.Any(e => e.Event == "meter.applied" && e.Frame == "RM5097000;" && e.Reason!.Contains("state=TX code=5 value=97")
@@ -6115,7 +6136,7 @@ if (args.Contains("--transmit-meter-poll-only"))
     var requests = new ConcurrentQueue<int>();
     var requestTimes = new ConcurrentQueue<long>();
     var block = 0;
-    type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
+    type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
     type.GetField("_requestTransmitMeterReading", PrivateInstance)!.SetValue(model, (Action<int, CancellationToken>)((code, token) =>
     {
         requests.Enqueue(code);
@@ -8482,7 +8503,7 @@ if (args.Contains("--proc-only"))
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
     var model = CreateIsolatedModel();
     var type = typeof(MainViewModel);
-    var connectionField = type.GetField("_catOperationsCancellation", PrivateInstance)!;
+    var connectionField = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
     var cancellation = new CancellationTokenSource();
     var writes = new ConcurrentQueue<int>();
     var apply = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
@@ -8720,7 +8741,7 @@ if (args.Contains("--vfo-swap-ai-only"))
     {
         var model = CreateIsolatedModel();
         using var connection = new CancellationTokenSource();
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
         var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
         var receive = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), model,
             type.GetMethod("OnAutoInformationReceived", PrivateInstance)!);
@@ -8846,7 +8867,7 @@ if (args.Contains("--split-auto-only"))
     window.DataContext = model;
     var indicator = window.FindControl<TextBlock>("SplitIndicator")!;
     var type = typeof(MainViewModel);
-    var connectionField = type.GetField("_catOperationsCancellation", PrivateInstance)!;
+    var connectionField = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
     var connection = new CancellationTokenSource();
     connectionField.SetValue(model, connection);
     var controller = type.GetField("_radioApiController", PrivateInstance)!.GetValue(model)!;
@@ -8981,7 +9002,7 @@ if (args.Contains("--pinned-override-only"))
     }
     try
     {
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
         type.GetField("_setAndReadFrequencyAndMode", PrivateInstance)!.SetValue(model,
             new Func<int, int, char, int>((vfo, frequency, mode) =>
             {
@@ -9266,7 +9287,7 @@ if (args.Contains("--radio-api-values-only"))
             Assert(nb.GetProperty("available").GetBoolean(), "NB at a known level was unavailable.");
         }
         var writes = new ConcurrentQueue<(int Vfo, int Level)>();
-        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+        typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
             .SetValue(model, new CancellationTokenSource());
         typeof(MainViewModel).GetField("_setAudioGain", PrivateInstance)!
             .SetValue(model, new Action<int, int>((vfo, level) => writes.Enqueue((vfo, level))));
@@ -9301,7 +9322,7 @@ if (args.Contains("--radio-api-values-only"))
             "An unchanged CAT observation did not supersede stale reads or caused a duplicate publication.");
         var semaphore = (SemaphoreSlim)typeof(MainViewModel).GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
         var connectionCancellation = (CancellationTokenSource)typeof(MainViewModel)
-            .GetField("_catOperationsCancellation", PrivateInstance)!.GetValue(model)!;
+            .GetProperty("_catOperationsCancellation", PrivateInstance)!.GetValue(model)!;
         semaphore.Wait();
         try
         {
@@ -9743,7 +9764,7 @@ if (args.Contains("--encoder-modifiers-only"))
             refresh.Invoke(volumeModel, new object[] { new Func<int, bool>(pressed.Contains) });
         try
         {
-            typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+            typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
                 .SetValue(volumeModel, new CancellationTokenSource());
             volumeModel.IsConnected = true;
             volumeModel.TransmitVfo = 0;
@@ -10512,7 +10533,7 @@ if (args.Contains("--ssb-seek-osd-only"))
         type.GetField("_sdrSsbDetectionEnabled", PrivateInstance)!.SetValue(model, true);
         type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
         type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
         type.GetField("_setEncoderFrequency", PrivateInstance)!.SetValue(model, new Action<int, int>((_, frequency) =>
         {
             writes.Enqueue(frequency);
@@ -10627,7 +10648,7 @@ if (args.Contains("--ssb-seek-divider-only"))
         model.SdrSsbDetectionEnabled = true;
         type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
         type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
         var assignment = model.EncoderModifierAssignments[5];
         var modifiersType = type.Assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
         typeof(EncoderModifierAssignmentViewModel).GetMethod("UpdateCandidate", PrivateInstance)!
@@ -10740,7 +10761,7 @@ if (args.Contains("--encoder-raw-only"))
         model.IsConnected = true;
         model.TransmitVfo = 0;
         type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
         catGate.Wait();
         model.EncoderResolutionDivider = 4;
         model.TuningEncoderDivider = 4;
@@ -11099,7 +11120,7 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
         var dividerSemaphore = (SemaphoreSlim)typeof(MainViewModel).GetField("_catOperation", PrivateInstance)!
             .GetValue(dividerModel)!;
         var frequencyField = typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!;
-        var operationsCancellationField = typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!;
+        var operationsCancellationField = typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!;
         var activeOverrideField = typeof(MainViewModel).GetField("_encoderOverrideFunction", PrivateInstance)!;
         var deadlineField = typeof(MainViewModel).GetField("_encoderOverrideDeadlineTimestamp", PrivateInstance)!;
         var overrideGenerationField = typeof(MainViewModel).GetField("_encoderOverrideGeneration", PrivateInstance)!;
@@ -11812,7 +11833,7 @@ if (args.Contains("--encoder-only"))
     {
         typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
         typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, 145_500_000);
-        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+        typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
         Move(model, 1, true);
         Assert(!(bool)running.GetValue(model)!, "Disconnected radio accepted encoder motion.");
         model.IsConnected = true;
@@ -11947,7 +11968,7 @@ if (args.Contains("--encoder-only"))
 
     try
     {
-        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+        typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
             .SetValue(connectedModel, new CancellationTokenSource());
         typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(connectedModel, 7_100_000);
         typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(connectedModel, 145_500_000);
@@ -12030,7 +12051,7 @@ if (args.Contains("--encoder-only"))
         encoderInput.Invoke(volumeModel, new object[] { delta * 100, alt, control, shift, other, false });
     try
     {
-        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+        typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
             .SetValue(volumeModel, new CancellationTokenSource());
         typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(volumeModel, 7_100_000);
         volumeModel.IsConnected = true;
@@ -12095,7 +12116,7 @@ if (args.Contains("--encoder-only"))
         var failureModel = (MainViewModel)Activator.CreateInstance(typeof(MainViewModel), PrivateInstance, null, failureArgs, null)!;
         try
         {
-            typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+            typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
                 .SetValue(failureModel, new CancellationTokenSource());
             failureModel.IsConnected = true;
             var first = failureModel.SetFrequencyFromUserAsync(0, 7_100_000);
@@ -12398,7 +12419,7 @@ if (args.Contains("--noise-warning-only") || args.Contains("--detector-buttons-o
     }
     using var simulatedCatCancellation = new CancellationTokenSource();
     simulatedCatCancellation.Cancel();
-    typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+    typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
         .SetValue(model, simulatedCatCancellation);
     var mainFrame = window.FindControl<Border>("MainVfoFrame")!;
     var subFrame = window.FindControl<Border>("SubVfoFrame")!;
@@ -13476,13 +13497,13 @@ try
     {
         LanguageService.SetLanguage(0, savePreference: false);
         var connectionCancellation = new CancellationTokenSource();
-        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+        typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
             .SetValue(pendingTimeoutModel, connectionCancellation);
         pendingTimeoutModel.IsConnected = true;
         typeof(MainViewModel).GetMethod("HandleCatTimeout", PrivateInstance)!
             .Invoke(pendingTimeoutModel, new object[] { new TimeoutException("Test timeout"), connectionCancellation });
         Assert(pendingTimeoutModel.IsConnected
-            && ReferenceEquals(typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+            && ReferenceEquals(typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
                 .GetValue(pendingTimeoutModel), connectionCancellation)
             && !connectionCancellation.IsCancellationRequested,
             "A single CAT query timeout disconnected the radio or cancelled the connection.");
@@ -13494,7 +13515,7 @@ try
     var boundedQueueModel = CreateIsolatedModel();
     try
     {
-        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+        typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
             .SetValue(boundedQueueModel, new CancellationTokenSource());
         var semaphore = (SemaphoreSlim)typeof(MainViewModel).GetField("_catOperation", PrivateInstance)!
             .GetValue(boundedQueueModel)!;
@@ -13542,7 +13563,7 @@ try
     Assert(viewModel.DigitalNoiseReductionLevel == 3 && viewModel.StatusMessage == "Test status"
         && ((ISolidColorBrush)viewModel.StatusMessageBrush).Color == Color.FromRgb(195, 206, 202),
         "An RL1 Auto Information frame was treated as a malformed RL0 DNR frame.");
-    typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+    typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
         .SetValue(viewModel, new CancellationTokenSource());
     viewModel.IsConnected = true;
     Assert(((ISolidColorBrush)viewModel.ConnectionIndicatorBrush).Color == Color.FromRgb(182, 214, 108)
@@ -13578,7 +13599,7 @@ try
 
     LanguageService.SetLanguage(0, savePreference: false);
     typeof(MainViewModel).GetField("_disconnectTask", PrivateInstance)!.SetValue(viewModel, null);
-    typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+    typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
         .SetValue(viewModel, new CancellationTokenSource());
     typeof(MainViewModel).GetField("_confirmationMonitorCancellation", PrivateInstance)!
         .SetValue(viewModel, new CancellationTokenSource());
@@ -13607,7 +13628,7 @@ try
 
     typeof(MainViewModel).GetMethod("SetCatTimeoutMessage", PrivateInstance)!.Invoke(viewModel, new object?[] { null });
     typeof(MainViewModel).GetField("_disconnectTask", PrivateInstance)!.SetValue(viewModel, null);
-    typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+    typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
         .SetValue(viewModel, new CancellationTokenSource());
     viewModel.IsConnected = true;
     using var started = new ManualResetEventSlim();
@@ -13659,7 +13680,7 @@ Console.WriteLine("Connection timeout UI checks passed.");
         Assert(!powerModel.CanPowerOffRadio && !powerModel.PowerOffRadioCommand.CanExecute(null),
             "Power-off should be disabled while a connection transition is in progress.");
         powerModel.IsConnecting = false;
-        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+        typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
             .SetValue(powerModel, new CancellationTokenSource());
         await powerModel.PowerOffRadioCommand.ExecuteAsync(null);
         Assert(!powerModel.IsConnected && !powerModel.CanPowerOffRadio
@@ -14121,7 +14142,7 @@ try
     var limits = (Dictionary<int, int>)typeof(MainViewModel).GetField("_rfPowerLimits", PrivateInstance)!.GetValue(frequencyModel)!;
     limits[5] = 100;
     limits[6] = 100;
-    typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+    typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
         .SetValue(frequencyModel, new CancellationTokenSource());
     var dspReads = new ConcurrentQueue<string>();
     typeof(MainViewModel).GetField("_readDigitalNotchEnabled", PrivateInstance)!.SetValue(frequencyModel,

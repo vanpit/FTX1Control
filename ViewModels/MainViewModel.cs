@@ -721,8 +721,13 @@ public partial class MainViewModel : ViewModelBase
     private readonly SemaphoreSlim _dLevelOperation = new(1, 1);
     private readonly SemaphoreSlim _catOperation = new(1, 1);
     private readonly CatOperationScheduler _catOperationScheduler;
+    private readonly RadioCommandService _radioCommandService;
     private readonly SemaphoreSlim _meterSelectionOperation = new(1, 1);
-    private CancellationTokenSource? _catOperationsCancellation;
+    private CancellationTokenSource? _catOperationsCancellation
+    {
+        get => _radioCommandService.Connection;
+        set => _radioCommandService.Connection = value;
+    }
     private bool _isCatTimeoutMessageDismissed;
     private bool _catDiagnosticRunning;
     private int? _encoderPowerPendingTarget;
@@ -1654,6 +1659,7 @@ public partial class MainViewModel : ViewModelBase
         _localApiSettingsStore = localApiSettingsStore;
         _omniRigSettingsStore = omniRigSettingsStore ?? OmniRigSettingsStore.CreateDefault();
         _catOperationScheduler = new CatOperationScheduler(_catOperation, _cat.Diagnostics, HandleCatTimeout);
+        _radioCommandService = new RadioCommandService(_catOperationScheduler);
         _swrAlarmClearTimer.Tick += OnSwrAlarmClearTimerTick;
         _statusPanelSMeterTimer.Tick += OnStatusPanelSMeterTimerTick;
         _radioApiController = new MainViewModelRadioApiController(this);
@@ -4060,17 +4066,13 @@ public partial class MainViewModel : ViewModelBase
     private async Task<T> RunCatTaskAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken = default,
         Func<bool>? canExecute = null, [CallerMemberName] string source = "")
     {
-        var cancellation = _catOperationsCancellation
-            ?? throw new InvalidOperationException("Connect to the radio before sending CAT commands.");
-        return await _catOperationScheduler.RunAsync(action, cancellation, cancellationToken, canExecute, source);
+        return await _radioCommandService.RunAsync(action, cancellationToken, canExecute, source);
     }
 
     private async Task<bool> TryRunCatAsync(Action action, CancellationToken cancellationToken,
         [CallerMemberName] string source = "")
     {
-        var cancellation = _catOperationsCancellation
-            ?? throw new InvalidOperationException("Connect to the radio before sending CAT commands.");
-        return await _catOperationScheduler.TryRunAsync(action, cancellation, cancellationToken, source);
+        return await _radioCommandService.TryRunAsync(action, cancellationToken, source);
     }
 
     private void HandleCatTimeout(TimeoutException exception, CancellationTokenSource cancellation)
