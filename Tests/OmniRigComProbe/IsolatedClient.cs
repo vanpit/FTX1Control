@@ -351,6 +351,20 @@ internal static class Program
         object rig2 = DispatchGet(root, "Rig2");
         try
         {
+            object disabled = DispatchGet(root, "DisabledRig");
+            try
+            {
+                if ((int)DispatchGet(disabled, "Status") != 1
+                    || (int)DispatchGet(disabled, "ReadableParams") != 0
+                    || (int)DispatchGet(disabled, "WriteableParams") != 0
+                    || (int)DispatchGet(disabled, "FreqA") != 0
+                    || (int)DispatchGet(disabled, "Mode") != 1)
+                    throw new InvalidOperationException("The disabled rig exposed live radio state.");
+                DispatchSet(disabled, "FreqA", 14300000);
+                if ((int)DispatchGet(rig1, "FreqA") != 14250000)
+                    throw new InvalidOperationException("The disabled rig changed the simulated radio.");
+            }
+            finally { Marshal.ReleaseComObject(disabled); }
             object parent = DispatchGet(root, "OmniRig");
             string parentResult;
             try

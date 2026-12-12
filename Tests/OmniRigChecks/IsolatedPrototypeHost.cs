@@ -17,6 +17,7 @@ public interface ITestPrototypeRoot
     [DispId(5)] object OmniRig { get; }
     [DispId(6)] void FireOriginalEvents();
     [DispId(7)] int TestMode { get; set; }
+    [DispId(8)] object DisabledRig { get; }
 }
 
 [ComVisible(true)]
@@ -26,6 +27,7 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
     private readonly OmniRigComServer _server;
     private readonly TestRadioBridge _bridge;
     private readonly OmniRigCommandArbiter _arbiter = new();
+    private readonly OmniRigComRig _disabledRig;
 
     public TestPrototypeRoot(string? independentTypeLibrary)
     {
@@ -34,10 +36,13 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
             IsTransmitStateKnown: true));
         _server = new OmniRigComServer(_arbiter, _bridge,
             OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+        _disabledRig = new OmniRigComRig(2, _arbiter, _bridge, OmniRigRigProfile.Disabled);
         if (independentTypeLibrary is not null)
         {
             typeof(OmniRigComServer).GetMethod("EnableTypeInformationForTesting", BindingFlags.NonPublic | BindingFlags.Instance)!
                 .Invoke(_server, new object[] { independentTypeLibrary });
+            typeof(OmniRigComRig).GetMethod("EnableTypeInformationForTesting", BindingFlags.NonPublic | BindingFlags.Instance)!
+                .Invoke(_disabledRig, new object[] { independentTypeLibrary });
         }
     }
 
@@ -104,6 +109,7 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
 
     public object Rig1 => _server.Rig1;
     public object Rig2 => _server.Rig2;
+    public object DisabledRig => _disabledRig;
     public object OmniRig => _server;
     public string LastCommandSecurity => _bridge.LastCommandSecurity;
     public int TestMode

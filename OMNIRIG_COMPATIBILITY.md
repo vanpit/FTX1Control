@@ -184,6 +184,10 @@ The prototype MAIN and SUB receiver profiles report their respective
 radio-confirmed modes, independent of the model's selected receive side; mode
 writes remain disabled for these profiles. In-process shared-state tests cover
 both profiles, optimistic updates and disconnection, not production COM.
+The disabled profile reports `ST_DISABLED`, zero readable and writable masks,
+and does not expose live frequency, mode, routing or transmit state. Its
+readings and rejected write were also checked through the simulated prototype
+COM host from x86 and x64 processes.
 Mode mapping follows the existing application CAT labels: LSB/USB are `1`/`2`,
 CW-U/CW-L are `3`/`7`, FM and AM are `4` and `5`, and DATA-L/DATA-U
 writes are `8`/`C`. RTTY-L/RTTY-U and narrow FM/AM read back as the
@@ -217,7 +221,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IOmniRigX.DialogVisible (5) | D, U, P | Typed test-host clients read and wrote the prototype boolean; reference shows/hides its window and notifies clients. |
 | IRigX.RigType, ReadableParams, WriteableParams (1–3) | D, U, P | `RigType` was read through the test host. The unconfigured prototype reports `NONE` and empty masks; configured masks no longer advertise unsupported TX or VFO-swap writes. Remaining capabilities and names are not verified on hardware or differentially. |
 | IRigX.IsParamReadable, IsParamWriteable (4, 5) | D | Prototype applies masks; selected `IsParamReadable` in-process vtable calls verify `VARIANT_BOOL` results, but FTX-1 capability masks are not established. |
-| IRigX.Status, StatusStr (6, 7) | D, U for Status | Depends on the bridge snapshot; freshness, strings and disabled handling differ from or are not verified against the reference. |
+| IRigX.Status, StatusStr (6, 7) | D, U, P for disabled Status | Disabled reports `ST_DISABLED`; other statuses depend on the bridge snapshot. Freshness and strings are not verified against the reference. |
 | IRigX.Freq, FreqA, FreqB (8–10) | D, U, P | `Freq` reads and `FreqA` reads/writes were tested through the native `IRigX` vtable and a hand-declared early-bound interface across processes; this may use the installed original proxy/TLB registration. `FreqB` reads and `FreqA` writes were tested through `IDispatch` and a simulated bridge. Bridge rejection returns a COM error; a sent CAT write is not a hardware confirmation. Receiver profiles constrain frequency writes to their VFO; the full profile uses the model's receive VFO. Physical RX/TX VFO mapping remains unverified. |
 | IRigX.RitOffset, Pitch (11, 12) | D | Prototype returns zero and ignores writes; reference delegates to radio state. |
 | IRigX.Vfo, Split (13, 14) | D, U | VFO represents the model's receive side; its setter converts to an absolute FT transmit-side request using confirmed SPLIT. FT writes retain the CAT TX guard and readback. Unknown SPLIT is reported as unknown and prevents a VFO write. Simulated-port checks are not hardware verification; full VFO variants and reference fallbacks are missing. |

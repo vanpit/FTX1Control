@@ -249,6 +249,24 @@ internal static class Program
         Check("Receiver simplex targets only its VFO", bridge.GetSnapshot().SubFrequencyHz, 14_170_000);
         sub.SetSplitMode(14_180_000, 14_190_000);
         Check("Receiver profile rejected split mode", bridge.GetSnapshot().SubFrequencyHz, 14_170_000);
+
+        var disabled = new OmniRigComRig(2, new OmniRigCommandArbiter(), bridge, OmniRigRigProfile.Disabled);
+        Check("Disabled profile status", disabled.Status, OmniRigRigStatus.Disabled);
+        Check("Disabled profile status text", disabled.StatusStr, "Disabled");
+        Check("Disabled profile rig type", disabled.RigType, "Disabled");
+        Check("Disabled profile readable parameters", disabled.ReadableParams, 0);
+        Check("Disabled profile writeable parameters", disabled.WriteableParams, 0);
+        Check("Disabled profile frequency", disabled.FreqA, 0);
+        Check("Disabled profile receive frequency", disabled.GetRxFrequency(), 0);
+        Check("Disabled profile transmit frequency", disabled.GetTxFrequency(), 0);
+        Check("Disabled profile mode", disabled.Mode, OmniRigRigParam.Unknown);
+        Check("Disabled profile VFO", disabled.Vfo, OmniRigRigParam.Unknown);
+        Check("Disabled profile SPLIT", disabled.Split, OmniRigRigParam.Unknown);
+        Check("Disabled profile TX", disabled.Tx, OmniRigRigParam.Unknown);
+        Check("Disabled profile RIT", disabled.Rit, OmniRigRigParam.Unknown);
+        Check("Disabled profile XIT", disabled.Xit, OmniRigRigParam.Unknown);
+        disabled.FreqA = 14_300_000;
+        Check("Disabled profile did not modify the radio", bridge.GetSnapshot().MainFrequencyHz, 14_260_000);
     }
 
     private static void CheckReceiverRouting(OmniRigRadioSnapshot snapshot)

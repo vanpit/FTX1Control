@@ -98,6 +98,12 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
     private static readonly OmniRigRadioSnapshot NotConfigured = new(
         OmniRigRigStatus.NotConfigured, false, 0, 0, false, OmniRigRigParam.Unknown,
         OmniRigRigParam.Unknown, false, "Not configured", "FTX-1", false);
+    private static readonly OmniRigRadioSnapshot Disabled = NotConfigured with
+    {
+        Status = OmniRigRigStatus.Disabled,
+        StatusText = "Disabled",
+        RigType = "Disabled"
+    };
 
     public OmniRigComRig(
         int rigNumber,
@@ -133,8 +139,8 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         return CustomQueryInterfaceResult.NotHandled;
     }
 
-    public string RigType => _bridge is null ? "NONE"
-        : _profile == OmniRigRigProfile.Disabled ? "Disabled" : "Yaesu FTX-1";
+    public string RigType => _profile == OmniRigRigProfile.Disabled ? "Disabled"
+        : _bridge is null ? "NONE" : "Yaesu FTX-1";
     public int ReadableParams => _profile == OmniRigRigProfile.Disabled ? 0 : GetMask(true);
     public int WriteableParams => _profile == OmniRigRigProfile.Disabled ? 0 : GetMask(false);
     public OmniRigRigStatus Status => GetSnapshot().Status;
@@ -206,13 +212,13 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 
     public OmniRigRigParam Rit
     {
-        get => OmniRigRigParam.RitOff;
+        get => _profile == OmniRigRigProfile.Disabled ? OmniRigRigParam.Unknown : OmniRigRigParam.RitOff;
         set { }
     }
 
     public OmniRigRigParam Xit
     {
-        get => OmniRigRigParam.XitOff;
+        get => _profile == OmniRigRigProfile.Disabled ? OmniRigRigParam.Unknown : OmniRigRigParam.XitOff;
         set { }
     }
 
@@ -331,7 +337,9 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 
     public IPortBits PortBits => _portBits;
 
-    private OmniRigRadioSnapshot GetSnapshot() => _bridge?.GetSnapshot() ?? NotConfigured;
+    private OmniRigRadioSnapshot GetSnapshot() => _profile == OmniRigRigProfile.Disabled
+        ? Disabled
+        : _bridge?.GetSnapshot() ?? NotConfigured;
 
     private int? GetReceiveVfo(OmniRigRadioSnapshot snapshot) => _profile switch
     {
