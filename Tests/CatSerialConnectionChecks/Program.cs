@@ -26,6 +26,13 @@ static byte[][] NonAlertWrites(SerialPort port)
     return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
 }
 
+if (args.Contains("--isolated-cat-com-host"))
+{
+    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("The COM host requires Windows.");
+    Environment.ExitCode = IsolatedCatComHost.Run();
+    return;
+}
+
 if (args.Contains("--radio-session-bridge-only"))
 {
     using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);

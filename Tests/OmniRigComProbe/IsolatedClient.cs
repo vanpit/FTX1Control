@@ -143,7 +143,8 @@ internal static class Program
             && args[0] != "crash" && args[0] != "verify" && args[0] != "single"
             && args[0] != "events-first" && args[0] != "events-second"
             && args[0] != "prototype-first" && args[0] != "prototype-second"
-            && args[0] != "prototype-abandon" && args[0] != "prototype-recover"))
+            && args[0] != "prototype-abandon" && args[0] != "prototype-recover"
+            && args[0] != "cat-bridge" && args[0] != "cat-first" && args[0] != "cat-second"))
             return 2;
         int hr = CoInitializeEx(IntPtr.Zero, 0);
         if (hr < 0) return 1;
@@ -170,6 +171,10 @@ internal static class Program
                 return TestPrototype(rootObject, args[0] == "prototype-first");
             if (args[0] == "prototype-abandon" || args[0] == "prototype-recover")
                 return TestAbandonedPrototypeSink(rootObject, args[0] == "prototype-abandon");
+            if (args[0] == "cat-bridge")
+                return TestCatBridge(rootObject);
+            if (args[0] == "cat-first" || args[0] == "cat-second")
+                return TestConcurrentCatClients(rootObject, args[0] == "cat-first");
             rigObject = root.Rig;
             dynamic rig = rigObject;
 
@@ -204,6 +209,87 @@ internal static class Program
             if (rootObject != null && Marshal.IsComObject(rootObject))
                 Marshal.ReleaseComObject(rootObject);
             CoUninitialize();
+        }
+    }
+
+    private static int TestCatBridge(object root)
+    {
+        object rig1 = DispatchGet(root, "Rig1");
+        object rig2 = DispatchGet(root, "Rig2");
+        try
+        {
+            DispatchSet(root, "Frame", "RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;");
+            int before = (int)DispatchGet(root, "WriteCount");
+            for (int i = 0; i < 200; i++)
+                if ((int)DispatchGet(rig1, "FreqA") != 14074000 || (int)DispatchGet(rig2, "FreqB") != 7100000)
+                    throw new InvalidOperationException("COM did not read shared confirmed CAT state.");
+            if ((int)DispatchGet(root, "WriteCount") != before)
+                throw new InvalidOperationException("COM reads generated CAT traffic.");
+            DispatchSet(rig1, "FreqA", 14075000);
+            if ((int)DispatchGet(root, "WriteCount") != before + 1
+                || (string)DispatchGet(root, "LastWrite") != "FA014075000;"
+                || (int)DispatchGet(rig2, "FreqA") != 14074000)
+                throw new InvalidOperationException("COM write was not sent once or was prematurely confirmed.");
+            DispatchSet(root, "Frame", "FA014075000;TX1;");
+            if ((int)DispatchGet(rig1, "FreqA") != 14075000 || (int)DispatchGet(rig2, "FreqA") != 14075000)
+                throw new InvalidOperationException("CAT Auto Information did not synchronize both COM rigs.");
+            try
+            {
+                DispatchSet(rig2, "FreqB", 7101000);
+                throw new InvalidOperationException("COM tuning was accepted while TX was confirmed.");
+            }
+            catch (COMException) { }
+            if ((int)DispatchGet(root, "WriteCount") != before + 1)
+                throw new InvalidOperationException("A rejected TX-time command reached CAT.");
+            DispatchSet(root, "Frame", "RX;");
+            DispatchSet(rig2, "FreqB", 7101000);
+            if ((int)DispatchGet(root, "WriteCount") != before + 2
+                || (string)DispatchGet(root, "LastWrite") != "FB007101000;"
+                || (int)DispatchGet(rig1, "FreqB") != 7100000)
+                throw new InvalidOperationException("RIG2 did not send one unconfirmed CAT command.");
+            DispatchSet(root, "Frame", "FB007101000;");
+            if ((int)DispatchGet(rig1, "FreqB") != 7101000 || (int)DispatchGet(rig2, "FreqB") != 7101000)
+                throw new InvalidOperationException("RIG2 confirmation was not shared.");
+            Console.WriteLine("PASS CAT bridge architecture={0}", IntPtr.Size == 4 ? "x86" : "x64");
+            return 0;
+        }
+        finally
+        {
+            if (Marshal.IsComObject(rig2)) Marshal.ReleaseComObject(rig2);
+            if (Marshal.IsComObject(rig1)) Marshal.ReleaseComObject(rig1);
+        }
+    }
+
+    private static int TestConcurrentCatClients(object root, bool first)
+    {
+        object rig1 = DispatchGet(root, "Rig1");
+        object rig2 = DispatchGet(root, "Rig2");
+        try
+        {
+            if (first)
+            {
+                DispatchSet(root, "Frame", "RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;");
+                DispatchSet(rig1, "FreqA", 14076000);
+                DispatchSet(root, "Frame", "FA014076000;");
+                Console.WriteLine("READY CAT client");
+                Console.ReadLine();
+                if ((int)DispatchGet(rig1, "FreqB") != 7102000)
+                    throw new InvalidOperationException("The second client's CAT confirmation was not shared.");
+            }
+            else
+            {
+                if ((int)DispatchGet(rig2, "FreqA") != 14076000)
+                    throw new InvalidOperationException("The first client's CAT confirmation was not shared.");
+                DispatchSet(rig2, "FreqB", 7102000);
+                DispatchSet(root, "Frame", "FB007102000;");
+            }
+            Console.WriteLine("PASS CAT concurrent client");
+            return 0;
+        }
+        finally
+        {
+            if (Marshal.IsComObject(rig2)) Marshal.ReleaseComObject(rig2);
+            if (Marshal.IsComObject(rig1)) Marshal.ReleaseComObject(rig1);
         }
     }
 

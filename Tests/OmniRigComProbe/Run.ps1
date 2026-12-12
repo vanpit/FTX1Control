@@ -177,6 +177,50 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Prototype host class remained active after shutdown.' }
     }
 
+    $currentBranch = & git -C $root branch --show-current
+    if ($LASTEXITCODE -ne 0 -or $currentBranch -ne $branch) {
+        throw 'The active branch changed before building the simulated CAT host.'
+    }
+    $catProject = Join-Path $root 'Tests\CatSerialConnectionChecks\CatSerialConnectionChecks.csproj'
+    & dotnet build $catProject -c Debug --no-restore -v minimal -p:Platform=AnyCPU
+    if ($LASTEXITCODE -ne 0) { throw 'Simulated CAT host compilation failed.' }
+    $catHostDll = Join-Path $root 'Tests\CatSerialConnectionChecks\bin\Debug\net10.0\CatSerialConnectionChecks.dll'
+    $catServer = Start-ProbeProcess $dotnet ('"{0}" --isolated-cat-com-host' -f $catHostDll)
+    $processes += $catServer
+    if ((Read-ProbeLine $catServer) -ne 'READY') { throw 'Simulated CAT host failed to start.' }
+    foreach ($architecture in @('x86', 'x64')) {
+        $catClient = Start-ProbeProcess (Join-Path $output "IsolatedClient-$architecture.exe") 'cat-bridge'
+        $processes += $catClient
+        $line = Read-ProbeLine $catClient
+        Write-Host $line
+        if ($line -ne "PASS CAT bridge architecture=$architecture" -or
+            -not $catClient.WaitForExit(15000) -or $catClient.ExitCode -ne 0) {
+            throw "$architecture COM-to-CAT bridge test failed."
+        }
+    }
+    $catFirst = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x86.exe') 'cat-first'
+    $processes += $catFirst
+    if ((Read-ProbeLine $catFirst) -ne 'READY CAT client') { throw 'First CAT client did not start.' }
+    $catSecond = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x64.exe') 'cat-second'
+    $processes += $catSecond
+    if ((Read-ProbeLine $catSecond) -ne 'PASS CAT concurrent client' -or
+        -not $catSecond.WaitForExit(15000) -or $catSecond.ExitCode -ne 0) {
+        throw 'Second concurrent CAT client failed.'
+    }
+    $catFirst.StandardInput.WriteLine('continue')
+    if ((Read-ProbeLine $catFirst) -ne 'PASS CAT concurrent client' -or
+        -not $catFirst.WaitForExit(15000) -or $catFirst.ExitCode -ne 0) {
+        throw 'First concurrent CAT client failed.'
+    }
+    $catServer.StandardInput.WriteLine('stop')
+    if (-not $catServer.WaitForExit(15000) -or $catServer.ExitCode -ne 0) {
+        throw 'Simulated CAT host did not stop cleanly.'
+    }
+    foreach ($architecture in @('x86', 'x64')) {
+        & (Join-Path $output "OmniRigProbe-$architecture.exe") --expect-unregistered
+        if ($LASTEXITCODE -ne 0) { throw 'Simulated CAT host class remained active after shutdown.' }
+    }
+
     $server = Start-ProbeProcess $serverExecutable ''
     $processes += $server
     if ((Read-ProbeLine $server) -ne 'READY') { throw 'Isolated server failed to start.' }
