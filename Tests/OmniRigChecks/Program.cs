@@ -102,6 +102,7 @@ internal static class Program
         CheckRigVtable(bridge);
         CheckCommandFailures(snapshot);
         CheckProfileCapabilities(snapshot);
+        CheckUnidentifiedClientArbitration(snapshot);
 
         var arbiter = new OmniRigCommandArbiter
         {
@@ -204,6 +205,26 @@ internal static class Program
         Check("Receiver simplex targets only its VFO", bridge.GetSnapshot().SubFrequencyHz, 14_170_000);
         sub.SetSplitMode(14_180_000, 14_190_000);
         Check("Receiver profile rejected split mode", bridge.GetSnapshot().SubFrequencyHz, 14_170_000);
+    }
+
+    private static void CheckUnidentifiedClientArbitration(OmniRigRadioSnapshot snapshot)
+    {
+        var bridge = new TestPrototypeRoot.TestRadioBridge(snapshot);
+        var arbiter = new OmniRigCommandArbiter { ArbitrationEnabled = true, Mode = OmniRigServerMode.Enhanced };
+        var rig = new OmniRigComRig(1, arbiter, bridge, OmniRigRigProfile.FullTransceiver);
+        try
+        {
+            rig.FreqA = 14_260_000;
+            Fail("COM arbitration accepted an unverified client identity.");
+        }
+        catch (COMException exception)
+        {
+            Check("Unidentified client arbitration HRESULT", exception.ErrorCode, unchecked((int)0x80004001));
+        }
+        Check("Unidentified client did not write", bridge.GetSnapshot().MainFrequencyHz, 14_250_000);
+        arbiter.Mode = OmniRigServerMode.Compatibility;
+        rig.FreqA = 14_260_000;
+        Check("Compatibility mode still permits COM commands", bridge.GetSnapshot().MainFrequencyHz, 14_260_000);
     }
 
     private sealed class RejectingBridge(OmniRigRadioSnapshot snapshot, string rejected) : IOmniRigRadioBridge

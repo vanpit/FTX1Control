@@ -113,7 +113,7 @@ public sealed class OmniRigComRig : IRigX
         set
         {
             if (value is OmniRigRigParam.VfoA or OmniRigRigParam.VfoB
-                && TrySetParameter(OmniRigRigParam.VfoA, 50))
+                && TrySetParameter(OmniRigRigParam.VfoA))
             {
                 var vfo = value == OmniRigRigParam.VfoB ? 1 : 0;
                 EnsureAccepted(GetCommandBridge().SetTransmitVfo(vfo), "VFO");
@@ -127,7 +127,7 @@ public sealed class OmniRigComRig : IRigX
         set
         {
             if (value is OmniRigRigParam.SplitOn or OmniRigRigParam.SplitOff
-                && TrySetParameter(OmniRigRigParam.SplitOn, 50))
+                && TrySetParameter(OmniRigRigParam.SplitOn))
                 EnsureAccepted(GetCommandBridge().SetSplit(value == OmniRigRigParam.SplitOn), "split");
         }
     }
@@ -150,7 +150,7 @@ public sealed class OmniRigComRig : IRigX
         set
         {
             if (value is OmniRigRigParam.Tx or OmniRigRigParam.Rx
-                && TrySetParameter(OmniRigRigParam.Tx, 100))
+                && TrySetParameter(OmniRigRigParam.Tx))
                 EnsureAccepted(GetCommandBridge().SetTransmit(value == OmniRigRigParam.Tx), "transmit");
         }
     }
@@ -160,7 +160,7 @@ public sealed class OmniRigComRig : IRigX
         get => GetSnapshot().Mode;
         set
         {
-            if (TrySetParameter(OmniRigRigParam.CwUpper, 50))
+            if (TrySetParameter(OmniRigRigParam.CwUpper))
                 EnsureAccepted(GetCommandBridge().SetMode(GetSnapshot().Vfo == OmniRigRigParam.VfoB ? 1 : 0, value), "mode");
         }
     }
@@ -175,7 +175,7 @@ public sealed class OmniRigComRig : IRigX
 
     public void SetSimplexMode(int freq)
     {
-        if (TrySetParameter(OmniRigRigParam.Freq, 50))
+        if (TrySetParameter(OmniRigRigParam.Freq))
         {
             var snapshot = GetSnapshot();
             var vfo = GetReceiveVfo(snapshot);
@@ -188,7 +188,7 @@ public sealed class OmniRigComRig : IRigX
 
     public void SetSplitMode(int rxFreq, int txFreq)
     {
-        if (!TrySetParameter(OmniRigRigParam.SplitOn, 50))
+        if (!TrySetParameter(OmniRigRigParam.SplitOn))
             return;
         var snapshot = GetSnapshot();
         var rxVfo = snapshot.Vfo == OmniRigRigParam.VfoB ? 1 : 0;
@@ -203,7 +203,7 @@ public sealed class OmniRigComRig : IRigX
 
     public void SendCustomCommand(object command, int replyLength, object replyEnd)
     {
-        if (!TrySetParameter(OmniRigRigParam.Unknown, 100))
+        if (!TrySetParameter(OmniRigRigParam.Unknown))
             return;
         EnsureAccepted(GetCommandBridge().SendCustomCommand(command, replyLength, replyEnd, out _), "custom command");
     }
@@ -241,7 +241,7 @@ public sealed class OmniRigComRig : IRigX
             Trace.TraceWarning("The selected OmniRig receiver profile does not permit this VFO.");
             return;
         }
-        if (TrySetParameter(OmniRigRigParam.Freq, 50))
+        if (TrySetParameter(OmniRigRigParam.Freq))
             EnsureAccepted(GetCommandBridge().SetFrequency(vfo, frequencyHz), "frequency");
     }
 
@@ -254,7 +254,7 @@ public sealed class OmniRigComRig : IRigX
             throw new COMException($"The OmniRig {operation} request was not accepted.", unchecked((int)0x80004005));
     }
 
-    private bool TrySetParameter(OmniRigRigParam parameter, int priority)
+    private bool TrySetParameter(OmniRigRigParam parameter)
     {
         if (_profile == OmniRigRigProfile.Disabled)
         {
@@ -267,10 +267,10 @@ public sealed class OmniRigComRig : IRigX
             Trace.TraceWarning("The selected OmniRig receiver profile does not permit this command.");
             return false;
         }
-        var reserved = _arbiter.TryReserve($"Rig{_rigNumber}", parameter, priority);
-        if (!reserved)
-            Trace.TraceWarning("The OmniRig command was rejected by the command arbiter.");
-        return reserved;
+        if (_arbiter.ArbitrationEnabled && _arbiter.Mode == OmniRigServerMode.Enhanced)
+            throw new COMException($"Rig {_rigNumber} cannot arbitrate COM clients without a verified client identity.",
+                unchecked((int)0x80004001));
+        return true;
     }
 
     private int GetMask(bool readable)

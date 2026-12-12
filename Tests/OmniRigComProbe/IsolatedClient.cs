@@ -181,7 +181,7 @@ internal static class Program
         return result;
     }
 
-    private static void DispatchSet(object instance, string name, int value)
+    private static void DispatchSet(object instance, string name, object value)
     {
         var dispatch = (INativeDispatch)instance;
         var iid = Guid.Empty;
@@ -244,6 +244,26 @@ internal static class Program
             }
             if ((int)DispatchGet(rig1, "FreqA") != 14250000)
                 throw new InvalidOperationException("Rejected IDispatch frequency write changed the radio state.");
+            DispatchSet(root, "EnhancedArbitration", true);
+            try
+            {
+                try
+                {
+                    DispatchSet(rig1, "FreqA", 14260000);
+                    throw new InvalidOperationException("Unidentified client arbitration accepted a command.");
+                }
+                catch (COMException exception)
+                {
+                    if (exception.ErrorCode != unchecked((int)0x80004001)
+                        && exception.ErrorCode != unchecked((int)0x80020009)) throw;
+                }
+                if ((int)DispatchGet(rig1, "FreqA") != 14250000)
+                    throw new InvalidOperationException("Unidentified client changed the radio state.");
+            }
+            finally
+            {
+                DispatchSet(root, "EnhancedArbitration", false);
+            }
             var firstIdentity = Marshal.GetIUnknownForObject(rig1);
             var repeatedIdentity = Marshal.GetIUnknownForObject(rig1Again);
             var secondIdentity = Marshal.GetIUnknownForObject(rig2);

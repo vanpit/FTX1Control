@@ -177,7 +177,13 @@ establish that these calls can distinguish processes or identify the origin
 of a command. Rig number, object wrappers, connection-point cookies and caller
 PIDs must not be conflated. Do not assign process names or persistent
 application policies until a trustworthy documented mechanism and its limits
-are tested.
+are tested. The prototype therefore rejects COM commands with `E_NOTIMPL`
+when enhanced client arbitration is enabled, rather than treating a rig number
+as a client identity. A test-only switch verified this rejection and unchanged
+simulated state through x86 and x64 `IDispatch` clients. Compatibility mode
+does not apply that arbitration.
+The `OmniRig.*` CAT diagnostic source labels identify the adapter and operation,
+not the calling process.
 
 The separate .NET prototype host also queried the call context synchronously
 inside each client's simulated `FreqA` command. Both calls returned success

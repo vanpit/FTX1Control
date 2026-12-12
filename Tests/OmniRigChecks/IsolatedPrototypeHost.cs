@@ -12,6 +12,7 @@ public interface ITestPrototypeRoot
     [DispId(1)] object Rig1 { get; }
     [DispId(2)] object Rig2 { get; }
     [DispId(3)] string LastCommandSecurity { get; }
+    [DispId(4)] bool EnhancedArbitration { get; set; }
 }
 
 [ComVisible(true)]
@@ -20,12 +21,13 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
 {
     private readonly OmniRigComServer _server;
     private readonly TestRadioBridge _bridge;
+    private readonly OmniRigCommandArbiter _arbiter = new();
 
     public TestPrototypeRoot()
     {
         _bridge = new TestRadioBridge(new OmniRigRadioSnapshot(OmniRigRigStatus.Online, true, 14_250_000, 14_100_000,
             true, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false, "Online", "FTX-1"));
-        _server = new OmniRigComServer(new OmniRigCommandArbiter(), _bridge,
+        _server = new OmniRigComServer(_arbiter, _bridge,
             OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
     }
 
@@ -84,6 +86,15 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
     public object Rig1 => _server.Rig1;
     public object Rig2 => _server.Rig2;
     public string LastCommandSecurity => _bridge.LastCommandSecurity;
+    public bool EnhancedArbitration
+    {
+        get => _arbiter.ArbitrationEnabled && _arbiter.Mode == OmniRigServerMode.Enhanced;
+        set
+        {
+            _arbiter.Mode = value ? OmniRigServerMode.Enhanced : OmniRigServerMode.Compatibility;
+            _arbiter.ArbitrationEnabled = value;
+        }
+    }
 }
 
 [ComVisible(true)]
