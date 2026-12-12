@@ -57,20 +57,22 @@ internal sealed partial class SsbAcquisitionOsdWindow : Window
         SizeText.Text = size;
         ToolTip.SetTip(StatusText, statusDetail);
         var saving = status == "SAVING";
+        var starting = status == "STARTING";
         var error = status == "ERROR";
         StatusIndicator.Fill = active || error ? new SolidColorBrush(Color.Parse("#F87171"))
             : saving ? new SolidColorBrush(Color.Parse("#FBBF24"))
             : new SolidColorBrush(Color.Parse("#A1B2C5"));
-        SavingIndicator.IsVisible = saving;
-        RecLabel.Text = active ? "STOP" : "REC";
+        SavingIndicator.IsVisible = saving || starting;
+        var stopping = active || saving;
+        RecLabel.Text = stopping ? "STOP" : "REC";
         RecLabel.Foreground = new SolidColorBrush(Color.Parse("#F87171"));
-        RecIcon.IsVisible = !active;
-        StopIcon.IsVisible = active;
+        RecIcon.IsVisible = !stopping;
+        StopIcon.IsVisible = stopping;
         RecIcon.Fill = new SolidColorBrush(Color.Parse("#F87171"));
         RecButton.Classes.Remove("acq-rec");
         RecButton.Classes.Remove("acq-stop");
-        RecButton.Classes.Add(active ? "acq-stop" : "acq-rec");
-        RecButton.IsEnabled = active || (!saving && !error && canStart);
+        RecButton.Classes.Add(stopping ? "acq-stop" : "acq-rec");
+        RecButton.IsEnabled = active || (!saving && !starting && canStart);
         OkButton.IsEnabled = active && annotationsAvailable;
         FalseButton.IsEnabled = active && annotationsAvailable;
         MissedButton.IsEnabled = active && annotationsAvailable;

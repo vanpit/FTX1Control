@@ -1,9 +1,11 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Linq.Expressions;
 using System.Net;
@@ -12,6 +14,7 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
@@ -102,10 +105,506 @@ static string? SsbTooltipText(Control graph) => SsbTooltipOpen(graph)
     ? (string?)SsbTooltip(graph)!.GetType().GetProperty("DiagnosticText", PrivateInstance)!.GetValue(SsbTooltip(graph))
     : null;
 
+static string[] ReadGZipLines(string path)
+{
+    using var stream = File.OpenRead(path);
+    using var gzip = new GZipStream(stream, CompressionMode.Decompress);
+    using var reader = new StreamReader(gzip);
+    var lines = new List<string>();
+    while (reader.ReadLine() is { } line)
+        lines.Add(line);
+    return lines.ToArray();
+}
+
+static int CountGZipLines(string path)
+{
+    using var stream = File.OpenRead(path);
+    using var gzip = new GZipStream(stream, CompressionMode.Decompress);
+    using var reader = new StreamReader(gzip);
+    var lines = 0;
+    while (reader.ReadLine() is not null)
+        lines++;
+    return lines;
+}
+
+if (args.Contains("--ssb-acquisition-lifecycle-only"))
+{
+    var sessionRoot = Path.Combine(Path.GetTempPath(),
+        "FTX1Control-ssb-acquisition-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(sessionRoot);
+    var assembly = typeof(MainViewModel).Assembly;
+    var serviceType = assembly.GetType("FTX1Control.Services.SsbAcquisitionService")!;
+    var settingsType = assembly.GetType("FTX1Control.Services.SsbAcquisitionSettings")!;
+    var settingsConstructor = settingsType.GetConstructors(PrivateInstance | BindingFlags.Public)
+        .OrderByDescending(constructor => constructor.GetParameters().Length).First();
+    var settings = settingsConstructor.Invoke(settingsConstructor.GetParameters().Select(parameter =>
+        parameter.Name?.ToLowerInvariant() switch
+        {
+            "outputfolder" => (object?)sessionRoot,
+            "maximumsessiongigabytes" => 0,
+            "compressdata" => true,
+            _ => parameter.DefaultValue
+        }).ToArray());
+    var service = Activator.CreateInstance(serviceType,
+        BindingFlags.Instance | BindingFlags.NonPublic, null, new[] { settings }, null)!;
+    var snapshots = new List<object>();
+    var changed = serviceType.GetEvent("StatsChanged", PrivateInstance)!;
+    var delegateType = changed.EventHandlerType!;
+    var delegateParameter = Expression.Parameter(delegateType.GetMethod("Invoke")!.GetParameters()[0].ParameterType);
+    var addSnapshot = typeof(List<object>).GetMethod(nameof(List<object>.Add))!;
+    var callback = Expression.Lambda(delegateType,
+        Expression.Call(Expression.Constant(snapshots), addSnapshot,
+            Expression.Convert(delegateParameter, typeof(object))), delegateParameter).Compile();
+    changed.GetAddMethod(nonPublic: true)!.Invoke(service, new object[] { callback });
+    var start = serviceType.GetMethod("StartAsync", PrivateInstance)!;
+    var stop = serviceType.GetMethod("StopAsync", PrivateInstance)!;
+    var observe = serviceType.GetMethod("Observe", PrivateInstance)!;
+    var recordAnnotation = serviceType.GetMethod("RecordAnnotation", PrivateInstance)!;
+    var recordAutomaticEvent = serviceType.GetMethod("RecordAutomaticEvent", PrivateInstance)!;
+    var tryRecordAnalysis = serviceType.GetMethod("TryRecordAnalysis", PrivateInstance)!;
+    var getStats = serviceType.GetMethod("GetStats", PrivateInstance)!;
+    var frameType = assembly.GetType("FTX1Control.Services.FtxSpectrumFrame")!;
+    var analysisType = assembly.GetType("FTX1Control.Services.SsbAcquisitionAnalysis")!;
+    var recordAnalysis = serviceType.GetMethod("RecordAnalysis", PrivateInstance, null,
+        new[] { analysisType }, null)!;
+    var temporalStatisticsType = assembly.GetType("FTX1Control.Services.SsbTemporalDiagnosticsSnapshot")!;
+    var temporalFrameType = assembly.GetType("FTX1Control.Services.SsbTemporalFrame")!;
+    var temporalOptionsType = assembly.GetType("FTX1Control.Services.SsbTemporalOptions")!;
+    var detectionType = assembly.GetType("FTX1Control.Services.SsbDetection")!;
+    var candidateType = assembly.GetType("FTX1Control.Services.SsbCandidateDiagnostics")!;
+    var detectionArray = Array.CreateInstance(detectionType, 0);
+    var candidateArray = Array.CreateInstance(candidateType, 0);
+    var temporalOptionsConstructor = temporalOptionsType.GetConstructors(PrivateInstance | BindingFlags.Public)
+        .OrderByDescending(constructor => constructor.GetParameters().Length).First();
+    var temporalOptions = temporalOptionsConstructor.Invoke(
+        temporalOptionsConstructor.GetParameters().Select(parameter => parameter.DefaultValue).ToArray());
+    var temporalFrameConstructor = temporalFrameType.GetConstructors(PrivateInstance | BindingFlags.Public)
+        .OrderByDescending(constructor => constructor.GetParameters().Length).First();
+    var temporalStatisticsConstructor = temporalStatisticsType.GetConstructors(PrivateInstance | BindingFlags.Public)
+        .OrderByDescending(constructor => constructor.GetParameters().Length).First();
+    long sequence = 0;
+    object MakeFrame(bool trusted)
+    {
+        var frameSequence = Interlocked.Increment(ref sequence);
+        var data = new byte[4096];
+        for (var index = 0; index < data.Length; index++)
+            data[index] = (byte)((index + frameSequence) % 256);
+        return Activator.CreateInstance(frameType, new object[]
+        {
+            (ushort)1, (ushort)0, (uint)frameSequence, 7u,
+            (ulong)Stopwatch.GetTimestamp(), 14_200_000ul, 48_000u, (ushort)4096, data, trusted
+        })!;
+    }
+    object MakeTemporalSnapshot(int historyCount)
+    {
+        var history = Array.CreateInstance(temporalFrameType, historyCount);
+        var frame = MakeFrame(trusted: true);
+        for (var index = 0; index < historyCount; index++)
+        {
+            history.SetValue(temporalFrameConstructor.Invoke(new object[]
+            {
+                DateTime.UtcNow.AddMilliseconds(-50L * (historyCount - index)), frame
+            }), index);
+        }
+        return temporalStatisticsConstructor.Invoke(new object[]
+        {
+            temporalOptions, history, candidateArray, 20d, 12, 1d, 4096L
+        });
+    }
+    object MakeAnalysis(long id, object? temporalStatistics = null) =>
+        Activator.CreateInstance(analysisType, new object?[]
+    {
+        "analysis-check-" + id, "", DateTime.UtcNow, Stopwatch.GetTimestamp(), "test-config",
+        "frame-check-" + id, null, detectionArray, candidateArray, temporalStatistics
+    })!;
+    object Snapshot() => getStats.Invoke(service, null)!;
+    string SessionId(object snapshot) =>
+        (string)snapshot.GetType().GetProperty("SessionId")!.GetValue(snapshot)!;
+    string State(object snapshot) =>
+        snapshot.GetType().GetProperty("Status")!.GetValue(snapshot)!.ToString()!;
+    long Number(object snapshot, string property) =>
+        (long)snapshot.GetType().GetProperty(property)!.GetValue(snapshot)!;
+    TimeSpan Duration(object snapshot) =>
+        (TimeSpan)snapshot.GetType().GetProperty("Duration")!.GetValue(snapshot)!;
+    async Task<bool> StartSessionAsync()
+    {
+        var task = (Task<bool>)start.Invoke(service, new[] { settings })!;
+        return await task.ConfigureAwait(false);
+    }
+    async Task StopSessionAsync()
+    {
+        var task = (Task)stop.Invoke(service, new object[] { "lifecycle test" })!;
+        await task.ConfigureAwait(false);
+    }
+    string? previousSession = null;
+    var totalFftFrames = 0;
+    var finalizationDurations = new List<double>();
+    var stressProducersRunning = 0;
+    var stressBurst = 0;
+    Task[] stressProducers = [];
+    Task? stressFinalization = null;
+
+    try
+    {
+        var initialTemporalSnapshot = MakeTemporalSnapshot(256);
+        var baselinePath = Path.Combine(sessionRoot, "baseline-full-history.jsonl.gz");
+        var baselineOptions = new JsonSerializerOptions
+        {
+            PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+            Converters = { new JsonStringEnumConverter() }
+        };
+        var baselineStarted = Stopwatch.GetTimestamp();
+        long baselineLogicalBytes = 0;
+        using (var baselineFile = new FileStream(baselinePath, FileMode.CreateNew, FileAccess.Write))
+        using (var baselineGzip = new GZipStream(baselineFile, CompressionLevel.SmallestSize))
+        using (var baselineWriter = new StreamWriter(baselineGzip, new UTF8Encoding(false), 65536))
+        {
+            for (var index = 0; index < 16; index++)
+            {
+                var legacyAnalysis = MakeAnalysis(index, initialTemporalSnapshot);
+                var json = JsonSerializer.Serialize(legacyAnalysis, analysisType, baselineOptions);
+                baselineLogicalBytes += Encoding.UTF8.GetByteCount(json) + Environment.NewLine.Length;
+                await baselineWriter.WriteLineAsync(json);
+            }
+        }
+        var baselineElapsed = Stopwatch.GetElapsedTime(baselineStarted);
+        var baselineCompressedBytes = new FileInfo(baselinePath).Length;
+        File.Delete(baselinePath);
+
+        var firstStartedAt = Stopwatch.GetTimestamp();
+        Assert(await StartSessionAsync(), "The first acquisition session failed to start.");
+        var firstRecording = Snapshot();
+        Assert(State(firstRecording) == "Recording" && !string.IsNullOrEmpty(SessionId(firstRecording)),
+            "The first session did not publish its Recording state and session ID.");
+        Assert(await Task.Run(() =>
+        {
+            for (var index = 0; index < 16; index++)
+            {
+                observe.Invoke(service, new[] { MakeFrame(trusted: true), (object)false });
+                recordAnalysis.Invoke(service, new[] { MakeAnalysis(index, initialTemporalSnapshot) });
+                Thread.Sleep(200);
+            }
+            return true;
+        }), "Failed to feed the short session.");
+        Assert((bool)recordAnnotation.Invoke(service, new object?[]
+        {
+            "MARK", 14_200_000L, "USB", 0, null, true, detectionArray, candidateArray, null, null
+        })!, "The operator annotation was not accepted into the short-session queue.");
+        Assert((bool)recordAutomaticEvent.Invoke(service, new[]
+        {
+            (object)new { EventId = "event-short-session", Kind = "synthetic" }
+        })!, "The automatic event was not accepted into the short-session queue.");
+        observe.Invoke(service, new[] { MakeFrame(trusted: false), (object)false });
+        var runningSnapshot = Snapshot();
+        Assert(Duration(runningSnapshot) >= TimeSpan.FromSeconds(3)
+            && Duration(runningSnapshot) >= Stopwatch.GetElapsedTime(firstStartedAt) - TimeSpan.FromMilliseconds(250),
+            "Session duration did not advance from its monotonic start timestamp.");
+
+        var firstSession = SessionId(runningSnapshot);
+        var finalizingStarted = Stopwatch.GetTimestamp();
+        var stopTask = (Task)stop.Invoke(service, new object[] { "short-session test" })!;
+        var finalizingSnapshot = Snapshot();
+        Assert(State(finalizingSnapshot) == "Finalizing",
+            "STOP did not synchronously publish Finalizing.");
+        var stoppedDuration = Duration(finalizingSnapshot);
+        var factoryCalls = 0;
+        Func<object> deferredAnalysisFactory = () =>
+        {
+            Interlocked.Increment(ref factoryCalls);
+            return MakeAnalysis(999);
+        };
+        var analysisFactoryType = typeof(Func<>).MakeGenericType(analysisType);
+        var invokeFactory = Expression.Call(Expression.Constant(deferredAnalysisFactory),
+            typeof(Func<object>).GetMethod(nameof(Func<object>.Invoke))!);
+        var typedAnalysisFactory = Expression.Lambda(analysisFactoryType,
+            Expression.Convert(invokeFactory, analysisType)).Compile();
+        Assert(!(bool)tryRecordAnalysis.Invoke(service, new[] { typedAnalysisFactory })! && factoryCalls == 0,
+            "A delayed analysis callback generated a diagnostic case after STOP.");
+        var rejectedStart = await (Task<bool>)start.Invoke(service, new[] { settings })!;
+        Assert(!rejectedStart && State(Snapshot()) == "Finalizing",
+            "A new session was accepted before finalization completed.");
+        await Task.Delay(100);
+        Assert(Duration(Snapshot()) == stoppedDuration,
+            "Session duration continued increasing while finalization was in progress.");
+        await stopTask.ConfigureAwait(false);
+        var firstFinalSnapshot = Snapshot();
+        var firstStages = ((IEnumerable)firstFinalSnapshot.GetType().GetProperty("FinalizationStages")!
+            .GetValue(firstFinalSnapshot)!).Cast<object>().ToArray();
+        finalizationDurations.Add(Stopwatch.GetElapsedTime(finalizingStarted).TotalMilliseconds);
+        Assert(State(firstFinalSnapshot) == "Standby"
+            && Number(firstFinalSnapshot, "FftFrameCount") == 16
+            && Number(firstFinalSnapshot, "AcceptedFftFrames") == 16
+            && Number(firstFinalSnapshot, "AcceptedAnalyses") == 16
+            && Number(firstFinalSnapshot, "WrittenAnalyses") == 16
+            && Number(firstFinalSnapshot, "AcceptedSnapshots") == 16
+            && Number(firstFinalSnapshot, "WrittenSnapshots") == 16
+            && Number(firstFinalSnapshot, "AcceptedSnapshotHistoryFrames") == 16 * 256
+            && Number(firstFinalSnapshot, "WrittenSnapshotHistoryFrames") == 256
+            && Number(firstFinalSnapshot, "AcceptedEvents") == 1
+            && Number(firstFinalSnapshot, "AutomaticEventCount") == 1
+            && Number(firstFinalSnapshot, "LostFftFrames") == 1
+            && Number(firstFinalSnapshot, "PendingFftFrames") == 0
+            && Number(firstFinalSnapshot, "PendingAnalyses") == 0
+            && Number(firstFinalSnapshot, "PendingEvents") == 0
+            && Number(firstFinalSnapshot, "InFlightWrites") == 0,
+            "The short session did not drain all accepted records/snapshots or return cleanly to Standby.");
+
+        var sessionDirectory = Path.Combine(sessionRoot, firstSession);
+        var readerType = assembly.GetType("FTX1Control.Services.SsbAcquisitionSessionReader")!;
+        var reader = Activator.CreateInstance(readerType,
+            BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { sessionDirectory }, null)!;
+        var readFrames = (IEnumerable)readerType.GetMethod("ReadSpectrumFrames", PrivateInstance)!
+            .Invoke(reader, new object[] { true })!;
+        var writtenFrameCount = readFrames.Cast<object>().Count();
+        Assert(writtenFrameCount == 16,
+            $"Short-session output is incomplete: expected 16 FFT records, found {writtenFrameCount}.");
+        Assert(CountGZipLines(Path.Combine(sessionDirectory, "analysis.jsonl.gz")) == 16
+            && File.ReadAllLines(Path.Combine(sessionDirectory, "annotations.jsonl")).Length == 1
+            && CountGZipLines(Path.Combine(sessionDirectory, "events.jsonl.gz")) == 1,
+            "The short session did not persist its accepted analyses, annotation and event.");
+        var temporalHistoryFrameCounts = ReadGZipLines(Path.Combine(sessionDirectory, "analysis.jsonl.gz"))
+            .Select(line => JsonDocument.Parse(line))
+            .Select(document =>
+            {
+                using (document)
+                    return document.RootElement.GetProperty("temporalStatistics")
+                        .GetProperty("history").GetArrayLength();
+            }).ToArray();
+        Assert(temporalHistoryFrameCounts.Sum() == 256 && temporalHistoryFrameCounts.Count(count => count > 0) == 1,
+            "Repeated analysis snapshots duplicated the same 256-frame temporal history.");
+        var optimizedAnalysisBytes = new FileInfo(Path.Combine(sessionDirectory, "analysis.jsonl.gz")).Length;
+        Console.WriteLine($"HISTORY_SERIALIZATION baselineFullHistoryMs={baselineElapsed.TotalMilliseconds:F1} "
+            + $"baselineLogicalBytes={baselineLogicalBytes} baselineGzipBytes={baselineCompressedBytes} "
+            + $"optimizedFinalizationMs={finalizationDurations[0]:F1} optimizedAnalysisGzipBytes={optimizedAnalysisBytes}.");
+        using (var manifest = JsonDocument.Parse(File.ReadAllText(Path.Combine(sessionDirectory, "manifest.json"))))
+        {
+            var root = manifest.RootElement;
+            Assert(root.GetProperty("status").GetString() == "completed"
+                && root.GetProperty("sessionId").GetString() == firstSession
+                && root.TryGetProperty("applicationVersion", out _),
+                "The completed manifest lost its session ID, completion state, or original metadata.");
+        }
+
+        var priorSnapshot = snapshots.Where(item => SessionId(item) == firstSession)
+            .OrderBy(item => (long)item.GetType().GetProperty("Revision")!.GetValue(item)!)
+            .First(item => State(item) == "Recording");
+        long latestRevision = (long)Snapshot().GetType().GetProperty("Revision")!.GetValue(Snapshot())!;
+        for (var cycle = 0; cycle < 10; cycle++)
+        {
+            Assert(await StartSessionAsync(), $"Rapid cycle {cycle + 1} failed to start.");
+            var currentId = SessionId(Snapshot());
+            Assert(currentId != firstSession && currentId != previousSession,
+                "Session identifiers were reused across recording cycles.");
+            for (var index = 0; index < 12; index++)
+            {
+                observe.Invoke(service, new[] { MakeFrame(trusted: true), (object)false });
+                recordAnalysis.Invoke(service, new[] { MakeAnalysis(100 + cycle * 12 + index) });
+            }
+            var finalizingAt = Stopwatch.GetTimestamp();
+            await StopSessionAsync();
+            finalizationDurations.Add(Stopwatch.GetElapsedTime(finalizingAt).TotalMilliseconds);
+            var completed = Snapshot();
+            Assert(State(completed) == "Standby"
+                && Number(completed, "FftFrameCount") == 12
+                && Number(completed, "PendingFftFrames") == 0
+                && Number(completed, "PendingAnalyses") == 0
+                && Number(completed, "InFlightWrites") == 0,
+                $"Rapid cycle {cycle + 1} did not write and drain all accepted records.");
+            var currentDirectory = Path.Combine(sessionRoot, currentId);
+            var currentReader = Activator.CreateInstance(readerType,
+                BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { currentDirectory }, null)!;
+            var currentFrames = (IEnumerable)readerType.GetMethod("ReadSpectrumFrames", PrivateInstance)!
+                .Invoke(currentReader, new object[] { true })!;
+            var currentFrameCount = currentFrames.Cast<object>().Count();
+            Assert(currentFrameCount == 12,
+                $"Rapid cycle {cycle + 1} contains {currentFrameCount} of 12 expected FFT records.");
+            Assert(CountGZipLines(Path.Combine(currentDirectory, "analysis.jsonl.gz")) == 12,
+                $"Rapid cycle {cycle + 1} did not persist all accepted analysis records.");
+            previousSession = currentId;
+            var completedRevision = (long)completed.GetType().GetProperty("Revision")!.GetValue(completed)!;
+            Assert(completedRevision > latestRevision, "State snapshot revisions were not monotonic.");
+            latestRevision = completedRevision;
+        }
+        Assert(State(priorSnapshot) == "Recording"
+            && (long)priorSnapshot.GetType().GetProperty("Revision")!.GetValue(priorSnapshot)! < latestRevision,
+            "The previous session's snapshot was not distinguishable from the newest session state.");
+
+        var stressTemporalSnapshot = MakeTemporalSnapshot(512);
+        Assert(await StartSessionAsync(), "The continuous-producer session failed to start.");
+        var stressSessionId = SessionId(Snapshot());
+        stressProducersRunning = 1;
+        long stressFinalizedTimestamp = 0;
+        stressProducers = Enumerable.Range(0, 4).Select(producerId => Task.Run(() =>
+        {
+            long produced = 0;
+            while (Volatile.Read(ref stressProducersRunning) != 0)
+            {
+                var id = Interlocked.Increment(ref sequence);
+                observe.Invoke(service, new[] { MakeFrame(trusted: true), (object)false });
+                recordAnalysis.Invoke(service, new[] { MakeAnalysis(id, stressTemporalSnapshot) });
+                if (producerId == 1 && produced % 4 == 0)
+                    recordAutomaticEvent.Invoke(service, new[]
+                    {
+                        (object)new { EventId = "event-" + id, Kind = "synthetic-stress" }
+                    });
+                produced++;
+                if (Volatile.Read(ref stressBurst) == 0)
+                    Thread.Sleep(1);
+            }
+        })).ToArray();
+
+        await Task.Delay(TimeSpan.FromMilliseconds(4500));
+        Volatile.Write(ref stressBurst, 1);
+        await Task.Delay(TimeSpan.FromMilliseconds(500));
+        var stressCutoffStarted = Stopwatch.GetTimestamp();
+        stressFinalization = (Task)stop.Invoke(service, new object[] { "continuous-producer test" })!;
+        _ = stressFinalization.ContinueWith(_ =>
+                Volatile.Write(ref stressFinalizedTimestamp, Stopwatch.GetTimestamp()),
+            CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        var stressAtCutoff = Snapshot();
+        Assert(State(stressAtCutoff) == "Finalizing",
+            "The continuous-producer test did not enter Finalizing at STOP.");
+        var acceptedAtCutoff = new[]
+        {
+            Number(stressAtCutoff, "AcceptedFftFrames"),
+            Number(stressAtCutoff, "AcceptedAnalyses"),
+            Number(stressAtCutoff, "AcceptedEvents"),
+            Number(stressAtCutoff, "AcceptedAnnotations"),
+            Number(stressAtCutoff, "AcceptedSnapshots")
+        };
+        var pendingItemsAtCutoff = Number(stressAtCutoff, "PendingFftFrames")
+            + Number(stressAtCutoff, "PendingAnalyses")
+            + Number(stressAtCutoff, "PendingEvents")
+            + Number(stressAtCutoff, "PendingAnnotations")
+            + Number(stressAtCutoff, "InFlightWrites");
+        var pendingBytesAtCutoff = Number(stressAtCutoff, "PendingPayloadBytes")
+            + Number(stressAtCutoff, "InFlightPayloadBytes");
+        Assert(pendingItemsAtCutoff > 0 && pendingBytesAtCutoff > 0,
+            "The continuous-producer stress burst did not create a measurable queue backlog at STOP.");
+
+        await Task.Delay(TimeSpan.FromSeconds(2));
+        var stressAfterCutoff = Snapshot();
+        Assert(acceptedAtCutoff.SequenceEqual(new[]
+            {
+                Number(stressAfterCutoff, "AcceptedFftFrames"),
+                Number(stressAfterCutoff, "AcceptedAnalyses"),
+                Number(stressAfterCutoff, "AcceptedEvents"),
+                Number(stressAfterCutoff, "AcceptedAnnotations"),
+                Number(stressAfterCutoff, "AcceptedSnapshots")
+            }), "The ending session accepted new data after STOP.");
+        Assert(Number(stressAfterCutoff, "RejectedAfterCutoff") > 0,
+            "Continuous producers did not reach the closed session admission gate after STOP.");
+
+        var finalizationWait = await Task.WhenAny(stressFinalization, Task.Delay(TimeSpan.FromSeconds(20)));
+        if (!ReferenceEquals(finalizationWait, stressFinalization))
+        {
+            Volatile.Write(ref stressProducersRunning, 0);
+            await Task.WhenAll(stressProducers).WaitAsync(TimeSpan.FromSeconds(5));
+            throw new InvalidOperationException(
+                "The continuous-producer session did not finalize within the 20-second bound.");
+        }
+        await stressFinalization.ConfigureAwait(false);
+        Volatile.Write(ref stressProducersRunning, 0);
+        await Task.WhenAll(stressProducers).WaitAsync(TimeSpan.FromSeconds(5));
+        var stressCompleted = Snapshot();
+        var stressDuration = Stopwatch.GetElapsedTime(stressCutoffStarted,
+            Volatile.Read(ref stressFinalizedTimestamp));
+        finalizationDurations.Add(stressDuration.TotalMilliseconds);
+        Assert(State(stressCompleted) == "Standby"
+            && Number(stressCompleted, "AcceptedFftFrames") == Number(stressCompleted, "FftFrameCount")
+            && Number(stressCompleted, "AcceptedAnalyses") == Number(stressCompleted, "WrittenAnalyses")
+            && Number(stressCompleted, "AcceptedEvents") == Number(stressCompleted, "AutomaticEventCount")
+            && Number(stressCompleted, "AcceptedAnnotations") == Number(stressCompleted, "OperatorAnnotationCount")
+            && Number(stressCompleted, "AcceptedSnapshots") == Number(stressCompleted, "WrittenSnapshots")
+            && Number(stressCompleted, "WrittenSnapshotHistoryFrames") == 512
+            && Number(stressCompleted, "PendingFftFrames") == 0
+            && Number(stressCompleted, "PendingAnalyses") == 0
+            && Number(stressCompleted, "PendingEvents") == 0
+            && Number(stressCompleted, "PendingAnnotations") == 0
+            && Number(stressCompleted, "InFlightWrites") == 0
+            && Number(stressCompleted, "PendingPayloadBytes") == 0
+            && Number(stressCompleted, "InFlightPayloadBytes") == 0,
+            $"The continuous-producer session did not drain every accepted item: "
+            + $"state={State(stressCompleted)}, fft={Number(stressCompleted, "AcceptedFftFrames")}/"
+            + $"{Number(stressCompleted, "FftFrameCount")}, analysis={Number(stressCompleted, "AcceptedAnalyses")}/"
+            + $"{Number(stressCompleted, "WrittenAnalyses")}, events={Number(stressCompleted, "AcceptedEvents")}/"
+            + $"{Number(stressCompleted, "AutomaticEventCount")}, annotations={Number(stressCompleted, "AcceptedAnnotations")}/"
+            + $"{Number(stressCompleted, "OperatorAnnotationCount")}, snapshots={Number(stressCompleted, "AcceptedSnapshots")}/"
+            + $"{Number(stressCompleted, "WrittenSnapshots")}, history={Number(stressCompleted, "WrittenSnapshotHistoryFrames")}/512, "
+            + $"pending={Number(stressCompleted, "PendingFftFrames")},{Number(stressCompleted, "PendingAnalyses")},"
+            + $"{Number(stressCompleted, "PendingEvents")},{Number(stressCompleted, "PendingAnnotations")},"
+            + $"{Number(stressCompleted, "InFlightWrites")},bytes={Number(stressCompleted, "PendingPayloadBytes")},"
+            + $"{Number(stressCompleted, "InFlightPayloadBytes")},error={stressCompleted.GetType()
+                .GetProperty("LastError")!.GetValue(stressCompleted)}.");
+        var stressDirectory = Path.Combine(sessionRoot, stressSessionId);
+        Assert(CountGZipLines(Path.Combine(stressDirectory, "spectrum", "frames.jsonl.gz"))
+                == Number(stressCompleted, "FftFrameCount")
+            && CountGZipLines(Path.Combine(stressDirectory, "analysis.jsonl.gz"))
+                == Number(stressCompleted, "WrittenAnalyses")
+            && CountGZipLines(Path.Combine(stressDirectory, "events.jsonl.gz"))
+                == Number(stressCompleted, "AutomaticEventCount"),
+            "The continuous-producer output files do not contain every item counted as written.");
+        Assert(await StartSessionAsync(),
+            "A new acquisition session could not start after continuous-producer finalization.");
+        await StopSessionAsync();
+        totalFftFrames = 16 + 10 * 12 + (int)Number(stressCompleted, "AcceptedFftFrames");
+        var projectedLegacyHistoryBytes = baselineLogicalBytes
+            * Number(stressCompleted, "AcceptedSnapshots") * 2 / 16;
+
+        Console.WriteLine($"SSB acquisition lifecycle passed: 1 first run (3.2 s), 10 consecutive cycles, "
+            + $"plus concurrent producers for 5 s; {totalFftFrames} FFT frames accepted across tested sessions.");
+        Console.WriteLine($"STOP_CUTOFF session={stressSessionId} accepted(fft={acceptedAtCutoff[0]},"
+            + $"analysis={acceptedAtCutoff[1]},events={acceptedAtCutoff[2]},annotations={acceptedAtCutoff[3]},"
+            + $"snapshots={acceptedAtCutoff[4]}) acceptedAfterStop=0 "
+            + $"written(fft={Number(stressCompleted, "FftFrameCount")},"
+            + $"analysis={Number(stressCompleted, "WrittenAnalyses")},"
+            + $"events={Number(stressCompleted, "AutomaticEventCount")},"
+            + $"annotations={Number(stressCompleted, "OperatorAnnotationCount")},"
+            + $"snapshots={Number(stressCompleted, "WrittenSnapshots")}) "
+            + $"rejectedAfterStop={Number(stressAfterCutoff, "RejectedAfterCutoff")} "
+            + $"pendingItems={pendingItemsAtCutoff} pendingBytes~={pendingBytesAtCutoff} "
+            + $"finalizationMs={stressDuration.TotalMilliseconds:F1} "
+            + $"historyFramesDeduplicated={Number(stressCompleted, "AcceptedSnapshotHistoryFrames")
+                - Number(stressCompleted, "WrittenSnapshotHistoryFrames")} "
+            + $"logicalBytesIfFullHistoryRepeated~={projectedLegacyHistoryBytes}.");
+        foreach (var stage in firstStages)
+        {
+            var stageType = stage.GetType();
+            Console.WriteLine($"FINALIZATION_STAGE first {stageType.GetProperty("Name")!.GetValue(stage)} "
+                + $"{stageType.GetProperty("ElapsedMilliseconds")!.GetValue(stage)}ms "
+                + $"pending={stageType.GetProperty("PendingItems")!.GetValue(stage)}");
+        }
+        foreach (var stage in (IEnumerable)Snapshot().GetType().GetProperty("FinalizationStages")!.GetValue(Snapshot())!)
+        {
+            var stageType = stage!.GetType();
+            Console.WriteLine($"FINALIZATION_STAGE {stageType.GetProperty("Name")!.GetValue(stage)} "
+                + $"{stageType.GetProperty("ElapsedMilliseconds")!.GetValue(stage)}ms "
+                + $"pending={stageType.GetProperty("PendingItems")!.GetValue(stage)}");
+        }
+        Console.WriteLine($"FINALIZATION_MS first={finalizationDurations[0]:F1} "
+            + $"rapidMax={finalizationDurations.Skip(1).Take(10).Max():F1} "
+            + $"continuous={finalizationDurations.Last():F1}");
+    }
+    finally
+    {
+        Volatile.Write(ref stressProducersRunning, 0);
+        if (stressProducers.Length > 0)
+            await Task.WhenAll(stressProducers).WaitAsync(TimeSpan.FromSeconds(5));
+        if (stressFinalization is null || stressFinalization.IsCompleted)
+        {
+            ((IDisposable)service).Dispose();
+            if (Directory.Exists(sessionRoot))
+                Directory.Delete(sessionRoot, recursive: true);
+        }
+    }
+    return;
+}
+
 if (args.Contains("--ssb-acquisition-osd-only"))
 {
     Assert(OperatingSystem.IsWindows(), "The SSB acquisition OSD check requires Windows.");
     AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var cursorAvailable = OsdNativeChecks.GetCursorPos(out var originalCursor);
     var model = CreateIsolatedModel();
     model.SsbAcquisitionShowOsd = true;
     var assembly = typeof(MainViewModel).Assembly;
@@ -130,6 +629,8 @@ if (args.Contains("--ssb-acquisition-osd-only"))
         Dispatcher.UIThread.RunJobs();
         var mainWindow = (Window)mainWindowField.GetValue(service)!;
         var acquisitionWindow = (Window)acqWindowField.GetValue(service)!;
+        if (cursorAvailable && mainWindow.Screens.Primary is { } primaryScreen)
+            OsdNativeChecks.SetCursorPos(primaryScreen.WorkingArea.X + 4, primaryScreen.WorkingArea.Y + 4);
         Assert(mainWindow.IsVisible && acquisitionWindow.IsVisible,
             "The acquisition frame did not appear with a visible tuning OSD.");
 
@@ -218,23 +719,19 @@ if (args.Contains("--ssb-acquisition-osd-only"))
         Assert(!(bool)cursorPausedField.GetValue(service)!,
             "Leaving the acquisition frame did not resume the shared OSD auto-hide timer.");
 
-        var statsType = assembly.GetType("FTX1Control.Services.SsbAcquisitionStats")!;
         var statusType = assembly.GetType("FTX1Control.Services.SsbAcquisitionStatus")!;
         var acquisitionStatusField = acquisitionService.GetType().GetField("_status", PrivateInstance)!;
         var acquisitionStatus = acquisitionService.GetType().GetProperty("Status", PrivateInstance)!;
-        acquisitionStatusField.SetValue(acquisitionService, Enum.Parse(statusType, "Active"));
+        acquisitionStatusField.SetValue(acquisitionService, Enum.Parse(statusType, "Recording"));
         serviceType.GetMethod("HideWindow", PrivateInstance)!.Invoke(service, null);
         Assert(!mainWindow.IsVisible && !acquisitionWindow.IsVisible
             && !(bool)isPointInRegion.Invoke(mainWindow, new object[] { panelPoint })!,
             "Hiding the tuning OSD left the acquisition frame visible.");
-        Assert(acquisitionStatus.GetValue(acquisitionService)?.ToString() == "Active",
+        Assert(acquisitionStatus.GetValue(acquisitionService)?.ToString() == "Recording",
             "Hiding OSD changed the active acquisition status.");
         acquisitionStatusField.SetValue(acquisitionService, Enum.Parse(statusType, "Finalizing"));
-        var stats = Activator.CreateInstance(statsType, new object[]
-        {
-            Enum.Parse(statusType, "Finalizing"), DateTime.UtcNow, 1024L, 1L, 0L, 0L,
-            0L, 0L, 0L, 1_000_000L, "finalizing"
-        })!;
+        var stats = acquisitionService.GetType().GetMethod("GetStats", PrivateInstance)!
+            .Invoke(acquisitionService, null)!;
         serviceType.GetMethod("OnSsbAcquisitionStatsChanged", PrivateInstance)!
             .Invoke(service, new[] { stats });
         Dispatcher.UIThread.RunJobs();
@@ -278,6 +775,8 @@ if (args.Contains("--ssb-acquisition-osd-only"))
     {
         ((IDisposable)service).Dispose();
         model.Dispose();
+        if (cursorAvailable)
+            OsdNativeChecks.SetCursorPos(originalCursor.X, originalCursor.Y);
     }
     return;
 }

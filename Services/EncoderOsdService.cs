@@ -23,6 +23,8 @@ internal sealed class EncoderOsdService : IDisposable
     private readonly DispatcherTimer _idleTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer _shortcutHoldTimer = new() { Interval = TimeSpan.FromMilliseconds(300) };
     private readonly DispatcherTimer _audioRefreshTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    private readonly DispatcherTimer _ssbAcquisitionPresentationTimer =
+        new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer _rfCoverageTimer = new() { Interval = RfCoverageDebounce };
     private readonly DispatcherTimer _sdrDataAlertTimer = new();
     private readonly DispatcherTimer _transmitTimer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -74,6 +76,7 @@ internal sealed class EncoderOsdService : IDisposable
     private long _transmitDeadlineTimestamp;
     private bool _transmitFrameVisible;
     private bool _cursorPausedIdleTimer;
+    private long _lastAppliedSsbAcquisitionRevision;
     private bool _disposed;
 
     public EncoderOsdService(MainViewModel model)
@@ -110,6 +113,7 @@ internal sealed class EncoderOsdService : IDisposable
         EncoderKeyboardStateTracker.ConfigurePinOsdShortcut(_model.PinOsdShortcut);
         EncoderKeyboardStateTracker.ConfigureCancelFramesShortcut(_model.CancelFramesShortcut);
         _idleTimer.Tick += OnIdle;
+        _ssbAcquisitionPresentationTimer.Tick += OnSsbAcquisitionPresentationTimer;
         _shortcutHoldTimer.Tick += OnShortcutHold;
         _audioRefreshTimer.Tick += OnAudioRefresh;
         _rfCoverageTimer.Tick += OnRfCoverageTimer;
@@ -124,6 +128,7 @@ internal sealed class EncoderOsdService : IDisposable
         _sdr.SetTransmitting(_model.IsTransmitting);
         UpdateSsbDetectionConfiguration();
         UpdateSsbRecordingRadioState();
+        ApplySsbAcquisitionSnapshot(_ssbAcquisition.GetStats());
     }
 
     private long _lastSequence;
@@ -815,16 +820,31 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SsbDetectionOsdBandPlanFilterIndex)
             or nameof(MainViewModel.SsbDetectionOsdHamBandsOnly))
             EnqueueRfPresentation();
-        if (e.PropertyName?.StartsWith("SsbAcquisition", StringComparison.Ordinal) == true)
+        if (e.PropertyName is nameof(MainViewModel.SsbAcquisitionOutputFolder)
+            or nameof(MainViewModel.SsbAcquisitionStartAutomatically)
+            or nameof(MainViewModel.SsbAcquisitionMaximumSessionMinutes)
+            or nameof(MainViewModel.SsbAcquisitionMaximumSessionGigabytes)
+            or nameof(MainViewModel.SsbAcquisitionBeforeEventSeconds)
+            or nameof(MainViewModel.SsbAcquisitionAfterEventSeconds)
+            or nameof(MainViewModel.SsbAcquisitionCompressData)
+            or nameof(MainViewModel.SsbAcquisitionNewBasicDetections)
+            or nameof(MainViewModel.SsbAcquisitionContextualDetections)
+            or nameof(MainViewModel.SsbAcquisitionTemporalDetections)
+            or nameof(MainViewModel.SsbAcquisitionClassifierDisagreements)
+            or nameof(MainViewModel.SsbAcquisitionNearAcceptanceThreshold)
+            or nameof(MainViewModel.SsbAcquisitionNmsConflicts)
+            or nameof(MainViewModel.SsbAcquisitionStabilizationBlocks)
+            or nameof(MainViewModel.SsbAcquisitionRelocations)
+            or nameof(MainViewModel.SsbAcquisitionCandidateClusters)
+            or nameof(MainViewModel.SsbAcquisitionRandomSpectrumSamples))
         {
-            if (_ssbAcquisition.Status is not (SsbAcquisitionStatus.Active or SsbAcquisitionStatus.Starting
-                or SsbAcquisitionStatus.Finalizing))
-                _ssbAcquisition.UpdateSettings(CreateSsbAcquisitionSettings());
-            if (e.PropertyName == nameof(MainViewModel.SsbAcquisitionShowOsd))
-            {
-                SyncSsbAcquisitionWindowVisibility();
-                EnqueueRfPresentation();
-            }
+            if (!_ssbAcquisition.TryUpdateSettings(CreateSsbAcquisitionSettings()))
+                Trace.TraceInformation("SSB acquisition settings deferred until the current session finishes.");
+        }
+        if (e.PropertyName == nameof(MainViewModel.SsbAcquisitionShowOsd))
+        {
+            SyncSsbAcquisitionWindowVisibility();
+            EnqueueRfPresentation();
         }
         if (e.PropertyName is nameof(MainViewModel.IsConnected)
             or nameof(MainViewModel.MainFrequencyHz)
@@ -1132,52 +1152,31 @@ internal sealed class EncoderOsdService : IDisposable
     {
         if (_disposed)
             return;
-        _ssbAcquisition.UpdateSettings(CreateSsbAcquisitionSettings());
+        string? error = null;
         if (!_model.SdrSpectrumEnabled)
+            error = "Integracja SDR jest wyłączona.";
+        else if (!_model.SdrSsbDetectionEnabled)
+            error = "Detektor SSB jest wyłączony.";
+        else if (_model.IsTransmitting)
+            error = "Akwizycja nie może rozpocząć się podczas TX.";
+        else if (_model.GetReceiveModeCode() is not ('1' or '2'))
+            error = "Wybierz tryb USB lub LSB.";
+        else if (!_sdr.TryGetCurrentPresentation(out var frame, out _) || frame is not { FrequencyTrusted: true })
+            error = "Brak aktualnych wiarygodnych danych SDR.";
+
+        if (error is not null)
         {
-            _model.SsbAcquisitionStatus = "Niedostępny";
-            _model.SsbAcquisitionStatusDetail = "Integracja SDR jest wyłączona.";
+            _ssbAcquisition.ReportStartError(error);
             return;
         }
-        if (!_model.SdrSsbDetectionEnabled)
-        {
-            _model.SsbAcquisitionStatus = "Niedostępny";
-            _model.SsbAcquisitionStatusDetail = "Detektor SSB jest wyłączony.";
-            return;
-        }
-        if (_model.IsTransmitting)
-        {
-            _model.SsbAcquisitionStatus = "Niedostępny";
-            _model.SsbAcquisitionStatusDetail = "Akwizycja nie może rozpocząć się podczas TX.";
-            return;
-        }
-        var modeCode = _model.GetReceiveModeCode();
-        if (modeCode is not ('1' or '2'))
-        {
-            _model.SsbAcquisitionStatus = "Niedostępny";
-            _model.SsbAcquisitionStatusDetail = "Wybierz tryb USB lub LSB.";
-            return;
-        }
-        if (!_sdr.TryGetCurrentPresentation(out var frame, out _) || frame is not { FrequencyTrusted: true })
-        {
-            _model.SsbAcquisitionStatus = "Niedostępny";
-            _model.SsbAcquisitionStatusDetail = "Brak aktualnych wiarygodnych danych SDR.";
-            return;
-        }
-        if (_ssbAcquisition.TryStart(out var error))
-        {
-            _model.SsbAcquisitionActive = true;
-        }
-        else
-        {
-            _model.SsbAcquisitionStatus = "Niedostępny";
-            _model.SsbAcquisitionStatusDetail = error;
-        }
+
+        _ = _ssbAcquisition.StartAsync(CreateSsbAcquisitionSettings());
     }
 
     private void OnSsbAcquisitionStopRequested()
     {
-        _model.SsbAcquisitionActive = false;
+        if (_disposed)
+            return;
         _ = _ssbAcquisition.StopAsync();
     }
 
@@ -1210,36 +1209,73 @@ internal sealed class EncoderOsdService : IDisposable
         {
             if (_disposed)
                 return;
-            _model.SsbAcquisitionStatus = stats.Status switch
+            var current = _ssbAcquisition.GetStats();
+            if (stats.SessionId != current.SessionId || stats.Revision != current.Revision)
             {
-                SsbAcquisitionStatus.Ready => "Gotowy",
-                SsbAcquisitionStatus.Unavailable => "Niedostępny",
-                SsbAcquisitionStatus.Starting => "Rozpoczynanie",
-                SsbAcquisitionStatus.Active => "Aktywna rejestracja",
-                SsbAcquisitionStatus.Finalizing => "Finalizowanie",
-                SsbAcquisitionStatus.Completed => "Zakończony",
-                SsbAcquisitionStatus.Error => "Błąd",
-                _ => "Gotowy"
-            };
-            _model.SsbAcquisitionStatusDetail = stats.StatusDetail;
-            _model.SsbAcquisitionActive = stats.Status == SsbAcquisitionStatus.Active;
-            _model.SsbAcquisitionFftFrames = stats.FftFrameCount;
-            _model.SsbAcquisitionAutomaticEvents = stats.AutomaticEventCount;
-            _model.SsbAcquisitionOperatorAnnotations = stats.OperatorAnnotationCount;
-            _model.SsbAcquisitionLostFrames = stats.LostFftFrames;
-            _model.SsbAcquisitionSkippedSnapshots = stats.SkippedDiagnosticSnapshots;
-            _model.SsbAcquisitionWriteErrors = stats.WriteErrors;
-            _model.SsbAcquisitionRecordedSize = FormatAcquisitionBytes(stats.RecordedBytes);
-            _model.SsbAcquisitionAvailableSpace = stats.AvailableBytes > 0
-                ? FormatAcquisitionBytes(stats.AvailableBytes) : "—";
-            if (stats.StartedUtc is DateTime started)
-            {
-                var elapsed = DateTime.UtcNow - started;
-                _model.SsbAcquisitionDuration = $"{(int)elapsed.TotalHours:D2}:{elapsed.Minutes:D2}:{elapsed.Seconds:D2}";
+                Trace.TraceInformation(
+                    $"SSB-ACQ UI ignored stale callback: callbackSession={stats.SessionId ?? "-"} "
+                    + $"callbackRevision={stats.Revision}; currentSession={current.SessionId ?? "-"} "
+                    + $"currentRevision={current.Revision}.");
             }
-            UpdateSsbAcquisitionWindowContent();
+            ApplySsbAcquisitionSnapshot(current);
         });
     }
+
+    private void OnSsbAcquisitionPresentationTimer(object? sender, EventArgs e)
+    {
+        if (_disposed)
+        {
+            _ssbAcquisitionPresentationTimer.Stop();
+            return;
+        }
+        ApplySsbAcquisitionSnapshot(_ssbAcquisition.GetStats());
+    }
+
+    private void ApplySsbAcquisitionSnapshot(SsbAcquisitionStats snapshot)
+    {
+        if (snapshot.Revision < _lastAppliedSsbAcquisitionRevision)
+        {
+            Trace.TraceInformation(
+                $"SSB-ACQ UI rejected out-of-order snapshot: session={snapshot.SessionId ?? "-"} "
+                + $"revision={snapshot.Revision}; appliedRevision={_lastAppliedSsbAcquisitionRevision}.");
+            snapshot = _ssbAcquisition.GetStats();
+        }
+        _lastAppliedSsbAcquisitionRevision = Math.Max(_lastAppliedSsbAcquisitionRevision, snapshot.Revision);
+
+        _model.SsbAcquisitionStatus = snapshot.Status switch
+        {
+            SsbAcquisitionStatus.Standby => "Gotowy",
+            SsbAcquisitionStatus.Starting => "Rozpoczynanie",
+            SsbAcquisitionStatus.Recording => "Aktywna rejestracja",
+            SsbAcquisitionStatus.Finalizing => "Finalizowanie",
+            SsbAcquisitionStatus.Error => "Błąd",
+            _ => "Błąd"
+        };
+        _model.SsbAcquisitionStatusDetail = snapshot.StatusDetail;
+        _model.SsbAcquisitionActive = snapshot.Status == SsbAcquisitionStatus.Recording;
+        _model.SsbAcquisitionCanStart = snapshot.Status is SsbAcquisitionStatus.Standby or SsbAcquisitionStatus.Error;
+        _model.SsbAcquisitionCanStop = snapshot.Status is SsbAcquisitionStatus.Starting or SsbAcquisitionStatus.Recording;
+        _model.SsbAcquisitionDuration = FormatAcquisitionDuration(snapshot.Duration);
+        _model.SsbAcquisitionRecordedSize = FormatAcquisitionBytes(snapshot.RecordedBytes);
+        _model.SsbAcquisitionFftFrames = snapshot.FftFrameCount;
+        _model.SsbAcquisitionAutomaticEvents = snapshot.AutomaticEventCount;
+        _model.SsbAcquisitionOperatorAnnotations = snapshot.OperatorAnnotationCount;
+        _model.SsbAcquisitionLostFrames = snapshot.LostFftFrames;
+        _model.SsbAcquisitionSkippedSnapshots = snapshot.SkippedDiagnosticSnapshots;
+        _model.SsbAcquisitionWriteErrors = snapshot.WriteErrors;
+        _model.SsbAcquisitionAvailableSpace = snapshot.AvailableBytes > 0
+            ? FormatAcquisitionBytes(snapshot.AvailableBytes) : "—";
+
+        if (snapshot.Status is SsbAcquisitionStatus.Recording or SsbAcquisitionStatus.Finalizing)
+            _ssbAcquisitionPresentationTimer.Start();
+        else
+            _ssbAcquisitionPresentationTimer.Stop();
+
+        UpdateSsbAcquisitionWindowContent(snapshot);
+    }
+
+    private static string FormatAcquisitionDuration(TimeSpan duration) =>
+        $"{(int)duration.TotalHours:D2}:{duration.Minutes:D2}:{duration.Seconds:D2}";
 
     private void OnSsbAcquisitionAnnotationWritten(string kind)
     {
@@ -1270,25 +1306,29 @@ internal sealed class EncoderOsdService : IDisposable
     {
         _ssbDetector.Submit(frame);
         _ssbAcquisition.Observe(frame, _model.IsTransmitting);
-        if (_ssbAcquisition.Status == SsbAcquisitionStatus.Active
+        if (_ssbAcquisition.Status == SsbAcquisitionStatus.Recording
             && _ssbDetector.TryGetCurrentSnapshot(out var detections)
             && !_model.IsTransmitting)
         {
-            var profile = _ssbDetector.GetProfile();
-            _ssbAcquisition.RecordAnalysis(new SsbAcquisitionAnalysis(
-                "analysis-" + frame.SequenceNumber.ToString(CultureInfo.InvariantCulture),
-                "",
-                DateTime.UtcNow,
-                Stopwatch.GetTimestamp(),
-                "ssb-detector-" + _model.SdrSsbDetectionSensitivity.ToString(CultureInfo.InvariantCulture),
-                "fft-" + frame.SequenceNumber.ToString("D12", CultureInfo.InvariantCulture),
-                null,
-                detections,
-                profile?.Snapshot?.Candidates,
-                _ssbDetector.GetTemporalStatistics()));
+            _ssbAcquisition.TryRecordAnalysis(() =>
+            {
+                var profile = _ssbDetector.GetProfile();
+                return new SsbAcquisitionAnalysis(
+                    "analysis-" + frame.SequenceNumber.ToString(CultureInfo.InvariantCulture),
+                    "",
+                    DateTime.UtcNow,
+                    Stopwatch.GetTimestamp(),
+                    "ssb-detector-" + _model.SdrSsbDetectionSensitivity.ToString(CultureInfo.InvariantCulture),
+                    "fft-" + frame.SequenceNumber.ToString("D12", CultureInfo.InvariantCulture),
+                    null,
+                    detections,
+                    profile?.Snapshot?.Candidates,
+                    _ssbDetector.GetTemporalStatistics());
+            });
         }
         if (_model.SsbAcquisitionStartAutomatically
-            && _ssbAcquisition.Status == SsbAcquisitionStatus.Ready)
+            && _ssbAcquisition.Status == SsbAcquisitionStatus.Standby
+            && _ssbAcquisition.GetStats().SessionId is null)
             OnSsbAcquisitionStartRequested();
         if (!frame.FrequencyTrusted)
             EnqueueRfPresentation();
@@ -1667,9 +1707,9 @@ internal sealed class EncoderOsdService : IDisposable
             _ssbAcquisitionWindow = new SsbAcquisitionOsdWindow();
             _ssbAcquisitionWindow.RecStopRequested += () =>
             {
-                if (_ssbAcquisition.Status == SsbAcquisitionStatus.Active)
+                if (_ssbAcquisition.Status == SsbAcquisitionStatus.Recording)
                     _model.RequestSsbAcquisitionStop();
-                else
+                else if (_ssbAcquisition.Status is SsbAcquisitionStatus.Standby or SsbAcquisitionStatus.Error)
                     _model.RequestSsbAcquisitionStart();
             };
             _ssbAcquisitionWindow.AnnotationRequested += kind =>
@@ -1683,11 +1723,13 @@ internal sealed class EncoderOsdService : IDisposable
         }
     }
 
-    private void UpdateSsbAcquisitionWindowContent()
+    private void UpdateSsbAcquisitionWindowContent() =>
+        ApplySsbAcquisitionSnapshot(_ssbAcquisition.GetStats());
+
+    private void UpdateSsbAcquisitionWindowContent(SsbAcquisitionStats stats)
     {
         if (_ssbAcquisitionWindow is null)
             return;
-        var stats = _ssbAcquisition.GetStats();
         var reliable = _model.SdrSpectrumEnabled && _model.SdrSsbDetectionEnabled
             && !_model.IsTransmitting && _sdr.TryGetCurrentPresentation(out var frame, out _)
             && frame is { FrequencyTrusted: true };
@@ -1695,16 +1737,18 @@ internal sealed class EncoderOsdService : IDisposable
             && Directory.Exists(_model.SsbAcquisitionOutputFolder);
         var status = stats.Status switch
         {
-            SsbAcquisitionStatus.Active => "REC",
-            SsbAcquisitionStatus.Finalizing or SsbAcquisitionStatus.Starting => "SAVING",
-            SsbAcquisitionStatus.Error or SsbAcquisitionStatus.Unavailable => "ERROR",
-            _ => "STANDBY"
+            SsbAcquisitionStatus.Recording => "REC",
+            SsbAcquisitionStatus.Finalizing => "SAVING",
+            SsbAcquisitionStatus.Starting => "STARTING",
+            SsbAcquisitionStatus.Error => "ERROR",
+            SsbAcquisitionStatus.Standby => "STANDBY",
+            _ => "ERROR"
         };
         _ssbAcquisitionWindow.UpdateState(
             status,
-            _model.SsbAcquisitionDuration,
-            _model.SsbAcquisitionRecordedSize,
-            stats.Status == SsbAcquisitionStatus.Active,
+            FormatAcquisitionDuration(stats.Duration),
+            FormatAcquisitionBytes(stats.RecordedBytes),
+            stats.Status == SsbAcquisitionStatus.Recording,
             reliable,
             canStart,
             stats.StatusDetail);

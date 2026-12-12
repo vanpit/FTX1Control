@@ -303,6 +303,8 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty] private string _ssbAcquisitionStatus = "Gotowy";
     [ObservableProperty] private string _ssbAcquisitionStatusDetail = "";
     [ObservableProperty] private bool _ssbAcquisitionActive;
+    [ObservableProperty] private bool _ssbAcquisitionCanStart = true;
+    [ObservableProperty] private bool _ssbAcquisitionCanStop;
     [ObservableProperty] private string _ssbAcquisitionDuration = "00:00";
     [ObservableProperty] private string _ssbAcquisitionRecordedSize = "0 B";
     [ObservableProperty] private long _ssbAcquisitionFftFrames;
