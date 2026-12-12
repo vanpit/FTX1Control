@@ -262,6 +262,15 @@ public partial class MainViewModel : ViewModelBase
     private bool _sdrSsbAdjacentEmissionDetectionEnabled;
 
     [ObservableProperty]
+    private bool _sdrSsbExperimentalSensitivityEnabled;
+
+    [ObservableProperty]
+    private double _sdrSsbLevelExponent = 1;
+
+    [ObservableProperty]
+    private double _sdrSsbMinimumMatchScore = 0.18;
+
+    [ObservableProperty]
     private int _sdrSsbDetectionSensitivity = 50;
 
     [ObservableProperty]
@@ -1536,6 +1545,9 @@ public partial class MainViewModel : ViewModelBase
             _sdrAbsoluteFrequencyScale = _sdrSpectrumSettings.AbsoluteFrequencyScale;
             _sdrSsbDetectionEnabled = _sdrSpectrumSettings.SsbDetectionEnabled;
             _sdrSsbAdjacentEmissionDetectionEnabled = _sdrSpectrumSettings.SsbAdjacentEmissionDetectionEnabled;
+            _sdrSsbExperimentalSensitivityEnabled = _sdrSpectrumSettings.SsbExperimentalSensitivityEnabled;
+            _sdrSsbLevelExponent = _sdrSpectrumSettings.SsbLevelExponent;
+            _sdrSsbMinimumMatchScore = _sdrSpectrumSettings.SsbMinimumMatchScore;
             _sdrSsbDetectionSensitivity = _sdrSpectrumSettings.SsbDetectionSensitivity;
             _sdrSsbAggregationIndex = (int)_sdrSpectrumSettings.SsbAggregation;
             _sdrSsbHistorySeconds = _sdrSpectrumSettings.SsbHistorySeconds;
@@ -1885,7 +1897,22 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSdrAbsoluteFrequencyScaleChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbDetectionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbAdjacentEmissionDetectionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
-    partial void OnSdrSsbDetectionSensitivityChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbDetectionSensitivityChanged(int value)
+    {
+        SaveSdrSpectrumSettings();
+        NotifySsbEffectiveThresholdChanged();
+    }
+    partial void OnSdrSsbExperimentalSensitivityEnabledChanged(bool value)
+    {
+        SaveSdrSpectrumSettings();
+        NotifySsbEffectiveThresholdChanged();
+    }
+    partial void OnSdrSsbLevelExponentChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbMinimumMatchScoreChanged(double value)
+    {
+        SaveSdrSpectrumSettings();
+        NotifySsbEffectiveThresholdChanged();
+    }
     partial void OnSdrSsbAggregationIndexChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbHistorySecondsChanged(double value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbHoldSecondsChanged(double value) => SaveSdrSpectrumSettings();
@@ -1930,9 +1957,33 @@ public partial class MainViewModel : ViewModelBase
     }
     partial void OnSdrSsbDiagnosticViewIndexChanged(int value) => SaveSdrSpectrumSettings();
 
+    public double SdrSsbEffectiveBasicMatchScoreThreshold =>
+        SsbSignalDetector.EffectiveMatchScoreThreshold(new SsbDetectorOptions(
+            ExperimentalSensitivityEnabled: SdrSsbExperimentalSensitivityEnabled,
+            MinimumMatchScore: SdrSsbMinimumMatchScore), SdrSsbDetectionSensitivity, contextual: false);
+
+    public double SdrSsbEffectiveContextualMatchScoreThreshold =>
+        SsbSignalDetector.EffectiveMatchScoreThreshold(new SsbDetectorOptions(
+            ExperimentalSensitivityEnabled: SdrSsbExperimentalSensitivityEnabled,
+            MinimumMatchScore: SdrSsbMinimumMatchScore), SdrSsbDetectionSensitivity, contextual: true);
+
+    private void NotifySsbEffectiveThresholdChanged()
+    {
+        OnPropertyChanged(nameof(SdrSsbEffectiveBasicMatchScoreThreshold));
+        OnPropertyChanged(nameof(SdrSsbEffectiveContextualMatchScoreThreshold));
+    }
+
+    internal void ResetSsbExperimentalSensitivitySettings()
+    {
+        SdrSsbExperimentalSensitivityEnabled = false;
+        SdrSsbLevelExponent = 1;
+        SdrSsbMinimumMatchScore = 0.18;
+    }
+
     internal void ResetSsbDetectorSettings()
     {
         SdrSsbDetectionSensitivity = 50;
+        ResetSsbExperimentalSensitivitySettings();
         SdrSsbAggregationIndex = (int)SsbAggregationMethod.Percentile75;
         SdrSsbHistorySeconds = 3;
         SdrSsbHoldSeconds = 5;
@@ -1975,6 +2026,9 @@ public partial class MainViewModel : ViewModelBase
         {
             SsbDetectionEnabled = SdrSsbDetectionEnabled,
             SsbAdjacentEmissionDetectionEnabled = SdrSsbAdjacentEmissionDetectionEnabled,
+            SsbExperimentalSensitivityEnabled = SdrSsbExperimentalSensitivityEnabled,
+            SsbLevelExponent = SdrSsbLevelExponent,
+            SsbMinimumMatchScore = SdrSsbMinimumMatchScore,
             SsbDetectionSensitivity = SdrSsbDetectionSensitivity,
             SsbAggregation = (SsbAggregationMethod)SdrSsbAggregationIndex,
             SsbHistorySeconds = SdrSsbHistorySeconds,

@@ -33,6 +33,15 @@ internal sealed class SsbDiagnosticControl : Control
     private static readonly Pen SmoothedPen = new(Brushes.DodgerBlue, 1);
     private static readonly Pen LeakagePen = new(Brushes.Orange, 1);
     private static readonly Pen EdgePen = new(Brushes.MediumOrchid, 1);
+    private static readonly Pen LevelScorePen = new(new SolidColorBrush(Color.Parse("#FFD166")), 1);
+    private static readonly Pen EffectiveLevelScorePen = new(new SolidColorBrush(Color.Parse("#F4A261")), 1);
+    private static readonly Pen ShapeConfidencePen = new(new SolidColorBrush(Color.Parse("#80ED99")), 1);
+    private static readonly Pen OnsetScorePen = new(new SolidColorBrush(Color.Parse("#FF70A6")), 1);
+    private static readonly Pen OccupiedScorePen = new(new SolidColorBrush(Color.Parse("#06D6A0")), 1);
+    private static readonly Pen AsymmetryScorePen = new(new SolidColorBrush(Color.Parse("#00BBF9")), 1);
+    private static readonly Pen TrendScorePen = new(new SolidColorBrush(Color.Parse("#FEE440")), 1);
+    private static readonly Pen ReturnScorePen = new(new SolidColorBrush(Color.Parse("#C77DFF")), 1);
+    private static readonly Pen BaselineMatchScorePen = new(new SolidColorBrush(Color.Parse("#E0E0E0")), 1, dashStyle: DashStyle.Dash);
     private readonly SsbDiagnosticPresentation _presentation = new();
     private SsbDiagnosticLayers _layers = new();
     private SsbCandidateDiagnostics? _hovered;
@@ -244,6 +253,24 @@ internal sealed class SsbDiagnosticControl : Control
                 if (_layers.ContextualMatchScore)
                     DrawCurve(context, ComponentCurve(snapshot.Candidates, "ContextCorrectedMatchScore", v => v),
                         new Pen(ContextualBrush, 1));
+                if (_layers.LevelScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "LevelScore", v => v), LevelScorePen);
+                if (_layers.EffectiveLevelScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "EffectiveLevelScore", v => v), EffectiveLevelScorePen);
+                if (_layers.ShapeConfidence)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "ShapeConfidence", v => v), ShapeConfidencePen);
+                if (_layers.OnsetScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "OnsetScore", v => v), OnsetScorePen);
+                if (_layers.OccupiedScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "OccupiedScore", v => v), OccupiedScorePen);
+                if (_layers.AsymmetryScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "AsymmetryScore", v => v), AsymmetryScorePen);
+                if (_layers.TrendScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "TrendScore", v => v), TrendScorePen);
+                if (_layers.ReturnScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "ReturnScore", v => v), ReturnScorePen);
+                if (_layers.BaselineMatchScore)
+                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "BaselineMatchScore", v => v), BaselineMatchScorePen);
                 if (_layers.EnergyRegions)
                     foreach (var candidate in snapshot.Candidates)
                         DrawRegions(context, candidate);
@@ -543,8 +570,30 @@ internal sealed class SsbDiagnosticControl : Control
             .Concat(candidate.LiveActivityMeasurements ?? Array.Empty<SsbDiagnosticMeasurement>())
             .Concat(candidate.StabilizationMeasurements ?? Array.Empty<SsbDiagnosticMeasurement>()))
             text.AppendLine($"{check.Name}: {check.Value:F3} {check.Comparison} {check.Threshold:F3} [{(check.Passed ? "OK" : "FAIL")}]");
+        AppendScore("LevelScore", english ? "Original LevelScore" : "Pierwotny LevelScore");
+        AppendScore("EffectiveLevelScore", english ? "Effective LevelScore" : "Efektywny LevelScore");
+        AppendScore("LevelExponent", english ? "Level exponent" : "Wykładnik oceny poziomu");
+        AppendScore("ShapeConfidence", "Shape Confidence");
+        AppendScore("OnsetScore", "OnsetScore");
+        AppendScore("BaselineMatchScore", english ? "Baseline MatchScore" : "Bazowy MatchScore");
+        AppendScore("EffectiveMatchScoreThreshold",
+            english ? "Effective MatchScore threshold" : "Efektywny próg MatchScore");
+        AppendScore("MatchScoreDelta",
+            english ? "Experimental - baseline MatchScore" : "MatchScore eksperymentalny - bazowy");
+        text.AppendLine($"{(english ? "Actual MatchScore" : "Rzeczywisty MatchScore")}: {candidate.Score:F4}");
+        var summarizedComponents = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "LevelScore", "EffectiveLevelScore", "LevelExponent", "ShapeConfidence", "OnsetScore",
+            "BaselineMatchScore", "EffectiveMatchScoreThreshold", "MatchScoreDelta"
+        };
         foreach (var component in candidate.Components)
-            text.AppendLine($"{component.Key}: {component.Value:F4}");
+            if (!summarizedComponents.Contains(component.Key))
+                text.AppendLine($"{component.Key}: {component.Value:F4}");
+        void AppendScore(string key, string label)
+        {
+            if (candidate.Components.TryGetValue(key, out var value) && double.IsFinite(value))
+                text.AppendLine($"{label}: {value:F4}");
+        }
         if (candidate.ConflictMetrics is { } conflictMetrics)
             foreach (var metric in conflictMetrics)
                 text.AppendLine($"{metric.Key}: {metric.Value:F4}");
@@ -577,6 +626,15 @@ internal sealed class SsbDiagnosticControl : Control
                 : (en ? "Legacy spectrum" : "Widmo bazowe"), ScorePen.Brush!));
         if (_layers.Leakage) entries.Add((en ? "Leakage multiplier" : "Mnożnik przecieku", Brushes.Orange));
         if (_layers.EdgeScore) entries.Add((en ? "Edge" : "Krawędź", Brushes.MediumOrchid));
+        if (_layers.LevelScore) entries.Add(("LevelScore", LevelScorePen.Brush!));
+        if (_layers.EffectiveLevelScore) entries.Add(("EffectiveLevelScore", EffectiveLevelScorePen.Brush!));
+        if (_layers.ShapeConfidence) entries.Add(("Shape Confidence", ShapeConfidencePen.Brush!));
+        if (_layers.OnsetScore) entries.Add(("OnsetScore", OnsetScorePen.Brush!));
+        if (_layers.OccupiedScore) entries.Add(("OccupiedScore", OccupiedScorePen.Brush!));
+        if (_layers.AsymmetryScore) entries.Add(("AsymmetryScore", AsymmetryScorePen.Brush!));
+        if (_layers.TrendScore) entries.Add(("TrendScore", TrendScorePen.Brush!));
+        if (_layers.ReturnScore) entries.Add(("ReturnScore", ReturnScorePen.Brush!));
+        if (_layers.BaselineMatchScore) entries.Add((en ? "Baseline MatchScore" : "Bazowy MatchScore", BaselineMatchScorePen.Brush!));
         if (_layers.Accepted) entries.Add((en ? "Selected" : "Wybrane", AcceptedBrush));
         if (_layers.BeforeSelection) entries.Add((en ? "Before selection" : "Przed selekcją", BeforeBrush));
         if (_layers.ClassificationRejected) entries.Add((en ? "Classification" : "Klasyfikacja", RejectedBrush));

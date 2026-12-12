@@ -123,6 +123,208 @@ static void EdgeShapeAlgorithm()
             + $"peaks={string.Join(";", detector.GetProfile()!.Edges!.Select(e => $"{e.EdgeFrequencyHz:F0}:{e.Score:F2}/{e.EdgeContrastDb:F1}/{e.GradientDb:F1}:{e.Accepted}"))}");
     }
 
+    static void ExperimentalSensitivityMatrix()
+    {
+        var exponents = new[] { 1d, 0.75, 0.5, 0.25 };
+        var floors = new[] { 0.18, 0.15, 0.12, 0.10 };
+        foreach (var exponent in exponents)
+        foreach (var floor in floors)
+        {
+            var options = EdgeOptions() with
+            {
+                ExperimentalSensitivityEnabled = true, LevelExponent = exponent, MinimumMatchScore = floor
+            };
+            Require(SsbSignalDetector.EffectiveMatchScoreThreshold(options, 100, false) == Math.Max(floor, 0.12)
+                && SsbSignalDetector.EffectiveMatchScoreThreshold(options, 100, true) == 0.22,
+                $"effective score threshold was wrong for exponent={exponent}, floor={floor}");
+        }
+        var defaults = new SsbDetectorOptions();
+        Require(!defaults.ExperimentalSensitivityEnabled && defaults.LevelExponent == 1
+            && defaults.MinimumMatchScore == 0.18, "experimental sensitivity defaults changed");
+        Require(SsbSignalDetector.EffectiveMatchScoreThreshold(defaults, 100, false) == 0.18
+            && SsbSignalDetector.EffectiveMatchScoreThreshold(defaults, 100, true) == 0.22,
+            "default-off thresholds differ from the original basic and contextual paths");
+
+        foreach (var exponent in exponents)
+        foreach (var floor in floors)
+        {
+            var options = EdgeOptions() with
+            {
+                ExperimentalSensitivityEnabled = true, LevelExponent = exponent, MinimumMatchScore = floor
+            };
+            var detector = new SsbSignalDetector();
+            Feed(detector, SsbMode.Usb, 0, 10,
+                t => Frame(t, new Signal(14_200_000, SsbMode.Usb, Level: 9, Irregular: true)),
+                options: options, diagnostics: true);
+            var candidate = detector.GetProfile()!.Snapshot!.Candidates
+                .OrderByDescending(c => c.Components.TryGetValue("LevelScore", out var value) ? value : -1)
+                .First();
+            var components = candidate.Components;
+            var level = components["LevelScore"];
+            var effective = components["EffectiveLevelScore"];
+            var baseline = components["BaselineMatchScore"];
+            var actual = components["MatchScore"];
+            Require(effective == (exponent == 1 ? level : Math.Pow(level, exponent))
+                && candidate.Score == actual && double.IsFinite(components["ShapeConfidence"]),
+                $"score components were inconsistent for exponent={exponent}, floor={floor}");
+            Require(components["EffectiveMatchScoreThreshold"] ==
+                SsbSignalDetector.EffectiveMatchScoreThreshold(options, 50, contextual: false),
+                "snapshot did not record its effective MatchScore threshold");
+            Require(exponent != 1 || actual == baseline,
+                "exponent 1 did not preserve the exact baseline MatchScore");
+            Require(actual == baseline || Math.Abs(actual
+                - effective * components["ShapeConfidence"] * components["OnsetScore"]) < 1e-12,
+                "experimental level influence was applied more than once or altered another component");
+            if (exponent == 0.5 && floor == 0.12)
+                VerifyDiagnosticReplay(detector.GetProfile()!.Snapshot!);
+        }
+        var contextualBaselineOptions = EdgeOptions() with { AdjacentEmissionDetectionEnabled = true };
+        var contextualAdjustedOptions = contextualBaselineOptions with
+        {
+            ExperimentalSensitivityEnabled = true, LevelExponent = 0.5
+        };
+        var contextualBaseline = SsbSignalDetector.CalculateMatchScore(
+            0.4, 0.8, 0.6, 0.5, 0.7, 0.9, 0.8, 0.75, true, contextualBaselineOptions);
+        var contextualAdjusted = SsbSignalDetector.CalculateMatchScore(
+            0.4, 0.8, 0.6, 0.5, 0.7, 0.9, 0.8, 0.75, true, contextualAdjustedOptions);
+        Require(contextualBaseline.MatchScore == contextualBaseline.BaselineMatchScore
+            && contextualAdjusted.EffectiveLevelScore == Math.Pow(0.4, 0.5)
+            && Math.Abs(contextualAdjusted.MatchScore - contextualAdjusted.EffectiveLevelScore
+                * contextualAdjusted.ShapeConfidence * 0.75) < 1e-12
+            && SsbSignalDetector.EffectiveMatchScoreThreshold(contextualAdjustedOptions, 50, contextual: true) == 0.22,
+            "contextual candidate score components or the shared effective threshold are inconsistent");
+
+        foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+        {
+            var baseline = new SsbSignalDetector();
+            var configuredWhileDisabled = new SsbSignalDetector();
+            for (int t = 0; t <= 12; t++)
+            {
+                var frame = Frame(t, new Signal(14_200_000, mode, Level: 8, Irregular: true));
+                baseline.Process(frame, mode, 80, Epoch().AddMilliseconds(250 * t), EdgeOptions(), diagnostics: true);
+                configuredWhileDisabled.Process(frame, mode, 80, Epoch().AddMilliseconds(250 * t),
+                    EdgeOptions() with { ExperimentalSensitivityEnabled = false, LevelExponent = 0.25, MinimumMatchScore = 0.05 },
+                    diagnostics: true);
+                var baselinePoints = baseline.GetProfile()?.Points;
+                var configuredPoints = configuredWhileDisabled.GetProfile()?.Points;
+                Require(baseline.GetSnapshot().SequenceEqual(configuredWhileDisabled.GetSnapshot())
+                    && (baselinePoints is null && configuredPoints is null
+                        || baselinePoints is not null && baselinePoints.SequenceEqual(configuredPoints ?? Array.Empty<SsbDiagnosticPoint>())),
+                    $"disabled experimental settings changed {mode} detector behavior");
+            }
+        }
+
+        var scenes = new (string Name, SsbMode Mode, long[] Carriers, Func<int, FtxSpectrumFrame> Frame, bool Interference)[]
+        {
+            ("strong USB", SsbMode.Usb, [14_200_000], t => Frame(t, new Signal(14_200_000, SsbMode.Usb, Level: 28, Irregular: true)), false),
+            ("weak USB", SsbMode.Usb, [14_200_000], t => Frame(t, new Signal(14_200_000, SsbMode.Usb, Level: 1, Irregular: true)), false),
+            ("strong LSB", SsbMode.Lsb, [14_200_000], t => Frame(t, new Signal(14_200_000, SsbMode.Lsb, Level: 28, Irregular: true)), false),
+            ("weak LSB", SsbMode.Lsb, [14_200_000], t => Frame(t, new Signal(14_200_000, SsbMode.Lsb, Level: 1, Irregular: true)), false),
+            ("adjacent unequal levels", SsbMode.Usb, [14_197_500, 14_202_500],
+                t => Frame(t, new Signal(14_197_500, SsbMode.Usb, Level: 28, BandwidthHz: 3000),
+                    new Signal(14_202_500, SsbMode.Usb, Level: 12, BandwidthHz: 2700)), false),
+            ("leakage", SsbMode.Usb, [14_200_000],
+                t => Frame(t, new Signal(14_200_000, SsbMode.Usb, Level: 12, BandwidthHz: 3000, LeakageDb: -7)), false),
+            ("wide emission", SsbMode.Usb, [14_200_000],
+                t => Frame(t, new Signal(14_200_000, SsbMode.Usb, Level: 24, BandwidthHz: 7000)), false),
+            ("noise", SsbMode.Usb, [], t => Frame(t), true),
+            ("CW", SsbMode.Usb, [], t => Frame(t, new Signal(14_200_000, SsbMode.Usb, Cw: true)), true),
+            ("impulse", SsbMode.Usb, [], t => t == 5 ? Frame(t, new Signal(14_200_000, SsbMode.Usb)) : Frame(t), true),
+            ("synthetic digital group", SsbMode.Usb, [],
+                t => Frame(t, new Signal(14_194_000, SsbMode.Usb, Level: 16, BandwidthHz: 1700),
+                    new Signal(14_200_000, SsbMode.Usb, Level: 16, BandwidthHz: 1700),
+                    new Signal(14_206_000, SsbMode.Usb, Level: 16, BandwidthHz: 1700)), true),
+            ("broadband interference", SsbMode.Usb, [], BroadbandInterferenceFrame, true)
+        };
+        Console.WriteLine("Sensitivity sweep (exponent, floor): expected scenes found; interference scenes with detections; mean first-detection time; mean hold; mean frequency error; ms/frame");
+        int baselineWeakFound = 0, baselineFalseScenes = 0;
+        var sensitivityResults = new List<(double Exponent, double Floor, int WeakFound, int StrongFound, int FalseScenes)>();
+        foreach (var exponent in exponents)
+        foreach (var floor in floors)
+        {
+            int expectedFound = 0, expectedCount = 0, falseScenes = 0, interferenceCount = 0;
+            int weakFound = 0, strongFound = 0;
+            double firstTime = 0, hold = 0, error = 0, elapsedMs = 0;
+            var falseNames = new List<string>();
+            foreach (var scene in scenes)
+            {
+                var detector = new SsbSignalDetector();
+                var options = EdgeOptions() with
+                {
+                    ExperimentalSensitivityEnabled = true, LevelExponent = exponent, MinimumMatchScore = floor,
+                    AdjacentEmissionDetectionEnabled = scene.Name == "adjacent unequal levels"
+                };
+                int first = -1, held = 0, errorFrames = 0;
+                long totalError = 0;
+                var timer = Stopwatch.StartNew();
+                for (int t = 0; t < 10; t++)
+                {
+                    detector.Process(scene.Frame(t), scene.Mode, 100, Epoch().AddMilliseconds(t * 250), options);
+                    var hits = detector.GetSnapshot();
+                    var complete = scene.Carriers.Length > 0
+                        && scene.Carriers.All(carrier => hits.Any(d => Math.Abs(d.FrequencyHz - carrier) <= 500));
+                    if (complete && first < 0) first = t;
+                    if (t >= 2 && complete) held++;
+                    if (complete)
+                    {
+                        totalError += scene.Carriers.Sum(carrier =>
+                            hits.Min(d => Math.Abs(d.FrequencyHz - carrier)));
+                        errorFrames++;
+                    }
+                }
+                timer.Stop();
+                elapsedMs += timer.Elapsed.TotalMilliseconds / 10;
+                if (scene.Carriers.Length > 0)
+                {
+                    expectedCount++;
+                    if (first >= 0) expectedFound++;
+                    if (scene.Name.StartsWith("weak", StringComparison.Ordinal) && first >= 0) weakFound++;
+                    if (scene.Name.StartsWith("strong", StringComparison.Ordinal) && first >= 0) strongFound++;
+                    firstTime += first < 0 ? 2.25 : first * 0.25;
+                    hold += held / 8d;
+                    error += errorFrames == 0 ? 0 : totalError / (double)(errorFrames * scene.Carriers.Length);
+                }
+                else if (scene.Interference)
+                {
+                    interferenceCount++;
+                    if (detector.GetSnapshot().Count > 0)
+                    {
+                        falseScenes++;
+                        falseNames.Add(scene.Name);
+                    }
+                }
+            }
+            if (exponent == 1 && floor == 0.18)
+            {
+                baselineWeakFound = weakFound;
+                baselineFalseScenes = falseScenes;
+            }
+            sensitivityResults.Add((exponent, floor, weakFound, strongFound, falseScenes));
+            Console.WriteLine($"{exponent:F2}, {floor:F2}: {expectedFound}/{expectedCount}; {falseScenes}/{interferenceCount}; "
+                + $"{firstTime / expectedCount:F2}s; {hold / expectedCount:P0}; {error / expectedCount:F0}Hz; "
+                + $"{elapsedMs / scenes.Length:F2}ms/frame"
+                + (exponent == 1 && floor == 0.18 ? $"; false scenes: {string.Join(", ", falseNames)}" : ""));
+        }
+        Require(sensitivityResults.All(result => result.StrongFound == 2 && result.FalseScenes <= baselineFalseScenes),
+            "The experimental sweep regressed strong stations or increased synthetic interference detections.");
+        Require(sensitivityResults.Single(result => result.Exponent == 0.25 && result.Floor == 0.18).WeakFound
+            >= baselineWeakFound,
+            "The lowest LevelScore exponent reduced weak-emission detection compared with baseline.");
+    }
+
+    static FtxSpectrumFrame BroadbandInterferenceFrame(int tick)
+    {
+        var frame = Frame(tick);
+        var data = (byte[])frame.SpectrumData.Clone();
+        for (int i = 0; i < data.Length; i++)
+        {
+            var db = -105 + 7 * Math.Sin(i * 0.17 + tick * 0.3);
+            data[i] = (byte)Math.Clamp((int)Math.Round((db + 160) * 255 / 128), 0, 255);
+        }
+        return frame with { SpectrumData = data };
+    }
+
+    ExperimentalSensitivityMatrix();
     foreach (var width in new[] { 2500, 3000, 3500 })
     {
         var detector = new SsbSignalDetector();
@@ -266,7 +468,10 @@ static void StabilizationParameters()
     Require(legacyOptions.CarrierOffsetHz == 300 && legacyOptions.SuppressionEnabled
         && legacyOptions.DirectionalTrackingEnabled
         && legacyOptions.DirectionalTrackingStrength == 50
-        && legacyOptions.MinimumSeparationHz == 0, "legacy recorded options were not preserved");
+        && legacyOptions.MinimumSeparationHz == 0
+        && !legacyOptions.ExperimentalSensitivityEnabled && legacyOptions.LevelExponent == 1
+        && legacyOptions.MinimumMatchScore == 0.18,
+        "legacy recorded options were not preserved with experimental sensitivity disabled");
     Require(SsbSignalDetector.CandidateWidths(2500, 3200).SequenceEqual(new double[] { 2500, 2750, 3000, 3200 }),
         "non-aligned maximum bandwidth was omitted");
     Require(SsbSignalDetector.CandidateWidths(2500, 2500).SequenceEqual(new double[] { 2500 }),
@@ -1445,7 +1650,12 @@ static void RecordingRoundtrip()
         using var completed = new ManualResetEventSlim();
         string? status = null;
         recorder.StatusChanged += message => { status = message; completed.Set(); };
-        var options = new SsbDetectorOptions(SsbAggregationMethod.Percentile80, 0.5, 1);
+        var options = new SsbDetectorOptions(SsbAggregationMethod.Percentile80, 0.5, 1)
+        {
+            ExperimentalSensitivityEnabled = true,
+            LevelExponent = 0.75,
+            MinimumMatchScore = 0.12
+        };
         var radio = new SsbRecordingRadioState("LSB", 14_200_000, true, 70, options, true, 2000);
         recorder.UpdateRadio(radio);
         Require(recorder.Start(path), "recorder did not start");

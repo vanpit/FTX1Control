@@ -273,6 +273,22 @@ are unpenalized, while larger ratios may still be penalized. Sensitivity also
 affects the acceptance threshold. Setting asymmetry to 0 disables its dedicated
 thresholds and contribution to the score.
 
+**Experimental detection sensitivity** is disabled by default and can be
+enabled independently in SDR settings. The level-score exponent (0.25–1.00,
+step 0.05; default 1.00) changes only the multiplicative LevelScore term:
+`EffectiveLevelScore = LevelScore^LevelExponent`. An exponent of 1 preserves
+the original score path exactly; lower values soften the level penalty for weak
+signals in both basic and contextual scoring. The basic-candidate minimum
+MatchScore floor (0.05–0.22, step 0.01; default 0.18) replaces the existing
+0.18 floor while retaining the sensitivity-dependent expression. Its effective
+threshold is `max(configured floor, 0.22 - sensitivity * 0.001)`. The contextual
+pass currently uses a separate fixed 0.22 threshold, shown alongside the basic
+threshold. Stored slider values have no effect unless the experimental checkbox
+is enabled. Settings apply live and are included in FFT recordings and snapshot
+replay. A section-specific button restores the disabled, 1.00 and 0.18 defaults.
+These controls do not relax SNR, bandwidth, edge, leakage, NMS or stabilization
+criteria.
+
 Enable **SSB diagnostic graph** to display a frequency-aligned plot between the RF
 waterfall and audio spectrum. Select smoothed RF level, edge gradient, or final
 match score. Accepted, DSP-rejected and separation-suppressed edge maxima use
@@ -290,6 +306,14 @@ apply to frozen diagnostics.
 The existing spectrum/gradient selector retains that legacy curve and marker
 scale; the match checkbox independently shows the actual final score even when
 the legacy spectrum or gradient is selected.
+Optional score-component curves include original and effective LevelScore,
+normalized Shape Confidence, OnsetScore, OccupiedScore, AsymmetryScore,
+TrendScore, ReturnScore and Baseline MatchScore; they are independent and off
+by default. The existing MatchScore curve remains the actual score used by the
+classifier. Candidate tooltips show baseline and actual scores, exponent,
+effective threshold and score delta, plus every failed classification
+measurement. Context candidates keep their context-specific metrics and retain
+the fixed 0.22 threshold.
 
 Yellow markers show local maxima before selection, red indicates actual
 classification threshold failures, orange indicates overlap/separation conflicts,

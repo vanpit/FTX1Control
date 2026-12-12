@@ -293,6 +293,22 @@ Tolerancja przecieku 0% jest najbardziej restrykcyjna; przy 100% ilorazy do 1
 nie są karane, a większy przeciek nadal może być karany. Próg akceptacji zależy
 również od czułości. Asymetria 0 wyłącza jej progi i udział w wyniku dopasowania.
 
+**Eksperymentalna czułość detekcji** jest domyślnie wyłączona i można ją
+włączyć niezależnie w ustawieniach SDR. Wykładnik oceny poziomu (0,25–1,00,
+krok 0,05; domyślnie 1,00) zmienia wyłącznie mnożnik LevelScore:
+`EffectiveLevelScore = LevelScore^LevelExponent`. Wartość 1 zachowuje dokładnie
+dotychczasową ścieżkę oceny; niższe wartości ograniczają karę za słaby poziom
+zarówno w ocenie podstawowej, jak i kontekstowej. Minimalny próg MatchScore
+kandydata podstawowego (0,05–0,22, krok 0,01; domyślnie 0,18) zastępuje
+dotychczasową dolną granicę 0,18, zachowując zależność od czułości. Efektywny
+próg wynosi `max(ustawiona granica, 0,22 - czułość * 0,001)`. Przebieg
+kontekstowy ma osobny, stały próg 0,22, pokazywany obok progu podstawowego.
+Zapamiętane wartości suwaków nie wpływają na detektor, gdy checkbox funkcji jest
+wyłączony. Zmiany działają na żywo i są zapisywane w nagraniach FFT oraz
+migawkach do replay. Osobny przycisk przywraca wartości: wyłączona funkcja, 1,00
+i 0,18. Parametry nie zmieniają wymagań SNR, szerokości pasma, krawędzi,
+przecieku, NMS ani stabilizacji.
+
 Opcja **Wykres diagnostyczny SSB** pokazuje między wodospadem RF i widmem audio
 wykres wyrównany do skali częstotliwości. Można wybrać wygładzone widmo RF,
 gradient krawędzi lub końcowy współczynnik dopasowania. Zielone, czerwone i
@@ -312,6 +328,13 @@ Ustawienia warstw są zapisywane i działają także po zamrożeniu.
 Dotychczasowy wybór widma lub gradientu pozostawia tę bazową krzywą i skalę
 punktów; checkbox funkcji dopasowania niezależnie pokazuje rzeczywisty wynik
 końcowy, również przy wybranym widmie lub gradiencie.
+Dodatkowe, niezależne i domyślnie wyłączone krzywe pokazują LevelScore,
+EffectiveLevelScore, znormalizowane Shape Confidence, OnsetScore,
+OccupiedScore, AsymmetryScore, TrendScore, ReturnScore i bazowy MatchScore.
+Dotychczasowa krzywa MatchScore nadal przedstawia rzeczywisty wynik
+wykorzystywany przez klasyfikator. Tooltipy pokazują wynik bazowy i rzeczywisty,
+wykładnik, efektywny próg, różnicę wyników oraz wszystkie niespełnione kryteria.
+Kandydaci kontekstowi zachowują własne składowe i stały próg 0,22.
 
 Żółte punkty oznaczają lokalne maksima przed selekcją, czerwone — odrzucenie
 przez rzeczywiste progi klasyfikacji, pomarańczowe — konflikt nakładania pasm,

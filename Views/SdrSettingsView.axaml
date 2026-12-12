@@ -45,6 +45,44 @@
             <CheckBox x:Name="SdrSsbAdjacentEmissionDetectionCheckBox"
                       Content="{DynamicResource SsbAdjacentEmissionDetectionEnabled}"
                       IsChecked="{Binding SdrSsbAdjacentEmissionDetectionEnabled, Mode=TwoWay}" />
+            <StackPanel Spacing="6">
+                <TextBlock Text="{DynamicResource SsbExperimentalSensitivitySection}" Classes="section-title" />
+                <CheckBox x:Name="SdrSsbExperimentalSensitivityCheckBox"
+                          Content="{DynamicResource SsbExperimentalSensitivityEnabled}"
+                          IsChecked="{Binding SdrSsbExperimentalSensitivityEnabled, Mode=TwoWay}" />
+                <StackPanel Spacing="3" IsEnabled="{Binding SdrSsbExperimentalSensitivityEnabled}">
+                    <Grid ColumnDefinitions="*,60" ColumnSpacing="8">
+                        <TextBlock Text="{DynamicResource SsbLevelExponent}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <TextBlock Grid.Column="1" Text="{Binding SdrSsbLevelExponent}" TextAlignment="Right" />
+                    </Grid>
+                    <Slider x:Name="SdrSsbLevelExponentInput" Minimum="0.25" Maximum="1"
+                            TickFrequency="0.05" IsSnapToTickEnabled="True" SmallChange="0.05" LargeChange="0.05"
+                            Value="{Binding SdrSsbLevelExponent, Mode=TwoWay}" />
+                    <TextBlock Text="{DynamicResource SsbLevelExponentHint}" TextWrapping="Wrap" Classes="settings-hint" />
+                </StackPanel>
+                <StackPanel Spacing="3" IsEnabled="{Binding SdrSsbExperimentalSensitivityEnabled}">
+                    <Grid ColumnDefinitions="*,60" ColumnSpacing="8">
+                        <TextBlock Text="{DynamicResource SsbMinimumMatchScore}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <TextBlock Grid.Column="1" Text="{Binding SdrSsbMinimumMatchScore}" TextAlignment="Right" />
+                    </Grid>
+                    <Slider x:Name="SdrSsbMinimumMatchScoreInput" Minimum="0.05" Maximum="0.22"
+                            TickFrequency="0.01" IsSnapToTickEnabled="True" SmallChange="0.01" LargeChange="0.01"
+                            Value="{Binding SdrSsbMinimumMatchScore, Mode=TwoWay}" />
+                    <TextBlock Text="{DynamicResource SsbMinimumMatchScoreHint}" TextWrapping="Wrap" Classes="settings-hint" />
+                </StackPanel>
+                <TextBlock Text="{DynamicResource SsbEffectiveMatchScoreThreshold}" Classes="settings-hint" />
+                <Grid ColumnDefinitions="*,60" ColumnSpacing="8">
+                    <TextBlock Text="{DynamicResource SsbBasicEffectiveMatchScoreThreshold}" TextWrapping="Wrap" />
+                    <TextBlock Grid.Column="1" Text="{Binding SdrSsbEffectiveBasicMatchScoreThreshold}" TextAlignment="Right" />
+                </Grid>
+                <Grid ColumnDefinitions="*,60" ColumnSpacing="8">
+                    <TextBlock Text="{DynamicResource SsbContextualEffectiveMatchScoreThreshold}" TextWrapping="Wrap" />
+                    <TextBlock Grid.Column="1" Text="{Binding SdrSsbEffectiveContextualMatchScoreThreshold}" TextAlignment="Right" />
+                </Grid>
+                <Button x:Name="SdrSsbSensitivityRestoreDefaultsButton"
+                        Content="{DynamicResource SsbExperimentalSensitivityRestoreDefaults}"
+                        Click="OnRestoreSsbExperimentalSensitivityDefaults" />
+            </StackPanel>
             <StackPanel Spacing="4">
                 <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                     <TextBlock Text="{DynamicResource SsbDetectionSensitivity}" VerticalAlignment="Center" />
@@ -197,6 +235,18 @@
                 <CheckBox Content="{DynamicResource SsbLayerMatchScore}" IsChecked="{Binding SdrSsbLayers.MatchScore, Mode=TwoWay}" />
                 <CheckBox Content="{DynamicResource SsbLayerLeakage}" IsChecked="{Binding SdrSsbLayers.Leakage, Mode=TwoWay}" />
                 <CheckBox Content="{DynamicResource SsbLayerEdgeScore}" IsChecked="{Binding SdrSsbLayers.EdgeScore, Mode=TwoWay}" />
+            </WrapPanel>
+            <TextBlock Text="{DynamicResource SsbSensitivityDiagnosticCurves}" Classes="settings-hint" />
+            <WrapPanel>
+                <CheckBox Content="{DynamicResource SsbLayerLevelScore}" IsChecked="{Binding SdrSsbLayers.LevelScore, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerEffectiveLevelScore}" IsChecked="{Binding SdrSsbLayers.EffectiveLevelScore, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerShapeConfidence}" IsChecked="{Binding SdrSsbLayers.ShapeConfidence, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerOnsetScore}" IsChecked="{Binding SdrSsbLayers.OnsetScore, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerOccupiedScore}" IsChecked="{Binding SdrSsbLayers.OccupiedScore, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerAsymmetryScore}" IsChecked="{Binding SdrSsbLayers.AsymmetryScore, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerTrendScore}" IsChecked="{Binding SdrSsbLayers.TrendScore, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerReturnScore}" IsChecked="{Binding SdrSsbLayers.ReturnScore, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerBaselineMatchScore}" IsChecked="{Binding SdrSsbLayers.BaselineMatchScore, Mode=TwoWay}" />
             </WrapPanel>
             <TextBlock Text="{DynamicResource SsbDiagnosticCandidates}" Classes="settings-hint" />
             <WrapPanel>

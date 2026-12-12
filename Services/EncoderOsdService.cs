@@ -728,6 +728,9 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbDetectionEnabled)
             or nameof(MainViewModel.SdrSsbAdjacentEmissionDetectionEnabled)
             or nameof(MainViewModel.SdrSsbDetectionSensitivity)
+            or nameof(MainViewModel.SdrSsbExperimentalSensitivityEnabled)
+            or nameof(MainViewModel.SdrSsbLevelExponent)
+            or nameof(MainViewModel.SdrSsbMinimumMatchScore)
             or nameof(MainViewModel.SdrSsbAggregationIndex)
             or nameof(MainViewModel.SdrSsbHistorySeconds)
             or nameof(MainViewModel.SdrSsbHoldSeconds)
@@ -759,6 +762,9 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbDetectionEnabled)
             or nameof(MainViewModel.SdrSsbAdjacentEmissionDetectionEnabled)
             or nameof(MainViewModel.SdrSsbDetectionSensitivity)
+            or nameof(MainViewModel.SdrSsbExperimentalSensitivityEnabled)
+            or nameof(MainViewModel.SdrSsbLevelExponent)
+            or nameof(MainViewModel.SdrSsbMinimumMatchScore)
             or nameof(MainViewModel.SdrDataTimeoutMilliseconds)
             or nameof(MainViewModel.SdrSsbAggregationIndex)
             or nameof(MainViewModel.SdrSsbHistorySeconds)
@@ -987,7 +993,8 @@ internal sealed class EncoderOsdService : IDisposable
             (SsbDiagnosticView)_model.SdrSsbDiagnosticViewIndex,
             _model.SdrSsbSuppressionEnabled, _model.SdrSsbMinimumSeparationHz,
             _model.SdrSsbDirectionalTrackingEnabled, _model.SdrSsbDirectionalTrackingStrength,
-            _model.SdrSsbAdjacentEmissionDetectionEnabled),
+            _model.SdrSsbAdjacentEmissionDetectionEnabled, _model.SdrSsbExperimentalSensitivityEnabled,
+            _model.SdrSsbLevelExponent, _model.SdrSsbMinimumMatchScore),
             _model.SdrSsbDiagnosticsEnabled);
         _window?.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
         _window?.SetSsbDiagnosticLayers(_model.SdrSsbLayers.Layers);
@@ -1020,7 +1027,8 @@ internal sealed class EncoderOsdService : IDisposable
                 (SsbDiagnosticView)_model.SdrSsbDiagnosticViewIndex,
                 _model.SdrSsbSuppressionEnabled, _model.SdrSsbMinimumSeparationHz,
                 _model.SdrSsbDirectionalTrackingEnabled, _model.SdrSsbDirectionalTrackingStrength,
-                _model.SdrSsbAdjacentEmissionDetectionEnabled),
+                _model.SdrSsbAdjacentEmissionDetectionEnabled, _model.SdrSsbExperimentalSensitivityEnabled,
+                _model.SdrSsbLevelExponent, _model.SdrSsbMinimumMatchScore),
             _model.SdrSsbDiagnosticsEnabled, _model.SdrDataTimeoutMilliseconds));
     }
 

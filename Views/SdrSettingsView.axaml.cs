@@ -19,6 +19,12 @@ public partial class SdrSettingsView : UserControl
             model.ResetSsbDetectorSettings();
     }
 
+    private void OnRestoreSsbExperimentalSensitivityDefaults(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel model)
+            model.ResetSsbExperimentalSensitivitySettings();
+    }
+
     private async void OnRecordSsbSpectrum(object? sender, RoutedEventArgs e)
     {
         if (DataContext is not MainViewModel model)

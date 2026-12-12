@@ -541,7 +541,17 @@ if (args.Contains("--ssb-chart-only"))
                 ? new Dictionary<string, double> { ["RegionWidthHz"] = 5000, ["ContextLeakagePenalty"] = 0.4,
                     ["NoiseDbFs"] = double.PositiveInfinity, ["ContextCorrectedMatchScore"] = double.NaN }
                 : new Dictionary<string, double> { ["LeakagePenalty"] = 0.7, ["EdgeScore"] = 0.6,
-                    ["NoiseDbFs"] = -120 });
+                    ["NoiseDbFs"] = -120, ["LevelScore"] = 0.5, ["EffectiveLevelScore"] = 0.7,
+                    ["ShapeConfidence"] = 0.8, ["OnsetScore"] = 0.9, ["OccupiedScore"] = 0.6,
+                    ["AsymmetryScore"] = 0.4, ["TrendScore"] = 0.5, ["ReturnScore"] = 0.3,
+                    ["LevelExponent"] = 0.75, ["BaselineMatchScore"] = 0.2,
+                    ["EffectiveMatchScoreThreshold"] = 0.18, ["MatchScoreDelta"] = 0.03 });
+            var measurementType = assembly.GetType("FTX1Control.Services.SsbDiagnosticMeasurement")!;
+            var failedMeasurement = Activator.CreateInstance(measurementType,
+                new object[] { "SyntheticFailedCriterion", 0.1, ">=", 0.5, false })!;
+            var measurements = Array.CreateInstance(measurementType, 1);
+            measurements.SetValue(failedMeasurement, 0);
+            candidate.GetType().GetProperty("Measurements")!.SetValue(candidate, measurements);
             mixedCandidates.SetValue(candidate, i);
         }
         var mixedSnapshot = cloneMethod.Invoke(sourceSnapshot, null)!;
@@ -598,7 +608,10 @@ if (args.Contains("--ssb-chart-only"))
             ClassificationRejected = true, NmsRejected = true, StabilizationBlocked = true,
             Tracks = true, Regions = true, Tooltip = true, Legend = true, NoiseFloor = true,
             EnergyRegions = true, NoiseRelativeEdgeContrast = true, ContextualMatchScore = true,
-            ContextualCandidates = true, ContextualAccepted = true
+            ContextualCandidates = true, ContextualAccepted = true,
+            LevelScore = true, EffectiveLevelScore = true, ShapeConfidence = true, OnsetScore = true,
+            OccupiedScore = true, AsymmetryScore = true, TrendScore = true, ReturnScore = true,
+            BaselineMatchScore = true
         };
         window.Height = 150;
         window.UpdateLayout();
@@ -610,10 +623,22 @@ if (args.Contains("--ssb-chart-only"))
             8 + (control.Bounds.Width - 16) * (0.5 + (selectedHz + (index - 1) * 1500 - 14_200_000d) / 10_000),
             (1 - Math.Clamp(selectedValue, 0, 1)) * (control.Bounds.Height - (isFrozen ? 65 : 0) - 30 - 1));
         Move(MixedPosition(0));
-        Assert(TooltipText()?.Contains("LeakagePenalty") == true, "Basic candidate tooltip lost its components.");
+        var basicTip = TooltipText() ?? "";
+        Assert(basicTip.Contains("LeakagePenalty")
+            && (basicTip.Contains("Effective LevelScore") || basicTip.Contains("Efektywny LevelScore"))
+            && (basicTip.Contains("Baseline MatchScore") || basicTip.Contains("Bazowy MatchScore"))
+            && (basicTip.Contains("Level exponent") || basicTip.Contains("Wykładnik oceny poziomu"))
+            && (basicTip.Contains("Effective MatchScore threshold") || basicTip.Contains("Efektywny próg MatchScore"))
+            && (basicTip.Contains("Experimental - baseline MatchScore") || basicTip.Contains("MatchScore eksperymentalny - bazowy"))
+            && basicTip.Contains("SyntheticFailedCriterion") && basicTip.Contains("[FAIL]"),
+            $"Basic candidate tooltip lost sensitivity-score components: {basicTip}");
         Move(MixedPosition(1));
         Assert(TooltipText()?.Contains("ContextLeakagePenalty") == true
-            && TooltipText()?.Contains("RegionWidthHz") == true,
+            && TooltipText()?.Contains("RegionWidthHz") == true
+            && TooltipText()?.Contains("SyntheticFailedCriterion") == true
+            && TooltipText()?.Contains("[FAIL]") == true
+            && TooltipText()?.Contains("Pierwotny LevelScore") != true
+            && TooltipText()?.Contains("Original LevelScore") != true,
             "Contextual candidate tooltip lost its distinct components.");
         for (int cycle = 0; cycle < 3; cycle++)
         {
@@ -8149,6 +8174,9 @@ if (args.Contains("--sdr-settings-only"))
     var oldSettings = storeType.GetMethod("Load")!.Invoke(store, null)!;
     Assert(!(bool)oldSettings.GetType().GetProperty("SsbDetectionEnabled")!.GetValue(oldSettings)!
         && (int)oldSettings.GetType().GetProperty("SsbDetectionSensitivity")!.GetValue(oldSettings)! == 50
+        && !(bool)oldSettings.GetType().GetProperty("SsbExperimentalSensitivityEnabled")!.GetValue(oldSettings)!
+        && (double)oldSettings.GetType().GetProperty("SsbLevelExponent")!.GetValue(oldSettings)! == 1
+        && (double)oldSettings.GetType().GetProperty("SsbMinimumMatchScore")!.GetValue(oldSettings)! == 0.18
         && oldSettings.GetType().GetProperty("SsbAggregation")!.GetValue(oldSettings)!.ToString() == "Percentile75"
         && (double)oldSettings.GetType().GetProperty("SsbHistorySeconds")!.GetValue(oldSettings)! == 3
         && (double)oldSettings.GetType().GetProperty("SsbHoldSeconds")!.GetValue(oldSettings)! == 5
@@ -8166,6 +8194,18 @@ if (args.Contains("--sdr-settings-only"))
         && (int)oldSettings.GetType().GetProperty("SsbMinimumSeparationHz")!.GetValue(oldSettings)! == 0
         && oldSettings.GetType().GetProperty("SsbDiagnosticView")!.GetValue(oldSettings)!.ToString() == "MatchScore",
         "Existing SDR settings did not retain the default SSB detection settings.");
+    var settingsRecord = oldSettings.GetType();
+    var clone = settingsRecord.GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic)!;
+    var invalidExponent = clone.Invoke(oldSettings, null)!;
+    var exponentProperty = settingsRecord.GetProperty("SsbLevelExponent")!;
+    exponentProperty.SetValue(invalidExponent, 0.33);
+    var isValidSettings = storeType.GetMethod("IsValid", BindingFlags.Static | BindingFlags.Public)!;
+    Assert(!(bool)isValidSettings.Invoke(null, new[] { invalidExponent })!,
+        "Settings validation accepted a level exponent outside the 0.05 step.");
+    var invalidFloor = clone.Invoke(oldSettings, null)!;
+    settingsRecord.GetProperty("SsbMinimumMatchScore")!.SetValue(invalidFloor, 0.115);
+    Assert(!(bool)isValidSettings.Invoke(null, new[] { invalidFloor })!,
+        "Settings validation accepted a minimum MatchScore outside the 0.01 step.");
     foreach (var invalidStrength in new[] { -1, 101 })
     {
         File.WriteAllText(settingsPath, $"{{\"Enabled\":true,\"SsbDirectionalTrackingStrength\":{invalidStrength}}}");
@@ -8213,6 +8253,9 @@ if (args.Contains("--sdr-settings-only"))
             Assert(Equals(GetSdrView().FindControl<CheckBox>("SdrSsbDirectionalTrackingEnabledCheckBox")!.Content,
                 languageIndex == 0 ? "Kierunkowa stabilizacja nośnej SSB" : "Directional SSB carrier stabilization"),
                 "The directional tracking setting is not localized.");
+            Assert(Equals(GetSdrView().FindControl<CheckBox>("SdrSsbExperimentalSensitivityCheckBox")!.Content,
+                languageIndex == 0 ? "Włącz eksperymentalną regulację czułości" : "Enable experimental sensitivity tuning"),
+                "The experimental sensitivity setting is not localized.");
             Assert(GetSdrView().FindControl<TextBlock>("SdrSsbDirectionalTrackingStrengthLabel")!.Text
                 == (languageIndex == 0 ? "Siła stabilizacji kierunkowej" : "Directional Tracking Strength"),
                 "The directional tracking strength setting is not localized.");
@@ -8235,6 +8278,20 @@ if (args.Contains("--sdr-settings-only"))
         sdr.FindControl<NumericUpDown>("SdrSsbAsymmetryInput")!.Value = 3m;
         sdr.FindControl<NumericUpDown>("SdrSsbLeakageInput")!.Value = 75m;
         sdr.FindControl<NumericUpDown>("SdrSsbCarrierOffsetInput")!.Value = 425m;
+        var sensitivityEnabled = sdr.FindControl<CheckBox>("SdrSsbExperimentalSensitivityCheckBox")!;
+        var levelExponent = sdr.FindControl<Slider>("SdrSsbLevelExponentInput")!;
+        var minimumMatchScore = sdr.FindControl<Slider>("SdrSsbMinimumMatchScoreInput")!;
+        Assert(!sensitivityEnabled.IsChecked.GetValueOrDefault()
+            && levelExponent.Minimum == 0.25 && levelExponent.Maximum == 1 && levelExponent.TickFrequency == 0.05
+            && levelExponent.IsSnapToTickEnabled && levelExponent.Value == 1
+            && minimumMatchScore.Minimum == 0.05 && minimumMatchScore.Maximum == 0.22
+            && minimumMatchScore.TickFrequency == 0.01 && minimumMatchScore.IsSnapToTickEnabled
+            && minimumMatchScore.Value == 0.18
+            && !levelExponent.IsEffectivelyEnabled && !minimumMatchScore.IsEffectivelyEnabled,
+            "Experimental sensitivity controls have incorrect defaults, ranges or step sizes.");
+        sensitivityEnabled.IsChecked = true;
+        levelExponent.Value = 0.75;
+        minimumMatchScore.Value = 0.12;
         sdr.FindControl<ComboBox>("SdrSsbMinimumSeparationInput")!.SelectedIndex = 3;
         sdr.FindControl<CheckBox>("SdrSsbSuppressionEnabledCheckBox")!.IsChecked = false;
         var strengthInput = sdr.FindControl<Slider>("SdrSsbDirectionalTrackingStrengthInput")!;
@@ -8259,6 +8316,10 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrListenAddress == "127.0.0.2" && model.SdrUdpPort == 49234
             && model.SdrDataTimeoutMilliseconds == 1700 && model.SdrViewWidthHz == 24_000
             && model.SdrSsbDetectionEnabled && model.SdrSsbDetectionSensitivity == 72
+            && model.SdrSsbExperimentalSensitivityEnabled && model.SdrSsbLevelExponent == 0.75
+            && model.SdrSsbMinimumMatchScore == 0.12
+            && Math.Abs(model.SdrSsbEffectiveBasicMatchScoreThreshold - 0.148) < 1e-12
+            && Math.Abs(model.SdrSsbEffectiveContextualMatchScoreThreshold - 0.22) < 1e-12
             && model.SdrSsbAggregationIndex == 4 && model.SdrSsbHistorySeconds == 1.5
             && model.SdrSsbHoldSeconds == 12 && model.SdrSsbDiagnosticsEnabled
             && model.SdrSsbMinimumBandwidthHz == 3000
@@ -8270,6 +8331,8 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrSsbMinimumSeparationHz == 2000
             && model.SdrSsbDiagnosticViewIndex == 1,
             "The moved SDR controls lost their two-way settings bindings.");
+        Assert(levelExponent.IsEffectivelyEnabled && minimumMatchScore.IsEffectivelyEnabled,
+            "Experimental sensitivity controls did not enable with their opt-in checkbox.");
         var layerChecks = sdr.GetVisualDescendants().OfType<CheckBox>()
             .Where(c => Equals(c.Content, "Live FFT spectrum") || Equals(c.Content, "Diagnostic tooltip")).ToArray();
         Assert(layerChecks.Length == 2 && layerChecks.All(c => c.IsChecked == false),
@@ -8293,6 +8356,9 @@ if (args.Contains("--sdr-settings-only"))
         using (var saved = JsonDocument.Parse(File.ReadAllText(settingsPath)))
             Assert(saved.RootElement.GetProperty("SsbDetectionEnabled").GetBoolean()
                 && saved.RootElement.GetProperty("SsbDetectionSensitivity").GetInt32() == 72
+                    && saved.RootElement.GetProperty("SsbExperimentalSensitivityEnabled").GetBoolean()
+                    && saved.RootElement.GetProperty("SsbLevelExponent").GetDouble() == 0.75
+                    && saved.RootElement.GetProperty("SsbMinimumMatchScore").GetDouble() == 0.12
                 && saved.RootElement.GetProperty("SsbAggregation").GetInt32() == 4
                 && saved.RootElement.GetProperty("SsbHistorySeconds").GetDouble() == 1.5
                 && saved.RootElement.GetProperty("SsbHoldSeconds").GetDouble() == 12
@@ -8310,9 +8376,33 @@ if (args.Contains("--sdr-settings-only"))
                 && saved.RootElement.GetProperty("SsbMinimumSeparationHz").GetInt32() == 2000
                 && saved.RootElement.GetProperty("SsbDiagnosticView").GetInt32() == 1,
                 "SSB detection settings were not persisted.");
+        var encoderServiceType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+        var encoderService = Activator.CreateInstance(encoderServiceType, new object[] { model })!;
+        try
+        {
+            var worker = encoderServiceType.GetField("_ssbDetector", PrivateInstance)!.GetValue(encoderService)!;
+            var recorder = encoderServiceType.GetField("_ssbRecorder", PrivateInstance)!.GetValue(encoderService)!;
+            foreach (var experimentalEnabled in new[] { false, true })
+            {
+                model.SdrSsbExperimentalSensitivityEnabled = experimentalEnabled;
+                var options = worker.GetType().GetField("_options", PrivateInstance)!.GetValue(worker)!;
+                var radio = recorder.GetType().GetField("_radio", PrivateInstance)!.GetValue(recorder)!;
+                var recordedOptions = radio.GetType().GetProperty("Options")!.GetValue(radio)!;
+                foreach (var runtimeOptions in new[] { options, recordedOptions })
+                    Assert((bool)runtimeOptions.GetType().GetProperty("ExperimentalSensitivityEnabled")!
+                            .GetValue(runtimeOptions)! == experimentalEnabled
+                        && (double)runtimeOptions.GetType().GetProperty("LevelExponent")!.GetValue(runtimeOptions)! == 0.75
+                        && (double)runtimeOptions.GetType().GetProperty("MinimumMatchScore")!.GetValue(runtimeOptions)! == 0.12,
+                        "A live sensitivity option was not propagated to the worker or recorder.");
+            }
+        }
+        finally { ((IDisposable)encoderService).Dispose(); }
         var loadedSettings = storeType.GetMethod("Load")!.Invoke(store, null)!;
         Assert((bool)loadedSettings.GetType().GetProperty("SsbDetectionEnabled")!.GetValue(loadedSettings)!
             && (int)loadedSettings.GetType().GetProperty("SsbDetectionSensitivity")!.GetValue(loadedSettings)! == 72
+            && (bool)loadedSettings.GetType().GetProperty("SsbExperimentalSensitivityEnabled")!.GetValue(loadedSettings)!
+            && (double)loadedSettings.GetType().GetProperty("SsbLevelExponent")!.GetValue(loadedSettings)! == 0.75
+            && (double)loadedSettings.GetType().GetProperty("SsbMinimumMatchScore")!.GetValue(loadedSettings)! == 0.12
             && loadedSettings.GetType().GetProperty("SsbAggregation")!.GetValue(loadedSettings)!.ToString() == "Percentile90"
             && (double)loadedSettings.GetType().GetProperty("SsbHistorySeconds")!.GetValue(loadedSettings)! == 1.5
             && (double)loadedSettings.GetType().GetProperty("SsbHoldSeconds")!.GetValue(loadedSettings)! == 12
@@ -8332,6 +8422,18 @@ if (args.Contains("--sdr-settings-only"))
             "SSB detection settings were not restored.");
         sdr.FindControl<Button>("SdrSsbRestoreDefaultsButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
+        Assert(!model.SdrSsbExperimentalSensitivityEnabled && model.SdrSsbLevelExponent == 1
+            && model.SdrSsbMinimumMatchScore == 0.18,
+            "The experimental section reset button did not restore its own defaults.");
+        sensitivityEnabled.IsChecked = true;
+        levelExponent.Value = 0.5;
+        minimumMatchScore.Value = 0.1;
+        sdr.FindControl<Button>("SdrSsbSensitivityRestoreDefaultsButton")!
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert(!model.SdrSsbExperimentalSensitivityEnabled && model.SdrSsbLevelExponent == 1
+            && model.SdrSsbMinimumMatchScore == 0.18,
+            "The dedicated experimental sensitivity reset button did not restore defaults.");
         Assert(model.SdrSsbMinimumBandwidthHz == 2500
             && model.SdrSsbMaximumBandwidthHz == 3500 && model.SdrSsbSmoothingHz == 200
             && model.SdrSsbMinimumEdgeProminenceDb == 3 && model.SdrSsbRequiredAsymmetryDb == 2

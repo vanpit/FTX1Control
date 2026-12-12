@@ -30,7 +30,10 @@ internal sealed record SsbDetectorOptions(
     int MinimumSeparationHz = 0,
     bool DirectionalTrackingEnabled = true,
     int DirectionalTrackingStrength = 50,
-    bool AdjacentEmissionDetectionEnabled = false);
+    bool AdjacentEmissionDetectionEnabled = false,
+    bool ExperimentalSensitivityEnabled = false,
+    double LevelExponent = 1,
+    double MinimumMatchScore = 0.18);
 
 internal sealed record SsbEdgeConfirmation(double FrequencyHz, DateTime FirstUtc, DateTime LastUtc, int Count);
 
@@ -167,7 +170,11 @@ internal sealed class SsbSignalDetector
                 || !double.IsFinite(options.CarrierOffsetHz) || options.CarrierOffsetHz is < 0 or > 1000
                 || options.FrequencyRasterHz is not (50 or 100 or 200 or 500 or 1000)
                 || options.MinimumSeparationHz is not (0 or 1000 or 1500 or 2000 or 2500 or 3000)
-                || options.DirectionalTrackingStrength is < 0 or > 100)
+                || options.DirectionalTrackingStrength is < 0 or > 100
+                || !double.IsFinite(options.LevelExponent) || options.LevelExponent is < 0.25 or > 1
+                || Math.Abs(options.LevelExponent * 20 - Math.Round(options.LevelExponent * 20)) > 1e-8
+                || !double.IsFinite(options.MinimumMatchScore) || options.MinimumMatchScore is < 0.05 or > 0.22
+                || Math.Abs(options.MinimumMatchScore * 100 - Math.Round(options.MinimumMatchScore * 100)) > 1e-8)
                 throw new ArgumentOutOfRangeException(nameof(options));
             var diagnosticBefore = diagnostics ? CaptureState() : null;
             ConfigureOutput(options);
@@ -288,7 +295,7 @@ internal sealed class SsbSignalDetector
                 / Settings.RasterHz) * Settings.RasterHz;
             var minProminence = Math.Max(0.5, options.MinimumEdgeProminenceDb - sensitivity * 0.015);
             var minSnr = Math.Max(2, 5 - sensitivity * 0.03);
-            var scoreThreshold = Math.Max(0.18, 0.22 - sensitivity * 0.001);
+            var scoreThreshold = EffectiveMatchScoreThreshold(options, sensitivity, contextual: false);
 
             for (long carrier = (long)firstCarrier; carrier <= (long)lastCarrier; carrier += Settings.RasterHz)
             {
@@ -359,8 +366,12 @@ internal sealed class SsbSignalDetector
                     var occupiedScore = Math.Clamp(occupied / 0.45, 0, 1);
                     var leakageScore = (leakagePenalty + onsetScore) / 2;
                     var asymmetryEnabled = options.RequiredAsymmetryDb > 0;
-                    var shape = ShapeScore(levelScore, edgeScore, trendScore, returnScore, asymmetryScore,
-                        occupiedScore, leakageScore, onsetScore, asymmetryEnabled);
+                    var scoreComponents = CalculateMatchScore(levelScore, edgeScore, trendScore, returnScore,
+                        asymmetryScore, occupiedScore, leakageScore, onsetScore, asymmetryEnabled, options);
+                    var baselineShape = scoreComponents.BaselineMatchScore;
+                    var effectiveLevelScore = scoreComponents.EffectiveLevelScore;
+                    var shapeConfidence = scoreComponents.ShapeConfidence;
+                    var shape = scoreComponents.MatchScore;
                     var eligible = edgeContrast >= minProminence && gradient >= minProminence * 0.65
                         && signalSnr >= minSnr && MeetsAsymmetry(asymmetry, asymmetryScore,
                             options.RequiredAsymmetryDb, requiredAsymmetryScore, sensitivity)
@@ -401,6 +412,10 @@ internal sealed class SsbSignalDetector
                                 ["ReturnScore"] = returnScore, ["AsymmetryScore"] = asymmetryScore,
                                 ["OccupiedScore"] = occupiedScore, ["LeakageScore"] = leakageScore,
                                 ["LeakagePenalty"] = leakagePenalty, ["OnsetScore"] = onsetScore,
+                                ["EffectiveLevelScore"] = effectiveLevelScore, ["LevelExponent"] = options.LevelExponent,
+                                ["ShapeConfidence"] = shapeConfidence, ["BaselineMatchScore"] = baselineShape,
+                                ["MatchScore"] = shape, ["EffectiveMatchScoreThreshold"] = scoreThreshold,
+                                ["MatchScoreDelta"] = shape - baselineShape,
                                 ["OppositeLeakRatio"] = oppositeLeakRatio, ["PreEdgeLeakRatio"] = preEdgeLeakRatio,
                                 ["TailLeakRatio"] = tailLeakRatio, ["NoiseDbFs"] = noise,
                                 ["EarlyDbFs"] = early, ["MiddleDbFs"] = middle, ["LateDbFs"] = late,
@@ -1105,6 +1120,37 @@ internal sealed class SsbSignalDetector
                 + (asymmetryEnabled ? 0.20 * asymmetry : 0)
                 + 0.10 * occupied + 0.07 * leakage) / (asymmetryEnabled ? 1 : 0.8) * onset;
 
+        internal static double ShapeConfidence(double edge, double trend, double returnScore,
+            double asymmetry, double occupied, double leakage, bool asymmetryEnabled) =>
+            (0.30 * edge + 0.18 * trend + 0.15 * returnScore
+                + (asymmetryEnabled ? 0.20 * asymmetry : 0)
+                + 0.10 * occupied + 0.07 * leakage) / (asymmetryEnabled ? 1 : 0.8);
+
+        internal static (double EffectiveLevelScore, double ShapeConfidence,
+            double BaselineMatchScore, double MatchScore) CalculateMatchScore(
+            double level, double edge, double trend, double returnScore, double asymmetry,
+            double occupied, double leakage, double onset, bool asymmetryEnabled, SsbDetectorOptions options)
+        {
+            var baseline = ShapeScore(level, edge, trend, returnScore, asymmetry,
+                occupied, leakage, onset, asymmetryEnabled);
+            var effectiveLevel = EffectiveLevelScore(level, options);
+            var confidence = ShapeConfidence(edge, trend, returnScore, asymmetry,
+                occupied, leakage, asymmetryEnabled);
+            var score = !options.ExperimentalSensitivityEnabled || options.LevelExponent == 1
+                ? baseline : effectiveLevel * confidence * onset;
+            return (effectiveLevel, confidence, baseline, score);
+        }
+
+        internal static double EffectiveMatchScoreThreshold(SsbDetectorOptions options, int sensitivity,
+            bool contextual) => contextual ? 0.22
+                : options.ExperimentalSensitivityEnabled
+                    ? Math.Max(options.MinimumMatchScore, 0.22 - sensitivity * 0.001)
+                    : Math.Max(0.18, 0.22 - sensitivity * 0.001);
+
+        private static double EffectiveLevelScore(double level, SsbDetectorOptions options) =>
+            !options.ExperimentalSensitivityEnabled || options.LevelExponent == 1
+                ? level : Math.Pow(level, options.LevelExponent);
+
         internal static IEnumerable<double> CandidateWidths(double minimum, double maximum)
         {
             for (var width = minimum; ; width = Math.Min(width + 250, maximum))
@@ -1437,9 +1483,14 @@ internal sealed class SsbSignalDetector
                         var onsetPenalty = Math.Clamp(1.15 - preEdgeLeakRatio, 0.2, 1);
                         var occupiedScore = Math.Clamp(occupied / 0.45, 0, 1);
                         var leakageScore = (leakagePenalty + onsetPenalty) / 2;
-                        var shape = ShapeScore(levelScore, edgeScore, trendScore, returnScore,
+                        var scoreComponents = CalculateMatchScore(levelScore, edgeScore, trendScore, returnScore,
                             asymmetryScore, occupiedScore, leakageScore, onsetPenalty,
-                            options.RequiredAsymmetryDb > 0);
+                            options.RequiredAsymmetryDb > 0, options);
+                        var baselineShape = scoreComponents.BaselineMatchScore;
+                        var effectiveLevelScore = scoreComponents.EffectiveLevelScore;
+                        var shapeConfidence = scoreComponents.ShapeConfidence;
+                        var shape = scoreComponents.MatchScore;
+                        var scoreThreshold = EffectiveMatchScoreThreshold(options, sensitivity, contextual: true);
                         var effectiveWidth = width * occupied;
                         var eligible = credibleSlope
                             && snr >= Math.Max(2, 5 - sensitivity * 0.03) * 0.75
@@ -1447,7 +1498,7 @@ internal sealed class SsbSignalDetector
                             && effectiveWidth >= Settings.MinBandwidthHz
                             && trend >= -3
                             && leakagePenalty >= 0.35
-                            && shape >= 0.22;
+                            && shape >= scoreThreshold;
                         var fit = shape + Math.Min(0.06, width / 150_000d);
 
                         if (eligible && fit > bestScore)
@@ -1476,8 +1527,22 @@ internal sealed class SsbSignalDetector
                                             ["PreEdgeLeakRatio"] = preEdgeLeakRatio,
                                             ["TailLeakRatio"] = tailLeakRatio,
                                             ["NoiseDbFs"] = noise,
-                                            ["ContextOriginalMatchScore"] = shape,
+                                            ["ContextOriginalMatchScore"] = baselineShape,
                                             ["ContextCorrectedMatchScore"] = fit,
+                                            ["LevelScore"] = levelScore,
+                                            ["EdgeScore"] = edgeScore,
+                                            ["TrendScore"] = trendScore,
+                                            ["ReturnScore"] = returnScore,
+                                            ["AsymmetryScore"] = asymmetryScore,
+                                            ["OccupiedScore"] = occupiedScore,
+                                            ["EffectiveLevelScore"] = effectiveLevelScore,
+                                            ["LevelExponent"] = options.LevelExponent,
+                                            ["ShapeConfidence"] = shapeConfidence,
+                                            ["OnsetScore"] = onsetPenalty,
+                                            ["BaselineMatchScore"] = baselineShape,
+                                            ["MatchScore"] = shape,
+                                            ["EffectiveMatchScoreThreshold"] = scoreThreshold,
+                                            ["MatchScoreDelta"] = shape - baselineShape,
                                             ["RegionWidthHz"] = regionWidth,
                                             ["RegionStartHz"] = region.Start,
                                             ["RegionEndHz"] = region.End,
@@ -1490,7 +1555,16 @@ internal sealed class SsbSignalDetector
                                             new SsbDiagnosticMeasurement("CredibleSlope",
                                                 positiveGradient - negativeGradient, ">=", 1.5, credibleSlope),
                                             new SsbDiagnosticMeasurement("ContextMatchScore",
-                                                shape, ">=", 0.22, shape >= 0.22)
+                                                shape, ">=", scoreThreshold, shape >= scoreThreshold),
+                                            new SsbDiagnosticMeasurement("SignalToNoiseDb", snr, ">=",
+                                                Math.Max(2, 5 - sensitivity * 0.03) * 0.75,
+                                                snr >= Math.Max(2, 5 - sensitivity * 0.03) * 0.75),
+                                            new SsbDiagnosticMeasurement("OccupiedFraction", occupied, ">=", 0.18, occupied >= 0.18),
+                                            new SsbDiagnosticMeasurement("OccupiedBandwidthHz", effectiveWidth, ">=",
+                                                Settings.MinBandwidthHz, effectiveWidth >= Settings.MinBandwidthHz),
+                                            new SsbDiagnosticMeasurement("TrendDb", trend, ">=", -3, trend >= -3),
+                                            new SsbDiagnosticMeasurement("LeakagePenalty", leakagePenalty, ">=", 0.35,
+                                                leakagePenalty >= 0.35)
                                         }),
                                         Array.AsReadOnly(new[]
                                         {

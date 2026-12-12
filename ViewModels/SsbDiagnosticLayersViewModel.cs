@@ -46,4 +46,13 @@ public sealed class SsbDiagnosticLayersViewModel : ObservableObject
     public bool ContextualMatchScore { get => Layers.ContextualMatchScore; set => Set(Layers with { ContextualMatchScore = value }); }
     public bool ContextualCandidates { get => Layers.ContextualCandidates; set => Set(Layers with { ContextualCandidates = value }); }
     public bool ContextualAccepted { get => Layers.ContextualAccepted; set => Set(Layers with { ContextualAccepted = value }); }
+    public bool LevelScore { get => Layers.LevelScore; set => Set(Layers with { LevelScore = value }); }
+    public bool EffectiveLevelScore { get => Layers.EffectiveLevelScore; set => Set(Layers with { EffectiveLevelScore = value }); }
+    public bool ShapeConfidence { get => Layers.ShapeConfidence; set => Set(Layers with { ShapeConfidence = value }); }
+    public bool OnsetScore { get => Layers.OnsetScore; set => Set(Layers with { OnsetScore = value }); }
+    public bool OccupiedScore { get => Layers.OccupiedScore; set => Set(Layers with { OccupiedScore = value }); }
+    public bool AsymmetryScore { get => Layers.AsymmetryScore; set => Set(Layers with { AsymmetryScore = value }); }
+    public bool TrendScore { get => Layers.TrendScore; set => Set(Layers with { TrendScore = value }); }
+    public bool ReturnScore { get => Layers.ReturnScore; set => Set(Layers with { ReturnScore = value }); }
+    public bool BaselineMatchScore { get => Layers.BaselineMatchScore; set => Set(Layers with { BaselineMatchScore = value }); }
 }

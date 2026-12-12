@@ -47,6 +47,9 @@ internal sealed record SdrSpectrumSettings(
     public int SsbMinimumSeparationHz { get; init; } = 0;
     public SsbDiagnosticView SsbDiagnosticView { get; init; } = SsbDiagnosticView.MatchScore;
     public bool SsbAdjacentEmissionDetectionEnabled { get; init; }
+    public bool SsbExperimentalSensitivityEnabled { get; init; }
+    public double SsbLevelExponent { get; init; } = 1;
+    public double SsbMinimumMatchScore { get; init; } = 0.18;
 }
 
 internal sealed class SdrSpectrumSettingsStore
@@ -112,7 +115,11 @@ internal sealed class SdrSpectrumSettingsStore
         && double.IsFinite(settings.SsbCarrierOffsetHz) && settings.SsbCarrierOffsetHz is >= 0 and <= 1000
         && settings.SsbFrequencyRasterHz is 50 or 100 or 200 or 500 or 1000
         && settings.SsbDirectionalTrackingStrength is >= 0 and <= 100
-        && settings.SsbMinimumSeparationHz is 0 or 1000 or 1500 or 2000 or 2500 or 3000;
+        && settings.SsbMinimumSeparationHz is 0 or 1000 or 1500 or 2000 or 2500 or 3000
+        && double.IsFinite(settings.SsbLevelExponent) && settings.SsbLevelExponent is >= 0.25 and <= 1
+        && Math.Abs(settings.SsbLevelExponent * 20 - Math.Round(settings.SsbLevelExponent * 20)) <= 1e-8
+        && double.IsFinite(settings.SsbMinimumMatchScore) && settings.SsbMinimumMatchScore is >= 0.05 and <= 0.22
+        && Math.Abs(settings.SsbMinimumMatchScore * 100 - Math.Round(settings.SsbMinimumMatchScore * 100)) <= 1e-8;
 }
 
 internal sealed class SdrSpectrumService : IDisposable

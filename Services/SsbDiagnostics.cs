@@ -32,6 +32,15 @@ public sealed record SsbDiagnosticLayers
     public bool ContextualMatchScore { get; init; }
     public bool ContextualCandidates { get; init; }
     public bool ContextualAccepted { get; init; }
+    public bool LevelScore { get; init; }
+    public bool EffectiveLevelScore { get; init; }
+    public bool ShapeConfidence { get; init; }
+    public bool OnsetScore { get; init; }
+    public bool OccupiedScore { get; init; }
+    public bool AsymmetryScore { get; init; }
+    public bool TrendScore { get; init; }
+    public bool ReturnScore { get; init; }
+    public bool BaselineMatchScore { get; init; }
 }
 
 internal enum SsbCandidateStatus
