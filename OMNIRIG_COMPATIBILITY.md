@@ -313,8 +313,12 @@ x86/x64 out-of-process test, `CoGetClassObject` raised the factory's tracked
 lock count from zero to one; balanced client `LockServer(TRUE/FALSE)` calls
 succeeded without changing that count, and releasing the proxy returned it
 to zero. This count therefore cannot be assumed to count individual remote
-calls. Neither client references nor factory locks control application lifetime
-yet; shutdown with locked clients remains unverified. No production
+calls. This is consistent with the documented COM proxy behavior: COM
+implicitly locks while marshaling the class factory and the remote
+`LockServer` proxy returns success without forwarding each call
+([Microsoft: out-of-process server implementation helpers](https://learn.microsoft.com/en-us/windows/win32/com/out-of-process-server-implementation-helpers)).
+Neither client references nor factory locks control application lifetime yet;
+shutdown with locked clients remains unverified. No production
 `CoRegisterClassObject` host, `-Embedding` activation routing,
 proxy/stub deployment or registered type library exists. Lifecycle,
 cross-bitness, early/late binding, real radio events, disconnection, reference
