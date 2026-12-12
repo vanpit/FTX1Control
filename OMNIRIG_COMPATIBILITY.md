@@ -57,8 +57,9 @@ previous registration code could not reliably undo its modifications.
   production FTX1Control process was started. Both clients also obtained the
   original `IRigX` IID through `QueryInterface`, read `Freq` and read/wrote
   `FreqA` through its native vtable across processes. This uses manually
-  declared vtable calls, not
-  a generated type-library client or an independently deployed proxy. The
+  declared vtable calls; separately, both clients read `Freq` and read/wrote
+  `FreqA` through a hand-declared, strongly typed COM interface. Neither client
+  was generated from a type library or used an independently deployed proxy. The
   machine already has the original `IRigX` registered in both registry views
   with the Automation proxy and the original type library's 32-bit executable
   as its registered path; the test may depend on that registration. No registry
@@ -125,7 +126,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IRigX.RigType, ReadableParams, WriteableParams (1–3) | D, U, P | `RigType` was read through the test host; the name and masks are hard-coded, capabilities are not verified and advertise unsupported writes. |
 | IRigX.IsParamReadable, IsParamWriteable (4, 5) | D | Prototype applies masks; selected `IsParamReadable` in-process vtable calls verify `VARIANT_BOOL` results, but FTX-1 capability masks are not established. |
 | IRigX.Status, StatusStr (6, 7) | D, U for Status | Depends on the bridge snapshot; freshness, strings and disabled handling differ from or are not verified against the reference. |
-| IRigX.Freq, FreqA, FreqB (8–10) | D, U, P | `Freq` reads and `FreqA` reads/writes were also tested through the native `IRigX` vtable across processes; this may use the installed original proxy/TLB registration. `FreqB` reads and `FreqA` writes were tested through `IDispatch` and a simulated bridge. Radio mappings remain unverified and `Freq` writes MAIN regardless of selected VFO. Writes can silently fail. |
+| IRigX.Freq, FreqA, FreqB (8–10) | D, U, P | `Freq` reads and `FreqA` reads/writes were tested through the native `IRigX` vtable and a hand-declared early-bound interface across processes; this may use the installed original proxy/TLB registration. `FreqB` reads and `FreqA` writes were tested through `IDispatch` and a simulated bridge. Radio mappings remain unverified and `Freq` writes MAIN regardless of selected VFO. Writes can silently fail. |
 | IRigX.RitOffset, Pitch (11, 12) | D | Prototype returns zero and ignores writes; reference delegates to radio state. |
 | IRigX.Vfo, Split (13, 14) | D, U | VFO writes request an absolute transmit side, retain the TX guard and confirm the result; simulated-port tests cover no-op, TX and rejected writes. These are one-shot safety queries, not polling. The prototype lacks full VFO variants and reference fallback rules; mappings need hardware verification. |
 | IRigX.Rit, Xit (15, 16) | D | Prototype reports OFF and ignores writes; not confirmed on hardware. |

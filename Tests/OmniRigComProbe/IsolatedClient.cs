@@ -47,6 +47,22 @@ internal interface INativeDispatch
         [MarshalAs(UnmanagedType.Struct)] out object result, ref EXCEPINFO exception, out uint argumentError);
 }
 
+[ComImport]
+[Guid("D30A7E51-5862-45B7-BFFA-6415917DA0CF")]
+[InterfaceType(ComInterfaceType.InterfaceIsDual)]
+internal interface IEarlyBoundRig
+{
+    [DispId(1)] string RigType { get; }
+    [DispId(2)] int ReadableParams { get; }
+    [DispId(3)] int WriteableParams { get; }
+    [DispId(4)] bool IsParamReadable(int parameter);
+    [DispId(5)] bool IsParamWriteable(int parameter);
+    [DispId(6)] int Status { get; }
+    [DispId(7)] string StatusStr { get; }
+    [DispId(8)] int Freq { get; set; }
+    [DispId(9)] int FreqA { get; set; }
+}
+
 internal static class Program
 {
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -303,9 +319,27 @@ internal static class Program
                             Marshal.ThrowExceptionForHR(frequencyASetter(nativeRig, 14250000));
                         }
                         Console.WriteLine("EARLY_BINDING QI=0x00000000 frequency={0} write=14270000", frequency);
+
+                        var typedRig = (IEarlyBoundRig)rig1;
+                        if (typedRig.Freq != 14250000)
+                            throw new InvalidOperationException("Typed IRigX frequency differs.");
+                        typedRig.FreqA = 14280000;
+                        try
+                        {
+                            if (typedRig.FreqA != 14280000 || (int)DispatchGet(rig2, "FreqA") != 14280000)
+                                throw new InvalidOperationException("Typed IRigX frequency write did not reach the simulated radio.");
+                        }
+                        finally
+                        {
+                            typedRig.FreqA = 14250000;
+                        }
+                        Console.WriteLine("EARLY_BOUND_TYPED frequency=14250000 write=14280000");
                     }
                     else
+                    {
                         Console.WriteLine("EARLY_BINDING QI=0x{0:X8}", queryResult);
+                        Console.WriteLine("EARLY_BOUND_TYPED unavailable QI=0x{0:X8}", queryResult);
+                    }
                 }
                 finally
                 {

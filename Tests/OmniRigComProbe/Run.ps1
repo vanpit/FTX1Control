@@ -89,6 +89,12 @@ try {
                 $earlyBindingResult -eq 'EARLY_BINDING QI=0x00000000')) {
             throw "$architecture prototype early-binding probe failed."
         }
+        $typedBindingResult = Read-ProbeLine $client
+        Write-Host $typedBindingResult
+        if ($typedBindingResult -ne 'EARLY_BOUND_TYPED frequency=14250000 write=14280000' -and
+            $typedBindingResult -notmatch '^EARLY_BOUND_TYPED unavailable QI=0x[0-9A-F]{8}$') {
+            throw "$architecture typed early-binding probe failed."
+        }
         $dynamicResult = Read-ProbeLine $client
         Write-Host $dynamicResult
         if ($dynamicResult -notin @('DYNAMIC_OK', 'DYNAMIC_TYPEINFO_UNAVAILABLE HRESULT=0x80131165')) {
