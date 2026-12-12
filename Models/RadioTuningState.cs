@@ -92,6 +92,16 @@ internal sealed class RadioTuningState
         lock (_sync) _snapshot = _snapshot with { ConfirmedSplit = split };
     }
 
+    internal void ConfirmSplitForConnection(object connection, bool split)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        lock (_sync)
+        {
+            if (ReferenceEquals(_confirmationConnection, connection))
+                _snapshot = _snapshot with { ConfirmedSplit = split };
+        }
+    }
+
     internal void ClearConfirmations()
     {
         lock (_sync)
@@ -118,7 +128,12 @@ internal sealed class RadioTuningState
         lock (_sync)
         {
             _confirmationConnection = connection;
-            _snapshot = _snapshot with { ConfirmedIsTransmitting = isTransmitting, ConfirmedTransmitVfo = transmitVfo };
+            _snapshot = _snapshot with
+            {
+                ConfirmedIsTransmitting = isTransmitting,
+                ConfirmedTransmitVfo = transmitVfo,
+                ConfirmedSplit = null
+            };
         }
     }
 
@@ -152,7 +167,12 @@ internal sealed class RadioTuningState
             if (ReferenceEquals(_confirmationConnection, connection))
             {
                 _confirmationConnection = null;
-                _snapshot = _snapshot with { ConfirmedIsTransmitting = null, ConfirmedTransmitVfo = null };
+                _snapshot = _snapshot with
+                {
+                    ConfirmedIsTransmitting = null,
+                    ConfirmedTransmitVfo = null,
+                    ConfirmedSplit = null
+                };
             }
         }
     }

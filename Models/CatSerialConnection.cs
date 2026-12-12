@@ -103,6 +103,7 @@ public sealed class CatSerialConnection : IDisposable
     public CatDiagnosticsService Diagnostics => _diagnostics;
 
     public event Action<string>? AutoInformationReceived;
+    internal event Action<string>? RadioStateFrameReceived;
     public event Action<string, CancellationToken>? TransmitMeterReceived;
     public event Action<Exception>? AutoInformationError;
     public event Action<string>? CatFrameLogged;
@@ -1656,6 +1657,7 @@ public sealed class CatSerialConnection : IDisposable
                 foreach (var message in messages)
                 {
                     LogFrame("RX", $"{message};");
+                    RadioStateFrameReceived?.Invoke(message);
                     DispatchReceivedFrame(message);
                 }
                 Monitor.PulseAll(_sync);

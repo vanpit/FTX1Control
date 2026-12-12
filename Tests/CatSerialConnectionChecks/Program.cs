@@ -26,6 +26,28 @@ static byte[][] NonAlertWrites(SerialPort port)
     return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
 }
 
+if (args.Contains("--radio-state-frames-only"))
+{
+    using var connection = new CatSerialConnection(new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path));
+    connection.Connect("COM1", 4800);
+    var port = SerialPort.Last;
+    var observed = new ConcurrentQueue<string>();
+    var automatic = new ConcurrentQueue<string>();
+    connection.RadioStateFrameReceived += observed.Enqueue;
+    connection.AutoInformationReceived += automatic.Enqueue;
+    port.AfterWrite = frame =>
+    {
+        if (frame == "ST;") _ = port.Inject("ST0;ST1;");
+    };
+    Assert(!await Task.Run(connection.ReadSplitState), "The matching split response was not returned.");
+    Assert(SpinWait.SpinUntil(() => observed.Count == 2 && automatic.Count == 1, TimeSpan.FromSeconds(5)),
+        "The CAT frame notifications were not delivered.");
+    Assert(observed.SequenceEqual(new[] { "ST0", "ST1" }) && automatic.SequenceEqual(new[] { "ST1" }),
+        "Query and Auto Information frames were not observed in wire order.");
+    Console.WriteLine("Radio state frame ordering checks passed.");
+    return;
+}
+
 if (args.Contains("--omnirig-sequence-only"))
 {
     using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);

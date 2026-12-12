@@ -3561,6 +3561,7 @@ public partial class MainViewModel : ViewModelBase
             }
 
             _radioCommandService.EndConnection();
+            _cat.RadioStateFrameReceived -= OnRadioStateFrameReceived;
             _cat.AutoInformationReceived -= OnAutoInformationReceived;
             _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
             _cat.AutoInformationError -= OnAutoInformationError;
@@ -3948,6 +3949,7 @@ public partial class MainViewModel : ViewModelBase
                     var commandConnection = _radioCommandService.BeginConnection();
                     _radioTuningState.BeginRadioConfirmations(commandConnection,
                         connectionReadings.readings.IsTransmitting, connectionReadings.transmitVfo);
+                    _cat.RadioStateFrameReceived += OnRadioStateFrameReceived;
                     _cat.AutoInformationReceived += OnAutoInformationReceived;
                     _cat.TransmitMeterReceived += OnTransmitMeterReceived;
                     _cat.AutoInformationError += OnAutoInformationError;
@@ -4021,6 +4023,7 @@ public partial class MainViewModel : ViewModelBase
                     EndRadioConfirmations();
                     _radioCommandService.CancelConnection();
                     _radioCommandService.EndConnection();
+                    _cat.RadioStateFrameReceived -= OnRadioStateFrameReceived;
                     _cat.AutoInformationReceived -= OnAutoInformationReceived;
                     _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
                     _cat.AutoInformationError -= OnAutoInformationError;
@@ -5211,7 +5214,7 @@ public partial class MainViewModel : ViewModelBase
         ClearSMeterReading();
     }
 
-    private void OnAutoInformationReceived(string message)
+    private void OnRadioStateFrameReceived(string message)
     {
         var connection = _catOperationsCancellation;
         if (connection is not null && !Volatile.Read(ref _powerOffRequested))
@@ -5220,7 +5223,14 @@ public partial class MainViewModel : ViewModelBase
                 _radioTuningState.ConfirmTransmitState(connection, isTransmitting);
             else if (CatSerialConnection.TryParseAutoTransmitVfo(message, out var transmitVfo))
                 _radioTuningState.ConfirmTransmitVfo(connection, transmitVfo);
+            else if (CatSerialConnection.TryParseSplitState(message, out var split))
+                _radioTuningState.ConfirmSplitForConnection(connection, split);
         }
+    }
+
+    private void OnAutoInformationReceived(string message)
+    {
+        var connection = _catOperationsCancellation;
         Dispatcher.UIThread.Post(() =>
         {
             if (!ReferenceEquals(connection, _catOperationsCancellation))
@@ -5243,7 +5253,7 @@ public partial class MainViewModel : ViewModelBase
             if ((IsConnected || _isInitializingSplit && message.StartsWith("ST", StringComparison.OrdinalIgnoreCase))
                 && !_powerOffRequested)
             {
-                ApplyAutoInformation(message);
+                ApplyAutoInformationCore(message, splitAlreadyConfirmed: true);
             }
             else
             {
@@ -5651,7 +5661,9 @@ public partial class MainViewModel : ViewModelBase
         return false;
     }
 
-    private void ApplyAutoInformation(string message)
+    private void ApplyAutoInformation(string message) => ApplyAutoInformationCore(message, splitAlreadyConfirmed: false);
+
+    private void ApplyAutoInformationCore(string message, bool splitAlreadyConfirmed)
     {
         try
         {
@@ -5808,7 +5820,7 @@ public partial class MainViewModel : ViewModelBase
                     throw new InvalidDataException($"Nieoczekiwana ramka CAT SPLIT: {message};");
                 }
 
-                ApplySplitFromRadio(isSplit);
+                ApplySplitFromRadioCore(isSplit, !splitAlreadyConfirmed);
                 return;
             }
 
@@ -8972,7 +8984,7 @@ public partial class MainViewModel : ViewModelBase
                 var target = requestedSplit ?? !_cat.ReadSplitState();
                 return (Target: target, Confirmed: _cat.SetSplitState(target));
             });
-            ApplySplitFromRadio(result.Confirmed);
+            ApplySplitFromRadioCore(result.Confirmed, confirm: false);
             if (result.Confirmed != result.Target)
             {
                 SetStatusError($"Radio nie potwierdziło żądanego stanu SPLIT ({result.Target}). Odczytano: {result.Confirmed}.");
@@ -9017,7 +9029,7 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             var split = await RunCatAsync(_cat.ReadSplitState);
-            ApplySplitFromRadio(split);
+            ApplySplitFromRadioCore(split, confirm: false);
             return new RadioApiCommandOutcome(true, Split: split);
         }
         catch (OperationCanceledException)
@@ -9123,9 +9135,11 @@ public partial class MainViewModel : ViewModelBase
 
     public bool IsSplitActive => IsConnected && _isSplit;
 
-    private void ApplySplitFromRadio(bool split)
+    private void ApplySplitFromRadio(bool split) => ApplySplitFromRadioCore(split, confirm: true);
+
+    private void ApplySplitFromRadioCore(bool split, bool confirm)
     {
-        _radioTuningState.ConfirmSplit(split);
+        if (confirm) _radioTuningState.ConfirmSplit(split);
         if (_isSplit == split)
         {
             return;
@@ -10276,6 +10290,7 @@ public partial class MainViewModel : ViewModelBase
         _confirmationMonitorCancellation?.Cancel();
         EndRadioConfirmations();
         _radioCommandService.CancelConnection();
+        _cat.RadioStateFrameReceived -= OnRadioStateFrameReceived;
         _cat.AutoInformationReceived -= OnAutoInformationReceived;
         _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
         _cat.AutoInformationError -= OnAutoInformationError;

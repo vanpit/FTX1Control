@@ -291,7 +291,7 @@ if (args.Contains("--transmit-confirmation-only"))
     var confirmVfo = stateType.GetMethod("ConfirmTransmitVfo", PrivateInstance)!;
     var end = stateType.GetMethod("EndRadioConfirmations", PrivateInstance)!;
     var connectionProperty = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
-    var receive = type.GetMethod("OnAutoInformationReceived", PrivateInstance)!;
+    var receive = type.GetMethod("OnRadioStateFrameReceived", PrivateInstance)!;
     using var first = new CancellationTokenSource();
     using var second = new CancellationTokenSource();
     try
@@ -312,6 +312,13 @@ if (args.Contains("--transmit-confirmation-only"))
             "Confirmed FT was not updated before the UI dispatcher.");
         receive.Invoke(model, new object[] { "FT9" });
         Assert(rig.Vfo == OmniRigRigParam.VfoB, "An invalid FT frame changed confirmed routing.");
+        receive.Invoke(model, new object[] { "ST1" });
+        Assert(rig.Split == OmniRigRigParam.SplitOn && !model.IsSplitActive,
+            "Confirmed SPLIT was not updated before the UI dispatcher.");
+        receive.Invoke(model, new object[] { "ST0" });
+        type.GetMethod("ApplyAutoInformationCore", PrivateInstance)!.Invoke(model, new object[] { "ST1", true });
+        Assert(rig.Split == OmniRigRigParam.SplitOff && model.IsSplitActive,
+            "A delayed UI update overwrote a newer SPLIT confirmation.");
         receive.Invoke(model, new object[] { "RI00000000" });
         Assert(rig.Tx == OmniRigRigParam.Rx, "A radio RI RX frame did not confirm receive.");
         receive.Invoke(model, new object[] { "RI00010000" });
@@ -328,7 +335,10 @@ if (args.Contains("--transmit-confirmation-only"))
         connectionProperty.SetValue(model, second);
         confirm.Invoke(state, new object[] { first, true });
         confirmVfo.Invoke(state, new object[] { first, 1 });
+        stateType.GetMethod("ConfirmSplitForConnection", PrivateInstance)!.Invoke(state, new object[] { first, true });
         end.Invoke(state, new object[] { first });
+        Assert(rig.Split == OmniRigRigParam.Unknown, "The new connection reused a stale SPLIT confirmation.");
+        receive.Invoke(model, new object[] { "ST0" });
         Assert(rig.Tx == OmniRigRigParam.Rx && rig.Vfo == OmniRigRigParam.VfoA,
             "A previous connection changed the current TX or FT confirmation.");
         end.Invoke(state, new object[] { second });
