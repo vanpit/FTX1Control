@@ -320,7 +320,9 @@ implicitly locks while marshaling the class factory and the remote
 Neither client references nor factory locks control application lifetime yet;
 shutdown with locked clients remains unverified. No production
 `CoRegisterClassObject` host, `-Embedding` activation routing,
-proxy/stub deployment or registered type library exists. Lifecycle,
+proxy/stub deployment or registered type library exists. The current startup
+creates a view model per application process; no existing single-instance
+coordinator was found. Lifecycle,
 cross-bitness, early/late binding, real radio events, disconnection, reference
 leaks and simultaneous clients remain untested for a production host. The prototype
 claims interface identifiers, not binary compatibility.
