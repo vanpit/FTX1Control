@@ -289,6 +289,39 @@ replay. A section-specific button restores the disabled, 1.00 and 0.18 defaults.
 These controls do not relax SNR, bandwidth, edge, leakage, NMS or stabilization
 criteria.
 
+**Experimental time-frequency analysis** is a separate, disabled-by-default
+mode with diagnostics-only and additional-detection options. It retains up to
+10 seconds of received FFT data, samples at up to 20 frames/s, and evaluates
+overlapping subwindows using real frames only; gaps are never padded with
+synthetic samples. Defaults are 5 seconds of history, 500 ms windows, 50%
+overlap, P75 spectrum aggregation, 200 Hz grouping tolerance, three independent
+confirmations and 0.65 minimum confidence. Overlapping windows do not count as
+independent confirmations. High-resolution spectra are power-averaged to
+approximately 100 Hz bins for the temporal pass; the basic detector and its
+tracking remain unchanged.
+
+The Temporal Score is the 75th percentile of window MatchScores. Temporal
+Confidence is a heuristic combining independent repeatability (40%), frequency
+stability (20%), aggregated Shape Confidence (20%), width consistency (10%) and
+SNR (10%); it is not a probability. Temporal MatchScore is
+`0.65 * Temporal Score + 0.35 * Temporal Confidence`. Candidates must meet the
+configured confirmation and confidence minima. Additional detections never
+replace basic detections and are checked against both basic results and other
+temporal candidates using the configured minimum separation. A window with
+more than eight concurrently confirmed candidates is rejected as likely dense
+interference; this conservative veto can also reject a genuinely crowded band.
+Evidence expires with the configured history, so a temporal-only marker can
+remain visible for up to that history duration after activity stops. This
+experimental heuristic has been checked against synthetic USB/LSB, weak and
+intermittent signals, unequal adjacent and overlapping emissions, leakage,
+wideband interference, noise, CW and impulses; real recorded SDR captures are
+still needed for on-air performance conclusions. FFT recordings and replay
+preserve the temporal settings and evidence.
+Temporal metric layers show short strokes at grouped candidate frequencies;
+they do not interpolate across unobserved frequencies. Duplicate frequencies
+use the mean for display only. Confirmations use a 0–10 scale, capped at 1;
+the tooltip shows the actual count.
+
 Enable **SSB diagnostic graph** to display a frequency-aligned plot between the RF
 waterfall and audio spectrum. Select smoothed RF level, edge gradient, or final
 match score. Accepted, DSP-rejected and separation-suppressed edge maxima use
@@ -486,6 +519,14 @@ XFAIL for the documented accepted misclassification. Only that specific
 classification assertion is expected to fail; other exceptions are FAIL.
 An XPASS exits nonzero so the test status must be reviewed. `--edge-only`
 includes the USB case; `--symmetry-only` includes both cases and the edge test.
+
+The temporal analyzer and real headless Avalonia chart checks can be run with:
+
+```powershell
+dotnet run --project .\Tests\SsbSignalDetectorChecks\SsbSignalDetectorChecks.csproj -- --temporal-only
+dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --ssb-chart-only
+dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --sdr-settings-only
+```
 
 ## Local WebSocket API
 

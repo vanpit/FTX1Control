@@ -309,6 +309,40 @@ migawkach do replay. Osobny przycisk przywraca wartości: wyłączona funkcja, 1
 i 0,18. Parametry nie zmieniają wymagań SNR, szerokości pasma, krawędzi,
 przecieku, NMS ani stabilizacji.
 
+**Eksperymentalna analiza czasowo-częstotliwościowa** jest osobnym,
+domyślnie wyłączonym trybem z opcjami samej diagnostyki lub dodatkowych
+detekcji. Przechowuje do 10 sekund odebranych danych FFT, próbuje je z
+częstotliwością do 20 ramek/s i analizuje nakładające się podokna wyłącznie na
+rzeczywistych ramkach; braków nie uzupełnia sztucznymi próbkami. Domyślne
+ustawienia to 5 sekund historii, okno 500 ms, nakładanie 50%, agregacja P75,
+tolerancja grupowania 200 Hz, trzy niezależne potwierdzenia i minimalna pewność
+0,65. Nakładające się okna nie są liczone jako niezależne potwierdzenia.
+Widma o wysokiej rozdzielczości są w tym przebiegu uśredniane mocą do binów
+około 100 Hz; podstawowy detektor i jego śledzenie pozostają bez zmian.
+
+Temporal Score jest 75. percentylem wyników MatchScore z okien. Temporal
+Confidence to heurystyczne połączenie niezależnej powtarzalności (40%),
+stabilności częstotliwości (20%), zagregowanego Shape Confidence (20%),
+zgodności szerokości (10%) i SNR (10%); nie jest prawdopodobieństwem.
+Temporal MatchScore wynosi
+`0.65 * Temporal Score + 0.35 * Temporal Confidence`. Kandydat musi spełnić
+progi liczby potwierdzeń i pewności. Dodatkowe detekcje nigdy nie zastępują
+podstawowych; są porównywane z nimi oraz wzajemnie według skonfigurowanej
+minimalnej separacji. Okno z ponad ośmioma jednocześnie potwierdzonymi
+kandydatami jest odrzucane jako prawdopodobne gęste zakłócenie; ten
+konserwatywny filtr może również odrzucić zatłoczone pasmo rzeczywistych stacji.
+Dowody wygasają wraz z historią, więc znacznik wyłącznie czasowy może pozostać
+widoczny do czasu określonej długości historii po ustaniu sygnału. Heurystykę
+sprawdzono na syntetycznych emisjach USB/LSB, słabych i przerywanych sygnałach,
+nierównych poziomem sąsiadujących i częściowo nakładających się emisjach,
+przecieku, zakłóceniach szerokopasmowych, szumie, CW i impulsach; do wniosków
+o pracy na antenie potrzebne są jeszcze rzeczywiste nagrania SDR. Nagrania FFT
+i ich odtwarzanie zachowują ustawienia oraz dowody analizy czasowej.
+Warstwy metryk czasowych pokazują krótkie kreski przy częstotliwościach
+zgrupowanych kandydatów, bez interpolacji przez brakujące dane. Powtarzające
+się częstotliwości są uśredniane wyłącznie na wykresie. Potwierdzenia mają
+skalę 0–10 z obcięciem do 1; tooltip pokazuje ich rzeczywistą liczbę.
+
 Opcja **Wykres diagnostyczny SSB** pokazuje między wodospadem RF i widmem audio
 wykres wyrównany do skali częstotliwości. Można wybrać wygładzone widmo RF,
 gradient krawędzi lub końcowy współczynnik dopasowania. Zielone, czerwone i
@@ -523,6 +557,15 @@ Oczekiwana jest wyłącznie porażka tej konkretnej asercji klasyfikacji; inne
 wyjątki są oznaczane FAIL. XPASS daje niezerowy kod zakończenia i wymaga
 przeglądu statusu testu. `--edge-only` obejmuje przypadek USB, a
 `--symmetry-only` oba przypadki i test krawędzi.
+
+Testy analizatora czasowego i rzeczywistego, headless renderowania wykresu
+Avalonia można uruchomić poleceniami:
+
+```powershell
+dotnet run --project .\Tests\SsbSignalDetectorChecks\SsbSignalDetectorChecks.csproj -- --temporal-only
+dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --ssb-chart-only
+dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --sdr-settings-only
+```
 
 ## Lokalne API WebSocket
 

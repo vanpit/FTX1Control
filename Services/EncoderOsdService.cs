@@ -731,6 +731,15 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbExperimentalSensitivityEnabled)
             or nameof(MainViewModel.SdrSsbLevelExponent)
             or nameof(MainViewModel.SdrSsbMinimumMatchScore)
+            or nameof(MainViewModel.SdrSsbTemporalModeIndex)
+            or nameof(MainViewModel.SdrSsbTemporalHistorySeconds)
+            or nameof(MainViewModel.SdrSsbTemporalWindowMilliseconds)
+            or nameof(MainViewModel.SdrSsbTemporalOverlapPercent)
+            or nameof(MainViewModel.SdrSsbTemporalSampleRateHz)
+            or nameof(MainViewModel.SdrSsbTemporalAggregationIndex)
+            or nameof(MainViewModel.SdrSsbTemporalFrequencyToleranceHz)
+            or nameof(MainViewModel.SdrSsbTemporalMinimumConfirmations)
+            or nameof(MainViewModel.SdrSsbTemporalMinimumConfidence)
             or nameof(MainViewModel.SdrSsbAggregationIndex)
             or nameof(MainViewModel.SdrSsbHistorySeconds)
             or nameof(MainViewModel.SdrSsbHoldSeconds)
@@ -765,6 +774,15 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbExperimentalSensitivityEnabled)
             or nameof(MainViewModel.SdrSsbLevelExponent)
             or nameof(MainViewModel.SdrSsbMinimumMatchScore)
+            or nameof(MainViewModel.SdrSsbTemporalModeIndex)
+            or nameof(MainViewModel.SdrSsbTemporalHistorySeconds)
+            or nameof(MainViewModel.SdrSsbTemporalWindowMilliseconds)
+            or nameof(MainViewModel.SdrSsbTemporalOverlapPercent)
+            or nameof(MainViewModel.SdrSsbTemporalSampleRateHz)
+            or nameof(MainViewModel.SdrSsbTemporalAggregationIndex)
+            or nameof(MainViewModel.SdrSsbTemporalFrequencyToleranceHz)
+            or nameof(MainViewModel.SdrSsbTemporalMinimumConfirmations)
+            or nameof(MainViewModel.SdrSsbTemporalMinimumConfidence)
             or nameof(MainViewModel.SdrDataTimeoutMilliseconds)
             or nameof(MainViewModel.SdrSsbAggregationIndex)
             or nameof(MainViewModel.SdrSsbHistorySeconds)
@@ -983,7 +1001,15 @@ internal sealed class EncoderOsdService : IDisposable
         _ssbDetector.Configure(_model.SdrSpectrumEnabled && _model.SdrSsbDetectionEnabled,
             sideband, _model.SdrSsbDetectionSensitivity, _model.IsTransmitting,
             _model.SdrDataTimeoutMilliseconds);
-        _ssbDetector.ConfigureDetector(new SsbDetectorOptions(
+        _ssbDetector.ConfigureDetector(CreateSsbDetectorOptions(),
+            _model.SdrSsbDiagnosticsEnabled);
+        _window?.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
+        _window?.SetSsbDiagnosticLayers(_model.SdrSsbLayers.Layers);
+    }
+
+    private SsbDetectorOptions CreateSsbDetectorOptions()
+    {
+        return new SsbDetectorOptions(
             (SsbAggregationMethod)_model.SdrSsbAggregationIndex,
             _model.SdrSsbHistorySeconds, _model.SdrSsbHoldSeconds,
             _model.SdrSsbMinimumBandwidthHz, _model.SdrSsbMaximumBandwidthHz,
@@ -994,10 +1020,19 @@ internal sealed class EncoderOsdService : IDisposable
             _model.SdrSsbSuppressionEnabled, _model.SdrSsbMinimumSeparationHz,
             _model.SdrSsbDirectionalTrackingEnabled, _model.SdrSsbDirectionalTrackingStrength,
             _model.SdrSsbAdjacentEmissionDetectionEnabled, _model.SdrSsbExperimentalSensitivityEnabled,
-            _model.SdrSsbLevelExponent, _model.SdrSsbMinimumMatchScore),
-            _model.SdrSsbDiagnosticsEnabled);
-        _window?.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
-        _window?.SetSsbDiagnosticLayers(_model.SdrSsbLayers.Layers);
+            _model.SdrSsbLevelExponent, _model.SdrSsbMinimumMatchScore)
+        {
+            Temporal = new SsbTemporalOptions(
+                (SsbTemporalMode)_model.SdrSsbTemporalModeIndex,
+                _model.SdrSsbTemporalHistorySeconds,
+                _model.SdrSsbTemporalWindowMilliseconds,
+                _model.SdrSsbTemporalOverlapPercent,
+                _model.SdrSsbTemporalSampleRateHz,
+                (SsbAggregationMethod)_model.SdrSsbTemporalAggregationIndex,
+                _model.SdrSsbTemporalFrequencyToleranceHz,
+                _model.SdrSsbTemporalMinimumConfirmations,
+                _model.SdrSsbTemporalMinimumConfidence)
+        };
     }
 
     internal IReadOnlyList<SsbDetection> GetSsbDetections() => _ssbDetector.GetSnapshot();
@@ -1018,17 +1053,7 @@ internal sealed class EncoderOsdService : IDisposable
         var mode = modeCode switch { '1' => "LSB", '2' => "USB", var code => code?.ToString() };
         _ssbRecorder.UpdateRadio(new SsbRecordingRadioState(mode, _model.GetReceiveFrequencyHz(),
             _model.SdrSsbDetectionEnabled, _model.SdrSsbDetectionSensitivity,
-            new SsbDetectorOptions((SsbAggregationMethod)_model.SdrSsbAggregationIndex,
-                _model.SdrSsbHistorySeconds, _model.SdrSsbHoldSeconds,
-                _model.SdrSsbMinimumBandwidthHz, _model.SdrSsbMaximumBandwidthHz,
-                _model.SdrSsbSmoothingHz, _model.SdrSsbMinimumEdgeProminenceDb,
-                _model.SdrSsbRequiredAsymmetryDb, _model.SdrSsbLeakageTolerancePercent,
-                _model.SdrSsbCarrierOffsetHz, _model.SdrSsbFrequencyRasterHz,
-                (SsbDiagnosticView)_model.SdrSsbDiagnosticViewIndex,
-                _model.SdrSsbSuppressionEnabled, _model.SdrSsbMinimumSeparationHz,
-                _model.SdrSsbDirectionalTrackingEnabled, _model.SdrSsbDirectionalTrackingStrength,
-                _model.SdrSsbAdjacentEmissionDetectionEnabled, _model.SdrSsbExperimentalSensitivityEnabled,
-                _model.SdrSsbLevelExponent, _model.SdrSsbMinimumMatchScore),
+            CreateSsbDetectorOptions(),
             _model.SdrSsbDiagnosticsEnabled, _model.SdrDataTimeoutMilliseconds));
     }
 

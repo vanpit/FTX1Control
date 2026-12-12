@@ -26,6 +26,10 @@ internal sealed class SsbDiagnosticControl : Control
     private static readonly IBrush BeforeBrush = Brushes.Yellow;
     private static readonly IBrush BlockedBrush = Brushes.DodgerBlue;
     private static readonly IBrush ContextualBrush = new SolidColorBrush(Color.Parse("#40E0D0"));
+    private static readonly IBrush TemporalBrush = new SolidColorBrush(Color.Parse("#FF69B4"));
+    private static readonly IBrush TemporalScoreBrush = Brushes.Turquoise;
+    private static readonly IBrush TemporalConfidenceBrush = Brushes.LightGreen;
+    private static readonly IBrush TemporalMatchBrush = new SolidColorBrush(Color.Parse("#DC143C"));
     private static readonly Pen ScorePen = new(new SolidColorBrush(Color.Parse("#6DCAFF")), 1);
     private static readonly Pen ThresholdPen = new(SuppressedBrush, 1, dashStyle: DashStyle.Dash);
     private static readonly Pen FftPen = new(Brushes.Gray, 1);
@@ -62,6 +66,55 @@ internal sealed class SsbDiagnosticControl : Control
         ToolTip.SetServiceEnabled(this, false);
         SizeChanged += (_, _) => RefreshHover();
         DetachedFromVisualTree += (_, _) => CloseTooltip();
+    }
+
+    private void DrawTemporalCurve(DrawingContext context,
+        IEnumerable<SsbCandidateDiagnostics> candidates, bool enabled, string name,
+        Func<double, double> transform, Pen pen)
+    {
+        if (!enabled)
+            return;
+        foreach (var (frequency, value) in TemporalCurve(candidates, name, transform))
+        {
+            if (!double.IsFinite(value))
+                continue;
+            var x = X(frequency);
+            var y = Y(value);
+            context.DrawLine(pen, new Point(x - 1, y), new Point(x + 1, y));
+        }
+    }
+
+    private static IEnumerable<(double Frequency, double Value)> TemporalCurve(
+        IEnumerable<SsbCandidateDiagnostics> candidates, string name, Func<double, double> transform)
+    {
+        foreach (var group in candidates.Where(HasTemporalObservation).OrderBy(candidate => candidate.EdgeHz)
+            .GroupBy(candidate => candidate.EdgeHz))
+        {
+            var values = group.Select(candidate =>
+                candidate.Components.TryGetValue(name, out var value) && double.IsFinite(value)
+                    ? transform(value) : double.NaN).ToArray();
+            yield return (group.Key, values.All(double.IsFinite) ? values.Average() : double.NaN);
+        }
+    }
+
+    private static bool HasTemporalObservation(SsbCandidateDiagnostics candidate) =>
+        candidate.IsTemporal && double.IsFinite(candidate.EdgeHz)
+        && candidate.Components.TryGetValue("ObservationCount", out var count)
+        && double.IsFinite(count) && count > 0;
+
+    private bool IsTemporalCandidateVisible(SsbCandidateDiagnostics candidate)
+    {
+        if (!HasTemporalObservation(candidate) || !double.IsFinite(candidate.Score))
+            return false;
+        if (candidate.Status == SsbCandidateStatus.TemporalAccepted
+            && candidate.Components.TryGetValue("TemporalDetection", out var detection) && detection == 1)
+            return _layers.TemporalDetections;
+        return candidate.Status switch
+        {
+            SsbCandidateStatus.TemporalAccepted => _layers.TemporalAccepted,
+            SsbCandidateStatus.TemporalNmsRejected or SsbCandidateStatus.TemporalRejected => _layers.TemporalRejected,
+            _ => _layers.TemporalCandidates
+        };
     }
 
     internal bool HasInteractiveLayers => _layers.Tooltip || _layers.Regions;
@@ -271,6 +324,19 @@ internal sealed class SsbDiagnosticControl : Control
                     DrawCurve(context, ComponentCurve(snapshot.Candidates, "ReturnScore", v => v), ReturnScorePen);
                 if (_layers.BaselineMatchScore)
                     DrawCurve(context, ComponentCurve(snapshot.Candidates, "BaselineMatchScore", v => v), BaselineMatchScorePen);
+                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalScore, "TemporalScore", v => v,
+                    new Pen(TemporalScoreBrush, 1));
+                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalPeakScore, "TemporalPeakScore", v => v,
+                    new Pen(TemporalBrush, 1));
+                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalConfidence, "TemporalConfidence", v => v,
+                    new Pen(TemporalConfidenceBrush, 1));
+                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalFrequencyStability,
+                    "TemporalFrequencyStability", v => v, new Pen(Brushes.Gray, 1));
+                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalMatchScore, "TemporalMatchScore",
+                    v => v, new Pen(TemporalMatchBrush, 1));
+                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalConfirmations,
+                    "IndependentConfirmations", v => Math.Clamp(v / 10, 0, 1),
+                    new Pen(Brushes.LightPink, 1, dashStyle: DashStyle.Dash));
                 if (_layers.EnergyRegions)
                     foreach (var candidate in snapshot.Candidates)
                         DrawRegions(context, candidate);
@@ -301,6 +367,27 @@ internal sealed class SsbDiagnosticControl : Control
                     }
                     if (_layers.BeforeSelection && candidate.BeforeSelection)
                         context.DrawEllipse(BeforeBrush, null, position.WithY(Math.Min(PlotHeight - 3, position.Y + 7)), 2.5, 2.5);
+                }
+                foreach (var candidate in profile.TemporalCandidates)
+                {
+                    if (!IsTemporalCandidateVisible(candidate))
+                        continue;
+                    var x = X(candidate.EdgeHz);
+                    var y = Y(candidate.Score);
+                    if (!double.IsFinite(x) || !double.IsFinite(y))
+                        continue;
+                    var diamond = new StreamGeometry();
+                    using (var path = diamond.Open())
+                    {
+                        path.BeginFigure(new Point(x, y - 4), false);
+                        path.LineTo(new Point(x + 4, y));
+                        path.LineTo(new Point(x, y + 4));
+                        path.LineTo(new Point(x - 4, y));
+                        path.EndFigure(true);
+                    }
+                    var detection = candidate.Status == SsbCandidateStatus.TemporalAccepted
+                        && candidate.Components.TryGetValue("TemporalDetection", out var detected) && detected == 1;
+                    context.DrawGeometry(detection ? TemporalBrush : null, new Pen(TemporalBrush, 1), diamond);
                 }
                 if (_layers.Tracks)
                     foreach (var track in snapshot.After.Tracks)
@@ -546,6 +633,24 @@ internal sealed class SsbDiagnosticControl : Control
                     closest = candidate;
                 }
             }
+        if (profile is not null)
+            foreach (var candidate in profile.TemporalCandidates)
+            {
+                if (!IsTemporalCandidateVisible(candidate))
+                    continue;
+                var x = X(candidate.EdgeHz);
+                var y = Y(candidate.Score);
+                if (!double.IsFinite(x) || !double.IsFinite(y) || x < 8 || x > Bounds.Width - 8)
+                    continue;
+                var dx = x - position.X;
+                var dy = y - position.Y;
+                var d = dx * dx + dy * dy;
+                if (d < distance)
+                {
+                    distance = d;
+                    closest = candidate;
+                }
+            }
         return closest;
     }
 
@@ -561,11 +666,26 @@ internal sealed class SsbDiagnosticControl : Control
         var text = new StringBuilder();
         text.AppendLine($"{candidate.EdgeHz:F1} Hz · {candidate.Mode.ToString().ToUpperInvariant()}");
         text.AppendLine($"{(english ? "Candidate source" : "Źródło kandydata")}: "
-            + (candidate.Components.ContainsKey("RegionWidthHz")
+            + (candidate.IsTemporal ? (english ? "temporal" : "czasowe")
+                : candidate.Components.ContainsKey("RegionWidthHz")
                 ? (english ? "contextual" : "kontekstowe")
                 : (english ? "basic" : "podstawowe")));
         text.AppendLine($"{(english ? "Match" : "Dopasowanie")}: {candidate.Score:F4}");
         text.AppendLine($"{(english ? "Status / reason" : "Status / przyczyna")}: {candidate.Status} / {candidate.Reason}");
+        if (candidate.IsTemporal)
+        {
+            AppendTemporal("EstimatedCarrierHz", english ? "Estimated carrier" : "Estymowana nośna", " Hz");
+            AppendTemporal("ObservationCount", english ? "Observations" : "Obserwacje");
+            AppendTemporal("IndependentConfirmations", english ? "Independent confirmations" : "Niezależne potwierdzenia");
+            AppendTemporal("FrequencySpreadHz", english ? "Frequency spread" : "Rozrzut częstotliwości", " Hz");
+            AppendTemporal("TemporalScore", "Temporal Score");
+            AppendTemporal("TemporalPeakScore", "Temporal Peak Score");
+            AppendTemporal("TemporalConfidence", "Temporal Confidence");
+            AppendTemporal("TemporalFrequencyStability", english ? "Frequency stability" : "Stabilność częstotliwości");
+            AppendTemporal("TemporalMatchScore", "Temporal MatchScore");
+            AppendTemporal("AggregatedShapeConfidence", english ? "Aggregated shape" : "Zagregowana ocena kształtu");
+            AppendTemporal("SignalToNoiseDb", "SNR", " dB");
+        }
         foreach (var check in candidate.Measurements
             .Concat(candidate.LiveActivityMeasurements ?? Array.Empty<SsbDiagnosticMeasurement>())
             .Concat(candidate.StabilizationMeasurements ?? Array.Empty<SsbDiagnosticMeasurement>()))
@@ -586,6 +706,15 @@ internal sealed class SsbDiagnosticControl : Control
             "LevelScore", "EffectiveLevelScore", "LevelExponent", "ShapeConfidence", "OnsetScore",
             "BaselineMatchScore", "EffectiveMatchScoreThreshold", "MatchScoreDelta"
         };
+        if (candidate.IsTemporal)
+        {
+            summarizedComponents.UnionWith(new[]
+            {
+                "EstimatedCarrierHz", "ObservationCount", "IndependentConfirmations", "FrequencySpreadHz",
+                "TemporalScore", "TemporalPeakScore", "TemporalConfidence", "TemporalFrequencyStability",
+                "TemporalMatchScore", "AggregatedShapeConfidence", "SignalToNoiseDb"
+            });
+        }
         foreach (var component in candidate.Components)
             if (!summarizedComponents.Contains(component.Key))
                 text.AppendLine($"{component.Key}: {component.Value:F4}");
@@ -593,6 +722,11 @@ internal sealed class SsbDiagnosticControl : Control
         {
             if (candidate.Components.TryGetValue(key, out var value) && double.IsFinite(value))
                 text.AppendLine($"{label}: {value:F4}");
+        }
+        void AppendTemporal(string key, string label, string suffix = "")
+        {
+            if (candidate.Components.TryGetValue(key, out var value) && double.IsFinite(value))
+                text.AppendLine($"{label}: {value:F2}{suffix}");
         }
         if (candidate.ConflictMetrics is { } conflictMetrics)
             foreach (var metric in conflictMetrics)
@@ -635,6 +769,14 @@ internal sealed class SsbDiagnosticControl : Control
         if (_layers.TrendScore) entries.Add(("TrendScore", TrendScorePen.Brush!));
         if (_layers.ReturnScore) entries.Add(("ReturnScore", ReturnScorePen.Brush!));
         if (_layers.BaselineMatchScore) entries.Add((en ? "Baseline MatchScore" : "Bazowy MatchScore", BaselineMatchScorePen.Brush!));
+        if (_layers.TemporalScore) entries.Add(("Temporal Score", TemporalScoreBrush));
+        if (_layers.TemporalPeakScore) entries.Add(("Temporal Peak", TemporalBrush));
+        if (_layers.TemporalConfidence) entries.Add(("Temporal Confidence", TemporalConfidenceBrush));
+        if (_layers.TemporalFrequencyStability) entries.Add((en ? "Frequency stability" : "Stabilność częstotliwości", Brushes.Gray));
+        if (_layers.TemporalMatchScore) entries.Add(("Temporal MatchScore", TemporalMatchBrush));
+        if (_layers.TemporalConfirmations) entries.Add((en ? "Independent confirmations / 10" : "Niezależne potwierdzenia / 10", Brushes.LightPink));
+        if (_layers.TemporalCandidates || _layers.TemporalRejected || _layers.TemporalAccepted || _layers.TemporalDetections)
+            entries.Add((en ? "◇ Temporal candidates" : "◇ Kandydaci czasowi", TemporalBrush));
         if (_layers.Accepted) entries.Add((en ? "Selected" : "Wybrane", AcceptedBrush));
         if (_layers.BeforeSelection) entries.Add((en ? "Before selection" : "Przed selekcją", BeforeBrush));
         if (_layers.ClassificationRejected) entries.Add((en ? "Classification" : "Klasyfikacja", RejectedBrush));

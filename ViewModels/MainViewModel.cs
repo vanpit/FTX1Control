@@ -271,6 +271,33 @@ public partial class MainViewModel : ViewModelBase
     private double _sdrSsbMinimumMatchScore = 0.18;
 
     [ObservableProperty]
+    private int _sdrSsbTemporalModeIndex;
+
+    [ObservableProperty]
+    private double _sdrSsbTemporalHistorySeconds = 5;
+
+    [ObservableProperty]
+    private int _sdrSsbTemporalWindowMilliseconds = 500;
+
+    [ObservableProperty]
+    private int _sdrSsbTemporalOverlapPercent = 50;
+
+    [ObservableProperty]
+    private int _sdrSsbTemporalSampleRateHz = 20;
+
+    [ObservableProperty]
+    private int _sdrSsbTemporalAggregationIndex = (int)SsbAggregationMethod.Percentile75;
+
+    [ObservableProperty]
+    private double _sdrSsbTemporalFrequencyToleranceHz = 200;
+
+    [ObservableProperty]
+    private int _sdrSsbTemporalMinimumConfirmations = 3;
+
+    [ObservableProperty]
+    private double _sdrSsbTemporalMinimumConfidence = 0.65;
+
+    [ObservableProperty]
     private int _sdrSsbDetectionSensitivity = 50;
 
     [ObservableProperty]
@@ -1548,6 +1575,15 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbExperimentalSensitivityEnabled = _sdrSpectrumSettings.SsbExperimentalSensitivityEnabled;
             _sdrSsbLevelExponent = _sdrSpectrumSettings.SsbLevelExponent;
             _sdrSsbMinimumMatchScore = _sdrSpectrumSettings.SsbMinimumMatchScore;
+            _sdrSsbTemporalModeIndex = (int)_sdrSpectrumSettings.SsbTemporal.Mode;
+            _sdrSsbTemporalHistorySeconds = _sdrSpectrumSettings.SsbTemporal.HistorySeconds;
+            _sdrSsbTemporalWindowMilliseconds = _sdrSpectrumSettings.SsbTemporal.WindowMilliseconds;
+            _sdrSsbTemporalOverlapPercent = _sdrSpectrumSettings.SsbTemporal.OverlapPercent;
+            _sdrSsbTemporalSampleRateHz = _sdrSpectrumSettings.SsbTemporal.SampleRateHz;
+            _sdrSsbTemporalAggregationIndex = (int)_sdrSpectrumSettings.SsbTemporal.Aggregation;
+            _sdrSsbTemporalFrequencyToleranceHz = _sdrSpectrumSettings.SsbTemporal.FrequencyToleranceHz;
+            _sdrSsbTemporalMinimumConfirmations = _sdrSpectrumSettings.SsbTemporal.MinimumIndependentConfirmations;
+            _sdrSsbTemporalMinimumConfidence = _sdrSpectrumSettings.SsbTemporal.MinimumConfidence;
             _sdrSsbDetectionSensitivity = _sdrSpectrumSettings.SsbDetectionSensitivity;
             _sdrSsbAggregationIndex = (int)_sdrSpectrumSettings.SsbAggregation;
             _sdrSsbHistorySeconds = _sdrSpectrumSettings.SsbHistorySeconds;
@@ -1902,6 +1938,19 @@ public partial class MainViewModel : ViewModelBase
         SaveSdrSpectrumSettings();
         NotifySsbEffectiveThresholdChanged();
     }
+    partial void OnSdrSsbTemporalModeIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(SdrSsbTemporalEnabled));
+        SaveSdrSpectrumSettings();
+    }
+    partial void OnSdrSsbTemporalHistorySecondsChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbTemporalWindowMillisecondsChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbTemporalOverlapPercentChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbTemporalSampleRateHzChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbTemporalAggregationIndexChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbTemporalFrequencyToleranceHzChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbTemporalMinimumConfirmationsChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbTemporalMinimumConfidenceChanged(double value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbExperimentalSensitivityEnabledChanged(bool value)
     {
         SaveSdrSpectrumSettings();
@@ -1967,6 +2016,8 @@ public partial class MainViewModel : ViewModelBase
             ExperimentalSensitivityEnabled: SdrSsbExperimentalSensitivityEnabled,
             MinimumMatchScore: SdrSsbMinimumMatchScore), SdrSsbDetectionSensitivity, contextual: true);
 
+    public bool SdrSsbTemporalEnabled => SdrSsbTemporalModeIndex != (int)SsbTemporalMode.Disabled;
+
     private void NotifySsbEffectiveThresholdChanged()
     {
         OnPropertyChanged(nameof(SdrSsbEffectiveBasicMatchScoreThreshold));
@@ -1978,6 +2029,19 @@ public partial class MainViewModel : ViewModelBase
         SdrSsbExperimentalSensitivityEnabled = false;
         SdrSsbLevelExponent = 1;
         SdrSsbMinimumMatchScore = 0.18;
+    }
+
+    internal void ResetSsbTemporalSettings()
+    {
+        SdrSsbTemporalModeIndex = (int)SsbTemporalMode.Disabled;
+        SdrSsbTemporalHistorySeconds = 5;
+        SdrSsbTemporalWindowMilliseconds = 500;
+        SdrSsbTemporalOverlapPercent = 50;
+        SdrSsbTemporalSampleRateHz = 20;
+        SdrSsbTemporalAggregationIndex = (int)SsbAggregationMethod.Percentile75;
+        SdrSsbTemporalFrequencyToleranceHz = 200;
+        SdrSsbTemporalMinimumConfirmations = 3;
+        SdrSsbTemporalMinimumConfidence = 0.65;
     }
 
     internal void ResetSsbDetectorSettings()
@@ -2002,6 +2066,7 @@ public partial class MainViewModel : ViewModelBase
         SdrSsbDirectionalTrackingStrength = 50;
         SdrSsbMinimumSeparationHz = 0;
         SdrSsbDiagnosticViewIndex = (int)SsbDiagnosticView.MatchScore;
+        ResetSsbTemporalSettings();
     }
 
     private void SaveSdrSpectrumSettings()
@@ -2029,6 +2094,7 @@ public partial class MainViewModel : ViewModelBase
             SsbExperimentalSensitivityEnabled = SdrSsbExperimentalSensitivityEnabled,
             SsbLevelExponent = SdrSsbLevelExponent,
             SsbMinimumMatchScore = SdrSsbMinimumMatchScore,
+            SsbTemporal = GetSsbTemporalOptions(),
             SsbDetectionSensitivity = SdrSsbDetectionSensitivity,
             SsbAggregation = (SsbAggregationMethod)SdrSsbAggregationIndex,
             SsbHistorySeconds = SdrSsbHistorySeconds,
@@ -2061,6 +2127,17 @@ public partial class MainViewModel : ViewModelBase
             Trace.TraceError($"Unable to save SDR spectrum settings: {exception}");
         }
     }
+
+    private SsbTemporalOptions GetSsbTemporalOptions() => new(
+        (SsbTemporalMode)SdrSsbTemporalModeIndex,
+        SdrSsbTemporalHistorySeconds,
+        SdrSsbTemporalWindowMilliseconds,
+        SdrSsbTemporalOverlapPercent,
+        SdrSsbTemporalSampleRateHz,
+        (SsbAggregationMethod)SdrSsbTemporalAggregationIndex,
+        SdrSsbTemporalFrequencyToleranceHz,
+        SdrSsbTemporalMinimumConfirmations,
+        SdrSsbTemporalMinimumConfidence);
 
     partial void OnSpectrumGainModeChanged(SpectrumGainMode value)
     {

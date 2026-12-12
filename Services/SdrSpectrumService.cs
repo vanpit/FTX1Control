@@ -50,6 +50,7 @@ internal sealed record SdrSpectrumSettings(
     public bool SsbExperimentalSensitivityEnabled { get; init; }
     public double SsbLevelExponent { get; init; } = 1;
     public double SsbMinimumMatchScore { get; init; } = 0.18;
+    public SsbTemporalOptions SsbTemporal { get; init; } = new();
 }
 
 internal sealed class SdrSpectrumSettingsStore
@@ -119,7 +120,8 @@ internal sealed class SdrSpectrumSettingsStore
         && double.IsFinite(settings.SsbLevelExponent) && settings.SsbLevelExponent is >= 0.25 and <= 1
         && Math.Abs(settings.SsbLevelExponent * 20 - Math.Round(settings.SsbLevelExponent * 20)) <= 1e-8
         && double.IsFinite(settings.SsbMinimumMatchScore) && settings.SsbMinimumMatchScore is >= 0.05 and <= 0.22
-        && Math.Abs(settings.SsbMinimumMatchScore * 100 - Math.Round(settings.SsbMinimumMatchScore * 100)) <= 1e-8;
+        && Math.Abs(settings.SsbMinimumMatchScore * 100 - Math.Round(settings.SsbMinimumMatchScore * 100)) <= 1e-8
+        && SsbSignalDetector.IsValidTemporalOptions(settings.SsbTemporal);
 }
 
 internal sealed class SdrSpectrumService : IDisposable

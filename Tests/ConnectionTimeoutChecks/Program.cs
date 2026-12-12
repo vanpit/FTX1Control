@@ -611,7 +611,10 @@ if (args.Contains("--ssb-chart-only"))
             ContextualCandidates = true, ContextualAccepted = true,
             LevelScore = true, EffectiveLevelScore = true, ShapeConfidence = true, OnsetScore = true,
             OccupiedScore = true, AsymmetryScore = true, TrendScore = true, ReturnScore = true,
-            BaselineMatchScore = true
+            BaselineMatchScore = true, TemporalScore = true, TemporalPeakScore = true,
+            TemporalConfidence = true, TemporalFrequencyStability = true, TemporalMatchScore = true,
+            TemporalConfirmations = true, TemporalCandidates = true, TemporalRejected = true,
+            TemporalAccepted = true, TemporalDetections = true
         };
         window.Height = 150;
         window.UpdateLayout();
@@ -762,6 +765,171 @@ if (args.Contains("--ssb-chart-only"))
             }
         }
         finally { ((IDisposable)service).Dispose(); }
+
+        var temporalStatusType = assembly.GetType("FTX1Control.Services.SsbCandidateStatus")!;
+        var modeType = assembly.GetType("FTX1Control.Services.SsbMode")!;
+        var regionType = assembly.GetType("FTX1Control.Services.SsbAnalysisRegion")!;
+        object TemporalCandidate(double edgeHz, string status, double score, bool detection,
+            IReadOnlyDictionary<string, double> components)
+        {
+            var candidate = Activator.CreateInstance(sourceCandidates[selectedIndex].GetType(),
+                new object[]
+                {
+                    edgeHz, Enum.Parse(modeType, "Usb"), score, components,
+                        Array.CreateInstance(assembly.GetType("FTX1Control.Services.SsbDiagnosticMeasurement")!, 0),
+                        Array.CreateInstance(regionType, 0)
+                })!;
+            candidate.GetType().GetProperty("IsTemporal")!.SetValue(candidate, true);
+            candidate.GetType().GetProperty("Status")!.SetValue(candidate, Enum.Parse(temporalStatusType, status));
+            candidate.GetType().GetProperty("Reason")!.SetValue(candidate, "HeadlessTemporalRender");
+            return candidate;
+        }
+        var temporalMetrics = new Dictionary<string, double>
+        {
+            ["TemporalScore"] = 0.72, ["TemporalPeakScore"] = 0.91, ["TemporalConfidence"] = 0.81,
+            ["TemporalFrequencyStability"] = 0.95, ["TemporalMatchScore"] = 0.75,
+            ["IndependentConfirmations"] = 4, ["TemporalDetection"] = 1,
+            ["ObservationCount"] = 7, ["EstimatedCarrierHz"] = 14_203_000
+        };
+        var temporalAccepted = TemporalCandidate(14_203_000, "TemporalAccepted", 0.75, true, temporalMetrics);
+        var temporalRejected = TemporalCandidate(14_204_500, "TemporalRejected", 0.3, false,
+            new Dictionary<string, double>
+            {
+                ["TemporalScore"] = double.NaN, ["TemporalConfidence"] = 0.2,
+                ["IndependentConfirmations"] = 2, ["TemporalDetection"] = 0, ["ObservationCount"] = 3
+            });
+        var temporalProfile = cloneMethod.Invoke(richProfile, null)!;
+        var temporalCurveMethod = graphType.GetMethod("TemporalCurve", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var temporalSamples = Array.CreateInstance(sourceCandidates[selectedIndex].GetType(), 8);
+        var temporalSampleValues = new[]
+        {
+            temporalAccepted,
+            TemporalCandidate(14_197_000, "TemporalPotential", 0.4, false,
+                new Dictionary<string, double> { ["ObservationCount"] = 1, ["TemporalScore"] = 0.4 }),
+            TemporalCandidate(14_199_000, "TemporalPotential", 0.3, false,
+                new Dictionary<string, double> { ["ObservationCount"] = 1, ["TemporalScore"] = 0.3 }),
+            TemporalCandidate(14_199_000, "TemporalPotential", 0.7, false,
+                new Dictionary<string, double> { ["ObservationCount"] = 2, ["TemporalScore"] = 0.7 }),
+            TemporalCandidate(14_201_000, "TemporalPotential", 0.5, false,
+                new Dictionary<string, double> { ["ObservationCount"] = 1 }),
+            TemporalCandidate(14_200_000, "TemporalPotential", 0.5, false,
+                new Dictionary<string, double> { ["ObservationCount"] = 0, ["TemporalScore"] = 0.5 }),
+            TemporalCandidate(14_202_000, "TemporalPotential", 0.5, false,
+                new Dictionary<string, double> { ["ObservationCount"] = 1, ["TemporalScore"] = double.PositiveInfinity }),
+            TemporalCandidate(14_201_000, "TemporalPotential", 0.5, false,
+                new Dictionary<string, double> { ["ObservationCount"] = 1, ["TemporalScore"] = 0.6 })
+        };
+        for (var i = 0; i < temporalSampleValues.Length; i++)
+            temporalSamples.SetValue(temporalSampleValues[i], i);
+        var temporalCurve = ((IEnumerable<(double Frequency, double Value)>)temporalCurveMethod.Invoke(null,
+            new object[] { temporalSamples, "TemporalScore", (Func<double, double>)(v => v) })!).ToArray();
+        Assert(temporalCurve.Length == 5 && temporalCurve[0].Frequency == 14_197_000
+            && temporalCurve[1].Frequency == 14_199_000 && Math.Abs(temporalCurve[1].Value - 0.5) < 0.0001
+            && temporalCurve[2].Frequency == 14_201_000 && double.IsNaN(temporalCurve[2].Value)
+            && temporalCurve[3].Frequency == 14_202_000 && double.IsNaN(temporalCurve[3].Value)
+            && temporalCurve[4].Frequency == 14_203_000,
+            "Temporal curve did not sort and aggregate groups or preserve missing values.");
+        profileType.GetProperty("TemporalCandidates")!.SetValue(temporalProfile, temporalSamples);
+        window.Height = 150;
+        window.UpdateLayout();
+        UpdateProfile(temporalProfile);
+        Layers(noCurves);
+        var noTemporalPixels = RenderPixels();
+        Layers(noCurves with { TemporalScore = true });
+        var scorePixels = RenderPixels();
+        Assert(!noTemporalPixels.SequenceEqual(scorePixels), "Temporal score samples did not render.");
+        var width = (int)Math.Round(control.Bounds.Width);
+        var gapX = (int)Math.Round(8 + (control.Bounds.Width - 16) * 0.5);
+        var gapY = (int)Math.Round((1 - 0.5) * (control.Bounds.Height - 1));
+        for (var y = gapY - 2; y <= gapY + 2; y++)
+            for (var x = gapX - 2; x <= gapX + 2; x++)
+            {
+                var pixel = (y * width + x) * 4;
+                Assert(noTemporalPixels.AsSpan(pixel, 4).SequenceEqual(scorePixels.AsSpan(pixel, 4)),
+                    "Temporal groups were connected through a frequency with no observations.");
+            }
+        foreach (var layer in new[]
+        {
+            noCurves with { TemporalPeakScore = true }, noCurves with { TemporalConfidence = true },
+            noCurves with { TemporalFrequencyStability = true }, noCurves with { TemporalMatchScore = true },
+            noCurves with { TemporalConfirmations = true }
+        })
+        {
+            Layers(layer);
+            Assert(!noTemporalPixels.SequenceEqual(RenderPixels()), "An independent temporal metric layer did not render.");
+        }
+        var noEvidenceProfile = cloneMethod.Invoke(richProfile, null)!;
+        var noEvidence = Array.CreateInstance(sourceCandidates[selectedIndex].GetType(), 1);
+        noEvidence.SetValue(temporalSampleValues[5], 0);
+        profileType.GetProperty("TemporalCandidates")!.SetValue(noEvidenceProfile, noEvidence);
+        UpdateProfile(noEvidenceProfile);
+        Layers(noCurves with { TemporalCandidates = true, TemporalAccepted = true,
+            TemporalRejected = true, TemporalDetections = true });
+        Assert(noTemporalPixels.SequenceEqual(RenderPixels()), "A marker was drawn without temporal observations.");
+        UpdateProfile(temporalProfile);
+        profileType.GetProperty("TemporalCandidates")!.SetValue(temporalProfile,
+            Array.CreateInstance(sourceCandidates[selectedIndex].GetType(), 2));
+        ((Array)profileType.GetProperty("TemporalCandidates")!.GetValue(temporalProfile)!)
+            .SetValue(temporalAccepted, 0);
+        ((Array)profileType.GetProperty("TemporalCandidates")!.GetValue(temporalProfile)!)
+            .SetValue(temporalRejected, 1);
+        window.Height = 150;
+        window.UpdateLayout();
+        Layers(allLayers);
+        UpdateProfile(temporalProfile);
+        using (var temporalFrame = window.CaptureRenderedFrame())
+            Assert(temporalFrame is not null,
+                "All temporal diagnostic layers failed to render incomplete candidate data.");
+        var temporalX = (int)Math.Round(8 + (control.Bounds.Width - 16)
+            * (0.5 + (14_203_000 - 14_200_000d) / 10_000));
+        var temporalY = (int)Math.Round((1 - 0.75) * (control.Bounds.Height - 30 - 1));
+        var pixelWidth = (int)Math.Round(control.Bounds.Width);
+        var temporalPixels = RenderPixels();
+        bool HasTemporalMarker() =>
+            Enumerable.Range(Math.Max(0, temporalY - 5), Math.Min(11, temporalPixels.Length / 4))
+                .Any(y => Enumerable.Range(Math.Max(0, temporalX - 5), 11).Any(x =>
+                {
+                    var index = y * pixelWidth * 4 + x * 4;
+                    return index + 2 < temporalPixels.Length
+                        && temporalPixels[index + 2] > 200 && temporalPixels[index + 1] < 150
+                        && temporalPixels[index] > 120;
+                }));
+        Assert(HasTemporalMarker(), "The accepted temporal candidate marker is missing from the rendered chart.");
+        var temporalHover = new Point(temporalX, temporalY);
+        Move(temporalHover);
+        var temporalTip = TooltipText() ?? "";
+        Assert(temporalTip.Contains("Candidate source: temporal")
+            || temporalTip.Contains("Źródło kandydata: czasowe"),
+            $"Temporal candidates did not expose a distinct tooltip: {temporalTip}");
+        Assert(temporalTip.Contains("Independent confirmations")
+            || temporalTip.Contains("Niezależne potwierdzenia"),
+            "Temporal candidate tooltip omitted independent confirmation count.");
+        Assert(temporalTip.Contains(4d.ToString("F2")),
+            "Temporal candidate tooltip did not show the actual confirmation count.");
+        Layers(allLayers with { TemporalScore = false, TemporalDetections = false });
+        UpdateProfile(temporalProfile);
+        using (var disabledTemporalFrame = window.CaptureRenderedFrame())
+            Assert(disabledTemporalFrame is not null, "Disabling temporal layers during updates broke rendering.");
+        Layers(allLayers);
+        UpdateProfile(temporalProfile);
+        Assert((bool)graphType.GetMethod("Freeze", PrivateInstance)!.Invoke(control, null)!,
+            "Temporal diagnostics could not be frozen.");
+        var frozenTemporalY = (int)Math.Round((1 - 0.75) * (control.Bounds.Height - 65 - 30 - 1));
+        Move(new Point(temporalX, frozenTemporalY));
+        Assert((TooltipText() ?? "").Contains("Independent confirmations")
+            || (TooltipText() ?? "").Contains("Niezależne potwierdzenia"),
+            $"Freezing diagnostics lost the temporal candidate tooltip: {TooltipText() ?? "<null>"}; "
+            + $"hover={Hovered()?.GetType().GetProperty("EdgeHz")?.GetValue(Hovered())}; "
+            + $"position={temporalX},{frozenTemporalY}; bounds={control.Bounds}");
+        UpdateProfile(richProfile);
+        Assert((TooltipText() ?? "").Contains("Independent confirmations")
+            || (TooltipText() ?? "").Contains("Niezależne potwierdzenia"),
+            "Live input replaced the frozen temporal candidate.");
+        graphType.GetMethod("Resume", PrivateInstance)!.Invoke(control, null);
+        UpdateProfile(temporalProfile);
+        using (var resumedTemporalFrame = window.CaptureRenderedFrame())
+            Assert(resumedTemporalFrame is not null, "Resuming temporal diagnostics failed to render.");
+
         Console.WriteLine("SSB chart rendering, OSD interaction policy/styles, hover, live tooltip continuity, disappearance, independent layers and freeze/resume checks passed.");
     }
     finally { window.Close(); }
@@ -8177,6 +8345,8 @@ if (args.Contains("--sdr-settings-only"))
         && !(bool)oldSettings.GetType().GetProperty("SsbExperimentalSensitivityEnabled")!.GetValue(oldSettings)!
         && (double)oldSettings.GetType().GetProperty("SsbLevelExponent")!.GetValue(oldSettings)! == 1
         && (double)oldSettings.GetType().GetProperty("SsbMinimumMatchScore")!.GetValue(oldSettings)! == 0.18
+        && oldSettings.GetType().GetProperty("SsbTemporal")!.GetValue(oldSettings)!.GetType()
+            .GetProperty("Mode")!.GetValue(oldSettings.GetType().GetProperty("SsbTemporal")!.GetValue(oldSettings))!.ToString() == "Disabled"
         && oldSettings.GetType().GetProperty("SsbAggregation")!.GetValue(oldSettings)!.ToString() == "Percentile75"
         && (double)oldSettings.GetType().GetProperty("SsbHistorySeconds")!.GetValue(oldSettings)! == 3
         && (double)oldSettings.GetType().GetProperty("SsbHoldSeconds")!.GetValue(oldSettings)! == 5
@@ -8256,6 +8426,14 @@ if (args.Contains("--sdr-settings-only"))
             Assert(Equals(GetSdrView().FindControl<CheckBox>("SdrSsbExperimentalSensitivityCheckBox")!.Content,
                 languageIndex == 0 ? "Włącz eksperymentalną regulację czułości" : "Enable experimental sensitivity tuning"),
                 "The experimental sensitivity setting is not localized.");
+            Assert(GetSdrView().GetVisualDescendants().OfType<TextBlock>()
+                    .Any(text => text.Text == (languageIndex == 0
+                        ? "Eksperymentalna analiza czasowo-częstotliwościowa"
+                        : "Experimental time-frequency analysis"))
+                && Equals(((ComboBoxItem)GetSdrView().FindControl<ComboBox>("SdrSsbTemporalModeInput")!
+                    .Items[0]!).Content,
+                    languageIndex == 0 ? "Wyłączona" : "Disabled"),
+                "The temporal-analysis section or mode choices are not localized.");
             Assert(GetSdrView().FindControl<TextBlock>("SdrSsbDirectionalTrackingStrengthLabel")!.Text
                 == (languageIndex == 0 ? "Siła stabilizacji kierunkowej" : "Directional Tracking Strength"),
                 "The directional tracking strength setting is not localized.");
@@ -8281,6 +8459,15 @@ if (args.Contains("--sdr-settings-only"))
         var sensitivityEnabled = sdr.FindControl<CheckBox>("SdrSsbExperimentalSensitivityCheckBox")!;
         var levelExponent = sdr.FindControl<Slider>("SdrSsbLevelExponentInput")!;
         var minimumMatchScore = sdr.FindControl<Slider>("SdrSsbMinimumMatchScoreInput")!;
+        var temporalMode = sdr.FindControl<ComboBox>("SdrSsbTemporalModeInput")!;
+        var temporalHistory = sdr.FindControl<NumericUpDown>("SdrSsbTemporalHistoryInput")!;
+        var temporalWindow = sdr.FindControl<NumericUpDown>("SdrSsbTemporalWindowInput")!;
+        var temporalOverlap = sdr.FindControl<NumericUpDown>("SdrSsbTemporalOverlapInput")!;
+        var temporalSampleRate = sdr.FindControl<NumericUpDown>("SdrSsbTemporalSampleRateInput")!;
+        var temporalAggregation = sdr.FindControl<ComboBox>("SdrSsbTemporalAggregationInput")!;
+        var temporalTolerance = sdr.FindControl<NumericUpDown>("SdrSsbTemporalFrequencyToleranceInput")!;
+        var temporalConfirmations = sdr.FindControl<NumericUpDown>("SdrSsbTemporalConfirmationsInput")!;
+        var temporalConfidence = sdr.FindControl<NumericUpDown>("SdrSsbTemporalConfidenceInput")!;
         Assert(!sensitivityEnabled.IsChecked.GetValueOrDefault()
             && levelExponent.Minimum == 0.25 && levelExponent.Maximum == 1 && levelExponent.TickFrequency == 0.05
             && levelExponent.IsSnapToTickEnabled && levelExponent.Value == 1
@@ -8292,6 +8479,15 @@ if (args.Contains("--sdr-settings-only"))
         sensitivityEnabled.IsChecked = true;
         levelExponent.Value = 0.75;
         minimumMatchScore.Value = 0.12;
+        temporalMode.SelectedIndex = 2;
+        temporalHistory.Value = 6.5m;
+        temporalWindow.Value = 750m;
+        temporalOverlap.Value = 25m;
+        temporalSampleRate.Value = 15m;
+        temporalAggregation.SelectedIndex = 4;
+        temporalTolerance.Value = 300m;
+        temporalConfirmations.Value = 4m;
+        temporalConfidence.Value = 0.75m;
         sdr.FindControl<ComboBox>("SdrSsbMinimumSeparationInput")!.SelectedIndex = 3;
         sdr.FindControl<CheckBox>("SdrSsbSuppressionEnabledCheckBox")!.IsChecked = false;
         var strengthInput = sdr.FindControl<Slider>("SdrSsbDirectionalTrackingStrengthInput")!;
@@ -8318,6 +8514,12 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrSsbDetectionEnabled && model.SdrSsbDetectionSensitivity == 72
             && model.SdrSsbExperimentalSensitivityEnabled && model.SdrSsbLevelExponent == 0.75
             && model.SdrSsbMinimumMatchScore == 0.12
+            && model.SdrSsbTemporalModeIndex == 2 && model.SdrSsbTemporalHistorySeconds == 6.5
+            && model.SdrSsbTemporalWindowMilliseconds == 750 && model.SdrSsbTemporalOverlapPercent == 25
+            && model.SdrSsbTemporalSampleRateHz == 15 && model.SdrSsbTemporalAggregationIndex == 4
+            && model.SdrSsbTemporalFrequencyToleranceHz == 300
+            && model.SdrSsbTemporalMinimumConfirmations == 4
+            && model.SdrSsbTemporalMinimumConfidence == 0.75
             && Math.Abs(model.SdrSsbEffectiveBasicMatchScoreThreshold - 0.148) < 1e-12
             && Math.Abs(model.SdrSsbEffectiveContextualMatchScoreThreshold - 0.22) < 1e-12
             && model.SdrSsbAggregationIndex == 4 && model.SdrSsbHistorySeconds == 1.5
@@ -8359,6 +8561,9 @@ if (args.Contains("--sdr-settings-only"))
                     && saved.RootElement.GetProperty("SsbExperimentalSensitivityEnabled").GetBoolean()
                     && saved.RootElement.GetProperty("SsbLevelExponent").GetDouble() == 0.75
                     && saved.RootElement.GetProperty("SsbMinimumMatchScore").GetDouble() == 0.12
+                    && saved.RootElement.GetProperty("SsbTemporal").GetProperty("Mode").GetInt32() == 2
+                    && saved.RootElement.GetProperty("SsbTemporal").GetProperty("HistorySeconds").GetDouble() == 6.5
+                    && saved.RootElement.GetProperty("SsbTemporal").GetProperty("WindowMilliseconds").GetInt32() == 750
                 && saved.RootElement.GetProperty("SsbAggregation").GetInt32() == 4
                 && saved.RootElement.GetProperty("SsbHistorySeconds").GetDouble() == 1.5
                 && saved.RootElement.GetProperty("SsbHoldSeconds").GetDouble() == 12
@@ -8395,6 +8600,22 @@ if (args.Contains("--sdr-settings-only"))
                         && (double)runtimeOptions.GetType().GetProperty("MinimumMatchScore")!.GetValue(runtimeOptions)! == 0.12,
                         "A live sensitivity option was not propagated to the worker or recorder.");
             }
+            foreach (var temporalModeIndex in new[] { 1, 0, 2 })
+            {
+                model.SdrSsbTemporalModeIndex = temporalModeIndex;
+                var options = worker.GetType().GetField("_options", PrivateInstance)!.GetValue(worker)!;
+                var radio = recorder.GetType().GetField("_radio", PrivateInstance)!.GetValue(recorder)!;
+                var recordedOptions = radio.GetType().GetProperty("Options")!.GetValue(radio)!;
+                foreach (var runtimeOptions in new[] { options, recordedOptions })
+                {
+                    var temporal = runtimeOptions.GetType().GetProperty("Temporal")!.GetValue(runtimeOptions)!;
+                    Assert(temporal.GetType().GetProperty("Mode")!.GetValue(temporal)!.ToString()
+                            == (temporalModeIndex == 0 ? "Disabled"
+                                : temporalModeIndex == 1 ? "DiagnosticsOnly" : "AdditionalDetections")
+                        && (double)temporal.GetType().GetProperty("HistorySeconds")!.GetValue(temporal)! == 6.5,
+                        "A live temporal mode or configuration was not propagated to the worker and recorder.");
+                }
+            }
         }
         finally { ((IDisposable)encoderService).Dispose(); }
         var loadedSettings = storeType.GetMethod("Load")!.Invoke(store, null)!;
@@ -8403,6 +8624,11 @@ if (args.Contains("--sdr-settings-only"))
             && (bool)loadedSettings.GetType().GetProperty("SsbExperimentalSensitivityEnabled")!.GetValue(loadedSettings)!
             && (double)loadedSettings.GetType().GetProperty("SsbLevelExponent")!.GetValue(loadedSettings)! == 0.75
             && (double)loadedSettings.GetType().GetProperty("SsbMinimumMatchScore")!.GetValue(loadedSettings)! == 0.12
+            && loadedSettings.GetType().GetProperty("SsbTemporal")!.GetValue(loadedSettings)!.GetType()
+                .GetProperty("Mode")!.GetValue(loadedSettings.GetType().GetProperty("SsbTemporal")!.GetValue(loadedSettings))!.ToString()
+                    == "AdditionalDetections"
+            && (double)loadedSettings.GetType().GetProperty("SsbTemporal")!.GetValue(loadedSettings)!.GetType()
+                .GetProperty("HistorySeconds")!.GetValue(loadedSettings.GetType().GetProperty("SsbTemporal")!.GetValue(loadedSettings))! == 6.5
             && loadedSettings.GetType().GetProperty("SsbAggregation")!.GetValue(loadedSettings)!.ToString() == "Percentile90"
             && (double)loadedSettings.GetType().GetProperty("SsbHistorySeconds")!.GetValue(loadedSettings)! == 1.5
             && (double)loadedSettings.GetType().GetProperty("SsbHoldSeconds")!.GetValue(loadedSettings)! == 12
@@ -8445,6 +8671,19 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrSsbHoldSeconds == 5 && model.SdrSsbAggregationIndex == 2
             && model.SdrSsbDetectionSensitivity == 50,
             "The detector restore-defaults button did not reset its experimental parameters.");
+        temporalMode.SelectedIndex = 2;
+        temporalHistory.Value = 7m;
+        model.SdrSsbLevelExponent = 0.5;
+        sdr.FindControl<Button>("SdrSsbTemporalRestoreDefaultsButton")!
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.SdrSsbTemporalModeIndex == 0 && model.SdrSsbTemporalHistorySeconds == 5
+            && model.SdrSsbTemporalWindowMilliseconds == 500 && model.SdrSsbTemporalOverlapPercent == 50
+            && model.SdrSsbTemporalSampleRateHz == 20 && model.SdrSsbTemporalAggregationIndex == 2
+            && model.SdrSsbTemporalFrequencyToleranceHz == 200
+            && model.SdrSsbTemporalMinimumConfirmations == 3 && model.SdrSsbTemporalMinimumConfidence == 0.65
+            && model.SdrSsbLevelExponent == 0.5,
+            "The temporal-analysis reset did not restore its own defaults independently.");
         model.SdrLastHideReason = "SDR settings regression";
         Dispatcher.UIThread.RunJobs();
         Assert(sdr.GetVisualDescendants().OfType<TextBlock>()

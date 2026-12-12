@@ -55,4 +55,14 @@ public sealed class SsbDiagnosticLayersViewModel : ObservableObject
     public bool TrendScore { get => Layers.TrendScore; set => Set(Layers with { TrendScore = value }); }
     public bool ReturnScore { get => Layers.ReturnScore; set => Set(Layers with { ReturnScore = value }); }
     public bool BaselineMatchScore { get => Layers.BaselineMatchScore; set => Set(Layers with { BaselineMatchScore = value }); }
+    public bool TemporalScore { get => Layers.TemporalScore; set => Set(Layers with { TemporalScore = value }); }
+    public bool TemporalPeakScore { get => Layers.TemporalPeakScore; set => Set(Layers with { TemporalPeakScore = value }); }
+    public bool TemporalConfidence { get => Layers.TemporalConfidence; set => Set(Layers with { TemporalConfidence = value }); }
+    public bool TemporalFrequencyStability { get => Layers.TemporalFrequencyStability; set => Set(Layers with { TemporalFrequencyStability = value }); }
+    public bool TemporalMatchScore { get => Layers.TemporalMatchScore; set => Set(Layers with { TemporalMatchScore = value }); }
+    public bool TemporalConfirmations { get => Layers.TemporalConfirmations; set => Set(Layers with { TemporalConfirmations = value }); }
+    public bool TemporalCandidates { get => Layers.TemporalCandidates; set => Set(Layers with { TemporalCandidates = value }); }
+    public bool TemporalRejected { get => Layers.TemporalRejected; set => Set(Layers with { TemporalRejected = value }); }
+    public bool TemporalAccepted { get => Layers.TemporalAccepted; set => Set(Layers with { TemporalAccepted = value }); }
+    public bool TemporalDetections { get => Layers.TemporalDetections; set => Set(Layers with { TemporalDetections = value }); }
 }

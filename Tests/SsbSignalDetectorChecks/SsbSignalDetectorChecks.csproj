@@ -10,5 +10,6 @@
     <Compile Include="..\..\Services\SsbDiagnostics.cs" Link="SsbDiagnostics.cs" />
     <Compile Include="..\..\Services\SsbDetectionWorker.cs" Link="SsbDetectionWorker.cs" />
     <Compile Include="..\..\Services\SsbSpectrumRecorder.cs" Link="SsbSpectrumRecorder.cs" />
+    <Compile Include="..\..\Services\SsbTemporalAnalyzer.cs" Link="SsbTemporalAnalyzer.cs" />
   </ItemGroup>
 </Project>

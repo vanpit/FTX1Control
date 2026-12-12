@@ -10,6 +10,7 @@ internal sealed class SsbDetectionWorker : IDisposable
 {
     private readonly object _gate = new();
     private readonly SsbSignalDetector _detector = new();
+    private readonly SsbTemporalAnalyzer _temporalAnalyzer = new();
     private FtxSpectrumFrame? _pending;
     private IReadOnlyList<SsbDetection> _snapshot = Array.Empty<SsbDetection>();
     private SsbDiagnosticProfile? _profile;
@@ -64,6 +65,7 @@ internal sealed class SsbDetectionWorker : IDisposable
                 _hasFreshAnalysis = false;
                 _faulted = false;
             }
+            UpdateTemporalConfiguration();
         }
     }
 
@@ -82,6 +84,7 @@ internal sealed class SsbDetectionWorker : IDisposable
                 _detector.ConfigureOutput(options, strengthOnly ? null : DateTime.UtcNow);
                 if (_workerGeneration == _generation)
                     _snapshot = _detector.GetSnapshot();
+                UpdateTemporalConfiguration();
             }
             if (_diagnostics != diagnostics)
             {
@@ -101,6 +104,7 @@ internal sealed class SsbDetectionWorker : IDisposable
             if (!frame.FrequencyTrusted)
             {
                 _pending = null;
+                _temporalAnalyzer.Observe(frame, DateTime.UtcNow, _transmitting);
                 return;
             }
             var geometry = (frame.StreamId, frame.SampleRateHz, frame.FftSize, frame.SpectrumData.Length);
@@ -115,6 +119,7 @@ internal sealed class SsbDetectionWorker : IDisposable
                 _hasFreshAnalysis = false;
             }
             _lastFrameTimestamp = now;
+            _temporalAnalyzer.Observe(frame, DateTime.UtcNow, _transmitting);
             _pending = frame;
             if (_running)
                 return;
@@ -261,12 +266,44 @@ internal sealed class SsbDetectionWorker : IDisposable
                 _workerGeneration = generation;
             }
             var analyzed = _detector.Process(frame, mode, sensitivity, DateTime.UtcNow, options, diagnostics);
-            _snapshot = _detector.GetSnapshot();
-            _profile = _diagnostics && diagnostics ? _detector.GetProfile() : null;
+            var baseDetections = _detector.GetSnapshot();
+            _temporalAnalyzer.UpdateBaseDetections(baseDetections);
+            _temporalAnalyzer.ProcessReadyWindows();
+            var temporalDetections = _temporalAnalyzer.GetDetections();
+            _snapshot = temporalDetections.Count == 0
+                ? baseDetections
+                : Array.AsReadOnly(baseDetections.Concat(temporalDetections).ToArray());
+            _profile = _diagnostics && diagnostics ? MergeTemporalDiagnostics(_detector.GetProfile()) : null;
             if (analyzed)
                 _hasFreshAnalysis = true;
         }
     }
+
+    private SsbDiagnosticProfile? MergeTemporalDiagnostics(SsbDiagnosticProfile? profile)
+    {
+        var temporal = _temporalAnalyzer.GetDiagnosticsSnapshot();
+        if (profile is null)
+            return null;
+        var snapshot = profile.Snapshot is { } source
+            ? source with
+            {
+                TemporalOptions = temporal.Options,
+                TemporalHistory = temporal.History,
+                TemporalCandidates = temporal.Candidates,
+                TemporalStatistics = temporal
+            }
+            : null;
+        return profile with
+        {
+            TemporalCandidates = temporal.Candidates,
+            Snapshot = snapshot
+        };
+    }
+
+    private void UpdateTemporalConfiguration() =>
+        _temporalAnalyzer.Configure(_options.Temporal,
+            _enabled && !_transmitting && _options.Temporal.Mode != SsbTemporalMode.Disabled,
+            _mode, _options, _sensitivity, _timeoutMilliseconds);
 
     public void Dispose()
     {

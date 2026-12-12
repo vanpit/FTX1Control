@@ -83,6 +83,71 @@
                         Content="{DynamicResource SsbExperimentalSensitivityRestoreDefaults}"
                         Click="OnRestoreSsbExperimentalSensitivityDefaults" />
             </StackPanel>
+            <StackPanel Spacing="6">
+                <TextBlock Text="{DynamicResource SsbTemporalSection}" Classes="section-title" />
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SsbTemporalMode}" VerticalAlignment="Center" />
+                    <ComboBox x:Name="SdrSsbTemporalModeInput" Grid.Column="1"
+                              SelectedIndex="{Binding SdrSsbTemporalModeIndex, Mode=TwoWay}">
+                        <ComboBoxItem Content="{DynamicResource SsbTemporalDisabled}" />
+                        <ComboBoxItem Content="{DynamicResource SsbTemporalDiagnosticsOnly}" />
+                        <ComboBoxItem Content="{DynamicResource SsbTemporalAdditionalDetections}" />
+                    </ComboBox>
+                </Grid>
+                <StackPanel Spacing="4" IsEnabled="{Binding SdrSsbTemporalEnabled}">
+                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                        <TextBlock Text="{DynamicResource SsbTemporalHistory}" VerticalAlignment="Center" />
+                        <NumericUpDown x:Name="SdrSsbTemporalHistoryInput" Grid.Column="1" Minimum="1" Maximum="10" Increment="0.5"
+                                       FormatString="0.0" Value="{Binding SdrSsbTemporalHistorySeconds, Mode=TwoWay}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                        <TextBlock Text="{DynamicResource SsbTemporalWindow}" VerticalAlignment="Center" />
+                        <NumericUpDown x:Name="SdrSsbTemporalWindowInput" Grid.Column="1" Minimum="250" Maximum="1000" Increment="250"
+                                       FormatString="0" Value="{Binding SdrSsbTemporalWindowMilliseconds, Mode=TwoWay}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                        <TextBlock Text="{DynamicResource SsbTemporalOverlap}" VerticalAlignment="Center" />
+                        <NumericUpDown x:Name="SdrSsbTemporalOverlapInput" Grid.Column="1" Minimum="0" Maximum="90" Increment="25"
+                                       FormatString="0" Value="{Binding SdrSsbTemporalOverlapPercent, Mode=TwoWay}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                        <TextBlock Text="{DynamicResource SsbTemporalSampleRate}" VerticalAlignment="Center" />
+                        <NumericUpDown x:Name="SdrSsbTemporalSampleRateInput" Grid.Column="1" Minimum="5" Maximum="20" Increment="1"
+                                       FormatString="0" Value="{Binding SdrSsbTemporalSampleRateHz, Mode=TwoWay}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                        <TextBlock Text="{DynamicResource SsbTemporalAggregation}" VerticalAlignment="Center" />
+                        <ComboBox x:Name="SdrSsbTemporalAggregationInput" Grid.Column="1"
+                                  SelectedIndex="{Binding SdrSsbTemporalAggregationIndex, Mode=TwoWay}">
+                            <ComboBoxItem Content="{DynamicResource SsbMedian}" />
+                            <ComboBoxItem Content="P70" />
+                            <ComboBoxItem Content="P75" />
+                            <ComboBoxItem Content="P80" />
+                            <ComboBoxItem Content="P90" />
+                            <ComboBoxItem Content="{DynamicResource SsbMeanPower}" />
+                        </ComboBox>
+                    </Grid>
+                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                        <TextBlock Text="{DynamicResource SsbTemporalFrequencyTolerance}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <NumericUpDown x:Name="SdrSsbTemporalFrequencyToleranceInput" Grid.Column="1" Minimum="100" Maximum="500" Increment="50"
+                                       FormatString="0" Value="{Binding SdrSsbTemporalFrequencyToleranceHz, Mode=TwoWay}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                        <TextBlock Text="{DynamicResource SsbTemporalConfirmations}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <NumericUpDown x:Name="SdrSsbTemporalConfirmationsInput" Grid.Column="1" Minimum="2" Maximum="10" Increment="1"
+                                       FormatString="0" Value="{Binding SdrSsbTemporalMinimumConfirmations, Mode=TwoWay}" />
+                    </Grid>
+                    <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                        <TextBlock Text="{DynamicResource SsbTemporalConfidence}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                        <NumericUpDown x:Name="SdrSsbTemporalConfidenceInput" Grid.Column="1" Minimum="0.4" Maximum="0.95" Increment="0.05"
+                                       FormatString="0.00" Value="{Binding SdrSsbTemporalMinimumConfidence, Mode=TwoWay}" />
+                    </Grid>
+                </StackPanel>
+                <TextBlock Text="{DynamicResource SsbTemporalHint}" TextWrapping="Wrap" Classes="settings-hint" />
+                <Button x:Name="SdrSsbTemporalRestoreDefaultsButton"
+                        Content="{DynamicResource SsbTemporalRestoreDefaults}"
+                        Click="OnRestoreSsbTemporalDefaults" />
+            </StackPanel>
             <StackPanel Spacing="4">
                 <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                     <TextBlock Text="{DynamicResource SsbDetectionSensitivity}" VerticalAlignment="Center" />
@@ -247,6 +312,21 @@
                 <CheckBox Content="{DynamicResource SsbLayerTrendScore}" IsChecked="{Binding SdrSsbLayers.TrendScore, Mode=TwoWay}" />
                 <CheckBox Content="{DynamicResource SsbLayerReturnScore}" IsChecked="{Binding SdrSsbLayers.ReturnScore, Mode=TwoWay}" />
                 <CheckBox Content="{DynamicResource SsbLayerBaselineMatchScore}" IsChecked="{Binding SdrSsbLayers.BaselineMatchScore, Mode=TwoWay}" />
+            </WrapPanel>
+            <TextBlock Text="{DynamicResource SsbTemporalSection}" Classes="settings-hint" />
+            <WrapPanel>
+                <CheckBox Content="{DynamicResource SsbLayerTemporalScore}" IsChecked="{Binding SdrSsbLayers.TemporalScore, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerTemporalPeakScore}" IsChecked="{Binding SdrSsbLayers.TemporalPeakScore, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerTemporalConfidence}" IsChecked="{Binding SdrSsbLayers.TemporalConfidence, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerTemporalFrequencyStability}" IsChecked="{Binding SdrSsbLayers.TemporalFrequencyStability, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerTemporalMatchScore}" IsChecked="{Binding SdrSsbLayers.TemporalMatchScore, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerTemporalConfirmations}" IsChecked="{Binding SdrSsbLayers.TemporalConfirmations, Mode=TwoWay}" />
+            </WrapPanel>
+            <WrapPanel>
+                <CheckBox Content="{DynamicResource SsbLayerTemporalCandidates}" IsChecked="{Binding SdrSsbLayers.TemporalCandidates, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerTemporalRejected}" IsChecked="{Binding SdrSsbLayers.TemporalRejected, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerTemporalAccepted}" IsChecked="{Binding SdrSsbLayers.TemporalAccepted, Mode=TwoWay}" />
+                <CheckBox Content="{DynamicResource SsbLayerTemporalDetections}" IsChecked="{Binding SdrSsbLayers.TemporalDetections, Mode=TwoWay}" />
             </WrapPanel>
             <TextBlock Text="{DynamicResource SsbDiagnosticCandidates}" Classes="settings-hint" />
             <WrapPanel>
