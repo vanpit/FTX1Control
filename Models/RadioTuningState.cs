@@ -39,6 +39,12 @@ internal sealed class RadioTuningState
         get { lock (_sync) return _snapshot; }
     }
 
+    internal RadioTuningSnapshot? SnapshotForConnection(object connection)
+    {
+        lock (_sync)
+            return ReferenceEquals(_confirmationConnection, connection) ? _snapshot : null;
+    }
+
     internal int? MainFrequencyHz
     {
         get { lock (_sync) return _snapshot.MainFrequencyHz; }

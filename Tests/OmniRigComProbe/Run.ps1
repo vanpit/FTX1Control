@@ -212,6 +212,20 @@ try {
         -not $catFirst.WaitForExit(15000) -or $catFirst.ExitCode -ne 0) {
         throw 'First concurrent CAT client failed.'
     }
+    $catEventsFirst = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x86.exe') 'cat-events-first'
+    $processes += $catEventsFirst
+    if ((Read-ProbeLine $catEventsFirst) -ne 'READY CAT events') { throw 'First CAT event client did not start.' }
+    $catEventsSecond = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x64.exe') 'cat-events-second'
+    $processes += $catEventsSecond
+    if ((Read-ProbeLine $catEventsSecond) -ne 'PASS CAT concurrent events' -or
+        -not $catEventsSecond.WaitForExit(15000) -or $catEventsSecond.ExitCode -ne 0) {
+        throw 'Second concurrent CAT event client failed.'
+    }
+    $catEventsFirst.StandardInput.WriteLine('continue')
+    if ((Read-ProbeLine $catEventsFirst) -ne 'PASS CAT concurrent events' -or
+        -not $catEventsFirst.WaitForExit(15000) -or $catEventsFirst.ExitCode -ne 0) {
+        throw 'First concurrent CAT event client failed.'
+    }
     $catServer.StandardInput.WriteLine('stop')
     if (-not $catServer.WaitForExit(15000) -or $catServer.ExitCode -ne 0) {
         throw 'Simulated CAT host did not stop cleanly.'

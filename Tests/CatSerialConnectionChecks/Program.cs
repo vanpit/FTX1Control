@@ -7,6 +7,7 @@ using System.IO.Ports;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices.ComTypes;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -30,6 +31,83 @@ if (args.Contains("--isolated-cat-com-host"))
 {
     if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("The COM host requires Windows.");
     Environment.ExitCode = IsolatedCatComHost.Run();
+    return;
+}
+
+if (args.Contains("--radio-state-events-only"))
+{
+    using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
+    using var cat = new CatSerialConnection(diagnostics);
+    using var gate = new SemaphoreSlim(1, 1);
+    using var slowEntered = new ManualResetEventSlim();
+    using var releaseSlow = new ManualResetEventSlim();
+    var state = new RadioTuningState();
+    var session = new RadioSession(state, cat, gate, (_, _) => { });
+    session.Begin();
+    cat.Connect("COM1", 4800);
+    var port = SerialPort.Last;
+    state.IsConnected = true;
+    await port.Inject("RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;");
+    var slowServer = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+        OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+    var fastServer = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+        OmniRigRigProfile.MainReceiver, OmniRigRigProfile.SubReceiver);
+    var fullServer = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+        OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+    var eventId = typeof(IOmniRigXEvents).GUID;
+    slowServer.FindConnectionPoint(ref eventId, out IConnectionPoint slowPoint);
+    fastServer.FindConnectionPoint(ref eventId, out IConnectionPoint fastPoint);
+    fullServer.FindConnectionPoint(ref eventId, out IConnectionPoint fullPoint);
+    var slowCalls = 0;
+    var fastMasks = new int[2];
+    var fullMasks = new int[2];
+    var slowSink = new CatEventSink((_, _) =>
+    {
+        Interlocked.Increment(ref slowCalls);
+        slowEntered.Set();
+        if (!releaseSlow.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("Slow sink was not released.");
+    });
+    var fastSink = new CatEventSink((rig, mask) => Interlocked.Or(ref fastMasks[rig - 1], mask));
+    var fullSink = new CatEventSink((rig, mask) => Interlocked.Or(ref fullMasks[rig - 1], mask));
+    slowPoint.Advise(slowSink, out var slowCookie);
+    fastPoint.Advise(fastSink, out var fastCookie);
+    fullPoint.Advise(fullSink, out var fullCookie);
+    try
+    {
+        await port.Inject("FA014075000;");
+        Assert(slowEntered.Wait(TimeSpan.FromSeconds(5)), "The slow event sink was not entered.");
+        await port.Inject("FB007101000;" + string.Concat(Enumerable.Range(0, 200)
+            .Select(i => $"FA{14_076_000 + i:D9};")));
+        Assert(SpinWait.SpinUntil(() => (Volatile.Read(ref fastMasks[0]) & 6) == 6
+                && (Volatile.Read(ref fastMasks[1]) & 10) == 10, TimeSpan.FromSeconds(5)),
+            "A slow subscriber blocked another subscriber or receiver-profile events were wrong.");
+        Assert((Volatile.Read(ref fastMasks[0]) & 8) == 0 && (Volatile.Read(ref fastMasks[1]) & 4) == 0,
+            "Receiver profile events reported the other receiver's frequency.");
+        await port.Inject("MD03;MD14;FT1;ST1;TX1;");
+        var fullExpected = (int)(OmniRigRigParam.CwUpper | OmniRigRigParam.Fm
+            | OmniRigRigParam.VfoA | OmniRigRigParam.VfoB | OmniRigRigParam.SplitOn | OmniRigRigParam.Tx);
+        Assert(SpinWait.SpinUntil(() => (Volatile.Read(ref fullMasks[0]) & fullExpected) == fullExpected
+                && (Volatile.Read(ref fullMasks[1]) & fullExpected) == fullExpected
+                && (Volatile.Read(ref fastMasks[0]) & (int)OmniRigRigParam.CwUpper) != 0
+                && (Volatile.Read(ref fastMasks[1]) & (int)OmniRigRigParam.Fm) != 0, TimeSpan.FromSeconds(5)),
+            "Confirmed mode, routing or transmit changes did not produce the expected profile event masks.");
+        session.Cancel();
+        session.End();
+        releaseSlow.Set();
+        await Task.Delay(200);
+        Assert(Volatile.Read(ref slowCalls) == 1,
+            "Queued events from an ended session were delivered to a blocked subscriber.");
+    }
+    finally
+    {
+        releaseSlow.Set();
+        slowPoint.Unadvise(slowCookie);
+        fastPoint.Unadvise(fastCookie);
+        fullPoint.Unadvise(fullCookie);
+        session.Cancel();
+        session.End();
+    }
+    Console.WriteLine("Radio state event isolation checks passed.");
     return;
 }
 

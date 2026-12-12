@@ -20,6 +20,8 @@ public interface ITestCatRoot
     [DispId(6)] object MainRig { get; }
     [DispId(7)] object SubRig { get; }
     [DispId(8)] bool Connected { get; set; }
+    [DispId(9)] object OmniRig { get; }
+    [DispId(10)] object NewOmniRig { get; }
 }
 
 [ComVisible(true)]
@@ -43,7 +45,7 @@ public sealed class TestCatRoot : ITestCatRoot, IDisposable
         Frame = "RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;";
         var arbiter = new OmniRigCommandArbiter();
         var bridge = _session.CreateOmniRigBridge();
-        _server = new OmniRigComServer(arbiter, bridge,
+        _server = _session.CreateOmniRigServer(arbiter,
             OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
         _mainRig = new OmniRigComRig(1, arbiter, bridge, OmniRigRigProfile.MainReceiver);
         _subRig = new OmniRigComRig(2, arbiter, bridge, OmniRigRigProfile.SubReceiver);
@@ -51,6 +53,9 @@ public sealed class TestCatRoot : ITestCatRoot, IDisposable
 
     public object Rig1 => _server.Rig1;
     public object Rig2 => _server.Rig2;
+    public object OmniRig => _server;
+    public object NewOmniRig => _session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+        OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
     public string Frame { set => _port.Inject(value).GetAwaiter().GetResult(); }
     public int WriteCount => _port.Writes.Length;
     public string LastWrite => _port.Writes.LastOrDefault() ?? string.Empty;

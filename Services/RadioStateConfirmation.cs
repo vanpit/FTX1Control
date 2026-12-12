@@ -4,7 +4,8 @@ using FTX1Control.Models;
 
 namespace FTX1Control.Services;
 
-internal sealed class RadioStateConfirmation(RadioTuningState state, CatSerialConnection cat)
+internal sealed class RadioStateConfirmation(RadioTuningState state, CatSerialConnection cat,
+    OmniRigStateEvents? events = null)
 {
     private readonly object _sync = new();
     private object? _session;
@@ -41,6 +42,8 @@ internal sealed class RadioStateConfirmation(RadioTuningState state, CatSerialCo
 
     internal void ProcessFrame(object connection, string message)
     {
+        var before = state.SnapshotForConnection(connection);
+        if (before is null) return;
         if (CatSerialConnection.TryParseAutoTransmitState(message, out var isTransmitting))
             state.ConfirmTransmitState(connection, isTransmitting);
         else if (CatSerialConnection.TryParseAutoTransmitVfo(message, out var transmitVfo))
@@ -57,5 +60,8 @@ internal sealed class RadioStateConfirmation(RadioTuningState state, CatSerialCo
             && int.TryParse(message.AsSpan(2, 9), NumberStyles.None, CultureInfo.InvariantCulture, out frequency))
             state.ConfirmTuningForConnection(connection, char.ToUpperInvariant(message[1]) == 'A' ? 0 : 1,
                 frequency, null);
+        var after = state.SnapshotForConnection(connection);
+        if (after is { } current && before.Value != current)
+            events?.Publish(connection, before.Value, current);
     }
 }

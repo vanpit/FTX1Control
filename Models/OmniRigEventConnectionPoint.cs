@@ -57,10 +57,13 @@ public sealed class OmniRigEventConnectionPoint(IConnectionPointContainer owner)
     internal void RigTypeChange(int rigNumber) => Notify(sink => sink.RigTypeChange(rigNumber));
     internal void StatusChange(int rigNumber) => Notify(sink => sink.StatusChange(rigNumber));
     internal void ParamsChange(int rigNumber, int parameters) => Notify(sink => sink.ParamsChange(rigNumber, parameters));
+    internal int ActiveCookie { get { lock (_sync) return _sink is null ? 0 : _cookie; } }
+    internal void ParamsChange(int rigNumber, int parameters, int cookie) =>
+        Notify(sink => sink.ParamsChange(rigNumber, parameters), cookie);
     internal void CustomReply(int rigNumber, object command, object reply) =>
         Notify(sink => sink.CustomReply(rigNumber, command, reply));
 
-    private void Notify(Action<IOmniRigXEvents> callback)
+    private void Notify(Action<IOmniRigXEvents> callback, int? expectedCookie = null)
     {
         IOmniRigXEvents? sink;
         int cookie;
@@ -68,6 +71,7 @@ public sealed class OmniRigEventConnectionPoint(IConnectionPointContainer owner)
         {
             sink = _sink;
             cookie = _cookie;
+            if (expectedCookie.HasValue && expectedCookie != cookie) return;
         }
         if (sink is null) return;
         try { callback(sink); }

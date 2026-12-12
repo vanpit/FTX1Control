@@ -76,6 +76,39 @@ public sealed class OriginalEventSink : IOriginalEventSink
     }
 }
 
+[ComVisible(true)]
+[ClassInterface(ClassInterfaceType.None)]
+[ComDefaultInterface(typeof(IOriginalEventSink))]
+public sealed class LiveEventSink : IOriginalEventSink
+{
+    private readonly Action _reenter;
+    private readonly object _sync = new object();
+    private int _first;
+    private int _second;
+    private int _calls;
+    private int _errors;
+    public LiveEventSink(Action reenter) { _reenter = reenter; }
+    public int Calls { get { lock (_sync) return _calls; } }
+    public int Errors { get { lock (_sync) return _errors; } }
+    public int Mask(int rig) { lock (_sync) return rig == 1 ? _first : _second; }
+    public void VisibleChange() { lock (_sync) _errors++; }
+    public void RigTypeChange(int rig) { lock (_sync) _errors++; }
+    public void StatusChange(int rig) { lock (_sync) _errors++; }
+    public void CustomReply(int rig, object command, object reply) { lock (_sync) _errors++; }
+    public void ParamsChange(int rig, int parameters)
+    {
+        try { _reenter(); }
+        catch (COMException) { lock (_sync) _errors++; }
+        lock (_sync)
+        {
+            if (rig == 1) _first |= parameters;
+            else if (rig == 2) _second |= parameters;
+            else _errors++;
+            _calls++;
+        }
+    }
+}
+
 [ComImport]
 [Guid("00020400-0000-0000-C000-000000000046")]
 [InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -144,7 +177,8 @@ internal static class Program
             && args[0] != "events-first" && args[0] != "events-second"
             && args[0] != "prototype-first" && args[0] != "prototype-second"
             && args[0] != "prototype-abandon" && args[0] != "prototype-recover"
-            && args[0] != "cat-bridge" && args[0] != "cat-first" && args[0] != "cat-second"))
+            && args[0] != "cat-bridge" && args[0] != "cat-first" && args[0] != "cat-second"
+            && args[0] != "cat-events-first" && args[0] != "cat-events-second"))
             return 2;
         int hr = CoInitializeEx(IntPtr.Zero, 0);
         if (hr < 0) return 1;
@@ -175,6 +209,8 @@ internal static class Program
                 return TestCatBridge(rootObject);
             if (args[0] == "cat-first" || args[0] == "cat-second")
                 return TestConcurrentCatClients(rootObject, args[0] == "cat-first");
+            if (args[0] == "cat-events-first" || args[0] == "cat-events-second")
+                return TestConcurrentCatEvents(rootObject, args[0] == "cat-events-first");
             rigObject = root.Rig;
             dynamic rig = rigObject;
 
@@ -218,6 +254,9 @@ internal static class Program
         object rig2 = DispatchGet(root, "Rig2");
         object mainRig = DispatchGet(root, "MainRig");
         object subRig = DispatchGet(root, "SubRig");
+        object parent = DispatchGet(root, "OmniRig");
+        IConnectionPoint point = null;
+        int cookie = 0;
         try
         {
             DispatchSet(root, "Frame", "RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;");
@@ -233,6 +272,11 @@ internal static class Program
                 || (int)DispatchGet(rig1, "Freq") != 14074000)
                 throw new InvalidOperationException("Profiles did not retain their receive sides during SPLIT.");
             DispatchSet(root, "Frame", "FT0;ST0;");
+            var container = (IConnectionPointContainer)parent;
+            var eventId = new Guid("2219175F-E561-47E7-AD17-73C4D8891AA1");
+            container.FindConnectionPoint(ref eventId, out point);
+            var sink = new LiveEventSink(() => DispatchGet(rig1, "FreqA"));
+            point.Advise(sink, out cookie);
             for (int i = 0; i < 200; i++)
                 if ((int)DispatchGet(rig1, "FreqA") != 14074000 || (int)DispatchGet(rig2, "FreqB") != 7100000)
                     throw new InvalidOperationException("COM did not read shared confirmed CAT state.");
@@ -243,7 +287,20 @@ internal static class Program
                 || (string)DispatchGet(root, "LastWrite") != "FA014075000;"
                 || (int)DispatchGet(rig2, "FreqA") != 14074000)
                 throw new InvalidOperationException("COM write was not sent once or was prematurely confirmed.");
+            Thread.Sleep(100);
+            if (sink.Calls != 0) throw new InvalidOperationException("An unconfirmed write generated an event.");
             DispatchSet(root, "Frame", "FA014075000;TX1;");
+            const int frequencyMask = 0x00000002 | 0x00000004;
+            if (!SpinWait.SpinUntil(() => (sink.Mask(1) & frequencyMask) == frequencyMask
+                    && (sink.Mask(2) & frequencyMask) == frequencyMask, TimeSpan.FromSeconds(5))
+                || sink.Errors != 0)
+                throw new InvalidOperationException("Confirmed CAT frequency events or reentrant reads failed.");
+            Thread.Sleep(100);
+            int callsBeforeDuplicate = sink.Calls;
+            DispatchSet(root, "Frame", "FA014075000;TX1;");
+            Thread.Sleep(100);
+            if (sink.Calls != callsBeforeDuplicate)
+                throw new InvalidOperationException("Repeated unchanged CAT frames generated events.");
             if ((int)DispatchGet(rig1, "FreqA") != 14075000 || (int)DispatchGet(rig2, "FreqA") != 14075000)
                 throw new InvalidOperationException("CAT Auto Information did not synchronize both COM rigs.");
             try
@@ -263,6 +320,14 @@ internal static class Program
             DispatchSet(root, "Frame", "FB007101000;");
             if ((int)DispatchGet(rig1, "FreqB") != 7101000 || (int)DispatchGet(rig2, "FreqB") != 7101000)
                 throw new InvalidOperationException("RIG2 confirmation was not shared.");
+            point.Unadvise(cookie);
+            cookie = 0;
+            Thread.Sleep(100);
+            int callsAfterUnadvise = sink.Calls;
+            DispatchSet(root, "Frame", "FA014079000;");
+            Thread.Sleep(100);
+            if (sink.Calls != callsAfterUnadvise)
+                throw new InvalidOperationException("Events continued after Unadvise.");
             DispatchSet(root, "Connected", false);
             if ((int)DispatchGet(rig1, "FreqA") != 0 || (int)DispatchGet(rig2, "Status") != 3)
                 throw new InvalidOperationException("Disconnect retained a confirmed frequency or online status.");
@@ -283,6 +348,9 @@ internal static class Program
         }
         finally
         {
+            if (cookie != 0 && point != null) point.Unadvise(cookie);
+            if (point != null && Marshal.IsComObject(point)) Marshal.ReleaseComObject(point);
+            if (Marshal.IsComObject(parent)) Marshal.ReleaseComObject(parent);
             if (Marshal.IsComObject(subRig)) Marshal.ReleaseComObject(subRig);
             if (Marshal.IsComObject(mainRig)) Marshal.ReleaseComObject(mainRig);
             if (Marshal.IsComObject(rig2)) Marshal.ReleaseComObject(rig2);
@@ -320,6 +388,42 @@ internal static class Program
         {
             if (Marshal.IsComObject(rig2)) Marshal.ReleaseComObject(rig2);
             if (Marshal.IsComObject(rig1)) Marshal.ReleaseComObject(rig1);
+        }
+    }
+
+    private static int TestConcurrentCatEvents(object root, bool first)
+    {
+        object parent = DispatchGet(root, "NewOmniRig");
+        object rig = DispatchGet(parent, "Rig1");
+        IConnectionPoint point = null;
+        int cookie = 0;
+        try
+        {
+            var container = (IConnectionPointContainer)parent;
+            var iid = new Guid("2219175F-E561-47E7-AD17-73C4D8891AA1");
+            container.FindConnectionPoint(ref iid, out point);
+            var sink = new LiveEventSink(() => DispatchGet(rig, "FreqA"));
+            point.Advise(sink, out cookie);
+            if (first)
+            {
+                Console.WriteLine("READY CAT events");
+                Console.ReadLine();
+            }
+            else DispatchSet(root, "Frame", "FA014222000;");
+            const int mask = 0x00000002 | 0x00000004;
+            if (!SpinWait.SpinUntil(() => (sink.Mask(1) & mask) == mask
+                    && (sink.Mask(2) & mask) == mask, TimeSpan.FromSeconds(5))
+                || sink.Errors != 0 || (int)DispatchGet(rig, "FreqA") != 14222000)
+                throw new InvalidOperationException("Concurrent COM subscribers did not receive CAT changes.");
+            Console.WriteLine("PASS CAT concurrent events");
+            return 0;
+        }
+        finally
+        {
+            if (cookie != 0 && point != null) point.Unadvise(cookie);
+            if (point != null && Marshal.IsComObject(point)) Marshal.ReleaseComObject(point);
+            if (Marshal.IsComObject(rig)) Marshal.ReleaseComObject(rig);
+            if (Marshal.IsComObject(parent)) Marshal.ReleaseComObject(parent);
         }
     }
 

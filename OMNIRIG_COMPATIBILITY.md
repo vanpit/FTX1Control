@@ -119,8 +119,11 @@ previous registration code could not reliably undo its modifications.
   covers MAIN/SUB profile reads during SPLIT and disconnect/reconnect without
   retaining old confirmations. The test publishes
   only the dedicated test CLSID in memory and does not transmit on a radio.
-  It does not activate the production application or test real COM events,
-  full arbitration, independent proxy deployment or physical radio behavior.
+  Confirmed frequency changes also produced `ParamsChange` callbacks through
+  the original event IID to simultaneous x86/x64 clients with separate
+  parents, including reentrant reads. Duplicate frames and unconfirmed writes
+  did not generate events. It does not activate the production application or
+  test full arbitration, independent proxy deployment or physical radio behavior.
 
 ## Architecture
 
@@ -187,7 +190,7 @@ a COM class factory, and a parameterless COM object has no bridge and reports
 not configured. The bridge's synchronous calls enter the scheduler off the
 caller's synchronization context; this was tested with an unpumped context.
 The physical port-open check and application connection flag are separate
-observations; freshness, event delivery and complete lifecycle ownership are
+observations; freshness, complete event delivery and lifecycle ownership are
 not established. The prototype therefore still has no complete GUI-independent
 state or control lifecycle. There is no second CAT session.
 
@@ -259,7 +262,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IRigX.GetRxFrequency, GetTxFrequency (24, 25) | D, U | Prototype omits VFO combinations, RIT/XIT and reference fallbacks. |
 | IRigX.PortBits (26) | D, U, P | Prototype retains a wrapper per rig as in reference source; identity was tested across processes through the test host, but simulated bit behavior was not. |
 | IPortBits.Lock, Rts, Dtr, Cts, Dsr, Unlock (1–6) | D | Prototype simulates static bits. Reference accesses port bits; reference Lock/Unlock bodies are empty, and their runtime behavior needs testing. |
-| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D, U, P | Prototype connection point supports one sink per parent, Advise/Unadvise and enumeration; five manually triggered callback shapes and recovery from an abandoned sink passed between processes. Disconnection is detected on the next callback. It is not connected to radio changes, multi-parent broadcast or request-scoped custom replies. |
+| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D, U, P | The session-created prototype broadcasts confirmed tuning, mode, routing and TX parameter changes asynchronously to subscribed parents. Simulated CAT frequency events, multiple parents, reentrancy, duplicate suppression and Unadvise were tested across x86/x64 COM processes; the other parameter masks were not yet tested across COM or differentially. Status, rig type, visibility and targeted custom replies are not connected to actual application state. Abandoned sinks are detected on the next callback. No production host is active. |
 | RigParamX and RigStatusX | D, U for four masks | Definitions exist; exhaustive value and marshaling tests absent. |
 
 Reference `AutoApp.pas` uses apartment-threaded multi-instance parent objects,
