@@ -250,6 +250,20 @@ internal static class Program
             Console.WriteLine("READY prototype architecture={0} pid={1} commandSecurity={2}",
                 IntPtr.Size == 4 ? "x86" : "x64", Process.GetCurrentProcess().Id,
                 (string)DispatchGet(root, "LastCommandSecurity"));
+            var nativeDispatch = (INativeDispatch)rig1;
+            uint typeInfoCount;
+            int countResult = nativeDispatch.GetTypeInfoCount(out typeInfoCount);
+            if (countResult != 0 && countResult != unchecked((int)0x80131165))
+                Marshal.ThrowExceptionForHR(countResult);
+            if (countResult == 0 && typeInfoCount > 1)
+                throw new InvalidOperationException("Unexpected number of IDispatch type descriptions.");
+            IntPtr typeInfo;
+            int typeInfoResult = nativeDispatch.GetTypeInfo(0, 0, out typeInfo);
+            if (typeInfo != IntPtr.Zero) Marshal.Release(typeInfo);
+            if (typeInfoResult != 0 && typeInfoResult != unchecked((int)0x80131165))
+                Marshal.ThrowExceptionForHR(typeInfoResult);
+            Console.WriteLine("TYPEINFO countHRESULT=0x{0:X8} count={1} infoHRESULT=0x{2:X8}",
+                countResult, typeInfoCount, typeInfoResult);
             try
             {
                 dynamic first = rig1;

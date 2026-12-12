@@ -55,8 +55,13 @@ previous registration code could not reliably undo its modifications.
   `IDispatch.GetIDsOfNames` and `Invoke` to read `RigType`, `Freq` and `FreqB`,
   write `FreqA`, and check rig and port `IUnknown` identities. No CAT port or
   production FTX1Control process was started. In this environment both
-  clients' C# `dynamic` binding failed with `0x80131165` while requesting
-  type information, despite the direct `IDispatch` calls succeeding. This host
+  clients' C# `dynamic` binding failed with `0x80131165`, despite the direct
+  `IDispatch` name lookup and invocation succeeding. In both architectures,
+  explicit calls to `GetTypeInfoCount` and `GetTypeInfo` also returned
+  `0x80131165` (the runtime's type-library-export registration error); the
+  returned count is not meaningful when its HRESULT indicates failure. This
+  does not establish that registering the original TLB would resolve the
+  problem, and no such registration was attempted. This host
   is not the production server, does not expose the real parent interface,
   and does not establish early binding, type-library deployment or events.
 - No differential execution against the original server or physical FTX-1

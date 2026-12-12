@@ -77,6 +77,11 @@ try {
             throw "$architecture prototype client did not report readiness."
         }
         $pidValue = $Matches[1]
+        $typeInfoResult = Read-ProbeLine $client
+        Write-Host $typeInfoResult
+        if ($typeInfoResult -notmatch '^TYPEINFO countHRESULT=0x[0-9A-F]{8} count=\d+ infoHRESULT=0x[0-9A-F]{8}$') {
+            throw "$architecture prototype type-info probe failed."
+        }
         $dynamicResult = Read-ProbeLine $client
         Write-Host $dynamicResult
         if ($dynamicResult -notin @('DYNAMIC_OK', 'DYNAMIC_TYPEINFO_UNAVAILABLE HRESULT=0x80131165')) {
