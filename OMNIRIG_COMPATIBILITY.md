@@ -26,9 +26,14 @@ previous registration code could not reliably undo its modifications.
   They are not COM contract or interoperability tests.
 - Separate x86 and x64 processes called Windows `CoCreateInstance` with
   `CLSCTX_LOCAL_SERVER` and an unregistered, test-only CLSID. Both returned
-  `0x80040154` (class not registered), as expected. This negative test does
-  **not** activate or test FTX1Control, original OmniRig, marshaling or events.
-  No original registration was modified.
+  `0x80040154` (class not registered), as expected. A separate simulated x64
+  server then published that CLSID in memory via `CoRegisterClassObject`
+  without registry writes. x86 and x64 clients concurrently used the same
+  simulated rig through cross-process `IDispatch`, including reads and writes.
+  A client was killed and another connected successfully; the server was
+  stopped, checked unregistered and restarted. These tests do **not** activate
+  or test FTX1Control, original OmniRig, early binding, its type library,
+  connection points or events. No original registration was modified.
 - No differential execution against the original server or physical FTX-1
   was performed.
 
@@ -100,11 +105,16 @@ identifiers, not binary compatibility.
 
 ## Client identity and FTX-1 limitations
 
-No experiment yet distinguishes two clients accessing one rig. Rig number is
-not client identity; COM object wrappers, connection-point cookies and caller
-PIDs must not be conflated. No trustworthy per-command PID or session has been
-established. Do not assign process names or persistent application policies
-until an authenticated, documented mechanism and its limits are tested.
+In the simulated server experiment, the two clients reported different PIDs
+and accessed the same rig identity. Within calls from each client,
+`CoGetCallContext(IID_IServerSecurity)` and `CoQueryClientBlanket` succeeded;
+the observed authentication service and level were the same. Client-reported
+PIDs are not authenticated server-side identity. This experiment does not
+establish that these calls can distinguish processes or identify the origin
+of a command. Rig number, object wrappers, connection-point cookies and caller
+PIDs must not be conflated. Do not assign process names or persistent
+application policies until a trustworthy documented mechanism and its limits
+are tested.
 [IServerSecurity](https://learn.microsoft.com/en-us/windows/win32/api/objidl/nn-objidl-iserversecurity)
 provides call authentication and impersonation facilities, not a documented
 client-process PID by itself. Its availability depends on the COM security
@@ -130,11 +140,12 @@ the required local-server class factory or verify binary compatibility.
 
 ## Isolated test procedure and outstanding work
 
-Run the negative probes using `powershell -File Tests\OmniRigComProbe\Run.ps1`.
-The script uses the Windows .NET Framework C# compiler to build separate x86
-and x64 executables and runs each with `--expect-unregistered`. They refuse activation
-if their dedicated test CLSID exists in either user or machine registry view.
-They do not register anything.
+Run `powershell -File Tests\OmniRigComProbe\Run.ps1`. The script uses the
+Windows .NET Framework C# compiler to build separate x86 and x64 clients and
+an x64 simulated server. Negative probes refuse activation if their dedicated
+test CLSID exists in either user or machine registry view. Only the simulated
+server's in-memory COM class registration is used and revoked; no registry
+keys are written. No application or physical radio is started.
 
 For the original identifiers, use a disposable, offline Windows VM with a
 snapshot and a simulated radio. Install the exact reference version and take a

@@ -13,10 +13,122 @@ if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
 $output = Join-Path $PSScriptRoot 'obj'
 New-Item -ItemType Directory -Force -Path $output | Out-Null
 $source = Join-Path $PSScriptRoot 'Program.cs'
-foreach ($architecture in @('x86', 'x64')) {
-    $executable = Join-Path $output "OmniRigProbe-$architecture.exe"
-    & $compiler /nologo /target:exe "/platform:$architecture" "/out:$executable" $source
-    if ($LASTEXITCODE -ne 0) { throw "$architecture probe compilation failed." }
-    & $executable --expect-unregistered
-    if ($LASTEXITCODE -ne 0) { throw "$architecture COM activation probe failed." }
+
+$mutex = New-Object System.Threading.Mutex($false, 'Local\FTX1Control-OmniRigComProbe')
+$locked = $false
+$processes = @()
+try {
+    $locked = $mutex.WaitOne(0)
+    if (-not $locked) { throw 'Another isolated COM probe is running.' }
+    foreach ($architecture in @('x86', 'x64')) {
+        $executable = Join-Path $output "OmniRigProbe-$architecture.exe"
+        & $compiler /nologo /target:exe "/platform:$architecture" "/out:$executable" $source
+        if ($LASTEXITCODE -ne 0) { throw "$architecture probe compilation failed." }
+        & $executable --expect-unregistered
+        if ($LASTEXITCODE -ne 0) { throw "$architecture COM activation probe failed." }
+
+        $client = Join-Path $output "IsolatedClient-$architecture.exe"
+        & $compiler /nologo /target:exe "/platform:$architecture" /reference:Microsoft.CSharp.dll "/out:$client" (Join-Path $PSScriptRoot 'IsolatedClient.cs')
+        if ($LASTEXITCODE -ne 0) { throw "$architecture client compilation failed." }
+    }
+    $serverExecutable = Join-Path $output 'IsolatedServer-x64.exe'
+    & $compiler /nologo /target:exe /platform:x64 "/out:$serverExecutable" (Join-Path $PSScriptRoot 'IsolatedServer.cs')
+    if ($LASTEXITCODE -ne 0) { throw 'Isolated server compilation failed.' }
+
+    function Start-ProbeProcess([string] $executable, [string] $arguments) {
+        $info = New-Object System.Diagnostics.ProcessStartInfo
+        $info.FileName = $executable
+        $info.Arguments = $arguments
+        $info.UseShellExecute = $false
+        $info.RedirectStandardInput = $true
+        $info.RedirectStandardOutput = $true
+        $info.RedirectStandardError = $true
+        $info.CreateNoWindow = $true
+        $process = New-Object System.Diagnostics.Process
+        $process.StartInfo = $info
+        if (-not $process.Start()) { throw "Unable to start $executable" }
+        return $process
+    }
+    function Read-ProbeLine($process) {
+        $read = $process.StandardOutput.ReadLineAsync()
+        if (-not $read.Wait(15000)) { throw "Timed out waiting for PID $($process.Id)." }
+        if ($null -eq $read.Result) {
+            throw "PID $($process.Id) ended: $($process.StandardError.ReadToEnd())"
+        }
+        return $read.Result
+    }
+
+    $server = Start-ProbeProcess $serverExecutable ''
+    $processes += $server
+    if ((Read-ProbeLine $server) -ne 'READY') { throw 'Isolated server failed to start.' }
+    $first = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x86.exe') 'first'
+    $processes += $first
+    $firstLine = Read-ProbeLine $first
+    Write-Host $firstLine
+    $second = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x64.exe') 'second'
+    $processes += $second
+    $secondLine = Read-ProbeLine $second
+    Write-Host $secondLine
+    if ($firstLine -notmatch '^READY architecture=x86 pid=(\d+) rig=([^ ]+)') {
+        throw 'First client did not report an x86 PID and rig identity.'
+    }
+    $firstPid = $Matches[1]
+    $firstRig = $Matches[2]
+    if ($secondLine -notmatch '^READY architecture=x64 pid=(\d+) rig=([^ ]+)') {
+        throw 'Second client did not report an x64 PID and rig identity.'
+    }
+    if ($Matches[1] -eq $firstPid -or $Matches[2] -ne $firstRig) {
+        throw 'Clients must be distinct processes using the same test rig.'
+    }
+    if ((Read-ProbeLine $second) -ne 'PASS') { throw 'Second client failed.' }
+    $first.StandardInput.WriteLine('continue')
+    if ((Read-ProbeLine $first) -ne 'PASS') { throw 'First client failed.' }
+    foreach ($client in @($first, $second)) {
+        if (-not $client.WaitForExit(15000) -or $client.ExitCode -ne 0) {
+            throw "Client PID $($client.Id) failed."
+        }
+    }
+    $crashed = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x86.exe') 'crash'
+    $processes += $crashed
+    Write-Host (Read-ProbeLine $crashed)
+    Stop-Process -Id $crashed.Id -Force
+    if (-not $crashed.WaitForExit(15000)) { throw 'Client did not terminate.' }
+    $verify = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x64.exe') 'verify'
+    $processes += $verify
+    Write-Host (Read-ProbeLine $verify)
+    if ((Read-ProbeLine $verify) -ne 'PASS' -or
+        -not $verify.WaitForExit(15000) -or $verify.ExitCode -ne 0) {
+        throw 'Client could not use the test server after abnormal termination.'
+    }
+    $server.StandardInput.WriteLine('stop')
+    if (-not $server.WaitForExit(15000) -or $server.ExitCode -ne 0) {
+        throw 'Isolated server did not stop cleanly.'
+    }
+    foreach ($architecture in @('x86', 'x64')) {
+        & (Join-Path $output "OmniRigProbe-$architecture.exe") --expect-unregistered
+        if ($LASTEXITCODE -ne 0) { throw 'Test class remained active after server shutdown.' }
+    }
+    $restarted = Start-ProbeProcess $serverExecutable ''
+    $processes += $restarted
+    if ((Read-ProbeLine $restarted) -ne 'READY') { throw 'Isolated server failed to restart.' }
+    $single = Start-ProbeProcess (Join-Path $output 'IsolatedClient-x86.exe') 'single'
+    $processes += $single
+    Write-Host (Read-ProbeLine $single)
+    if ((Read-ProbeLine $single) -ne 'PASS' -or
+        -not $single.WaitForExit(15000) -or $single.ExitCode -ne 0) {
+        throw 'Client failed after server restart.'
+    }
+    $restarted.StandardInput.WriteLine('stop')
+    if (-not $restarted.WaitForExit(15000) -or $restarted.ExitCode -ne 0) {
+        throw 'Restarted server did not stop cleanly.'
+    }
+    Write-Host 'Shared simulated rig, client termination and server restart passed.'
+}
+finally {
+    foreach ($process in $processes) {
+        if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force; $process.WaitForExit() }
+        $process.Dispose()
+    }
+    if ($locked) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
 }
