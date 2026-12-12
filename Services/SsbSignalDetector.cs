@@ -226,14 +226,10 @@ internal sealed class SsbSignalDetector
             _configuration = configuration;
             _mode = mode;
             _lastTime = now;
-            var classificationOptions = options with
-            {
-                HoldSeconds = 0, CarrierOffsetHz = 0, FrequencyRasterHz = 100,
-                DiagnosticView = SsbDiagnosticView.MatchScore, SuppressionEnabled = false, MinimumSeparationHz = 0,
-                DirectionalTrackingEnabled = true, DirectionalTrackingStrength = 50
-            };
+            var classificationOptions = ClassificationOptions(options);
             if (_lastClassificationOptions is not null
-                && (_lastClassificationOptions != classificationOptions || _lastSensitivity != sensitivity))
+                && (ClassificationOptions(_lastClassificationOptions) != classificationOptions
+                    || _lastSensitivity != sensitivity))
             {
                 _needsReclassification = true;
                 _pendingEdges.Clear();
@@ -1381,11 +1377,34 @@ internal sealed class SsbSignalDetector
             return (effectiveLevel, confidence, baseline, score);
         }
 
+        private static SsbDetectorOptions ClassificationOptions(SsbDetectorOptions options) => options with
+        {
+            HoldSeconds = 0, CarrierOffsetHz = 0, FrequencyRasterHz = 100,
+            DiagnosticView = SsbDiagnosticView.MatchScore, SuppressionEnabled = false, MinimumSeparationHz = 0,
+            DirectionalTrackingEnabled = true, DirectionalTrackingStrength = 50,
+            Temporal = new SsbTemporalOptions(),
+            ExperimentalSensitivityEnabled = options.ExperimentalSensitivityEnabled
+                && (options.LevelExponent != 1 || options.MinimumMatchScore != 0.18),
+            LevelExponent = options.ExperimentalSensitivityEnabled ? options.LevelExponent : 1,
+            MinimumMatchScore = options.ExperimentalSensitivityEnabled ? options.MinimumMatchScore : 0.18
+        };
+
         internal static double EffectiveMatchScoreThreshold(SsbDetectorOptions options, int sensitivity,
-            bool contextual) => contextual ? 0.22
-                : options.ExperimentalSensitivityEnabled
-                    ? Math.Max(options.MinimumMatchScore, 0.22 - sensitivity * 0.001)
-                    : Math.Max(0.18, 0.22 - sensitivity * 0.001);
+            bool contextual)
+        {
+            sensitivity = Math.Clamp(sensitivity, 0, 100);
+            var baseline = Math.Max(0.18, 0.22 - sensitivity * 0.001);
+            var effective = baseline;
+            if (options.ExperimentalSensitivityEnabled)
+            {
+                var floor = options.MinimumMatchScore;
+                if (floor >= 0.18)
+                    effective = Math.Max(floor, baseline);
+                else if (sensitivity > 40)
+                    effective = 0.18 + (floor - 0.18) * (sensitivity - 40) / 60.0;
+            }
+            return contextual ? 0.22 + (effective - baseline) : effective;
+        }
 
         private static double EffectiveLevelScore(double level, SsbDetectorOptions options) =>
             !options.ExperimentalSensitivityEnabled || options.LevelExponent == 1
@@ -1750,7 +1769,7 @@ internal sealed class SsbSignalDetector
                             var evaluated = new EdgeCandidate(
                                 (long)Math.Round(carrier / (double)Settings.RasterHz) * Settings.RasterHz,
                                 edge, bandStart, bandEnd, shape, snr, effectiveWidth, noise,
-                                0.22, edgeContrast, Math.Max(positiveGradient, Math.Abs(negativeGradient)),
+                                scoreThreshold, edgeContrast, Math.Max(positiveGradient, Math.Abs(negativeGradient)),
                                 ToDisplayLevel(SpectrumAt(smoothed, firstCenter, spacing, edge)),
                                 asymmetry, occupied, trend, eligible)
                             {
@@ -1915,7 +1934,7 @@ internal sealed class SsbSignalDetector
     private static SsbDiagnosticSample ToDiagnosticSample(Sample sample) =>
         new(sample.Time, sample.Data, sample.Valid, sample.Center, sample.Rate, sample.Fft, sample.Bins);
 
-    private DiagnosticState CaptureState() => new(
+    internal DiagnosticState CaptureState() => new(
         Array.AsReadOnly(_history.Select(ToDiagnosticSample).ToArray()),
         Array.AsReadOnly(_detections.ToArray()), Array.AsReadOnly(_pendingEdges.ToArray()),
         _configuration is { } geometry ? new DiagnosticGeometry(geometry.Stream, geometry.Rate, geometry.Fft, geometry.Bins) : null,

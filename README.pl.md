@@ -299,10 +299,13 @@ krok 0,05; domyślnie 1,00) zmienia wyłącznie mnożnik LevelScore:
 `EffectiveLevelScore = LevelScore^LevelExponent`. Wartość 1 zachowuje dokładnie
 dotychczasową ścieżkę oceny; niższe wartości ograniczają karę za słaby poziom
 zarówno w ocenie podstawowej, jak i kontekstowej. Minimalny próg MatchScore
-kandydata podstawowego (0,05–0,22, krok 0,01; domyślnie 0,18) zastępuje
-dotychczasową dolną granicę 0,18, zachowując zależność od czułości. Efektywny
-próg wynosi `max(ustawiona granica, 0,22 - czułość * 0,001)`. Przebieg
-kontekstowy ma osobny, stały próg 0,22, pokazywany obok progu podstawowego.
+kandydata podstawowego (0,05–0,22, krok 0,01; domyślnie 0,18) określa próg
+przy maksymalnej czułości. Dla wartości poniżej 0,18 próg podstawowy zachowuje
+dotychczasową zależność od 0,22 do 0,18 przy czułości 40, a następnie liniowo
+zmierza do ustawionej wartości przy 100. Dla wartości co najmniej 0,18 jest
+maksimum ustawienia i dotychczasowego progu. Próg kontekstowy to 0,22 plus
+zmiana progu podstawowego względem dotychczasowego; oba progi są widoczne w
+ustawieniach. Bardzo niskie progi mogą zwiększyć liczbę fałszywych detekcji.
 Zapamiętane wartości suwaków nie wpływają na detektor, gdy checkbox funkcji jest
 wyłączony. Zmiany działają na żywo i są zapisywane w nagraniach FFT oraz
 migawkach do replay. Osobny przycisk przywraca wartości: wyłączona funkcja, 1,00
@@ -346,15 +349,22 @@ Aby odtworzyć starsze nagranie z jawnymi ustawieniami analizy czasowej bez
 zmiany nagrania, użyj `dotnet run --project Tests\SsbSignalDetectorChecks -- --temporal-replay recording.json temporal-options.json`;
 drugi plik zawiera obiekt JSON `SsbTemporalOptions`. Statystyki obejmują
 częstotliwości wejścia i historii, pominięte okna oraz pierwszą niespełnioną
-przyczynę odrzucenia. Liczniki są zerowane przy nieciągłości strumienia lub
-zmianie ustawień. Eksport zachowuje do 256 ostatnich odrzuconych częstotliwości
+przyczynę odrzucenia. Liczniki dowodów są zerowane przy nieciągłości strumienia
+lub zmianie ustawień wpływających na te dowody. Eksport zachowuje do 256 ostatnich odrzuconych częstotliwości
 oraz wszystkie częstotliwości niestanowiące maksimów w ostatnim przeanalizowanym
 oknie, a nie pełną historię. Akumulacja jest
 ograniczona do 256 zakwalifikowanych obserwacji na okno i 2048 aktywnych grup;
 po osiągnięciu limitu tylko niepotwierdzone grupy mogą zostać zastąpione
-obserwacjami o wyższej ocenie kształtu. Analiza podokna nadal współdzieli
-blokadę workera odbioru, więc rozdzielczość natywna może opóźniać odbiór ramek;
-testy należy rozpocząć od 100 Hz.
+obserwacjami o wyższej ocenie kształtu. Jeden worker jest właścicielem obu
+detektorów i wykonuje obliczenia poza krótką blokadą publikacji migawek i
+odbioru FFT. Detektor podstawowy
+korzysta z najnowszej ramki, a analiza czasowa z osobnej kolejki 128 ramek;
+przy przeciążeniu odrzucana jest najstarsza. Bufory wejściowe są kopiowane,
+a czasy odbioru zachowywane. Jeśli ustawienia zmienią się podczas przetwarzania,
+wynik jest odrzucany, a stany obu detektorów przywracane przed zastosowaniem
+nowej konfiguracji. Diagnostyka pokazuje zapełnienie, utracone ramki,
+nieaktualne wyniki, czasy analizy i oczekiwania. Rozdzielczość natywna nadal
+może przeciążyć worker; testy należy rozpocząć od 100 Hz.
 Warstwy metryk czasowych pokazują krótkie kreski przy częstotliwościach
 zgrupowanych kandydatów, bez interpolacji przez brakujące dane. Powtarzające
 się częstotliwości są uśredniane wyłącznie na wykresie. Potwierdzenia mają
@@ -385,7 +395,7 @@ OccupiedScore, AsymmetryScore, TrendScore, ReturnScore i bazowy MatchScore.
 Dotychczasowa krzywa MatchScore nadal przedstawia rzeczywisty wynik
 wykorzystywany przez klasyfikator. Tooltipy pokazują wynik bazowy i rzeczywisty,
 wykładnik, efektywny próg, różnicę wyników oraz wszystkie niespełnione kryteria.
-Kandydaci kontekstowi zachowują własne składowe i stały próg 0,22.
+Kandydaci kontekstowi zachowują własne składowe i efektywny próg kontekstowy.
 
 Żółte punkty oznaczają lokalne maksima przed selekcją, czerwone — odrzucenie
 przez rzeczywiste progi klasyfikacji, pomarańczowe — konflikt nakładania pasm,

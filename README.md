@@ -279,11 +279,14 @@ step 0.05; default 1.00) changes only the multiplicative LevelScore term:
 `EffectiveLevelScore = LevelScore^LevelExponent`. An exponent of 1 preserves
 the original score path exactly; lower values soften the level penalty for weak
 signals in both basic and contextual scoring. The basic-candidate minimum
-MatchScore floor (0.05–0.22, step 0.01; default 0.18) replaces the existing
-0.18 floor while retaining the sensitivity-dependent expression. Its effective
-threshold is `max(configured floor, 0.22 - sensitivity * 0.001)`. The contextual
-pass currently uses a separate fixed 0.22 threshold, shown alongside the basic
-threshold. Stored slider values have no effect unless the experimental checkbox
+MatchScore floor (0.05–0.22, step 0.01; default 0.18) sets the threshold
+at maximum sensitivity. For floors below 0.18, the basic threshold follows the
+original 0.22-to-0.18 curve through sensitivity 40, then interpolates linearly
+to the configured floor at 100. For floors of 0.18 or higher, it is the maximum
+of the floor and the original threshold. The contextual threshold is 0.22 plus
+the basic threshold's change from its original value; both effective thresholds
+are shown in settings. Very low thresholds may increase false detections.
+Stored slider values have no effect unless the experimental checkbox
 is enabled. Settings apply live and are included in FFT recordings and snapshot
 replay. A section-specific button restores the disabled, 1.00 and 0.18 defaults.
 These controls do not relax SNR, bandwidth, edge, leakage, NMS or stabilization
@@ -324,13 +327,19 @@ To replay an older recording with explicit temporal settings without changing
 the recording, run `dotnet run --project Tests\SsbSignalDetectorChecks -- --temporal-replay recording.json temporal-options.json`;
 the second file contains an `SsbTemporalOptions` JSON object. Temporal
 statistics include input/stored rates, skipped windows and first-failed
-qualification criteria. Counters reset on a stream discontinuity or settings
-change. The export retains up to 256 recent rejected frequencies and all
+qualification criteria. Evidence counters reset on a stream discontinuity or
+an evidence-affecting settings change. The export retains up to 256 recent rejected frequencies and all
 non-maxima frequencies from the latest analyzed window, not a complete history. Accumulation is bounded to 256
 qualified observations per window and 2048 active groups; when full, only
 unconfirmed groups can be displaced by higher-shape-confidence observations.
-Window analysis still shares the receiver worker lock, so native resolution
-can delay incoming frames; test 100 Hz first.
+One worker owns both detectors and computes outside the short lock used to
+publish snapshots and receive frames. Base detection uses the latest frame; temporal analysis uses a separate
+bounded queue of 128 frames, dropping the oldest on overload. The input buffers
+are copied and arrival timestamps retained. If settings change during a batch,
+its result is discarded and both detector states are restored before applying
+the new configuration. Diagnostics report queue depth,
+overload drops, discarded stale results, processing and queue-wait times.
+Native resolution can still overload the worker; test 100 Hz first.
 Temporal metric layers show short strokes at grouped candidate frequencies;
 they do not interpolate across unobserved frequencies. Duplicate frequencies
 use the mean for display only. Confirmations use a 0–10 scale, capped at 1;
@@ -359,8 +368,8 @@ TrendScore, ReturnScore and Baseline MatchScore; they are independent and off
 by default. The existing MatchScore curve remains the actual score used by the
 classifier. Candidate tooltips show baseline and actual scores, exponent,
 effective threshold and score delta, plus every failed classification
-measurement. Context candidates keep their context-specific metrics and retain
-the fixed 0.22 threshold.
+measurement. Context candidates keep their context-specific metrics and show
+their effective contextual threshold.
 
 Yellow markers show local maxima before selection, red indicates actual
 classification threshold failures, orange indicates overlap/separation conflicts,

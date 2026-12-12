@@ -1214,6 +1214,10 @@ internal sealed class EncoderOsdService : IDisposable
                 + $"rejections: {string.Join(", ", temporal.ObservationRejections.Select(item => $"{LanguageService.TemporalRejectionLabel(item.Key)}={item.Value}"))}\n"
                 + $"Groups active/confirmed/confident: {temporal.ActiveGroups}/{temporal.ConfirmedGroups}/{temporal.ConfidentGroups}; "
                 + $"unconfirmed/low confidence/conflicts/detections: {temporal.UnconfirmedGroups}/{temporal.LowConfidenceGroups}/{temporal.Conflicts}/{temporal.AdditionalDetections}\n"
+                + $"Base mean/max: {temporal.AverageBaseAnalysisMilliseconds:F1}/{temporal.MaximumBaseAnalysisMilliseconds:F1} ms ({temporal.BaseAnalysesPerSecond:F1}/s); "
+                + $"queue wait mean/max: {temporal.AverageFrameWaitMilliseconds:F1}/{temporal.MaximumFrameWaitMilliseconds:F1} ms\n"
+                + $"Queue current/max: {temporal.TemporalQueueLength}/{temporal.MaximumTemporalQueueLength}; "
+                + $"overload drops/stale results: {temporal.TemporalOverloadFrames}/{temporal.StaleResults}\n"
                 + $"Window mean/max: {temporal.AverageAnalysisMilliseconds:F1}/{temporal.MaximumAnalysisMilliseconds:F1} ms; "
                 + $"mean allocation: {temporal.AverageAllocatedBytes} B"
             : $"Ramki FFT odebrane/zapisane: {temporal.ReceivedFrames}/{temporal.StoredFrames}; wejście/historia: {temporal.ObservedInputRateHz:F1}/{temporal.ObservedHistoryRateHz:F1} Hz\n"
@@ -1223,6 +1227,10 @@ internal sealed class EncoderOsdService : IDisposable
                 + $"odrzucenia: {string.Join(", ", temporal.ObservationRejections.Select(item => $"{LanguageService.TemporalRejectionLabel(item.Key)}={item.Value}"))}\n"
                 + $"Grupy aktywne/potwierdzone/pewne: {temporal.ActiveGroups}/{temporal.ConfirmedGroups}/{temporal.ConfidentGroups}; "
                 + $"bez potwierdzeń/niska pewność/konflikty/detekcje: {temporal.UnconfirmedGroups}/{temporal.LowConfidenceGroups}/{temporal.Conflicts}/{temporal.AdditionalDetections}\n"
+                + $"Detekcja podstawowa średnia/maks.: {temporal.AverageBaseAnalysisMilliseconds:F1}/{temporal.MaximumBaseAnalysisMilliseconds:F1} ms ({temporal.BaseAnalysesPerSecond:F1}/s); "
+                + $"oczekiwanie średnie/maks.: {temporal.AverageFrameWaitMilliseconds:F1}/{temporal.MaximumFrameWaitMilliseconds:F1} ms\n"
+                + $"Kolejka aktualna/maks.: {temporal.TemporalQueueLength}/{temporal.MaximumTemporalQueueLength}; "
+                + $"utracone przez przeciążenie/nieaktualne wyniki: {temporal.TemporalOverloadFrames}/{temporal.StaleResults}\n"
                 + $"Czas podokna średni/maks.: {temporal.AverageAnalysisMilliseconds:F1}/{temporal.MaximumAnalysisMilliseconds:F1} ms; "
                 + $"średnia alokacja: {temporal.AverageAllocatedBytes} B";
 

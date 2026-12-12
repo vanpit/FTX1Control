@@ -40,6 +40,15 @@ internal sealed record SsbTemporalDiagnosticsSnapshot(
     public int Conflicts { get; init; }
     public int AdditionalDetections { get; init; }
     public double MaximumAnalysisMilliseconds { get; init; }
+    public double AverageBaseAnalysisMilliseconds { get; init; }
+    public double MaximumBaseAnalysisMilliseconds { get; init; }
+    public double AverageFrameWaitMilliseconds { get; init; }
+    public double MaximumFrameWaitMilliseconds { get; init; }
+    public double BaseAnalysesPerSecond { get; init; }
+    public int TemporalQueueLength { get; init; }
+    public int MaximumTemporalQueueLength { get; init; }
+    public long TemporalOverloadFrames { get; init; }
+    public long StaleResults { get; init; }
 }
 
 internal sealed record SsbTemporalReplayResult(
@@ -96,22 +105,117 @@ internal sealed class SsbTemporalAnalyzer
     private int _timeoutMilliseconds = 2000;
     private bool _enabled;
 
+    internal SsbTemporalAnalyzer CaptureState()
+    {
+        var state = new SsbTemporalAnalyzer();
+        state.RestoreState(this);
+        return state;
+    }
+
+    internal void RestoreState(SsbTemporalAnalyzer state)
+    {
+        _history.Clear();
+        foreach (var frame in state._history)
+            _history.AddLast(frame);
+        _groups.Clear();
+        foreach (var group in state._groups)
+        {
+            var copy = new EvidenceGroup();
+            copy.Observations.AddRange(group.Observations);
+            _groups.Add(copy);
+        }
+        _inputTimes.Clear();
+        foreach (var time in state._inputTimes)
+            _inputTimes.Enqueue(time);
+        _recentRejections.Clear();
+        foreach (var rejection in state._recentRejections)
+            _recentRejections.Enqueue(rejection);
+        _observationRejections.Clear();
+        foreach (var item in state._observationRejections)
+            _observationRejections.Add(item.Key, item.Value);
+        _options = state._options;
+        _lastReceivedUtc = state._lastReceivedUtc;
+        _measurementStartUtc = state._measurementStartUtc;
+        _nextSampleUtc = state._nextSampleUtc;
+        _nextWindowEndUtc = state._nextWindowEndUtc;
+        _geometry = state._geometry;
+        _mode = state._mode;
+        _sensitivity = state._sensitivity;
+        _detectorOptions = state._detectorOptions;
+        _baseDetections = state._baseDetections;
+        _candidates = state._candidates;
+        _detections = state._detections;
+        _analysisTicks = state._analysisTicks;
+        _allocatedBytes = state._allocatedBytes;
+        _maxAnalysisTicks = state._maxAnalysisTicks;
+        _receivedFrames = state._receivedFrames;
+        _storedFrames = state._storedFrames;
+        _potentialObservations = state._potentialObservations;
+        _admittedObservations = state._admittedObservations;
+        _localMaximumRejections = state._localMaximumRejections;
+        _latestWindowEndUtc = state._latestWindowEndUtc;
+        _latestNonMaximumFrequencies = state._latestNonMaximumFrequencies;
+        _insufficientSamplesWindows = state._insufficientSamplesWindows;
+        _insufficientCoverageWindows = state._insufficientCoverageWindows;
+        _backlogWindows = state._backlogWindows;
+        _analyzedWindows = state._analyzedWindows;
+        _timeoutMilliseconds = state._timeoutMilliseconds;
+        _enabled = state._enabled;
+    }
+
     internal void Configure(SsbTemporalOptions options, bool enabled, SsbMode? mode,
         SsbDetectorOptions detectorOptions, int sensitivity, int timeoutMilliseconds)
     {
-        if (_options != options || _enabled != enabled || _mode != mode
-            || _detectorOptions != detectorOptions || _sensitivity != sensitivity
-            || _timeoutMilliseconds != timeoutMilliseconds)
+        var active = enabled && options.Mode != SsbTemporalMode.Disabled;
+        if (_options == options && _enabled == active && _mode == mode
+            && _detectorOptions == detectorOptions && _sensitivity == sensitivity
+            && _timeoutMilliseconds == timeoutMilliseconds)
+            return;
+        var evidenceOptions = options with
         {
+            Mode = SsbTemporalMode.DiagnosticsOnly,
+            MinimumIndependentConfirmations = 2,
+            MinimumConfidence = 0.4
+        };
+        var previousEvidenceOptions = _options with
+        {
+            Mode = SsbTemporalMode.DiagnosticsOnly,
+            MinimumIndependentConfirmations = 2,
+            MinimumConfidence = 0.4
+        };
+        if (previousEvidenceOptions != evidenceOptions || _enabled != active || _mode != mode
+            || TemporalClassificationOptions(_detectorOptions) != TemporalClassificationOptions(detectorOptions)
+            || _sensitivity != sensitivity)
             Reset();
-            _options = options;
-            _enabled = enabled && options.Mode != SsbTemporalMode.Disabled;
-            _mode = mode;
-            _detectorOptions = detectorOptions;
-            _sensitivity = sensitivity;
-            _timeoutMilliseconds = timeoutMilliseconds;
-        }
+        _options = options;
+        _enabled = active;
+        _mode = mode;
+        _detectorOptions = detectorOptions;
+        _sensitivity = sensitivity;
+        _timeoutMilliseconds = timeoutMilliseconds;
+        if (_enabled && _mode is not null && _history.Last is { } latest)
+            RefreshCandidates(latest.Value.ReceivedUtc);
     }
+
+    private static SsbDetectorOptions TemporalClassificationOptions(SsbDetectorOptions options) =>
+        options with
+        {
+            Aggregation = SsbAggregationMethod.Percentile75,
+            HistorySeconds = 3,
+            HoldSeconds = 5,
+            CarrierOffsetHz = 0,
+            FrequencyRasterHz = 100,
+            DiagnosticView = SsbDiagnosticView.MatchScore,
+            SuppressionEnabled = false,
+            MinimumSeparationHz = 0,
+            DirectionalTrackingEnabled = false,
+            DirectionalTrackingStrength = 0,
+            ExperimentalSensitivityEnabled = options.ExperimentalSensitivityEnabled
+                && (options.LevelExponent != 1 || options.MinimumMatchScore != 0.18),
+            LevelExponent = options.ExperimentalSensitivityEnabled ? options.LevelExponent : 1,
+            MinimumMatchScore = options.ExperimentalSensitivityEnabled ? options.MinimumMatchScore : 0.18,
+            Temporal = new SsbTemporalOptions()
+        };
 
     internal void Observe(FtxSpectrumFrame frame, DateTime receivedUtc, bool transmitting)
     {

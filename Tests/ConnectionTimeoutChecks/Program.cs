@@ -8525,7 +8525,7 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrSsbTemporalMinimumConfirmations == 4
             && model.SdrSsbTemporalMinimumConfidence == 0.75
             && Math.Abs(model.SdrSsbEffectiveBasicMatchScoreThreshold - 0.148) < 1e-12
-            && Math.Abs(model.SdrSsbEffectiveContextualMatchScoreThreshold - 0.22) < 1e-12
+            && Math.Abs(model.SdrSsbEffectiveContextualMatchScoreThreshold - 0.188) < 1e-12
             && model.SdrSsbAggregationIndex == 4 && model.SdrSsbHistorySeconds == 1.5
             && model.SdrSsbHoldSeconds == 12 && model.SdrSsbDiagnosticsEnabled
             && model.SdrSsbMinimumBandwidthHz == 3000
