@@ -14,7 +14,9 @@ public sealed record OmniRigRadioSnapshot(
     bool IsTransmitting,
     string StatusText,
     string RigType,
-    bool IsSplitKnown = true);
+    bool IsSplitKnown = true,
+    OmniRigRigParam MainMode = OmniRigRigParam.Unknown,
+    OmniRigRigParam SubMode = OmniRigRigParam.Unknown);
 
 public interface IOmniRigRadioBridge
 {

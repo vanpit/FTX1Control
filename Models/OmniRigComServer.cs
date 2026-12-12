@@ -187,7 +187,16 @@ public sealed class OmniRigComRig : IRigX
 
     public OmniRigRigParam Mode
     {
-        get => GetSnapshot().Mode;
+        get
+        {
+            var snapshot = GetSnapshot();
+            return _profile switch
+            {
+                OmniRigRigProfile.MainReceiver => snapshot.MainMode,
+                OmniRigRigProfile.SubReceiver => snapshot.SubMode,
+                _ => snapshot.Mode
+            };
+        }
         set
         {
             if (TrySetParameter(OmniRigRigParam.CwUpper))
@@ -332,16 +341,16 @@ public sealed class OmniRigComRig : IRigX
         if (_bridge is null)
             return 0;
         var freqMask = (int)OmniRigRigParam.Freq | (int)OmniRigRigParam.FreqA | (int)OmniRigRigParam.FreqB;
-        var common = (int)OmniRigRigParam.VfoA | (int)OmniRigRigParam.VfoB
-            | (int)OmniRigRigParam.SplitOn | (int)OmniRigRigParam.SplitOff
-            | (int)OmniRigRigParam.CwUpper | (int)OmniRigRigParam.CwLower
+        var modes = (int)OmniRigRigParam.CwUpper | (int)OmniRigRigParam.CwLower
             | (int)OmniRigRigParam.SsbUpper | (int)OmniRigRigParam.SsbLower
             | (int)OmniRigRigParam.DigitalUpper | (int)OmniRigRigParam.DigitalLower
             | (int)OmniRigRigParam.Am | (int)OmniRigRigParam.Fm;
+        var common = (int)OmniRigRigParam.VfoA | (int)OmniRigRigParam.VfoB
+            | (int)OmniRigRigParam.SplitOn | (int)OmniRigRigParam.SplitOff | modes;
         if (_profile == OmniRigRigProfile.MainReceiver)
-            return freqMask & ~((int)OmniRigRigParam.FreqB) | (readable ? (int)OmniRigRigParam.Rx : 0);
+            return freqMask & ~((int)OmniRigRigParam.FreqB) | (readable ? (int)OmniRigRigParam.Rx | modes : 0);
         if (_profile == OmniRigRigProfile.SubReceiver)
-            return freqMask & ~((int)OmniRigRigParam.FreqA) | (readable ? (int)OmniRigRigParam.Rx : 0);
+            return freqMask & ~((int)OmniRigRigParam.FreqA) | (readable ? (int)OmniRigRigParam.Rx | modes : 0);
         return freqMask | common | (readable ? (int)(OmniRigRigParam.Rx | OmniRigRigParam.Tx) : 0);
     }
 }

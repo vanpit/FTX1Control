@@ -124,6 +124,10 @@ if (args.Contains("--radio-tuning-state-only"))
             .Invoke(model, null)!;
         var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
             OmniRigRigProfile.FullTransceiver);
+        var mainRig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+            OmniRigRigProfile.MainReceiver);
+        var subRig = new OmniRigComRig(2, new OmniRigCommandArbiter(), bridge,
+            OmniRigRigProfile.SubReceiver);
         Assert(rig.FreqA == 14_074_000 && rig.FreqB == 7_100_000,
             "The OmniRig bridge did not read the shared tuning state.");
         var omniSnapshot = bridge.GetSnapshot();
@@ -143,6 +147,7 @@ if (args.Contains("--radio-tuning-state-only"))
             var routed = bridge.GetSnapshot();
             Assert(routed.Vfo == (rxVfo == 0 ? OmniRigRigParam.VfoA : OmniRigRigParam.VfoB)
                 && routed.Mode == (rxVfo == 0 ? OmniRigRigParam.CwLower : OmniRigRigParam.SsbUpper)
+                && mainRig.Mode == OmniRigRigParam.CwLower && subRig.Mode == OmniRigRigParam.SsbUpper
                 && rig.GetRxFrequency() == (rxVfo == 0 ? 14_074_000 : 7_100_000)
                 && rig.GetTxFrequency() == (txVfo == 0 ? 14_074_000 : 7_100_000),
                 $"Incorrect shared-state RX/TX routing for FT={txVfo}, SPLIT={split}.");
@@ -159,7 +164,8 @@ if (args.Contains("--radio-tuning-state-only"))
             && (int?)Value(unconfirmed, "ConfirmedMainFrequencyHz") == 14_074_000
             && (char?)Value(unconfirmed, "ConfirmedMainModeCode") == '2',
             "An unconfirmed command replaced radio-confirmed state or changed GUI behavior.");
-        Assert(rig.FreqA == 14_074_000 && bridge.GetSnapshot().Mode == OmniRigRigParam.CwLower,
+        Assert(rig.FreqA == 14_074_000 && bridge.GetSnapshot().Mode == OmniRigRigParam.CwLower
+            && mainRig.Mode == OmniRigRigParam.CwLower,
             "The OmniRig bridge exposed an unconfirmed GUI update as radio state.");
         var applyRadio = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
         applyRadio.Invoke(model, new object[] { "FA014081000" });
@@ -169,7 +175,8 @@ if (args.Contains("--radio-tuning-state-only"))
             && (int?)Value(confirmed, "ConfirmedMainFrequencyHz") == 14_081_000
             && (char?)Value(confirmed, "ConfirmedMainModeCode") == '3',
             "Radio Auto Information did not replace the prior confirmed values.");
-        Assert(rig.FreqA == 14_081_000 && bridge.GetSnapshot().Mode == OmniRigRigParam.SsbUpper,
+        Assert(rig.FreqA == 14_081_000 && bridge.GetSnapshot().Mode == OmniRigRigParam.SsbUpper
+            && mainRig.Mode == OmniRigRigParam.SsbUpper,
             "The OmniRig bridge did not expose radio-confirmed Auto Information.");
         updateFrequency.Invoke(model, new object[] { 0, 14_075_000 });
         Assert(rig.FreqA == 14_075_000, "The OmniRig bridge returned stale tuning data.");
@@ -188,7 +195,8 @@ if (args.Contains("--radio-tuning-state-only"))
         Assert(rig.FreqA == 0 && rig.FreqB == 0,
             "The OmniRig bridge retained tuning data after the radio state was cleared.");
         Assert(rig.Vfo == OmniRigRigParam.Unknown && rig.Split == OmniRigRigParam.Unknown
-            && rig.GetRxFrequency() == 0 && rig.GetTxFrequency() == 0,
+            && rig.GetRxFrequency() == 0 && rig.GetTxFrequency() == 0
+            && mainRig.Mode == OmniRigRigParam.Unknown && subRig.Mode == OmniRigRigParam.Unknown,
             "The OmniRig bridge invented a VFO or SPLIT value after disconnect.");
         type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { true });
         Assert((bool?)Value(Snapshot(), "ConfirmedSplit") == true,

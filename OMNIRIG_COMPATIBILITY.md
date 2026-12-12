@@ -146,6 +146,10 @@ states, including simulated simplex/split transitions. This establishes
 consistency with the application's model, not physical FTX-1 behavior. Split
 operations are still separate CAT transactions without an atomic reservation or
 complete TX protection; do not enable production control on this basis.
+The prototype MAIN and SUB receiver profiles report their respective
+radio-confirmed modes, independent of the model's selected receive side; mode
+writes remain disabled for these profiles. In-process shared-state tests cover
+both profiles, optimistic updates and disconnection, not production COM.
 
 Before feature integration: extract a radio state authority with explicit
 unknown/stale/confirmed values and connection lifetime; complete the
@@ -178,7 +182,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IRigX.RitOffset, Pitch (11, 12) | D | Prototype returns zero and ignores writes; reference delegates to radio state. |
 | IRigX.Vfo, Split (13, 14) | D, U | VFO represents the model's receive side; its setter converts to an absolute FT transmit-side request using confirmed SPLIT. FT writes retain the CAT TX guard and readback. Unknown SPLIT is reported as unknown and prevents a VFO write. Simulated-port checks are not hardware verification; full VFO variants and reference fallbacks are missing. |
 | IRigX.Rit, Xit (15, 16) | D | Prototype reports OFF and ignores writes; not confirmed on hardware. |
-| IRigX.Tx, Mode (17, 18) | D, U for Mode | The bridge sends a mode-only CAT frame without rewriting frequency, verified on a simulated serial port. Rejected bridge calls return a COM error; mode mapping and TX behavior are unverified on hardware. |
+| IRigX.Tx, Mode (17, 18) | D, U for Mode | Full-profile mode follows the model's receive side. MAIN and SUB profiles read their respective confirmed mode and advertise it as read-only. The bridge sends a mode-only CAT frame without rewriting frequency, verified on a simulated serial port. Rejected bridge calls return a COM error; mode mapping and TX behavior are unverified on hardware. |
 | IRigX.ClearRit (19) | D, U | Empty prototype method. |
 | IRigX.SetSimplexMode, SetSplitMode (20, 21) | D, U | Simulated transitions use the application's RX/TX convention and stop on the first rejected bridge operation. Operations are not atomic, earlier steps are not rolled back, and complete TX protection is absent. Reference selects commands based on capability masks and clears RIT/XIT; prototype does not. Hardware and differential behavior are unverified. |
 | IRigX.FrequencyOfTone (22) | D | Incorrect: reference accounts for CW pitch and lower-sideband sign. |

@@ -191,6 +191,8 @@ internal static class Program
         var main = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
             OmniRigRigProfile.MainReceiver);
         Check("Main-only RX is not writeable", main.IsParamWriteable(OmniRigRigParam.Rx), false);
+        Check("Main-only mode is readable", main.IsParamReadable(OmniRigRigParam.SsbUpper), true);
+        Check("Main-only mode is not writeable", main.IsParamWriteable(OmniRigRigParam.SsbUpper), false);
         Check("Main-only FreqB is not writeable", main.IsParamWriteable(OmniRigRigParam.FreqB), false);
         main.FreqB = 14_300_000;
         Check("Main profile did not modify SUB", bridge.GetSnapshot().SubFrequencyHz, 14_150_000);
@@ -199,6 +201,8 @@ internal static class Program
 
         var sub = new OmniRigComRig(2, new OmniRigCommandArbiter(), bridge,
             OmniRigRigProfile.SubReceiver);
+        Check("Sub-only mode is readable", sub.IsParamReadable(OmniRigRigParam.CwLower), true);
+        Check("Sub-only mode is not writeable", sub.IsParamWriteable(OmniRigRigParam.CwLower), false);
         Check("Sub-only FreqA is not writeable", sub.IsParamWriteable(OmniRigRigParam.FreqA), false);
         sub.FreqA = 14_300_000;
         Check("Sub profile did not modify MAIN", bridge.GetSnapshot().MainFrequencyHz, 14_260_000);
