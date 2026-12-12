@@ -87,19 +87,51 @@ if (args.Contains("--radio-tuning-state-only"))
         Assert(Value(initial, "MainFrequencyHz") is null && Value(initial, "MainModeCode") is null,
             "A previously captured tuning snapshot changed.");
 
+        var notifications = new List<string>();
+        model.PropertyChanging += (_, e) =>
+        {
+            if (e.PropertyName is nameof(MainViewModel.TransmitVfo) or nameof(MainViewModel.IsTransmitting))
+                notifications.Add($"changing:{e.PropertyName}");
+        };
+        model.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(MainViewModel.TransmitVfo) or nameof(MainViewModel.IsTransmitting))
+                notifications.Add($"changed:{e.PropertyName}");
+        };
+        model.TransmitVfo = 1;
+        model.IsTransmitting = true;
+        model.TransmitVfo = 1;
+        model.IsTransmitting = true;
+        type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { true });
+        var operating = Snapshot();
+        Assert((int?)Value(operating, "TransmitVfo") == 1
+            && (bool)Value(operating, "IsTransmitting")!
+            && (bool)Value(operating, "IsSplit")!,
+            "Operating state updates were not reflected in the shared snapshot.");
+        Assert(notifications.SequenceEqual(new[]
+        {
+            "changing:TransmitVfo", "changed:TransmitVfo",
+            "changing:IsTransmitting", "changed:IsTransmitting"
+        }), "Operating state property notifications changed or fired redundantly.");
+
         var bridge = (IOmniRigRadioBridge)type.GetMethod("CreateOmniRigBridge", PrivateInstance)!
             .Invoke(model, null)!;
         var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
             OmniRigRigProfile.FullTransceiver);
         Assert(rig.FreqA == 14_074_000 && rig.FreqB == 7_100_000,
             "The OmniRig bridge did not read the shared tuning state.");
+        var omniSnapshot = bridge.GetSnapshot();
+        Assert(omniSnapshot.Vfo == OmniRigRigParam.VfoB && omniSnapshot.IsSplit
+            && omniSnapshot.IsTransmitting && omniSnapshot.Mode == OmniRigRigParam.SsbUpper,
+            "The OmniRig bridge did not use the shared operating snapshot.");
         updateFrequency.Invoke(model, new object[] { 0, 14_075_000 });
         Assert(rig.FreqA == 14_075_000, "The OmniRig bridge returned stale tuning data.");
 
         type.GetMethod("ClearRadioReadings", PrivateInstance)!.Invoke(model, null);
         var cleared = Snapshot();
         Assert(Value(cleared, "MainFrequencyHz") is null && Value(cleared, "SubFrequencyHz") is null
-            && Value(cleared, "MainModeCode") is null && Value(cleared, "SubModeCode") is null,
+            && Value(cleared, "MainModeCode") is null && Value(cleared, "SubModeCode") is null
+            && Value(cleared, "TransmitVfo") is null && !(bool)Value(cleared, "IsTransmitting")!,
             "Disconnect did not clear the shared tuning state.");
         Assert(rig.FreqA == 0 && rig.FreqB == 0,
             "The OmniRig bridge retained tuning data after the radio state was cleared.");
@@ -6860,7 +6892,7 @@ if (args.Contains("--encoder-osd-lifecycle-only"))
         typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_074_000);
         typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
         typeof(MainViewModel).GetField("_sdrViewWidthHz", PrivateInstance)!.SetValue(model, 10_000);
-        typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, false);
+        typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!.SetValue(model, false);
         Show(Content(1, refresh: true));
         Assert(shows == 0 && !window.IsVisible && !timer.IsEnabled,
             "RefreshOnly opened a hidden OSD.");
@@ -7052,7 +7084,7 @@ if (args.Contains("--encoder-osd-race-only"))
         model.TransmitVfo = 0;
         typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_070_000);
         typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, 14_072_000);
-        typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, true);
+        typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!.SetValue(model, true);
         typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
         var sdr = serviceType.GetField("_sdr", PrivateInstance)!.GetValue(service)!;
         var sdrType = sdr.GetType();
@@ -7124,7 +7156,7 @@ if (args.Contains("--encoder-osd-race-only"))
         Assert((double)viewportField.GetValue(rfControl)! == 14_076_000,
             "A tuning refresh did not update the RF viewport to match the header.");
         typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, false);
-        typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, false);
+        typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!.SetValue(model, false);
         model.IsConnected = false;
         serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
 
@@ -7269,7 +7301,7 @@ if (args.Contains("--encoder-osd-rf-coverage-only"))
     model.TransmitVfo = 0;
     model.TuningOsdDurationSeconds = 60;
     typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_074_000);
-    typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, false);
+    typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!.SetValue(model, false);
     typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
     typeof(MainViewModel).GetField("_sdrUdpPort", PrivateInstance)!.SetValue(model, port);
     typeof(MainViewModel).GetField("_sdrDataTimeoutMilliseconds", PrivateInstance)!.SetValue(model, 5000);
@@ -11922,12 +11954,12 @@ if (args.Contains("--encoder-only"))
             Assert((int?)content.GetType().GetProperty("FrequencyHz")!.GetValue(content) == 7_101_000,
                 "The RF viewport frequency did not match the queued frequency shown in the tuning header.");
         }
-        typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, true);
+        typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!.SetValue(model, true);
         var splitContent = makeContent.Invoke(model, new object?[]
             { Enum.Parse(actionType, "Fine"), null, -1, null, 2L, false })!;
         Assert((int?)splitContent.GetType().GetProperty("FrequencyHz")!.GetValue(splitContent) == 7_101_000,
             "The tuning header and RF viewport did not use the same VFO in SPLIT mode.");
-        typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, false);
+        typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!.SetValue(model, false);
         model.DisableEncoderTuningForDataU = true;
         Assert(Pending(model) is null,
             "Enabling the DATA-U setting did not discard queued encoder tuning.");
@@ -12746,12 +12778,12 @@ if (args.Contains("--cat-status-only"))
         && !splitVfoDescription.Contains("unrecognized CAT frame", StringComparison.Ordinal)
         && !splitVfoDescription.Contains("nierozpoznana ramka CAT", StringComparison.Ordinal),
         "A split-mode IF information frame was still described as unrecognized.");
-    var splitField = typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!;
+    var splitProperty = typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!;
     applyFuncUpdate.Invoke(model, new object[] { "ST1" });
-    Assert((bool)splitField.GetValue(model)!,
+    Assert((bool)splitProperty.GetValue(model)!,
         "An Auto Information ST1 frame did not synchronize the SPLIT state.");
     applyFuncUpdate.Invoke(model, new object[] { "ST0" });
-    Assert(!(bool)splitField.GetValue(model)!,
+    Assert(!(bool)splitProperty.GetValue(model)!,
         "An Auto Information ST0 frame did not synchronize the SPLIT state.");
     var splitStatusDescription = (string)describeCatFrame.Invoke(null, new object[] { "[RX] ST1;" })!;
     Assert(splitStatusDescription.Contains("SPLIT", StringComparison.Ordinal),

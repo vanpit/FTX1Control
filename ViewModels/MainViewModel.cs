@@ -779,7 +779,7 @@ public partial class MainViewModel : ViewModelBase
     // Keep existing view-model paths on the same tuning-state instance.
     private int? _mainFrequencyHz { get => _radioTuningState.MainFrequencyHz; set => _radioTuningState.MainFrequencyHz = value; }
     private int? _subFrequencyHz { get => _radioTuningState.SubFrequencyHz; set => _radioTuningState.SubFrequencyHz = value; }
-    private bool _isSplit;
+    private bool _isSplit { get => _radioTuningState.IsSplit; set => _radioTuningState.IsSplit = value; }
     private bool _isInitializingSplit;
     private int _apiVfoSwapInProgressCount;
     private Action _swapMainSub = null!;
@@ -1058,11 +1058,31 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private int? _subSquelchLevel;
 
-    [ObservableProperty]
-    private bool _isTransmitting;
+    public bool IsTransmitting
+    {
+        get => _radioTuningState.IsTransmitting;
+        set
+        {
+            if (_radioTuningState.IsTransmitting == value) return;
+            OnPropertyChanging();
+            _radioTuningState.IsTransmitting = value;
+            OnIsTransmittingChanged(value);
+            OnPropertyChanged();
+        }
+    }
 
-    [ObservableProperty]
-    private int? _transmitVfo;
+    public int? TransmitVfo
+    {
+        get => _radioTuningState.TransmitVfo;
+        set
+        {
+            if (_radioTuningState.TransmitVfo == value) return;
+            OnPropertyChanging();
+            _radioTuningState.TransmitVfo = value;
+            OnTransmitVfoChanged(value);
+            OnPropertyChanged();
+        }
+    }
 
     [ObservableProperty]
     private bool? _isPeakMeterDetector;
@@ -5030,9 +5050,9 @@ public partial class MainViewModel : ViewModelBase
 
     private OmniRigRadioSnapshot CreateOmniRigSnapshot()
     {
-        var transmitVfo = TransmitVfo;
-        var activeVfo = transmitVfo is 1 ? OmniRigRigParam.VfoB : OmniRigRigParam.VfoA;
         var tuning = _radioTuningState.Snapshot;
+        var transmitVfo = tuning.TransmitVfo;
+        var activeVfo = transmitVfo is 1 ? OmniRigRigParam.VfoB : OmniRigRigParam.VfoA;
         var activeModeCode = transmitVfo == 1 ? tuning.SubModeCode : tuning.MainModeCode;
         var mode = activeModeCode switch
         {
@@ -5053,10 +5073,10 @@ public partial class MainViewModel : ViewModelBase
             IsConnected,
             tuning.MainFrequencyHz ?? 0,
             tuning.SubFrequencyHz ?? 0,
-            _isSplit,
+            tuning.IsSplit,
             activeVfo,
             mode,
-            IsTransmitting,
+            tuning.IsTransmitting,
             IsConnected ? "Online" : "Not responding",
             "Yaesu FTX-1");
     }
@@ -10084,7 +10104,7 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnSelectedTuningSpeedChanged(int value) => SetTuningSpeed(value);
 
-    partial void OnIsTransmittingChanged(bool value)
+    private void OnIsTransmittingChanged(bool value)
     {
         Interlocked.Increment(ref _transmitMeterGeneration);
         if (value)
@@ -10154,7 +10174,7 @@ public partial class MainViewModel : ViewModelBase
         UpdateCallsignSerial();
     }
 
-    partial void OnTransmitVfoChanged(int? value)
+    private void OnTransmitVfoChanged(int? value)
     {
         if (value == 0) _startupSubWarningPending = false;
         Interlocked.Increment(ref _dspSelectionVersion);

@@ -81,11 +81,14 @@ previous registration code could not reliably undo its modifications.
 
 ## Architecture
 
-The main and sub frequency and mode values now live in an injectable,
-Avalonia-independent `RadioTuningState`; the view model and its consumers use
-that same instance, and null means unknown. Its individual updates and
-snapshots are synchronized, but a sequence of radio frames is not an atomic
-transaction and freshness is not yet represented. `MainViewModel` still owns
+The main and sub frequency and mode values, split state, transmit VFO and TX
+state now live in an injectable, Avalonia-independent `RadioTuningState`; the
+view model and its consumers use that same instance. Null frequency, mode or
+transmit VFO means unknown. The existing boolean split and TX states do not
+represent unknown; split retains its previous value across disconnect, as
+before. Individual updates and snapshots are synchronized, but a sequence of
+radio frames is not an atomic transaction and freshness is not yet represented.
+`MainViewModel` still owns
 the remaining radio state, CAT connection lifetime and much of the command
 logic. `RadioCommandService` is a GUI-independent entry point for the active
 connection token and `CatOperationScheduler`, reusing the existing gate,

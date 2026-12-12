@@ -4,7 +4,10 @@ internal readonly record struct RadioTuningSnapshot(
     int? MainFrequencyHz,
     int? SubFrequencyHz,
     char? MainModeCode,
-    char? SubModeCode);
+    char? SubModeCode,
+    bool IsSplit,
+    int? TransmitVfo,
+    bool IsTransmitting);
 
 internal sealed class RadioTuningState
 {
@@ -38,5 +41,23 @@ internal sealed class RadioTuningState
     {
         get { lock (_sync) return _snapshot.SubModeCode; }
         set { lock (_sync) _snapshot = _snapshot with { SubModeCode = value }; }
+    }
+
+    internal bool IsSplit
+    {
+        get { lock (_sync) return _snapshot.IsSplit; }
+        set { lock (_sync) _snapshot = _snapshot with { IsSplit = value }; }
+    }
+
+    internal int? TransmitVfo
+    {
+        get { lock (_sync) return _snapshot.TransmitVfo; }
+        set { lock (_sync) _snapshot = _snapshot with { TransmitVfo = value }; }
+    }
+
+    internal bool IsTransmitting
+    {
+        get { lock (_sync) return _snapshot.IsTransmitting; }
+        set { lock (_sync) _snapshot = _snapshot with { IsTransmitting = value }; }
     }
 }
