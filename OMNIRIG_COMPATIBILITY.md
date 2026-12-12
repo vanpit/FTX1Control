@@ -103,8 +103,8 @@ represent unknown; split retains its previous value across disconnect, as
 before. The same state authority separately retains the last radio-confirmed
 frequency and mode for each side. Encoder writes without readback and mode
 writes without mode readback preserve the existing optimistic GUI value but do
-not replace the confirmed value; subsequent accepted CAT/AI updates replace
-it, and disconnect clears it.
+not replace the confirmed value exposed by the prototype OmniRig snapshot;
+subsequent accepted CAT/AI updates replace it, and disconnect clears it.
 The retained confirmation may be stale while another change is pending; there
 is no general freshness or requested-command tracking yet. Individual updates
 and snapshots are synchronized, but a sequence of radio frames is not an

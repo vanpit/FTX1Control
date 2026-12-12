@@ -8,7 +8,7 @@ internal sealed class OmniRigRadioState(RadioTuningState state, CatSerialConnect
     {
         var radio = state.Snapshot;
         var activeVfo = radio.TransmitVfo is 1 ? OmniRigRigParam.VfoB : OmniRigRigParam.VfoA;
-        var activeModeCode = radio.TransmitVfo == 1 ? radio.SubModeCode : radio.MainModeCode;
+        var activeModeCode = radio.TransmitVfo == 1 ? radio.ConfirmedSubModeCode : radio.ConfirmedMainModeCode;
         var mode = activeModeCode switch
         {
             '1' or 'A' => OmniRigRigParam.CwUpper,
@@ -27,8 +27,8 @@ internal sealed class OmniRigRadioState(RadioTuningState state, CatSerialConnect
         return new OmniRigRadioSnapshot(
             status,
             radio.IsConnected,
-            radio.MainFrequencyHz ?? 0,
-            radio.SubFrequencyHz ?? 0,
+            radio.ConfirmedMainFrequencyHz ?? 0,
+            radio.ConfirmedSubFrequencyHz ?? 0,
             radio.IsSplit,
             activeVfo,
             mode,

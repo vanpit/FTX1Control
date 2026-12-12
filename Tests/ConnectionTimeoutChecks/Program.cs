@@ -139,6 +139,8 @@ if (args.Contains("--radio-tuning-state-only"))
             && (int?)Value(unconfirmed, "ConfirmedMainFrequencyHz") == 14_074_000
             && (char?)Value(unconfirmed, "ConfirmedSubModeCode") == '3',
             "An unconfirmed command replaced radio-confirmed state or changed GUI behavior.");
+        Assert(rig.FreqA == 14_074_000 && bridge.GetSnapshot().Mode == OmniRigRigParam.SsbUpper,
+            "The OmniRig bridge exposed an unconfirmed GUI update as radio state.");
         var applyRadio = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
         applyRadio.Invoke(model, new object[] { "FA014081000" });
         applyRadio.Invoke(model, new object[] { "MD14" });
@@ -147,6 +149,8 @@ if (args.Contains("--radio-tuning-state-only"))
             && (int?)Value(confirmed, "ConfirmedMainFrequencyHz") == 14_081_000
             && (char?)Value(confirmed, "ConfirmedSubModeCode") == '4',
             "Radio Auto Information did not replace the prior confirmed values.");
+        Assert(rig.FreqA == 14_081_000 && bridge.GetSnapshot().Mode == OmniRigRigParam.SsbLower,
+            "The OmniRig bridge did not expose radio-confirmed Auto Information.");
         updateFrequency.Invoke(model, new object[] { 0, 14_075_000 });
         Assert(rig.FreqA == 14_075_000, "The OmniRig bridge returned stale tuning data.");
 
