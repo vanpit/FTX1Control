@@ -399,6 +399,18 @@ hardware documentation and tests. The prototype's simulated port bits and
 hard-coded capability masks are not evidence of hardware limitations.
 Automated tests must never transmit.
 
+For WSJT-X, `IRigX.Tx` must request both transmit and receive, and its getter
+and notifications must reflect radio-confirmed state rather than a requested
+value. The application currently consumes TX/RX status but has no CAT PTT
+write path; the existing transmit-VFO command only selects a side and is not
+PTT. Consequently neither TX nor RX control is advertised as writable.
+Before implementing it, establish the FTX-1 command and confirmation semantics,
+arbitrate PTT ownership and conflicting tuning operations, and specify what
+happens on client loss, disconnect and server shutdown. In particular, do not
+infer a successful release or transmission from sending a frame. These are
+architectural and verification prerequisites, not proof that the hardware
+lacks CAT PTT support.
+
 ## Independent type library
 
 `Interop\OmniRig.idl` independently declares the compatible Automation
@@ -485,11 +497,12 @@ a completed test.
 The four default regression projects were run after the CAT confirmation
 refactoring. CAT, connection/UI, and LocalApi passed. The SSB suite failed
 its temporal broadband-interference assertion (43 PASS, 1 FAIL, 2 XFAIL);
-the documented broadband false positives predate this refactoring, and the
-SSB suite and detector sources are unchanged from checkpoint `cb25c87`.
+the SSB suite and detector sources are unchanged from checkpoint `cb25c87`.
+Running the SSB suite from an isolated archive of `cb25c87` reproduced the
+same temporal broadband failure and the same 43 PASS, 1 FAIL, 2 XFAIL totals.
 The same default regression results were reproduced after the frequency,
 mode and swap arbitration changes; the OmniRig contract checks also passed.
 The separately selected `--ssb-detections-only` check
-also fails because it expects four settings tabs while the view defines five;
-both the assertion and the five tabs already exist at `cb25c87`. That
-checkpoint was compared by source, not executed for this check.
+also fails because it expects four settings tabs while the view defines five.
+Running that selector from the isolated `cb25c87` archive reproduced the
+same assertion failure. Neither baseline run used a physical radio.
