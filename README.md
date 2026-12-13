@@ -337,6 +337,21 @@ Switching back from a parameter OSD restores the tuning frame height (244 DIP,
 or 384 DIP with RF waterfall); SDR updates keep the parameter frame at 116 DIP.
 SDR connection, waterfall and diagnostic options are available separately in
 **Settings → SDR integration → SDRUno FTX1SpectrumBridge**.
+**SDRconnect Headless** can be used as a mutually exclusive alternative SDR
+source in **Settings → SDR integration**. The default installation is
+`C:\Program Files\SDRplay\SDRconnect\SDRconnect_headless.exe`, and the default
+WebSocket endpoint is `127.0.0.1:5454`. FTX1Control can start and reconnect to
+the headless process, select the RSPdx-R2 device, enable the spectrum stream and
+convert its 512-bin spectrum frames into the existing SDR/SSB pipeline. API
+frames expose the current center frequency and 512-bin spectrum; the actual
+band resolution depends on the negotiated sample rate and is logged with the
+selected panorama configuration. SDRuno and SDRconnect remain mutually
+exclusive; migrating existing SDRuno settings does not enable SDRconnect
+automatically. Wide-spectrum and SSB-resolution limits are not hidden:
+2 MS/s currently provides about 3906 Hz/bin for the tested 512-bin stream,
+while 250 kS/s provides about 488 Hz/bin. The RSPdx-R2 and SDRconnect API
+must be used for hardware validation before relying on SSB detection at wide
+panorama resolutions.
 Optional SSB detection, disabled by default, adds dashed amber markers for
 hypothetical carriers to the waterfall. The same section offers sensitivity,
 temporal aggregation (median, P70/P75/P80/P90 or linear-power mean), history

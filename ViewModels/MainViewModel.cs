@@ -270,6 +270,36 @@ public partial class MainViewModel : ViewModelBase
     private bool _sdrSpectrumEnabled;
 
     [ObservableProperty]
+    private bool _sdrConnectEnabled;
+
+    [ObservableProperty]
+    private string _sdrConnectExecutablePath = @"C:\Program Files\SDRplay\SDRconnect\SDRconnect_headless.exe";
+
+    [ObservableProperty]
+    private string _sdrConnectHost = "127.0.0.1";
+
+    [ObservableProperty]
+    private int _sdrConnectPort = 5454;
+
+    [ObservableProperty]
+    private bool _sdrConnectAutoStart = true;
+
+    [ObservableProperty]
+    private bool _sdrConnectStopOnExit = true;
+
+    [ObservableProperty]
+    private bool _sdrConnectAutoReconnect = true;
+
+    [ObservableProperty]
+    private string _sdrConnectStatus = "Nieaktywne";
+
+    [ObservableProperty]
+    private string _activeSdrBand = "";
+
+    [ObservableProperty]
+    private bool _bandSelectionOsdVisible = true;
+
+    [ObservableProperty]
     private string _sdrListenAddress = "127.0.0.1";
 
     [ObservableProperty]
@@ -2041,6 +2071,13 @@ public partial class MainViewModel : ViewModelBase
             _sdrDataTimeoutMilliseconds = _sdrSpectrumSettings.DataTimeoutMilliseconds;
             _sdrViewWidthHz = _sdrSpectrumSettings.ViewWidthHz;
             _sdrAbsoluteFrequencyScale = _sdrSpectrumSettings.AbsoluteFrequencyScale;
+            _sdrConnectEnabled = _sdrSpectrumSettings.ActiveSource == SdrDataSource.SdrConnect;
+            _sdrConnectExecutablePath = _sdrSpectrumSettings.SdrConnect.ExecutablePath;
+            _sdrConnectHost = _sdrSpectrumSettings.SdrConnect.Host;
+            _sdrConnectPort = _sdrSpectrumSettings.SdrConnect.Port;
+            _sdrConnectAutoStart = _sdrSpectrumSettings.SdrConnect.AutoStart;
+            _sdrConnectStopOnExit = _sdrSpectrumSettings.SdrConnect.StopOnExit;
+            _sdrConnectAutoReconnect = _sdrSpectrumSettings.SdrConnect.AutoReconnect;
             _sdrSsbDetectionEnabled = _sdrSpectrumSettings.SsbDetectionEnabled;
             _sdrSsbAdjacentEmissionDetectionEnabled = _sdrSpectrumSettings.SsbAdjacentEmissionDetectionEnabled;
             _sdrSsbContinuousNarrowbandRejection = _sdrSpectrumSettings.SsbContinuousNarrowbandRejection;
@@ -2633,7 +2670,24 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    partial void OnSdrSpectrumEnabledChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSpectrumEnabledChanged(bool value)
+    {
+        if (value)
+            SdrConnectEnabled = false;
+        SaveSdrSpectrumSettings();
+    }
+    partial void OnSdrConnectEnabledChanged(bool value)
+    {
+        if (value)
+            SdrSpectrumEnabled = false;
+        SaveSdrSpectrumSettings();
+    }
+    partial void OnSdrConnectExecutablePathChanged(string value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectHostChanged(string value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectPortChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectAutoStartChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectStopOnExitChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectAutoReconnectChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrListenAddressChanged(string value) => SaveSdrSpectrumSettings();
     partial void OnSdrUdpPortChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrDataTimeoutMillisecondsChanged(int value)
@@ -3049,6 +3103,16 @@ public partial class MainViewModel : ViewModelBase
             true,
             SdrAbsoluteFrequencyScale)
         {
+            ActiveSource = SdrConnectEnabled ? SdrDataSource.SdrConnect
+                : SdrSpectrumEnabled ? SdrDataSource.SdRuno : SdrDataSource.None,
+            SdrConnect = new SdrConnectSettings(
+                SdrConnectEnabled,
+                SdrConnectExecutablePath,
+                SdrConnectHost,
+                SdrConnectPort,
+                SdrConnectAutoStart,
+                SdrConnectStopOnExit,
+                SdrConnectAutoReconnect),
             SsbDetectionEnabled = SdrSsbDetectionEnabled,
             SsbAdjacentEmissionDetectionEnabled = SdrSsbAdjacentEmissionDetectionEnabled,
             SsbContinuousNarrowbandRejection = SdrSsbContinuousNarrowbandRejection,
@@ -7620,6 +7684,19 @@ public partial class MainViewModel : ViewModelBase
 
     public Task SetFrequencyFromUserAsync(int vfo, int frequencyHz) =>
         QueueFrequencyChange(vfo, frequencyHz);
+
+    public Task SelectSdrBandAsync(string bandName)
+    {
+        if (IsTransmitting)
+            return Task.CompletedTask;
+        var band = SdrConnectBandPlan.Find(bandName);
+        if (band is not { } selected)
+            return Task.CompletedTask;
+        ActiveSdrBand = selected.Name;
+        var vfo = TransmitVfo is 1 ? 1 : 0;
+        var mode = selected.DefaultMode == SdrConnectMode.Lsb ? '1' : '2';
+        return QueueFrequencyChange(vfo, (int)selected.DefaultFrequencyHz, modeCode: mode);
+    }
 
     internal bool TryTuneSsbDetectionFrequency(long frequencyHz, char modeCode)
     {

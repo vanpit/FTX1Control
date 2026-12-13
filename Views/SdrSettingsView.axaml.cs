@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Threading.Tasks;
 using Avalonia.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
@@ -12,6 +13,18 @@ namespace FTX1Control.Views;
 public partial class SdrSettingsView : UserControl
 {
     public SdrSettingsView() => InitializeComponent();
+
+    private async void OnSelectBand80(object? sender, RoutedEventArgs e) => await SelectBandAsync("80 m");
+    private async void OnSelectBand40(object? sender, RoutedEventArgs e) => await SelectBandAsync("40 m");
+    private async void OnSelectBand20(object? sender, RoutedEventArgs e) => await SelectBandAsync("20 m");
+    private async void OnSelectBand15(object? sender, RoutedEventArgs e) => await SelectBandAsync("15 m");
+    private async void OnSelectBand10(object? sender, RoutedEventArgs e) => await SelectBandAsync("10 m");
+
+    private async Task SelectBandAsync(string band)
+    {
+        if (DataContext is MainViewModel model)
+            await model.SelectSdrBandAsync(band);
+    }
 
     private void OnRestoreSsbDefaults(object? sender, RoutedEventArgs e)
     {

@@ -8,6 +8,13 @@ using System.Threading.Tasks;
 
 namespace FTX1Control.Services;
 
+internal enum SdrDataSource
+{
+    None,
+    SdRuno,
+    SdrConnect
+}
+
 internal sealed record SdrSpectrumSettings(
     bool Enabled = false,
     string ListenAddress = "127.0.0.1",
@@ -26,6 +33,8 @@ internal sealed record SdrSpectrumSettings(
     bool FreezeDuringTx = true,
     bool AbsoluteFrequencyScale = false)
 {
+    public SdrDataSource ActiveSource { get; init; }
+    public SdrConnectSettings SdrConnect { get; init; } = new();
     public bool SsbDetectionEnabled { get; init; }
     public int SsbDetectionSensitivity { get; init; } = 50;
     public SsbAggregationMethod SsbAggregation { get; init; } = SsbAggregationMethod.Percentile75;

@@ -42,6 +42,7 @@ internal sealed class EncoderOsdService : IDisposable
     private readonly TransmitPeakHold _transmitPeak = new();
     private readonly AudioSpectrumService _audio = new();
     private readonly SdrSpectrumService _sdr = new();
+    private readonly SdrConnectSpectrumSource _sdrConnect = new();
     private readonly OsdWaterfallHistory _tuningWaterfall = new(40);
     private readonly OsdWaterfallHistory _panoramaWaterfall = new(20);
     private readonly SsbDetectionWorker _ssbDetector = new();
@@ -117,6 +118,8 @@ internal sealed class EncoderOsdService : IDisposable
         _sdr.StateChanged += OnSdrStateChanged;
         _sdr.FrameReceived += OnSdrDetectionFrame;
         _sdr.RecordingFrameReceived += _ssbRecorder.Observe;
+        _sdrConnect.FrameReceived += OnSdrDetectionFrame;
+        _sdrConnect.StateChanged += OnSdrConnectStateChanged;
         _model.SsbCaptureRequested += OnSsbCaptureRequested;
         _model.SsbSnapshotExportRequested += OnSsbSnapshotExportRequested;
         _model.SsbDiagnosticFreezeRequested += OnSsbDiagnosticFreezeRequested;
@@ -752,6 +755,30 @@ internal sealed class EncoderOsdService : IDisposable
         }
         if (e.PropertyName == nameof(MainViewModel.IsTransmitting))
             _panoramaRxStartedTimestamp = Stopwatch.GetTimestamp();
+        if (e.PropertyName == nameof(MainViewModel.ActiveSdrBand)
+            && SdrConnectBandPlan.Find(_model.ActiveSdrBand) is { } band)
+        {
+            if (_model.SdrConnectEnabled)
+            {
+                var sampleRate = band.Name switch
+                {
+                    "80 m" or "40 m" => 250_000u,
+                    "20 m" or "15 m" => 500_000u,
+                    _ => 2_000_000u
+                };
+                _sdrConnect.SetPanoramaCenter(band.PanoramaCenterHz);
+                _sdrConnect.SetSampleRate(sampleRate);
+                _sdrConnect.SetVfoFrequency(band.DefaultFrequencyHz);
+                _sdrConnect.SetDemodulator(band.DefaultMode);
+            }
+        }
+        if (_model.SdrConnectEnabled
+            && e.PropertyName is nameof(MainViewModel.MainFrequencyHz) or nameof(MainViewModel.SubFrequencyHz))
+        {
+            var frequency = _model.TransmitVfo == 1 ? _model.SubFrequencyHz : _model.MainFrequencyHz;
+            if (frequency is int hz)
+                _sdrConnect.SetVfoFrequency(hz);
+        }
         if (e.PropertyName is nameof(MainViewModel.HamBandPanoramaEnabled)
             or nameof(MainViewModel.IsConnected)
             or nameof(MainViewModel.IsTransmitting)
@@ -818,6 +845,13 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.TransmitVfo)
             or nameof(MainViewModel.IsSplitActive)
             or nameof(MainViewModel.SdrSpectrumEnabled)
+            or nameof(MainViewModel.SdrConnectEnabled)
+            or nameof(MainViewModel.SdrConnectExecutablePath)
+            or nameof(MainViewModel.SdrConnectHost)
+            or nameof(MainViewModel.SdrConnectPort)
+            or nameof(MainViewModel.SdrConnectAutoStart)
+            or nameof(MainViewModel.SdrConnectStopOnExit)
+            or nameof(MainViewModel.SdrConnectAutoReconnect)
             or nameof(MainViewModel.SdrDataTimeoutMilliseconds)
             or nameof(MainViewModel.SdrSsbDetectionEnabled)
             or nameof(MainViewModel.SdrSsbAdjacentEmissionDetectionEnabled)
@@ -1012,6 +1046,13 @@ internal sealed class EncoderOsdService : IDisposable
             OnTransmitTimerTick(null, EventArgs.Empty);
 
         if (e.PropertyName is nameof(MainViewModel.SdrSpectrumEnabled)
+            or nameof(MainViewModel.SdrConnectEnabled)
+            or nameof(MainViewModel.SdrConnectExecutablePath)
+            or nameof(MainViewModel.SdrConnectHost)
+            or nameof(MainViewModel.SdrConnectPort)
+            or nameof(MainViewModel.SdrConnectAutoStart)
+            or nameof(MainViewModel.SdrConnectStopOnExit)
+            or nameof(MainViewModel.SdrConnectAutoReconnect)
             or nameof(MainViewModel.SdrListenAddress)
             or nameof(MainViewModel.SdrUdpPort)
             or nameof(MainViewModel.SdrDataTimeoutMilliseconds)
@@ -1106,6 +1147,46 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void UpdateSdrConfiguration()
     {
+        if (_model.SdrConnectEnabled)
+        {
+            _sdr.Configure(new SdrSpectrumSettings(
+                false,
+                _model.SdrListenAddress,
+                _model.SdrUdpPort,
+                _model.SdrDataTimeoutMilliseconds,
+                _model.SdrViewWidthHz,
+                120,
+                8,
+                25,
+                true,
+                60,
+                10,
+                -120,
+                -40,
+                true,
+                true,
+                _model.SdrAbsoluteFrequencyScale)
+            {
+                ActiveSource = SdrDataSource.SdrConnect
+            });
+            _sdrConnect.Configure(new SdrConnectSettings(
+                true,
+                _model.SdrConnectExecutablePath,
+                _model.SdrConnectHost,
+                _model.SdrConnectPort,
+                _model.SdrConnectAutoStart,
+                _model.SdrConnectStopOnExit,
+                _model.SdrConnectAutoReconnect));
+        }
+        else
+        {
+            _sdrConnect.Configure(new SdrConnectSettings(false,
+                _model.SdrConnectExecutablePath,
+                _model.SdrConnectHost,
+                _model.SdrConnectPort,
+                _model.SdrConnectAutoStart,
+                _model.SdrConnectStopOnExit,
+                _model.SdrConnectAutoReconnect));
         _sdr.Configure(new SdrSpectrumSettings(
             _model.SdrSpectrumEnabled,
             _model.SdrListenAddress,
@@ -1122,7 +1203,11 @@ internal sealed class EncoderOsdService : IDisposable
             -40,
             true,
             true,
-            _model.SdrAbsoluteFrequencyScale));
+            _model.SdrAbsoluteFrequencyScale)
+        {
+            ActiveSource = _model.SdrSpectrumEnabled ? SdrDataSource.SdRuno : SdrDataSource.None
+        });
+        }
     }
 
     private void UpdateSsbDetectionConfiguration()
@@ -1442,6 +1527,23 @@ internal sealed class EncoderOsdService : IDisposable
             if (!_disposed)
                 _model.SetSsbCaptureStatus(status);
         });
+
+    private void OnSdrConnectStateChanged()
+    {
+        if (_disposed)
+            return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed)
+                return;
+            _model.SdrConnectStatus = _sdrConnect.IsConnected
+                ? $"Połączono • API {_sdrConnect.ApiVersion} • {_sdrConnect.ActiveDevice}"
+                : string.IsNullOrWhiteSpace(_sdrConnect.LastError)
+                    ? "Łączenie..."
+                    : _sdrConnect.LastError;
+            SdrStatusChanged?.Invoke();
+        });
+    }
 
     private void OnSdrStateChanged()
     {
@@ -2144,6 +2246,7 @@ internal sealed class EncoderOsdService : IDisposable
         _audio.StateChanged -= OnAudioStateChanged;
         _audio.SpectrumUpdated -= OnSpectrumUpdated;
         _sdr.StateChanged -= OnSdrStateChanged;
+        _sdrConnect.StateChanged -= OnSdrConnectStateChanged;
         _sdr.FrameReceived -= OnSdrDetectionFrame;
         _sdr.RecordingFrameReceived -= _ssbRecorder.Observe;
         _model.SsbCaptureRequested -= OnSsbCaptureRequested;
@@ -2174,6 +2277,7 @@ internal sealed class EncoderOsdService : IDisposable
         _window = null;
         _audio.Dispose();
         _sdr.Dispose();
+        _sdrConnect.Dispose();
         _ssbDetector.Dispose();
         _ssbRecorder.Dispose();
         _ssbAcquisition.StatsChanged -= OnSsbAcquisitionStatsChanged;
