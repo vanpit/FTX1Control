@@ -16,6 +16,11 @@ internal static class Program
 
     private static void Main(string[] args)
     {
+        if (args.Length == 5 && args[0] == "--registration-crash-probe")
+        {
+            RegistryJournalChecks.RunCrashProbe(args[1], args[2], args[3], args[4]);
+            return;
+        }
         if (args.Length is 1 or 2 && args[0] == "--isolated-com-host")
         {
             Environment.ExitCode = IsolatedPrototypeHost.Run(args.Length == 2 ? args[1] : null);
@@ -39,6 +44,7 @@ internal static class Program
             Guid.Parse("0839E8C6-ED30-4950-8087-966F970F0CAE"));
         ClassFactoryChecks.Run(Fail);
         RegistrationOwnershipChecks.Run();
+        RegistryJournalChecks.Run();
         Check("Interface version", new OmniRigComServer().InterfaceVersion, 0x0101);
         Check("Prototype default COM interface",
             typeof(OmniRigComServer).GetCustomAttribute<ComDefaultInterfaceAttribute>()?.Value, typeof(IOmniRigX));
