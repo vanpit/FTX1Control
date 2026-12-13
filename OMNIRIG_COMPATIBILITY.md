@@ -193,7 +193,9 @@ previous registration code could not reliably undo its modifications.
   conflicting RIG2 write at the default priorities. Raising the first parent
   session's priority then allowed its RIG2 to replace the second parent's
   RIG1 reservation; the lower-priority parent's subsequent write was rejected.
-  Only accepted requests produced simulated CAT writes, and the session
+  Only accepted requests produced simulated CAT writes, including after the
+  reservation window elapsed; with arbitration disabled, both conflicting
+  requests were accepted. The session
   priority could no longer be set after both parents were released. This
   covers completed reservations, not preemption of queued work, local GUI
   contention or production startup.
