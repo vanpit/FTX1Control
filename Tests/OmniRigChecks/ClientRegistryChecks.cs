@@ -1,0 +1,121 @@
+using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using FTX1Control.Services;
+
+namespace OmniRigChecks;
+
+internal static class ClientRegistryChecks
+{
+    internal static void Run()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var released = new ManualResetEventSlim();
+        Guid releasedId = Guid.Empty;
+        using var registry = new OmniRigClientRegistry(OmniRigClientProfiles.Default, id =>
+        {
+            releasedId = id;
+            released.Set();
+        });
+        using var current = Process.GetCurrentProcess();
+        var identity = registry.Tracker.Identify(current.Id, DateTime.UtcNow)
+            ?? throw new InvalidOperationException("The current process could not be identified.");
+        var firstSession = Guid.NewGuid();
+        var first = registry.Capture(identity, firstSession, 1);
+        var second = registry.Capture(identity, Guid.NewGuid(), 2);
+        if (first.Caller.Id != second.Caller.Id || first.Caller.Id == firstSession
+            || first.Allows(OmniRigClientPermission.Ptt) || first.Allows(OmniRigClientPermission.Frequency))
+            throw new InvalidOperationException("Process grouping or conservative permissions failed.");
+        var unknown = registry.Capture(null, firstSession, 1);
+        if (unknown.Identity is not null || unknown.Caller.Id == first.Caller.Id || unknown.Allows(OmniRigClientPermission.Ptt))
+            throw new InvalidOperationException("An unknown client inherited a process identity or permission.");
+        var reusedPid = registry.Capture(identity with { CreationTimeUtc = identity.CreationTimeUtc.AddTicks(1) }, Guid.NewGuid(), 1);
+        if (reusedPid.Identity is not null || reusedPid.Allows(OmniRigClientPermission.Frequency))
+            throw new InvalidOperationException("A mismatched process creation time inherited an existing identity.");
+        var profile = new OmniRigClientProfile("Test", 80, true, false, false, false);
+        registry.UpdateProfiles(new(OmniRigClientProfile.Default,
+            new[] { new OmniRigExecutableProfile(identity.ExecutablePath, profile) }));
+        var updated = registry.Capture(identity, firstSession, 1);
+        if (updated.Caller.Id == first.Caller.Id || updated.Caller.Priority != 80
+            || first.Caller.Priority == updated.Caller.Priority || !updated.Allows(OmniRigClientPermission.Frequency)
+            || updated.Allows(OmniRigClientPermission.Mode) || !first.Caller.Lifetime.IsCancellationRequested)
+            throw new InvalidOperationException("The per-call profile snapshot did not update independently.");
+        var updatedUnknown = registry.Capture(null, firstSession, 1);
+        if (updatedUnknown.Caller.Id == unknown.Caller.Id || !unknown.Caller.Lifetime.IsCancellationRequested)
+            throw new InvalidOperationException("Old unknown-client cleanup could affect a new profile generation.");
+        released.Reset();
+
+        var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("ComSpec")!, "/d /c \"echo READY & set /p probe=\"")
+        {
+            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, CreateNoWindow = true
+        };
+        using var child = Process.Start(start) ?? throw new InvalidOperationException("Process test could not start.");
+        try
+        {
+            if (child.StandardOutput.ReadLine()?.Trim() != "READY")
+                throw new InvalidOperationException("The child process did not become ready.");
+            var childIdentity = registry.Tracker.Identify(child.Id, DateTime.UtcNow)
+                ?? throw new InvalidOperationException("The child process could not be identified.");
+            var childCall = registry.Capture(childIdentity, firstSession, 1);
+            var childOnlySession = Guid.NewGuid();
+            var sharedSession = Guid.NewGuid();
+            registry.Capture(childIdentity, childOnlySession, 1);
+            registry.Capture(identity, sharedSession, 1);
+            registry.Capture(childIdentity, sharedSession, 1);
+            if (registry.IsAbandonedSession(childOnlySession) || registry.IsAbandonedSession(Guid.NewGuid()))
+                throw new InvalidOperationException("A live or unobserved session was treated as abandoned.");
+            if (childCall.Caller.Id == first.Caller.Id)
+                throw new InvalidOperationException("Different processes shared a caller identity.");
+            child.StandardInput.WriteLine("done");
+            if (!child.WaitForExit(30000) || !released.Wait(TimeSpan.FromSeconds(30))
+                || releasedId != childCall.Caller.Id || !childCall.Caller.Lifetime.IsCancellationRequested)
+                throw new InvalidOperationException("The exited caller's lifetime and reservations were not released.");
+            if (!SpinWait.SpinUntil(() => registry.IsAbandonedSession(childOnlySession), TimeSpan.FromSeconds(30))
+                || registry.IsAbandonedSession(firstSession) || registry.IsAbandonedSession(sharedSession))
+                throw new InvalidOperationException("Exit did not distinguish abandoned from shared or unknown sessions.");
+        }
+        finally { if (!child.HasExited) child.Kill(); }
+        CheckProfileUpdateCleanupRace(identity);
+        Console.WriteLine("OmniRig per-process caller registry checks passed.");
+    }
+
+    private static void CheckProfileUpdateCleanupRace(OmniRigClientProcessIdentity identity)
+    {
+        using var releaseStarted = new ManualResetEventSlim();
+        using var continueRelease = new ManualResetEventSlim();
+        var released = new ConcurrentBag<Guid>();
+        using var registry = new OmniRigClientRegistry(OmniRigClientProfiles.Default, id =>
+        {
+            releaseStarted.Set();
+            if (!continueRelease.Wait(TimeSpan.FromSeconds(30)))
+                throw new TimeoutException("Profile cleanup was not released.");
+            released.Add(id);
+        });
+        var tracked = registry.Tracker.Identify(identity.ProcessId, DateTime.UtcNow)
+            ?? throw new InvalidOperationException("The current process could not be tracked.");
+        var session = Guid.NewGuid();
+        var oldKnown = registry.Capture(tracked, session, 1);
+        var oldUnknown = registry.Capture(null, session, 1);
+        var update = Task.Run(() => registry.UpdateProfiles(OmniRigClientProfiles.Default));
+        try
+        {
+            if (!releaseStarted.Wait(TimeSpan.FromSeconds(30)))
+                throw new TimeoutException("Profile cleanup did not start.");
+            var newKnown = registry.Capture(tracked, session, 1);
+            var newUnknown = registry.Capture(null, session, 1);
+            continueRelease.Set();
+            update.GetAwaiter().GetResult();
+            if (!released.Contains(oldKnown.Caller.Id) || !released.Contains(oldUnknown.Caller.Id)
+                || released.Contains(newKnown.Caller.Id) || released.Contains(newUnknown.Caller.Id))
+                throw new InvalidOperationException("Old profile cleanup released a new caller generation.");
+        }
+        finally
+        {
+            continueRelease.Set();
+            update.GetAwaiter().GetResult();
+        }
+    }
+}

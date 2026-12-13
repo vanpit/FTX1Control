@@ -42,6 +42,16 @@ internal static class Program
     private static extern int CoCreateInstance(ref Guid clsid, IntPtr outer, uint context,
         ref Guid iid, out IntPtr instance);
 
+    [DllImport("ole32.dll")]
+    private static extern int CreateStreamOnHGlobal(IntPtr global, bool deleteOnRelease, out IStream stream);
+
+    [DllImport("ole32.dll")]
+    private static extern int CoMarshalInterface(IStream stream, ref Guid iid, IntPtr instance,
+        uint context, IntPtr destination, uint flags);
+
+    [DllImport("ole32.dll")]
+    private static extern int CoUnmarshalInterface(IStream stream, ref Guid iid, out IntPtr instance);
+
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool FindActCtxSectionGuid(int flags, IntPtr extension, int section,
         ref Guid id, ref KeyedData data);
@@ -185,7 +195,56 @@ internal static class Program
                 }
                 Console.WriteLine("READY pid {0} {1}", System.Diagnostics.Process.GetCurrentProcess().Id,
                     IntPtr.Size == 4 ? "x86" : "x64");
-                Console.ReadLine();
+                string command;
+                while ((command = Console.ReadLine()) != null && command != "STOP")
+                {
+                    if (command == "SHARE")
+                    {
+                        IStream stream;
+                        Marshal.ThrowExceptionForHR(CreateStreamOnHGlobal(IntPtr.Zero, true, out stream));
+                        try
+                        {
+                            var unknown = Marshal.GetIUnknownForObject(root);
+                            try { Marshal.ThrowExceptionForHR(CoMarshalInterface(stream, ref iid, unknown, 0, IntPtr.Zero, 0)); }
+                            finally { Marshal.Release(unknown); }
+                            System.Runtime.InteropServices.ComTypes.STATSTG stat;
+                            stream.Stat(out stat, 1);
+                            if (stat.cbSize <= 0 || stat.cbSize > 1048576)
+                                throw new InvalidOperationException("Unexpected COM marshal stream length.");
+                            var bytes = new byte[checked((int)stat.cbSize)];
+                            stream.Seek(0, 0, IntPtr.Zero);
+                            stream.Read(bytes, bytes.Length, IntPtr.Zero);
+                            Console.WriteLine("SHARE " + Convert.ToBase64String(bytes));
+                        }
+                        finally { Marshal.ReleaseComObject(stream); }
+                    }
+                    else if (command.StartsWith("USE ", StringComparison.Ordinal))
+                    {
+                        var bytes = Convert.FromBase64String(command.Substring(4));
+                        IStream stream;
+                        Marshal.ThrowExceptionForHR(CreateStreamOnHGlobal(IntPtr.Zero, true, out stream));
+                        try
+                        {
+                            stream.Write(bytes, bytes.Length, IntPtr.Zero);
+                            stream.Seek(0, 0, IntPtr.Zero);
+                            IntPtr sharedPointer;
+                            Marshal.ThrowExceptionForHR(CoUnmarshalInterface(stream, ref iid, out sharedPointer));
+                            IOmniRigX shared;
+                            try { shared = (IOmniRigX)Marshal.GetObjectForIUnknown(sharedPointer); }
+                            finally { Marshal.Release(sharedPointer); }
+                            var sharedFrequency = shared.Rig1.FreqA;
+                            Console.WriteLine("PASS shared parent " + sharedFrequency);
+                            GC.KeepAlive(shared);
+                        }
+                        finally { Marshal.ReleaseComObject(stream); }
+                    }
+                    else if (command == "BLOCKREAD")
+                    {
+                        var ignored = roots[0].Rig1.FreqA;
+                        Console.WriteLine("PASS blocked read " + ignored);
+                    }
+                    else throw new ArgumentException("Unexpected PID probe command.");
+                }
                 for (var i = 0; i < connections.Length; i++) connections[i].Unadvise(cookies[i]);
                 GC.KeepAlive(sinks);
                 Console.WriteLine("PASS pid client");

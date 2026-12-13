@@ -13,7 +13,8 @@ internal sealed class OmniRigRadioBridge(
     Func<OmniRigRadioSnapshot> getSnapshot,
     Func<CancellationTokenSource, long, bool>? isConfirmedReceiving = null,
     OmniRigClientSession? session = null,
-    OmniRigCatPttController? ptt = null) : IOmniRigRadioBridge
+    OmniRigCatPttController? ptt = null,
+    OmniRigCommandCaller? caller = null) : IOmniRigRadioBridge
 {
     private static readonly TimeSpan MaximumQueueAge = TimeSpan.FromMilliseconds(750);
 
@@ -34,7 +35,7 @@ internal sealed class OmniRigRadioBridge(
         }
         if (SkipWrite(source, parameter, frequencyHz, Confirmed())) return true;
         if (!commands.TryReserveFrequency(vfo, frequencyHz, null, source.ToString(), out var ticket, out _,
-                includeRouting: requireSameRouting, session: session))
+                includeRouting: requireSameRouting, session: session, caller: caller))
             return false;
         var request = commands.TrackWrite(parameter, frequencyHz);
         var succeeded = false;
@@ -104,7 +105,7 @@ internal sealed class OmniRigRadioBridge(
             return current == '\0' ? null : current;
         }
         if (SkipWrite(source, parameter, code, Confirmed())) return true;
-        if (!commands.TryReserveMode(vfo, code, source.ToString(), out var ticket, session))
+        if (!commands.TryReserveMode(vfo, code, source.ToString(), out var ticket, session, caller))
             return false;
         var request = commands.TrackWrite(parameter, code);
         var succeeded = false;
@@ -133,7 +134,8 @@ internal sealed class OmniRigRadioBridge(
             Trace.TraceWarning("OmniRig CAT PTT is unavailable without an active server session.");
             return false;
         }
-        return ptt.SetTransmit(session.Id, OmniRigClientSession.Describe(source.ToString(), session), enabled);
+        return ptt.SetTransmit(caller?.Id ?? session.Id, Describe(source), enabled,
+            caller?.Lifetime ?? default, session.Id, caller is not null);
     }
 
     public bool SetSimplexMode(OmniRigCommandSource source, OmniRigRadioSnapshot expected, int vfo, int frequencyHz)
@@ -146,7 +148,7 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
         if (!commands.TryReserveFrequencySequence(vfo, frequencyHz, null, 0,
-                "simplex", source.ToString(), out var ticket, session))
+                "simplex", source.ToString(), out var ticket, session, caller))
             return false;
         var connection = commands.Connection;
         var succeeded = false;
@@ -178,7 +180,7 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
         if (!commands.TryReserveFrequencySequence(rxVfo, rxFrequencyHz, txVfo, txFrequencyHz,
-                "split", source.ToString(), out var ticket, session))
+                "split", source.ToString(), out var ticket, session, caller))
             return false;
         var connection = commands.Connection;
         var succeeded = false;
@@ -272,7 +274,7 @@ internal sealed class OmniRigRadioBridge(
     }
 
     private string Describe(OmniRigCommandSource source) =>
-        OmniRigClientSession.Describe(source.ToString(), session);
+        OmniRigClientSession.Describe(source.ToString(), caller?.Id ?? session?.Id);
 
     private bool SkipWrite(OmniRigCommandSource source, string parameter, int value, int? confirmed)
     {
@@ -302,7 +304,7 @@ internal sealed class OmniRigRadioBridge(
     private bool ExecuteRouting(OmniRigCommandSource source, string reservationOperation,
         Func<bool> action, string operation, string parameter, int value)
     {
-        if (!commands.TryReserveRouting(source.ToString(), reservationOperation, out var ticket, out _, session))
+        if (!commands.TryReserveRouting(source.ToString(), reservationOperation, out var ticket, out _, session, caller))
             return false;
         var request = commands.TrackWrite(parameter, value);
         var succeeded = false;
@@ -358,7 +360,7 @@ internal sealed class OmniRigRadioBridge(
                 () => Task.FromResult(cat.RunSynchronized(() =>
                     IsFresh() && commands.TryStartFrequency(ticket) && action())),
                 CancellationToken.None, IsFresh,
-                $"OmniRig.{OmniRigClientSession.Describe(rig, session)}.{operation}")).GetAwaiter().GetResult();
+                $"OmniRig.{Describe(source)}.{operation}")).GetAwaiter().GetResult();
             if (!result)
                 Trace.TraceWarning($"OmniRig {operation} was rejected or not confirmed.");
             return result;

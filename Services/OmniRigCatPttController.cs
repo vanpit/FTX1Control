@@ -17,6 +17,8 @@ internal sealed class OmniRigCatPttController : IDisposable
     private readonly object _sync = new();
     private readonly Timer _watchdog;
     private Guid? _owner;
+    private Guid? _sessionOwner;
+    private Guid? _clientOwner;
     private bool _disposed;
 
     internal OmniRigCatPttController(RadioCommandService commands, CatSerialConnection cat,
@@ -31,7 +33,8 @@ internal sealed class OmniRigCatPttController : IDisposable
 
     internal bool IsActive => _commands.HasCatPttLease;
 
-    internal bool SetTransmit(Guid owner, string source, bool enabled)
+    internal bool SetTransmit(Guid owner, string source, bool enabled,
+        CancellationToken callerLifetime = default, Guid? sessionOwner = null, bool clientManaged = false)
     {
         if (!enabled)
             return Release(source, owner: null, requireOwner: false);
@@ -39,13 +42,18 @@ internal sealed class OmniRigCatPttController : IDisposable
         _operation.Wait();
         try
         {
-            return Enable(owner, source);
+            return Enable(owner, source, callerLifetime, sessionOwner ?? owner, clientManaged);
         }
         finally { _operation.Release(); }
     }
 
-    private bool Enable(Guid owner, string source)
+    private bool Enable(Guid owner, string source, CancellationToken callerLifetime, Guid sessionOwner, bool clientManaged)
     {
+        if (callerLifetime.IsCancellationRequested)
+        {
+            Reject(source, "The requesting client process has exited.");
+            return false;
+        }
         if (_commands.HasCatPttOwner(owner)) return true;
         var seconds = _getWatchdogSeconds();
         if (seconds is < 10 or > 900)
@@ -66,8 +74,13 @@ internal sealed class OmniRigCatPttController : IDisposable
 
         try
         {
-            RunCatPtt(true, source);
-            lock (_sync) _owner = owner;
+            RunCatPtt(true, source, callerLifetime);
+            lock (_sync)
+            {
+                _owner = owner;
+                _sessionOwner = sessionOwner;
+                _clientOwner = clientManaged ? owner : null;
+            }
             _watchdog.Change(TimeSpan.FromSeconds(seconds), Timeout.InfiniteTimeSpan);
             _cat.Diagnostics.Record("omnirig.ptt.requested", source: source,
                 reason: $"CAT PTT TX1 sent; radio confirmation is pending. Watchdog={seconds}s.");
@@ -76,25 +89,33 @@ internal sealed class OmniRigCatPttController : IDisposable
         catch
         {
             _commands.ReleaseCatPtt(owner);
-            lock (_sync) _owner = null;
+            lock (_sync) { _owner = null; _sessionOwner = null; _clientOwner = null; }
             throw;
         }
     }
 
     internal bool ReleaseOwnedBy(Guid owner) => Release("COM session rundown", owner, requireOwner: true);
 
+    internal bool ReleaseClientOwnedBy(Guid owner) =>
+        Release("COM client process rundown", owner: null, requireOwner: false, clientOwner: owner);
+
     internal bool ReleaseForShutdown() => Release("server shutdown", owner: null, requireOwner: false);
 
     internal bool ReleaseForDisconnect() => Release("radio disconnect", owner: null, requireOwner: false);
 
-    private bool Release(string source, Guid? owner, bool requireOwner)
+    private bool Release(string source, Guid? owner, bool requireOwner, Guid? sessionOwner = null,
+        Guid? clientOwner = null)
     {
         _operation.Wait();
         try
         {
             Guid? current;
-            lock (_sync) current = _owner;
-            if (current is null || requireOwner && current != owner)
+            Guid? currentSession;
+            Guid? currentClient;
+            lock (_sync) { current = _owner; currentSession = _sessionOwner; currentClient = _clientOwner; }
+            if (current is null || requireOwner && current != owner
+                || sessionOwner is not null && currentSession != sessionOwner
+                || clientOwner is not null && currentClient != clientOwner)
             {
                 if (current is not null) return true;
                 var snapshot = _getSnapshot();
@@ -128,16 +149,17 @@ internal sealed class OmniRigCatPttController : IDisposable
         finally { _operation.Release(); }
     }
 
-    private void RunCatPtt(bool enabled, string source)
+    private void RunCatPtt(bool enabled, string source, CancellationToken callerLifetime = default)
     {
         var connection = _commands.Connection
             ?? throw new InvalidOperationException("The radio CAT session is unavailable.");
         var operation = enabled ? "TX1" : "TX0";
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
         var sent = _commands.RunAsync(
-            () => Task.FromResult(WritePtt(enabled)),
+            () => Task.FromResult((!enabled || !callerLifetime.IsCancellationRequested) && WritePtt(enabled)),
             deadline.Token,
-            () => ReferenceEquals(connection, _commands.Connection) && !connection.IsCancellationRequested,
+            () => ReferenceEquals(connection, _commands.Connection) && !connection.IsCancellationRequested
+                && (!enabled || !callerLifetime.IsCancellationRequested),
             $"OmniRig.PTT.{source}.{operation}", priority: !enabled).GetAwaiter().GetResult();
         if (!sent) throw new InvalidOperationException($"CAT {operation} was not sent.");
     }
@@ -154,6 +176,8 @@ internal sealed class OmniRigCatPttController : IDisposable
         {
             if (owner is not null && _owner != owner) return;
             _owner = null;
+            _sessionOwner = null;
+            _clientOwner = null;
             _watchdog.Change(Timeout.Infinite, Timeout.Infinite);
         }
         _commands.ReleaseCatPtt(owner);
@@ -184,7 +208,7 @@ internal sealed class OmniRigCatPttController : IDisposable
     {
         ThreadPool.QueueUserWorkItem(_ =>
         {
-            try { ReleaseOwnedBy(owner); }
+            try { Release("COM session rundown", owner: null, requireOwner: false, sessionOwner: owner); }
             catch (ObjectDisposedException) { }
         });
     }

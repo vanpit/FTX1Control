@@ -18,6 +18,7 @@ public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer, ICu
     private readonly OmniRigComRig _rig2;
     private readonly OmniRigEventConnectionPoint _events;
     private readonly Action<string, string?, string?>? _recordDiagnostic;
+    private readonly Action<int?>? _observeCall;
     private OmniRigTypeInfoDispatch? _typeInfoDispatch;
     private bool _dialogVisible;
 
@@ -43,17 +44,22 @@ public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer, ICu
         OmniRigRigProfile rig2Profile,
         OmniRigClientSession session,
         Func<bool>? hasActiveArbitration,
-        CatDiagnosticsService? diagnostics = null)
+        CatDiagnosticsService? diagnostics = null,
+        Func<OmniRigClientPermission, int, IOmniRigRadioBridge>? bridgeForCall = null,
+        Action<int?>? observeCall = null, Func<int, int, int>? filterWritable = null)
     {
         Session = session ?? throw new ArgumentNullException(nameof(session));
+        _observeCall = observeCall;
         _recordDiagnostic = (eventName, frame, reason) =>
             diagnostics?.Record(eventName, source: OmniRigClientSession.Describe("COM", session), frame: frame, reason: reason);
         _rig1 = new OmniRigComRig(1, arbiter, bridge, rig1Profile, hasActiveArbitration,
             (eventName, frame, reason) => diagnostics?.Record(eventName,
-                source: OmniRigClientSession.Describe("Rig1", session), frame: frame, reason: reason), session.Id);
+                source: OmniRigClientSession.Describe("Rig1", session), frame: frame, reason: reason), session.Id,
+            bridgeForCall, observeCall, filterWritable);
         _rig2 = new OmniRigComRig(2, arbiter, bridge, rig2Profile, hasActiveArbitration,
             (eventName, frame, reason) => diagnostics?.Record(eventName,
-                source: OmniRigClientSession.Describe("Rig2", session), frame: frame, reason: reason), session.Id);
+                source: OmniRigClientSession.Describe("Rig2", session), frame: frame, reason: reason), session.Id,
+            bridgeForCall, observeCall, filterWritable);
         _events = new OmniRigEventConnectionPoint(this, (eventName, frame, reason) =>
             diagnostics?.Record(eventName, source: OmniRigClientSession.Describe("Events", session),
                 frame: frame, reason: reason));
@@ -64,25 +70,28 @@ public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer, ICu
 
     internal OmniRigClientSession Session { get; }
 
-    public int InterfaceVersion => 0x0101;
-    public int SoftwareVersion => 1;
+    public int InterfaceVersion { get { ObserveCaller(); return 0x0101; } }
+    public int SoftwareVersion { get { ObserveCaller(); return 1; } }
 
     public IRigX Rig1
     {
         get
         {
+            _observeCall?.Invoke(1);
             if (OperatingSystem.IsWindows())
                 OmniRigRpcCallProbe.Record(OmniRigRpcCallProbe.Capture("Rig1", Session.Id));
             return _rig1;
         }
     }
 
-    public IRigX Rig2 => _rig2;
+    public IRigX Rig2 { get { _observeCall?.Invoke(2); return _rig2; } }
+
+    internal void ObserveCaller() => _observeCall?.Invoke(null);
 
     public bool DialogVisible
     {
-        get => _dialogVisible;
-        set => _dialogVisible = value;
+        get { ObserveCaller(); return _dialogVisible; }
+        set { ObserveCaller(); _dialogVisible = value; }
     }
 
     internal void EnableTypeInformationForTesting(string libraryPath)
@@ -103,10 +112,17 @@ public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer, ICu
     }
 
     public void EnumConnectionPoints(out IEnumConnectionPoints points) =>
-        points = new OmniRigConnectionPointEnumerator(new IConnectionPoint[] { _events });
+        points = CreateConnectionPointEnumerator();
+
+    private IEnumConnectionPoints CreateConnectionPointEnumerator()
+    {
+        ObserveCaller();
+        return new OmniRigConnectionPointEnumerator(new IConnectionPoint[] { _events });
+    }
 
     public void FindConnectionPoint(ref Guid iid, out IConnectionPoint point)
     {
+        ObserveCaller();
         if (iid != typeof(IOmniRigXEvents).GUID)
         {
             _recordDiagnostic?.Invoke("omnirig.com.find_connection_point.failed", iid.ToString("B"),
@@ -142,7 +158,10 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
     private readonly Func<bool>? _hasActiveArbitration;
     private readonly Action<string, string?, string?>? _recordDiagnostic;
     private readonly Guid? _probeSession;
-    private readonly OmniRigComPortBits _portBits = new();
+    private readonly Func<OmniRigClientPermission, int, IOmniRigRadioBridge>? _bridgeForCall;
+    private readonly Action<int?>? _observeCall;
+    private readonly Func<int, int, int>? _filterWritable;
+    private readonly OmniRigComPortBits _portBits;
     private OmniRigTypeInfoDispatch? _typeInfoDispatch;
     private static readonly OmniRigRadioSnapshot NotConfigured = new(
         OmniRigRigStatus.NotConfigured, false, 0, 0, false, OmniRigRigParam.Unknown,
@@ -170,7 +189,9 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         OmniRigRigProfile profile,
         Func<bool>? hasActiveArbitration,
         Action<string, string?, string?>? recordDiagnostic = null,
-        Guid? probeSession = null)
+        Guid? probeSession = null,
+        Func<OmniRigClientPermission, int, IOmniRigRadioBridge>? bridgeForCall = null,
+        Action<int?>? observeCall = null, Func<int, int, int>? filterWritable = null)
     {
         _rigNumber = rigNumber;
         _source = rigNumber switch
@@ -185,6 +206,10 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         _hasActiveArbitration = hasActiveArbitration;
         _recordDiagnostic = recordDiagnostic;
         _probeSession = probeSession;
+        _bridgeForCall = bridgeForCall;
+        _observeCall = observeCall;
+        _filterWritable = filterWritable;
+        _portBits = new OmniRigComPortBits(() => _observeCall?.Invoke(_rigNumber));
     }
 
     internal void EnableTypeInformationForTesting(string libraryPath)
@@ -206,7 +231,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
     public string RigType => RecordRead("RigType", _profile == OmniRigRigProfile.Disabled ? "Disabled"
         : _bridge is null ? "NONE" : "Yaesu FTX-1");
     public int ReadableParams => RecordRead("ReadableParams", _profile == OmniRigRigProfile.Disabled ? 0 : GetMask(true));
-    public int WriteableParams => RecordRead("WriteableParams", _profile == OmniRigRigProfile.Disabled ? 0 : GetMask(false));
+    public int WriteableParams => RecordRead("WriteableParams", _profile == OmniRigRigProfile.Disabled ? 0 : GetWritableMask());
     public OmniRigRigStatus Status => RecordRead("Status", GetSnapshot().Status);
     public string StatusStr => RecordRead("StatusStr", GetSnapshot().StatusText);
 
@@ -245,14 +270,14 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 
     public int RitOffset
     {
-        get => 0;
-        set { }
+        get { _observeCall?.Invoke(_rigNumber); return 0; }
+        set { _observeCall?.Invoke(_rigNumber); }
     }
 
     public int Pitch
     {
-        get => 0;
-        set { }
+        get { _observeCall?.Invoke(_rigNumber); return 0; }
+        set { _observeCall?.Invoke(_rigNumber); }
     }
 
     public OmniRigRigParam Vfo
@@ -268,7 +293,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
                     throw new COMException("The radio SPLIT state is unknown.", unchecked((int)0x80004005));
                 var receiveVfo = value == OmniRigRigParam.VfoB ? 1 : 0;
                 var vfo = snapshot.IsSplit ? 1 - receiveVfo : receiveVfo;
-                EnsureAccepted(GetCommandBridge().SetTransmitVfo(_source, vfo, snapshot), "VFO");
+                EnsureAccepted(GetCommandBridge(OmniRigClientPermission.Routing).SetTransmitVfo(_source, vfo, snapshot), "VFO");
             }
         }
     }
@@ -285,20 +310,20 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         {
             if (value is OmniRigRigParam.SplitOn or OmniRigRigParam.SplitOff
                 && TrySetParameter(OmniRigRigParam.SplitOn))
-                EnsureAccepted(GetCommandBridge().SetSplit(_source, value == OmniRigRigParam.SplitOn, GetSnapshot()), "split");
+                EnsureAccepted(GetCommandBridge(OmniRigClientPermission.Routing).SetSplit(_source, value == OmniRigRigParam.SplitOn, GetSnapshot()), "split");
         }
     }
 
     public OmniRigRigParam Rit
     {
-        get => OmniRigRigParam.Unknown;
-        set => Trace.TraceWarning("OmniRig RIT control is not supported.");
+        get { _observeCall?.Invoke(_rigNumber); return OmniRigRigParam.Unknown; }
+        set { _observeCall?.Invoke(_rigNumber); Trace.TraceWarning("OmniRig RIT control is not supported."); }
     }
 
     public OmniRigRigParam Xit
     {
-        get => OmniRigRigParam.Unknown;
-        set => Trace.TraceWarning("OmniRig XIT control is not supported.");
+        get { _observeCall?.Invoke(_rigNumber); return OmniRigRigParam.Unknown; }
+        set { _observeCall?.Invoke(_rigNumber); Trace.TraceWarning("OmniRig XIT control is not supported."); }
     }
 
     public OmniRigRigParam Tx
@@ -313,7 +338,8 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         {
             if (value is OmniRigRigParam.Tx or OmniRigRigParam.Rx
                 && TrySetParameter(OmniRigRigParam.Tx))
-                EnsureAccepted(GetCommandBridge().SetTransmit(_source, value == OmniRigRigParam.Tx), "transmit");
+                EnsureAccepted(GetCommandBridge(value == OmniRigRigParam.Tx ? OmniRigClientPermission.Ptt : OmniRigClientPermission.None)
+                    .SetTransmit(_source, value == OmniRigRigParam.Tx), "transmit");
         }
     }
 
@@ -325,18 +351,24 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
             if (TrySetParameter(OmniRigRigParam.CwUpper))
             {
                 var snapshot = GetSnapshot();
-                EnsureAccepted(GetCommandBridge().SetMode(_source, RequireReceiveVfo(snapshot), value, snapshot), "mode");
+                EnsureAccepted(GetCommandBridge(OmniRigClientPermission.Mode).SetMode(_source, RequireReceiveVfo(snapshot), value, snapshot), "mode");
             }
         }
     }
 
-    public bool IsParamReadable(OmniRigRigParam param) =>
-        _profile != OmniRigRigProfile.Disabled && (GetMask(true) & (int)param) != 0;
+    public bool IsParamReadable(OmniRigRigParam param)
+    {
+        _observeCall?.Invoke(_rigNumber);
+        return _profile != OmniRigRigProfile.Disabled && (GetMask(true) & (int)param) != 0;
+    }
 
-    public bool IsParamWriteable(OmniRigRigParam param) =>
-        _profile != OmniRigRigProfile.Disabled && (GetMask(false) & (int)param) != 0;
+    public bool IsParamWriteable(OmniRigRigParam param)
+    {
+        _observeCall?.Invoke(_rigNumber);
+        return _profile != OmniRigRigProfile.Disabled && (GetWritableMask() & (int)param) != 0;
+    }
 
-    public void ClearRit() => Trace.TraceWarning("OmniRig RIT control is not supported.");
+    public void ClearRit() { _observeCall?.Invoke(_rigNumber); Trace.TraceWarning("OmniRig RIT control is not supported."); }
 
     public void SetSimplexMode(int freq)
     {
@@ -344,7 +376,8 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         {
             var snapshot = GetSnapshot();
             var vfo = RequireReceiveVfo(snapshot);
-            var bridge = GetCommandBridge();
+            var bridge = GetCommandBridge(OmniRigClientPermission.Frequency
+                | (_profile == OmniRigRigProfile.FullTransceiver ? OmniRigClientPermission.Routing : OmniRigClientPermission.None));
             if (_profile == OmniRigRigProfile.FullTransceiver)
             {
                 if (!snapshot.IsSplitKnown)
@@ -367,7 +400,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         var rxVfo = RequireReceiveVfo(snapshot);
         if (!snapshot.IsSplit) rxVfo = 1 - rxVfo;
         var txVfo = 1 - rxVfo;
-        var bridge = GetCommandBridge();
+        var bridge = GetCommandBridge(OmniRigClientPermission.Frequency | OmniRigClientPermission.Routing);
         EnsureAccepted(bridge.SetSplitMode(_source, snapshot, rxVfo, rxFreq, txVfo, txFreq), "split mode");
     }
 
@@ -389,9 +422,12 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 
     public void SendCustomCommand(object command, int replyLength, object replyEnd)
     {
+        _observeCall?.Invoke(_rigNumber);
         if (!TrySetParameter(OmniRigRigParam.Unknown))
             return;
-        EnsureAccepted(GetCommandBridge().SendCustomCommand(_source, command, replyLength, replyEnd, out _), "custom command");
+        EnsureAccepted(GetCommandBridge(OmniRigClientPermission.Frequency | OmniRigClientPermission.Mode
+            | OmniRigClientPermission.Routing | OmniRigClientPermission.Ptt)
+            .SendCustomCommand(_source, command, replyLength, replyEnd, out _), "custom command");
     }
 
     public int GetRxFrequency()
@@ -419,6 +455,8 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 
     private T RecordRead<T>(string property, T value)
     {
+        if (property is "RigType" or "ReadableParams" or "WriteableParams")
+            _observeCall?.Invoke(_rigNumber);
         var formatted = value is int mask && property is "ReadableParams" or "WriteableParams"
             ? $"{mask} (0x{mask:X8})" : value?.ToString();
         _recordDiagnostic?.Invoke("omnirig.com.read", $"{property}={formatted}",
@@ -426,11 +464,13 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         return value;
     }
 
-    public IPortBits PortBits => _portBits;
+    public IPortBits PortBits { get { _observeCall?.Invoke(_rigNumber); return _portBits; } }
 
-    private OmniRigRadioSnapshot GetSnapshot() => _profile == OmniRigRigProfile.Disabled
-        ? Disabled
-        : _bridge?.GetSnapshot() ?? NotConfigured;
+    private OmniRigRadioSnapshot GetSnapshot()
+    {
+        _observeCall?.Invoke(_rigNumber);
+        return _profile == OmniRigRigProfile.Disabled ? Disabled : _bridge?.GetSnapshot() ?? NotConfigured;
+    }
 
     private int? GetReceiveVfo(OmniRigRadioSnapshot snapshot) => _profile switch
     {
@@ -457,11 +497,13 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
             return;
         }
         if (TrySetParameter(OmniRigRigParam.Freq))
-            EnsureAccepted(GetCommandBridge().SetFrequency(_source, vfo, frequencyHz, expected, requireSameRouting), "frequency");
+            EnsureAccepted(GetCommandBridge(OmniRigClientPermission.Frequency)
+                .SetFrequency(_source, vfo, frequencyHz, expected, requireSameRouting), "frequency");
     }
 
-    private IOmniRigRadioBridge GetCommandBridge() =>
-        _bridge ?? throw new COMException("The OmniRig radio bridge is not configured.", unchecked((int)0x80004005));
+    private IOmniRigRadioBridge GetCommandBridge(OmniRigClientPermission permission) =>
+        _bridgeForCall?.Invoke(permission, _rigNumber)
+        ?? _bridge ?? throw new COMException("The OmniRig radio bridge is not configured.", unchecked((int)0x80004005));
 
     private OmniRigRigParam GetMode(OmniRigRadioSnapshot snapshot) => _profile switch
     {
@@ -478,6 +520,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 
     private bool TrySetParameter(OmniRigRigParam parameter)
     {
+        _observeCall?.Invoke(_rigNumber);
         if (_profile == OmniRigRigProfile.Disabled)
         {
             Trace.TraceWarning("The selected OmniRig rig is disabled.");
@@ -489,8 +532,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
             Trace.TraceWarning("The selected OmniRig receiver profile does not permit this command.");
             return false;
         }
-        if (_arbiter.ArbitrationEnabled && _arbiter.Mode == OmniRigServerMode.Enhanced
-            && !(_hasActiveArbitration?.Invoke() ?? false))
+        if (_arbiter.ArbitrationEnabled && !(_hasActiveArbitration?.Invoke() ?? false))
             throw new COMException($"Rig {_rigNumber} cannot execute commands until arbitration is fully integrated.",
                 unchecked((int)0x80004001));
         return true;
@@ -514,18 +556,28 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         return freqMask | common
             | (readable ? (int)(OmniRigRigParam.Rx | OmniRigRigParam.Tx) : (int)OmniRigRigParam.Tx);
     }
+
+    private int GetWritableMask()
+    {
+        var mask = GetMask(false);
+        return _filterWritable?.Invoke(_rigNumber, mask) ?? mask;
+    }
 }
 
 [ComVisible(true)]
 [ClassInterface(ClassInterfaceType.None)]
 public sealed class OmniRigComPortBits : IPortBits, ICustomQueryInterface
 {
+    private readonly Action? _observeCall;
     private OmniRigTypeInfoDispatch? _typeInfoDispatch;
     private static readonly object Sync = new();
     private static bool _rts;
     private static bool _dtr;
     private static bool _locked;
     private static DateTimeOffset _lockExpires;
+
+    public OmniRigComPortBits() { }
+    internal OmniRigComPortBits(Action observeCall) => _observeCall = observeCall;
 
     internal void EnableTypeInformationForTesting(string libraryPath)
     {
@@ -544,6 +596,7 @@ public sealed class OmniRigComPortBits : IPortBits, ICustomQueryInterface
 
     public bool Lock()
     {
+        _observeCall?.Invoke();
         lock (Sync)
         {
             if (_locked && _lockExpires > DateTimeOffset.UtcNow)
@@ -556,21 +609,22 @@ public sealed class OmniRigComPortBits : IPortBits, ICustomQueryInterface
 
     public bool Rts
     {
-        get => _rts;
-        set { lock (Sync) _rts = value; }
+        get { _observeCall?.Invoke(); return _rts; }
+        set { _observeCall?.Invoke(); lock (Sync) _rts = value; }
     }
 
     public bool Dtr
     {
-        get => _dtr;
-        set { lock (Sync) _dtr = value; }
+        get { _observeCall?.Invoke(); return _dtr; }
+        set { _observeCall?.Invoke(); lock (Sync) _dtr = value; }
     }
 
-    public bool Cts => false;
-    public bool Dsr => false;
+    public bool Cts { get { _observeCall?.Invoke(); return false; } }
+    public bool Dsr { get { _observeCall?.Invoke(); return false; } }
 
     public void Unlock()
     {
+        _observeCall?.Invoke();
         lock (Sync)
         {
             _locked = false;

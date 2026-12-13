@@ -155,7 +155,7 @@ public partial class App : Application
                     return;
                 }
 
-                if (viewModel.GetOmniRigSessions().Length != 0)
+                if (viewModel.GetBlockingOmniRigSessions().Length != 0)
                 {
                     viewModel.SetOmniRigHostActive(true);
                     viewModel.ReportOmniRigToggleError("Close all OmniRig clients before disabling the server.");
@@ -172,6 +172,12 @@ public partial class App : Application
 
                 try
                 {
+                    if (host is not null && !host.TryStop(() => viewModel.GetBlockingOmniRigSessions().Length == 0))
+                    {
+                        viewModel.SetOmniRigHostActive(true);
+                        viewModel.ReportOmniRigToggleError("Close all OmniRig clients before disabling the server.");
+                        return;
+                    }
                     StopHost();
                     new OmniRigRegistration().RestoreLatest();
                     viewModel.SetOmniRigHostActive(false);
@@ -276,7 +282,10 @@ public partial class App : Application
 
         OmniRigRpcCallProbe.Enabled = pidProbe;
         if (pidProbe)
+        {
+            OmniRigRpcCallProbe.Tracker = new OmniRigClientProcessTracker(_ => { });
             OmniRigRpcCallProbe.Record(OmniRigRpcCallProbe.Capture("OutsideRpc"));
+        }
         if (enableArbitration || receiverProfiles)
             new OmniRigSettingsStore(Path.Combine(settingsDirectory, "omnirig.json")).Save(
                 new OmniRigSettings(Enabled: true,
@@ -316,7 +325,12 @@ public partial class App : Application
                 }
                 finally { if (OperatingSystem.IsWindows()) host.Dispose(); }
             }
-            finally { viewModel.Dispose(); }
+            finally
+            {
+                viewModel.Dispose();
+                OmniRigRpcCallProbe.Tracker?.Dispose();
+                OmniRigRpcCallProbe.Tracker = null;
+            }
         };
         var shutdown = new Thread(() =>
         {
@@ -325,8 +339,23 @@ public partial class App : Application
                 string? command;
                 while ((command = Console.In.ReadLine()) is not null && command != "STOP")
                 {
-                    if (command != "PIDRESULTS") throw new InvalidOperationException("Unexpected PID probe command.");
-                    Console.WriteLine("PIDRESULTS " + System.Text.Json.JsonSerializer.Serialize(OmniRigRpcCallProbe.Snapshot()));
+                    if (command == "PIDRESULTS")
+                        Console.WriteLine("PIDRESULTS " + System.Text.Json.JsonSerializer.Serialize(OmniRigRpcCallProbe.Snapshot()));
+                    else if (command == "PIDCLIENTS")
+                        Console.WriteLine("PIDCLIENTS " + System.Text.Json.JsonSerializer.Serialize(OmniRigRpcCallProbe.Tracker!.Snapshot()));
+                    else if (command == "PIDARM")
+                    {
+                        OmniRigRpcCallProbe.ArmBlockedRead();
+                        Console.WriteLine("PIDARM OK");
+                    }
+                    else if (command == "PIDWAIT")
+                        Console.WriteLine(OmniRigRpcCallProbe.WaitForBlockedRead() ? "PIDWAIT OK" : "PIDWAIT TIMEOUT");
+                    else if (command == "PIDCONTINUE")
+                    {
+                        OmniRigRpcCallProbe.ContinueBlockedRead();
+                        Console.WriteLine("PIDCONTINUE OK");
+                    }
+                    else throw new InvalidOperationException("Unexpected PID probe command.");
                 }
             }
             else if (transport is not null)
@@ -358,6 +387,22 @@ public partial class App : Application
                         GC.Collect();
                         Console.WriteLine("SESSIONS " + viewModel.GetOmniRigSessions().Length);
                     }
+                    else if (command == "BLOCKING")
+                        Console.WriteLine("BLOCKING " + viewModel.GetBlockingOmniRigSessions().Length);
+                    else if (command == "RESERVATIONS")
+                        Console.WriteLine("RESERVATIONS " + viewModel.GetOmniRigReservationCountForProbe());
+                    else if (command == "STOPHOST")
+                    {
+                        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+                        Console.WriteLine(host.TryStop(() => viewModel.GetBlockingOmniRigSessions().Length == 0)
+                            ? "STOPHOST OK" : "STOPHOST BLOCKED");
+                    }
+                    else if (command == "STARTHOST")
+                    {
+                        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+                        host = new OmniRigApplicationHost(viewModel, classId, libraryPath);
+                        Console.WriteLine("STARTHOST OK");
+                    }
                     else if (enableArbitration && command == "SESSIONIDS")
                         Console.WriteLine("SESSIONIDS " + string.Join(" ", viewModel.GetOmniRigSessions()));
                     else if (enableArbitration && command.StartsWith("PRIORITY ", StringComparison.Ordinal))
@@ -366,6 +411,27 @@ public partial class App : Application
                         if (parts.Length != 3) throw new InvalidOperationException("Invalid priority command.");
                         var updated = viewModel.TrySetOmniRigSessionPriority(Guid.Parse(parts[1]), int.Parse(parts[2]));
                         Console.WriteLine(updated ? "PRIORITY SET" : "PRIORITY MISSING");
+                    }
+                    else if (enableArbitration && command.StartsWith("CLIENTPROFILES ", StringComparison.Ordinal))
+                    {
+                        var json = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(command[15..]));
+                        var profiles = System.Text.Json.JsonSerializer.Deserialize<OmniRigClientProfiles>(json)
+                            ?? throw new InvalidOperationException("The client profile probe data is empty.");
+                        var store = new OmniRigClientProfilesStore(Path.Combine(settingsDirectory, "omnirig-client-profiles.json"));
+                        store.Save(profiles);
+                        viewModel.UpdateOmniRigClientProfilesForProbe(store.Load());
+                        Console.WriteLine("CLIENTPROFILES OK");
+                    }
+                    else if (enableArbitration && command.StartsWith("SAVECLIENTTUNE ", StringComparison.Ordinal))
+                    {
+                        var parts = command.Split(' ');
+                        if (parts.Length != 3) throw new InvalidOperationException("Invalid client profile command.");
+                        var processId = int.Parse(parts[1]);
+                        var canTune = bool.Parse(parts[2]);
+                        var client = Dispatcher.UIThread.InvokeAsync(
+                            () => viewModel.SaveOmniRigClientTuneProfileForProbe(processId, canTune))
+                            .GetAwaiter().GetResult();
+                        Console.WriteLine("CLIENTPERMISSIONS " + client.Permissions);
                     }
                     else if (enableArbitration && command.StartsWith("GUIREJECT ", StringComparison.Ordinal))
                     {

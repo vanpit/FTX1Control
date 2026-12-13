@@ -75,6 +75,9 @@ internal static class Program
                     if (!main.IsParamWriteable(RigParamX.PM_FREQA) || main.IsParamWriteable(RigParamX.PM_FREQB)
                         || !sub.IsParamWriteable(RigParamX.PM_FREQB) || sub.IsParamWriteable(RigParamX.PM_FREQA))
                         throw new InvalidOperationException("Receiver profile masks did not match their assigned side.");
+                    if ((main.WriteableParams & ((int)RigParamX.PM_TX | (int)RigParamX.PM_RX)) != 0
+                        || (sub.WriteableParams & ((int)RigParamX.PM_TX | (int)RigParamX.PM_RX)) != 0)
+                        throw new InvalidOperationException("A receiver-only profile advertised writable PTT.");
                     Console.WriteLine("PASS profiles initial");
                 }
                 else if (line == "INVALID")

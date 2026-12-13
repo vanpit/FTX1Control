@@ -40,6 +40,12 @@ function Read-Observations($server) {
     if (-not $line.StartsWith('PIDRESULTS ')) { throw "Unexpected server response: $line" }
     return ($line.Substring(11) | ConvertFrom-Json)
 }
+function Read-Clients($server) {
+    $server.StandardInput.WriteLine('PIDCLIENTS')
+    $line = Read-Line $server
+    if (-not $line.StartsWith('PIDCLIENTS ')) { throw "Unexpected server response: $line" }
+    return ($line.Substring(11) | ConvertFrom-Json)
+}
 
 $settings = Join-Path $PSScriptRoot ('obj\PidProbe-' + [Guid]::NewGuid().ToString('N'))
 $mutex = New-Object System.Threading.Mutex($false, 'Local\FTX1Control-AppHostComProbe')
@@ -96,6 +102,12 @@ try {
                         ($entry.Status -ne 0 -or $entry.Locality -ne 1 -or $entry.Pid -ne $client.Id)) {
                         throw "RPC caller identity unavailable or incorrect for $architecture $operation."
                     }
+                    if ($operation -ne 'CreateInstance' -and
+                        ($null -eq $entry.Identity -or $entry.Identity.ProcessId -ne $client.Id -or
+                         -not [string]::Equals($entry.Identity.ExecutablePath, $actualPath, [StringComparison]::OrdinalIgnoreCase) -or
+                         ([datetimeoffset]$entry.Identity.CreationTimeUtc).UtcDateTime -ne $client.StartTime.ToUniversalTime())) {
+                        throw "Cached process identity unavailable or incorrect for $architecture $operation`: $($entry.Identity | ConvertTo-Json -Compress); expected $($client.StartTime.ToUniversalTime().ToString('O')) $actualPath."
+                    }
                 }
             }
         }
@@ -113,14 +125,65 @@ try {
                 $identifiedProcess.Id, $identifiedProcess.ProcessName, $identifiedPath,
                 $identifiedProcess.StartTime.ToUniversalTime())
         } finally { $identifiedProcess.Dispose() }
+        $groups = @(Read-Clients $server)
+        $group = @($groups | Where-Object { $_.Identity.ProcessId -eq $client.Id })
+        if ($group.Count -ne 1 -or @($group[0].Sessions).Count -ne 2 -or
+            -not $group[0].Rig1 -or $group[0].Rig2 -or
+            @($group[0].Sessions | Where-Object { $_ -notin $newSessions }).Count -ne 0) {
+            throw "Incorrect process grouping for $architecture."
+        }
+        Write-Host "GROUP pid=$($client.Id) sessions=$(@($group[0].Sessions).Count) rig1=$($group[0].Rig1) rig2=$($group[0].Rig2)"
         $seen += $newSessions
     }
-    foreach ($client in $clients) {
-        $client.StandardInput.WriteLine('STOP')
-        if ((Read-Line $client) -ne 'PASS pid client' -or -not $client.WaitForExit(60000) -or $client.ExitCode -ne 0) {
-            throw "PID $($client.Id) failed."
-        }
+    $clients[0].StandardInput.WriteLine('SHARE')
+    $shared = Read-Line $clients[0]
+    if (-not $shared.StartsWith('SHARE ')) { throw "Unexpected marshal response: $shared" }
+    $clients[1].StandardInput.WriteLine('USE ' + $shared.Substring(6))
+    if ((Read-Line $clients[1]) -ne 'PASS shared parent 0') { throw 'The second client could not use the shared parent.' }
+    $groups = @(Read-Clients $server)
+    $first = @($groups | Where-Object { $_.Identity.ProcessId -eq $clients[0].Id })
+    $second = @($groups | Where-Object { $_.Identity.ProcessId -eq $clients[1].Id })
+    if ($first.Count -ne 1 -or $second.Count -ne 1 -or
+        @($first[0].Sessions | Where-Object { $_ -in $second[0].Sessions }).Count -ne 1) {
+        throw 'Shared COM parent was not associated with both calling processes.'
     }
+    Write-Host 'PASS shared parent grouped by calling process'
+    $clients[1].StandardInput.WriteLine('STOP')
+    if ((Read-Line $clients[1]) -ne 'PASS pid client' -or
+        -not $clients[1].WaitForExit(60000) -or $clients[1].ExitCode -ne 0) {
+        throw "PID $($clients[1].Id) failed."
+    }
+    $server.StandardInput.WriteLine('PIDARM')
+    if ((Read-Line $server) -ne 'PIDARM OK') { throw 'Could not arm caller-exit probe.' }
+    $clients[0].StandardInput.WriteLine('BLOCKREAD')
+    $server.StandardInput.WriteLine('PIDWAIT')
+    if ((Read-Line $server) -ne 'PIDWAIT OK') { throw 'The client call did not reach the server.' }
+    Stop-Process -Id $clients[0].Id -Force
+    if (-not $clients[0].WaitForExit(30000)) { throw 'The blocked test client did not exit.' }
+    $server.StandardInput.WriteLine('PIDCONTINUE')
+    if ((Read-Line $server) -ne 'PIDCONTINUE OK') { throw 'Could not continue caller-exit probe.' }
+    $exitObservations = @()
+    for ($attempt = 0; $attempt -lt 100; $attempt++) {
+        $exitObservations = @(Read-Observations $server)
+        if (@($exitObservations | Where-Object { $_.Operation -eq 'AfterClientExit' }).Count -eq 1) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    foreach ($name in @('BeforeClientExit', 'AfterClientExit')) {
+        $entry = @($exitObservations | Where-Object { $_.Operation -eq $name })
+        if ($entry.Count -ne 1) { throw "Missing $name RPC observation." }
+        if ($entry[0].Status -ne 0 -or $entry[0].Pid -ne $clients[0].Id -or $entry[0].Locality -ne 1) {
+            throw "Unexpected RPC attributes for $name."
+        }
+        Write-Host ("CALLER_EXIT operation={0} rpcStatus={1} callStatus={2} observedPid={3}" -f
+            $name, $entry[0].Status, $entry[0].CallStatus, $entry[0].Pid)
+    }
+    $cleared = $false
+    for ($attempt = 0; $attempt -lt 100; $attempt++) {
+        if (@(Read-Clients $server).Count -eq 0) { $cleared = $true; break }
+        Start-Sleep -Milliseconds 100
+    }
+    if (-not $cleared) { throw 'Exited client processes remained in the tracker.' }
+    Write-Host 'PASS exited client groups removed'
     $server.StandardInput.WriteLine('STOP')
     if (-not $server.WaitForExit(60000) -or $server.ExitCode -ne 0) {
         throw "PID probe host failed: $($server.StandardError.ReadToEnd())"

@@ -44,6 +44,10 @@ internal static class Program
         Check("CLSID", typeof(OmniRigComServer).GUID,
             Guid.Parse("0839E8C6-ED30-4950-8087-966F970F0CAE"));
         ClassFactoryChecks.Run(Fail);
+        ClientProfileChecks.Run();
+        ClientProcessChecks.Run();
+        ClientRegistryChecks.Run();
+        ClientManagementChecks.Run();
         RegistrationOwnershipChecks.Run();
         RegistryJournalChecks.Run();
         RegistrationDefinitionChecks.Run();
@@ -125,8 +129,7 @@ internal static class Program
 
         var arbiter = new OmniRigCommandArbiter
         {
-            ArbitrationEnabled = true,
-            Mode = OmniRigServerMode.Enhanced
+            ArbitrationEnabled = true
         };
         Check("Initial reservation", arbiter.TryReserve("low", OmniRigRigParam.Freq, 20), true);
         Check("Higher priority replaces", arbiter.TryReserve("high", OmniRigRigParam.Freq, 50), true);
@@ -358,7 +361,7 @@ internal static class Program
     private static void CheckUnidentifiedClientArbitration(OmniRigRadioSnapshot snapshot)
     {
         var bridge = new TestPrototypeRoot.TestRadioBridge(snapshot);
-        var arbiter = new OmniRigCommandArbiter { ArbitrationEnabled = true, Mode = OmniRigServerMode.Enhanced };
+        var arbiter = new OmniRigCommandArbiter { ArbitrationEnabled = true };
         var rig = new OmniRigComRig(1, arbiter, bridge, OmniRigRigProfile.FullTransceiver);
         try
         {
@@ -370,7 +373,7 @@ internal static class Program
             Check("Unidentified client arbitration HRESULT", exception.ErrorCode, unchecked((int)0x80004001));
         }
         Check("Unidentified client did not write", bridge.GetSnapshot().MainFrequencyHz, 14_250_000);
-        arbiter.Mode = OmniRigServerMode.Compatibility;
+        arbiter.ArbitrationEnabled = false;
         rig.FreqA = 14_260_000;
         Check("Compatibility mode still permits COM commands", bridge.GetSnapshot().MainFrequencyHz, 14_260_000);
     }

@@ -17,12 +17,21 @@ public sealed class OmniRigEventConnectionPoint(
     private object? _sink;
     private int _cookie;
 
-    public void GetConnectionInterface(out Guid iid) => iid = typeof(IOmniRigXEvents).GUID;
+    public void GetConnectionInterface(out Guid iid)
+    {
+        (owner as OmniRigComServer)?.ObserveCaller();
+        iid = typeof(IOmniRigXEvents).GUID;
+    }
 
-    public void GetConnectionPointContainer(out IConnectionPointContainer container) => container = owner;
+    public void GetConnectionPointContainer(out IConnectionPointContainer container)
+    {
+        (owner as OmniRigComServer)?.ObserveCaller();
+        container = owner;
+    }
 
     public void Advise(object sink, out int cookie)
     {
+        (owner as OmniRigComServer)?.ObserveCaller();
         if (OperatingSystem.IsWindows())
             OmniRigRpcCallProbe.Record(OmniRigRpcCallProbe.Capture("Advise",
                 (owner as OmniRigComServer)?.Session.Id));
@@ -67,6 +76,7 @@ public sealed class OmniRigEventConnectionPoint(
 
     public void Unadvise(int cookie)
     {
+        (owner as OmniRigComServer)?.ObserveCaller();
         lock (_sync)
         {
             if (_sink is null || cookie != _cookie)
@@ -82,6 +92,7 @@ public sealed class OmniRigEventConnectionPoint(
 
     public void EnumConnections(out IEnumConnections connections)
     {
+        (owner as OmniRigComServer)?.ObserveCaller();
         lock (_sync)
         {
             connections = new OmniRigConnectionEnumerator(_sink is null

@@ -71,6 +71,13 @@ internal static class Program
     [DllImport("ole32.dll")]
     private static extern int CoCreateInstance(ref Guid clsid, IntPtr outer, uint context,
         ref Guid iid, out IntPtr instance);
+    [DllImport("ole32.dll")]
+    private static extern int CreateStreamOnHGlobal(IntPtr global, bool deleteOnRelease, out IStream stream);
+    [DllImport("ole32.dll")]
+    private static extern int CoMarshalInterface(IStream stream, ref Guid iid, IntPtr instance,
+        uint context, IntPtr destination, uint flags);
+    [DllImport("ole32.dll")]
+    private static extern int CoUnmarshalInterface(IStream stream, ref Guid iid, out IntPtr instance);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativePoint
@@ -138,6 +145,7 @@ internal static class Program
             finally { Marshal.Release(pointer); }
             var rig1 = root.Rig1;
             var rig2 = root.Rig2;
+            IOmniRigX otherRoot = null;
             if (rig1.FreqA != 14074000 || rig2.FreqA != 14074000)
                 throw new InvalidOperationException("The initial confirmed frequency is incorrect.");
             var container = (IConnectionPointContainer)root;
@@ -166,7 +174,15 @@ internal static class Program
                     continue;
                 }
                 if (line == "STOP") break;
-                if (line == "CHECK")
+                if (line == "SECONDROOT")
+                {
+                    Marshal.ThrowExceptionForHR(CoCreateInstance(ref clsid, IntPtr.Zero, 4, ref iid, out pointer));
+                    try { otherRoot = (IOmniRigX)Marshal.GetObjectForIUnknown(pointer); }
+                    finally { Marshal.Release(pointer); }
+                    if (otherRoot.Rig1.FreqA <= 0) throw new InvalidOperationException("Second parent did not read state.");
+                    Console.WriteLine("PASS second parent");
+                }
+                else if (line == "CHECK")
                 {
                     if (!WaitUntil(() => sink.BothFrequencyEvents || sink.CallbackError != null, 10000))
                         throw new InvalidOperationException("Confirmed frequency events did not arrive.");
@@ -183,28 +199,60 @@ internal static class Program
                         throw new InvalidOperationException("Unconfirmed CAT write was exposed as confirmed state.");
                     Console.WriteLine("PASS write pending");
                 }
-                else if (line == "PTTREADONLY")
+                else if (line == "WRITEFREQS")
+                {
+                    rig1.Freq = 14300000;
+                    rig1.FreqA = 14310000;
+                    rig1.FreqB = 7120000;
+                    Console.WriteLine("PASS frequency writes");
+                }
+                else if (line == "PTTMASK")
                 {
                     var txMask = (int)RigParamX.PM_TX | (int)RigParamX.PM_RX;
-                    if ((rig1.WriteableParams & txMask) != 0 || (rig2.WriteableParams & txMask) != 0)
-                        throw new InvalidOperationException("Unsupported PTT was advertised as writable.");
                     foreach (var rig in new[] { rig1, rig2 })
                     {
-                        foreach (var value in new[] { RigParamX.PM_TX, RigParamX.PM_RX })
-                        {
-                            var rejected = false;
-                            try { rig.Tx = value; }
-                            catch (COMException exception)
-                            {
-                                if (exception.ErrorCode != unchecked((int)0x80004005)) throw;
-                                rejected = true;
-                            }
-                            if (!rejected) throw new InvalidOperationException("Unsupported PTT was not rejected.");
-                        }
+                        if ((rig.WriteableParams & txMask) != (int)RigParamX.PM_TX
+                            || (rig.ReadableParams & txMask) != txMask)
+                            throw new InvalidOperationException("Full-transceiver PTT capabilities are incorrect.");
                     }
+                    Console.WriteLine("PASS PTT masks");
+                }
+                else if (line == "PTTSTART")
+                {
                     if (rig1.Tx != RigParamX.PM_RX || rig2.Tx != RigParamX.PM_RX)
-                        throw new InvalidOperationException("An unsupported PTT write changed the confirmed TX state.");
-                    Console.WriteLine("PASS PTT unsupported");
+                        throw new InvalidOperationException("PTT must start in confirmed receive.");
+                    rig1.Tx = RigParamX.PM_TX;
+                    if (rig1.Tx != RigParamX.PM_RX || rig2.Tx != RigParamX.PM_RX)
+                        throw new InvalidOperationException("PTT request was exposed before TX confirmation.");
+                    Console.WriteLine("PASS PTT pending TX");
+                }
+                else if (line == "PTTCONFLICT")
+                {
+                    var rejected = false;
+                    try { rig1.Tx = RigParamX.PM_TX; }
+                    catch (COMException) { rejected = true; }
+                    if (!rejected) throw new InvalidOperationException("Another session acquired active CAT PTT.");
+                    Console.WriteLine("PASS PTT conflict");
+                }
+                else if (line == "PTTCONFIRMED")
+                {
+                    foreach (var rig in new[] { rig1, rig2 })
+                        if (rig.Tx != RigParamX.PM_TX)
+                            throw new InvalidOperationException("Confirmed TX was not visible on both rigs.");
+                    Console.WriteLine("PASS PTT confirmed TX");
+                }
+                else if (line == "PTTSTOP")
+                {
+                    rig2.Tx = RigParamX.PM_RX;
+                    if (rig1.Tx != RigParamX.PM_TX || rig2.Tx != RigParamX.PM_TX)
+                        throw new InvalidOperationException("PTT release was exposed before RX confirmation.");
+                    Console.WriteLine("PASS PTT pending RX");
+                }
+                else if (line == "PTTRECEIVED")
+                {
+                    if (rig1.Tx != RigParamX.PM_RX || rig2.Tx != RigParamX.PM_RX)
+                        throw new InvalidOperationException("Confirmed RX was not visible on both rigs.");
+                    Console.WriteLine("PASS PTT confirmed RX");
                 }
                 else if (line.StartsWith("FREQUENCY ", StringComparison.Ordinal))
                 {
@@ -246,6 +294,80 @@ internal static class Program
                     if (rejected != (parts[3] == "reject"))
                         throw new InvalidOperationException("Unexpected arbitration result.");
                     Console.WriteLine(rejected ? "PASS arbitration rejected" : "PASS arbitration accepted");
+                }
+                else if (line == "SHARE")
+                {
+                    IStream stream;
+                    Marshal.ThrowExceptionForHR(CreateStreamOnHGlobal(IntPtr.Zero, true, out stream));
+                    try
+                    {
+                        var unknown = Marshal.GetIUnknownForObject(root);
+                        try { Marshal.ThrowExceptionForHR(CoMarshalInterface(stream, ref iid, unknown, 0, IntPtr.Zero, 0)); }
+                        finally { Marshal.Release(unknown); }
+                        System.Runtime.InteropServices.ComTypes.STATSTG stat;
+                        stream.Stat(out stat, 1);
+                        if (stat.cbSize <= 0 || stat.cbSize > 1048576)
+                            throw new InvalidOperationException("Unexpected COM marshal stream length.");
+                        var bytes = new byte[checked((int)stat.cbSize)];
+                        stream.Seek(0, 0, IntPtr.Zero);
+                        stream.Read(bytes, bytes.Length, IntPtr.Zero);
+                        Console.WriteLine("SHARE " + Convert.ToBase64String(bytes));
+                    }
+                    finally { Marshal.ReleaseComObject(stream); }
+                }
+                else if (line.StartsWith("SHAREDDENY ", StringComparison.Ordinal))
+                {
+                    var bytes = Convert.FromBase64String(line.Substring(11));
+                    IStream stream;
+                    Marshal.ThrowExceptionForHR(CreateStreamOnHGlobal(IntPtr.Zero, true, out stream));
+                    try
+                    {
+                        stream.Write(bytes, bytes.Length, IntPtr.Zero);
+                        stream.Seek(0, 0, IntPtr.Zero);
+                        IntPtr sharedPointer;
+                        Marshal.ThrowExceptionForHR(CoUnmarshalInterface(stream, ref iid, out sharedPointer));
+                        IOmniRigX shared;
+                        try { shared = (IOmniRigX)Marshal.GetObjectForIUnknown(sharedPointer); }
+                        finally { Marshal.Release(sharedPointer); }
+                        try
+                        {
+                            shared.Rig1.FreqA = 14195000;
+                            throw new InvalidOperationException("A denied caller wrote through a shared COM parent.");
+                        }
+                        catch (UnauthorizedAccessException) { }
+                        if (shared.Rig1.FreqA <= 0) throw new InvalidOperationException("Shared state was not readable.");
+                        GC.KeepAlive(shared);
+                        Console.WriteLine("PASS shared parent caller denied");
+                    }
+                    finally { Marshal.ReleaseComObject(stream); }
+                }
+                else if (line == "DENYFREQ")
+                {
+                    foreach (var write in new Action[]
+                    {
+                        () => rig1.Freq = 14195000,
+                        () => rig1.FreqA = 14195000,
+                        () => rig1.FreqB = 7999000
+                    })
+                    {
+                        try
+                        {
+                            write();
+                            throw new InvalidOperationException("A denied frequency write was accepted.");
+                        }
+                        catch (UnauthorizedAccessException) { }
+                    }
+                    const int frequencyParameter = 0x2;
+                    const int frequencyAParameter = 0x4;
+                    const int frequencyBParameter = 0x8;
+                    var frequencyParameters = frequencyParameter | frequencyAParameter | frequencyBParameter;
+                    if ((rig1.WriteableParams & frequencyParameters) != 0
+                        || rig1.IsParamWriteable((RigParamX)frequencyParameter)
+                        || rig1.IsParamWriteable((RigParamX)frequencyAParameter)
+                        || rig1.IsParamWriteable((RigParamX)frequencyBParameter))
+                        throw new InvalidOperationException("The active client's frequency permissions were not updated.");
+                    if (rig1.FreqA <= 0) throw new InvalidOperationException("A denied client could not read.");
+                    Console.WriteLine("PASS denied client read, write, and capability mask");
                 }
                 else if (line == "RESETMASK")
                 {
@@ -295,6 +417,7 @@ internal static class Program
             }
             point.Unadvise(cookie);
             GC.KeepAlive(sink);
+            GC.KeepAlive(otherRoot);
             Console.WriteLine("PASS simulated client");
             return 0;
         }

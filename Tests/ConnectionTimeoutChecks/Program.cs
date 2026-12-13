@@ -52,6 +52,128 @@ static int CatWaiterCount(MainViewModel model)
     return (int)scheduler.GetType().GetProperty("WaiterCount", PrivateInstance)!.GetValue(scheduler)!;
 }
 
+if (args.Contains("--omnirig-client-view-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var originalLanguage = LanguageService.IsEnglish;
+    var view = new OmniRigSettingsView { DataContext = model };
+    var window = new Window { Content = view };
+    try
+    {
+        var application = Application.Current ?? throw new InvalidOperationException("Avalonia was not initialized.");
+        LanguageService.SetLanguage(0, savePreference: false);
+        Assert(application.TryFindResource("OmniRigClients", out var polish) && polish is string,
+            "The Polish client-management label is unavailable.");
+        Assert(application.TryFindResource("OmniRigCloseClientsTip", out var polishTip) && polishTip is string,
+            "The Polish shutdown tooltip is unavailable.");
+        LanguageService.SetLanguage(1, savePreference: false);
+        Assert(application.TryFindResource("OmniRigClients", out var english) && english is string
+            && !Equals(polish, english), "The client-management label did not switch language.");
+        Assert(application.TryFindResource("OmniRigCloseClientsTip", out var englishTip) && englishTip is string
+            && !Equals(polishTip, englishTip), "The shutdown tooltip did not switch language.");
+        var timer = (DispatcherTimer)model.OmniRigClients.GetType().GetField("_timer", PrivateInstance)!
+            .GetValue(model.OmniRigClients)!;
+        window.Show();
+        Assert(timer.IsEnabled, "The client list did not start refreshing when attached.");
+        var checkbox = view.FindControl<CheckBox>("EnableOmniRigServer")
+            ?? throw new InvalidOperationException("The OmniRig server checkbox was not found.");
+        Assert(ToolTip.GetTip((Border)checkbox.Parent!)?.Equals(englishTip) == true,
+            "The shutdown tooltip is not attached to the enabled parent of the checkbox.");
+        LanguageService.SetLanguage(0, savePreference: false);
+        Assert(ToolTip.GetTip((Border)checkbox.Parent!)?.Equals(polishTip) == true,
+            "The displayed shutdown tooltip did not switch to Polish.");
+        LanguageService.SetLanguage(1, savePreference: false);
+        var setHost = typeof(MainViewModel).GetMethod("SetOmniRigHostActive", PrivateInstance)!;
+        var server = typeof(MainViewModel).GetMethod("CreateOmniRigServer", PrivateInstance)!.Invoke(model, null)!;
+        var session = server.GetType().GetProperty("Session", PrivateInstance)!.GetValue(server)!;
+        var sessionId = (Guid)session.GetType().GetProperty("Id", PrivateInstance)!.GetValue(session)!;
+        var radio = typeof(MainViewModel).GetField("_radioSession", PrivateInstance)!.GetValue(model)!;
+        var registry = radio.GetType().GetField("_clientRegistry", PrivateInstance)!.GetValue(radio)!;
+        var tracker = registry.GetType().GetProperty("Tracker", PrivateInstance)!.GetValue(registry)!;
+        var startInfo = new ProcessStartInfo(Environment.GetEnvironmentVariable("ComSpec")!,
+            "/d /c \"echo READY & set /p probe=\"")
+        {
+            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, CreateNoWindow = true
+        };
+        using var client = Process.Start(startInfo) ?? throw new InvalidOperationException("Client process did not start.");
+        try
+        {
+            Assert(client.StandardOutput.ReadLine()?.Trim() == "READY", "Client process was not ready.");
+            var identity = tracker.GetType().GetMethod("Identify", PrivateInstance)!
+                .Invoke(tracker, new object[] { client.Id, DateTime.UtcNow })!;
+            var capture = registry.GetType().GetMethods(PrivateInstance)
+                .Single(method => method.Name == "Capture" && method.GetParameters().Length == 3);
+            capture.Invoke(registry, new[] { identity, (object)sessionId, 1 });
+            var blockers = radio.GetType().GetMethod("GetBlockingOmniRigSessions", PrivateInstance)!;
+            Assert(((Guid[])blockers.Invoke(radio, new object[] { false })!).Length == 1,
+                "The tracked client did not block the shutdown guard.");
+            PumpRefreshForDisabledHost();
+            setHost.Invoke(model, new object[] { true });
+            void PumpRefresh()
+            {
+                var frame = new DispatcherFrame();
+                var wake = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+                wake.Tick += (_, _) => { wake.Stop(); frame.Continue = false; };
+                wake.Start();
+                Dispatcher.UIThread.PushFrame(frame);
+            }
+            void PumpRefreshForDisabledHost()
+            {
+                typeof(OmniRigClientManagementViewModel).GetMethod("Refresh", PrivateInstance)!
+                    .Invoke(model.OmniRigClients, null);
+                Assert(checkbox.IsEnabled && checkbox.IsChecked == false,
+                    "A stopped server could not be enabled while an old session remained.");
+            }
+            PumpRefresh();
+            Assert(!checkbox.IsEnabled && checkbox.IsChecked == true,
+                $"A blocking session did not disable the checked server control: enabled={checkbox.IsEnabled}, checked={checkbox.IsChecked}, host={model.IsOmniRigServerEnabled}, blocked={model.OmniRigClients.HasBlockingClients}.");
+            client.StandardInput.WriteLine("done");
+            Assert(client.WaitForExit(30000), "The client process did not exit.");
+            for (var i = 0; i < 5 && !checkbox.IsEnabled; i++)
+                PumpRefresh();
+            Assert(checkbox.IsEnabled && checkbox.IsChecked == true,
+                "The server control did not automatically re-enable after client exit.");
+            var rejected = false;
+            typeof(MainViewModel).GetField("OmniRigServerActivationRequested", PrivateInstance)!
+                .SetValue(model, (Action<bool>)(enabled =>
+                {
+                    if (!enabled) { rejected = true; setHost.Invoke(model, new object[] { true }); }
+                }));
+            checkbox.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
+            checkbox.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpRefresh();
+            Assert(rejected && model.IsOmniRigServerEnabled && checkbox.IsChecked == true,
+                $"A rejected shutdown left the checkbox unchecked: invoked={rejected}, host={model.IsOmniRigServerEnabled}, checked={checkbox.IsChecked}.");
+            typeof(MainViewModel).GetField("OmniRigServerActivationRequested", PrivateInstance)!
+                .SetValue(model, (Action<bool>)(_ => { }));
+            checkbox.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
+            checkbox.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(!model.IsOmniRigServerEnabled && checkbox.IsChecked == false,
+                "A successful shutdown did not uncheck the server control.");
+            checkbox.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+            checkbox.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(model.IsOmniRigServerEnabled && checkbox.IsChecked == true,
+                "The server control could not re-enable the server after shutdown.");
+            GC.KeepAlive(server);
+        }
+        finally
+        {
+            if (!client.HasExited) client.Kill();
+        }
+        window.Content = null;
+        Assert(!timer.IsEnabled, "The client list continued refreshing after detachment.");
+        Console.WriteLine("OmniRig client settings headless view checks passed.");
+    }
+    finally
+    {
+        window.Close();
+        model.Dispose();
+        LanguageService.SetLanguage(originalLanguage ? 1 : 0, savePreference: false);
+    }
+    return;
+}
+
 if (args.Contains("--omnirig-host-status-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -175,7 +297,6 @@ if (args.Contains("--pin-mode-arbitration-ui-only"))
         model.IsConnected = true;
         var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
         arbiter.ArbitrationEnabled = true;
-        arbiter.Mode = OmniRigServerMode.Enhanced;
         type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
         var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
         var receive = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), model,
@@ -270,7 +391,6 @@ if (args.Contains("--mode-swap-arbitration-ui-only"))
         model.IsConnected = true;
         var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
         arbiter.ArbitrationEnabled = true;
-        arbiter.Mode = OmniRigServerMode.Enhanced;
         type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
         var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
         var receive = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), model,
@@ -387,7 +507,6 @@ if (args.Contains("--local-api-routing-arbitration-only"))
     model.IsConnected = true;
     var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
     arbiter.ArbitrationEnabled = true;
-    arbiter.Mode = OmniRigServerMode.Enhanced;
     type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
     var calls = new ConcurrentQueue<string>();
     var split = false;
@@ -543,7 +662,7 @@ if (args.Contains("--local-api-routing-arbitration-only"))
             && events.Any(e => e.Event == "arbitration.rejected" && e.Source == "LocalApi"
                 && e.Reason!.Contains("connection changed")),
             "LocalApi TX and session rejection reasons were not diagnosed.");
-        arbiter.Mode = OmniRigServerMode.Compatibility;
+        arbiter.ArbitrationEnabled = false;
         Begin(secondConnection, null);
         var disabled = Start("StartSetSplitFromApi", true);
         Assert(Accepted(disabled) && Outcome(Completion(disabled)) && calls.Last() == "STTrue",
@@ -582,7 +701,6 @@ if (args.Contains("--frequency-arbitration-ui-only"))
     model.SdrSsbDetectionEnabled = true;
     var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
     arbiter.ArbitrationEnabled = true;
-    arbiter.Mode = OmniRigServerMode.Enhanced;
     type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
     gate.Wait();
     var held = true;
@@ -1232,6 +1350,21 @@ if (args.Contains("--omnirig-settings-only"))
         var defaults = store.Load();
         Assert(defaults.Rig1Priority == 30 && defaults.Rig2Priority == 20,
             "Existing settings without rig priorities did not use the expected defaults.");
+        File.WriteAllText(path, "{\"Mode\":0,\"ArbitrationEnabled\":true}");
+        Assert(!store.Load().ArbitrationEnabled,
+            "A legacy Compatibility configuration did not preserve its unrestricted behavior.");
+        store.Save(store.Load());
+        Assert(!store.Load().ArbitrationEnabled && store.Load().Mode == OmniRigServerMode.Compatibility,
+            "Saving migrated Compatibility settings did not canonicalize the legacy mode.");
+        File.WriteAllText(path, "{\"Mode\":1,\"ArbitrationEnabled\":true}");
+        Assert(store.Load().ArbitrationEnabled,
+            "A legacy Enhanced configuration did not preserve enabled arbitration.");
+        store.Save(store.Load());
+        Assert(store.Load().ArbitrationEnabled && store.Load().Mode == OmniRigServerMode.Enhanced,
+            "Saving migrated Enhanced settings did not canonicalize the legacy mode.");
+        File.WriteAllText(path, "{\"Mode\":1,\"ArbitrationEnabled\":false}");
+        Assert(!store.Load().ArbitrationEnabled,
+            "A disabled legacy arbitration checkbox became enabled during migration.");
         var settings = new OmniRigSettings(Enabled: true, AutomaticStartup: false, StartMinimized: true,
             KeepInSystemTray: false, Mode: OmniRigServerMode.Enhanced, ArbitrationEnabled: true,
             Rig1Profile: OmniRigRigProfile.MainReceiver, Rig2Profile: OmniRigRigProfile.Disabled,
@@ -1243,7 +1376,7 @@ if (args.Contains("--omnirig-settings-only"))
         Assert(!model.IsOmniRigServerEnabled && !string.IsNullOrEmpty(model.OmniRigSettingsError),
             "The unfinished server must remain disabled and report the saved enabled setting.");
         Assert(!model.OmniRigAutomaticStartup && model.StartMinimizedToSystemTray && !model.MinimizeToSystemTray
-            && model.OmniRigModeIndex == 1 && model.OmniRigArbitrationEnabled
+            && model.OmniRigArbitrationEnabled
             && model.OmniRigRig1ProfileIndex == (int)settings.Rig1Profile
             && model.OmniRigRig2ProfileIndex == (int)settings.Rig2Profile,
             "Loading OmniRig settings must preserve all configured options.");

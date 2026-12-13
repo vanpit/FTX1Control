@@ -104,7 +104,7 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
     internal RadioCommandService(CatOperationScheduler scheduler) : this(scheduler, null, null, null) { }
 
     internal bool ArbitrationActive => arbiter is not null && arbiter.ArbitrationEnabled
-        && arbiter.Mode == OmniRigServerMode.Enhanced && (serverEnabled?.Invoke() ?? true);
+        && (serverEnabled?.Invoke() ?? true);
 
     internal bool TryAcquireCatPtt(Guid owner, string source, out string reason)
     {
@@ -152,14 +152,14 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
 
     internal bool TryReserveFrequency(int vfo, int frequencyHz, char? mode, string source,
         out OmniRigCommandArbiter.FrequencyReservation? ticket, out string reason, bool includeRouting = false,
-        OmniRigClientSession? session = null)
+        OmniRigClientSession? session = null, OmniRigCommandCaller? caller = null)
     {
         ticket = null;
         reason = "";
         if (HasCatPttLease)
         {
             reason = "CAT PTT owns the shared transmitter resource";
-            diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, session),
+            diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, caller?.Id ?? session?.Id),
                 frame: $"VFO{vfo} {frequencyHz}", reason: reason);
             return false;
         }
@@ -169,9 +169,9 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
             arbiter?.ClearFrequencyReservations();
             return true;
         }
-        if (arbiter!.TryReserveFrequency(vfo, frequencyHz, mode, source, out ticket, out reason, includeRouting, session))
+        if (arbiter!.TryReserveFrequency(vfo, frequencyHz, mode, source, out ticket, out reason, includeRouting, session, caller))
             return true;
-        diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, session),
+        diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, caller?.Id ?? session?.Id),
             frame: $"VFO{vfo} {frequencyHz}" + (includeRouting ? "; routing" : ""),
             reason: reason);
         return false;
@@ -179,12 +179,12 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
 
     internal bool TryReserveFrequencySequence(int vfo, int frequencyHz, int? secondVfo, int secondFrequencyHz,
         string operation, string source, out OmniRigCommandArbiter.FrequencyReservation? ticket,
-        OmniRigClientSession? session = null)
+        OmniRigClientSession? session = null, OmniRigCommandCaller? caller = null)
     {
         ticket = null;
         if (HasCatPttLease)
         {
-            diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, session),
+            diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, caller?.Id ?? session?.Id),
                 frame: "frequency sequence", reason: "CAT PTT owns the shared transmitter resource");
             return false;
         }
@@ -197,9 +197,9 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
         OmniRigCommandArbiter.FrequencyTarget? second = secondVfo is int other
             ? new(other, secondFrequencyHz, null) : null;
         if (arbiter!.TryReserveFrequencies(new(vfo, frequencyHz, null), second,
-                operation, source, out ticket, out var reason, includeRouting: true, session: session))
+                operation, source, out ticket, out var reason, includeRouting: true, session: session, caller: caller))
             return true;
-        diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, session),
+        diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, caller?.Id ?? session?.Id),
             frame: second is { } target
                 ? $"VFO{vfo} {frequencyHz}; VFO{target.Vfo} {target.FrequencyHz}; routing"
                 : $"VFO{vfo} {frequencyHz}; routing", reason: reason);
@@ -208,14 +208,14 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
 
     internal bool TryReserveRouting(string source, string operation,
         out OmniRigCommandArbiter.FrequencyReservation? ticket, out string reason,
-        OmniRigClientSession? session = null)
+        OmniRigClientSession? session = null, OmniRigCommandCaller? caller = null)
     {
         ticket = null;
         reason = "";
         if (HasCatPttLease)
         {
             reason = "CAT PTT owns the shared transmitter resource";
-            diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, session),
+            diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, caller?.Id ?? session?.Id),
                 frame: "routing", reason: reason);
             return false;
         }
@@ -227,20 +227,21 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
         }
         if (arbiter!.TryReserveResources(
                 new[] { new OmniRigCommandArbiter.ResourceTarget(OmniRigCommandArbiter.RadioResource.Routing) },
-                operation, source, out ticket, out reason, session))
+                operation, source, out ticket, out reason, session, caller))
             return true;
-        diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, session),
+        diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, caller?.Id ?? session?.Id),
             frame: "routing", reason: reason);
         return false;
     }
 
     internal bool TryReserveMode(int vfo, char mode, string source,
-        out OmniRigCommandArbiter.FrequencyReservation? ticket, OmniRigClientSession? session = null) =>
+        out OmniRigCommandArbiter.FrequencyReservation? ticket, OmniRigClientSession? session = null,
+        OmniRigCommandCaller? caller = null) =>
         TryReserveResources(new[]
         {
             new OmniRigCommandArbiter.ResourceTarget(new(OmniRigCommandArbiter.ResourceKind.Mode, vfo), mode),
             new OmniRigCommandArbiter.ResourceTarget(OmniRigCommandArbiter.RadioResource.Routing)
-        }, $"mode:{vfo}:{mode}", source, out ticket, out _, session);
+        }, $"mode:{vfo}:{mode}", source, out ticket, out _, session, caller);
 
     internal bool TryReserveSwap(string source, out OmniRigCommandArbiter.FrequencyReservation? ticket, out string reason) =>
         TryReserveResources(new[]
@@ -254,14 +255,14 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
 
     private bool TryReserveResources(OmniRigCommandArbiter.ResourceTarget[] targets, string operation, string source,
         out OmniRigCommandArbiter.FrequencyReservation? ticket, out string reason,
-        OmniRigClientSession? session = null)
+        OmniRigClientSession? session = null, OmniRigCommandCaller? caller = null)
     {
         ticket = null;
         reason = "";
         if (HasCatPttLease)
         {
             reason = "CAT PTT owns the shared transmitter resource";
-            diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, session),
+            diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, caller?.Id ?? session?.Id),
                 frame: string.Join("; ", targets.Select(FormatTarget)), reason: reason);
             return false;
         }
@@ -271,8 +272,8 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
             arbiter?.ClearFrequencyReservations();
             return true;
         }
-        if (arbiter!.TryReserveResources(targets, operation, source, out ticket, out reason, session)) return true;
-        diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, session),
+        if (arbiter!.TryReserveResources(targets, operation, source, out ticket, out reason, session, caller)) return true;
+        diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, caller?.Id ?? session?.Id),
             frame: string.Join("; ", targets.Select(FormatTarget)), reason: reason);
         return false;
     }
@@ -280,8 +281,7 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
     private bool IsBlockedSession(OmniRigClientSession? session, string source, out string reason)
     {
         reason = "";
-        if (session is null || arbiter is null || !arbiter.ArbitrationEnabled
-            || arbiter.Mode != OmniRigServerMode.Enhanced) return false;
+        if (session is null || arbiter is null || !arbiter.ArbitrationEnabled || ArbitrationActive) return false;
         reason = "COM arbitration is unavailable";
         diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, session),
             reason: reason);

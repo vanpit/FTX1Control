@@ -159,10 +159,9 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
     }
     public bool EnhancedArbitration
     {
-        get => _arbiter.ArbitrationEnabled && _arbiter.Mode == OmniRigServerMode.Enhanced;
+        get => _arbiter.ArbitrationEnabled;
         set
         {
-            _arbiter.Mode = value ? OmniRigServerMode.Enhanced : OmniRigServerMode.Compatibility;
             _arbiter.ArbitrationEnabled = value;
         }
     }

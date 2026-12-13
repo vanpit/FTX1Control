@@ -42,9 +42,17 @@ internal sealed class OmniRigApplicationHost : IDisposable
 
     public void Dispose()
     {
+        Stop(null);
+    }
+
+    internal bool TryStop(Func<bool> canStop) => Stop(canStop);
+
+    private bool Stop(Func<bool>? canStop)
+    {
         bool stop;
         lock (_sync)
         {
+            if (_accepting && canStop is not null && !canStop()) return false;
             stop = _accepting;
             _accepting = false;
         }
@@ -56,5 +64,6 @@ internal sealed class OmniRigApplicationHost : IDisposable
         }
         else _stopped.Wait();
         _shutdownError?.Throw();
+        return true;
     }
 }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using System.Threading;
 using FTX1Control.Models;
 
@@ -12,23 +13,34 @@ internal sealed class RadioSession
     private readonly OmniRigStateEvents _events;
     private readonly OmniRigCommandArbiter? _arbiter;
     private readonly OmniRigCatPttController _ptt;
+    private readonly OmniRigClientRegistry? _clientRegistry;
     private readonly object _clientSync = new();
     private readonly Dictionary<Guid, (WeakReference<OmniRigClientSession> Session, OmniRigCommandArbiter Arbiter)> _clients = new();
 
     internal RadioSession(RadioTuningState state, CatSerialConnection cat, SemaphoreSlim gate,
         Action<TimeoutException, CancellationTokenSource> handleTimeout,
         OmniRigCommandArbiter? arbiter = null, Func<bool>? serverEnabled = null,
-        Func<int>? getPttWatchdogSeconds = null)
+        Func<int>? getPttWatchdogSeconds = null, OmniRigClientProfiles? clientProfiles = null)
     {
         _state = state;
         _cat = cat;
         _arbiter = arbiter;
+        _arbiter?.SetReservationDiagnostic((action, source, reason) =>
+            cat.Diagnostics.Record($"arbitration.{action}", source: source, reason: reason));
         _events = new OmniRigStateEvents(state, cat);
         Scheduler = new CatOperationScheduler(gate, cat.Diagnostics, handleTimeout);
         Commands = new RadioCommandService(Scheduler, arbiter, serverEnabled, cat.Diagnostics);
         Confirmations = new RadioStateConfirmation(state, cat, _events, Commands);
         _ptt = new OmniRigCatPttController(Commands, cat,
             new OmniRigRadioState(state, cat).GetSnapshot, getPttWatchdogSeconds ?? (() => 120));
+        if (clientProfiles is not null)
+            _clientRegistry = new OmniRigClientRegistry(clientProfiles, id =>
+            {
+                _arbiter?.ReleaseCallerReservations(id);
+                _ptt.ReleaseClientOwnedBy(id);
+                cat.Diagnostics.Record("omnirig.client.released", source: $"caller={id:N}",
+                    reason: "Client process, session, or profile lifetime ended.");
+            });
     }
 
     internal CatOperationScheduler Scheduler { get; }
@@ -84,22 +96,62 @@ internal sealed class RadioSession
 
     internal IOmniRigRadioBridge CreateOmniRigBridge() => CreateOmniRigBridgeForSession(null);
 
-    private IOmniRigRadioBridge CreateOmniRigBridgeForSession(OmniRigClientSession? session) =>
+    private IOmniRigRadioBridge CreateOmniRigBridgeForSession(OmniRigClientSession? session,
+        OmniRigCommandCaller? caller = null) =>
         new OmniRigRadioBridge(Commands, _cat, new OmniRigRadioState(_state, _cat).GetSnapshot,
             (connection, revision) => _state.SnapshotForConnection(connection) is
-                { ConfirmedIsTransmitting: false } snapshot && snapshot.TransmitRevision == revision, session, _ptt);
+                { ConfirmedIsTransmitting: false } snapshot && snapshot.TransmitRevision == revision, session, _ptt, caller);
 
     internal OmniRigComServer CreateOmniRigServer(OmniRigCommandArbiter arbiter,
         OmniRigRigProfile rig1Profile, OmniRigRigProfile rig2Profile)
     {
-        var client = new OmniRigClientSession(_ptt.OnClientSessionReleased);
-        var server = new OmniRigComServer(arbiter, CreateOmniRigBridgeForSession(client),
+        var client = new OmniRigClientSession(id =>
+        {
+            _ptt.OnClientSessionReleased(id);
+            _clientRegistry?.ForgetSession(id);
+        });
+        var bridge = CreateOmniRigBridgeForSession(client);
+        IOmniRigRadioBridge BridgeForCall(OmniRigClientPermission permission, int rig)
+        {
+            var call = _clientRegistry!.Capture(client.Id, rig);
+            if (!Commands.ArbitrationActive) return bridge;
+            var source = call.Identity is null ? "Unknown client" :
+                $"{call.Identity.ProcessName} pid={call.Identity.ProcessId} started={call.Identity.CreationTimeUtc:O}";
+            if (!call.Allows(permission))
+            {
+                _cat.Diagnostics.Record("omnirig.client.denied", source: source,
+                    frame: $"Rig{rig}; permission={permission}", reason: "Client profile does not permit this operation.");
+                throw new COMException("The OmniRig client profile does not permit this operation.", unchecked((int)0x80070005));
+            }
+            _cat.Diagnostics.Record("omnirig.client.accepted", source: source,
+                frame: $"Rig{rig}; permission={permission}; caller={call.Caller.Id:N}; priority={call.Caller.Priority}");
+            return CreateOmniRigBridgeForSession(client, call.Caller);
+        }
+        void ObserveCall(int? rig) => _clientRegistry!.Capture(client.Id, rig);
+        int FilterWritable(int rig, int mask)
+        {
+            if (!Commands.ArbitrationActive) return mask;
+            var profile = _clientRegistry!.Capture(client.Id, rig).Profile;
+            if (!profile.CanTuneFrequency)
+                mask &= ~(int)(OmniRigRigParam.Freq | OmniRigRigParam.FreqA | OmniRigRigParam.FreqB);
+            if (!profile.CanChangeMode)
+                mask &= ~(int)(OmniRigRigParam.CwUpper | OmniRigRigParam.CwLower | OmniRigRigParam.SsbUpper
+                    | OmniRigRigParam.SsbLower | OmniRigRigParam.DigitalUpper | OmniRigRigParam.DigitalLower
+                    | OmniRigRigParam.Am | OmniRigRigParam.Fm);
+            if (!profile.CanChangeRouting)
+                mask &= ~(int)(OmniRigRigParam.VfoA | OmniRigRigParam.VfoB | OmniRigRigParam.SplitOn | OmniRigRigParam.SplitOff);
+            if (!profile.CanControlPtt) mask &= ~(int)OmniRigRigParam.Tx;
+            return mask;
+        }
+        var server = new OmniRigComServer(arbiter, bridge,
             rig1Profile, rig2Profile, client,
             () => ReferenceEquals(_arbiter, arbiter) && Commands.ArbitrationActive,
-            _cat.Diagnostics);
+            _cat.Diagnostics, _clientRegistry is null ? null : BridgeForCall,
+            _clientRegistry is null ? null : ObserveCall,
+            _clientRegistry is null ? null : FilterWritable);
         _cat.Diagnostics.Record("omnirig.com.activation",
             source: OmniRigClientSession.Describe("COM", client),
-            frame: $"Rig1={rig1Profile};Rig2={rig2Profile};Mode={arbiter.Mode};Arbitration={arbiter.ArbitrationEnabled}",
+            frame: $"Rig1={rig1Profile};Rig2={rig2Profile};ClientArbitration={arbiter.ArbitrationEnabled}",
             reason: "Parent instance created by the application's active RadioSession.");
         _events.Subscribe(server, rig1Profile, rig2Profile);
         lock (_clientSync)
@@ -112,9 +164,24 @@ internal sealed class RadioSession
 
     internal void Dispose()
     {
+        _clientRegistry?.Dispose();
         _ptt.Dispose();
         Cancel();
         End();
+    }
+
+    internal OmniRigActiveClient[] GetOmniRigClients() => _clientRegistry?.Snapshot() ?? Array.Empty<OmniRigActiveClient>();
+    internal OmniRigUnknownClient[] GetOmniRigUnknownClients() => _clientRegistry?.UnknownSnapshot() ?? Array.Empty<OmniRigUnknownClient>();
+
+    internal (Guid Owner, string Resource, bool Running)[] GetOmniRigReservations() =>
+        _arbiter?.GetCallerReservations() ?? Array.Empty<(Guid, string, bool)>();
+
+    internal void UpdateOmniRigClientProfiles(OmniRigClientProfiles profiles)
+    {
+        if (_clientRegistry is null)
+            throw new InvalidOperationException("OmniRig client profiles are unavailable.");
+        _clientRegistry.UpdateProfiles(profiles);
+        Commands.InvalidateFrequencyReservations();
     }
 
     internal Guid[] GetOmniRigSessions()
@@ -123,6 +190,23 @@ internal sealed class RadioSession
         {
             PruneClients();
             return new List<Guid>(_clients.Keys).ToArray();
+        }
+    }
+
+    internal Guid[] GetBlockingOmniRigSessions(bool recordDiagnostic = true)
+    {
+        lock (_clientSync)
+        {
+            PruneClients();
+            var blocking = new List<Guid>();
+            foreach (var id in _clients.Keys)
+                if (_clientRegistry is null || !_clientRegistry.IsAbandonedSession(id))
+                    blocking.Add(id);
+            if (recordDiagnostic)
+                _cat.Diagnostics.Record("omnirig.com.shutdown_check",
+                    frame: $"ManagedSessions={_clients.Count};BlockingSessions={blocking.Count}",
+                    reason: "Managed sessions remain tracked independently of process exit and COM reference rundown.");
+            return blocking.ToArray();
         }
     }
 

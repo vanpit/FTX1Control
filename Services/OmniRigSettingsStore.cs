@@ -35,7 +35,7 @@ public sealed class OmniRigSettingsStore
         try
         {
             var json = File.ReadAllText(_path);
-            return JsonSerializer.Deserialize<OmniRigSettings>(json) ?? new OmniRigSettings();
+            return Migrate(JsonSerializer.Deserialize<OmniRigSettings>(json) ?? new OmniRigSettings());
         }
         catch (FileNotFoundException)
         {
@@ -53,7 +53,7 @@ public sealed class OmniRigSettingsStore
         var temporary = $"{_path}.{Guid.NewGuid():N}.tmp";
         try
         {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(settings));
+            File.WriteAllText(temporary, JsonSerializer.Serialize(Canonicalize(settings)));
             File.Move(temporary, _path, overwrite: true);
         }
         finally
@@ -61,4 +61,17 @@ public sealed class OmniRigSettingsStore
             try { File.Delete(temporary); } catch { }
         }
     }
+
+    private static OmniRigSettings Migrate(OmniRigSettings settings)
+    {
+        var enabled = settings.ArbitrationEnabled && settings.Mode == OmniRigServerMode.Enhanced;
+        return settings with
+        {
+            Mode = enabled ? OmniRigServerMode.Enhanced : OmniRigServerMode.Compatibility,
+            ArbitrationEnabled = enabled
+        };
+    }
+
+    private static OmniRigSettings Canonicalize(OmniRigSettings settings) =>
+        settings with { Mode = settings.ArbitrationEnabled ? OmniRigServerMode.Enhanced : OmniRigServerMode.Compatibility };
 }

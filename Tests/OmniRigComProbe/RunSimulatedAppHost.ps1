@@ -1,5 +1,6 @@
-param([switch] $VerifyClientRundown, [switch] $VerifyArbitration, [switch] $VerifyReceiverProfiles,
-    [switch] $VerifyConnectionPath, [switch] $VerifyEventDispatch,
+param([switch] $VerifyClientRundown, [switch] $VerifyHostShutdown, [switch] $VerifyArbitration, [switch] $VerifyReceiverProfiles,
+    [switch] $VerifyConnectionPath, [switch] $VerifyEventDispatch, [switch] $VerifyPtt,
+    [switch] $VerifyClientPtt,
     [ValidateSet('Debug', 'Release')][string] $Configuration = 'Debug')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -68,6 +69,59 @@ try {
             if ($LASTEXITCODE -ne 0) { throw "$architecture receiver-profile client compilation failed." }
         }
     }
+    function Test-HostShutdown {
+        Send-Line $clients[0] 'SECONDROOT' 'PASS second parent'
+        Send-Line $server 'BLOCKING' 'BLOCKING 3'
+        if ($VerifyArbitration) {
+            Send-Line $clients[0] 'ARB 1 14160000 accept' 'PASS arbitration accepted'
+            $server.StandardInput.WriteLine('RESERVATIONS')
+            $reservationLine = $server.StandardOutput.ReadLineAsync()
+            if (-not $reservationLine.Wait(30000) -or $reservationLine.Result -notmatch '^RESERVATIONS [1-9][0-9]*$') {
+                throw "The first client did not acquire a reservation: $($reservationLine.Result)."
+            }
+        }
+        Send-Line $server 'STOPHOST' 'STOPHOST BLOCKED'
+        Send-Line $clients[0] 'STOP' 'PASS simulated client'
+        if (-not $clients[0].WaitForExit(30000) -or $clients[0].ExitCode -ne 0) {
+            throw 'The first COM client did not exit normally.'
+        }
+        $onlyOne = $false
+        for ($attempt = 0; $attempt -lt 100; $attempt++) {
+            $server.StandardInput.WriteLine('BLOCKING')
+            $line = $server.StandardOutput.ReadLineAsync()
+            if (-not $line.Wait(30000)) { throw 'Timed out reading shutdown blockers.' }
+            if ($line.Result -eq 'BLOCKING 1') { $onlyOne = $true; break }
+            Start-Sleep -Milliseconds 100
+        }
+        if (-not $onlyOne) { throw "Exited client's two sessions still block shutdown: $($line.Result)." }
+        if ($VerifyArbitration) { Send-Line $server 'RESERVATIONS' 'RESERVATIONS 0' }
+        Send-Line $server 'STOPHOST' 'STOPHOST BLOCKED'
+        Stop-Process -Id $clients[1].Id -Force
+        if (-not $clients[1].WaitForExit(30000)) { throw 'The second COM client did not exit.' }
+        $stopped = $false
+        for ($attempt = 0; $attempt -lt 100; $attempt++) {
+            $server.StandardInput.WriteLine('STOPHOST')
+            $line = $server.StandardOutput.ReadLineAsync()
+            if (-not $line.Wait(30000)) { throw 'Timed out stopping the COM host.' }
+            if ($line.Result -eq 'STOPHOST OK') { $stopped = $true; break }
+            if ($line.Result -ne 'STOPHOST BLOCKED') { throw "Unexpected host result: $($line.Result)." }
+            Start-Sleep -Milliseconds 100
+        }
+        if (-not $stopped) { throw 'The host remained blocked after both clients exited.' }
+        Send-Line $server 'STARTHOST' 'STARTHOST OK'
+        $replacement = Start-Probe (Join-Path $work 'SimulatedClient-x64.exe') ''
+        $processes += $replacement
+        Expect-Line $replacement 'READY simulated client x64'
+        Send-Line $server 'STOPHOST' 'STOPHOST BLOCKED'
+        Send-Line $replacement 'STOP' 'PASS simulated client'
+        if (-not $replacement.WaitForExit(30000) -or $replacement.ExitCode -ne 0) {
+            throw 'The replacement client did not exit normally.'
+        }
+        $server.StandardInput.WriteLine('STOP')
+        if (-not $server.WaitForExit(30000) -or $server.ExitCode -ne 0) { throw 'The host did not exit cleanly.' }
+        Write-Host 'PASS COM host shutdown and restart without forced garbage collection'
+        return
+    }
     function Start-Probe([string] $executable, [string] $arguments) {
         $info = New-Object System.Diagnostics.ProcessStartInfo
         $info.FileName = $executable
@@ -104,19 +158,49 @@ try {
         }
         return $line.Result
     }
+    function Set-ClientProfiles($server, [int] $x86Priority, [int] $x64Priority, [bool] $x64CanTune) {
+        $deny = @{ DisplayName = 'Unknown client'; Priority = 30; CanTuneFrequency = $false
+            CanChangeMode = $false; CanChangeRouting = $false; CanControlPtt = $false }
+        $x86 = @{ DisplayName = 'x86'; Priority = $x86Priority; CanTuneFrequency = $true
+            CanChangeMode = $true; CanChangeRouting = $true; CanControlPtt = $true }
+        $x64 = @{ DisplayName = 'x64'; Priority = $x64Priority; CanTuneFrequency = $x64CanTune
+            CanChangeMode = $true; CanChangeRouting = $true; CanControlPtt = $true }
+        $profiles = @{ Fallback = $deny; Applications = @(
+            @{ ExecutablePath = (Join-Path $work 'SimulatedClient-x86.exe'); Profile = $x86 },
+            @{ ExecutablePath = (Join-Path $work 'SimulatedClient-x64.exe'); Profile = $x64 }
+        ) }
+        $json = ConvertTo-Json -InputObject $profiles -Depth 6 -Compress
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json))
+        Send-Line $server ("CLIENTPROFILES " + $encoded) 'CLIENTPROFILES OK'
+    }
+    function Set-ClientTunePermission($server, [int] $processId, [bool] $canTune) {
+        $server.StandardInput.WriteLine("SAVECLIENTTUNE $processId $($canTune.ToString().ToLowerInvariant())")
+        $line = $server.StandardOutput.ReadLineAsync()
+        if (-not $line.Wait(30000) -or $line.Result -notlike 'CLIENTPERMISSIONS *') {
+            throw "Could not read refreshed client permissions: $($line.Result)."
+        }
+        $hasFrequency = $line.Result -match '(^|[ ,])FREQ([ ,]|$)'
+        if ($hasFrequency -ne $canTune) {
+            throw "The active client's displayed FREQ permission was not refreshed: $($line.Result)."
+        }
+    }
     $hasExclusiveProbe = $VerifyReceiverProfiles -or $VerifyConnectionPath -or $VerifyEventDispatch
     $hasConflictingProbe = $VerifyArbitration -or $VerifyClientRundown `
         -or ($VerifyReceiverProfiles -and ($VerifyConnectionPath -or $VerifyEventDispatch)) `
         -or ($VerifyConnectionPath -and $VerifyEventDispatch)
+    if (($VerifyPtt -or $VerifyClientPtt) -and ($hasExclusiveProbe -or $VerifyArbitration -or $VerifyClientRundown)) {
+        throw 'PTT verification must run separately from other probe modes.'
+    }
     if ($hasExclusiveProbe -and $hasConflictingProbe) {
         throw 'Receiver-profile, application-connection, and event-dispatch verification must run separately.'
     }
     $probe = if ($VerifyConnectionPath -or $VerifyEventDispatch) { '--omnirig-connection-probe' }
         elseif ($VerifyReceiverProfiles) { '--omnirig-profiles-probe' }
-        elseif ($VerifyArbitration) { '--omnirig-arbitration-probe' } else { '--omnirig-cat-probe' }
+        elseif ($VerifyArbitration -or $VerifyClientPtt) { '--omnirig-arbitration-probe' } else { '--omnirig-cat-probe' }
     $server = Start-Probe $app ('{0} "{1}" "{2}"' -f $probe, $settings, $library)
     $processes += $server
     Expect-Line $server 'READY isolated application COM host'
+    if ($VerifyArbitration -or $VerifyClientPtt) { Set-ClientProfiles $server 30 20 $true }
     if ($VerifyConnectionPath -or $VerifyEventDispatch) {
         Send-Line $server 'CONNECTNORMAL' 'OK CONNECTNORMAL'
         $startupWrites = (Read-Writes $server).Substring(7) -split '\|'
@@ -239,7 +323,56 @@ try {
             $firstSession = $Matches[1]
         }
     }
+    if ($VerifyHostShutdown) {
+        Test-HostShutdown
+        return
+    }
     Send-Line $server 'SESSIONS' 'SESSIONS 2'
+    if ($VerifyClientPtt) {
+        Send-Line $server 'FRAME TX0;' 'OK FRAME'
+        Send-Line $clients[0] 'PTTSTART' 'PASS PTT pending TX'
+        Send-Line $server 'FRAME TX1;' 'OK FRAME'
+        Stop-Process -Id $clients[0].Id -Force
+        if (-not $clients[0].WaitForExit(30000)) { throw 'The PTT owner did not exit.' }
+        $released = $false
+        for ($attempt = 0; $attempt -lt 100; $attempt++) {
+            if ((Read-Writes $server) -eq 'WRITES TX1;|TX0;') { $released = $true; break }
+            Start-Sleep -Milliseconds 100
+        }
+        if (-not $released) { throw 'Client process exit did not release CAT PTT.' }
+        Send-Line $server 'FRAME TX0;' 'OK FRAME'
+        Send-Line $clients[1] 'PTTSTART' 'PASS PTT pending TX'
+        Send-Line $server 'FRAME TX1;' 'OK FRAME'
+        Send-Line $clients[1] 'PTTSTOP' 'PASS PTT pending RX'
+        Send-Line $server 'FRAME TX0;' 'OK FRAME'
+        Send-Line $clients[1] 'STOP' 'PASS simulated client'
+        if (-not $clients[1].WaitForExit(30000) -or $clients[1].ExitCode -ne 0) { throw 'The surviving client failed.' }
+        $server.StandardInput.WriteLine('STOP')
+        if (-not $server.WaitForExit(30000) -or $server.ExitCode -ne 0) { throw 'The client PTT host failed.' }
+        Write-Host 'Client process PTT rundown passed using simulated CAT; no physical radio was used.'
+        return
+    }
+    if ($VerifyPtt) {
+        Send-Line $server 'FRAME TX0;' 'OK FRAME'
+        foreach ($client in $clients) { Send-Line $client 'PTTMASK' 'PASS PTT masks' }
+        Send-Line $clients[0] 'PTTSTART' 'PASS PTT pending TX'
+        Send-Line $server 'WRITES' 'WRITES TX1;'
+        Send-Line $clients[1] 'PTTCONFLICT' 'PASS PTT conflict'
+        Send-Line $server 'FRAME TX1;' 'OK FRAME'
+        foreach ($client in $clients) { Send-Line $client 'PTTCONFIRMED' 'PASS PTT confirmed TX' }
+        Send-Line $clients[1] 'PTTSTOP' 'PASS PTT pending RX'
+        Send-Line $server 'WRITES' 'WRITES TX1;|TX0;'
+        Send-Line $server 'FRAME TX0;' 'OK FRAME'
+        foreach ($client in $clients) {
+            Send-Line $client 'PTTRECEIVED' 'PASS PTT confirmed RX'
+            Send-Line $client 'STOP' 'PASS simulated client'
+            if (-not $client.WaitForExit(30000) -or $client.ExitCode -ne 0) { throw 'A PTT client failed.' }
+        }
+        $server.StandardInput.WriteLine('STOP')
+        if (-not $server.WaitForExit(30000) -or $server.ExitCode -ne 0) { throw 'The PTT host failed.' }
+        Write-Host 'COM PTT checks passed using simulated CAT only; no physical radio was used.'
+        return
+    }
     Send-Line $server 'FRAME FA014100000;' 'OK FRAME'
     foreach ($client in $clients) { Send-Line $client 'CHECK' 'PASS AI and reads' }
     foreach ($client in $clients) { Send-Line $client 'RESETMASK' 'PASS reset masks' }
@@ -253,7 +386,7 @@ try {
     foreach ($client in $clients) { Send-Line $client 'RESETMASK' 'PASS reset masks' }
     Send-Line $server 'FRAME FA014150000;' 'OK FRAME'
     foreach ($client in $clients) { Send-Line $client 'MASK 0' 'PASS masks' }
-    foreach ($client in $clients) { Send-Line $client 'PTTREADONLY' 'PASS PTT unsupported' }
+    foreach ($client in $clients) { Send-Line $client 'PTTMASK' 'PASS PTT masks' }
     Send-Line $server 'WRITES' 'WRITES FA014150000;'
     $events = @(
         @{ Frame = 'FB007101000;'; Mask = 0x00000008; Route = '2048 65536 14150000 14150000' },
@@ -281,20 +414,44 @@ try {
     Send-Line $server 'WRITES' 'WRITES FA014150000;'
     if ($VerifyArbitration) {
         Send-Line $clients[0] 'ARB 1 14160000 accept' 'PASS arbitration accepted'
-        Send-Line $clients[1] 'ARB 2 14170000 reject' 'PASS arbitration rejected'
-        Send-Line $server ("PRIORITY $firstSession 60") 'PRIORITY SET'
+        Send-Line $clients[1] 'ARB 1 14170000 reject' 'PASS arbitration rejected'
+        Set-ClientProfiles $server 60 20 $true
         Send-Line $clients[1] 'ARB 1 14170000 accept' 'PASS arbitration accepted'
         Send-Line $clients[0] 'ARB 2 14180000 accept' 'PASS arbitration accepted'
         Send-Line $server 'GUIREJECT 14190000' 'GUIREJECT OK'
         Send-Line $clients[1] 'ARB 1 14190000 reject' 'PASS arbitration rejected'
-        Start-Sleep -Seconds 1
-        Send-Line $server 'WRITES' 'WRITES FA014150000;|FA014160000;|FA014170000;|FA014180000;'
+        Set-ClientTunePermission $server $clients[1].Id $false
+        Set-ClientTunePermission $server $clients[1].Id $true
+        Set-ClientTunePermission $server $clients[1].Id $false
+        $writesBeforeDeny = Read-Writes $server
+        Send-Line $clients[1] 'DENYFREQ' 'PASS denied client read, write, and capability mask'
+        if ((Read-Writes $server) -ne $writesBeforeDeny) {
+            throw 'A denied frequency command emitted CAT data through an alternate execution path.'
+        }
+        $clients[0].StandardInput.WriteLine('SHARE')
+        $shared = $clients[0].StandardOutput.ReadLineAsync()
+        if (-not $shared.Wait(30000) -or -not $shared.Result.StartsWith('SHARE ')) {
+            throw 'The first client could not marshal its COM parent.'
+        }
+        $writesBeforeSharedDeny = Read-Writes $server
+        Send-Line $clients[1] ('SHAREDDENY ' + $shared.Result.Substring(6)) 'PASS shared parent caller denied'
+        if ((Read-Writes $server) -ne $writesBeforeSharedDeny) {
+            throw 'A denied shared-parent command emitted CAT data through an alternate execution path.'
+        }
+        Set-ClientProfiles $server 60 20 $true
+        Send-Line $clients[0] 'WRITEFREQS' 'PASS frequency writes'
+        Send-Line $server 'WRITES' 'WRITES FA014150000;|FA014160000;|FA014170000;|FA014180000;|FA014300000;|FA014310000;|FB007120000;'
     }
     else {
         Send-Line $clients[0] 'ARB 1 14160000 accept' 'PASS arbitration accepted'
         Send-Line $clients[1] 'ARB 2 14170000 accept' 'PASS arbitration accepted'
         Send-Line $server 'WRITES' 'WRITES FA014150000;|FA014160000;|FA014170000;'
+        Send-Line $clients[0] 'WRITEFREQS' 'PASS frequency writes'
+        Send-Line $server 'WRITES' 'WRITES FA014150000;|FA014160000;|FA014170000;|FA014300000;|FA014310000;|FB007120000;'
     }
+    Send-Line $server 'FRAME FA014300000;' 'OK FRAME'
+    Send-Line $server 'FRAME FA014310000;' 'OK FRAME'
+    Send-Line $server 'FRAME FB007120000;' 'OK FRAME'
     foreach ($client in $clients) { Send-Line $client 'RESETMASK' 'PASS reset masks' }
     Send-Line $server 'ATTACHGUI' 'OK ATTACHGUI'
     Send-Line $server 'FRAME FA014200000;' 'OK FRAME'
@@ -372,7 +529,7 @@ finally {
         if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
         $process.Dispose()
     }
-    foreach ($name in @('omnirig.json', 'connection.json')) {
+    foreach ($name in @('omnirig.json', 'connection.json', 'omnirig-client-profiles.json')) {
         $testSettings = Join-Path $settings $name
         if (Test-Path -LiteralPath $testSettings) { Remove-Item -LiteralPath $testSettings -Force }
     }

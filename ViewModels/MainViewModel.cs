@@ -690,6 +690,8 @@ public partial class MainViewModel : ViewModelBase
     private readonly CloseAfterPowerOffSettingsStore _closeAfterPowerOffSettingsStore;
     private readonly LocalApiSettingsStore _localApiSettingsStore;
     private readonly OmniRigSettingsStore _omniRigSettingsStore;
+    public OmniRigClientManagementViewModel OmniRigClients { get; }
+    public bool CanToggleOmniRigServer => !IsOmniRigServerEnabled || !OmniRigClients.HasBlockingClients;
     private LocalApiSettings _localApiSettings = new();
     private OmniRigSettings _omniRigSettings = new();
     private readonly OmniRigCommandArbiter _omniRigCommandArbiter = new();
@@ -918,9 +920,6 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private int _omniRigCatPttWatchdogSeconds = 120;
-
-    [ObservableProperty]
-    private int _omniRigModeIndex;
 
     [ObservableProperty]
     private int _omniRigRig1ProfileIndex;
@@ -1589,7 +1588,8 @@ public partial class MainViewModel : ViewModelBase
             new SdrSpectrumSettingsStore(Path.Combine(settingsDirectory, "sdr.json")),
             new ConnectionSettingsStore(Path.Combine(settingsDirectory, "connection.json")), false,
             new AlertSettingsStore(Path.Combine(settingsDirectory, "alerts.json")),
-            new OmniRigSettingsStore(Path.Combine(settingsDirectory, "omnirig.json")), new RadioTuningState(), transport);
+            new OmniRigSettingsStore(Path.Combine(settingsDirectory, "omnirig.json")), new RadioTuningState(), transport,
+            new OmniRigClientProfilesStore(Path.Combine(settingsDirectory, "omnirig-client-profiles.json")));
 
     internal void ConnectIsolatedCatProbe()
     {
@@ -1659,6 +1659,27 @@ public partial class MainViewModel : ViewModelBase
         OmniRigSettingsError = $"Nie można uruchomić serwera OmniRig: {message}";
 
     internal Guid[] GetOmniRigSessions() => _radioSession.GetOmniRigSessions();
+    internal Guid[] GetBlockingOmniRigSessions() => _radioSession.GetBlockingOmniRigSessions();
+    internal int GetOmniRigReservationCountForProbe() => _radioSession.GetOmniRigReservations().Length;
+
+    internal void UpdateOmniRigClientProfilesForProbe(OmniRigClientProfiles profiles)
+    {
+        _radioSession.UpdateOmniRigClientProfiles(profiles);
+        OmniRigClients.UpdateProfiles(profiles);
+    }
+
+    internal OmniRigActiveClientItem SaveOmniRigClientTuneProfileForProbe(int processId, bool canTune)
+    {
+        OmniRigClients.Start();
+        var activeClient = OmniRigClients.ActiveClients.FirstOrDefault(item => item.ProcessId == processId)
+            ?? throw new InvalidOperationException($"Active OmniRig client PID {processId} was not found.");
+        OmniRigClients.SelectedActiveClient = activeClient;
+        OmniRigClients.ClientCanTune = canTune;
+        OmniRigClients.SaveClientProfileCommand.Execute(null);
+        if (OmniRigClients.ClientProfilesError.Length != 0)
+            throw new InvalidOperationException(OmniRigClients.ClientProfilesError);
+        return OmniRigClients.ActiveClients.First(item => item.ProcessId == processId);
+    }
 
     internal bool ReleaseOmniRigCatPtt() => _radioSession.ReleaseCatPtt();
 
@@ -1777,7 +1798,7 @@ public partial class MainViewModel : ViewModelBase
         SwrAlarmSettingsStore? swrAlarmSettingsStore, SdrSpectrumSettingsStore? sdrSpectrumSettingsStore,
         ConnectionSettingsStore? connectionSettingsStore, bool startEncoderMonitor,
         AlertSettingsStore? alertSettingsStore, OmniRigSettingsStore? omniRigSettingsStore, RadioTuningState radioTuningState,
-        ICatSerialTransport? isolatedTransport)
+        ICatSerialTransport? isolatedTransport, OmniRigClientProfilesStore? clientProfilesStore = null)
     {
         _cat = isolatedTransport is null ? new CatSerialConnection() :
             new CatSerialConnection(new CatDiagnosticsService(), (_, _) => isolatedTransport);
@@ -1816,8 +1837,26 @@ public partial class MainViewModel : ViewModelBase
         _swrAlarmSettingsStore = swrAlarmSettingsStore ?? SwrAlarmSettingsStore.CreateDefault();
         _localApiSettingsStore = localApiSettingsStore;
         _omniRigSettingsStore = omniRigSettingsStore ?? OmniRigSettingsStore.CreateDefault();
+        clientProfilesStore ??= OmniRigClientProfilesStore.CreateDefault();
+        OmniRigClientProfiles clientProfiles;
+        var clientProfilesError = "";
+        try { clientProfiles = clientProfilesStore.Load(); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+            or SecurityException or JsonException or InvalidDataException)
+        {
+            Trace.TraceError($"Unable to read OmniRig client profiles: {exception}");
+            clientProfiles = OmniRigClientProfiles.Default;
+            clientProfilesError = exception.Message;
+        }
         _radioSession = new RadioSession(_radioTuningState, _cat, _catOperation, HandleCatTimeout,
-            _omniRigCommandArbiter, () => IsOmniRigServerEnabled, () => OmniRigCatPttWatchdogSeconds);
+            _omniRigCommandArbiter, () => IsOmniRigServerEnabled, () => OmniRigCatPttWatchdogSeconds, clientProfiles);
+        OmniRigClients = new OmniRigClientManagementViewModel(_radioSession, clientProfilesStore,
+            clientProfiles, clientProfilesError);
+        OmniRigClients.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(OmniRigClientManagementViewModel.HasBlockingClients))
+                OnPropertyChanged(nameof(CanToggleOmniRigServer));
+        };
         _catOperationScheduler = _radioSession.Scheduler;
         _radioCommandService = _radioSession.Commands;
         _swrAlarmClearTimer.Tick += OnSwrAlarmClearTimerTick;
@@ -2073,14 +2112,12 @@ public partial class MainViewModel : ViewModelBase
             _minimizeToSystemTray = _omniRigSettings.KeepInSystemTray;
             _omniRigArbitrationEnabled = _omniRigSettings.ArbitrationEnabled;
             _omniRigCatPttWatchdogSeconds = Math.Clamp(_omniRigSettings.CatPttWatchdogSeconds, 10, 900);
-            _omniRigModeIndex = _omniRigSettings.Mode == OmniRigServerMode.Compatibility ? 0 : 1;
             _omniRigRig1ProfileIndex = (int)_omniRigSettings.Rig1Profile;
             _omniRigRig2ProfileIndex = (int)_omniRigSettings.Rig2Profile;
             if (_omniRigSettings.Enabled)
                 OmniRigStatus = "Oczekiwanie na host COM";
             _omniRigCommandArbiter.SetRigPriorities(_omniRigSettings.Rig1Priority, _omniRigSettings.Rig2Priority);
             _omniRigCommandArbiter.ArbitrationEnabled = _omniRigSettings.ArbitrationEnabled;
-            _omniRigCommandArbiter.Mode = _omniRigSettings.Mode;
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException
             or UnauthorizedAccessException or SecurityException or JsonException)
@@ -3289,6 +3326,7 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnIsOmniRigServerEnabledChanged(bool value)
     {
+        OnPropertyChanged(nameof(CanToggleOmniRigServer));
         _radioCommandService.InvalidateFrequencyReservations();
         if (_updatingOmniRigHostState)
         {
@@ -3329,11 +3367,6 @@ public partial class MainViewModel : ViewModelBase
         }
         SaveOmniRigConfiguration();
     }
-    partial void OnOmniRigModeIndexChanged(int value)
-    {
-        _radioCommandService.InvalidateFrequencyReservations();
-        SaveOmniRigConfiguration();
-    }
     partial void OnOmniRigRig1ProfileIndexChanged(int value) => SaveOmniRigConfiguration();
     partial void OnOmniRigRig2ProfileIndexChanged(int value) => SaveOmniRigConfiguration();
 
@@ -3345,7 +3378,7 @@ public partial class MainViewModel : ViewModelBase
             OmniRigAutomaticStartup,
             StartMinimizedToSystemTray,
             MinimizeToSystemTray,
-            OmniRigModeIndex == 1 ? OmniRigServerMode.Enhanced : OmniRigServerMode.Compatibility,
+            OmniRigArbitrationEnabled ? OmniRigServerMode.Enhanced : OmniRigServerMode.Compatibility,
             OmniRigArbitrationEnabled,
             (OmniRigRigProfile)Math.Clamp(OmniRigRig1ProfileIndex, 0, 3),
             (OmniRigRigProfile)Math.Clamp(OmniRigRig2ProfileIndex, 0, 3),
@@ -3354,7 +3387,6 @@ public partial class MainViewModel : ViewModelBase
             _omniRigSettings.Rig2Priority,
             OmniRigCatPttWatchdogSeconds);
         _omniRigCommandArbiter.ArbitrationEnabled = OmniRigArbitrationEnabled;
-        _omniRigCommandArbiter.Mode = _omniRigSettings.Mode;
         try
         {
             _omniRigSettingsStore.Save(_omniRigSettings);
@@ -10713,6 +10745,7 @@ public partial class MainViewModel : ViewModelBase
             _cat.Diagnostics.Record("omnirig.ptt.shutdown_release_failed",
                 reason: exception.Message, critical: true);
         }
+        OmniRigClients.Dispose();
         _radioSession.Dispose();
         _cat.AutoInformationReceived -= OnAutoInformationReceived;
         _cat.TransmitMeterReceived -= OnTransmitMeterReceived;

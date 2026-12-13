@@ -534,8 +534,11 @@ preemption, conflict rejection, diagnostic IDs and collection. The isolated
 application-process test covers conflicts across separate COM parents and
 priority removal after clean release. Prompt cleanup on process termination
 and comprehensive interprocess arbitration remain unverified.
-Standalone prototype objects without the bound arbiter still reject enhanced
-commands with `E_NOTIMPL`; compatibility mode does not apply arbitration.
+Standalone prototype objects without the bound arbiter still reject commands
+when client arbitration is enabled with `E_NOTIMPL`. Runtime policy now has
+one switch: disabled arbitration preserves the former Compatibility behavior;
+enabled arbitration adds per-client permissions and reservations without
+changing normal commands for a permitted client.
 The prototype passes the logical RIG1 or RIG2 source through every bridge
 command, including each step of multi-step calls; the shared CAT scheduler
 records labels such as `OmniRig.Rig2.SetFrequency`. In-process checks cover
@@ -551,8 +554,9 @@ with a disconnected isolated radio session. It samples
 `RpcServerInqCallAttributesW` (V2, `RPC_QUERY_CLIENT_PID` and
 `RPC_QUERY_IS_CLIENT_LOCAL`) synchronously on the incoming COM thread, before
 dispatching radio work. It records RPC status, locality, protocol, interface
-IID, operation number, PID and parent-session ID. Normal hosting does not
-enable this instrumentation and does not use it for policy or arbitration.
+IID, operation number, PID and parent-session ID. Normal hosting does not enable
+the probe's observation recording, but uses its RPC query for client policy
+when processing incoming calls.
 
 On the tested Windows machine, `RunClientPidProbe.ps1` used simultaneous
 independent x86 and x64 processes, each activating two different parent COM
@@ -564,8 +568,9 @@ the disconnected simulated session; no physical radio or transmitter was used.
 The test verifies these observations and confirms the two binding paths via
 their interface IIDs. The test harness resolved the observed PID of each live client to its process
 name, executable path and start time and compared them with the launched
-process; this is not yet a production PID-to-EXE resolver or proof of its
-race safety.
+process. Production identification uses the same documented RPC observation,
+with process-handle monitoring and a best-effort PID-to-EXE resolver; it is
+not proof of race-free identification.
 
 The same probe observed a different PID for `IClassFactory::CreateInstance`:
 both clients' activations arrived with PID 3208, a Windows `svchost` process,
@@ -584,21 +589,155 @@ client PID is supported only for `ncalrpc` and can be reused after process
 exit. Remote, in-process, unsupported or failed queries must remain unknown,
 not inherit an earlier caller. Process name and path are not authentication;
 process access can fail and a PID can be reused between the RPC and opening a
-process handle. A future design needs an explicitly unknown profile, per-call
-capture before queueing, safe process-handle/lifetime and creation-time
-handling, and policies for shared objects and inaccessible or rapidly exiting
-processes. It must not infer ownership from RIG number, activation order or
-CAT activity. Client-death release, PID reuse/restart, stable application
-profiles, permissions, GUI and real SDRuno/Log4OM/WSJT-X process identity
-have not been implemented or verified by this proof of concept.
+process handle. The implementation uses a conservative Unknown profile when
+identification fails and captures the caller before queueing each command. It
+does not infer ownership from RIG number, activation order or CAT activity.
+Real SDRuno/Log4OM/WSJT-X process identity and the new policy integration
+remain to be checked manually.
 
 For this change, the contract checks, simulated feedback-loop and CAT PTT
 checks, same-rig session arbitration, and cross-process event-dispatch probe
-passed. The broader simulated `-VerifyArbitration` probe stopped at its
-pre-existing `PTTREADONLY` assertion, which expects PTT to be unsupported
-although the committed full-transceiver mask advertises CAT PTT. The same
-assertion failed against the pre-existing branch Release executable. Its
-later arbitration steps therefore were not verified in that probe.
+passed. The previous `PTTREADONLY` assertion contradicted the implemented
+full-transceiver CAT PTT contract. It has been replaced with explicit capability
+checks and a separate cross-process simulated CAT PTT scenario covering both
+rigs, concurrent session conflict, release by a different session and confirmed TX/RX. The
+`-VerifyArbitration` scenario also passed after correcting the stale assertion.
+
+Client profiles store a fallback and executable-path profiles with independently
+configurable priority and permissions. The default fallback denies frequency,
+mode, routing and PTT control; it is enforced only when client arbitration is
+enabled. The store validates
+absolute normalized paths, duplicate paths and priority bounds, and is covered
+by isolated round-trip and migration tests. Legacy `Mode=Compatibility` with
+arbitration checked migrates to arbitration disabled, preserving its former
+effective behavior; legacy `Mode=Enhanced` with arbitration checked migrates
+to enabled. New saves canonicalize the legacy field, which remains only for
+configuration compatibility.
+An independent process tracker caches PID, process creation time, executable
+path and name while retaining a process handle, and observes process exit.
+Its unit test covers cache reuse, an unavailable process, a process newer than
+the recorded call and process exit. The isolated x86/x64 COM probe also checks
+the tracker's metadata during typed and late-bound calls and Advise, groups two
+parent objects per process, marshals one parent between clients and verifies
+that calls on it are grouped under both processes, and observes removal when
+both clients exit. A process may hold several sessions, including an object
+shared with another process. Creation-time comparison uses the system UTC
+clock; clock changes can cause identification to fall back to Unknown.
+An Unknown client cannot be monitored by PID; its session rundown and the
+independent PTT watchdog remain the available cleanup mechanisms.
+In particular, the RPC API returns a PID, not a process handle bound to the
+original caller. The calling process may exit before the server opens that
+PID, including while its call is queued. A reused PID might then name a
+different process whose creation time predates the server-side sample. Holding
+the opened handle protects the identity only after it has been obtained; the
+current timestamp check does not prove that the opened process was the caller.
+The tracker now samples RPC attributes before and after opening the process,
+rejects cancellation, disconnection, changed PID, unsupported transport and
+other detected ambiguity, and checks that the retained process is still alive.
+These checks reduce but cannot eliminate that race.
+In an additional isolated test, an x86 client was terminated while its
+`FreqA` call was blocked in the server. `RpcServerInqCallAttributesW` returned
+success and the same client PID both before and after termination. The observed
+`CallStatus` changed from 0 to 2; Microsoft's table describes 2 as cancelled,
+but does not list 0. This observation does not establish that cancellation is
+reported synchronously or prevent PID reuse before the server enters a call,
+and therefore does not close the identity race.
+The documented alternatives investigated do not establish an atomic binding
+between this RPC call and an opened process object either:
+[`OpenProcess`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-openprocess)
+opens whichever process currently has the supplied PID, while
+[`RpcImpersonateClient`](https://learn.microsoft.com/en-us/windows/win32/api/rpcdce/nf-rpcdce-rpcimpersonateclient)
+provides a client security context, not a process handle or executable identity.
+An authenticated, cooperating client or broker could explicitly establish a
+process-bound session, but would not transparently identify existing unmodified
+OmniRig clients. These are limitations of the investigated documented APIs,
+not proof that no other Windows mechanism exists.
+The operator explicitly accepts best-effort process identification for
+cooperating local applications, not as an operating-system security boundary.
+Detected ambiguity uses the configurable Unknown profile. Its initial
+permissions are conservative; an operator who changes them changes this
+fallback policy. When arbitration is disabled, client-profile restrictions
+are bypassed to preserve the former Compatibility behavior. The existing
+independent PTT safeguards remain required.
+The existing resource arbiter and CAT bridge can now accept an immutable caller
+ID, priority and lifetime token independently of the COM parent. Simulated CAT
+tests cover different callers on the same parent and rig, the same caller using
+both rigs, preemption, cancellation and retention of an already running
+command. Production COM entry points supply these callers.
+The `RadioSession` resolves a caller and checks the requested
+permission before dispatch when arbitration is enabled, while preserving
+unrestricted behavior when it is disabled and allowing RX even for a denied client. The process registry groups multiple
+parents by process, invalidates old call contexts on a profile update and
+releases resources when a monitored process exits. Simulated tests cover the
+unknown-client fallback and caller-owned PTT release, including a client exit
+while TX is queued. The normal application enables the registry and profile
+management panel; x86/x64 isolated simulated COM clients exercise two
+processes on RIG1, shared COM references, live policy changes and PTT release
+after process termination. Saving a profile updates the registry and refreshes
+the active-client projection immediately. Synthetic tests do not establish compatibility
+
+#### COM host shutdown after client exit
+
+The latest session containing COM activity,
+`CAT-session-20261213-114838-645-af040567d0764783af6696ee9ace9e36.jsonl`,
+records two parent activations and two successful `Advise` calls. One parent
+successfully called `Unadvise` (sequence 2571); no `Unadvise` for the other is
+recorded. Sequence 2604 records release of an arbitration reservation, but
+its reason combines process exit and profile change and does not by itself
+prove which occurred. The later CAT session contains no COM activity. These
+logs do not contain the shutdown attempt or COM reference counts, and cannot
+alone establish exactly which parent remained in memory.
+
+The previous shutdown guard counted weakly tracked managed session objects.
+Even after COM clients exit, CLR/COM rundown and managed finalization may be
+delayed; `Unadvise` only removes the sink and does not release a parent.
+The GUI instead lists monitored processes. This explains why an empty client
+list can coexist with a nonzero shutdown count. The class factory's
+`LockServer` counter is separate and is not the shutdown guard; this change
+does not claim to measure COM reference counts or prove the absence of leaks.
+
+The guard now ignores a still-live managed session only after every identified
+process observed using it has exited and its process-owned cleanup completed.
+An unobserved session, an unidentified caller, and a session shared with any
+still-live observed process remain blocking. New activations are serialized
+with the final guard check before the class object is revoked. Process
+cleanup still releases reservations and requests PTT release; the existing
+confirmed-RX check remains in force. `omnirig.com.shutdown_check` records
+the managed and blocking counts separately, and `omnirig.client.released`
+records completed caller cleanup. COM object references and sinks are not
+forcibly released, nor is garbage collection requested.
+
+Identification remains best-effort: Windows COM does not report every process
+holding a marshaled reference to this server. In particular, a process holding
+a shared reference without ever calling it cannot be associated with that
+session by this mechanism; shutdown might be allowed after all *observed*
+owners have exited. Unknown callers remain conservatively blocking until
+their session is actually released, which can still be delayed by COM
+rundown. These limits prevent a guarantee for every possible COM client.
+
+`RunSimulatedAppHost.ps1 -VerifyHostShutdown -VerifyArbitration -Configuration Release`
+uses the application host and independent x86/x64 COM processes without
+forced GC. It verifies two sessions from one process, a normally exiting
+client, reservation release, blocking while another client remains, forced
+process termination, host shutdown and restart, and activation of a new
+client after restart. Separate registry checks cover shared and unknown
+sessions. No physical radio is used. Synthetic tests do not establish compatibility
+with actual client applications or physical radio PTT. Headless Avalonia checks
+cover the settings view's PL/EN resources and refresh-timer attach/detach.
+While a tracked session blocks shutdown, the enabled server checkbox is
+disabled and its tooltip requests closing clients. It refreshes with the
+client list and becomes available after the last blocker is gone.
+
+Manual acceptance: first verify SDRuno, Log4OM and WSJT-X frequency and mode
+synchronization with arbitration disabled, individually and simultaneously,
+and confirm tray behavior. Then enable client arbitration;
+select an active client in OmniRig settings, edit and save its executable
+profile, and check its displayed PID, path, RIG usage and permissions. Repeat
+with two clients on RIG1, test conflicting and non-conflicting controls and
+confirm settings persist after restart. Profile changes release that client's
+existing reservations and CAT PTT. Test PTT only manually, with an appropriate
+safe RF setup; never rely on process identification as the transmitter's only
+safety mechanism. These hardware and real-client checks remain outstanding.
 
 The separate .NET prototype host also queried the call context synchronously
 inside each client's simulated `FreqA` command. Both calls returned success
@@ -1057,3 +1196,47 @@ fix; its earlier baseline result below is not a new regression result.
   operator's registration/tuning results are recorded separately above.
   These results permit only controlled
   manual acceptance testing, not a production-readiness claim.
+
+#### Arbitration refusal followed by CAT tuning
+
+The CAT log `CAT-session-20261213-112902-502-fc6a598c524a483ea510efd1978f5aa3.jsonl`
+shows 24 `omnirig.client.denied` entries for SDRuno (PID 121892), all for
+`Rig1; permission=Frequency`; the last is sequence 3249 at 11:31:48.347 UTC.
+The first later tuning frame is sequence 3300 at 11:31:55.113 UTC:
+`FA007130500;`, direction TX, source
+`OmniRig.Rig1:097fddfc8211434f83043f86c8d90667.SetFrequency`, with queue length
+zero and enqueue time immediately before send. Subsequent frequency frames
+sequences 3366, 3428 and 3485 have the same COM `SetFrequency` source. The
+frames therefore came from new COM frequency-setter calls in that same
+RadioSession, not from radio AI or an unrelated CAT sender.
+
+The persisted server settings were rewritten at 11:31:51 with
+`Mode=0` (Compatibility) and `ArbitrationEnabled=true`; the client-profile
+file was rewritten at 11:31:54 with an allow-all fallback and no
+application-specific entries. In the old two-switch implementation,
+`ArbitrationEnabled=true` did not activate enforcement in Compatibility mode.
+Thus, after the mode was returned to Compatibility, subsequent COM calls
+bypassed profile checks. This is the configuration-axis mismatch, not a
+failure to identify SDRuno.
+
+The denied invocations themselves could not reach an alternate CAT path:
+`RadioSession.BridgeForCall` captures the caller and throws `E_ACCESSDENIED`
+before returning a command bridge, so `OmniRigComRig` never calls
+`OmniRigRadioBridge` or enqueues work in `RadioCommandService`. The delayed
+TX frames are separately enqueued COM `SetFrequency` calls, not the rejected
+requests replaying from the scheduler. The log does not carry a per-call
+correlation ID, so it cannot identify each client-side API call; however,
+the TX source, fresh enqueue timestamps and intervening persisted mode are
+direct evidence for the stated path.
+
+The runtime uses the single arbitration switch.
+Compatibility + enabled legacy settings migrate to arbitration disabled,
+preserving their former effective behavior; enabled arbitration now enforces
+profiles independently of any legacy mode value. The isolated cross-process
+regression exercises all three frequency setters, confirms a live profile
+change removes their writable-mask bits, and compares simulated CAT output
+before and after denied calls (including a marshaled shared parent). A
+full-permission client is also tested with arbitration both off and on against
+the same three expected CAT writes. The settings view reloads the updated
+registry snapshot immediately after profile save so the active client's
+permission display is refreshed without restart.

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 
 namespace FTX1Control.Models;
 
@@ -65,6 +66,8 @@ internal sealed class OmniRigClientSession
         id is null ? source : $"{source}:{id:N}";
 }
 
+internal sealed record OmniRigCommandCaller(Guid Id, int Priority, CancellationToken Lifetime = default);
+
 public interface IOmniRigRadioBridge
 {
     OmniRigRadioSnapshot GetSnapshot();
@@ -86,10 +89,10 @@ public sealed class OmniRigCommandArbiter
     private readonly Dictionary<string, OmniRigCommandReservation> _reservations = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<RadioResource, FrequencyReservation> _frequencies = new();
     private bool _arbitrationEnabled;
-    private OmniRigServerMode _mode = OmniRigServerMode.Compatibility;
     private int _rig1Priority = 30;
     private int _rig2Priority = 20;
     private Guid? _catTransmitOwner;
+    private Action<string, string, string>? _reservationDiagnostic;
 
     internal readonly record struct FrequencyTarget(int Vfo, int FrequencyHz, char? Mode);
     internal enum ResourceKind { Frequency, Mode, Routing }
@@ -100,7 +103,8 @@ public sealed class OmniRigCommandArbiter
     internal readonly record struct ResourceTarget(RadioResource Resource, int? Value = null);
 
     internal sealed record FrequencyReservation(ResourceTarget[] Targets,
-        string Operation, string Source, Guid? SessionId, int Priority, long SubmittedAt)
+        string Operation, string Source, Guid? SessionId, int Priority, long SubmittedAt,
+        CancellationToken CallerLifetime = default)
     {
         internal bool Running { get; set; }
         internal bool Completed { get; set; }
@@ -119,6 +123,16 @@ public sealed class OmniRigCommandArbiter
         }
     }
 
+    internal void SetReservationDiagnostic(Action<string, string, string>? diagnostic)
+    {
+        lock (_sync) _reservationDiagnostic = diagnostic;
+    }
+
+    private void RecordReservation(string action, FrequencyReservation ticket, string reason) =>
+        _reservationDiagnostic?.Invoke(action,
+            OmniRigClientSession.Describe(ticket.Source, ticket.SessionId),
+            $"{ticket.Operation}; priority={ticket.Priority}; {reason}");
+
     internal void SetSessionPriority(OmniRigClientSession session, int? priority)
     {
         ArgumentNullException.ThrowIfNull(session);
@@ -132,12 +146,12 @@ public sealed class OmniRigCommandArbiter
 
     internal bool TryReserveFrequency(int vfo, int frequencyHz, char? mode, string source,
         out FrequencyReservation? ticket, out string reason, bool includeRouting = false,
-        OmniRigClientSession? session = null) =>
-        TryReserveFrequencies(new(vfo, frequencyHz, mode), null, "frequency", source, out ticket, out reason, includeRouting, session);
+        OmniRigClientSession? session = null, OmniRigCommandCaller? caller = null) =>
+        TryReserveFrequencies(new(vfo, frequencyHz, mode), null, "frequency", source, out ticket, out reason, includeRouting, session, caller);
 
     internal bool TryReserveFrequencies(FrequencyTarget first, FrequencyTarget? second, string operation,
         string source, out FrequencyReservation? ticket, out string reason, bool includeRouting = false,
-        OmniRigClientSession? session = null)
+        OmniRigClientSession? session = null, OmniRigCommandCaller? caller = null)
     {
         if (second is { } other && first.Vfo == other.Vfo)
             throw new ArgumentException("Frequency resources must be distinct.", nameof(second));
@@ -150,11 +164,12 @@ public sealed class OmniRigCommandArbiter
         Add(first);
         if (second is { } target) Add(target);
         if (includeRouting) targets.Add(new(RadioResource.Routing));
-        return TryReserveResources(targets, operation, source, out ticket, out reason, session);
+        return TryReserveResources(targets, operation, source, out ticket, out reason, session, caller);
     }
 
     internal bool TryReserveResources(IReadOnlyList<ResourceTarget> targets, string operation,
-        string source, out FrequencyReservation? ticket, out string reason, OmniRigClientSession? session = null)
+        string source, out FrequencyReservation? ticket, out string reason, OmniRigClientSession? session = null,
+        OmniRigCommandCaller? caller = null)
     {
         lock (_sync)
         {
@@ -164,7 +179,7 @@ public sealed class OmniRigCommandArbiter
                 reason = "CAT PTT owns the shared transmitter resource";
                 return false;
             }
-            if (!_arbitrationEnabled || _mode != OmniRigServerMode.Enhanced)
+            if (!_arbitrationEnabled)
             {
                 ticket = null;
                 reason = "arbitration disabled";
@@ -187,6 +202,19 @@ public sealed class OmniRigCommandArbiter
                     throw new ArgumentException("Only OmniRig rig sources can have a COM session.", nameof(source));
                 priority = session.Priority ?? priority;
             }
+            if (caller is not null)
+            {
+                if (source is not ("Rig1" or "Rig2") || caller.Id == Guid.Empty || caller.Priority is < 0 or > 100)
+                    throw new ArgumentException("The OmniRig caller identity or priority is invalid.", nameof(caller));
+                if (caller.Lifetime.IsCancellationRequested)
+                {
+                    ticket = null;
+                    reason = "client process has exited";
+                    return false;
+                }
+                priority = caller.Priority;
+            }
+            var ownerId = caller?.Id ?? session?.Id;
             if (targets.Count == 0 || targets.Select(target => target.Resource).Distinct().Count() != targets.Count)
                 throw new ArgumentException("Resources must be nonempty and distinct.", nameof(targets));
             var replaced = new List<FrequencyReservation>();
@@ -199,13 +227,21 @@ public sealed class OmniRigCommandArbiter
                     reason = $"conflict with running {OmniRigClientSession.Describe(current.Source, current.SessionId)}";
                     return false;
                 }
-                if (Stopwatch.GetElapsedTime(current.Completed ? current.CompletedAt : current.SubmittedAt)
-                    > TimeSpan.FromMilliseconds(750))
+                if (current.CallerLifetime.IsCancellationRequested)
                 {
+                    RecordReservation("expired", current, "client lifetime ended");
                     RemoveFrequencyReservationLocked(current);
                     continue;
                 }
-                var sameSource = current.Source == source && current.SessionId == session?.Id;
+                if (Stopwatch.GetElapsedTime(current.Completed ? current.CompletedAt : current.SubmittedAt)
+                    > TimeSpan.FromMilliseconds(750))
+                {
+                    RecordReservation("expired", current, "reservation lease elapsed");
+                    RemoveFrequencyReservationLocked(current);
+                    continue;
+                }
+                var sameSource = current.SessionId == ownerId
+                    && (caller is not null || current.Source == source);
                 if (!sameSource && current.Priority > priority)
                 {
                     ticket = null;
@@ -221,9 +257,16 @@ public sealed class OmniRigCommandArbiter
                 }
                 if (!replaced.Exists(item => ReferenceEquals(item, current))) replaced.Add(current);
             }
-            foreach (var current in replaced) RemoveFrequencyReservationLocked(current);
-            ticket = new(targets.ToArray(), operation, source, session?.Id, priority, Stopwatch.GetTimestamp());
+            foreach (var current in replaced)
+            {
+                RecordReservation("preempted", current,
+                    $"replaced by {OmniRigClientSession.Describe(source, ownerId)} priority={priority}");
+                RemoveFrequencyReservationLocked(current);
+            }
+            ticket = new(targets.ToArray(), operation, source, ownerId, priority, Stopwatch.GetTimestamp(),
+                caller?.Lifetime ?? default);
             foreach (var requested in targets) _frequencies[requested.Resource] = ticket;
+            RecordReservation("granted", ticket, "resource reservation accepted");
             reason = "";
             return true;
         }
@@ -243,7 +286,7 @@ public sealed class OmniRigCommandArbiter
                 reason = "shared CAT PTT is owned by another COM session";
                 return false;
             }
-            if (_arbitrationEnabled && _mode == OmniRigServerMode.Enhanced)
+            if (_arbitrationEnabled)
             {
                 var running = _frequencies.Values.FirstOrDefault(ticket => ticket.Running);
                 if (running is not null)
@@ -293,12 +336,19 @@ public sealed class OmniRigCommandArbiter
 
     private bool IsQueuedLocked(FrequencyReservation ticket, out string reason)
     {
-        if (!_arbitrationEnabled || _mode != OmniRigServerMode.Enhanced)
+        if (!_arbitrationEnabled)
             reason = "arbitration disabled";
         else if (ticket.Running || ticket.Completed)
             reason = "ticket is not queued";
+        else if (ticket.CallerLifetime.IsCancellationRequested)
+        {
+            RecordReservation("expired", ticket, "client lifetime ended");
+            RemoveFrequencyReservationLocked(ticket);
+            reason = "client process has exited";
+        }
         else if (Stopwatch.GetElapsedTime(ticket.SubmittedAt) > TimeSpan.FromMilliseconds(750))
         {
+            RecordReservation("expired", ticket, "reservation lease elapsed before execution");
             RemoveFrequencyReservationLocked(ticket);
             reason = "expired";
         }
@@ -344,6 +394,41 @@ public sealed class OmniRigCommandArbiter
         lock (_sync) ClearFrequencyReservationsLocked();
     }
 
+    internal void ReleaseCallerReservations(Guid callerId)
+    {
+        lock (_sync)
+        {
+            foreach (var ticket in _frequencies.Values.Where(ticket => ticket.SessionId == callerId).Distinct().ToArray())
+            {
+                RecordReservation("released", ticket, "client process or policy lifetime ended");
+                if (ticket.Running) ticket.RetainLease = false;
+                else RemoveFrequencyReservationLocked(ticket);
+            }
+        }
+    }
+
+    internal (Guid Owner, string Resource, bool Running)[] GetCallerReservations()
+    {
+        lock (_sync)
+        {
+            var result = new List<(Guid, string, bool)>();
+            foreach (var pair in _frequencies)
+            {
+                var ticket = pair.Value;
+                if (ticket.SessionId is not Guid owner || ticket.CallerLifetime.IsCancellationRequested)
+                    continue;
+                if (!ticket.Running && Stopwatch.GetElapsedTime(ticket.Completed ? ticket.CompletedAt : ticket.SubmittedAt)
+                    > TimeSpan.FromMilliseconds(750))
+                    continue;
+                result.Add((owner, pair.Key.Kind == ResourceKind.Routing
+                    ? "Routing" : $"{pair.Key.Kind} VFO{pair.Key.Vfo}", ticket.Running));
+            }
+            if (_catTransmitOwner is Guid pttOwner)
+                result.Add((pttOwner, "PTT", true));
+            return result.ToArray();
+        }
+    }
+
     private void ClearFrequencyReservationsLocked()
     {
         foreach (var pair in new List<KeyValuePair<RadioResource, FrequencyReservation>>(_frequencies))
@@ -368,26 +453,11 @@ public sealed class OmniRigCommandArbiter
         }
     }
 
-    public OmniRigServerMode Mode
-    {
-        get { lock (_sync) return _mode; }
-        set
-        {
-            lock (_sync)
-            {
-                if (_mode == value) return;
-                _mode = value;
-                ClearFrequencyReservationsLocked();
-                _reservations.Clear();
-            }
-        }
-    }
-
     public bool TryReserve(string source, OmniRigRigParam parameter, int priority)
     {
         lock (_sync)
         {
-            if (!ArbitrationEnabled || Mode != OmniRigServerMode.Enhanced)
+            if (!ArbitrationEnabled)
                 return true;
 
             var key = parameter.ToString();
