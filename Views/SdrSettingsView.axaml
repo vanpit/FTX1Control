@@ -63,8 +63,30 @@
                         <ComboBoxItem Content="32768" />
                     </ComboBox>
                 </Grid>
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectFftRate}" VerticalAlignment="Center" />
+                    <ComboBox x:Name="SdrConnectFftRateInput" Grid.Column="1"
+                              SelectedIndex="{Binding SdrConnectFftFramesPerSecondIndex, Mode=TwoWay}">
+                        <ComboBoxItem Content="15" />
+                        <ComboBoxItem Content="25" />
+                        <ComboBoxItem Content="30" />
+                        <ComboBoxItem Content="40" />
+                        <ComboBoxItem Content="50" />
+                        <ComboBoxItem Content="60" />
+                    </ComboBox>
+                </Grid>
                 <CheckBox x:Name="SdrConnectAutoCalibrationInput" Content="{DynamicResource SdrConnectAutoCalibration}"
                           IsChecked="{Binding SdrConnectAutoCalibration, Mode=TwoWay}" />
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectPanoramaSpeed}" VerticalAlignment="Center" />
+                    <NumericUpDown Grid.Column="1" Minimum="1" Maximum="60" Increment="1"
+                                   Value="{Binding SdrConnectPanoramaWaterfallSpeed, Mode=TwoWay}" />
+                </Grid>
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectTuningSpeed}" VerticalAlignment="Center" />
+                    <NumericUpDown Grid.Column="1" Minimum="1" Maximum="60" Increment="1"
+                                   Value="{Binding SdrConnectTuningWaterfallSpeed, Mode=TwoWay}" />
+                </Grid>
                 <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                     <TextBlock Text="{DynamicResource SdrConnectBrightness}" VerticalAlignment="Center" />
                     <NumericUpDown x:Name="SdrConnectBrightnessInput" Grid.Column="1" Minimum="-40" Maximum="40" Increment="1"

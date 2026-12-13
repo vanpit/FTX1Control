@@ -347,7 +347,21 @@ available, an IQ FFT supplies the waterfall and detector; the API's
 512-bin spectrum supplies a reference for its display-level calibration. If
 IQ stops, the source falls back to the API spectrum and reports its bin count.
 The IQ FFT size can be set to 8,192, 16,384 or 32,768 bins in SDRconnect
-settings; 32,768 is the default.
+settings; 32,768 is the default. The independently selectable FFT target is
+15, 25, 30, 40, 50 (default), or 60 FPS. This is a maximum, not a guarantee:
+frames require fresh IQ data and the actual rate can be lower if SDRconnect
+delivers IQ less frequently or the pipeline is busy. No frames are duplicated.
+The SDRconnect settings also provide independent panorama and tuning waterfall
+speeds of 1–60 lines/s; they do not change the SDRuno waterfall settings in
+**Settings → OSD**. Actual line rates cannot exceed the received frame rate.
+Status reports IQ packets and samples per second, target and actual FFT rate,
+publication and waterfall line rates, FFT and render times, estimated FFT duty,
+skipped FFT windows, coalesced UI updates and IQ buffer, estimated IQ-to-FFT
+and UI queue delays. The IQ-to-FFT estimate excludes receiver and server latency.
+FFT windows overlap as needed, but each advances over new IQ samples. The IQ
+buffer is bounded and FFT publication is paced independently of packet arrivals.
+SDRconnect display downsampling uses the mean noise level with
+prominent narrow peaks retained; SDRuno retains its existing maximum aggregation.
 SDRconnect has its own waterfall calibration, independent of SDRuno. Automatic
 calibration is on by default and estimates the noise floor from the 20th
 percentile of each valid RX FFT, smoothing changes over approximately seven

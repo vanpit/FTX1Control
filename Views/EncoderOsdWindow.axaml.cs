@@ -619,6 +619,8 @@ internal sealed partial class EncoderOsdWindow : Window
         PositionOnPrimaryScreen();
     }
 
+    internal double RfWaterfallRenderMilliseconds => RfSpectrum.LastRenderMilliseconds;
+
     internal void UpdateRfSpectrum(IReadOnlyList<FtxSpectrumFrame> history, IReadOnlyList<OsdWaterfallLine> lines,
         long viewportCenterHz, int viewportWidthHz, bool absoluteScale, SdrWaterfallLevels levels)
     {

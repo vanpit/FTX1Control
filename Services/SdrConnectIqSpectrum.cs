@@ -1,28 +1,44 @@
 using System;
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Threading;
 
 namespace FTX1Control.Services;
 
 internal sealed class SdrConnectIqSpectrum
 {
     internal const int DefaultFftSize = 32768;
+    internal const int DefaultFramesPerSecond = 50;
+    private const int MaximumBufferedSamples = 4 * 1024 * 1024;
     internal int FftSize { get; }
-    private readonly float[] _samples;
+    internal int FramesPerSecond { get; }
+    private float[] _samples;
     private readonly float[] _fft;
     private readonly float[] _window;
     private readonly double[] _power;
+    private double[] _offsets = [];
     private readonly double _windowSum;
     private int _writePosition;
     private int _sampleCount;
+    private long _totalSamples;
+    private double _nextWindowEnd;
+    private uint _sampleRate;
     private byte[]? _reference;
-    private long _lastOutput;
+    private long _skippedWindows;
+    private double _lastCalculationMilliseconds;
+    private double _lastInputLagMilliseconds;
+    internal long SkippedWindows => Interlocked.Read(ref _skippedWindows);
+    internal double LastCalculationMilliseconds => Volatile.Read(ref _lastCalculationMilliseconds);
+    internal double LastInputLagMilliseconds => Volatile.Read(ref _lastInputLagMilliseconds);
 
-    internal SdrConnectIqSpectrum(int fftSize = DefaultFftSize)
+    internal SdrConnectIqSpectrum(int fftSize = DefaultFftSize, int framesPerSecond = DefaultFramesPerSecond)
     {
         if (fftSize is not (8192 or 16384 or 32768))
             throw new ArgumentOutOfRangeException(nameof(fftSize));
         FftSize = fftSize;
+        if (framesPerSecond is not (15 or 25 or 30 or 40 or 50 or 60))
+            throw new ArgumentOutOfRangeException(nameof(framesPerSecond));
+        FramesPerSecond = framesPerSecond;
         _samples = new float[fftSize * 2];
         _fft = new float[fftSize * 2];
         _window = new float[fftSize];
@@ -38,33 +54,87 @@ internal sealed class SdrConnectIqSpectrum
     {
         _writePosition = 0;
         _sampleCount = 0;
+        _totalSamples = 0;
+        _nextWindowEnd = 0;
         _reference = null;
-        _lastOutput = 0;
     }
 
     internal void SetReference(byte[] spectrum) => _reference = spectrum;
 
-    internal bool TryAppend(ReadOnlySpan<byte> iq, out byte[]? spectrum)
+    internal bool AppendIq(ReadOnlySpan<byte> iq, uint sampleRate)
     {
-        spectrum = null;
         if (iq.Length == 0 || iq.Length % 4 != 0)
             return false;
+        if (sampleRate != 0 && sampleRate != _sampleRate)
+        {
+            var requested = (long)sampleRate / 4 + FftSize;
+            if (requested > MaximumBufferedSamples)
+                throw new ArgumentOutOfRangeException(nameof(sampleRate), "SDRconnect IQ sample rate exceeds the buffer limit.");
+            var capacity = Math.Max(FftSize * 2, (int)requested);
+            _samples = new float[capacity * 2];
+            _sampleRate = sampleRate;
+            _sampleCount = _writePosition = 0;
+            _totalSamples = 0;
+            _nextWindowEnd = 0;
+        }
+        var capacitySamples = _samples.Length / 2;
         for (var i = 0; i < iq.Length; i += 4)
         {
             _samples[2 * _writePosition] = BinaryPrimitives.ReadInt16LittleEndian(iq.Slice(i, 2)) / 32768f;
             _samples[2 * _writePosition + 1] = BinaryPrimitives.ReadInt16LittleEndian(iq.Slice(i + 2, 2)) / 32768f;
-            _writePosition = (_writePosition + 1) % FftSize;
+            if (++_writePosition == capacitySamples)
+                _writePosition = 0;
         }
-        _sampleCount = Math.Min(FftSize, _sampleCount + iq.Length / 4);
-        var now = Stopwatch.GetTimestamp();
-        if (_sampleCount < FftSize || _reference is not { Length: > 0 } reference
-            || reference.Length > FftSize || FftSize % reference.Length != 0
-            || (_lastOutput != 0 && Stopwatch.GetElapsedTime(_lastOutput, now).TotalMilliseconds < 40))
+        _sampleCount = (int)Math.Min(capacitySamples, (long)_sampleCount + iq.Length / 4);
+        _totalSamples += iq.Length / 4;
+        return true;
+    }
+
+    internal bool TryGenerate(uint sampleRate, out byte[]? spectrum, out long windowEnd)
+    {
+        spectrum = null;
+        windowEnd = 0;
+        if (_sampleRate != sampleRate || _sampleCount < FftSize
+            || _reference is not { Length: > 0 } reference
+            || reference.Length > FftSize || FftSize % reference.Length != 0)
             return false;
 
+        // Keep one nominal IQ packet in reserve so its windows can be paced between packets.
+        var reserve = sampleRate / 20d;
+        if (_nextWindowEnd == 0)
+        {
+            if (_totalSamples < FftSize + reserve)
+                return false;
+            _nextWindowEnd = _totalSamples - reserve;
+        }
+        var oldestEnd = _totalSamples - _sampleCount + FftSize;
+        if (_nextWindowEnd < oldestEnd || _totalSamples - _nextWindowEnd > sampleRate / 5d + FftSize)
+        {
+            var next = Math.Max(oldestEnd, _totalSamples - reserve);
+            var skipped = (long)Math.Ceiling((next - _nextWindowEnd) * FramesPerSecond / sampleRate);
+            Interlocked.Add(ref _skippedWindows, Math.Max(1, skipped));
+            _nextWindowEnd = next;
+        }
+        windowEnd = (long)Math.Floor(_nextWindowEnd);
+        if (windowEnd > _totalSamples)
+            return false;
+        if (!Calculate(windowEnd, reference, out spectrum))
+            return false;
+        Volatile.Write(ref _lastInputLagMilliseconds, (_totalSamples - windowEnd) * 1000d / sampleRate);
+        // Windows may overlap, but each advances over new input samples.
+        _nextWindowEnd += sampleRate / (double)FramesPerSecond;
+        return true;
+    }
+
+    private bool Calculate(long windowEnd, byte[] reference, out byte[]? spectrum)
+    {
+        spectrum = null;
+        var started = Stopwatch.GetTimestamp();
+        var capacitySamples = _samples.Length / 2;
+        var first = windowEnd - FftSize;
         for (var i = 0; i < FftSize; i++)
         {
-            var position = (_writePosition + i) % FftSize;
+            var position = (int)((first + i) % capacitySamples);
             _fft[2 * i] = _samples[2 * position] * _window[i];
             _fft[2 * i + 1] = _samples[2 * position + 1] * _window[i];
         }
@@ -79,7 +149,9 @@ internal sealed class SdrConnectIqSpectrum
         }
 
         // Anchor IQ power to the API's displayed spectrum without assuming an absolute IQ gain.
-        var offsets = new double[reference.Length];
+        if (_offsets.Length != reference.Length)
+            _offsets = new double[reference.Length];
+        var offsets = _offsets;
         var offsetCount = 0;
         var groupSize = FftSize / reference.Length;
         for (var i = 0; i < reference.Length; i++)
@@ -103,7 +175,7 @@ internal sealed class SdrConnectIqSpectrum
             var db = 10 * Math.Log10(Math.Max(_power[i], 1e-20)) + offset;
             spectrum[i] = (byte)Math.Clamp((int)Math.Round((db + 160) * 255 / 128), 0, 255);
         }
-        _lastOutput = now;
+        Volatile.Write(ref _lastCalculationMilliseconds, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         return true;
     }
 }

@@ -4,7 +4,8 @@ using System.Diagnostics;
 namespace FTX1Control.Services;
 
 internal sealed record SdrConnectWaterfallSettings(
-    bool Automatic = true, double BrightnessDb = 0, int DynamicRangeDb = 60, double Gamma = 1);
+    bool Automatic = true, double BrightnessDb = 0, int DynamicRangeDb = 60, double Gamma = 1,
+    int PanoramaLinesPerSecond = 20, int TuningLinesPerSecond = 40);
 
 internal sealed class SdrWaterfallLevels
 {
@@ -69,11 +70,19 @@ internal sealed class SdrWaterfallLevels
     internal static bool IsValid(SdrConnectWaterfallSettings settings) =>
         double.IsFinite(settings.BrightnessDb) && settings.BrightnessDb is >= -40 and <= 40
         && settings.DynamicRangeDb is >= 10 and <= 100
-        && double.IsFinite(settings.Gamma) && settings.Gamma is >= 0.2 and <= 3;
+        && double.IsFinite(settings.Gamma) && settings.Gamma is >= 0.2 and <= 3
+        && settings.PanoramaLinesPerSecond is >= 1 and <= 60
+        && settings.TuningLinesPerSecond is >= 1 and <= 60;
 
     internal byte[] GetIntensitySnapshot()
     {
         lock (_gate) return _intensities;
+    }
+
+    internal static byte NoisePreservingIntensity(long sum, int count, byte maximum)
+    {
+        var mean = (int)Math.Round(sum / (double)count);
+        return maximum >= mean + 50 ? maximum : (byte)mean;
     }
 
     internal uint[] GetWaterfallPalette() => _sdrConnect ? _palette : GetPaletteSnapshot().Colors;

@@ -47,6 +47,7 @@
                     <TextBlock Grid.Column="2" Text="{DynamicResource WaterfallLinesPerSecond}" />
                 </Grid>
                 <Slider x:Name="BandPanoramaWaterfallSpeedSlider" Minimum="1" Maximum="40"
+                        IsEnabled="{Binding !SdrConnectEnabled}"
                         TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="1"
                         Value="{Binding BandPanoramaWaterfallSpeed, Mode=TwoWay}" />
                 <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="5">
@@ -55,8 +56,11 @@
                     <TextBlock Grid.Column="2" Text="{DynamicResource WaterfallLinesPerSecond}" />
                 </Grid>
                 <Slider x:Name="TuningOverlayWaterfallSpeedSlider" Minimum="1" Maximum="40"
+                        IsEnabled="{Binding !SdrConnectEnabled}"
                         TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="1"
                         Value="{Binding TuningOverlayWaterfallSpeed, Mode=TwoWay}" />
+                <TextBlock Text="{DynamicResource SdrConnectSpeedHint}" IsVisible="{Binding SdrConnectEnabled}"
+                          TextWrapping="Wrap" />
             </StackPanel>
             <StackPanel Spacing="3">
                 <CheckBox x:Name="RfPassbandBoundaryLinesEnabledCheckBox"

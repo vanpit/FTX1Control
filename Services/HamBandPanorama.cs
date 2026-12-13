@@ -9,6 +9,59 @@ internal readonly record struct PanoramaSpectrumFrame(double LowerEdgeHz, double
     internal double UpperEdgeHz => LowerEdgeHz + BinSpacingHz * SpectrumData.Length;
 }
 
+internal sealed class SdrConnectWaterfallRasterCache
+{
+    private readonly Dictionary<OsdWaterfallLine, byte[]> _rows = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<OsdWaterfallLine> _visible = new(ReferenceEqualityComparer.Instance);
+    private readonly List<OsdWaterfallLine> _obsolete = [];
+    private readonly OsdWaterfallLine[] _singleRow = new OsdWaterfallLine[1];
+    private byte[] _pixels = [];
+    private PanoramaRange _range;
+    private int _width;
+    private int _height;
+
+    internal byte[] Render(IReadOnlyList<OsdWaterfallLine> history, PanoramaRange range,
+        int width, int height, uint[] palette)
+    {
+        if (_width != width || _height != height || _range != range)
+        {
+            _rows.Clear();
+            _width = width;
+            _height = height;
+            _range = range;
+            _pixels = new byte[width * height * 4];
+        }
+        for (var i = 0; i < _pixels.Length; i += 4)
+        {
+            _pixels[i] = 58;
+            _pixels[i + 1] = 37;
+            _pixels[i + 2] = 16;
+            _pixels[i + 3] = 255;
+        }
+        _visible.Clear();
+        var count = Math.Min(history.Count, height);
+        for (var row = 0; row < count; row++)
+        {
+            var line = history[history.Count - 1 - row];
+            _visible.Add(line);
+            if (!_rows.TryGetValue(line, out var pixels))
+            {
+                _singleRow[0] = line;
+                pixels = HamBandPanorama.SdrConnectWaterfallPixels(_singleRow, range, width, 1, palette);
+                _rows.Add(line, pixels);
+            }
+            Buffer.BlockCopy(pixels, 0, _pixels, row * width * 4, width * 4);
+        }
+        _obsolete.Clear();
+        foreach (var line in _rows.Keys)
+            if (!_visible.Contains(line))
+                _obsolete.Add(line);
+        foreach (var line in _obsolete)
+            _rows.Remove(line);
+        return _pixels;
+    }
+}
+
 internal static class HamBandPanorama
 {
     internal static PanoramaRange? GetRange(long frequencyHz, double dataStartHz, double dataEndHz)
@@ -56,8 +109,17 @@ internal static class HamBandPanorama
 
     internal static byte[] WaterfallPixels(IReadOnlyList<OsdWaterfallLine> history,
         PanoramaRange range, int width, int height, uint[] palette)
+        => RenderWaterfall(history, range, width, height, palette, false, null);
+
+    internal static byte[] SdrConnectWaterfallPixels(IReadOnlyList<OsdWaterfallLine> history,
+        PanoramaRange range, int width, int height, uint[] palette, byte[]? buffer = null)
+        => RenderWaterfall(history, range, width, height, palette, true, buffer);
+
+    private static byte[] RenderWaterfall(IReadOnlyList<OsdWaterfallLine> history,
+        PanoramaRange range, int width, int height, uint[] palette, bool noisePreserving, byte[]? buffer)
     {
-        var result = new byte[width * height * 4];
+        var result = buffer is not null && buffer.Length == width * height * 4
+            ? buffer : new byte[width * height * 4];
         for (var i = 0; i < result.Length; i += 4)
         {
             result[i] = 58;
@@ -70,11 +132,18 @@ internal static class HamBandPanorama
         var rows = Math.Min(history.Count, height);
         var maxima = new byte[width];
         var covered = new bool[width];
+        var sums = noisePreserving ? new long[width] : null;
+        var counts = noisePreserving ? new int[width] : null;
         var pixelsPerHz = width / (range.EndHz - range.StartHz);
         for (var row = 0; row < rows; row++)
         {
             Array.Clear(maxima);
             Array.Clear(covered);
+            if (noisePreserving)
+            {
+                Array.Clear(sums!);
+                Array.Clear(counts!);
+            }
             foreach (var frame in history[history.Count - 1 - row].Frames)
             {
                 var start = Math.Clamp((int)Math.Floor((frame.LowerEdgeHz - range.StartHz) * pixelsPerHz), 0, width);
@@ -91,13 +160,23 @@ internal static class HamBandPanorama
                         continue;
                     covered[x] = true;
                     for (var bin = first; bin < last; bin++)
+                    {
                         maxima[x] = Math.Max(maxima[x], frame.SpectrumData[bin]);
+                        if (noisePreserving)
+                        {
+                            sums![x] += frame.SpectrumData[bin];
+                            counts![x]++;
+                        }
+                    }
                 }
             }
             for (var x = 0; x < width; x++)
             {
                 if (!covered[x]) continue;
-                var color = palette[maxima[x]];
+                var value = maxima[x];
+                if (noisePreserving && counts![x] > 1)
+                    value = SdrWaterfallLevels.NoisePreservingIntensity(sums![x], counts[x], maxima[x]);
+                var color = palette[value];
                 var offset = (row * width + x) * 4;
                 result[offset] = (byte)color;
                 result[offset + 1] = (byte)(color >> 8);
@@ -107,4 +186,5 @@ internal static class HamBandPanorama
         }
         return result;
     }
+
 }

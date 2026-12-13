@@ -22,11 +22,13 @@ internal sealed record SdrConnectSettings(
     bool StopOnExit = true,
     bool AutoReconnect = true,
     int ReceiveTimeoutMilliseconds = 3000,
-    int FftSize = SdrConnectIqSpectrum.DefaultFftSize);
+    int FftSize = SdrConnectIqSpectrum.DefaultFftSize,
+    int FftFramesPerSecond = SdrConnectIqSpectrum.DefaultFramesPerSecond);
 
 internal sealed class SdrConnectSpectrumSource : IDisposable
 {
     private readonly object _gate = new();
+    private readonly object _iqGate = new();
     private readonly CancellationTokenSource _dispose = new();
     private readonly SemaphoreSlim _sendGate = new(1, 1);
     private SdrConnectIqSpectrum _iqSpectrum = new();
@@ -53,6 +55,16 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     private int _binCount;
     private long _lastStatusTimestamp;
     private long _lastFineSpectrumTimestamp;
+    private long _iqRateWindowTimestamp;
+    private long _iqWindowSamples;
+    private int _iqWindowPackets;
+    private double _iqPacketsPerSecond;
+    private double _iqSamplesPerSecond;
+    private long _lastIqTimestamp;
+    private long _fftRateWindowTimestamp;
+    private int _fftWindowCount;
+    private double _fftCalculationsPerSecond;
+    private double _iqToFftMilliseconds;
     private bool _usingFineSpectrum;
     private static int _nextStreamId;
     private uint _streamId;
@@ -76,6 +88,15 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     public int BinCount => _binCount;
     public long RejectedFrames => Interlocked.Read(ref _rejectedFrames);
     public long FrameCount => Interlocked.Read(ref _frameCount);
+    public long SkippedFftWindows => _iqSpectrum.SkippedWindows;
+    public double FftCalculationMilliseconds => _iqSpectrum.LastCalculationMilliseconds;
+    public double IqBufferLagMilliseconds => _iqSpectrum.LastInputLagMilliseconds;
+    public double IqToFftMilliseconds => IsRecent(Interlocked.Read(ref _lastFineSpectrumTimestamp))
+        ? Volatile.Read(ref _iqToFftMilliseconds) : 0;
+    public double IqPacketsPerSecond => IsRecent(Interlocked.Read(ref _lastIqTimestamp)) ? Volatile.Read(ref _iqPacketsPerSecond) : 0;
+    public double IqSamplesPerSecond => IsRecent(Interlocked.Read(ref _lastIqTimestamp)) ? Volatile.Read(ref _iqSamplesPerSecond) : 0;
+    public double FftCalculationsPerSecond => IsRecent(Interlocked.Read(ref _lastFineSpectrumTimestamp)) ? Volatile.Read(ref _fftCalculationsPerSecond) : 0;
+    private static bool IsRecent(long timestamp) => timestamp != 0 && Stopwatch.GetElapsedTime(timestamp).TotalSeconds <= 2;
     public double FrameRate => Interlocked.Read(ref _lastFrameTimestamp) is var timestamp
         && timestamp != 0 && Stopwatch.GetElapsedTime(timestamp).TotalSeconds <= 1
             ? Volatile.Read(ref _recentFrameRate) : 0;
@@ -91,6 +112,8 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
             return;
         if (settings.FftSize is not (8192 or 16384 or 32768))
             throw new ArgumentOutOfRangeException(nameof(settings), "Unsupported SDRconnect FFT size.");
+        if (settings.FftFramesPerSecond is not (15 or 25 or 30 or 40 or 50 or 60))
+            throw new ArgumentOutOfRangeException(nameof(settings), "Unsupported SDRconnect FFT rate.");
         lock (_gate)
         {
             if (_settings == settings)
@@ -140,7 +163,9 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         var oldTask = _runTask;
         oldCancellation?.Cancel();
         _run = CancellationTokenSource.CreateLinkedTokenSource(_dispose.Token);
-        _runTask = RestartAsync(oldTask, oldCancellation, _settings.Enabled, _run.Token);
+        var enabled = _settings.Enabled;
+        var token = _run.Token;
+        _runTask = Task.Run(() => RestartAsync(oldTask, oldCancellation, enabled, token));
     }
 
     private async Task RestartAsync(Task? oldTask, CancellationTokenSource? oldCancellation,
@@ -265,7 +290,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         _sampleRateHz = 0;
         _spectrumBase = null;
         _spectrumReference = null;
-        _iqSpectrum = new SdrConnectIqSpectrum(_settings.FftSize);
+        _iqSpectrum = new SdrConnectIqSpectrum(_settings.FftSize, _settings.FftFramesPerSecond);
         ResetIqSpectrum();
         Interlocked.Exchange(ref _centerFrequencyHz, 0);
         Interlocked.Exchange(ref _lastFrameTimestamp, 0);
@@ -273,6 +298,12 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         _rateWindowTimestamp = 0;
         _rateWindowFrames = 0;
         Volatile.Write(ref _recentFrameRate, 0);
+        _iqRateWindowTimestamp = _lastIqTimestamp = _fftRateWindowTimestamp = 0;
+        _iqWindowPackets = _fftWindowCount = 0;
+        _iqWindowSamples = 0;
+        Volatile.Write(ref _iqPacketsPerSecond, 0);
+        Volatile.Write(ref _iqSamplesPerSecond, 0);
+        Volatile.Write(ref _fftCalculationsPerSecond, 0);
         Interlocked.Exchange(ref _frameCount, 0);
         IsConnected = true;
         SetError("");
@@ -281,7 +312,15 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         await SendTextAsync("{\"event_type\":\"get_property\",\"property\":\"api_version\",\"device\":\"primary\"}", cancellation).ConfigureAwait(false);
         await SendTextAsync("{\"event_type\":\"get_property\",\"property\":\"valid_devices\",\"device\":\"primary\"}", cancellation).ConfigureAwait(false);
 
-        await ReceiveLoopAsync(cancellation).ConfigureAwait(false);
+        using var fftCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        var fftTask = RunIqFftAsync(fftCancellation.Token);
+        try { await ReceiveLoopAsync(cancellation).ConfigureAwait(false); }
+        finally
+        {
+            fftCancellation.Cancel();
+            try { await fftTask.ConfigureAwait(false); }
+            catch (OperationCanceledException) when (fftCancellation.IsCancellationRequested) { }
+        }
     }
 
     private async Task SendPropertyAsync(string property, string value)
@@ -397,7 +436,8 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
             }
             else if (property == "started")
             {
-                _started = string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+                lock (_iqGate)
+                    _started = string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
                 if (_started)
                 {
                     if (_requestedSampleRateHz != 0)
@@ -410,23 +450,29 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
             }
             else if (property == "device_center_frequency" && long.TryParse(value, out var center))
             {
-                var previous = Interlocked.Exchange(ref _centerFrequencyHz, center);
-                if (previous != 0 && previous != center)
+                lock (_iqGate)
                 {
-                    _streamId = NextStreamId();
-                    ResetIqSpectrum();
+                    var previous = Interlocked.Exchange(ref _centerFrequencyHz, center);
+                    if (previous != 0 && previous != center)
+                    {
+                        _streamId = NextStreamId();
+                        ResetIqSpectrum();
+                    }
                 }
             }
             else if (property == "device_vfo_frequency" && long.TryParse(value, out var vfo))
                 Interlocked.Exchange(ref _vfoFrequencyHz, vfo);
             else if (property == "device_sample_rate" && uint.TryParse(value, out var rate))
             {
-                if (_sampleRateHz != 0 && _sampleRateHz != rate)
+                lock (_iqGate)
                 {
-                    _streamId = NextStreamId();
-                    ResetIqSpectrum();
+                    if (_sampleRateHz != 0 && _sampleRateHz != rate)
+                    {
+                        _streamId = NextStreamId();
+                        ResetIqSpectrum();
+                    }
+                    _sampleRateHz = rate;
                 }
-                _sampleRateHz = rate;
             }
             else if (property == "spectrum_base" && double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var bottom))
                 _spectrumBase = bottom;
@@ -444,6 +490,12 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     }
 
     private void ProcessBinary(byte[] payload)
+    {
+        lock (_iqGate)
+            ProcessBinaryCore(payload);
+    }
+
+    private void ProcessBinaryCore(byte[] payload)
     {
         if (payload.Length < 2)
             return;
@@ -470,16 +522,8 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         }
         if (streamType == 0x0002)
         {
-            if (_iqSpectrum.TryAppend(payload.AsSpan(2), out var fine) && fine is not null)
-            {
-                if (!_usingFineSpectrum)
-                {
-                    _usingFineSpectrum = true;
-                    _streamId = NextStreamId();
-                }
-                _lastFineSpectrumTimestamp = Stopwatch.GetTimestamp();
-                PublishSpectrum(fine, center, sampleRate);
-            }
+            _iqSpectrum.AppendIq(payload.AsSpan(2), sampleRate);
+            RecordIqInput(payload.Length - 2);
             return;
         }
         var bins = payload.Length - 2;
@@ -501,9 +545,100 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
 
     private void ResetIqSpectrum()
     {
-        _iqSpectrum.Reset();
-        _lastFineSpectrumTimestamp = 0;
-        _usingFineSpectrum = false;
+        lock (_iqGate)
+        {
+            _iqSpectrum.Reset();
+            _lastFineSpectrumTimestamp = 0;
+            _usingFineSpectrum = false;
+        }
+    }
+
+    private void RecordIqInput(int bytes)
+    {
+        var now = Stopwatch.GetTimestamp();
+        Interlocked.Exchange(ref _lastIqTimestamp, now);
+        if (_iqRateWindowTimestamp == 0)
+        {
+            _iqRateWindowTimestamp = now;
+            return;
+        }
+        _iqWindowPackets++;
+        _iqWindowSamples += bytes / 4;
+        var seconds = Stopwatch.GetElapsedTime(_iqRateWindowTimestamp, now).TotalSeconds;
+        if (seconds >= 1)
+        {
+            Volatile.Write(ref _iqPacketsPerSecond, _iqWindowPackets / seconds);
+            Volatile.Write(ref _iqSamplesPerSecond, _iqWindowSamples / seconds);
+            _iqWindowPackets = 0;
+            _iqWindowSamples = 0;
+            _iqRateWindowTimestamp = now;
+        }
+    }
+
+    private async Task RunIqFftAsync(CancellationToken cancellation)
+    {
+        var interval = Stopwatch.Frequency / (double)_settings.FftFramesPerSecond;
+        var next = (double)Stopwatch.GetTimestamp();
+        try
+        {
+            while (!cancellation.IsCancellationRequested)
+            {
+                var now = Stopwatch.GetTimestamp();
+                if (now < next)
+                {
+                    var milliseconds = Math.Max(1, (int)Math.Ceiling((next - now) * 1000 / Stopwatch.Frequency));
+                    await Task.Delay(milliseconds, cancellation).ConfigureAwait(false);
+                    continue;
+                }
+                PublishIqIfReady();
+                next = now - next >= interval ? now + interval : next + interval;
+            }
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            Trace.TraceError($"SDRconnect IQ FFT worker failed: {exception}");
+            SetError(exception.Message);
+            _socket?.Abort();
+            throw;
+        }
+    }
+
+    private void PublishIqIfReady()
+    {
+        lock (_iqGate)
+        {
+            var sampleRate = _sampleRateHz;
+            var center = Interlocked.Read(ref _centerFrequencyHz);
+            if (!_started || center <= 0 || sampleRate == 0
+                || (_requestedCenterHz != 0 && _requestedCenterHz != center)
+                || (_requestedSampleRateHz != 0 && _requestedSampleRateHz != sampleRate)
+                || !_iqSpectrum.TryGenerate(sampleRate, out var fine, out _) || fine is null)
+                return;
+            if (!_usingFineSpectrum)
+            {
+                _usingFineSpectrum = true;
+                _streamId = NextStreamId();
+            }
+            var now = Stopwatch.GetTimestamp();
+            var inputTime = Interlocked.Read(ref _lastIqTimestamp);
+            Volatile.Write(ref _iqToFftMilliseconds, _iqSpectrum.LastInputLagMilliseconds
+                + (inputTime == 0 ? 0 : Stopwatch.GetElapsedTime(inputTime, now).TotalMilliseconds));
+            Interlocked.Exchange(ref _lastFineSpectrumTimestamp, now);
+            if (_fftRateWindowTimestamp == 0)
+            {
+                _fftRateWindowTimestamp = now;
+            }
+            else
+                _fftWindowCount++;
+            var seconds = Stopwatch.GetElapsedTime(_fftRateWindowTimestamp, now).TotalSeconds;
+            if (seconds >= 1)
+            {
+                Volatile.Write(ref _fftCalculationsPerSecond, _fftWindowCount / seconds);
+                _fftWindowCount = 0;
+                _fftRateWindowTimestamp = now;
+            }
+            PublishSpectrum(fine, (ulong)center, sampleRate);
+        }
     }
 
     private void PublishSpectrum(byte[] spectrum, ulong center, uint sampleRate)
@@ -522,8 +657,11 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
             true);
         var now = Stopwatch.GetTimestamp();
         if (_rateWindowTimestamp == 0)
+        {
             _rateWindowTimestamp = now;
-        _rateWindowFrames++;
+        }
+        else
+            _rateWindowFrames++;
         var elapsed = Stopwatch.GetElapsedTime(_rateWindowTimestamp, now).TotalSeconds;
         if (elapsed >= 1)
         {

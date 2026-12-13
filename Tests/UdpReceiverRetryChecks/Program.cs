@@ -1,5 +1,7 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -11,6 +13,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Services;
 
+if (args.Length == 1 && args[0] == "--sdrconnect-benchmark-hardware")
+{
+    await TestSdrConnectBenchmarkHardware();
+    return;
+}
 if (args.Length == 1 && args[0] == "--sdrconnect-hardware")
 {
     await TestSdrConnectHardware();
@@ -108,9 +115,11 @@ static void TestSdrConnectSpectrumDecoding()
     var coarse = new byte[514];
     coarse[0] = 3;
     decode.Invoke(source, new object[] { coarse });
-    var iq = new byte[SdrConnectIqSpectrum.DefaultFftSize * 4 + 2];
+    var iq = new byte[(SdrConnectIqSpectrum.DefaultFftSize + 12500) * 4 + 2];
     iq[0] = 2;
     decode.Invoke(source, new object[] { iq });
+    var publish = type.GetMethod("PublishIqIfReady", flags)!;
+    publish.Invoke(source, null);
     Assert(received is { FftSize: SdrConnectIqSpectrum.DefaultFftSize }, "IQ did not replace the coarse spectrum.");
     var fineStream = received!.Value.StreamId;
     type.GetField("_lastFineSpectrumTimestamp", flags)!.SetValue(source,
@@ -120,6 +129,7 @@ static void TestSdrConnectSpectrumDecoding()
         "Loss of IQ did not switch to a new coarse stream.");
     var fallbackStream = received!.Value.StreamId;
     decode.Invoke(source, new object[] { iq });
+    publish.Invoke(source, null);
     Assert(received is { FftSize: SdrConnectIqSpectrum.DefaultFftSize } resumed
         && resumed.StreamId != fallbackStream, "IQ did not resume on a new stream.");
     Console.WriteLine("SDRconnect unsigned spectrum decoding passed.");
@@ -133,24 +143,64 @@ static void TestSdrConnectIqSpectrum()
         var reference = new byte[512];
         Array.Fill(reference, (byte)120);
         processor.SetReference(reference);
-        var samples = new byte[size * 4];
+        var samples = new byte[(size + 12500) * 4];
         var random = new Random(42);
         const int toneBin = 1234;
-        for (var i = 0; i < size; i++)
+        for (var i = 0; i < size + 12500; i++)
         {
             var angle = 2 * Math.PI * toneBin * i / size;
             BinaryPrimitives.WriteInt16LittleEndian(samples.AsSpan(i * 4), (short)(10000 * Math.Cos(angle) + random.Next(-3000, 3001)));
             BinaryPrimitives.WriteInt16LittleEndian(samples.AsSpan(i * 4 + 2), (short)(10000 * Math.Sin(angle) + random.Next(-3000, 3001)));
         }
-        Assert(!processor.TryAppend(samples.AsSpan(0, 10000), out _), "Incomplete IQ window was accepted.");
-        Assert(processor.TryAppend(samples.AsSpan(10000), out var spectrum) && spectrum is not null,
+        processor.AppendIq(samples.AsSpan(0, 10000), 250_000);
+        Assert(!processor.TryGenerate(250_000, out _, out _), "Incomplete IQ window was accepted.");
+        processor.AppendIq(samples.AsSpan(10000), 250_000);
+        Assert(processor.TryGenerate(250_000, out var spectrum, out _) && spectrum is not null,
             "Complete IQ window did not produce a spectrum.");
         var peak = Array.IndexOf(spectrum!, (byte)System.Linq.Enumerable.Max(spectrum!));
         Assert(spectrum!.Length == size && peak == size / 2 + toneBin && spectrum[peak] > spectrum[peak + 100] + 30,
             $"IQ FFT {size} did not preserve the tone frequency and resolution (peak {peak}).");
+        var otherRate = new SdrConnectIqSpectrum(size, 15);
+        otherRate.SetReference(reference);
+        otherRate.AppendIq(samples, 250_000);
+        Assert(otherRate.TryGenerate(250_000, out var sameWindow, out _)
+            && sameWindow is not null && sameWindow.SequenceEqual(spectrum),
+            "Changing target FPS altered the raw FFT for the same IQ window.");
         processor.Reset();
-        Assert(!processor.TryAppend(samples.AsSpan(0, 10000), out _), "Reset retained old IQ samples.");
+        processor.SetReference(reference);
+        processor.AppendIq(samples.AsSpan(0, 10000), 250_000);
+        Assert(!processor.TryGenerate(250_000, out _, out _), "Reset retained old IQ samples.");
     }
+    foreach (var size in new[] { 8192, 16384 })
+    {
+        var processor = new SdrConnectIqSpectrum(size, 60);
+        var reference = new byte[512];
+        Array.Fill(reference, (byte)120);
+        processor.SetReference(reference);
+        Assert(processor.AppendIq(new byte[(size + 25000) * 4], 250_000), "IQ input was not accepted.");
+        var positions = new List<long>();
+        while (processor.TryGenerate(250_000, out var output, out var end))
+        {
+            Assert(output?.Length == size, "A paced FFT has an invalid size.");
+            positions.Add(end);
+        }
+        Assert(positions.Count >= 3 && positions.Zip(positions.Skip(1), (a, b) => b - a)
+            .All(step => step is 4166 or 4167),
+            "One IQ packet did not produce multiple distinct, correctly spaced FFT windows.");
+        Assert(!processor.TryGenerate(250_000, out _, out _),
+            "The IQ buffer generated FFT without new window samples.");
+        Assert(processor.AppendIq(new byte[400_000], 250_000), "IQ overflow input was rejected.");
+        Assert(processor.TryGenerate(250_000, out var recovered, out var recoveredEnd)
+            && recovered?.Length == size && recoveredEnd > positions[^1]
+            && processor.SkippedWindows > 0,
+            "An overloaded bounded IQ buffer did not skip obsolete windows and recover.");
+    }
+    try
+    {
+        new SdrConnectIqSpectrum().AppendIq(new byte[4], uint.MaxValue);
+        throw new InvalidOperationException("An excessive IQ sample rate was accepted.");
+    }
+    catch (ArgumentOutOfRangeException) { }
     Console.WriteLine("SDRconnect selectable IQ spectrum sizes passed.");
 }
 
@@ -161,12 +211,16 @@ static void TestSdrConnectFftSettings()
     {
         var store = new SdrSpectrumSettingsStore(path);
         foreach (var size in new[] { 8192, 16384, 32768 })
+        foreach (var rate in new[] { 15, 25, 30, 40, 50, 60 })
         {
-            store.Save(new SdrSpectrumSettings { SdrConnect = new SdrConnectSettings(FftSize: size) });
-            Assert(store.Load().SdrConnect.FftSize == size, $"FFT size {size} was not persisted.");
+            store.Save(new SdrSpectrumSettings { SdrConnect = new SdrConnectSettings(FftSize: size, FftFramesPerSecond: rate) });
+            var saved = store.Load().SdrConnect;
+            Assert(saved.FftSize == size && saved.FftFramesPerSecond == rate,
+                $"FFT size/rate {size}/{rate} was not persisted.");
         }
         File.WriteAllText(path, "{\"SdrConnect\":{}}");
         Assert(store.Load().SdrConnect.FftSize == 32768, "Old settings did not retain the default FFT size.");
+        Assert(store.Load().SdrConnect.FftFramesPerSecond == 50, "Old settings did not receive the default FFT rate.");
         Assert(store.Load().SdrConnectWaterfall == new SdrConnectWaterfallSettings(),
             "Old settings did not retain the default SDRconnect waterfall settings.");
         var waterfall = new SdrConnectWaterfallSettings(false, 7, 45, 1.5);
@@ -174,6 +228,8 @@ static void TestSdrConnectFftSettings()
         Assert(store.Load().SdrConnectWaterfall == waterfall, "SDRconnect waterfall settings were not persisted.");
         Assert(!SdrSpectrumSettingsStore.IsValid(new SdrSpectrumSettings
             { SdrConnect = new SdrConnectSettings(FftSize: 4096) }), "Unsupported FFT size was accepted.");
+        Assert(!SdrSpectrumSettingsStore.IsValid(new SdrSpectrumSettings
+            { SdrConnect = new SdrConnectSettings(FftFramesPerSecond: 100) }), "Unsupported FFT rate was accepted.");
     }
     finally { File.Delete(path); }
     Console.WriteLine("SDRconnect FFT settings persistence passed.");
@@ -181,6 +237,22 @@ static void TestSdrConnectFftSettings()
 
 static void TestSdrConnectWaterfallCalibration()
 {
+    foreach (var rate in new[] { 15, 25, 30, 40, 50, 60 })
+    {
+        var estimator = new SdrWaterfallLevels(true);
+        var samples = new byte[8192];
+        Array.Fill(samples, (byte)80);
+        var frame = new FtxSpectrumFrame(1, 1, 1, 1, 0, 7_100_000, 250_000, 8192, samples, true);
+        var start = Stopwatch.Frequency;
+        estimator.Observe(frame, start);
+        var initial = estimator.NoiseDb!.Value;
+        Array.Fill(samples, (byte)100);
+        for (var i = 1; i <= 7 * rate; i++)
+            estimator.Observe(frame, start + i * Stopwatch.Frequency / rate);
+        var expected = (20 * 128d / 255) * (1 - Math.Exp(-1));
+        Assert(Math.Abs(estimator.NoiseDb!.Value - initial - expected) < 0.01,
+            $"Noise calibration time constant changed at {rate} FPS.");
+    }
     foreach (var size in new[] { 8192, 16384, 32768 })
     {
         var levels = new SdrWaterfallLevels(true);
@@ -361,6 +433,55 @@ static async Task TestSdrConnectHardware()
         Assert(received > 0, $"No FFT frames on {band.Name}.");
         Console.WriteLine($"{band.Name}: center={source.CenterFrequencyHz}, vfo={source.VfoFrequencyHz}, "
             + $"rate={source.SampleRateHz}, bins={source.BinCount}, hz/bin={source.SampleRateHz / (double)source.BinCount:F2}, fps={received / 2d:F1}");
+    }
+}
+
+static async Task TestSdrConnectBenchmarkHardware()
+{
+    using var source = new SdrConnectSpectrumSource();
+    using var app = Process.GetCurrentProcess();
+    var received = new ConcurrentQueue<long>();
+    source.FrameReceived += _ => received.Enqueue(Stopwatch.GetTimestamp());
+    source.SetSampleRate(250_000);
+    source.SetPanoramaCenter(7_100_000);
+    source.SetVfoFrequency(7_100_000);
+    foreach (var size in new[] { 8192, 16384, 32768 })
+    foreach (var target in new[] { 15, 25, 30, 40, 50, 60 })
+    {
+        source.Configure(new SdrConnectSettings(Enabled: true, FftSize: size, FftFramesPerSecond: target));
+        await WaitUntil(() => source.HasCurrentData && source.BinCount == size
+            && source.SampleRateHz == 250_000 && source.CenterFrequencyHz == 7_100_000,
+            $"Hardware unavailable for FFT {size}/{target}: {source.LastError}", 30000);
+        await Task.Delay(1000);
+        while (received.TryDequeue(out _)) { }
+        var count = source.FrameCount;
+        app.Refresh();
+        var cpuStart = app.TotalProcessorTime;
+        var server = (Process?)typeof(SdrConnectSpectrumSource)
+            .GetField("_ownedProcess", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .GetValue(source);
+        server?.Refresh();
+        var serverCpuStart = server?.TotalProcessorTime;
+        var timer = Stopwatch.StartNew();
+        await Task.Delay(3000);
+        timer.Stop();
+        app.Refresh();
+        server?.Refresh();
+        var fps = (source.FrameCount - count) / timer.Elapsed.TotalSeconds;
+        var cpu = (app.TotalProcessorTime - cpuStart).TotalMilliseconds / timer.Elapsed.TotalMilliseconds * 100;
+        var serverCpu = serverCpuStart.HasValue && server is not null
+            ? (server.TotalProcessorTime - serverCpuStart.Value).TotalMilliseconds / timer.Elapsed.TotalMilliseconds * 100 : 0;
+        var stamps = received.ToArray();
+        var intervals = stamps.Zip(stamps.Skip(1), (a, b) => (b - a) * 1000d / Stopwatch.Frequency)
+            .OrderBy(x => x).ToArray();
+        Assert(intervals.Length > 0, "No publication intervals were recorded.");
+        Console.WriteLine($"FFT size={size} target={target} published={fps:F1} fps "
+            + $"iq={source.IqPacketsPerSecond:F1} packets/s {source.IqSamplesPerSecond:F0} samples/s "
+            + $"calc={source.FftCalculationsPerSecond:F1}/s fft={source.FftCalculationMilliseconds:F2} ms "
+            + $"interval min/p95/max={intervals[0]:F1}/{intervals[(int)(0.95 * (intervals.Length - 1))]:F1}/{intervals[^1]:F1} ms "
+            + $"iq_lag={source.IqBufferLagMilliseconds:F1} ms iq_to_fft={source.IqToFftMilliseconds:F1} ms skipped={source.SkippedFftWindows} "
+            + $"cpu_app/server={cpu:F1}/{serverCpu:F1}% ram_app/server={app.WorkingSet64 / 1048576d:F1}/{(server?.WorkingSet64 ?? 0) / 1048576d:F1} MiB");
+        Assert(fps > 0, $"No live FFT for {size}/{target}.");
     }
 }
 

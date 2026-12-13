@@ -124,6 +124,9 @@ if (args.Contains("--sdrconnect-ui-hardware"))
             analysesAtReady = (long)analysesField.GetValue(detector)!;
             Console.WriteLine("READY_HARDWARE_WATERFALLS simulated_radio=7100000 SDR=RSPdx-R2 bins=32768");
             Console.Out.Flush();
+            model.SdrConnectPanoramaWaterfallSpeed = 60;
+            model.SdrConnectTuningWaterfallSpeed = 60;
+            model.SdrConnectFftFramesPerSecond = 60;
             watch.Restart();
         }
         if ((ready && watch.Elapsed > TimeSpan.FromSeconds(20))
@@ -141,6 +144,7 @@ if (args.Contains("--sdrconnect-ui-hardware"))
     var forwarded = pending?.GetType().GetProperty("Frame")!.GetValue(pending);
     var forwardedBins = forwarded is null ? 0
         : (ushort)forwarded.GetType().GetProperty("FftSize")!.GetValue(forwarded)!;
+    Console.WriteLine($"UI_HARDWARE_STATUS {model.SdrConnectStatus}");
     if (!ready)
     {
         var spectrum = serviceType.GetField("_sdr", PrivateInstance)!.GetValue(service)!;
@@ -181,6 +185,16 @@ if (args.Contains("--sdrconnect-ui-fft-only"))
         Dispatcher.UIThread.RunJobs();
         Assert(model.SdrConnectFftSize == size, $"FFT selector did not choose {size}.");
     }
+    var rateSelector = view.FindControl<ComboBox>("SdrConnectFftRateInput")!;
+    Assert(rateSelector.SelectedIndex == 4 && model.SdrConnectFftFramesPerSecond == 50,
+        "Default SDRconnect FFT rate was not selected.");
+    foreach (var (index, rate) in new[] { (0, 15), (1, 25), (2, 30), (3, 40), (4, 50), (5, 60) })
+    {
+        rateSelector.SelectedIndex = index;
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.SdrConnectFftFramesPerSecond == rate && model.SdrConnectFftSize == 32768,
+            $"FFT rate selector did not independently choose {rate}.");
+    }
     view.FindControl<CheckBox>("SdrConnectAutoCalibrationInput")!.IsChecked = false;
     view.FindControl<NumericUpDown>("SdrConnectBrightnessInput")!.Value = 7;
     view.FindControl<NumericUpDown>("SdrConnectRangeInput")!.Value = 45;
@@ -218,6 +232,7 @@ if (args.Contains("--osd-waterfall-speed-only"))
     var fast = NewHistory(40);
     var slow = NewHistory(10);
     var verySlow = NewHistory(1);
+    var sixty = NewHistory(60);
     var origin = Stopwatch.Frequency;
     var calibrated = NewHistory(40);
     var normalizedAdd = historyType.GetMethod("AddNormalized", PrivateInstance)!;
@@ -238,6 +253,12 @@ if (args.Contains("--osd-waterfall-speed-only"))
         add.Invoke(slow, new[] { frame, (object)timestamp });
         add.Invoke(verySlow, new[] { frame, (object)timestamp });
     }
+    for (var i = 0; i < 120; i++)
+        normalizedAdd.Invoke(sixty, new object?[]
+        {
+            Frame(i), origin + (long)Math.Ceiling(i * (double)Stopwatch.Frequency / 120), firstMap
+        });
+    Assert(Rows(sixty).Count == 60, "SDRconnect waterfall did not support 60 distinct lines per second.");
     Assert(Rows(fast).Count == 25 && Rows(slow).Count == 10 && Rows(verySlow).Count == 1,
         "Waterfall rate did not track the input and independent configured rates.");
     var firstLine = Rows(slow)[1]!;
@@ -265,6 +286,41 @@ if (args.Contains("--osd-waterfall-speed-only"))
         .Invoke(null, new object[] { rasterRows, range, 5, 1, palette })!;
     Assert(pixels[4] == 230 && pixels[8] == 240,
         "Waterfall aggregation shifted signals when the SDR center changed.");
+    var noiseHistory = NewHistory(40);
+    var noiseData = Enumerable.Range(0, 1024).Select(i => (byte)(90 + (i * 37 % 21) - 10)).ToArray();
+    noiseData[510] = 220;
+    var noiseFrame = Activator.CreateInstance(frameType, new object[]
+    {
+        (ushort)1, (ushort)1, (uint)1, (uint)2, (ulong)0, (ulong)14_075_000, (uint)1024,
+        (ushort)1024, noiseData, true
+    })!;
+    normalizedAdd.Invoke(noiseHistory, new object?[] { noiseFrame, origin, firstMap });
+    var noiseRows = Array.CreateInstance(linesType, 1);
+    noiseRows.SetValue(Rows(noiseHistory)[0], 0);
+    var raster = assembly.GetType("FTX1Control.Services.HamBandPanorama")!
+        .GetMethod("SdrConnectWaterfallPixels", PrivateStatic)!;
+    byte[] Raster(int width) => (byte[])raster.Invoke(null, new object?[]
+    {
+        noiseRows, Activator.CreateInstance(rangeType, new object[] { 14_074_487.5d, 14_075_511.5d, "20 m" })!,
+        width, 1, palette, null
+    })!;
+    var narrow = Raster(1024);
+    var broad = Raster(16);
+    var narrowNoise = Enumerable.Range(0, 1024).Where(i => i != 510).Average(i => narrow[4 * i]);
+    var broadNoise = Enumerable.Range(0, 16).Where(i => i != 7).Average(i => broad[4 * i]);
+    Assert(Math.Abs(narrowNoise - broadNoise) < 3,
+        "Reducing SDRconnect waterfall resolution changed noise brightness.");
+    Assert(broad[7 * 4] == 220, "Reducing resolution lost a narrow strong signal.");
+    Assert(narrow[4 * 100] == noiseData[100], "Identical calibrated intensity mapped to a different color.");
+    var cacheType = assembly.GetType("FTX1Control.Services.SdrConnectWaterfallRasterCache")!;
+    var cache = Activator.CreateInstance(cacheType)!;
+    var renderCache = cacheType.GetMethod("Render", PrivateInstance)!;
+    var noiseRange = Activator.CreateInstance(rangeType, new object[] { 14_074_487.5d, 14_075_511.5d, "20 m" })!;
+    var cached = (byte[])renderCache.Invoke(cache, new object[] { noiseRows, noiseRange, 16, 1, palette })!;
+    Assert(cached.SequenceEqual(broad), "Cached SDRconnect raster differs from uncached rendering.");
+    var cachedAgain = (byte[])renderCache.Invoke(cache, new object[] { noiseRows, noiseRange, 16, 1, palette })!;
+    Assert(ReferenceEquals(cached, cachedAgain) && cachedAgain.SequenceEqual(broad),
+        "Repeated waterfall rendering did not reuse the raster safely.");
     Console.WriteLine("Independent waterfall speed, peak aggregation and history checks passed.");
     return;
 }

@@ -3054,6 +3054,14 @@ static void TestWaterfallProcessing()
     SdrWaterfallPresenter.Resample(frame, fullRange, levels, output);
     Assert(output.Length == 1152 && output.Contains(byte.MaxValue),
         "Maximum aggregation did not retain a narrow signal while reducing bin count.");
+    var connectLevels = new SdrWaterfallLevels(true);
+    Array.Fill(data, (byte)90);
+    data[1000] = 220;
+    var identityMap = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+    frame = frame with { SpectrumData = data };
+    SdrWaterfallPresenter.Resample(frame, fullRange, connectLevels, output, identityMap);
+    Assert(output[0] == 90 && output.Contains((byte)220),
+        "SDRconnect FPGA resampling did not preserve calibrated background and narrow peaks.");
 
     data = new byte[2304];
     data[1152] = 255;

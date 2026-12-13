@@ -62,6 +62,9 @@ internal sealed class EncoderOsdService : IDisposable
     private readonly object _pendingRfGate = new();
     private bool _rfDispatchPending;
     private long _rfDispatchQueued;
+    private double _nextSdrConnectDetectorFrame;
+    private uint _lastSdrConnectDetectorStream;
+    private long _coalescedRfUpdates;
     private readonly object _pendingHdmiWaterfallGate = new();
     private FtxSpectrumFrame? _pendingHdmiWaterfallFrame;
     private long _pendingHdmiWaterfallTimestamp;
@@ -108,8 +111,10 @@ internal sealed class EncoderOsdService : IDisposable
         Dispatcher.UIThread.VerifyAccess();
         _model = model;
         _model.ObserveBandFrequency();
-        _tuningWaterfall.SetSpeed(model.TuningOverlayWaterfallSpeed);
-        _panoramaWaterfall.SetSpeed(model.BandPanoramaWaterfallSpeed);
+        _tuningWaterfall.SetSpeed(model.SdrConnectEnabled
+            ? model.SdrConnectTuningWaterfallSpeed : model.TuningOverlayWaterfallSpeed);
+        _panoramaWaterfall.SetSpeed(model.SdrConnectEnabled
+            ? model.SdrConnectPanoramaWaterfallSpeed : model.BandPanoramaWaterfallSpeed);
         _ssbAcquisition.UpdateSettings(CreateSsbAcquisitionSettings());
         _ssbAcquisition.StatsChanged += OnSsbAcquisitionStatsChanged;
         _ssbAcquisition.AnnotationWritten += OnSsbAcquisitionAnnotationWritten;
@@ -764,12 +769,14 @@ internal sealed class EncoderOsdService : IDisposable
         }
         if (e.PropertyName == nameof(MainViewModel.BandPanoramaWaterfallSpeed))
         {
-            _panoramaWaterfall.SetSpeed(_model.BandPanoramaWaterfallSpeed);
+            if (!_model.SdrConnectEnabled)
+                _panoramaWaterfall.SetSpeed(_model.BandPanoramaWaterfallSpeed);
             EnqueueRfPresentation();
         }
         if (e.PropertyName == nameof(MainViewModel.TuningOverlayWaterfallSpeed))
         {
-            _tuningWaterfall.SetSpeed(_model.TuningOverlayWaterfallSpeed);
+            if (!_model.SdrConnectEnabled)
+                _tuningWaterfall.SetSpeed(_model.TuningOverlayWaterfallSpeed);
             EnqueueRfPresentation();
         }
         if (e.PropertyName == nameof(MainViewModel.IsTransmitting))
@@ -853,6 +860,7 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrConnectStopOnExit)
             or nameof(MainViewModel.SdrConnectAutoReconnect)
             or nameof(MainViewModel.SdrConnectFftSize)
+            or nameof(MainViewModel.SdrConnectFftFramesPerSecond)
             or nameof(MainViewModel.SdrDataTimeoutMilliseconds)
             or nameof(MainViewModel.SdrSsbDetectionEnabled)
             or nameof(MainViewModel.SdrSsbAdjacentEmissionDetectionEnabled)
@@ -1055,10 +1063,13 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrConnectStopOnExit)
             or nameof(MainViewModel.SdrConnectAutoReconnect)
             or nameof(MainViewModel.SdrConnectFftSize)
+            or nameof(MainViewModel.SdrConnectFftFramesPerSecond)
             or nameof(MainViewModel.SdrConnectAutoCalibration)
             or nameof(MainViewModel.SdrConnectBrightnessDb)
             or nameof(MainViewModel.SdrConnectDynamicRangeDb)
             or nameof(MainViewModel.SdrConnectGamma)
+            or nameof(MainViewModel.SdrConnectPanoramaWaterfallSpeed)
+            or nameof(MainViewModel.SdrConnectTuningWaterfallSpeed)
             or nameof(MainViewModel.SdrListenAddress)
             or nameof(MainViewModel.SdrUdpPort)
             or nameof(MainViewModel.SdrDataTimeoutMilliseconds)
@@ -1155,6 +1166,10 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void UpdateSdrConfiguration()
     {
+        _tuningWaterfall.SetSpeed(_model.SdrConnectEnabled
+            ? _model.SdrConnectTuningWaterfallSpeed : _model.TuningOverlayWaterfallSpeed);
+        _panoramaWaterfall.SetSpeed(_model.SdrConnectEnabled
+            ? _model.SdrConnectPanoramaWaterfallSpeed : _model.BandPanoramaWaterfallSpeed);
         if (_model.SdrConnectEnabled)
         {
             _sdrConnectStatusTimer.Start();
@@ -1178,7 +1193,8 @@ internal sealed class EncoderOsdService : IDisposable
             {
                 ActiveSource = SdrDataSource.SdrConnect,
                 SdrConnectWaterfall = new SdrConnectWaterfallSettings(_model.SdrConnectAutoCalibration,
-                    _model.SdrConnectBrightnessDb, _model.SdrConnectDynamicRangeDb, _model.SdrConnectGamma)
+                    _model.SdrConnectBrightnessDb, _model.SdrConnectDynamicRangeDb, _model.SdrConnectGamma,
+                    _model.SdrConnectPanoramaWaterfallSpeed, _model.SdrConnectTuningWaterfallSpeed)
             });
             _sdrConnect.Configure(new SdrConnectSettings(
                 true,
@@ -1189,7 +1205,8 @@ internal sealed class EncoderOsdService : IDisposable
                 _model.SdrConnectStopOnExit,
                 _model.SdrConnectAutoReconnect,
                 _model.SdrDataTimeoutMilliseconds,
-                _model.SdrConnectFftSize));
+                _model.SdrConnectFftSize,
+                _model.SdrConnectFftFramesPerSecond));
             SyncSdrConnectFrequency();
         }
 
@@ -1204,7 +1221,8 @@ internal sealed class EncoderOsdService : IDisposable
                 _model.SdrConnectStopOnExit,
                 _model.SdrConnectAutoReconnect,
                 _model.SdrDataTimeoutMilliseconds,
-                _model.SdrConnectFftSize));
+                _model.SdrConnectFftSize,
+                _model.SdrConnectFftFramesPerSecond));
         _sdr.Configure(new SdrSpectrumSettings(
             _model.SdrSpectrumEnabled,
             _model.SdrListenAddress,
@@ -1492,7 +1510,21 @@ internal sealed class EncoderOsdService : IDisposable
 
         var identity = _ssbFrameIdentityTracker.Observe(frame);
         _ssbAcquisition.ObserveIdentified(frame, _model.IsTransmitting, identity);
-        _ssbDetector.SubmitIdentified(frame, identity);
+        var now = Stopwatch.GetTimestamp();
+        if (!_sdr.Levels.IsSdrConnect || !frame.FrequencyTrusted
+            || frame.StreamId != _lastSdrConnectDetectorStream || _nextSdrConnectDetectorFrame == 0
+            || now >= _nextSdrConnectDetectorFrame)
+        {
+            _ssbDetector.SubmitIdentified(frame, identity);
+            if (_sdr.Levels.IsSdrConnect)
+            {
+                var interval = Stopwatch.Frequency / 25d;
+                _nextSdrConnectDetectorFrame = !frame.FrequencyTrusted ? 0
+                    : frame.StreamId != _lastSdrConnectDetectorStream || _nextSdrConnectDetectorFrame == 0
+                        ? now + interval : Math.Max(_nextSdrConnectDetectorFrame + interval, now);
+                _lastSdrConnectDetectorStream = frame.StreamId;
+            }
+        }
         if (_model.SsbAcquisitionStartAutomatically
             && _ssbAcquisition.Status == SsbAcquisitionStatus.Standby
             && _ssbAcquisition.GetStats().SessionId is null)
@@ -1609,7 +1641,22 @@ internal sealed class EncoderOsdService : IDisposable
                 + (english ? " • noise: " : " • szum: ")
                 + (_sdr.Levels.NoiseDb is double noise ? $"{noise:F1} dB" : "—")
                 + (english ? " • black: " : " • czerń: ") + $"{_sdr.Levels.MinimumDb:F1} dB"
-                + (english ? " • range: " : " • zakres: ") + $"{_sdr.Levels.DynamicRangeDb} dB";
+                + (english ? " • range: " : " • zakres: ") + $"{_sdr.Levels.DynamicRangeDb} dB"
+                + (english ? " • FFT target/actual: " : " • FFT zadane/rzeczywiste: ")
+                + $"{_model.SdrConnectFftFramesPerSecond}/{_sdrConnect.FftCalculationsPerSecond:F1} FPS"
+                + (english ? " • IQ packets/s, samples/s: " : " • IQ pakiety/s, próbki/s: ")
+                + $"{_sdrConnect.IqPacketsPerSecond:F1}, {_sdrConnect.IqSamplesPerSecond:F0}"
+                + (english ? " • published: " : " • publikacje: ") + $"{_sdrConnect.FrameRate:F1} FPS"
+                + (english ? " • waterfall panorama/tuning: " : " • wodospady panorama/strojenie: ")
+                + $"{_panoramaWaterfall.RecentLinesPerSecond:F1}/{_tuningWaterfall.RecentLinesPerSecond:F1} FPS"
+                + (english ? " • FFT/render panorama/tuning: " : " • FFT/render panorama/strojenie: ")
+                + $"{_sdrConnect.FftCalculationMilliseconds:F1}/{_panoramaWindow?.LastRenderMilliseconds ?? 0:F1}/{_window?.RfWaterfallRenderMilliseconds ?? 0:F1} ms"
+                + (english ? " • estimated FFT duty: " : " • szac. obciążenie FFT: ")
+                + $"{_sdrConnect.FftCalculationMilliseconds * _sdrConnect.FrameRate / 10:F1}%"
+                + (english ? " • FFT windows skipped/UI coalesced: " : " • pominięte okna FFT/scalone UI: ")
+                + $"{_sdrConnect.SkippedFftWindows}/{Interlocked.Read(ref _coalescedRfUpdates)}"
+                + (english ? " • IQ buffer/IQ-to-FFT/UI delay: " : " • opóźnienie bufora IQ/IQ-FFT/UI: ")
+                + $"{_sdrConnect.IqBufferLagMilliseconds:F1}/{_sdrConnect.IqToFftMilliseconds:F1}/{_rfDispatcherDelayMs:F1} ms";
             SdrStatusChanged?.Invoke();
         });
     }
@@ -1799,13 +1846,19 @@ internal sealed class EncoderOsdService : IDisposable
     {
         lock (_pendingRfGate)
         {
-            if (_disposed || _rfDispatchPending)
+            if (_disposed)
                 return;
+            if (_rfDispatchPending)
+            {
+                Interlocked.Increment(ref _coalescedRfUpdates);
+                return;
+            }
             _rfDispatchPending = true;
-            if (SdrTimingDiagnostics.Enabled)
+            if (SdrTimingDiagnostics.Enabled || _sdr.Levels.IsSdrConnect)
             {
                 _rfDispatchQueued = Stopwatch.GetTimestamp();
-                SdrTimingDiagnostics.PendingRfUpdates(1);
+                if (SdrTimingDiagnostics.Enabled)
+                    SdrTimingDiagnostics.PendingRfUpdates(1);
             }
         }
         Dispatcher.UIThread.Post(FlushPendingRfPresentation);
@@ -1816,10 +1869,12 @@ internal sealed class EncoderOsdService : IDisposable
         lock (_pendingRfGate)
         {
             _rfDispatchPending = false;
-            if (SdrTimingDiagnostics.Enabled && _rfDispatchQueued != 0)
+            if (_rfDispatchQueued != 0)
             {
                 _rfDispatcherDelayMs = Stopwatch.GetElapsedTime(_rfDispatchQueued).TotalMilliseconds;
-                SdrTimingDiagnostics.PendingRfUpdates(0);
+                _rfDispatchQueued = 0;
+                if (SdrTimingDiagnostics.Enabled)
+                    SdrTimingDiagnostics.PendingRfUpdates(0);
             }
         }
         UpdateRfPresentation();

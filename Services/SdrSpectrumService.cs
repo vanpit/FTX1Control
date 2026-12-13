@@ -107,6 +107,7 @@ internal sealed class SdrSpectrumSettingsStore
         && settings.SdrConnectWaterfall is not null
         && SdrWaterfallLevels.IsValid(settings.SdrConnectWaterfall)
         && settings.SdrConnect.FftSize is 8192 or 16384 or 32768
+        && settings.SdrConnect.FftFramesPerSecond is 15 or 25 or 30 or 40 or 50 or 60
         && settings.Port is > 0 and <= 65535
         && settings.DataTimeoutMilliseconds is >= 500 and <= 5000
         && settings.ViewWidthHz is 4000 or 6000 or 8000 or 10000 or 12000 or 16000 or 20000 or 24000 or 32000 or 48000
