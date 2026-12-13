@@ -5,7 +5,8 @@ using System.Text.RegularExpressions;
 
 namespace FTX1Control.Services;
 
-internal sealed record ConnectionSettings(string PortName, int BaudRate);
+internal sealed record ConnectionSettings(string? PortName = null, int BaudRate = 4800,
+    bool AutoConnect = true, bool PreferStandardPort = false);
 
 internal sealed class ConnectionSettingsStore
 {
@@ -35,8 +36,8 @@ internal sealed class ConnectionSettingsStore
         }
 
         var settings = JsonSerializer.Deserialize<ConnectionSettings>(json);
-        if (settings is null || string.IsNullOrWhiteSpace(settings.PortName)
-            || !Regex.IsMatch(settings.PortName, @"\ACOM[0-9]+\z", RegexOptions.IgnoreCase)
+        if (settings is null || settings.PortName is not null
+            && !Regex.IsMatch(settings.PortName, @"\ACOM[0-9]+\z", RegexOptions.IgnoreCase)
             || settings.BaudRate <= 0)
         {
             throw new InvalidDataException("Invalid saved connection settings.");

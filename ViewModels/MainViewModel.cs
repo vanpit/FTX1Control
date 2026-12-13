@@ -718,6 +718,12 @@ public partial class MainViewModel : ViewModelBase
     private string _log4OmSettingsError = string.Empty;
     private string _closeAfterPowerOffSettingsError = string.Empty;
     private ConnectionSettings? _savedConnectionSettings;
+    private Func<IReadOnlyList<ComPortOption>> _scanComPorts = () =>
+        OperatingSystem.IsWindows() ? ComPortScanner.Scan() : throw new PlatformNotSupportedException();
+    private bool _preferredCatPortPending;
+    private bool _autoConnectRadio = true;
+    private int _preferredCatPortIndex;
+    private string _connectionSettingsError = string.Empty;
     private readonly Queue<string> _catLogLines = new();
     private string? _catLogFolder;
     private CancellationTokenSource? _confirmationMonitorCancellation;
@@ -876,6 +882,42 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private string _selectedBaudRate = "4800";
+
+    public bool AutoConnectRadio
+    {
+        get => _autoConnectRadio;
+        set
+        {
+            if (SetProperty(ref _autoConnectRadio, value))
+                SaveConnectionPreferences();
+        }
+    }
+
+    public int PreferredCatPortIndex
+    {
+        get => _preferredCatPortIndex;
+        set
+        {
+            if (value is not (0 or 1) || !SetProperty(ref _preferredCatPortIndex, value))
+                return;
+            SaveConnectionPreferences();
+            if (IsConnected || IsConnecting)
+                _preferredCatPortPending = true;
+            else
+                SelectPreferredCatPort();
+        }
+    }
+
+    public string ConnectionSettingsError
+    {
+        get => LanguageService.TranslateStatus(_connectionSettingsError);
+        private set
+        {
+            if (SetProperty(ref _connectionSettingsError, value))
+                OnPropertyChanged(nameof(HasConnectionSettingsError));
+        }
+    }
+    public bool HasConnectionSettingsError => _connectionSettingsError.Length > 0;
 
     public bool IsConnected
     {
@@ -2154,10 +2196,17 @@ public partial class MainViewModel : ViewModelBase
             {
                 throw new InvalidDataException("Unsupported saved baud rate.");
             }
+            if (_savedConnectionSettings is { } settings)
+            {
+                _autoConnectRadio = settings.AutoConnect;
+                _preferredCatPortIndex = settings.PreferStandardPort ? 1 : 0;
+                SelectedBaudRate = settings.BaudRate.ToString(CultureInfo.InvariantCulture);
+            }
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or SecurityException or JsonException)
         {
             Trace.TraceError($"Unable to read the saved connection settings: {exception}");
+            ConnectionSettingsError = $"Nie można odczytać ustawień połączenia: {exception.Message}";
             _savedConnectionSettings = null;
         }
         RefreshInitialComPorts();
@@ -2197,6 +2246,7 @@ public partial class MainViewModel : ViewModelBase
         foreach (var option in TuningSpeedOptions) option.NotifyLanguageChanged();
         OnPropertyChanged(nameof(ConnectionStatus));
         OnPropertyChanged(nameof(StatusMessage));
+        OnPropertyChanged(nameof(ConnectionSettingsError));
         OnPropertyChanged(nameof(CatLogFileError));
         OnPropertyChanged(nameof(HfPowerWarningSettingsError));
         OnPropertyChanged(nameof(SwrAlarmSettingsError));
@@ -3733,6 +3783,15 @@ public partial class MainViewModel : ViewModelBase
                 CancelFrequencyRefresh();
                 if (!await Task.Run(_radioSession.ReleaseCatPttForDisconnect))
                     throw new InvalidOperationException("CAT PTT could not be released before disconnect.");
+            }
+            catch (Exception exception)
+            {
+                _cat.Diagnostics.Record("operation.shutdown_error", reason: exception.Message, critical: true);
+                disconnectErrors.Add(exception.Message);
+            }
+
+            try
+            {
                 _radioSession.Cancel();
                 await StopConfirmationMonitorAsync();
                 await _catOperation.WaitAsync();
@@ -3808,6 +3867,11 @@ public partial class MainViewModel : ViewModelBase
                         ? $"Nie udało się wyłączyć FTX-1: {string.Join(" ", disconnectErrors)}"
                         : $"Nie udało się prawidłowo rozłączyć: {string.Join(" ", disconnectErrors)}",
                     isError: disconnectErrors.Count > 0);
+            }
+            if (_preferredCatPortPending)
+            {
+                _preferredCatPortPending = false;
+                SelectPreferredCatPort();
             }
             return powerOffSent && disconnectErrors.Count == 0 && _catTimeoutMessage is null;
         }
@@ -3888,7 +3952,7 @@ public partial class MainViewModel : ViewModelBase
 
     public async Task TryConnectOnStartupAsync()
     {
-        if (IsConnected || IsConnecting)
+        if (!AutoConnectRadio || IsConnected || IsConnecting)
         {
             return;
         }
@@ -3902,40 +3966,12 @@ public partial class MainViewModel : ViewModelBase
 
     private void RefreshInitialComPorts()
     {
-        var wasUsingSavedPort = _savedConnectionSettings is not null
-            && string.Equals(SelectedComPort?.PortName, _savedConnectionSettings.PortName, StringComparison.OrdinalIgnoreCase);
-        if (_savedConnectionSettings is not null && OperatingSystem.IsWindows())
-        {
-            try
-            {
-                var portName = SerialPort.GetPortNames().FirstOrDefault(port =>
-                    string.Equals(port, _savedConnectionSettings.PortName, StringComparison.OrdinalIgnoreCase));
-                if (portName is not null)
-                {
-                    AvailableComPorts.Clear();
-                    var port = new ComPortOption(portName, portName, false);
-                    AvailableComPorts.Add(port);
-                    SelectedComPort = port;
-                    SelectedBaudRate = _savedConnectionSettings.BaudRate.ToString(CultureInfo.InvariantCulture);
-                    return;
-                }
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException
-                or PlatformNotSupportedException or System.ComponentModel.Win32Exception)
-            {
-                Trace.TraceError($"Unable to check the saved COM port: {exception}");
-            }
-        }
-
-        if (wasUsingSavedPort)
-        {
-            SelectedComPort = null;
-            SelectedBaudRate = "4800";
-        }
-        RefreshComPorts();
+        RefreshComPorts(preferConfiguredPort: true);
     }
 
-    public void RefreshComPorts()
+    public void RefreshComPorts() => RefreshComPorts(preferConfiguredPort: false);
+
+    private void RefreshComPorts(bool preferConfiguredPort)
     {
         var previouslySelectedPort = SelectedComPort?.PortName;
         if (!OperatingSystem.IsWindows())
@@ -3948,23 +3984,21 @@ public partial class MainViewModel : ViewModelBase
 
         try
         {
-            var scannedPorts = ComPortScanner.Scan();
+            var scannedPorts = _scanComPorts();
             AvailableComPorts.Clear();
             foreach (var port in scannedPorts)
             {
                 AvailableComPorts.Add(port);
             }
 
-            SelectedComPort = AvailableComPorts.FirstOrDefault(port =>
-                    string.Equals(port.PortName, previouslySelectedPort, StringComparison.OrdinalIgnoreCase))
-                ?? AvailableComPorts.FirstOrDefault(port => port.IsStandard)
-                ?? AvailableComPorts.FirstOrDefault();
-
-            if (SelectedComPort is null)
-            {
-                SetStatusError("Nie wykryto portu CAT Silicon Labs typu Enhanced ani Standard.");
-            }
+            var previous = preferConfiguredPort ? null : AvailableComPorts.FirstOrDefault(port =>
+                string.Equals(port.PortName, previouslySelectedPort, StringComparison.OrdinalIgnoreCase));
+            if (previous is not null)
+                SelectedComPort = previous;
+            else
+                SelectPreferredCatPort();
         }
+
         catch (Exception exception) when (
             exception is IOException
                 or UnauthorizedAccessException
@@ -3976,6 +4010,38 @@ public partial class MainViewModel : ViewModelBase
             AvailableComPorts.Clear();
             SelectedComPort = null;
             SetStatusError($"Nie udało się zeskanować portów COM: {exception.Message}");
+        }
+    }
+
+    private void SelectPreferredCatPort()
+    {
+        SelectedComPort = AvailableComPorts.FirstOrDefault(port => port.IsStandard == (PreferredCatPortIndex == 1));
+        if (SelectedComPort is null)
+            SetStatusError(PreferredCatPortIndex == 1
+                ? "Nie wykryto preferowanego portu CAT Standard."
+                : "Nie wykryto preferowanego portu CAT Enhanced.");
+        else if (_statusMessage is "Nie wykryto preferowanego portu CAT Standard."
+                 or "Nie wykryto preferowanego portu CAT Enhanced.")
+            SetStatusMessage(string.Empty, isError: false);
+    }
+
+    private void SaveConnectionPreferences()
+    {
+        var settings = (_savedConnectionSettings ?? new ConnectionSettings()) with
+        {
+            AutoConnect = AutoConnectRadio,
+            PreferStandardPort = PreferredCatPortIndex == 1
+        };
+        try
+        {
+            _connectionSettingsStore.Save(settings);
+            _savedConnectionSettings = settings;
+            ConnectionSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save connection settings: {exception}");
+            ConnectionSettingsError = $"Nie można zapisać ustawień połączenia: {exception.Message}";
         }
     }
 
@@ -4135,6 +4201,7 @@ public partial class MainViewModel : ViewModelBase
                     _cat.AutoInformationError += OnAutoInformationError;
                     _isInitializingSplit = true;
                     _cat.EnableAutoInformation();
+                    await WaitForAutoInformationActivationAsync(_catOperationsCancellation!.Token);
                     await RunCatAsync(_cat.RequestInitialSplitState);
                     IsConnected = true;
                     _isInitializingSplit = false;
@@ -4185,7 +4252,7 @@ public partial class MainViewModel : ViewModelBase
                     _ = RefreshDspStatesAsync(3);
                     try
                     {
-                        var settings = new ConnectionSettings(portName, baudRate);
+                        var settings = new ConnectionSettings(portName, baudRate, AutoConnectRadio, PreferredCatPortIndex == 1);
                         _connectionSettingsStore.Save(settings);
                         _savedConnectionSettings = settings;
                     }
@@ -4218,6 +4285,11 @@ public partial class MainViewModel : ViewModelBase
                     _cat.CatFrameLogged -= OnCatFrameLogged;
                     _radioTuningState.ClearConfirmations();
                     IsConnected = false;
+                    if (_preferredCatPortPending)
+                    {
+                        _preferredCatPortPending = false;
+                        SelectPreferredCatPort();
+                    }
 
                     if (exception is TimeoutException)
                     {
@@ -4274,6 +4346,15 @@ public partial class MainViewModel : ViewModelBase
         var start = Stopwatch.GetTimestamp();
         await Task.Delay(50, cancellationToken);
         while (Stopwatch.GetElapsedTime(start) < TimeSpan.FromMilliseconds(50))
+            await Task.Delay(1, cancellationToken);
+    }
+
+    private static async Task WaitForAutoInformationActivationAsync(CancellationToken cancellationToken)
+    {
+        // FTX-1 drops the next CAT command if it arrives immediately after AI1.
+        var start = Stopwatch.GetTimestamp();
+        await Task.Delay(5, cancellationToken);
+        while (Stopwatch.GetElapsedTime(start) < TimeSpan.FromMilliseconds(5))
             await Task.Delay(1, cancellationToken);
     }
 

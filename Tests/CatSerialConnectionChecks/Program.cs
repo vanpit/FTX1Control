@@ -28,6 +28,45 @@ static byte[][] NonAlertWrites(SerialPort port)
     return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
 }
 
+if (args.Contains("--cat-reconnect-lifecycle-only"))
+{
+    using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
+    var transports = new List<ProbeCatTransport>();
+    using var cat = new CatSerialConnection(diagnostics, (name, rate) =>
+    {
+        var transport = new ProbeCatTransport { PortName = name };
+        transports.Add(transport);
+        return transport;
+    });
+    var received = new List<string>();
+    cat.AutoInformationReceived += received.Add;
+    Action? stale = null;
+    foreach (var port in new[] { "COM1", "COM1", "COM1", "COM2" })
+    {
+        cat.Connect(port, 4800);
+        var current = transports[^1];
+        Assert(current.PortName == port, "The wrong port was opened.");
+        current.Buffer("FA014074000;");
+        stale?.Invoke();
+        Assert(received.Count == transports.Count - 1, "An old receive callback consumed the new session's data.");
+        current.Notify();
+        Assert(received.Count == transports.Count, "The current session did not receive its frame.");
+        cat.EnableAutoInformation();
+        stale = current.CaptureNotification();
+        current.OnDispose = () =>
+        {
+            var callback = Task.Run(stale!);
+            Assert(callback.Wait(TimeSpan.FromSeconds(2)), "Transport disposal blocked a receive callback.");
+        };
+        cat.Disconnect();
+        Assert(current.Disposed && current.Writes.SequenceEqual(new[] { "AI1;", "AI0;" }),
+            "The previous transport or its Auto Information state was not closed.");
+        Assert(current.CaptureNotification() is null, "The previous receive subscription was retained.");
+    }
+    Console.WriteLine("CAT reconnect transport lifecycle checks passed.");
+    return;
+}
+
 if (args.Contains("--cat-transport-only"))
 {
     using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
@@ -2257,6 +2296,15 @@ if (args.Contains("--omnirig-vfo-only"))
     return;
 }
 
+if (args.Contains("--tx-waterfall-only"))
+{
+    await TestTxWaterfallTransitions();
+    TestWaterfallProtocol();
+    TestWaterfallProcessing();
+    await TestWaterfallSerialIntegration();
+    Console.WriteLine("TX waterfall transition checks passed.");
+    return;
+}
 if (args.Contains("--display-protocol-only")) goto DisplayProtocolChecks;
 if (args.Contains("--display-extended-only")) goto DisplayExtendedChecks;
 if (args.Contains("--alert-reconnect-only"))
@@ -2954,6 +3002,132 @@ static bool IsAsciiCommand(byte[] frame, byte command, byte? firstPayloadByte = 
 
 static bool IsWaterfallLine(byte[] frame) =>
     frame.Length > 1000 && frame[0] == 0 && frame[^1] == 0;
+
+static async Task TestTxWaterfallTransitions()
+{
+    var bitmap = new TxWaterfallText();
+    var rows = new byte[90][];
+    for (var index = 0; index < rows.Length; index++)
+    {
+        rows[index] = new byte[FpgaWaterfallProtocol.SampleCount];
+        bitmap.NextLine(rows[index]);
+    }
+    var repeat = new byte[FpgaWaterfallProtocol.SampleCount];
+    bitmap.NextLine(repeat);
+    Assert(rows[0].SequenceEqual(repeat) && rows.Skip(42).All(row => row.All(pixel => pixel == 0)),
+        "TX bitmap did not repeat with a blank gap.");
+    var expected = new[]
+    {
+        "11110 11111 11111 00000 01110 10001 00000 00000 00000 11111 10001 00000 01110 10001 00000 11110 11110 01110 01110 11110 11111 01111 01111",
+        "10001 00100 00100 00000 10001 11001 00000 00000 00000 00100 10001 00000 00100 11001 00000 10001 10001 10001 10001 10001 10000 10000 10000",
+        "10001 00100 00100 00000 10001 10101 00000 00000 00000 00100 01010 00000 00100 10101 00000 10001 10001 10001 10000 10001 10000 10000 10000",
+        "11110 00100 00100 00000 10001 10011 00000 11111 00000 00100 00100 00000 00100 10011 00000 11110 11110 10001 10111 11110 11110 01110 01110",
+        "10000 00100 00100 00000 10001 10001 00000 00000 00000 00100 01010 00000 00100 10001 00000 10000 10100 10001 10001 10100 10000 00001 00001",
+        "10000 00100 00100 00000 10001 10001 00000 00000 00000 00100 10001 00000 00100 10001 00000 10000 10010 10001 10001 10010 10000 00001 00001",
+        "10000 00100 00100 00000 01110 10001 00000 00000 00000 00100 10001 00000 01110 10001 00000 10000 10001 01110 01111 10001 11111 11110 11110"
+    };
+    var start = (FpgaWaterfallProtocol.SampleCount - 23 * 6 * 6) / 2;
+    for (var y = 0; y < 7; y++)
+    {
+        var glyphs = expected[y].Split(' ');
+        for (var character = 0; character < glyphs.Length; character++)
+            for (var x = 0; x < 5; x++)
+                for (var dy = 0; dy < 6; dy++)
+                    for (var dx = 0; dx < 6; dx++)
+                        Assert(rows[(6 - y) * 6 + dy][start + (character * 6 + x) * 6 + dx]
+                            == (glyphs[character][x] == '1' ? 255 : 0),
+                            "TX waterfall bitmap did not spell the expected message.");
+    }
+
+    foreach (var mode in new[] { HdmiBottomPanelMode.AudioSpectrum, HdmiBottomPanelMode.SdrWaterfall })
+    foreach (var sdrAvailable in new[] { false, true })
+    {
+        SerialPort.AvailablePorts = new[] { "COM12" };
+        using var display = new CallsignSerialConnection();
+        var config = FpgaSpectrumProtocol.CreateConfiguration(true, '2', null);
+        var waterfall = new HdmiWaterfallConfiguration(mode, 30, 20_000, 14_200_000, '2',
+            null, true, true, 15, 500);
+        var levels = new SdrWaterfallLevels();
+        var samples = Enumerable.Repeat((byte)100, 2304).ToArray();
+        void Update(bool transmitting) => display.Update("COM12", 3000000, "K1ABC", 14_200_000,
+            spectrumConfiguration: config, isTransmitting: transmitting, waterfallConfiguration: waterfall);
+        Update(false);
+        await WaitFor(() => SerialPort.Last is { IsOpen: true }
+            && SerialPort.Last.ByteWrites.Any(item => IsAsciiCommand(item, 0x10, 0)));
+        var port = SerialPort.Last;
+        if (sdrAvailable)
+        {
+            display.SubmitWaterfallFrame(CreateSdrFrame(14_200_000, samples.Length, 1000, samples), levels);
+            if (mode == HdmiBottomPanelMode.SdrWaterfall)
+                await WaitFor(() => port.ByteWrites.Any(IsWaterfallLine));
+        }
+        if (!sdrAvailable)
+            display.SetAlert("NO SDR DATA", new FrequencyColor(255, 165, 0), false);
+        var txStart = port.ByteWrites.Length;
+        Update(true);
+        await WaitFor(() => port.ByteWrites.Skip(txStart).Any(item => IsAsciiCommand(item, 0x10, 1))
+            && port.ByteWrites.Skip(txStart).Count(IsWaterfallLine) >= 3);
+        var txWrites = port.ByteWrites.Skip(txStart).ToArray();
+        var scale = txWrites.First(item => IsAsciiCommand(item, 0x12));
+        var rangeId = BitConverter.ToUInt32(scale, 4);
+        Assert(txWrites.Any(item => item.SequenceEqual(FpgaWaterfallProtocol.CreateOverlayFrame(0, 0, 0, 0, 0)))
+            && rangeId != 0 && scale[8] == 0 && scale[25] == 0 && scale[42] == 0,
+            "TX did not initialize a separate unlabelled waterfall without RF overlays.");
+        var generated = new TxWaterfallText();
+        foreach (var packet in txWrites.Where(IsWaterfallLine))
+        {
+            var decoded = DecodeCobs(packet.AsSpan(1, packet.Length - 2));
+            generated.NextLine(repeat);
+            Assert(BitConverter.ToUInt32(decoded, 6) == rangeId
+                && decoded.AsSpan(12, repeat.Length).SequenceEqual(repeat),
+                "TX sent SDR data or an invalid simulated waterfall line.");
+        }
+        if (!sdrAvailable)
+        {
+            await Task.Delay(5300);
+            Assert(port.ByteWrites.Skip(txStart).Count(IsWaterfallLine) > 100
+                && !port.ByteWrites.Skip(txStart).Any(item => IsAsciiCommand(item, 0x10, 0)),
+                "Missing SDR data interrupted TX waterfall after the fallback timeout.");
+        }
+        var rxStart = port.ByteWrites.Length;
+        Update(false);
+        if (sdrAvailable)
+            display.SubmitWaterfallFrame(CreateSdrFrame(14_200_000, samples.Length, 1000, samples, 2), levels);
+        if (mode == HdmiBottomPanelMode.SdrWaterfall && sdrAvailable)
+        {
+            await WaitFor(() => port.ByteWrites.Skip(rxStart).Any(item => IsAsciiCommand(item, 0x10, 1))
+                && port.ByteWrites.Skip(rxStart).Any(IsWaterfallLine));
+            Assert(!port.ByteWrites.Skip(rxStart).Any(item => IsAsciiCommand(item, 0x10, 0)),
+                "RX unnecessarily switched to audio despite a fresh SDR source.");
+            var rxLine = port.ByteWrites.Skip(rxStart).Last(IsWaterfallLine);
+            var decoded = DecodeCobs(rxLine.AsSpan(1, rxLine.Length - 2));
+            Assert(BitConverter.ToUInt32(decoded, 6) != rangeId
+                && decoded.AsSpan(12, FpgaWaterfallProtocol.SampleCount).ToArray().Distinct().Count() == 1,
+                "RX did not restore the real SDR source and its range.");
+        }
+        else
+        {
+            await WaitFor(() => port.ByteWrites.Skip(rxStart).Any(item => IsAsciiCommand(item, 0x10, 0)));
+            var spectrumStart = port.ByteWrites.Length;
+            display.SubmitSpectrum(Enumerable.Repeat(-40f, 512).ToArray(), 48000, Stopwatch.GetTimestamp());
+            await WaitFor(() => port.ByteWrites.Skip(spectrumStart).Any(item =>
+            {
+                if (!IsWaterfallLine(item)) return false;
+                var decoded = DecodeCobs(item.AsSpan(1, item.Length - 2));
+                return decoded[1] == 0x01;
+            }));
+            var count = port.ByteWrites.Count(IsWaterfallLine);
+            await Task.Delay(150);
+            Assert(port.ByteWrites.Count(IsWaterfallLine) == count,
+                "Synthetic waterfall lines continued after returning to RX.");
+        }
+        Assert(waterfall.Mode == mode, "TX changed the user's selected panel mode.");
+        display.Update(null, 3000000, null, null, spectrumConfiguration: config,
+            waterfallConfiguration: waterfall);
+        await WaitFor(() => !port.IsOpen);
+        SerialPort.AvailablePorts = Array.Empty<string>();
+    }
+}
 
 static async Task TestWaterfallSerialIntegration()
 {
@@ -5414,6 +5588,8 @@ sealed class ProbeCatTransport : ICatSerialTransport
     public bool IsOpen { get; private set; }
     public int ReadTimeout => 1000;
     public bool Disposed { get; private set; }
+    public string? PortName { get; init; }
+    public Action? OnDispose { get; set; }
     public List<string> Writes { get; } = new();
     public event Action? DataReceived;
     public void Open() => IsOpen = true;
@@ -5426,11 +5602,15 @@ sealed class ProbeCatTransport : ICatSerialTransport
     public void Write(string frame) => Writes.Add(frame);
     public void Inject(string frame)
     {
-        _input += frame;
-        DataReceived?.Invoke();
+        Buffer(frame);
+        Notify();
     }
+    public void Buffer(string frame) => _input += frame;
+    public void Notify() => DataReceived?.Invoke();
+    public Action? CaptureNotification() => DataReceived;
     public void Dispose()
     {
+        OnDispose?.Invoke();
         IsOpen = false;
         Disposed = true;
     }

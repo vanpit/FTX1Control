@@ -58,8 +58,10 @@ public sealed class CatSerialConnection : IDisposable
         Environment.GetEnvironmentVariable("FTX1_CAT_METER_DIAGNOSTICS") == "1";
     private readonly Func<string, int, ICatSerialTransport> _createTransport;
     private ICatSerialTransport? _serialPort;
+    private Action? _dataReceivedHandler;
     private Guid? _sessionId;
 
+    private readonly object _lifecycleSync = new();
     private readonly object _sync = new();
     private readonly object _receiveSync = new();
     private readonly StringBuilder _receiveBuffer = new();
@@ -157,6 +159,12 @@ public sealed class CatSerialConnection : IDisposable
 
     public void Connect(string portName, int baudRate)
     {
+        lock (_lifecycleSync)
+            ConnectCore(portName, baudRate);
+    }
+
+    private void ConnectCore(string portName, int baudRate)
+    {
         Disconnect("reconnect requested");
         _sessionId = Guid.NewGuid();
         _diagnostics.SetSession(_sessionId);
@@ -185,6 +193,7 @@ public sealed class CatSerialConnection : IDisposable
         }
 
         var serialPort = _createTransport(portName, baudRate);
+        Action dataReceivedHandler = () => OnDataReceived(serialPort);
 
         try
         {
@@ -192,7 +201,8 @@ public sealed class CatSerialConnection : IDisposable
             lock (_sync)
             {
                 _serialPort = serialPort;
-                serialPort.DataReceived += OnDataReceived;
+                _dataReceivedHandler = dataReceivedHandler;
+                serialPort.DataReceived += dataReceivedHandler;
             }
             _diagnostics.Record("connection.connected", reason: $"port={portName}; baud={baudRate}");
         }
@@ -203,9 +213,10 @@ public sealed class CatSerialConnection : IDisposable
                 if (ReferenceEquals(_serialPort, serialPort))
                 {
                     _serialPort = null;
+                    _dataReceivedHandler = null;
                 }
             }
-            serialPort.DataReceived -= OnDataReceived;
+            serialPort.DataReceived -= dataReceivedHandler;
             serialPort.Dispose();
             Interlocked.Increment(ref _portErrorCount);
             _diagnostics.Record("transport.error", reason: $"Unable to open CAT port {portName}: {exception.Message}", critical: true);
@@ -1628,14 +1639,14 @@ public sealed class CatSerialConnection : IDisposable
         return level;
     }
 
-    private void OnDataReceived()
+    private void OnDataReceived(ICatSerialTransport source)
     {
         try
         {
             lock (_sync)
             {
                 var serialPort = _serialPort;
-                if (serialPort?.IsOpen != true)
+                if (!ReferenceEquals(serialPort, source) || serialPort.IsOpen != true)
                 {
                     return;
                 }
@@ -1974,6 +1985,14 @@ public sealed class CatSerialConnection : IDisposable
 
     public void Disconnect(string reason = "requested")
     {
+        lock (_lifecycleSync)
+            DisconnectCore(reason);
+    }
+
+    private void DisconnectCore(string reason)
+    {
+        ICatSerialTransport? serialPort;
+        bool disableAutoInformation;
         lock (_sync)
         {
             if (_serialPort is null)
@@ -1996,7 +2015,7 @@ public sealed class CatSerialConnection : IDisposable
                 return;
             }
 
-            var serialPort = _serialPort;
+            serialPort = _serialPort;
             _serialPort = null;
             var unexpected = reason is not ("user initiated" or "application shutdown"
                 or "reconnect requested" or "connection attempt failed");
@@ -2008,23 +2027,24 @@ public sealed class CatSerialConnection : IDisposable
                 _activeQuery = null;
                 Monitor.PulseAll(_sync);
             }
-            serialPort.DataReceived -= OnDataReceived;
-            var disableAutoInformation = _autoInformationEnabled;
+            serialPort.DataReceived -= _dataReceivedHandler;
+            _dataReceivedHandler = null;
+            disableAutoInformation = _autoInformationEnabled;
             _autoInformationEnabled = false;
+        }
 
-            try
+        try
+        {
+            if (disableAutoInformation && serialPort.IsOpen)
             {
-                if (disableAutoInformation && serialPort.IsOpen)
-                {
-                    WriteFrame(serialPort, "AI0;");
-                }
+                WriteFrame(serialPort, "AI0;");
             }
-            finally
-            {
-                serialPort.Dispose();
-                _sessionId = null;
-                _diagnostics.SetSession(null);
-            }
+        }
+        finally
+        {
+            serialPort.Dispose();
+            _sessionId = null;
+            _diagnostics.SetSession(null);
         }
     }
 

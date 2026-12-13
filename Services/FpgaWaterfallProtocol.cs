@@ -136,6 +136,61 @@ internal static class FpgaWaterfallProtocol
         WriteUInt32LittleEndian(destination, offset, unchecked((uint)value));
 }
 
+internal sealed class TxWaterfallText
+{
+    private const string Message = "PTT ON - TX IN PROGRESS";
+    private const int PixelScale = 6;
+    private const int GlyphWidth = 5;
+    private const int GlyphHeight = 7;
+    private const int LineSpacing = 48;
+    private readonly byte[][] _rows = CreateRows();
+    private int _line;
+
+    internal void NextLine(Span<byte> output)
+    {
+        if (output.Length != FpgaWaterfallProtocol.SampleCount)
+            throw new ArgumentException("Waterfall output must contain exactly 1152 samples.", nameof(output));
+
+        var row = _line % (GlyphHeight * PixelScale + LineSpacing);
+        output.Clear();
+        if (row < GlyphHeight * PixelScale)
+            _rows[GlyphHeight - 1 - row / PixelScale].CopyTo(output);
+        _line = (_line + 1) % (GlyphHeight * PixelScale + LineSpacing);
+    }
+
+    private static byte[][] CreateRows()
+    {
+        var rows = Enumerable.Range(0, GlyphHeight)
+            .Select(_ => new byte[FpgaWaterfallProtocol.SampleCount]).ToArray();
+        var start = (FpgaWaterfallProtocol.SampleCount - Message.Length * (GlyphWidth + 1) * PixelScale) / 2;
+        for (var character = 0; character < Message.Length; character++)
+        {
+            var glyph = Message[character] switch
+            {
+                'P' => new[] { 30, 17, 17, 30, 16, 16, 16 },
+                'T' => new[] { 31, 4, 4, 4, 4, 4, 4 },
+                'O' => new[] { 14, 17, 17, 17, 17, 17, 14 },
+                'N' => new[] { 17, 25, 21, 19, 17, 17, 17 },
+                '-' => new[] { 0, 0, 0, 31, 0, 0, 0 },
+                'X' => new[] { 17, 17, 10, 4, 10, 17, 17 },
+                'I' => new[] { 14, 4, 4, 4, 4, 4, 14 },
+                'R' => new[] { 30, 17, 17, 30, 20, 18, 17 },
+                'G' => new[] { 14, 17, 16, 23, 17, 17, 15 },
+                'E' => new[] { 31, 16, 16, 30, 16, 16, 31 },
+                'S' => new[] { 15, 16, 16, 14, 1, 1, 30 },
+                ' ' => new int[GlyphHeight],
+                _ => throw new InvalidOperationException("Unsupported TX waterfall character.")
+            };
+            for (var y = 0; y < GlyphHeight; y++)
+                for (var x = 0; x < GlyphWidth; x++)
+                    if ((glyph[y] & (1 << (GlyphWidth - 1 - x))) != 0)
+                        rows[y].AsSpan(start + (character * (GlyphWidth + 1) + x) * PixelScale, PixelScale)
+                            .Fill(byte.MaxValue);
+        }
+        return rows;
+    }
+}
+
 internal sealed class SdrWaterfallPresenter
 {
     private SdrWaterfallRange? _stableRange;

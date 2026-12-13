@@ -16,6 +16,7 @@ internal sealed class IsolatedCatTransport(bool scriptedConnection = false) : IC
     public bool IsOpen => _isOpen;
     public int ReadTimeout => 1000;
     public event Action? DataReceived;
+    internal string? SuppressedResponseFor { get; set; }
 
     public void Open() => _isOpen = true;
     public void Dispose() => _isOpen = false;
@@ -26,6 +27,7 @@ internal sealed class IsolatedCatTransport(bool scriptedConnection = false) : IC
         {
             _writes.Add(frame);
             if (!scriptedConnection) return;
+            if (frame == SuppressedResponseFor) return;
             response = frame switch
             {
                 "ID;" => "ID0840;",

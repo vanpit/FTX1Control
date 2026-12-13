@@ -6,6 +6,25 @@
     <StackPanel Spacing="16">
         <Border Classes="settings-section">
             <StackPanel Spacing="10">
+                <TextBlock Text="{DynamicResource ConnectionSettingsTitle}" Classes="section-title" />
+                <CheckBox x:Name="AutoConnectRadioCheckBox" Content="{DynamicResource AutoConnectRadio}"
+                          IsChecked="{Binding AutoConnectRadio, Mode=TwoWay}" />
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource PreferredCatPort}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <ComboBox x:Name="PreferredCatPortComboBox" Grid.Column="1"
+                              SelectedIndex="{Binding PreferredCatPortIndex, Mode=TwoWay}"
+                              HorizontalAlignment="Stretch">
+                        <ComboBoxItem Content="Enhanced COM Port" />
+                        <ComboBoxItem Content="Standard COM Port" />
+                    </ComboBox>
+                </Grid>
+                <TextBlock Text="{Binding ConnectionSettingsError}"
+                           IsVisible="{Binding HasConnectionSettingsError}"
+                           Foreground="#E74C3C" TextWrapping="Wrap" />
+            </StackPanel>
+        </Border>
+        <Border Classes="settings-section">
+            <StackPanel Spacing="10">
                 <TextBlock Text="{DynamicResource HfPowerWarningLimit}" Classes="section-title" />
                 <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
                     <Slider Minimum="5" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"

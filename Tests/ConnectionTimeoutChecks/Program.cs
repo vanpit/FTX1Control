@@ -41,6 +41,20 @@ using FTX1Control.Views;
 
 const BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 const BindingFlags PrivateStatic = BindingFlags.Static | BindingFlags.NonPublic;
+using var testWatchdog = new Timer(_ =>
+{
+    Console.Error.WriteLine("Test process exceeded its deadline; the dispatcher or an operation may be blocked.");
+    Environment.Exit(124);
+}, null, args.Contains("--test-watchdog-self-check") ? TimeSpan.FromMilliseconds(250)
+    : args.Length == 0 ? TimeSpan.FromMinutes(15) : TimeSpan.FromMinutes(2), Timeout.InfiniteTimeSpan);
+
+if (args.Contains("--test-watchdog-self-check"))
+{
+    using var neverSignaled = new ManualResetEventSlim();
+    neverSignaled.Wait();
+    throw new InvalidOperationException("The watchdog did not stop the blocked test.");
+}
+
 static void Assert(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
@@ -50,6 +64,324 @@ static int CatWaiterCount(MainViewModel model)
 {
     var scheduler = typeof(MainViewModel).GetField("_catOperationScheduler", PrivateInstance)!.GetValue(model)!;
     return (int)scheduler.GetType().GetProperty("WaiterCount", PrivateInstance)!.GetValue(scheduler)!;
+}
+
+if (args.Contains("--cat-ai-hardware-only"))
+{
+    var ports = args.SkipWhile(arg => arg != "--cat-ai-hardware-only").Skip(1).ToArray();
+    Assert(ports.Length > 0 && ports.All(port => System.Text.RegularExpressions.Regex.IsMatch(port, @"\ACOM[0-9]+\z",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase)), "Supply one or more COM ports for the hardware test.");
+    foreach (var name in ports.Distinct(StringComparer.OrdinalIgnoreCase))
+    {
+        using var serial = new System.IO.Ports.SerialPort(name, 115200) { ReadTimeout = 1000, WriteTimeout = 1000 };
+        serial.Open();
+        serial.Write("AI;");
+        var response = "";
+        var deadline = Stopwatch.StartNew();
+        while (!response.Contains(';') && deadline.Elapsed < TimeSpan.FromSeconds(2))
+        {
+            response += serial.ReadExisting();
+            Thread.Sleep(5);
+        }
+        Assert(response.Contains("AI0;", StringComparison.Ordinal),
+            $"Hardware test requires AI to be OFF on {name}; received {response}.");
+    }
+
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-cat-hardware-" + Guid.NewGuid().ToString("N"));
+    var type = typeof(MainViewModel);
+    var model = (MainViewModel)type.GetMethod("CreateIsolatedComProbe", PrivateStatic)!
+        .Invoke(null, new object?[] { directory, null })!;
+    void Pump(Task task)
+    {
+        var deadline = Stopwatch.StartNew();
+        while (!task.IsCompleted && deadline.Elapsed < TimeSpan.FromSeconds(15))
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(5);
+        }
+        Assert(task.IsCompleted, "Hardware CAT operation exceeded its deadline.");
+        task.GetAwaiter().GetResult();
+    }
+    try
+    {
+        foreach (var name in ports)
+        {
+            model.SelectedComPort = new ComPortOption(name, name, false);
+            model.SelectedBaudRate = "115200";
+            Pump((Task)type.GetMethod("ConnectAsync", PrivateInstance)!.Invoke(model, new object[] { false })!);
+            Assert(model.IsConnected, $"Connection to {name} failed: {model.StatusMessage}");
+            Pump((Task<bool>)type.GetMethod("BeginDisconnectAsync", PrivateInstance)!.Invoke(model, new object[] { true })!);
+            Assert(!model.IsConnected, $"Disconnect from {name} failed: {model.StatusMessage}");
+            Console.WriteLine($"CAT hardware connect/disconnect passed: {name}");
+        }
+    }
+    finally
+    {
+        model.Dispose();
+        if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+    }
+    return;
+}
+
+if (args.Contains("--cat-ai-reconnect-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-cat-reconnect-" + Guid.NewGuid().ToString("N"));
+    var type = typeof(MainViewModel);
+    var transportType = type.Assembly.GetType("FTX1Control.Services.IsolatedCatTransport")!;
+    var transport = Activator.CreateInstance(transportType, new object[] { true })!;
+    var model = (MainViewModel)type.GetMethod("CreateIsolatedComProbe", PrivateStatic)!
+        .Invoke(null, new[] { directory, transport })!;
+    var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+    var frames = new ConcurrentQueue<(string Frame, long Timestamp)>();
+    void Record(string frame) => frames.Enqueue((frame, Stopwatch.GetTimestamp()));
+    void Pump(Task task)
+    {
+        var deadline = Stopwatch.StartNew();
+        while (!task.IsCompleted && deadline.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(5);
+        }
+        Assert(task.IsCompleted, "CAT connection operation exceeded its deadline.");
+        task.GetAwaiter().GetResult();
+    }
+
+    cat.CatFrameLogged += Record;
+    try
+    {
+        var suppressedResponse = transportType.GetProperty("SuppressedResponseFor", PrivateInstance)!;
+        suppressedResponse.SetValue(transport, "ST;");
+        try
+        {
+            model.SelectedComPort = new ComPortOption("isolated-simulator", "Isolated simulator", false);
+            model.SelectedBaudRate = "4800";
+            Pump((Task)type.GetMethod("ConnectAsync", PrivateInstance)!.Invoke(model, new object[] { false })!);
+            Assert(!model.IsConnected && !cat.IsPortOpen && CatWaiterCount(model) == 0,
+                "A timed-out initialization left the CAT session active.");
+            Assert(cat.GetCommunicationSnapshot().TotalTimeouts > 0
+                && frames.Any(item => item.Frame == "[TX] ST;")
+                && frames.Any(item => item.Frame == "[TX] AI0;")
+                && !string.IsNullOrEmpty(model.StatusMessage),
+                "The ST timeout or its cleanup was not reported.");
+        }
+        finally
+        {
+            suppressedResponse.SetValue(transport, null);
+        }
+        while (frames.TryDequeue(out _)) { }
+        for (var cycle = 0; cycle < 3; cycle++)
+        {
+            type.GetMethod("SetOmniRigHostActive", PrivateInstance)!.Invoke(model, new object[] { cycle == 1 });
+            Pump((Task)type.GetMethod("ConnectIsolatedThroughApplicationAsync", PrivateInstance)!.Invoke(model, null)!);
+            Assert(model.IsConnected, "CAT reconnect did not complete.");
+            Pump((Task<bool>)type.GetMethod("BeginDisconnectAsync", PrivateInstance)!.Invoke(model, new object[] { true })!);
+        }
+        var sent = frames.Where(item => item.Frame is "[TX] AI1;" or "[TX] ST;").ToArray();
+        Assert(sent.Length == 6, "Each connection must send exactly one AI1 and one ST.");
+        for (var i = 0; i < sent.Length; i += 2)
+        {
+            Assert(sent[i].Frame == "[TX] AI1;" && sent[i + 1].Frame == "[TX] ST;"
+                && Stopwatch.GetElapsedTime(sent[i].Timestamp, sent[i + 1].Timestamp) >= TimeSpan.FromMilliseconds(5),
+                "ST was sent before the radio had time to activate Auto Information.");
+        }
+    }
+    finally
+    {
+        cat.CatFrameLogged -= Record;
+        model.Dispose();
+        if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
+    }
+    Console.WriteLine("CAT Auto Information reconnect checks passed.");
+    return;
+}
+
+if (args.Contains("--radio-connection-preferences-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-connection-preferences-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(directory);
+    var settingsPath = Path.Combine(directory, "connection.json");
+    File.WriteAllText(settingsPath, "{\"PortName\":\"COM99\",\"BaudRate\":9600}");
+    var type = typeof(MainViewModel);
+    var transportType = type.Assembly.GetType("FTX1Control.Services.IsolatedCatTransport")!;
+    var factory = type.GetMethod("CreateIsolatedComProbe", PrivateStatic)!;
+    var scanField = type.GetField("_scanComPorts", PrivateInstance)!;
+    var host = type.GetMethod("SetOmniRigHostActive", PrivateInstance)!;
+    var disconnect = type.GetMethod("BeginDisconnectAsync", PrivateInstance)!;
+    var connect = type.GetMethod("ConnectAsync", PrivateInstance)!;
+    MainViewModel CreatePreferenceModel() => (MainViewModel)factory.Invoke(null,
+        new[] { directory, Activator.CreateInstance(transportType, new object[] { true }) })!;
+    void Pump(Task task)
+    {
+        var timer = Stopwatch.StartNew();
+        while (!task.IsCompleted && timer.Elapsed < TimeSpan.FromSeconds(15))
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(5);
+        }
+        Assert(task.IsCompleted, "Connection operation did not complete.");
+        task.GetAwaiter().GetResult();
+    }
+    var model = CreatePreferenceModel();
+    try
+    {
+        Assert(model.AutoConnectRadio && model.PreferredCatPortIndex == 0 && model.SelectedBaudRate == "9600",
+            "Legacy connection settings did not default to automatic connection and Enhanced.");
+        var view = new RadioSettingsView { DataContext = model };
+        var window = new Window { Content = view };
+        var previousLanguage = LanguageService.IsEnglish;
+        try
+        {
+            window.Show();
+            Dispatcher.UIThread.RunJobs();
+            var checkbox = view.FindControl<CheckBox>("AutoConnectRadioCheckBox")!;
+            var combo = view.FindControl<ComboBox>("PreferredCatPortComboBox")!;
+            Assert(checkbox.IsChecked == true && combo.SelectedIndex == 0,
+                "The radio settings controls did not display the loaded preferences.");
+            checkbox.IsChecked = false;
+            combo.SelectedIndex = 1;
+            Dispatcher.UIThread.RunJobs();
+            Assert(!model.AutoConnectRadio && model.PreferredCatPortIndex == 1,
+                "The radio settings controls did not update the preferences.");
+            LanguageService.SetLanguage(1, savePreference: false);
+            Assert(checkbox.Content?.ToString() == "Connect to the radio automatically at startup",
+                "The automatic connection control was not localized.");
+            LanguageService.SetLanguage(0, savePreference: false);
+            Assert(checkbox.Content?.ToString() == "Łącz automatycznie z radiem przy uruchomieniu",
+                "The automatic connection control did not return to Polish.");
+            checkbox.IsChecked = true;
+            combo.SelectedIndex = 0;
+            Dispatcher.UIThread.RunJobs();
+        }
+        finally
+        {
+            LanguageService.SetLanguage(previousLanguage ? 1 : 0, savePreference: false);
+            window.Close();
+        }
+        var scans = 0;
+        ComPortOption[] ports =
+        {
+            new("COM3", "Standard", true),
+            new("COM8", "Enhanced", false)
+        };
+        scanField.SetValue(model, (Func<IReadOnlyList<ComPortOption>>)(() => { scans++; return ports; }));
+        model.AutoConnectRadio = false;
+        host.Invoke(model, new object[] { true });
+        Pump(model.TryConnectOnStartupAsync());
+        Assert(scans == 0 && !model.IsConnected, "Disabled startup connection scanned or connected under the COM host.");
+        model.SelectedComPort = null;
+        model.RefreshComPorts();
+        Assert(model.SelectedComPort?.PortName == "COM8", "Enhanced was not selected by port type.");
+        model.PreferredCatPortIndex = 1;
+        Assert(model.SelectedComPort?.PortName == "COM3", "Standard was not selected by port type.");
+        ports = new[] { new ComPortOption("COM21", "Enhanced", false), new ComPortOption("COM2", "Standard", true) };
+        model.RefreshComPorts();
+        Assert(model.SelectedComPort?.PortName == "COM2", "Changed COM numbering changed the preferred port type.");
+        model.SelectedComPort = model.AvailableComPorts.First(port => !port.IsStandard);
+        model.RefreshComPorts();
+        Assert(model.SelectedComPort?.PortName == "COM21", "Manual port selection was not preserved on refresh.");
+        ports = new[] { new ComPortOption("COM21", "Enhanced", false) };
+        model.SelectedComPort = null;
+        model.RefreshComPorts();
+        Assert(model.SelectedComPort is null && model.StatusMessage.Contains("Standard", StringComparison.Ordinal),
+            "A missing preferred Standard port silently fell back to Enhanced.");
+        model.AutoConnectRadio = true;
+        var before = scans;
+        Pump(model.TryConnectOnStartupAsync());
+        Assert(scans == before + 1 && !model.IsConnected, "Startup connected despite a missing preferred port.");
+        ports = new[] { new ComPortOption("COM21", "Enhanced", false), new ComPortOption("COM2", "Standard", true) };
+        Pump(model.TryConnectOnStartupAsync());
+        Assert(model.IsConnected && model.SelectedComPort?.PortName == "COM2",
+            "Automatic startup did not connect to Standard with the COM host active.");
+        model.PreferredCatPortIndex = 0;
+        Assert(model.IsConnected && model.SelectedComPort?.PortName == "COM2",
+            "Changing preference disturbed the active connection.");
+        Pump((Task<bool>)disconnect.Invoke(model, new object[] { true })!);
+        Assert(!model.IsConnected && model.SelectedComPort?.PortName == "COM21",
+            "Changed preference was not applied after disconnect.");
+        host.Invoke(model, new object[] { false });
+        model.AutoConnectRadio = false;
+        model.SelectedComPort = model.AvailableComPorts.First(port => port.IsStandard);
+        Pump((Task)connect.Invoke(model, new object[] { false })!);
+        Assert(model.IsConnected && model.SelectedComPort?.PortName == "COM2",
+            "Manual connection was unavailable with automatic connection disabled.");
+        Pump((Task<bool>)disconnect.Invoke(model, new object[] { true })!);
+        model.AutoConnectRadio = true;
+        Pump(model.TryConnectOnStartupAsync());
+        Assert(model.IsConnected && model.SelectedComPort?.PortName == "COM21",
+            "Automatic startup without the COM host did not select Enhanced.");
+        Pump((Task<bool>)disconnect.Invoke(model, new object[] { true })!);
+        ports = new[] { new ComPortOption("COM2", "Standard", true) };
+        model.SelectedComPort = null;
+        model.RefreshComPorts();
+        Assert(model.SelectedComPort is null && model.StatusMessage.Contains("Enhanced", StringComparison.Ordinal),
+            "A missing preferred Enhanced port silently fell back to Standard.");
+    }
+    finally { model.Dispose(); }
+
+    model = CreatePreferenceModel();
+    try
+    {
+        Assert(model.AutoConnectRadio && model.PreferredCatPortIndex == 0,
+            "Connection preferences were not persisted.");
+        model.AutoConnectRadio = false;
+        model.PreferredCatPortIndex = 1;
+    }
+    finally { model.Dispose(); }
+    model = CreatePreferenceModel();
+    try
+    {
+        Assert(!model.AutoConnectRadio && model.PreferredCatPortIndex == 1,
+            "Disabled startup or Standard preference was not persisted.");
+    }
+    finally { model.Dispose(); }
+    Directory.Delete(directory, recursive: true);
+    Console.WriteLine("Radio connection preference checks passed.");
+    return;
+}
+
+if (args.Contains("--cat-disconnect-ptt-failure-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var session = typeof(MainViewModel).GetField("_radioSession", PrivateInstance)!.GetValue(model)!;
+    var sessionType = session.GetType();
+    var begin = sessionType.GetMethod("Begin", PrivateInstance)!;
+    var cancel = sessionType.GetMethod("Cancel", PrivateInstance)!;
+    var end = sessionType.GetMethod("End", PrivateInstance)!;
+    var confirmation = sessionType.GetProperty("Confirmations", PrivateInstance)!.GetValue(session)!;
+    var cat = typeof(MainViewModel).GetField("_cat", PrivateInstance)!.GetValue(model)!;
+    var callbackField = cat.GetType().GetField("RadioStateFrameReceived", PrivateInstance)!;
+    try
+    {
+        var old = (CancellationTokenSource)begin.Invoke(session, null)!;
+        var token = old.Token;
+        model.IsConnected = true;
+        var disconnect = (Task<bool>)typeof(MainViewModel).GetMethod("BeginDisconnectAsync", PrivateInstance)!
+            .Invoke(model, new object[] { true })!;
+        var deadline = Stopwatch.StartNew();
+        while (!disconnect.IsCompleted && deadline.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(5);
+        }
+        Assert(disconnect.IsCompleted, "Disconnect did not complete before the test deadline.");
+        disconnect.GetAwaiter().GetResult();
+        Assert(token.IsCancellationRequested, "PTT release failure left the old session running.");
+        Assert(callbackField.GetValue(cat) is null, "PTT release failure retained the CAT confirmation subscription.");
+        Assert(confirmation.GetType().GetField("_session", PrivateInstance)!.GetValue(confirmation) is null,
+            "PTT release failure retained the previous confirmation session.");
+        Assert(!model.IsConnected && model.StatusMessage.Contains("PTT", StringComparison.Ordinal),
+            "PTT release failure was not reported.");
+        begin.Invoke(session, null);
+        cancel.Invoke(session, null);
+        end.Invoke(session, null);
+    }
+    finally { model.Dispose(); }
+    Console.WriteLine("CAT disconnect PTT failure cleanup checks passed.");
+    return;
 }
 
 if (args.Contains("--omnirig-client-view-only"))
@@ -1070,6 +1402,35 @@ if (args.Contains("--radio-tuning-state-only"))
     }
     finally { model.Dispose(); }
     Console.WriteLine("Shared radio tuning state checks passed.");
+    return;
+}
+
+if (args.Contains("--hdmi-tx-state-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    try
+    {
+        var type = typeof(MainViewModel);
+        var serial = type.GetField("_callsignSerial", PrivateInstance)!.GetValue(model)!;
+        var transmitting = serial.GetType().GetField("_spectrumTransmitting", PrivateInstance)!;
+        var apply = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
+        foreach (var (frame, expected) in new[]
+        {
+            ("TX", true), ("RX", false), ("TX1", true), ("TX0", false),
+            ("TX2", true), ("RI00000000", false), ("RI00010000", true), ("RX", false)
+        })
+        {
+            apply.Invoke(model, new object[] { frame });
+            Assert(model.IsTransmitting == expected && (bool)transmitting.GetValue(serial)! == expected,
+                $"Radio frame {frame} did not propagate its TX state to the HDMI connection.");
+        }
+    }
+    finally
+    {
+        model.Dispose();
+    }
+    Console.WriteLine("HDMI radio TX state checks passed.");
     return;
 }
 
@@ -14723,7 +15084,7 @@ try
     };
     Assert(((ISolidColorBrush)viewModel.ConnectionIndicatorBrush).Color == Color.FromRgb(239, 83, 80),
         "The disconnected indicator is not red.");
-    if (viewModel.StatusMessage == "Nie wykryto portu CAT Silicon Labs typu Enhanced ani Standard.")
+    if (viewModel.StatusMessage == "Nie wykryto preferowanego portu CAT Enhanced.")
     {
         Assert(((ISolidColorBrush)viewModel.StatusMessageBrush).Color == Color.FromRgb(231, 76, 60),
             "The missing port message is not red.");
@@ -14740,9 +15101,9 @@ try
     Assert(((ISolidColorBrush)viewModel.StatusMessageBrush).Color == Color.FromRgb(231, 76, 60),
         "An error with unchanged text is not red.");
     Assert(brushChanges >= 1, "Changing status severity did not notify the UI.");
-    statusError.Invoke(viewModel, new object[] { "Nie wykryto portu CAT Silicon Labs typu Enhanced ani Standard." });
+    statusError.Invoke(viewModel, new object[] { "Nie wykryto preferowanego portu CAT Enhanced." });
     LanguageService.SetLanguage(1, savePreference: false);
-    Assert(viewModel.StatusMessage.StartsWith("No Silicon Labs", StringComparison.Ordinal)
+    Assert(viewModel.StatusMessage.StartsWith("The preferred Enhanced", StringComparison.Ordinal)
         && ((ISolidColorBrush)viewModel.StatusMessageBrush).Color == Color.FromRgb(231, 76, 60),
         "The translated missing port message is not red.");
     var identificationError = new UnsupportedRadioException("ID1234").Message;

@@ -18,6 +18,9 @@ public static class LanguageService
     {
         ("WindowTitle", "FTX-1 | Sterowanie CAT", "FTX-1 | CAT Control"),
         ("HeaderTitle", "Panel sterowania", "Control panel"),
+        ("ConnectionSettingsTitle", "Połączenie z radiem", "Radio connection"),
+        ("AutoConnectRadio", "Łącz automatycznie z radiem przy uruchomieniu", "Connect to the radio automatically at startup"),
+        ("PreferredCatPort", "Preferowany port CAT", "Preferred CAT port"),
         ("AlwaysOnTop", "Zawsze na wierzchu", "Always on top"),
         ("StartMinimizedToSystemTray", "Uruchom zminimalizowany do zasobnika systemowego", "Start minimized to system tray"),
         ("MinimizeToSystemTray", "Minimalizuj do zasobnika systemowego", "Minimize to system tray"),
@@ -443,6 +446,10 @@ public static class LanguageService
 
     private static readonly (string Polish, string English)[] StatusTranslations =
     {
+        ("Nie wykryto preferowanego portu CAT Enhanced.", "The preferred Enhanced CAT port was not detected."),
+        ("Nie wykryto preferowanego portu CAT Standard.", "The preferred Standard CAT port was not detected."),
+        ("Nie można odczytać ustawień połączenia: ", "Unable to read connection settings: "),
+        ("Nie można zapisać ustawień połączenia: ", "Unable to save connection settings: "),
         ("Trwa 15-sekundowy zapis widma.", "Recording spectrum for 15 seconds."),
         ("Nie można zapisać widma: integracja SDR jest wyłączona.", "Unable to record spectrum: SDR integration is disabled."),
         ("Nie można zapisać widma: zapis jest już aktywny.", "Unable to record spectrum: a recording is already active."),

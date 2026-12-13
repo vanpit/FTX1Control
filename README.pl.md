@@ -91,7 +91,9 @@ opisuje [docs/SSB-Detector.pl.md](docs/SSB-Detector.pl.md).
   pierwszej ramki CAT, kiedy sprawdzane są również uprawnienia do zapisu.
   Zapytania CAT są wykonywane kolejno; po przekroczeniu czasu oczekiwania na
   zapytanie kolejne żądanie wymagające odpowiedzi najpierw wykonuje zapytanie
-  synchronizacyjne ID. Podczas TX ALC, PO i SWR są odpytywane kolejno
+  synchronizacyjne ID. Po włączeniu Auto Information inicjalizacja odczekuje
+  co najmniej 5 ms przed pierwszym zapytaniem: testy fizycznego FTX-1 wykazały,
+  że bezpośrednio następujące polecenia mogą zaginąć na obu portach. Podczas TX ALC, PO i SWR są odpytywane kolejno
   RM4/RM5/RM6, z przerwą 500 ms po każdym cyklu; niezamówione odczyty tych
   mierników są pomijane. Pojedyncze przekroczenie
   czasu nie rozłącza radia: po trzech kolejnych próbowane jest diagnostyczne
@@ -524,6 +526,10 @@ są synchronizowane ze stanem CAT wybranego nadawczego VFO. Przy 115200 baud
 opcja jest niedostępna i pakiety widma nie są wysyłane. Jeśli nie
 skonfigurowano wejścia audio lub jest ono niedostępne, znak, częstotliwość,
 alerty i pozostałe funkcje wyświetlacza nadal działają.
+Przy 3000000 baud podczas nadawania każdy z trybów dolnego panelu jest
+tymczasowo zastępowany symulowanym wodospadem z przewijanym napisem
+`PTT ON - TX IN PROGRESS`, również bez danych SDR. Po powrocie do RX wraca
+wybrany widok i jego normalne źródło danych, bez zmiany ustawień.
 W **Ustawienia → Wyświetlacz FPGA → Panel statusu** włącz panel i wybierz
 **S-METER** w jednej z list pól (w razie potrzeby zwiększ liczbę pól).
 Wskazanie dotyczy VFO wybranego w ramce strojenia i pokazuje najwyższy odczyt
@@ -598,7 +604,10 @@ wymaga obecnie systemu Windows.
    dotnet run --project FTX1Control.csproj
    ```
 
-4. Wybierz wykryty port szeregowy radia i odpowiednią prędkość transmisji, a
+4. W **Ustawienia → Radio** wybierz automatyczne łączenie i preferowany port CAT
+   Enhanced albo Standard. Domyślne są automatyczne łączenie i Enhanced;
+   brak preferowanego portu jest sygnalizowany, bez automatycznej zmiany typu.
+   Port nadal można wybrać ręcznie. Wybierz odpowiednią prędkość transmisji, a
    następnie wybierz **Połącz**. Język można zmienić na angielski na górnym
    pasku.
 

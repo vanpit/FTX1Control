@@ -143,7 +143,10 @@ metric and troubleshooting details.
   baud rate and a live CAT status log. File logging is optional; a new log file
   is created only when the first CAT frame is recorded, when write permissions
   are also checked. CAT queries are serialized; after a query timeout, the next
-  response-bearing request first performs an ID synchronization query. During
+  response-bearing request first performs an ID synchronization query. After
+  enabling Auto Information, initialization waits at least 5 ms before the
+  first query: physical FTX-1 testing showed that immediately following commands
+  can otherwise be lost on both serial ports. During
   TX, ALC, PO and SWR are read in RM4/RM5/RM6 order every 500 ms after each
   completed polling cycle; unsolicited readings for these meters are ignored.
   A single query timeout does not disconnect the radio: after three consecutive
@@ -548,6 +551,9 @@ from the selected transmit VFO's CAT state. At 115200 baud the option is
 unavailable and no spectrum packets are transmitted. If no audio input is
 configured or available, the callsign, frequency, alerts, and other display
 controls continue to work.
+At 3000000 baud, transmission temporarily replaces either bottom-panel view
+with a simulated waterfall scrolling `PTT ON - TX IN PROGRESS`, even without SDR
+data. On RX the configured view and its normal source return; settings are unchanged.
 In **Settings → FPGA display → Status panel**, enable the panel and select
 **S-METER** in a field list (increase the field count if needed). It follows
 the VFO shown in the tuning frame and displays its highest reading from the
@@ -616,7 +622,10 @@ requires Windows.
    dotnet run --project FTX1Control.csproj
    ```
 
-4. Select the radio's detected serial port and matching baud rate, then select
+4. Choose automatic connection and the preferred Enhanced or Standard CAT port
+   under **Settings → Radio**. Enhanced and automatic connection are the
+   defaults; a missing preferred port is reported rather than silently replaced.
+   You can still select a detected port manually. Select the matching baud rate, then select
    **Connect**. The language can be changed to English from the top bar.
 
 The displayed output power and SWR readings are estimates; consult the radio

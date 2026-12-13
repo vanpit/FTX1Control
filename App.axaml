@@ -75,6 +75,9 @@
             <x:String x:Key="DisableCatLogFile">Wyłącz zapis</x:String>
             <x:String x:Key="SettingsButton">Ustawienia</x:String>
             <x:String x:Key="ConnectionTitle">POŁĄCZENIE</x:String>
+            <x:String x:Key="ConnectionSettingsTitle">Połączenie z radiem</x:String>
+            <x:String x:Key="AutoConnectRadio">Łącz automatycznie z radiem przy uruchomieniu</x:String>
+            <x:String x:Key="PreferredCatPort">Preferowany port CAT</x:String>
             <x:String x:Key="SerialPortLabel">PORT SZEREGOWY</x:String>
             <x:String x:Key="BaudRateLabel">PRĘDKOŚĆ ŁĄCZA</x:String>
             <x:String x:Key="SMeterTitle">S-METR</x:String>
