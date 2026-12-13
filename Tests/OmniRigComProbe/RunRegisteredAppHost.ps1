@@ -1,3 +1,4 @@
+param([switch] $Gui)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $branch = & git -C $root branch --show-current
@@ -17,7 +18,8 @@ $clsid = '{' + $id.ToUpperInvariant() + '}'
 $keyPath = "Software\Classes\CLSID\$clsid"
 $token = [Guid]::NewGuid().ToString('N')
 $settings = Join-Path $PSScriptRoot ("obj\Activation-$token")
-$arguments = '--omnirig-activation-probe "{0}" "{1}" {2}' -f $settings, $library, $id
+$mode = if ($Gui) { '--omnirig-gui-probe' } else { '--omnirig-activation-probe' }
+$arguments = '{0} "{1}" "{2}" {3}' -f $mode, $settings, $library, $id
 $command = '"{0}" {1}' -f $app, $arguments
 $views = @([Microsoft.Win32.RegistryView]::Registry32, [Microsoft.Win32.RegistryView]::Registry64)
 $processes = @()
@@ -112,6 +114,28 @@ try {
     }
     for ($index = 0; $index -lt $clients.Count; $index++) {
         Check-Exit $clients[$index] "PASS generated client properties $(@('x86', 'x64')[$index])"
+    }
+    if ($Gui) {
+        $serverInfo = @(Get-TestServers)
+        if ($serverInfo.Count -ne 1) { throw 'Expected one GUI host after COM activation.' }
+        $serverProcess = Get-Process -Id $serverInfo[0].ProcessId
+        $serverProcess.Refresh()
+        if ($serverProcess.MainWindowHandle -ne [IntPtr]::Zero) {
+            throw 'The embedding activation unexpectedly displayed the application window.'
+        }
+        $secondary = Start-Probe $app $arguments
+        $processes += $secondary
+        Check-Exit $secondary
+        $visible = $false
+        for ($attempt = 0; $attempt -lt 100; $attempt++) {
+            $serverProcess.Refresh()
+            if ($serverProcess.MainWindowHandle -ne [IntPtr]::Zero) { $visible = $true; break }
+            Start-Sleep -Milliseconds 100
+        }
+        $serverProcess.Dispose()
+        if (-not $visible -or @(Get-TestServers).Count -ne 1) {
+            throw 'Normal startup did not reveal the existing embedded application.'
+        }
     }
     Stop-TestServer
 

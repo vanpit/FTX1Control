@@ -8,6 +8,7 @@ using FTX1Control.Services;
 using FTX1Control.ViewModels;
 using FTX1Control.Views;
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -40,25 +41,124 @@ public partial class App : Application
                 base.OnFrameworkInitializationCompleted();
                 return;
             }
-            var viewModel = new MainViewModel();
-            desktop.MainWindow = new MainWindow
+            var guiProbe = desktop.Args is { Length: 4 or 5 } probe && probe[0] == "--omnirig-gui-probe";
+            MainViewModel viewModel;
+            Guid probeClassId = default;
+            string? probeLibrary = null;
+            if (guiProbe)
+            {
+                var probeArgs = desktop.Args!;
+                var settingsDirectory = Path.GetFullPath(probeArgs[1]);
+                if (!Directory.Exists(settingsDirectory) || Directory.EnumerateFileSystemEntries(settingsDirectory).Any())
+                    throw new InvalidOperationException("The isolated COM test requires an empty settings directory.");
+                probeClassId = Guid.Parse(probeArgs[3]);
+                probeLibrary = Path.GetFullPath(probeArgs[2]);
+                viewModel = MainViewModel.CreateIsolatedComProbe(settingsDirectory, new IsolatedCatTransport());
+            }
+            else viewModel = new MainViewModel();
+            var window = new MainWindow
             {
                 DataContext = viewModel,
+                IsolatedProbe = guiProbe,
+            };
+            OmniRigApplicationHost? host = null;
+            if (OperatingSystem.IsWindows() && (guiProbe || viewModel.IsOmniRigHostRequested))
+            {
+                try
+                {
+                    var executable = Environment.ProcessPath
+                        ?? throw new InvalidOperationException("The application executable path is unavailable.");
+                    var classId = guiProbe ? probeClassId : new Guid(OmniRigRegistration.OmniRigClsId);
+                    var probeArguments = guiProbe
+                        ? $"--omnirig-gui-probe \"{desktop.Args![1]}\" \"{desktop.Args[2]}\" {desktop.Args[3]}"
+                        : null;
+                    if (!OmniRigRegistration.IsRegisteredForExecutable(classId, executable, probeArguments))
+                        throw new InvalidOperationException("Rejestracja COM nie wskazuje na ten egzemplarz FTX1Control.");
+                    var library = probeLibrary ?? Path.Combine(AppContext.BaseDirectory, "OmniRig-independent.tlb");
+                    viewModel.SetOmniRigHostActive(true);
+                    host = new OmniRigApplicationHost(viewModel, classId, library);
+                    Program.Instance?.SetHostReady(true);
+                }
+                catch (Exception exception)
+                {
+                    host?.Dispose();
+                    host = null;
+                    viewModel.SetOmniRigHostActive(false);
+                    Trace.TraceError($"Unable to start the OmniRig host: {exception}");
+                    viewModel.ReportOmniRigHostError(exception.Message);
+                }
+            }
+            if ((Program.IsEmbedding || guiProbe) && host is null)
+            {
+                viewModel.Dispose();
+                throw new InvalidOperationException("OmniRig COM activation is unavailable: " + viewModel.OmniRigSettingsError);
+            }
+            var wasEmbedding = Program.IsEmbedding;
+            var windowClosing = false;
+            if (wasEmbedding)
+                desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            else
+                desktop.MainWindow = window;
+
+            void StopHost()
+            {
+                if (!OperatingSystem.IsWindows() || host is null) return;
+                Program.Instance?.SetHostReady(false);
+                host.Dispose();
+                host = null;
+                viewModel.SetOmniRigHostActive(false);
+            }
+            window.ShutdownStarting = () =>
+            {
+                StopHost();
+                windowClosing = true;
             };
             if (OperatingSystem.IsWindows())
             {
-                var window = desktop.MainWindow;
                 Program.Instance?.StartListening(() => Dispatcher.UIThread.Post(() =>
                 {
+                    if (desktop.MainWindow is null)
+                    {
+                        desktop.MainWindow = window;
+                        desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
+                    }
                     if (!window.IsVisible) window.Show();
                     if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
                     window.Activate();
                 }));
             }
-            if (System.OperatingSystem.IsWindows())
+            EncoderOsdService? encoderOsd = null;
+            if (System.OperatingSystem.IsWindows() && !guiProbe)
             {
-                var encoderOsd = new EncoderOsdService(viewModel);
-                desktop.MainWindow.Closed += (_, _) => encoderOsd.Dispose();
+                encoderOsd = new EncoderOsdService(viewModel);
+                window.Closed += (_, _) => encoderOsd.Dispose();
+            }
+            desktop.Exit += (_, _) =>
+            {
+                StopHost();
+                if (wasEmbedding && !windowClosing)
+                {
+                    encoderOsd?.Dispose();
+                    viewModel.Dispose();
+                }
+            };
+            if (wasEmbedding && !guiProbe)
+                Dispatcher.UIThread.Post(async () => await viewModel.TryConnectOnStartupAsync());
+            if (guiProbe)
+            {
+                var stop = new EventWaitHandle(false, EventResetMode.ManualReset,
+                    $@"Local\FTX1Control-ComProbe-{probeClassId:N}.stop");
+                stop.Reset();
+                new Thread(() =>
+                {
+                    using (stop) stop.WaitOne();
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (desktop.MainWindow is null) desktop.Shutdown();
+                        else window.Close();
+                    });
+                }) { IsBackground = true, Name = "GUI COM probe shutdown" }.Start();
+                Console.WriteLine("READY isolated application COM host");
             }
         }
 

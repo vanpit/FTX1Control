@@ -13,6 +13,7 @@ namespace FTX1Control;
 sealed class Program
 {
     internal static SingleInstanceCoordinator? Instance { get; private set; }
+    internal static bool IsEmbedding { get; private set; }
 
     // Initialization code. Don't use any Avalonia, third-party APIs or any
     // SynchronizationContext-reliant code before AppMain is called: things aren't initialized
@@ -32,7 +33,7 @@ sealed class Program
 
         if (args.Length != 0 && (args[0] is "--omnirig-isolated-test" or "--omnirig-cat-probe") && args.Length != 3)
             throw new ArgumentException("Invalid isolated COM probe arguments.");
-        if (args.Length != 0 && args[0] == "--omnirig-activation-probe")
+        if (args.Length != 0 && (args[0] is "--omnirig-activation-probe" or "--omnirig-gui-probe"))
         {
             if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
             if (args.Length is not (4 or 5) || !Guid.TryParse(args[3], out var classId)
@@ -53,7 +54,8 @@ sealed class Program
             throw new InvalidOperationException("The per-user application data directory is unavailable.");
         var settings = Path.GetFullPath(localData).TrimEnd(Path.DirectorySeparatorChar).ToUpperInvariant();
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(settings)));
-        RunCoordinated(args, $"FTX1Control-{hash[..24]}", false);
+        var embedding = args.Length == 1 && string.Equals(args[0], "-Embedding", StringComparison.OrdinalIgnoreCase);
+        RunCoordinated(args, $"FTX1Control-{hash[..24]}", embedding);
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
@@ -71,8 +73,9 @@ sealed class Program
             return;
         }
         Instance = instance;
+        IsEmbedding = embedding;
         try { BuildAvaloniaApp().StartWithClassicDesktopLifetime(args); }
-        finally { Instance = null; }
+        finally { IsEmbedding = false; Instance = null; }
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]

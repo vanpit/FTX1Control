@@ -1,6 +1,6 @@
 # OmniRig: audit and compatibility status
 
-**The server is not operational. Do not register this build as OmniRig.**
+**The server is not production-ready. Do not register this build as OmniRig.**
 Production registration and automatic restore are deliberately disabled. The
 previous registration code could not reliably undo its modifications.
 
@@ -186,6 +186,18 @@ previous registration code could not reliably undo its modifications.
   never modifies original OmniRig keys. It uses isolated empty settings, no
   CAT connection and a dedicated coordinator name; production startup,
   production registration and real radio behavior remain unverified.
+- The normal application window and `-Embedding` now share the application
+  host lifecycle. Normal startup only starts it when the saved server setting
+  is enabled and both registry views resolve the CLSID to this exact
+  executable with no unexpected arguments. This read-only guard does not
+  install or replace any registration. In a separate GUI-process test, a
+  temporary test CLSID exercised the same guard, class host and window
+  lifecycle: SCM started it hidden, normal startup revealed the existing
+  window, and x86/x64 generated clients activated it. The test also covered
+  application-first activation, concurrent clients, shutdown and crash
+  restart with isolated settings and no physical CAT connection. It did not
+  exercise the original CLSID, full GUI radio connection or production
+  installation.
 
 ## Architecture
 
@@ -371,7 +383,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IRigX.GetRxFrequency, GetTxFrequency (24, 25) | D, U | Prototype omits VFO combinations, RIT/XIT and reference fallbacks. |
 | IRigX.PortBits (26) | D, U, P | Prototype retains a wrapper per rig as in reference source; identity was tested across processes through the test host, but simulated bit behavior was not. |
 | IPortBits.Lock, Rts, Dtr, Cts, Dsr, Unlock (1–6) | D | Prototype simulates static bits. Reference accesses port bits; reference Lock/Unlock bodies are empty, and their runtime behavior needs testing. |
-| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D, U, P | The session-created prototype broadcasts confirmed tuning, mode, routing and TX parameter changes and connection-status changes asynchronously to subscribed parents. Simulated CAT frequency and connect/disconnect events, multiple parents, reentrancy, duplicate suppression and Unadvise were tested across x86/x64 COM processes. Frequency and status events were also tested from the actual application executable with an injected simulated transport and directly controlled session; the normal GUI connection path was not exercised. The other parameter masks were not yet tested across COM or differentially. Rig type, visibility and targeted custom replies are not connected to actual application state. Abandoned sinks are detected on the next callback. No production host is active. |
+| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D, U, P | The session-created prototype broadcasts confirmed tuning, mode, routing and TX parameter changes and connection-status changes asynchronously to subscribed parents. Simulated CAT frequency and connect/disconnect events, multiple parents, reentrancy, duplicate suppression and Unadvise were tested across x86/x64 COM processes. Frequency and status events were also tested from the actual application executable with an injected simulated transport and directly controlled session; the normal GUI connection path was not exercised. The other parameter masks were not yet tested across COM or differentially. Rig type, visibility and targeted custom replies are not connected to actual application state. Abandoned sinks are detected on the next callback. |
 | RigParamX and RigStatusX | D, U for four masks | Definitions exist; exhaustive value and marshaling tests absent. |
 
 Reference `AutoApp.pas` uses apartment-threaded multi-instance parent objects,
@@ -383,8 +395,8 @@ installed binary behavior.
 
 The previous `EnableComHosting` setting produced .NET in-process hosting
 support, not a local COM server, and has been removed. The prototype coclass
-is COM-visible for the isolated hosts, but production activation remains
-disabled. A reusable class factory and same-thread class-object registration
+is COM-visible for the isolated hosts and guarded normal application host.
+A reusable class factory and same-thread class-object registration
 are exercised by isolated hosts and the isolated application test mode. The factory can create separate
 parents sharing a bridge; independent x86/x64 COM processes tested separate
 parent identities, shared state and independent connection points. In an
@@ -397,16 +409,17 @@ implicitly locks while marshaling the class factory and the remote
 `LockServer` proxy returns success without forwarding each call
 ([Microsoft: out-of-process server implementation helpers](https://learn.microsoft.com/en-us/windows/win32/com/out-of-process-server-implementation-helpers)).
 Neither client references nor factory locks control application lifetime yet;
-shutdown with locked clients remains unverified. No production
-`CoRegisterClassObject` host for normal operation, `-Embedding` activation routing,
-or safe production registration exists. Windows startup now uses a per-user,
+shutdown with locked clients remains unverified. The application host now uses
+`CoRegisterClassObject` for guarded normal startup and routes `-Embedding`,
+but safe production registration does not exist. Windows startup uses a per-user,
 per-login-session mutex shared across builds and branches before creating the
 view model. A subsequent launch signals the existing instance to restore and
 activate its window. An abandoned mutex can be acquired after a crash. A
 dedicated, disconnected application-process probes tested second launches,
 simultaneous launches, readiness waiting, crash recovery and `-Embedding`
-routing with isolated names. They do not test normal GUI startup, older
-builds without this coordinator, or production `-Embedding` routing.
+routing with isolated names. The GUI probe additionally exercises the normal
+window and hidden embedding lifecycle using a dedicated CLSID and coordinator;
+older builds without this coordinator and original-CLSID activation remain untested.
 The disconnected COM probe bypasses the production mutex and never opens CAT.
 Lifecycle,
 cross-bitness, early/late binding, real radio events, disconnection, reference
@@ -576,6 +589,8 @@ For the isolated per-user registered activation test:
 
 This temporarily writes only a freshly generated test CLSID in the current
 user registry and refuses to delete it if its contents change unexpectedly.
+Add `-Gui` to exercise the normal application window and hidden embedding
+lifecycle using the same isolation; no physical CAT port is opened.
 To enable the experimental type-info path, first generate the independent
 library with the procedure above, or supply another copy generated from this
 project's IDL, and run:

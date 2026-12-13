@@ -900,6 +900,7 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _isOmniRigServerEnabled;
+    private bool _updatingOmniRigHostState;
 
     [ObservableProperty]
     private bool _omniRigAutomaticStartup = true;
@@ -1613,6 +1614,18 @@ public partial class MainViewModel : ViewModelBase
     internal OmniRigComServer CreateOmniRigServer() =>
         _radioSession.CreateOmniRigServer(_omniRigCommandArbiter,
             _omniRigSettings.Rig1Profile, _omniRigSettings.Rig2Profile);
+
+    internal bool IsOmniRigHostRequested => _omniRigSettings.Enabled;
+
+    internal void SetOmniRigHostActive(bool active)
+    {
+        _updatingOmniRigHostState = true;
+        try { IsOmniRigServerEnabled = active; }
+        finally { _updatingOmniRigHostState = false; }
+    }
+
+    internal void ReportOmniRigHostError(string message) =>
+        OmniRigSettingsError = $"Nie można uruchomić serwera OmniRig: {message}";
 
     internal Guid[] GetOmniRigSessions() => _radioSession.GetOmniRigSessions();
 
@@ -3239,6 +3252,12 @@ public partial class MainViewModel : ViewModelBase
     partial void OnIsOmniRigServerEnabledChanged(bool value)
     {
         _radioCommandService.InvalidateFrequencyReservations();
+        if (_updatingOmniRigHostState)
+        {
+            OmniRigStatus = value ? "Serwer aktywny" : "Serwer wyłączony";
+            if (value) OmniRigSettingsError = string.Empty;
+            return;
+        }
         if (value)
         {
             IsOmniRigServerEnabled = false;
