@@ -54,6 +54,15 @@
                                    ShowButtonSpinner="False" AllowSpin="False"
                                    Value="{Binding SdrConnectPort, Mode=TwoWay}" />
                 </Grid>
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectFftSize}" VerticalAlignment="Center" />
+                    <ComboBox x:Name="SdrConnectFftSizeInput" Grid.Column="1" HorizontalAlignment="Stretch"
+                              SelectedIndex="{Binding SdrConnectFftSizeIndex, Mode=TwoWay}">
+                        <ComboBoxItem Content="8192" />
+                        <ComboBoxItem Content="16384" />
+                        <ComboBoxItem Content="32768" />
+                    </ComboBox>
+                </Grid>
                 <CheckBox Content="Automatycznie uruchamiaj SDRconnect Headless"
                           IsChecked="{Binding SdrConnectAutoStart, Mode=TwoWay}" />
                 <CheckBox Content="Zatrzymuj instancję uruchomioną przez FTX1Control"
@@ -61,14 +70,6 @@
                 <CheckBox Content="Automatycznie ponawiaj połączenie"
                           IsChecked="{Binding SdrConnectAutoReconnect, Mode=TwoWay}" />
                 <TextBlock Text="{Binding SdrConnectStatus}" Classes="settings-hint" />
-                <TextBlock Text="Pasma amatorskie" Classes="section-title" />
-                <WrapPanel>
-                    <Button Content="80 m" Click="OnSelectBand80" Margin="0,0,6,6" />
-                    <Button Content="40 m" Click="OnSelectBand40" Margin="0,0,6,6" />
-                    <Button Content="20 m" Click="OnSelectBand20" Margin="0,0,6,6" />
-                    <Button Content="15 m" Click="OnSelectBand15" Margin="0,0,6,6" />
-                    <Button Content="10 m" Click="OnSelectBand10" Margin="0,0,6,6" />
-                </WrapPanel>
             </StackPanel>
         </Border>
 

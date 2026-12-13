@@ -342,16 +342,26 @@ source in **Settings → SDR integration**. The default installation is
 `C:\Program Files\SDRplay\SDRconnect\SDRconnect_headless.exe`, and the default
 WebSocket endpoint is `127.0.0.1:5454`. FTX1Control can start and reconnect to
 the headless process, select the RSPdx-R2 device, enable the spectrum stream and
-convert its 512-bin spectrum frames into the existing SDR/SSB pipeline. API
-frames expose the current center frequency and 512-bin spectrum; the actual
-band resolution depends on the negotiated sample rate and is logged with the
-selected panorama configuration. SDRuno and SDRconnect remain mutually
+convert its spectrum frames into the existing SDR/SSB pipeline. When IQ data is
+available, an IQ FFT supplies the waterfall and detector; the API's
+512-bin spectrum supplies a reference for its display-level calibration. If
+IQ stops, the source falls back to the API spectrum and reports its bin count.
+The IQ FFT size can be set to 8,192, 16,384 or 32,768 bins in SDRconnect
+settings; 32,768 is the default.
+The selected
+physical receiver is started before spectrum is accepted; the settings status
+shows frame freshness, bin count, nominal range, resolution, frame rate and
+rejections. Frequency and sample-rate metadata come from SDRconnect properties,
+not the binary FFT payload. If several physical receivers are listed, selection
+is rejected rather than choosing one arbitrarily. SDRuno and SDRconnect remain mutually
 exclusive; migrating existing SDRuno settings does not enable SDRconnect
-automatically. Wide-spectrum and SSB-resolution limits are not hidden:
-2 MS/s currently provides about 3906 Hz/bin for the tested 512-bin stream,
-while 250 kS/s provides about 488 Hz/bin. The RSPdx-R2 and SDRconnect API
-must be used for hardware validation before relying on SSB detection at wide
-panorama resolutions.
+automatically. At 2 MS/s the IQ FFT provides about 61 Hz/bin, and at 250 kS/s
+about 7.6 Hz/bin. With the 512-bin fallback those figures are approximately
+3906 and 488 Hz/bin respectively. IQ and the API spectrum were compared on the
+RSPdx-R2 at 250 kS/s; absolute level calibration and live SSB classification
+still require independent verification.
+The optional band-selection OSD is configured under **Settings → OSD** and
+offers 80, 40, 20, 15 and 10 m presets.
 Optional SSB detection, disabled by default, adds dashed amber markers for
 hypothetical carriers to the waterfall. The same section offers sensitivity,
 temporal aggregation (median, P70/P75/P80/P90 or linear-power mean), history

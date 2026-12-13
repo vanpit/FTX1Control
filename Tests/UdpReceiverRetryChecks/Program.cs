@@ -1,16 +1,38 @@
 using System;
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
+using System.Net.WebSockets;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Services;
 
+if (args.Length == 1 && args[0] == "--sdrconnect-hardware")
+{
+    await TestSdrConnectHardware();
+    return;
+}
+if (args.Length == 1 && args[0] == "--sdrconnect-reconnect-hardware")
+{
+    await TestSdrConnectReconnectHardware();
+    return;
+}
+if (args.Length == 1 && args[0] == "--sdrconnect-iq-hardware")
+{
+    await TestSdrConnectIqHardware();
+    return;
+}
+
 await TestSdrRecovery();
 await TestLog4OmRecovery();
 await TestCancellationAndReconfiguration();
+TestExternalSdrFrames();
+TestSdrConnectSpectrumDecoding();
+TestSdrConnectIqSpectrum();
+TestSdrConnectFftSettings();
 Console.WriteLine("UDP receiver retry checks passed.");
 
 static UdpClient ReservePort()
@@ -36,6 +58,118 @@ static async Task WaitUntil(Func<bool> predicate, string message, int millisecon
 static void Assert(bool condition, string message)
 {
     if (!condition) throw new Exception(message);
+}
+
+static void TestExternalSdrFrames()
+{
+    using var service = new SdrSpectrumService();
+    var detections = 0;
+    var recordings = 0;
+    service.FrameReceived += _ => detections++;
+    service.RecordingFrameReceived += (_, _) => recordings++;
+    service.Configure(new SdrSpectrumSettings { ActiveSource = SdrDataSource.SdrConnect });
+    var frame = new FtxSpectrumFrame(1, 1, 1, 42, 0, 7_100_000, 250_000, 512, new byte[512], true);
+    service.AcceptFrame(frame, SdrDataSource.SdRuno);
+    Assert(!service.HasCurrentValidData(out _), "Inactive SDRuno frame was accepted.");
+    service.AcceptFrame(frame, SdrDataSource.SdrConnect);
+    Assert(service.TryGetCurrentPresentation(out var current, out var history) && current == frame
+        && history.Count == 1 && detections == 1 && recordings == 1,
+        "SDRconnect frame did not reach all common SDR consumers.");
+    service.Configure(new SdrSpectrumSettings());
+    service.AcceptFrame(frame, SdrDataSource.SdrConnect);
+    Assert(!service.HasCurrentValidData(out _) && detections == 1,
+        "Stopped source left stale data or accepted a late frame.");
+    Console.WriteLine("External SDR common pipeline and source isolation passed.");
+}
+
+static void TestSdrConnectSpectrumDecoding()
+{
+    using var source = new SdrConnectSpectrumSource();
+    var type = typeof(SdrConnectSpectrumSource);
+    const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+    type.GetField("_started", flags)!.SetValue(source, true);
+    type.GetField("_centerFrequencyHz", flags)!.SetValue(source, 7_100_000L);
+    type.GetField("_sampleRateHz", flags)!.SetValue(source, 250_000u);
+    type.GetField("_spectrumBase", flags)!.SetValue(source, -120d);
+    type.GetField("_spectrumReference", flags)!.SetValue(source, -40d);
+    var decode = type.GetMethod("ProcessBinary", flags)!;
+    FtxSpectrumFrame? received = null;
+    source.FrameReceived += frame => received = frame;
+    decode.Invoke(source, new object[] { new byte[] { 4, 0, 0, 0 } });
+    decode.Invoke(source, new object[] { new byte[] { 3, 0 } });
+    Assert(received is null && source.RejectedFrames == 1, "Invalid spectrum payload was not rejected.");
+    decode.Invoke(source, new object[] { new byte[] { 3, 0, 0, 128, 255 } });
+    Assert(received is { } frame && frame.FftSize == 3 && frame.SpectrumData.Length == 3
+        && frame.SpectrumData[0] == 80 && frame.SpectrumData[1] == 160 && frame.SpectrumData[2] == 239
+        && frame.CenterFrequencyHz == 7_100_000 && frame.SampleRateHz == 250_000,
+        "SDRconnect unsigned FFT decoding, scaling or metadata was incorrect.");
+    var coarse = new byte[514];
+    coarse[0] = 3;
+    decode.Invoke(source, new object[] { coarse });
+    var iq = new byte[SdrConnectIqSpectrum.DefaultFftSize * 4 + 2];
+    iq[0] = 2;
+    decode.Invoke(source, new object[] { iq });
+    Assert(received is { FftSize: SdrConnectIqSpectrum.DefaultFftSize }, "IQ did not replace the coarse spectrum.");
+    var fineStream = received!.Value.StreamId;
+    type.GetField("_lastFineSpectrumTimestamp", flags)!.SetValue(source,
+        Stopwatch.GetTimestamp() - Stopwatch.Frequency * 2);
+    decode.Invoke(source, new object[] { coarse });
+    Assert(received is { FftSize: 512 } fallback && fallback.StreamId != fineStream,
+        "Loss of IQ did not switch to a new coarse stream.");
+    var fallbackStream = received!.Value.StreamId;
+    decode.Invoke(source, new object[] { iq });
+    Assert(received is { FftSize: SdrConnectIqSpectrum.DefaultFftSize } resumed
+        && resumed.StreamId != fallbackStream, "IQ did not resume on a new stream.");
+    Console.WriteLine("SDRconnect unsigned spectrum decoding passed.");
+}
+
+static void TestSdrConnectIqSpectrum()
+{
+    foreach (var size in new[] { 8192, 16384, 32768 })
+    {
+        var processor = new SdrConnectIqSpectrum(size);
+        var reference = new byte[512];
+        Array.Fill(reference, (byte)120);
+        processor.SetReference(reference);
+        var samples = new byte[size * 4];
+        var random = new Random(42);
+        const int toneBin = 1234;
+        for (var i = 0; i < size; i++)
+        {
+            var angle = 2 * Math.PI * toneBin * i / size;
+            BinaryPrimitives.WriteInt16LittleEndian(samples.AsSpan(i * 4), (short)(10000 * Math.Cos(angle) + random.Next(-3000, 3001)));
+            BinaryPrimitives.WriteInt16LittleEndian(samples.AsSpan(i * 4 + 2), (short)(10000 * Math.Sin(angle) + random.Next(-3000, 3001)));
+        }
+        Assert(!processor.TryAppend(samples.AsSpan(0, 10000), out _), "Incomplete IQ window was accepted.");
+        Assert(processor.TryAppend(samples.AsSpan(10000), out var spectrum) && spectrum is not null,
+            "Complete IQ window did not produce a spectrum.");
+        var peak = Array.IndexOf(spectrum!, (byte)System.Linq.Enumerable.Max(spectrum!));
+        Assert(spectrum!.Length == size && peak == size / 2 + toneBin && spectrum[peak] > spectrum[peak + 100] + 30,
+            $"IQ FFT {size} did not preserve the tone frequency and resolution (peak {peak}).");
+        processor.Reset();
+        Assert(!processor.TryAppend(samples.AsSpan(0, 10000), out _), "Reset retained old IQ samples.");
+    }
+    Console.WriteLine("SDRconnect selectable IQ spectrum sizes passed.");
+}
+
+static void TestSdrConnectFftSettings()
+{
+    var path = Path.GetTempFileName();
+    try
+    {
+        var store = new SdrSpectrumSettingsStore(path);
+        foreach (var size in new[] { 8192, 16384, 32768 })
+        {
+            store.Save(new SdrSpectrumSettings { SdrConnect = new SdrConnectSettings(FftSize: size) });
+            Assert(store.Load().SdrConnect.FftSize == size, $"FFT size {size} was not persisted.");
+        }
+        File.WriteAllText(path, "{\"SdrConnect\":{}}");
+        Assert(store.Load().SdrConnect.FftSize == 32768, "Old settings did not retain the default FFT size.");
+        Assert(!SdrSpectrumSettingsStore.IsValid(new SdrSpectrumSettings
+            { SdrConnect = new SdrConnectSettings(FftSize: 4096) }), "Unsupported FFT size was accepted.");
+    }
+    finally { File.Delete(path); }
+    Console.WriteLine("SDRconnect FFT settings persistence passed.");
 }
 
 static async Task TestSdrRecovery()
@@ -64,6 +198,132 @@ static async Task TestSdrRecovery()
     var received = await frame.Task.WaitAsync(TimeSpan.FromSeconds(3));
     Assert(received.CenterFrequencyHz == 14_200_000, "Recovered SDR receiver did not deliver the frame.");
     Console.WriteLine("SDR occupied-port recovery and reception passed.");
+}
+
+static async Task TestSdrConnectHardware()
+{
+    using var service = new SdrSpectrumService();
+    using var source = new SdrConnectSpectrumSource();
+    var processed = 0;
+    var recorded = 0;
+    service.FrameReceived += _ => Interlocked.Increment(ref processed);
+    service.RecordingFrameReceived += (_, _) => Interlocked.Increment(ref recorded);
+    service.Configure(new SdrSpectrumSettings { ActiveSource = SdrDataSource.SdrConnect });
+    source.FrameReceived += frame => service.AcceptFrame(frame, SdrDataSource.SdrConnect);
+    source.Configure(new SdrConnectSettings(Enabled: true));
+    await WaitUntil(() => service.HasCurrentValidData(out _),
+        "Real SDRconnect frames did not reach the common pipeline: " + source.LastError, 30000);
+    await Task.Delay(1500);
+    Assert(source.Started && source.ActiveDevice.StartsWith("RSP", StringComparison.OrdinalIgnoreCase),
+        "A physical RSP was not started.");
+    Assert(service.TryGetCurrentPresentation(out var current, out var history) && current is not null
+        && history.Count > 1 && processed > 1 && recorded > 1,
+        "Real SDR frames did not reach presentation, detector and recording subscribers.");
+    Console.WriteLine($"SDRconnect hardware: API={source.ApiVersion}, device={source.ActiveDevice}, "
+        + $"frames={source.FrameCount}, bins={source.BinCount}, rate={source.SampleRateHz}, "
+        + $"center={source.CenterFrequencyHz}, fps={source.FrameRate:F1}, "
+        + $"presented={history.Count}, detection={processed}, recording={recorded}.");
+    foreach (var fftSize in new[] { 8192, 16384, 32768 })
+    {
+        source.Configure(new SdrConnectSettings(Enabled: true, FftSize: fftSize));
+        await WaitUntil(() => source.HasCurrentData && source.BinCount == fftSize,
+            $"SDRconnect did not resume with {fftSize} bins.", 30000);
+        Assert(service.TryGetCurrentPresentation(out var sizedFrame, out _)
+            && sizedFrame is { } currentFrame && currentFrame.FftSize == fftSize,
+            $"The common pipeline did not receive {fftSize} bins.");
+        Console.WriteLine($"IQ FFT size: {fftSize}, {source.SampleRateHz / (double)fftSize:F2} Hz/bin");
+    }
+    foreach (var band in SdrConnectBandPlan.Bands)
+    {
+        var sampleRate = band.Name switch
+        {
+            "40 m" => 250_000u,
+            "10 m" => 2_000_000u,
+            _ => 500_000u
+        };
+        source.SetSampleRate(sampleRate);
+        source.SetPanoramaCenter(band.PanoramaCenterHz);
+        source.SetVfoFrequency(band.DefaultFrequencyHz);
+        await WaitUntil(() => source.CenterFrequencyHz == band.PanoramaCenterHz
+            && source.SampleRateHz == sampleRate && source.VfoFrequencyHz == band.DefaultFrequencyHz,
+            $"SDRconnect did not confirm {band.Name} configuration.", 10000);
+        var before = source.FrameCount;
+        await Task.Delay(2000);
+        var received = source.FrameCount - before;
+        Assert(received > 0, $"No FFT frames on {band.Name}.");
+        Console.WriteLine($"{band.Name}: center={source.CenterFrequencyHz}, vfo={source.VfoFrequencyHz}, "
+            + $"rate={source.SampleRateHz}, bins={source.BinCount}, hz/bin={source.SampleRateHz / (double)source.BinCount:F2}, fps={received / 2d:F1}");
+    }
+}
+
+static async Task TestSdrConnectReconnectHardware()
+{
+    using var source = new SdrConnectSpectrumSource();
+    var disconnects = 0;
+    var armed = 0;
+    var reconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    source.StateChanged += () =>
+    {
+        if (Volatile.Read(ref armed) == 0)
+            return;
+        if (!source.IsConnected)
+            Interlocked.Increment(ref disconnects);
+        else if (Volatile.Read(ref disconnects) > 0 && source.HasCurrentData
+            && source.BinCount == SdrConnectIqSpectrum.DefaultFftSize)
+            reconnected.TrySetResult();
+    };
+    source.Configure(new SdrConnectSettings(Enabled: true));
+    await WaitUntil(() => source.HasCurrentData && source.BinCount == SdrConnectIqSpectrum.DefaultFftSize,
+        "Initial high-resolution hardware data unavailable.", 30000);
+    var process = (Process?)typeof(SdrConnectSpectrumSource)
+        .GetField("_ownedProcess", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+        .GetValue(source);
+    Assert(process is not null, "Test requires an SDRconnect process started by this source.");
+    Volatile.Write(ref armed, 1);
+    Console.WriteLine($"READY_PID={process!.Id}");
+    Console.Out.Flush();
+    await reconnected.Task.WaitAsync(TimeSpan.FromSeconds(45));
+    Assert(source.FrameCount > 0 && source.Started && source.BinCount == SdrConnectIqSpectrum.DefaultFftSize,
+        "High-resolution SDR data did not resume after restart.");
+    Console.WriteLine($"RECONNECTED device={source.ActiveDevice} frames={source.FrameCount} bins={source.BinCount}");
+}
+
+static async Task TestSdrConnectIqHardware()
+{
+    using var source = new SdrConnectSpectrumSource();
+    source.SetSampleRate(250_000);
+    source.SetPanoramaCenter(7_110_700);
+    source.SetVfoFrequency(7_100_000);
+    source.Configure(new SdrConnectSettings(Enabled: true));
+    await WaitUntil(() => source.HasCurrentData, "Initial hardware data unavailable.", 30000);
+    using var socket = new ClientWebSocket();
+    await socket.ConnectAsync(new Uri("ws://127.0.0.1:5454"), CancellationToken.None);
+    await socket.SendAsync(Encoding.UTF8.GetBytes("{\"event_type\":\"iq_stream_enable\",\"value\":\"true\"}"),
+        WebSocketMessageType.Text, true, CancellationToken.None);
+    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(7));
+    var buffer = new byte[1024 * 1024];
+    long bytes = 0;
+    var messages = 0;
+    var stopwatch = Stopwatch.StartNew();
+    while (stopwatch.Elapsed < TimeSpan.FromSeconds(5))
+    {
+        var length = 0;
+        WebSocketReceiveResult result;
+        do
+        {
+            result = await socket.ReceiveAsync(new ArraySegment<byte>(buffer, length, buffer.Length - length), timeout.Token);
+            length += result.Count;
+        } while (!result.EndOfMessage && length < buffer.Length);
+        if (result.MessageType == WebSocketMessageType.Binary && length >= 2
+            && BinaryPrimitives.ReadUInt16LittleEndian(buffer) == 2)
+        {
+            bytes += length - 2;
+            messages++;
+        }
+    }
+    Console.WriteLine($"IQ hardware: sampleRate={source.SampleRateHz}, center={source.CenterFrequencyHz}, "
+        + $"messages={messages}, bytes={bytes}, complexSamplesPerSecond={bytes / 4d / stopwatch.Elapsed.TotalSeconds:F0}");
+    Assert(bytes > 0, "SDRconnect did not supply IQ data.");
 }
 
 static async Task TestLog4OmRecovery()

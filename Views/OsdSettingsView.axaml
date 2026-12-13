@@ -12,6 +12,8 @@
                       IsChecked="{Binding TuningSpectrumEnabled, Mode=TwoWay}" />
             <CheckBox x:Name="HamBandPanoramaEnabledCheckBox" Content="{DynamicResource HamBandPanoramaEnabled}"
                       IsChecked="{Binding HamBandPanoramaEnabled, Mode=TwoWay}" />
+            <CheckBox Content="{DynamicResource BandSelectionOsdVisible}"
+                      IsChecked="{Binding BandSelectionOsdVisible, Mode=TwoWay}" />
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                 <TextBlock Text="{DynamicResource TuningOsdDuration}" VerticalAlignment="Center" TextWrapping="Wrap" />
                 <NumericUpDown Grid.Column="1" Minimum="1" Maximum="60" Increment="1"

@@ -7,6 +7,10 @@
   <ItemGroup>
     <Compile Include="..\..\Services\Log4OmAdifReceiver.cs" Link="Log4OmAdifReceiver.cs" />
     <Compile Include="..\..\Services\SdrSpectrumService.cs" Link="SdrSpectrumService.cs" />
+    <Compile Include="..\..\Services\SdrConnectSpectrumSource.cs" Link="SdrConnectSpectrumSource.cs" />
+    <Compile Include="..\..\Services\SdrConnectIqSpectrum.cs" Link="SdrConnectIqSpectrum.cs" />
+    <Compile Include="..\..\Services\ComplexFft.cs" Link="ComplexFft.cs" />
+    <Compile Include="..\..\Services\SdrConnectBandPlan.cs" Link="SdrConnectBandPlan.cs" />
     <Compile Include="..\..\Services\FtxSpectrumProtocol.cs" Link="FtxSpectrumProtocol.cs" />
     <Compile Include="..\..\Services\SdrWaterfallLevels.cs" Link="SdrWaterfallLevels.cs" />
     <Compile Include="..\..\Services\SdrTimingDiagnostics.cs" Link="SdrTimingDiagnostics.cs" />

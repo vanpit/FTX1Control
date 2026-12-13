@@ -102,7 +102,9 @@ internal sealed class SdrSpectrumSettingsStore
     }
 
     public static bool IsValid(SdrSpectrumSettings settings) =>
-        settings.Port is > 0 and <= 65535
+        settings.SdrConnect is not null
+        && settings.SdrConnect.FftSize is 8192 or 16384 or 32768
+        && settings.Port is > 0 and <= 65535
         && settings.DataTimeoutMilliseconds is >= 500 and <= 5000
         && settings.ViewWidthHz is 4000 or 6000 or 8000 or 10000 or 12000 or 16000 or 20000 or 24000 or 32000 or 48000
         && settings.WaterfallHeight is >= 60 and <= 240
@@ -172,10 +174,13 @@ internal sealed class SdrSpectrumService : IDisposable
         bool resetDataAvailability;
         lock (_gate)
         {
-            resetDataAvailability = settings.Enabled && (!_settings.Enabled
+            resetDataAvailability = (settings.Enabled || settings.ActiveSource == SdrDataSource.SdrConnect)
+                && (!_settings.Enabled && _settings.ActiveSource != SdrDataSource.SdrConnect
+                || _settings.ActiveSource != settings.ActiveSource
                 || _settings.ListenAddress != settings.ListenAddress
                 || _settings.Port != settings.Port);
             if (_settings.Enabled == settings.Enabled
+                && _settings.ActiveSource == settings.ActiveSource
                 && _settings.ListenAddress == settings.ListenAddress
                 && _settings.Port == settings.Port
                 && _settings.DataTimeoutMilliseconds == settings.DataTimeoutMilliseconds)
@@ -185,6 +190,14 @@ internal sealed class SdrSpectrumService : IDisposable
                 return;
             }
             _settings = settings;
+            if (resetDataAvailability || (!settings.Enabled && settings.ActiveSource != SdrDataSource.SdrConnect))
+            {
+                LastValidFrame = null;
+                _lastValidTimestamp = 0;
+                _streamId = 0;
+                _history.Clear();
+                _historySnapshot = [];
+            }
         }
         StopReceiver();
         if (resetDataAvailability)
@@ -268,56 +281,8 @@ internal sealed class SdrSpectrumService : IDisposable
                         };
                         SdrTimingDiagnostics.Received(frame);
                     }
-                    if (!frame.FrequencyTrusted)
-                    {
-                        Trace.TraceInformation(
-                            $"SDR frame ignored: sequence={frame.SequenceNumber}; stream={frame.StreamId}; reason=frequency-untrusted");
-                        lock (_gate)
-                        {
-                            if (cancellation.IsCancellationRequested)
-                                break;
-                            PublishRecordingFrame(frame);
-                            if (!_isTransmitting)
-                                PublishDetectionFrame(frame);
-                        }
-                        continue;
-                    }
-
-                    lock (_gate)
-                    {
-                        if (cancellation.IsCancellationRequested)
-                            break;
-                        PublishRecordingFrame(frame);
-                        _dataAvailabilityTimestamp = Stopwatch.GetTimestamp();
-                        if (_streamId != 0 && _streamId != frame.StreamId)
-                        {
-                            _history.Clear();
-                            _historySnapshot = [];
-                        }
-                        _streamId = frame.StreamId;
-                        if (_isTransmitting && _settings.FreezeDuringTx)
-                        {
-                            // Preserve the last RX history and do not update levels during TX.
-                        }
-                        else
-                        {
-                            LastValidFrame = frame;
-                            _lastValidTimestamp = Stopwatch.GetTimestamp();
-                            _history.AddLast(frame);
-                            var maxFrames = Math.Max(50, Math.Min(512,
-                                (int)(_settings.HistorySeconds * _settings.MaxFps)));
-                            while (_history.Count > maxFrames)
-                                _history.RemoveFirst();
-                            _historySnapshot = [.. _history];
-                            if (SdrTimingDiagnostics.Enabled)
-                                SdrTimingDiagnostics.Stored(frame);
-                        }
-                        if (!_isTransmitting)
-                            PublishDetectionFrame(frame);
-                    }
-                    if (!_isTransmitting || !_settings.FreezeDuringTx)
-                        _levels.Observe(frame);
-                    StateChanged?.Invoke();
+                    if (!cancellation.IsCancellationRequested)
+                        AcceptFrame(frame, SdrDataSource.SdRuno);
                 }
 
             }
@@ -372,6 +337,65 @@ internal sealed class SdrSpectrumService : IDisposable
             try { await Task.Delay(TimeSpan.FromSeconds(3), cancellation).ConfigureAwait(false); }
             catch (OperationCanceledException) { return; }
         }
+    }
+
+    internal void InvalidateExternalFrames()
+    {
+        lock (_gate)
+        {
+            if (_settings.ActiveSource != SdrDataSource.SdrConnect)
+                return;
+            LastValidFrame = null;
+            _lastValidTimestamp = 0;
+            _history.Clear();
+            _historySnapshot = [];
+            _dataAvailabilityTimestamp = Stopwatch.GetTimestamp();
+        }
+        StateChanged?.Invoke();
+    }
+
+    internal void AcceptFrame(FtxSpectrumFrame frame, SdrDataSource source)
+    {
+        var updateLevels = false;
+        lock (_gate)
+        {
+            if (_disposed || (source == SdrDataSource.SdRuno
+                    ? !_settings.Enabled || _settings.ActiveSource == SdrDataSource.SdrConnect
+                    : source != SdrDataSource.SdrConnect || _settings.ActiveSource != source))
+                return;
+            PublishRecordingFrame(frame);
+            if (!frame.FrequencyTrusted)
+            {
+                if (!_isTransmitting)
+                    PublishDetectionFrame(frame);
+                return;
+            }
+            _dataAvailabilityTimestamp = Stopwatch.GetTimestamp();
+            if (_streamId != 0 && _streamId != frame.StreamId)
+            {
+                _history.Clear();
+                _historySnapshot = [];
+            }
+            _streamId = frame.StreamId;
+            if (!_isTransmitting || !_settings.FreezeDuringTx)
+            {
+                LastValidFrame = frame;
+                _lastValidTimestamp = Stopwatch.GetTimestamp();
+                _history.AddLast(frame);
+                var maxFrames = Math.Max(50, Math.Min(512, _settings.HistorySeconds * _settings.MaxFps));
+                while (_history.Count > maxFrames)
+                    _history.RemoveFirst();
+                _historySnapshot = [.. _history];
+                if (SdrTimingDiagnostics.Enabled)
+                    SdrTimingDiagnostics.Stored(frame);
+                updateLevels = true;
+            }
+            if (!_isTransmitting)
+                PublishDetectionFrame(frame);
+        }
+        if (updateLevels)
+            _levels.Observe(frame);
+        StateChanged?.Invoke();
     }
 
     private void PublishDetectionFrame(FtxSpectrumFrame frame)

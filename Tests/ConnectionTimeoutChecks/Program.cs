@@ -60,6 +60,126 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+if (args.Contains("--sdrconnect-ui-hardware"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    using var connection = new CancellationTokenSource();
+    var type = typeof(MainViewModel);
+    type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
+    var state = type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
+    state.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!
+        .Invoke(state, new object?[] { connection, false, 0, 7_100_000, 7_100_000, '1', '1' });
+    state.GetType().GetMethod("ConfirmSplitForConnection", PrivateInstance)!.Invoke(state, new object[] { connection, false });
+    state.GetType().GetProperty("TransmitVfo", PrivateInstance)!.SetValue(state, 0);
+    type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+    type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '1');
+    model.IsConnected = true;
+    model.HamBandPanoramaEnabled = true;
+    model.BandSelectionOsdVisible = true;
+    model.SdrSsbDetectionEnabled = true;
+    model.SdrConnectEnabled = true;
+    model.SdrConnectFftSizeIndex = 0;
+    model.SdrDataTimeoutMilliseconds = 5000;
+    var serviceType = type.Assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+    var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+    Assert(model.ActiveSdrBand == "40 m", "The active receive band was not initialized.");
+    serviceType.GetField("_shortcutHoldActive", PrivateInstance)!.SetValue(service, true);
+    serviceType.GetMethod("Show", PrivateInstance)!.Invoke(service, new[]
+    {
+        CreateOsdContent(type, "Strojenie", "7.100 000", "MHz", 1,
+            isTuning: true, frequencyHz: 7_100_000, modeCode: '1')
+    });
+    var watch = Stopwatch.StartNew();
+    var dispatcher = new DispatcherFrame();
+    var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+    var ready = false;
+    var testedFftSizes = 0;
+    var fftSizes = new[] { 8192, 16384, 32768 };
+    long analysesAtReady = 0;
+    var detector = serviceType.GetField("_ssbDetector", PrivateInstance)!.GetValue(service)!;
+    var analysesField = detector.GetType().GetField("_baseAnalyses", PrivateInstance)!;
+    timer.Tick += (_, _) =>
+    {
+        var panorama = (Window?)serviceType.GetField("_panoramaWindow", PrivateInstance)!.GetValue(service);
+        var rfVisible = (bool)serviceType.GetField("_rfSpectrumVisible", PrivateInstance)!.GetValue(service)!;
+        var panoramaControl = panorama?.GetType().GetField("_panorama", PrivateInstance)!.GetValue(panorama);
+        var panoramaFrame = panoramaControl?.GetType().GetField("_frame", PrivateInstance)!.GetValue(panoramaControl);
+        var panoramaFrequency = panoramaControl?.GetType().GetField("_frequency", PrivateInstance)!.GetValue(panoramaControl);
+        var bands = (Window?)serviceType.GetField("_bandSelectionWindow", PrivateInstance)!.GetValue(service);
+        var spectrumSource = serviceType.GetField("_sdrConnect", PrivateInstance)!.GetValue(service)!;
+        var bins = (int)spectrumSource.GetType().GetProperty("BinCount")!.GetValue(spectrumSource)!;
+        if (testedFftSizes < fftSizes.Length && bins == fftSizes[testedFftSizes])
+        {
+            Console.WriteLine($"UI_HARDWARE_FFT size={bins}");
+            testedFftSizes++;
+            if (testedFftSizes < fftSizes.Length)
+                model.SdrConnectFftSizeIndex = testedFftSizes;
+        }
+        if (!ready && panorama?.IsVisible == true && rfVisible && panoramaFrame is not null
+            && panoramaFrequency is long frequency && frequency == 7_100_000 && bands?.IsVisible == true
+            && testedFftSizes == fftSizes.Length && bins == 32768)
+        {
+            ready = true;
+            analysesAtReady = (long)analysesField.GetValue(detector)!;
+            Console.WriteLine("READY_HARDWARE_WATERFALLS simulated_radio=7100000 SDR=RSPdx-R2 bins=32768");
+            Console.Out.Flush();
+            watch.Restart();
+        }
+        if ((ready && watch.Elapsed > TimeSpan.FromSeconds(20))
+            || (!ready && watch.Elapsed > TimeSpan.FromSeconds(35)))
+        {
+            timer.Stop();
+            dispatcher.Continue = false;
+        }
+    };
+    timer.Start();
+    Dispatcher.UIThread.PushFrame(dispatcher);
+    var analysesAfter = (long)analysesField.GetValue(detector)!;
+    if (!ready)
+    {
+        var spectrum = serviceType.GetField("_sdr", PrivateInstance)!.GetValue(service)!;
+        var source = serviceType.GetField("_sdrConnect", PrivateInstance)!.GetValue(service)!;
+        Console.WriteLine($"UI diagnostic: modelConnected={model.IsConnected}; sourceEnabled={model.SdrConnectEnabled}; "
+            + $"receive={type.GetMethod("GetReceiveFrequencyHz", PrivateInstance)!.Invoke(model, null)}; "
+            + $"status={model.SdrConnectStatus}; lastFrame={spectrum.GetType().GetProperty("LastValidFrame")!.GetValue(spectrum)}; "
+            + $"frames={source.GetType().GetProperty("FrameCount")!.GetValue(source)}; "
+            + $"window={serviceType.GetField("_window", PrivateInstance)!.GetValue(service)}; "
+            + $"rfVisible={serviceType.GetField("_rfSpectrumVisible", PrivateInstance)!.GetValue(service)}; "
+            + $"panorama={serviceType.GetField("_panoramaWindow", PrivateInstance)!.GetValue(service)}");
+    }
+    ((IDisposable)service).Dispose();
+    model.Dispose();
+    Assert(ready, "Both waterfall windows were not shown with live SDRconnect data.");
+    Assert(analysesAfter > analysesAtReady, "SSB worker did not analyze live high-resolution SDR frames.");
+    Console.WriteLine($"Live SSB worker analyses after high-resolution data: {analysesAfter - analysesAtReady}.");
+    Console.WriteLine("Live SDRconnect waterfall presentation check passed.");
+    return;
+}
+
+if (args.Contains("--sdrconnect-ui-fft-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var view = new SdrSettingsView { DataContext = model };
+    var window = new Window { Content = view, Width = 900, Height = 700 };
+    window.Show();
+    Dispatcher.UIThread.RunJobs();
+    var selector = view.FindControl<ComboBox>("SdrConnectFftSizeInput")!;
+    Assert(selector.SelectedIndex == 2 && model.SdrConnectFftSize == 32768,
+        "Default SDRconnect FFT size was not selected.");
+    foreach (var (index, size) in new[] { (0, 8192), (1, 16384), (2, 32768) })
+    {
+        selector.SelectedIndex = index;
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.SdrConnectFftSize == size, $"FFT selector did not choose {size}.");
+    }
+    window.Close();
+    model.Dispose();
+    Console.WriteLine("SDRconnect FFT size selector bindings passed.");
+    return;
+}
+
 if (args.Contains("--osd-waterfall-speed-only"))
 {
     var assembly = typeof(MainViewModel).Assembly;

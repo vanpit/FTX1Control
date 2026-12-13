@@ -282,7 +282,7 @@ internal sealed class SystemTrayController : IDisposable
         SetStatus(3, "Stream Deck / API", apiStatus.Text, apiStatus.Indicator);
 
         var sdrStatus = _osd.GetSdrDataStatus();
-        var sdrPresentation = GetSdrPresentation(_model.SdrSpectrumEnabled, sdrStatus,
+        var sdrPresentation = GetSdrPresentation(_model.IsAnySdrEnabled, sdrStatus,
             _model.SdrDataTimeoutMilliseconds);
         SetStatus(4, "Dane SDR", sdrPresentation.Text, sdrPresentation.Indicator);
         ScheduleSdrRefresh(sdrStatus);

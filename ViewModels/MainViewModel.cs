@@ -272,6 +272,8 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private bool _sdrConnectEnabled;
 
+    public bool IsAnySdrEnabled => SdrSpectrumEnabled || SdrConnectEnabled;
+
     [ObservableProperty]
     private string _sdrConnectExecutablePath = @"C:\Program Files\SDRplay\SDRconnect\SDRconnect_headless.exe";
 
@@ -291,6 +293,19 @@ public partial class MainViewModel : ViewModelBase
     private bool _sdrConnectAutoReconnect = true;
 
     [ObservableProperty]
+    private int _sdrConnectFftSize = SdrConnectIqSpectrum.DefaultFftSize;
+
+    public int SdrConnectFftSizeIndex
+    {
+        get => SdrConnectFftSize switch { 8192 => 0, 16384 => 1, _ => 2 };
+        set
+        {
+            if (value is >= 0 and <= 2)
+                SdrConnectFftSize = value switch { 0 => 8192, 1 => 16384, _ => 32768 };
+        }
+    }
+
+    [ObservableProperty]
     private string _sdrConnectStatus = "Nieaktywne";
 
     [ObservableProperty]
@@ -298,6 +313,8 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _bandSelectionOsdVisible = true;
+    private readonly Dictionary<string, int> _bandLastFrequencies = new();
+    private string? _lastObservedBand;
 
     [ObservableProperty]
     private string _sdrListenAddress = "127.0.0.1";
@@ -2033,6 +2050,11 @@ public partial class MainViewModel : ViewModelBase
             _disableEncoderTuningForDataU = _encoderTuningSettings.DisableEncoderTuningForDataU;
             _encoderOsdEnabled = _encoderTuningSettings.EncoderOsdEnabled;
             _hamBandPanoramaEnabled = _encoderTuningSettings.HamBandPanoramaEnabled;
+            _bandSelectionOsdVisible = _encoderTuningSettings.BandSelectionOsdVisible;
+            if (_encoderTuningSettings.BandLastFrequencies is { } savedBandFrequencies)
+                foreach (var item in savedBandFrequencies)
+                    if (SdrConnectBandPlan.Find(item.Value) is { } band && band.Name == item.Key)
+                        _bandLastFrequencies[item.Key] = item.Value;
             _tuningSpectrumEnabled = _encoderTuningSettings.TuningSpectrumEnabled;
             _ssbDetectionListEnabled = _encoderTuningSettings.SsbDetectionListEnabled;
             _ssbDetectionOsdSortOrderIndex = (int)_encoderTuningSettings.SsbDetectionOsdSortOrder;
@@ -2078,6 +2100,7 @@ public partial class MainViewModel : ViewModelBase
             _sdrConnectAutoStart = _sdrSpectrumSettings.SdrConnect.AutoStart;
             _sdrConnectStopOnExit = _sdrSpectrumSettings.SdrConnect.StopOnExit;
             _sdrConnectAutoReconnect = _sdrSpectrumSettings.SdrConnect.AutoReconnect;
+            _sdrConnectFftSize = _sdrSpectrumSettings.SdrConnect.FftSize;
             _sdrSsbDetectionEnabled = _sdrSpectrumSettings.SsbDetectionEnabled;
             _sdrSsbAdjacentEmissionDetectionEnabled = _sdrSpectrumSettings.SsbAdjacentEmissionDetectionEnabled;
             _sdrSsbContinuousNarrowbandRejection = _sdrSpectrumSettings.SsbContinuousNarrowbandRejection;
@@ -2504,6 +2527,13 @@ public partial class MainViewModel : ViewModelBase
         SaveTuningSpectrumSettings(settings);
     }
 
+    partial void OnBandSelectionOsdVisibleChanged(bool value)
+    {
+        var settings = _encoderTuningSettings with { BandSelectionOsdVisible = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
     partial void OnSsbDetectionListEnabledChanged(bool value)
     {
         var settings = _encoderTuningSettings with { SsbDetectionListEnabled = value };
@@ -2674,12 +2704,14 @@ public partial class MainViewModel : ViewModelBase
     {
         if (value)
             SdrConnectEnabled = false;
+        OnPropertyChanged(nameof(IsAnySdrEnabled));
         SaveSdrSpectrumSettings();
     }
     partial void OnSdrConnectEnabledChanged(bool value)
     {
         if (value)
             SdrSpectrumEnabled = false;
+        OnPropertyChanged(nameof(IsAnySdrEnabled));
         SaveSdrSpectrumSettings();
     }
     partial void OnSdrConnectExecutablePathChanged(string value) => SaveSdrSpectrumSettings();
@@ -2688,6 +2720,11 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSdrConnectAutoStartChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrConnectStopOnExitChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrConnectAutoReconnectChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectFftSizeChanged(int value)
+    {
+        OnPropertyChanged(nameof(SdrConnectFftSizeIndex));
+        SaveSdrSpectrumSettings();
+    }
     partial void OnSdrListenAddressChanged(string value) => SaveSdrSpectrumSettings();
     partial void OnSdrUdpPortChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrDataTimeoutMillisecondsChanged(int value)
@@ -3112,7 +3149,8 @@ public partial class MainViewModel : ViewModelBase
                 SdrConnectPort,
                 SdrConnectAutoStart,
                 SdrConnectStopOnExit,
-                SdrConnectAutoReconnect),
+                SdrConnectAutoReconnect,
+                FftSize: SdrConnectFftSize),
             SsbDetectionEnabled = SdrSsbDetectionEnabled,
             SsbAdjacentEmissionDetectionEnabled = SdrSsbAdjacentEmissionDetectionEnabled,
             SsbContinuousNarrowbandRejection = SdrSsbContinuousNarrowbandRejection,
@@ -7687,21 +7725,40 @@ public partial class MainViewModel : ViewModelBase
 
     public Task SelectSdrBandAsync(string bandName)
     {
-        if (IsTransmitting)
-            return Task.CompletedTask;
+        if (IsTransmitting || !IsConnected || GetReceiveVfo() is not int vfo)
+            return Task.FromException(new InvalidOperationException("Radio nie jest gotowe do zmiany pasma."));
         var band = SdrConnectBandPlan.Find(bandName);
         if (band is not { } selected)
-            return Task.CompletedTask;
-        ActiveSdrBand = selected.Name;
-        var vfo = TransmitVfo is 1 ? 1 : 0;
+            return Task.FromException(new ArgumentOutOfRangeException(nameof(bandName)));
+        ObserveBandFrequency();
+        var frequency = _bandLastFrequencies.GetValueOrDefault(selected.Name, (int)selected.DefaultFrequencyHz);
         var mode = selected.DefaultMode == SdrConnectMode.Lsb ? '1' : '2';
-        return QueueFrequencyChange(vfo, (int)selected.DefaultFrequencyHz, modeCode: mode);
+        return QueueFrequencyChange(vfo, frequency, modeCode: mode);
+    }
+
+    internal void ObserveBandFrequency()
+    {
+        var frequency = GetReceiveFrequencyHz();
+        var band = frequency is long value ? SdrConnectBandPlan.Find(value) : null;
+        if (_lastObservedBand != band?.Name && _lastObservedBand is not null)
+            SaveBandFrequencies();
+        _lastObservedBand = band?.Name;
+        ActiveSdrBand = band?.Name ?? "";
+        if (band is { } current && frequency is long hz)
+            _bandLastFrequencies[current.Name] = (int)hz;
+    }
+
+    private void SaveBandFrequencies()
+    {
+        var settings = _encoderTuningSettings with { BandLastFrequencies = new Dictionary<string, int>(_bandLastFrequencies) };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
     }
 
     internal bool TryTuneSsbDetectionFrequency(long frequencyHz, char modeCode)
     {
         if (frequencyHz is < 0 or > 999_999_999 || modeCode is not ('1' or '2')
-            || IsTransmitting || !SdrSpectrumEnabled || !SdrSsbDetectionEnabled
+            || IsTransmitting || !IsAnySdrEnabled || !SdrSsbDetectionEnabled
             || GetReceiveModeCode() != modeCode || TransmitVfo is not int vfo
             || !CanTuneEncoderVfo(vfo))
             return false;
@@ -8920,7 +8977,7 @@ public partial class MainViewModel : ViewModelBase
 
     private Task? OnSsbSeekMotion(int steps)
     {
-        if (steps == 0 || IsTransmitting || !SdrSsbDetectionEnabled || !SdrSpectrumEnabled
+        if (steps == 0 || IsTransmitting || !SdrSsbDetectionEnabled || !IsAnySdrEnabled
             || _ssbSeekResolver is null || TransmitVfo is not int vfo
             || !CanTuneEncoderVfo(vfo))
             return null;
@@ -11260,6 +11317,8 @@ public partial class MainViewModel : ViewModelBase
 
     public void Dispose()
     {
+        if (_bandLastFrequencies.Count > 0)
+            SaveBandFrequencies();
         _isDisposed = true;
         StopAutomaticConnection();
         _connectCancellation?.Cancel();
