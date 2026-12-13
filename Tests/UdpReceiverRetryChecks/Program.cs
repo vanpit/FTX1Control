@@ -13,6 +13,11 @@ using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Services;
 
+if (args.Length == 1 && args[0] == "--sdruno-hardware")
+{
+    await TestSdRunoHardware();
+    return;
+}
 if (args.Length == 1 && args[0] == "--sdrconnect-benchmark-hardware")
 {
     await TestSdrConnectBenchmarkHardware();
@@ -370,6 +375,27 @@ static async Task TestSdrRecovery()
     Console.WriteLine("SDR occupied-port recovery and reception passed.");
 }
 
+static async Task TestSdRunoHardware()
+{
+    using var service = new SdrSpectrumService();
+    var processed = 0;
+    var recorded = 0;
+    service.FrameReceived += _ => Interlocked.Increment(ref processed);
+    service.RecordingFrameReceived += (_, _) => Interlocked.Increment(ref recorded);
+    service.Configure(new SdrSpectrumSettings(Enabled: true, Port: 49160)
+    {
+        ActiveSource = SdrDataSource.SdRuno
+    });
+    await WaitUntil(() => service.HasCurrentValidData(out _) && Volatile.Read(ref processed) > 10,
+        "No valid SDRuno frames reached the common SDR pipeline.", 15000);
+    Assert(service.TryGetCurrentPresentation(out var frame, out var history) && frame is not null
+        && history.Count > 1 && Volatile.Read(ref recorded) > 10,
+        "SDRuno frames did not reach presentation, detection and recording subscribers.");
+    Console.WriteLine($"SDRuno hardware: center={frame!.Value.CenterFrequencyHz}, "
+        + $"rate={frame.Value.SampleRateHz}, bins={frame.Value.FftSize}, "
+        + $"presented={history.Count}, detection={processed}, recording={recorded}.");
+}
+
 static async Task TestSdrConnectHardware()
 {
     using var service = new SdrSpectrumService();
@@ -434,6 +460,25 @@ static async Task TestSdrConnectHardware()
         Console.WriteLine($"{band.Name}: center={source.CenterFrequencyHz}, vfo={source.VfoFrequencyHz}, "
             + $"rate={source.SampleRateHz}, bins={source.BinCount}, hz/bin={source.SampleRateHz / (double)source.BinCount:F2}, fps={received / 2d:F1}");
     }
+    Assert(service.TryGetCurrentPresentation(out var previousFrame, out _) && previousFrame is not null,
+        "No previous frame available before high-rate reconfiguration.");
+    var previousStream = previousFrame!.Value.StreamId;
+    source.Configure(new SdrConnectSettings(Enabled: false, FftSize: 32768, FftFramesPerSecond: 60));
+    await WaitUntil(() => !source.IsConnected, "SDRconnect did not disconnect before the high-rate test.", 10000);
+    source.Configure(new SdrConnectSettings(Enabled: true, FftSize: 32768, FftFramesPerSecond: 60));
+    await WaitUntil(() => source.IsConnected && source.HasCurrentData && source.SampleRateHz == 2_000_000
+        && source.BinCount == 32768 && source.IqSamplesPerSecond > 1_500_000
+        && service.TryGetCurrentPresentation(out var freshFrame, out _)
+        && freshFrame is { } currentFrame && currentFrame.StreamId != previousStream,
+        "SDRconnect did not resume high-rate IQ FFT after reconfiguration.", 30000);
+    var beforeHighRate = source.FrameCount;
+    await Task.Delay(3000);
+    var highRateFps = (source.FrameCount - beforeHighRate) / 3d;
+    Assert(source.BinCount == 32768 && source.IqSamplesPerSecond > 1_500_000 && highRateFps >= 30,
+        $"High-rate IQ FFT was not sustained: {highRateFps:F1} fps, {source.IqSamplesPerSecond:F0} samples/s, {source.BinCount} bins.");
+    Console.WriteLine($"High-rate IQ: target=60 fps, published={highRateFps:F1} fps, "
+        + $"packets={source.IqPacketsPerSecond:F1}/s, samples={source.IqSamplesPerSecond:F0}/s, "
+        + $"fft={source.FftCalculationsPerSecond:F1}/s, bins={source.BinCount}, skipped={source.SkippedFftWindows}.");
 }
 
 static async Task TestSdrConnectBenchmarkHardware()

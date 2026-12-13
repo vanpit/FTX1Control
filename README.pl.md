@@ -11,10 +11,8 @@ BlackPillEncoder i wtyczki Stream Deck. Znakomita większość funkcji jest
 dostępna za pomocą tych rozszerzeń, które uzupełniają komputerowy panel
 sterowania.
 
-Aplikacja jest również tworzona z myślą o odbiorniku SDRplay i programie SDRuno.
-Nie integruje się z nimi bezpośrednio, ale część interfejsu użytkownika i
-poleceń sterowania radiem zaprojektowano z myślą o współpracy z SDRuno przez
-OmniRig.
+Aplikacja obsługuje dane widma z SDRUno FTX1SpectrumBridge albo SDRconnect
+Headless. Sterowanie radiem może również współpracować z SDRuno przez OmniRig.
 
 > **Prace w toku:** Projekt jest aktywnie rozwijany. Funkcje i sposób działania
 > mogą się zmieniać.
@@ -282,7 +280,7 @@ FFT. Znacznik śledzi potwierdzone przez radio aktywne VFO odbiorcze i znika poz
 braku aktualnych danych ramka jest ukrywana; po TX panorama czeka na
 nową ramkę RX. Granice pasm są orientacyjne i nie potwierdzają lokalnych
 uprawnień do nadawania.
-Szybkości obu wodospadów można niezależnie ustawić w **Ustawienia → OSD**
+Dla SDRuno szybkości obu wodospadów można niezależnie ustawić w **Ustawienia → OSD**
 (1–40 linii/s, domyślnie 20 dla panoramy i 40 dla strojenia). Linia agreguje
 maksimum odebranych ramek FFT. Rzeczywista szybkość nie przekroczy częstotliwości
 ramek SDR: FTX1SpectrumBridge domyślnie wysyła 25 klatek/s, a jego interfejs
@@ -297,6 +295,40 @@ Powrót z OSD regulacji parametru przywraca wysokość ramki strojenia (244 DIP
 lub 384 DIP z waterfall RF); aktualizacje SDR nie zmieniają wysokości małej ramki (116 DIP).
 Opcje połączenia SDR, wodospadu i diagnostyki znajdują się na osobnej stronie
 **Ustawienia → Integracja z SDR → SDRUno FTX1SpectrumBridge**.
+Alternatywnym, wzajemnie wykluczającym się źródłem jest **SDRconnect Headless**
+w **Ustawienia → Integracja z SDR**. Domyślna ścieżka to
+`C:\Program Files\SDRplay\SDRconnect\SDRconnect_headless.exe`, a adres
+WebSocket to `127.0.0.1:5454`. Aplikacja może uruchomić usługę i ponownie się
+połączyć, wybrać fizyczny odbiornik RSP oraz uruchomić odbiór i widmo. Przy
+kilku fizycznych odbiornikach nie wybiera jednego losowo. Stan gotowości
+odzwierciedla odbiór aktualnych, prawidłowych danych, nie samo połączenie.
+
+FFT z danych IQ ma rozmiar 8192, 16384 lub 32768 binów (domyślnie 32768)
+oraz niezależny limit 15, 25, 30, 40, 50 (domyślnie) lub 60 FPS. Ograniczony
+bufor umożliwia obliczenie wielu okien z jednego pakietu IQ; każde okno
+przesuwa się o nowe próbki. FPS jest wartością docelową, bez gwarancji i bez
+powielania ramek. Gdy IQ jest niedostępne, używane jest 512-binowe widmo API.
+Przy 32768 binach rozdzielczość wynosi nominalnie około 7,6 Hz/bin dla
+250 kS/s i 61 Hz/bin dla 2 MS/s. Metadane częstotliwości i próbkowania
+pochodzą z właściwości SDRconnect, a kalibracja bezwzględnego poziomu i
+klasyfikacja rzeczywistych emisji SSB wymagają niezależnej weryfikacji.
+
+SDRconnect ma osobne prędkości obu wodospadów 1–60 linii/s oraz automatyczną
+kalibrację opartą na 20. percentylu szumu, wygładzaną przez około 7 sekund.
+Adaptacja jest wstrzymywana podczas TX i braku danych, a po zmianie pasma,
+próbkowania lub FFT inicjowana ponownie. Dostępne są korekcja jasności w dB,
+zakres dynamiczny (domyślnie 60 dB), gamma i przywracanie domyślnych wartości.
+Przy wyłączonej automatyce stały poziom odniesienia szumu wynosi −120 dB.
+Oba wodospady i FPGA używają wspólnej kalibracji, a zapisane wcześniej linie
+nie zmieniają kolorów. Surowe FFT dla detektora, diagnostyki i nagrań nie są
+modyfikowane. Ustawienia i zachowanie wodospadów SDRuno pozostają niezależne.
+
+Diagnostyka pokazuje urządzenie, zakres, rozdzielczość, aktualność i odrzucone
+ramki, szum i poziom czerni, tempo IQ, FFT, publikacji i obu wodospadów, czas
+FFT i renderowania, pominięte okna oraz szacowane opóźnienia bufora i UI.
+Szacowane opóźnienie IQ–FFT nie obejmuje opóźnień odbiornika i serwera.
+Opcjonalna ramka wyboru pasma w **Ustawienia → OSD** oferuje 80, 40, 20, 15
+i 10 m.
 Opcjonalne, domyślnie wyłączone wykrywanie transmisji SSB dodaje na wodospadzie
 przerywane bursztynowe znaczniki hipotetycznych nośnych. W tej samej sekcji można
 ustawić czułość, agregację czasową (medianę, P70/P75/P80/P90 lub średnią mocy

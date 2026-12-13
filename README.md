@@ -11,9 +11,8 @@ BlackPillEncoder, and Stream Deck plugin projects. The vast majority of its
 functions are accessible through these extensions, complementing the desktop
 control panel.
 
-The application is also designed with an SDRplay receiver and SDRuno in mind.
-It does not integrate with them directly, but parts of the user interface and
-radio control commands are intended to work alongside SDRuno via OmniRig.
+The application supports spectrum data from SDRUno FTX1SpectrumBridge or
+SDRconnect Headless. Radio control can also work alongside SDRuno via OmniRig.
 
 > **Work in progress:** This project is under active development. Features and
 > behavior may change.
@@ -322,7 +321,7 @@ follows the radio-confirmed active receive VFO and is omitted outside that inter
 The panorama hides when SDR data is unavailable or stale; after TX it
 waits for a fresh RX frame. Band limits are reference ranges, not confirmation
 of local transmitting privileges.
-The two waterfall speeds are independent in **Settings → OSD** (1–40 lines/s,
+For SDRuno, the two waterfall speeds are independent in **Settings → OSD** (1–40 lines/s,
 defaults 20 for the panorama and 40 for tuning). Each line uses maximum
 aggregation of received FFT frames. The actual speed cannot exceed the SDR
 frame rate: FTX1SpectrumBridge defaults to 25 FPS and offers up to 30 FPS in
@@ -349,8 +348,8 @@ IQ stops, the source falls back to the API spectrum and reports its bin count.
 The IQ FFT size can be set to 8,192, 16,384 or 32,768 bins in SDRconnect
 settings; 32,768 is the default. The independently selectable FFT target is
 15, 25, 30, 40, 50 (default), or 60 FPS. This is a maximum, not a guarantee:
-frames require fresh IQ data and the actual rate can be lower if SDRconnect
-delivers IQ less frequently or the pipeline is busy. No frames are duplicated.
+frames require fresh IQ samples and the actual rate can be lower if there are
+not enough samples or the pipeline is busy. No frames are duplicated.
 The SDRconnect settings also provide independent panorama and tuning waterfall
 speeds of 1–60 lines/s; they do not change the SDRuno waterfall settings in
 **Settings → OSD**. Actual line rates cannot exceed the received frame rate.
