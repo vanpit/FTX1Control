@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Models;
@@ -64,10 +65,45 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
             arbiter?.ClearFrequencyReservations();
             return true;
         }
-        if (arbiter!.TryReserveFrequencies(new(OmniRigCommandArbiter.RoutingResource, 0, null), null,
+        if (arbiter!.TryReserveResources(
+                new[] { new OmniRigCommandArbiter.ResourceTarget(OmniRigCommandArbiter.RadioResource.Routing) },
                 operation, source, out ticket, out reason))
             return true;
         diagnostics?.Record("arbitration.rejected", source: source, frame: "routing", reason: reason);
+        return false;
+    }
+
+    internal bool TryReserveMode(int vfo, char mode, string source,
+        out OmniRigCommandArbiter.FrequencyReservation? ticket) =>
+        TryReserveResources(new[]
+        {
+            new OmniRigCommandArbiter.ResourceTarget(new(OmniRigCommandArbiter.ResourceKind.Mode, vfo), mode),
+            new OmniRigCommandArbiter.ResourceTarget(OmniRigCommandArbiter.RadioResource.Routing)
+        }, $"mode:{vfo}:{mode}", source, out ticket, out _);
+
+    internal bool TryReserveSwap(string source, out OmniRigCommandArbiter.FrequencyReservation? ticket, out string reason) =>
+        TryReserveResources(new[]
+        {
+            new OmniRigCommandArbiter.ResourceTarget(new(OmniRigCommandArbiter.ResourceKind.Frequency, 0)),
+            new OmniRigCommandArbiter.ResourceTarget(new(OmniRigCommandArbiter.ResourceKind.Frequency, 1)),
+            new OmniRigCommandArbiter.ResourceTarget(new(OmniRigCommandArbiter.ResourceKind.Mode, 0)),
+            new OmniRigCommandArbiter.ResourceTarget(new(OmniRigCommandArbiter.ResourceKind.Mode, 1)),
+            new OmniRigCommandArbiter.ResourceTarget(OmniRigCommandArbiter.RadioResource.Routing)
+        }, "swap-main-sub", source, out ticket, out reason);
+
+    private bool TryReserveResources(OmniRigCommandArbiter.ResourceTarget[] targets, string operation, string source,
+        out OmniRigCommandArbiter.FrequencyReservation? ticket, out string reason)
+    {
+        ticket = null;
+        reason = "";
+        if (!ArbitrationActive)
+        {
+            arbiter?.ClearFrequencyReservations();
+            return true;
+        }
+        if (arbiter!.TryReserveResources(targets, operation, source, out ticket, out reason)) return true;
+        diagnostics?.Record("arbitration.rejected", source: source,
+            frame: string.Join("; ", targets.Select(FormatTarget)), reason: reason);
         return false;
     }
 
@@ -93,12 +129,12 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
 
     private static string FrequencyFrame(OmniRigCommandArbiter.FrequencyReservation ticket)
     {
-        if (ticket.Vfo == OmniRigCommandArbiter.RoutingResource) return "routing";
-        var result = $"VFO{ticket.Vfo} {ticket.FrequencyHz}";
-        if (ticket.Second is { } second) result += $"; VFO{second.Vfo} {second.FrequencyHz}";
-        if (ticket.IncludesRouting) result += "; routing";
-        return result;
+        return string.Join("; ", ticket.Targets.Select(FormatTarget));
     }
+
+    private static string FormatTarget(OmniRigCommandArbiter.ResourceTarget target) =>
+        target.Resource.Kind == OmniRigCommandArbiter.ResourceKind.Routing
+            ? "routing" : $"{target.Resource.Kind} VFO{target.Resource.Vfo} {target.Value}";
 
     internal void CompleteFrequency(OmniRigCommandArbiter.FrequencyReservation? ticket, bool succeeded)
     {

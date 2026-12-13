@@ -52,6 +52,216 @@ static int CatWaiterCount(MainViewModel model)
     return (int)scheduler.GetType().GetProperty("WaiterCount", PrivateInstance)!.GetValue(scheduler)!;
 }
 
+if (args.Contains("--pin-mode-arbitration-ui-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var type = typeof(MainViewModel);
+    foreach (var scenario in new[] { "confirmed", "wrong", "timeout", "reconnect" })
+    {
+        var model = CreateIsolatedModel();
+        using var connection = new CancellationTokenSource();
+        using var replacement = new CancellationTokenSource();
+        var connectionProperty = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
+        connectionProperty.SetValue(model, connection);
+        var state = type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
+        state.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!
+            .Invoke(state, new object?[] { connection, false, 0, 14_000_000, 7_000_000, '2', '2' });
+        model.IsConnected = true;
+        var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
+        arbiter.ArbitrationEnabled = true;
+        arbiter.Mode = OmniRigServerMode.Enhanced;
+        type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
+        var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+        var receive = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), model,
+            type.GetMethod("OnAutoInformationReceived", PrivateInstance)!);
+        cat.AutoInformationReceived += receive;
+        var writes = 0;
+        type.GetField("_setAndReadFrequencyAndMode", PrivateInstance)!.SetValue(model,
+            new Func<int, int, char, int>((_, frequency, _) => { Interlocked.Increment(ref writes); return frequency; }));
+        var originType = type.Assembly.GetType("FTX1Control.Services.RadioCommandOrigin")
+            ?? type.Assembly.GetType("FTX1Control.Models.RadioCommandOrigin")!;
+        var gui = Enum.Parse(originType, "Gui");
+        try
+        {
+            var task = (Task)type.GetMethod("SelectPinnedFrequency", PrivateInstance)!
+                .Invoke(model, new object?[] { 0, 14_200_000, '3', null, gui })!;
+            var clock = Stopwatch.StartNew();
+            while (writes == 0 && clock.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(writes == 1, "The pinned frequency and mode write did not start.");
+            var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+            clock.Restart();
+            while (gate.CurrentCount == 0 && clock.Elapsed < TimeSpan.FromSeconds(2))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(gate.CurrentCount == 1 && !task.IsCompleted,
+                "Pinned mode confirmation held the CAT gate or completed prematurely.");
+            var session = type.GetField("_radioSession", PrivateInstance)!.GetValue(model)!;
+            var bridge = (IOmniRigRadioBridge)session.GetType().GetMethod("CreateOmniRigBridge", PrivateInstance)!
+                .Invoke(session, null)!;
+            Assert(!bridge.SetMode(OmniRigCommandSource.Rig1, 0, OmniRigRigParam.CwUpper),
+                "A bridge mode write bypassed the running pin reservation.");
+            if (scenario == "reconnect")
+            {
+                connectionProperty.SetValue(model, replacement);
+                connection.Cancel();
+            }
+            else if (scenario != "timeout")
+            {
+                var frame = scenario == "confirmed" ? "MD03" : "MD02";
+                ((Action<string>?)typeof(CatSerialConnection).GetField("RadioStateFrameReceived", PrivateInstance)!
+                    .GetValue(cat))?.Invoke(frame);
+                typeof(CatSerialConnection).GetMethod("DispatchReceivedFrame", PrivateInstance)!
+                    .Invoke(cat, new object[] { frame });
+            }
+            clock.Restart();
+            while (!task.IsCompleted && clock.Elapsed < TimeSpan.FromSeconds(6))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(task.IsCompleted && task.IsCompletedSuccessfully == (scenario == "confirmed"),
+                $"Pinned mode {scenario} produced an incorrect result.");
+            if (task.IsFaulted) _ = task.Exception;
+            if (scenario != "reconnect")
+                Assert(model.MainFrequencyHz == 14_200_000,
+                    $"Confirmed frequency was lost after pinned mode {scenario}.");
+        }
+        finally
+        {
+            connection.Cancel();
+            replacement.Cancel();
+            cat.AutoInformationReceived -= receive;
+            model.Dispose();
+        }
+    }
+    Console.WriteLine("Pinned frequency and mode arbitration checks passed.");
+    return;
+}
+
+if (args.Contains("--mode-swap-arbitration-ui-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var type = typeof(MainViewModel);
+    foreach (var scenario in new[] { "swap", "wrong", "partial", "reconnect", "queued-tx" })
+    {
+        var model = CreateIsolatedModel();
+        using var connection = new CancellationTokenSource();
+        using var replacement = new CancellationTokenSource();
+        var connectionProperty = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
+        connectionProperty.SetValue(model, connection);
+        var state = type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
+        var begin = state.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!;
+        var confirmTx = state.GetType().GetMethod("ConfirmTransmitState", PrivateInstance)!;
+        void Begin(CancellationTokenSource session, bool? tx) =>
+            begin.Invoke(state, new object?[] { session, tx, 0, 14_257_000, 439_527_000, '2', 'H' });
+        Begin(connection, null);
+        model.IsConnected = true;
+        var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
+        arbiter.ArbitrationEnabled = true;
+        arbiter.Mode = OmniRigServerMode.Enhanced;
+        type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
+        var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+        var receive = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), model,
+            type.GetMethod("OnAutoInformationReceived", PrivateInstance)!);
+        cat.AutoInformationReceived += receive;
+        var dispatch = typeof(CatSerialConnection).GetMethod("DispatchReceivedFrame", PrivateInstance)!;
+        var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+        var sends = 0;
+        type.GetField("_swapMainSub", PrivateInstance)!.SetValue(model,
+            (Action)(() => Interlocked.Increment(ref sends)));
+        object Start() => type.GetMethod("StartSwapMainSubFromApi", PrivateInstance)!.Invoke(model, null)!;
+        bool Accepted(object result) => (bool)result.GetType().GetProperty("Accepted")!.GetValue(result)!;
+        try
+        {
+            Assert(!Accepted(Start()), "Unknown TX accepted an arbitrated swap.");
+            confirmTx.Invoke(state, new object[] { connection, true });
+            Assert(!Accepted(Start()), "Active TX accepted an arbitrated swap.");
+            confirmTx.Invoke(state, new object[] { connection, false });
+            if (scenario == "queued-tx") gate.Wait();
+            var start = Start();
+            Assert(Accepted(start), $"The {scenario} swap was not accepted.");
+            var operation = (Task)start.GetType().GetProperty("Completion")!.GetValue(start)!;
+            if (scenario == "queued-tx")
+            {
+                confirmTx.Invoke(state, new object[] { connection, true });
+                gate.Release();
+            }
+            else
+            {
+                var clock = Stopwatch.StartNew();
+                while (Volatile.Read(ref sends) == 0 && clock.Elapsed < TimeSpan.FromSeconds(5))
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    Thread.Sleep(5);
+                }
+                Assert(sends == 1, $"The {scenario} swap did not send.");
+                clock.Restart();
+                while (gate.CurrentCount == 0 && clock.Elapsed < TimeSpan.FromSeconds(2))
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    Thread.Sleep(5);
+                }
+                Assert(gate.CurrentCount == 1, "The CAT gate remained locked while waiting for swap AI.");
+                var synchronized = typeof(CatSerialConnection).GetMethod("RunSynchronized", PrivateInstance)!;
+                Assert((bool)synchronized.Invoke(cat, new object[] { new Func<bool>(() => true) })!,
+                    "The transport remained locked while waiting for swap AI.");
+                var session = type.GetField("_radioSession", PrivateInstance)!.GetValue(model)!;
+                var bridge = (IOmniRigRadioBridge)session.GetType().GetMethod("CreateOmniRigBridge", PrivateInstance)!
+                    .Invoke(session, null)!;
+                Assert(!bridge.SetMode(OmniRigCommandSource.Rig1, 0, OmniRigRigParam.CwUpper)
+                    && !bridge.SetMode(OmniRigCommandSource.Rig1, 1, OmniRigRigParam.CwUpper),
+                    "A running swap did not protect both VFO modes.");
+                if (scenario == "reconnect")
+                {
+                    connectionProperty.SetValue(model, replacement);
+                    Begin(replacement, false);
+                    connection.Cancel();
+                }
+                else
+                {
+                    dispatch.Invoke(cat, new object[] { $"IF00000{439_527_000:D9}+000000H02002" });
+                    if (scenario != "partial")
+                        dispatch.Invoke(cat, new object[] { scenario == "wrong"
+                            ? $"OI00000{439_527_000:D9}+000000H02002"
+                            : $"OI00000{14_257_000:D9}+000000200002" });
+                }
+            }
+            var timeout = Stopwatch.StartNew();
+            while (!operation.IsCompleted && timeout.Elapsed < TimeSpan.FromSeconds(6))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(operation.IsCompletedSuccessfully, $"The {scenario} swap did not complete.");
+            var result = operation.GetType().GetProperty("Result")!.GetValue(operation)!;
+            var success = (bool)result.GetType().GetProperty("Success")!.GetValue(result)!;
+            Assert(success == (scenario == "swap"), $"Incorrect {scenario} swap result.");
+            if (scenario is "swap" or "partial" or "wrong")
+                Assert(model.MainFrequencyHz == 439_527_000 && model.MainModeCode == 'H',
+                    $"The {scenario} swap did not replay confirmed MAIN AI.");
+            if (scenario == "swap")
+                Assert(model.SubFrequencyHz == 14_257_000 && model.SubModeCode == '2',
+                    "The swap did not replay confirmed SUB AI.");
+            if (scenario == "queued-tx") Assert(sends == 0, "A queued swap survived a TX transition.");
+        }
+        finally
+        {
+            connection.Cancel();
+            replacement.Cancel();
+            cat.AutoInformationReceived -= receive;
+            model.Dispose();
+        }
+    }
+    Console.WriteLine("LocalApi mode and swap arbitration checks passed.");
+    return;
+}
+
 if (args.Contains("--local-api-routing-arbitration-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();

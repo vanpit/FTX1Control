@@ -65,13 +65,21 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
 
-        return ExecuteRouting(source, $"mode:{vfo}:{code}", () =>
+        if (!commands.TryReserveMode(vfo, code, source.ToString(), out var ticket))
+            return false;
+        var succeeded = false;
+        try
         {
-            if (expected is null ? !IsKnownReceiving(null) : !HasSameSafeRouting(expected))
-                return false;
-            cat.SetModeNoReadback(vfo, code);
-            return true;
-        }, "SetMode");
+            succeeded = Execute(source, () =>
+            {
+                if (expected is null ? !IsKnownReceiving(null) : !HasSameSafeRouting(expected))
+                    return false;
+                cat.SetModeNoReadback(vfo, code);
+                return true;
+            }, "SetMode", ticket);
+            return succeeded;
+        }
+        finally { commands.CompleteFrequency(ticket, succeeded); }
     }
 
     public bool SetTransmit(OmniRigCommandSource source, bool enabled)

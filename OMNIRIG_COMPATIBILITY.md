@@ -226,6 +226,14 @@ resources and complete TX protection are not covered. A sent COM frequency
 command is not thereby CAT-confirmed. The
 application still prevents enabling its server, and enhanced COM commands
 remain blocked; these tests do not establish production arbitration.
+The experimental reservations also distinguish each VFO's frequency and mode
+from routing. A pinned frequency-and-mode request reserves both resources;
+prototype mode writes reserve mode and routing. LocalApi MAIN/SUB swap reserves
+both VFOs' frequencies and modes and routing until confirmation, without holding
+the CAT gate while awaiting AI. Simulated CAT and headless view-model tests
+cover conflicts, stale sessions and TX transitions. The headless tests inject
+AI frames and do not verify LocalApi transport or physical radio behavior.
+Unconfirmed or identical VFO states cannot establish a successful swap.
 The physical port-open check and application connection flag are separate
 observations; freshness, complete event delivery and lifecycle ownership are
 not established. The prototype therefore still has no complete GUI-independent

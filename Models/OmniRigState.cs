@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 
 namespace FTX1Control.Models;
 
@@ -45,31 +46,25 @@ public interface IOmniRigRadioBridge
 
 public sealed class OmniRigCommandArbiter
 {
-    internal const int RoutingResource = -1;
     private readonly object _sync = new();
     private readonly Dictionary<string, OmniRigCommandReservation> _reservations = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<int, FrequencyReservation> _frequencies = new();
+    private readonly Dictionary<RadioResource, FrequencyReservation> _frequencies = new();
     private bool _arbitrationEnabled;
     private OmniRigServerMode _mode = OmniRigServerMode.Compatibility;
     private int _rig1Priority = 30;
     private int _rig2Priority = 20;
 
     internal readonly record struct FrequencyTarget(int Vfo, int FrequencyHz, char? Mode);
-
-    internal sealed record FrequencyReservation(FrequencyTarget First, FrequencyTarget? Second,
-        bool IncludesRouting, string Operation, string Source, int Priority, long SubmittedAt)
+    internal enum ResourceKind { Frequency, Mode, Routing }
+    internal readonly record struct RadioResource(ResourceKind Kind, int Vfo)
     {
-        internal int Vfo => First.Vfo;
-        internal int FrequencyHz => First.FrequencyHz;
-        internal IEnumerable<FrequencyTarget> Targets
-        {
-            get
-            {
-                yield return First;
-                if (Second is { } second) yield return second;
-                if (IncludesRouting && First.Vfo != RoutingResource) yield return new(RoutingResource, 0, null);
-            }
-        }
+        internal static RadioResource Routing => new(ResourceKind.Routing, 0);
+    }
+    internal readonly record struct ResourceTarget(RadioResource Resource, int? Value = null);
+
+    internal sealed record FrequencyReservation(ResourceTarget[] Targets,
+        string Operation, string Source, int Priority, long SubmittedAt)
+    {
         internal bool Running { get; set; }
         internal bool Completed { get; set; }
         internal long CompletedAt { get; set; }
@@ -94,6 +89,23 @@ public sealed class OmniRigCommandArbiter
     internal bool TryReserveFrequencies(FrequencyTarget first, FrequencyTarget? second, string operation,
         string source, out FrequencyReservation? ticket, out string reason, bool includeRouting = false)
     {
+        if (second is { } other && first.Vfo == other.Vfo)
+            throw new ArgumentException("Frequency resources must be distinct.", nameof(second));
+        var targets = new List<ResourceTarget>();
+        void Add(FrequencyTarget target)
+        {
+            targets.Add(new(new(ResourceKind.Frequency, target.Vfo), target.FrequencyHz));
+            if (target.Mode is char mode) targets.Add(new(new(ResourceKind.Mode, target.Vfo), mode));
+        }
+        Add(first);
+        if (second is { } target) Add(target);
+        if (includeRouting) targets.Add(new(RadioResource.Routing));
+        return TryReserveResources(targets, operation, source, out ticket, out reason);
+    }
+
+    internal bool TryReserveResources(IReadOnlyList<ResourceTarget> targets, string operation,
+        string source, out FrequencyReservation? ticket, out string reason)
+    {
         lock (_sync)
         {
             if (!_arbitrationEnabled || _mode != OmniRigServerMode.Enhanced)
@@ -112,15 +124,12 @@ public sealed class OmniRigCommandArbiter
                 "SsbDetector" => 10,
                 _ => throw new ArgumentOutOfRangeException(nameof(source))
             };
-            if (second is { } other && first.Vfo == other.Vfo)
-                throw new ArgumentException("Frequency resources must be distinct.", nameof(second));
-            var targets = new List<FrequencyTarget> { first };
-            if (second is { } target) targets.Add(target);
-            if (includeRouting && first.Vfo != RoutingResource) targets.Add(new(RoutingResource, 0, null));
+            if (targets.Count == 0 || targets.Select(target => target.Resource).Distinct().Count() != targets.Count)
+                throw new ArgumentException("Resources must be nonempty and distinct.", nameof(targets));
             var replaced = new List<FrequencyReservation>();
             foreach (var requested in targets)
             {
-                if (!_frequencies.TryGetValue(requested.Vfo, out var current)) continue;
+                if (!_frequencies.TryGetValue(requested.Resource, out var current)) continue;
                 if (current.Running)
                 {
                     ticket = null;
@@ -140,7 +149,7 @@ public sealed class OmniRigCommandArbiter
                     return false;
                 }
                 if (!current.Completed && current.Source == source && current.Operation == operation
-                    && current.First == first && current.Second == second && current.IncludesRouting == includeRouting)
+                    && current.Targets.SequenceEqual(targets))
                 {
                     ticket = null;
                     reason = "duplicate target";
@@ -149,8 +158,8 @@ public sealed class OmniRigCommandArbiter
                 if (!replaced.Exists(item => ReferenceEquals(item, current))) replaced.Add(current);
             }
             foreach (var current in replaced) RemoveFrequencyReservationLocked(current);
-            ticket = new(first, second, includeRouting, operation, source, priority, Stopwatch.GetTimestamp());
-            foreach (var requested in targets) _frequencies[requested.Vfo] = ticket;
+            ticket = new(targets.ToArray(), operation, source, priority, Stopwatch.GetTimestamp());
+            foreach (var requested in targets) _frequencies[requested.Resource] = ticket;
             reason = "";
             return true;
         }
@@ -188,7 +197,7 @@ public sealed class OmniRigCommandArbiter
         else
         {
             foreach (var target in ticket.Targets)
-                if (!_frequencies.TryGetValue(target.Vfo, out var current) || !ReferenceEquals(current, ticket))
+                if (!_frequencies.TryGetValue(target.Resource, out var current) || !ReferenceEquals(current, ticket))
                 {
                     RemoveFrequencyReservationLocked(ticket);
                     reason = "preempted or superseded";
@@ -205,7 +214,7 @@ public sealed class OmniRigCommandArbiter
         lock (_sync)
         {
             if (succeeded && ticket.RetainLease
-                && _frequencies.TryGetValue(ticket.Vfo, out var current) && ReferenceEquals(current, ticket))
+                && _frequencies.TryGetValue(ticket.Targets[0].Resource, out var current) && ReferenceEquals(current, ticket))
             {
                 ticket.Running = false;
                 ticket.Completed = true;
@@ -218,8 +227,8 @@ public sealed class OmniRigCommandArbiter
     private void RemoveFrequencyReservationLocked(FrequencyReservation ticket)
     {
         foreach (var target in ticket.Targets)
-            if (_frequencies.TryGetValue(target.Vfo, out var current) && ReferenceEquals(current, ticket))
-                _frequencies.Remove(target.Vfo);
+            if (_frequencies.TryGetValue(target.Resource, out var current) && ReferenceEquals(current, ticket))
+                _frequencies.Remove(target.Resource);
     }
 
     internal void ClearFrequencyReservations()
@@ -229,7 +238,7 @@ public sealed class OmniRigCommandArbiter
 
     private void ClearFrequencyReservationsLocked()
     {
-        foreach (var pair in new List<KeyValuePair<int, FrequencyReservation>>(_frequencies))
+        foreach (var pair in new List<KeyValuePair<RadioResource, FrequencyReservation>>(_frequencies))
         {
             if (pair.Value.Running) pair.Value.RetainLease = false;
             else _frequencies.Remove(pair.Key);

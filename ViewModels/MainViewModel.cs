@@ -791,6 +791,8 @@ public partial class MainViewModel : ViewModelBase
     private TaskCompletionSource<bool>? _apiVfoSwapCompletion;
     private List<string>? _apiVfoSwapFrames;
     private int _apiVfoSwapInformationMask;
+    private int _apiVfoSwapRequireSent;
+    private int _apiVfoSwapSent;
     private FrequencyChange? _activeFrequencyChange;
     private FrequencyChange? _pendingFrequencyChange;
     private readonly Dictionary<int, FrequencyChange> _pendingFrequencyChanges = new();
@@ -5235,6 +5237,7 @@ public partial class MainViewModel : ViewModelBase
     private void OnAutoInformationReceived(string message)
     {
         var connection = _catOperationsCancellation;
+        var afterSwapSend = Volatile.Read(ref _apiVfoSwapSent) != 0;
         Dispatcher.UIThread.Post(() =>
         {
             if (!ReferenceEquals(connection, _catOperationsCancellation))
@@ -5242,7 +5245,8 @@ public partial class MainViewModel : ViewModelBase
                 RecordMeterDrop(message, "connection changed before UI dispatch");
                 return;
             }
-            if (Volatile.Read(ref _apiVfoSwapInProgressCount) > 0 && IsVfoStateAutoInformation(message))
+            if (Volatile.Read(ref _apiVfoSwapInProgressCount) > 0 && IsVfoStateAutoInformation(message)
+                && (Volatile.Read(ref _apiVfoSwapRequireSent) == 0 || afterSwapSend))
             {
                 _apiVfoSwapFrames!.Add(message);
                 if (TryParseVfoInformation(message, out var vfo, out _, out _, out _))
@@ -7137,6 +7141,19 @@ public partial class MainViewModel : ViewModelBase
     private async Task<bool> ExecuteFrequencyChangeAsync(FrequencyChange change)
     {
         var connection = change.Connection;
+        var modeConfirmation = change.Reservation is not null && change.ModeCode is not null
+            ? new TaskCompletionSource<char>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+        var modeArmed = 0;
+        void ObserveMode(string frame)
+        {
+            if (Volatile.Read(ref modeArmed) == 0) return;
+            if (RadioCatParser.TryParseVfoMode(frame, out var vfo, out _) && vfo == change.Vfo)
+                modeConfirmation!.TrySetResult(char.ToUpperInvariant(frame[3]));
+            else if (RadioCatParser.TryParseVfoInformation(frame, out vfo, out _, out var mode, out _)
+                && vfo == change.Vfo)
+                modeConfirmation!.TrySetResult(char.ToUpperInvariant(mode));
+        }
+        if (modeConfirmation is not null) _cat.RadioStateFrameReceived += ObserveMode;
         bool IsSafe()
         {
             if (change.Reservation is null) return true;
@@ -7207,6 +7224,7 @@ public partial class MainViewModel : ViewModelBase
                         if (!_cat.RunSynchronized(() =>
                         {
                             if (!CanExecute() || !_radioCommandService.TryStartFrequency(change.Reservation)) return false;
+                            if (modeConfirmation is not null) Volatile.Write(ref modeArmed, 1);
                             result = change.ModeCode is char requestedMode
                                 ? _setAndReadFrequencyAndMode(change.Vfo, change.FrequencyHz, requestedMode)
                                 : _setAndReadFrequency(change.Vfo, change.FrequencyHz);
@@ -7228,6 +7246,17 @@ public partial class MainViewModel : ViewModelBase
             {
                 SetStatusError($"Radio ustawiło częstotliwość {(change.Vfo == 0 ? "MAIN" : "SUB")} {FormatFrequency(actualFrequency)} zamiast żądanej {FormatFrequency(change.FrequencyHz)}.");
                 return false;
+            }
+            if (modeConfirmation is not null)
+            {
+                var confirmedMode = await modeConfirmation.Task.WaitAsync(TimeSpan.FromSeconds(2), connection!.Token);
+                if (!IsConnected || !ReferenceEquals(_catOperationsCancellation, connection))
+                {
+                    RejectInterruptedReservation();
+                    return true;
+                }
+                if (confirmedMode != char.ToUpperInvariant(change.ModeCode!.Value))
+                    throw new InvalidDataException("The radio confirmed a different VFO mode.");
             }
             if (change.ModeCode is char modeCode && GetModeDisplay(modeCode) is string modeDisplay)
             {
@@ -7252,6 +7281,10 @@ public partial class MainViewModel : ViewModelBase
             }
             SetStatusError($"Nie udało się ustawić częstotliwości {(change.Vfo == 0 ? "MAIN" : "SUB")}: {exception.Message}");
             return false;
+        }
+        finally
+        {
+            if (modeConfirmation is not null) _cat.RadioStateFrameReceived -= ObserveMode;
         }
     }
 
@@ -8958,7 +8991,23 @@ public partial class MainViewModel : ViewModelBase
                 "The radio is not connected; the command was not queued.");
         }
 
-        return new RadioApiCommandStart(true, Completion: SwapMainSubFromApiAsync());
+        if (!_radioCommandService.ArbitrationActive)
+            return new RadioApiCommandStart(true, Completion: SwapMainSubFromApiAsync());
+        if (!TryPrepareApiRouting("swap-main-sub", out var routing, out var rejection, swap: true)) return rejection;
+        var state = routing!.Snapshot;
+        if (state.ConfirmedMainFrequencyHz is null || state.ConfirmedSubFrequencyHz is null
+            || state.ConfirmedMainModeCode is null || state.ConfirmedSubModeCode is null)
+        {
+            _radioCommandService.CompleteFrequency(routing.Ticket, false);
+            return new RadioApiCommandStart(false, "radio_state_unknown", "Both VFO frequencies and modes must be confirmed.");
+        }
+        if (state.ConfirmedMainFrequencyHz == state.ConfirmedSubFrequencyHz
+            && state.ConfirmedMainModeCode == state.ConfirmedSubModeCode)
+        {
+            _radioCommandService.CompleteFrequency(routing.Ticket, false);
+            return new RadioApiCommandStart(false, "swap_not_verifiable", "Identical VFO states cannot confirm a swap.");
+        }
+        return new RadioApiCommandStart(true, Completion: SwapMainSubArbitratedAsync(routing));
     }
 
     private RadioApiCommandStart StartToggleTransmitSideFromApi()
@@ -8973,10 +9022,10 @@ public partial class MainViewModel : ViewModelBase
     }
 
     private sealed record ApiRoutingRequest(OmniRigCommandArbiter.FrequencyReservation Ticket,
-        CancellationTokenSource Connection, long TransmitRevision);
+        CancellationTokenSource Connection, RadioTuningSnapshot Snapshot);
 
     private bool TryPrepareApiRouting(string operation, out ApiRoutingRequest? request,
-        out RadioApiCommandStart rejection)
+        out RadioApiCommandStart rejection, bool swap = false)
     {
         request = null;
         rejection = default!;
@@ -8994,7 +9043,10 @@ public partial class MainViewModel : ViewModelBase
                     : "A confirmed receive state for the current connection is required.");
             return false;
         }
-        if (!_radioCommandService.TryReserveRouting("LocalApi", operation, out var ticket, out var reason))
+        var accepted = swap
+            ? _radioCommandService.TryReserveSwap("LocalApi", out var ticket, out var reason)
+            : _radioCommandService.TryReserveRouting("LocalApi", operation, out ticket, out reason);
+        if (!accepted)
         {
             rejection = new RadioApiCommandStart(false, "radio_busy", $"Routing request rejected: {reason}.");
             return false;
@@ -9006,7 +9058,7 @@ public partial class MainViewModel : ViewModelBase
             rejection = new RadioApiCommandStart(false, "radio_busy", $"Routing request rejected: {changeReason}.");
             return false;
         }
-        request = new(ticket, connection, snapshot.Value.TransmitRevision);
+        request = new(ticket, connection, snapshot.Value);
         return true;
     }
 
@@ -9022,7 +9074,7 @@ public partial class MainViewModel : ViewModelBase
         }
         var snapshot = _radioTuningState.SnapshotForConnection(request.Connection);
         if (snapshot is { ConfirmedIsTransmitting: false }
-            && snapshot.Value.TransmitRevision == request.TransmitRevision) return true;
+            && snapshot.Value.TransmitRevision == request.Snapshot.TransmitRevision) return true;
         _cat.Diagnostics.Record("arbitration.rejected", source: "LocalApi", frame: "routing",
             reason: "transmit state is unknown, active or changed");
         return false;
@@ -9190,6 +9242,130 @@ public partial class MainViewModel : ViewModelBase
             return new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
                 ErrorMessage: $"CAT communication failed: {exception.Message}");
         }
+    }
+
+    private bool IsApiSwapSafe(ApiRoutingRequest request)
+    {
+        if (!IsApiRoutingSafe(request)) return false;
+        var current = _radioTuningState.SnapshotForConnection(request.Connection);
+        var expected = request.Snapshot;
+        return current is { } state && state.RoutingRevision == expected.RoutingRevision
+            && state.ConfirmedMainFrequencyHz == expected.ConfirmedMainFrequencyHz
+            && state.ConfirmedSubFrequencyHz == expected.ConfirmedSubFrequencyHz
+            && state.ConfirmedMainModeCode == expected.ConfirmedMainModeCode
+            && state.ConfirmedSubModeCode == expected.ConfirmedSubModeCode;
+    }
+
+    private async Task<RadioApiCommandOutcome> SwapMainSubArbitratedAsync(ApiRoutingRequest request)
+    {
+        var connection = request.Connection;
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var frames = new List<string>();
+        var captured = false;
+        var sent = false;
+        var confirmed = false;
+        var receivedBoth = false;
+        var outcome = new RadioApiCommandOutcome(false, ErrorCode: "radio_busy",
+            ErrorMessage: "The MAIN/SUB swap was interrupted.");
+        try
+        {
+            bool CanStart() => IsApiSwapSafe(request) && _radioCommandService.IsFrequencyCurrent(request.Ticket);
+            await RunCatTaskAsync(async () =>
+            {
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    _apiVfoSwapFrames = frames;
+                    _apiVfoSwapCompletion = completion;
+                    _apiVfoSwapInformationMask = 0;
+                    _pendingVfoSwap = null;
+                    Volatile.Write(ref _apiVfoSwapRequireSent, 1);
+                    Volatile.Write(ref _apiVfoSwapSent, 0);
+                    Interlocked.Increment(ref _apiVfoSwapInProgressCount);
+                    captured = true;
+                });
+                if (!_cat.RunSynchronized(() =>
+                {
+                    if (!CanStart() || !_radioCommandService.TryStartFrequency(request.Ticket)) return false;
+                    Volatile.Write(ref _apiVfoSwapSent, 1);
+                    sent = true;
+                    _swapMainSub();
+                    return true;
+                })) throw new OperationCanceledException("Swap became inapplicable before CAT execution.");
+                return true;
+            }, canExecute: CanStart, source: "LocalApi.SwapMainSub");
+
+            await completion.Task.WaitAsync(TimeSpan.FromSeconds(2), connection.Token);
+            receivedBoth = true;
+        }
+        catch (OperationCanceledException)
+        {
+            outcome = new RadioApiCommandOutcome(false, ErrorCode: IsConnected ? "radio_busy" : "radio_disconnected",
+                ErrorMessage: "The MAIN/SUB swap was interrupted.");
+        }
+        catch (TimeoutException)
+        {
+            outcome = new RadioApiCommandOutcome(false, ErrorCode: "confirmation_timeout",
+                ErrorMessage: "The radio did not return updated VFO parameters before the timeout.");
+        }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            outcome = new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
+                ErrorMessage: $"CAT communication failed: {exception.Message}");
+        }
+        finally
+        {
+            try
+            {
+                if (captured)
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        try
+                        {
+                            if (sent && ReferenceEquals(connection, _catOperationsCancellation) && IsConnected)
+                            {
+                                if (receivedBoth)
+                                {
+                                    (int Frequency, char Mode)? main = null, sub = null;
+                                    foreach (var frame in frames)
+                                        if (TryParseVfoInformation(frame, out var vfo, out var frequency, out var mode, out _))
+                                        {
+                                            if (vfo == 0) main = (frequency, mode);
+                                            else if (vfo == 1) sub = (frequency, mode);
+                                        }
+                                    confirmed = IsApiRoutingSafe(request)
+                                        && main is { } m && sub is { } s
+                                        && m.Frequency == request.Snapshot.ConfirmedSubFrequencyHz
+                                        && m.Mode == request.Snapshot.ConfirmedSubModeCode
+                                        && s.Frequency == request.Snapshot.ConfirmedMainFrequencyHz
+                                        && s.Mode == request.Snapshot.ConfirmedMainModeCode;
+                                    outcome = confirmed
+                                        ? new RadioApiCommandOutcome(true, MainSubSwapped: true)
+                                        : new RadioApiCommandOutcome(false, ErrorCode: "swap_not_applied",
+                                            ErrorMessage: "The radio did not confirm the requested VFO swap.");
+                                }
+                                if (confirmed) ApplyVfoSwap(refreshFrequencies: false);
+                                foreach (var frame in frames) ApplyAutoInformation(frame);
+                                if (confirmed)
+                                {
+                                    RefreshPinnedFrequencySelections();
+                                    PublishRadioApiStateChanged();
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            _apiVfoSwapFrames = null;
+                            _apiVfoSwapCompletion = null;
+                            Volatile.Write(ref _apiVfoSwapRequireSent, 0);
+                            Volatile.Write(ref _apiVfoSwapSent, 0);
+                            Interlocked.Decrement(ref _apiVfoSwapInProgressCount);
+                        }
+                    });
+            }
+            finally { _radioCommandService.CompleteFrequency(request.Ticket, confirmed); }
+        }
+        return outcome;
     }
 
     private async Task<RadioApiCommandOutcome> SwapMainSubFromApiAsync()

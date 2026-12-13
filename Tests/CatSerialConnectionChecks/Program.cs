@@ -34,6 +34,74 @@ if (args.Contains("--isolated-cat-com-host"))
     return;
 }
 
+if (args.Contains("--mode-swap-arbitration-only"))
+{
+    using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
+    using var cat = new CatSerialConnection(diagnostics);
+    using var gate = new SemaphoreSlim(1, 1);
+    using var connection = new CancellationTokenSource();
+    cat.Connect("COM1", 4800);
+    var arbiter = new OmniRigCommandArbiter { ArbitrationEnabled = true, Mode = OmniRigServerMode.Enhanced };
+    var scheduler = new CatOperationScheduler(gate, diagnostics, (_, _) => { });
+    var commands = new RadioCommandService(scheduler, arbiter, () => true, diagnostics) { Connection = connection };
+    var snapshot = new OmniRigRadioSnapshot(OmniRigRigStatus.Online, true, 14_000_000, 7_000_000,
+        false, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false, "Online", "FTX-1", IsTransmitStateKnown: true);
+    var bridge = new OmniRigRadioBridge(commands, cat, () => snapshot);
+    var port = SerialPort.Last;
+    await gate.WaitAsync();
+    var before = port.Writes.Length;
+    var mode = Task.Run(() => bridge.SetMode(OmniRigCommandSource.Rig2, 0, OmniRigRigParam.CwUpper, snapshot));
+    try
+    {
+        Assert(SpinWait.SpinUntil(() => scheduler.WaiterCount == 1, TimeSpan.FromSeconds(5)), "Mode was not queued.");
+        Assert(commands.TryReserveFrequency(0, 14_200_000, '2', "Gui", out var pin, out _),
+            "Frequency plus mode could not preempt the mode request.");
+        commands.CompleteFrequency(pin, false);
+    }
+    finally { gate.Release(); }
+    Assert(!await mode && port.Writes.Length == before, "Preempted mode reached CAT.");
+
+    arbiter.Mode = OmniRigServerMode.Compatibility;
+    arbiter.Mode = OmniRigServerMode.Enhanced;
+    Assert(commands.TryReserveFrequency(0, 14_200_000, null, "Gui", out var frequency, out _),
+        "Could not reserve frequency-only target.");
+    Assert(bridge.SetMode(OmniRigCommandSource.Rig2, 0, OmniRigRigParam.CwUpper, snapshot),
+        "Frequency and mode resources collided.");
+    Assert(commands.IsFrequencyCurrent(frequency), "Mode preempted an independent frequency-only request.");
+    commands.CompleteFrequency(frequency, false);
+
+    arbiter.Mode = OmniRigServerMode.Compatibility;
+    arbiter.Mode = OmniRigServerMode.Enhanced;
+    Assert(commands.TryReserveSwap("LocalApi", out var swap, out _), "Could not reserve swap resources.");
+    Assert(commands.TryReserveFrequency(1, 7_200_000, '2', "Gui", out var higher, out _),
+        "Pin could not preempt a queued swap.");
+    Assert(!commands.IsFrequencyCurrent(swap), "Partially preempted swap remained current.");
+    Assert(commands.TryReserveRouting("Rig2", "split", out var routing, out _),
+        "Preempted swap left routing reserved.");
+    Assert(commands.TryReserveFrequency(0, 14_300_000, '3', "Rig2", out var other, out _),
+        "Preempted swap left VFO resources reserved.");
+    commands.CompleteFrequency(higher, false);
+    commands.CompleteFrequency(routing, false);
+    commands.CompleteFrequency(other, false);
+
+    arbiter.Mode = OmniRigServerMode.Compatibility;
+    arbiter.Mode = OmniRigServerMode.Enhanced;
+    Assert(commands.TryReserveSwap("LocalApi", out swap, out _), "Could not reserve running swap.");
+    Assert(await commands.RunAsync(() => Task.FromResult(cat.RunSynchronized(() =>
+        commands.TryStartFrequency(swap))), CancellationToken.None,
+        () => commands.IsFrequencyCurrent(swap), "LocalApi.Swap"), "Could not start swap atomically.");
+    await Task.Delay(900);
+    foreach (var vfo in new[] { 0, 1 })
+        Assert(!commands.TryReserveFrequency(vfo, 7_100_000, '2', "Gui", out _, out _)
+            && !commands.TryReserveMode(vfo, '2', "Gui", out _), "Running swap lost VFO resources.");
+    Assert(!commands.TryReserveRouting("Gui", "split", out _, out _), "Running swap lost routing.");
+    commands.CompleteFrequency(swap, false);
+    Assert(commands.TryReserveSwap("LocalApi", out var fresh, out _), "Completed swap left resources reserved.");
+    commands.CompleteFrequency(fresh, false);
+    Console.WriteLine("Typed VFO mode and swap arbitration CAT checks passed.");
+    return;
+}
+
 if (args.Contains("--routing-arbitration-only"))
 {
     using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
