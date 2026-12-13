@@ -544,6 +544,62 @@ labels now include the parent session ID when available; they do not identify a
 process and are not evidence of production COM operation. Only the
 experimental resources described above currently use them for arbitration.
 
+### RPC client PID proof of concept
+
+The opt-in `--omnirig-pid-probe` runs inside the actual FTX1Control executable
+with a disconnected isolated radio session. It samples
+`RpcServerInqCallAttributesW` (V2, `RPC_QUERY_CLIENT_PID` and
+`RPC_QUERY_IS_CLIENT_LOCAL`) synchronously on the incoming COM thread, before
+dispatching radio work. It records RPC status, locality, protocol, interface
+IID, operation number, PID and parent-session ID. Normal hosting does not
+enable this instrumentation and does not use it for policy or arbitration.
+
+On the tested Windows machine, `RunClientPidProbe.ps1` used simultaneous
+independent x86 and x64 processes, each activating two different parent COM
+identities and accessing RIG1. For both processes and both parents, `Rig1`,
+`FreqA` reads and attempted writes through typed interfaces and `IDispatch`,
+and `IConnectionPoint::Advise` returned RPC status 0, locality 1 (local),
+protocol 3 and the expected calling process PID. The writes were rejected by
+the disconnected simulated session; no physical radio or transmitter was used.
+The test verifies these observations and confirms the two binding paths via
+their interface IIDs. The test harness resolved the observed PID of each live client to its process
+name, executable path and start time and compared them with the launched
+process; this is not yet a production PID-to-EXE resolver or proof of its
+race safety.
+
+The same probe observed a different PID for `IClassFactory::CreateInstance`:
+both clients' activations arrived with PID 3208, a Windows `svchost` process,
+not either client PID. That PID is an observation for this run, not a stable
+identifier or proof of which service was involved. Activation alone therefore
+cannot establish the originating application in this tested path. Outside an
+incoming RPC call, the query returned status 1725 (`RPC_S_NO_CALL_ACTIVE`) and
+no PID. The PID belongs to the immediate caller of a particular RPC, not
+necessarily the original user application if a proxy or broker intervenes.
+One parent can be passed to another process; binding it permanently to the
+first observed process without checking subsequent calls would be unsafe.
+
+Per Microsoft's
+[RPC call attributes documentation](https://learn.microsoft.com/en-us/windows/win32/api/rpcasync/ns-rpcasync-rpc_call_attributes_v2_w),
+client PID is supported only for `ncalrpc` and can be reused after process
+exit. Remote, in-process, unsupported or failed queries must remain unknown,
+not inherit an earlier caller. Process name and path are not authentication;
+process access can fail and a PID can be reused between the RPC and opening a
+process handle. A future design needs an explicitly unknown profile, per-call
+capture before queueing, safe process-handle/lifetime and creation-time
+handling, and policies for shared objects and inaccessible or rapidly exiting
+processes. It must not infer ownership from RIG number, activation order or
+CAT activity. Client-death release, PID reuse/restart, stable application
+profiles, permissions, GUI and real SDRuno/Log4OM/WSJT-X process identity
+have not been implemented or verified by this proof of concept.
+
+For this change, the contract checks, simulated feedback-loop and CAT PTT
+checks, same-rig session arbitration, and cross-process event-dispatch probe
+passed. The broader simulated `-VerifyArbitration` probe stopped at its
+pre-existing `PTTREADONLY` assertion, which expects PTT to be unsupported
+although the committed full-transceiver mask advertises CAT PTT. The same
+assertion failed against the pre-existing branch Release executable. Its
+later arbitration steps therefore were not verified in that probe.
+
 The separate .NET prototype host also queried the call context synchronously
 inside each client's simulated `FreqA` command. Both calls returned success
 from `CoGetCallContext` and `CoQueryClientBlanket` and reported the same

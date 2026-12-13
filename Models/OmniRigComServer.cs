@@ -50,10 +50,10 @@ public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer, ICu
             diagnostics?.Record(eventName, source: OmniRigClientSession.Describe("COM", session), frame: frame, reason: reason);
         _rig1 = new OmniRigComRig(1, arbiter, bridge, rig1Profile, hasActiveArbitration,
             (eventName, frame, reason) => diagnostics?.Record(eventName,
-                source: OmniRigClientSession.Describe("Rig1", session), frame: frame, reason: reason));
+                source: OmniRigClientSession.Describe("Rig1", session), frame: frame, reason: reason), session.Id);
         _rig2 = new OmniRigComRig(2, arbiter, bridge, rig2Profile, hasActiveArbitration,
             (eventName, frame, reason) => diagnostics?.Record(eventName,
-                source: OmniRigClientSession.Describe("Rig2", session), frame: frame, reason: reason));
+                source: OmniRigClientSession.Describe("Rig2", session), frame: frame, reason: reason), session.Id);
         _events = new OmniRigEventConnectionPoint(this, (eventName, frame, reason) =>
             diagnostics?.Record(eventName, source: OmniRigClientSession.Describe("Events", session),
                 frame: frame, reason: reason));
@@ -67,7 +67,15 @@ public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer, ICu
     public int InterfaceVersion => 0x0101;
     public int SoftwareVersion => 1;
 
-    public IRigX Rig1 => _rig1;
+    public IRigX Rig1
+    {
+        get
+        {
+            if (OperatingSystem.IsWindows())
+                OmniRigRpcCallProbe.Record(OmniRigRpcCallProbe.Capture("Rig1", Session.Id));
+            return _rig1;
+        }
+    }
 
     public IRigX Rig2 => _rig2;
 
@@ -133,6 +141,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
     private readonly OmniRigRigProfile _profile;
     private readonly Func<bool>? _hasActiveArbitration;
     private readonly Action<string, string?, string?>? _recordDiagnostic;
+    private readonly Guid? _probeSession;
     private readonly OmniRigComPortBits _portBits = new();
     private OmniRigTypeInfoDispatch? _typeInfoDispatch;
     private static readonly OmniRigRadioSnapshot NotConfigured = new(
@@ -160,7 +169,8 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         IOmniRigRadioBridge? bridge,
         OmniRigRigProfile profile,
         Func<bool>? hasActiveArbitration,
-        Action<string, string?, string?>? recordDiagnostic = null)
+        Action<string, string?, string?>? recordDiagnostic = null,
+        Guid? probeSession = null)
     {
         _rigNumber = rigNumber;
         _source = rigNumber switch
@@ -174,6 +184,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         _profile = profile;
         _hasActiveArbitration = hasActiveArbitration;
         _recordDiagnostic = recordDiagnostic;
+        _probeSession = probeSession;
     }
 
     internal void EnableTypeInformationForTesting(string libraryPath)
@@ -212,8 +223,18 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 
     public int FreqA
     {
-        get => RecordRead("FreqA", GetSnapshot().MainFrequencyHz);
-        set => SetFrequency(0, value, GetSnapshot());
+        get
+        {
+            if (OperatingSystem.IsWindows())
+                OmniRigRpcCallProbe.Record(OmniRigRpcCallProbe.Capture("FreqA.get", _probeSession));
+            return RecordRead("FreqA", GetSnapshot().MainFrequencyHz);
+        }
+        set
+        {
+            if (OperatingSystem.IsWindows())
+                OmniRigRpcCallProbe.Record(OmniRigRpcCallProbe.Capture("FreqA.put", _probeSession));
+            SetFrequency(0, value, GetSnapshot());
+        }
     }
 
     public int FreqB

@@ -67,10 +67,10 @@ try {
         & $compiler /nologo /target:exe "/platform:$architecture" /reference:Microsoft.CSharp.dll "/out:$client" (Join-Path $PSScriptRoot 'AppHostClient.cs')
         if ($LASTEXITCODE -ne 0) { throw "$architecture client compilation failed." }
         $generated = Join-Path $PSScriptRoot "obj\GeneratedAppHostClient-$architecture.exe"
-        & $compiler /nologo /target:exe "/platform:$architecture" "/win32manifest:$manifest" "/reference:$interop" "/out:$generated" (Join-Path $PSScriptRoot 'GeneratedAppHostClient.cs')
+        & $compiler /nologo /target:exe "/platform:$architecture" /reference:Microsoft.CSharp.dll "/win32manifest:$manifest" "/reference:$interop" "/out:$generated" (Join-Path $PSScriptRoot 'GeneratedAppHostClient.cs')
         if ($LASTEXITCODE -ne 0) { throw "$architecture generated client compilation failed." }
         $invalid = Join-Path $PSScriptRoot "obj\InvalidProxyClient-$architecture.exe"
-        & $compiler /nologo /target:exe "/platform:$architecture" "/win32manifest:$invalidManifest" "/reference:$interop" "/out:$invalid" (Join-Path $PSScriptRoot 'GeneratedAppHostClient.cs')
+        & $compiler /nologo /target:exe "/platform:$architecture" /reference:Microsoft.CSharp.dll "/win32manifest:$invalidManifest" "/reference:$interop" "/out:$invalid" (Join-Path $PSScriptRoot 'GeneratedAppHostClient.cs')
         if ($LASTEXITCODE -ne 0) { throw "$architecture invalid-proxy client compilation failed." }
         & $client --expect-unregistered
         if ($LASTEXITCODE -ne 0) { throw "$architecture test CLSID is active." }

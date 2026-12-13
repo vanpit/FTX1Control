@@ -26,6 +26,7 @@
     <Compile Include="..\..\Services\RadioStateConfirmation.cs" Link="RadioStateConfirmation.cs" />
     <Compile Include="..\..\Services\RadioSession.cs" Link="RadioSession.cs" />
     <Compile Include="..\..\Services\OmniRigCatPttController.cs" Link="OmniRigCatPttController.cs" />
+    <Compile Include="..\..\Services\OmniRigRpcCallProbe.cs" Link="OmniRigRpcCallProbe.cs" />
     <Compile Include="..\..\Services\OmniRigRadioBridge.cs" Link="OmniRigRadioBridge.cs" />
     <Compile Include="..\..\Services\OmniRigRadioState.cs" Link="OmniRigRadioState.cs" />
     <Compile Include="..\..\Services\OmniRigStateEvents.cs" Link="OmniRigStateEvents.cs" />

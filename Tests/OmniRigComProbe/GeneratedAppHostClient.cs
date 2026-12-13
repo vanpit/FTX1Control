@@ -102,11 +102,13 @@ internal static class Program
         {
             var clsid = new Guid("F1DAAF13-692C-4D09-A1BD-89B31C24C4E1");
             var expectInvalidProxy = false;
+            var pidProbe = false;
             for (var index = 0; index < args.Length; index++)
             {
                 if (args[index] == "--class-id" && index + 1 < args.Length)
                     clsid = Guid.Parse(args[++index]);
                 else if (args[index] == "--expect-invalid-proxy") expectInvalidProxy = true;
+                else if (args[index] == "--pid-probe") pidProbe = true;
                 else if (args[index] != "--require-type-info") throw new ArgumentException("Unexpected arguments.");
             }
             var libraryId = new Guid("4FE359C5-A58F-459D-BE95-CA559FB4F270");
@@ -139,6 +141,56 @@ internal static class Program
             IOmniRigX root;
             try { root = (IOmniRigX)Marshal.GetObjectForIUnknown(pointer); }
             finally { Marshal.Release(pointer); }
+            if (pidProbe)
+            {
+                IntPtr secondPointer;
+                Marshal.ThrowExceptionForHR(CoCreateInstance(ref clsid, IntPtr.Zero, 4, ref iid, out secondPointer));
+                IOmniRigX second;
+                try { second = (IOmniRigX)Marshal.GetObjectForIUnknown(secondPointer); }
+                finally { Marshal.Release(secondPointer); }
+                var firstUnknown = Marshal.GetIUnknownForObject(root);
+                var secondUnknown = Marshal.GetIUnknownForObject(second);
+                try
+                {
+                    if (firstUnknown == secondUnknown)
+                        throw new InvalidOperationException("Activations returned the same parent COM identity.");
+                }
+                finally { Marshal.Release(firstUnknown); Marshal.Release(secondUnknown); }
+                var roots = new[] { root, second };
+                var connections = new IConnectionPoint[2];
+                var sinks = new GeneratedSink[2];
+                var cookies = new int[2];
+                for (var i = 0; i < roots.Length; i++)
+                {
+                    var probeRig = roots[i].Rig1;
+                    var frequency = probeRig.FreqA;
+                    var rejected = false;
+                    try { probeRig.FreqA = 14250000; }
+                    catch (COMException) { rejected = true; }
+                    if (!rejected) throw new InvalidOperationException("Disconnected typed frequency write succeeded.");
+                    dynamic lateRoot = roots[i];
+                    dynamic lateRig = lateRoot.Rig1;
+                    int lateFrequency = lateRig.FreqA;
+                    rejected = false;
+                    try { lateRig.FreqA = 14250000; }
+                    catch (COMException) { rejected = true; }
+                    if (!rejected) throw new InvalidOperationException("Disconnected late-bound frequency write succeeded.");
+                    if (frequency != lateFrequency)
+                        throw new InvalidOperationException("Typed and late-bound frequency reads differ.");
+                    var probeContainer = (IConnectionPointContainer)roots[i];
+                    var probeEventId = typeof(IOmniRigXEvents).GUID;
+                    probeContainer.FindConnectionPoint(ref probeEventId, out connections[i]);
+                    sinks[i] = new GeneratedSink();
+                    connections[i].Advise(sinks[i], out cookies[i]);
+                }
+                Console.WriteLine("READY pid {0} {1}", System.Diagnostics.Process.GetCurrentProcess().Id,
+                    IntPtr.Size == 4 ? "x86" : "x64");
+                Console.ReadLine();
+                for (var i = 0; i < connections.Length; i++) connections[i].Unadvise(cookies[i]);
+                GC.KeepAlive(sinks);
+                Console.WriteLine("PASS pid client");
+                return 0;
+            }
             var rig1 = root.Rig1;
             var rig2 = root.Rig2;
             if (root.InterfaceVersion != 0x0101 || rig1.Status != RigStatusX.ST_NOTRESPONDING

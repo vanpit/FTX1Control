@@ -29,16 +29,17 @@ public partial class App : Application
             if (desktop.Args is { Length: 3 } args
                 && (args[0] is "--omnirig-isolated-test" or "--omnirig-cat-probe"
                     or "--omnirig-arbitration-probe" or "--omnirig-profiles-probe"
-                    or "--omnirig-connection-probe"))
+                    or "--omnirig-connection-probe" or "--omnirig-pid-probe"))
             {
                 if (Program.Instance is not null)
                     throw new InvalidOperationException("The isolated COM probe cannot use the application instance coordinator.");
                 StartIsolatedOmniRigTest(desktop, args[1], args[2],
                     new Guid("F1DAAF13-692C-4D09-A1BD-89B31C24C4E1"), coordinated: false,
-                    simulateCat: args[0] != "--omnirig-isolated-test",
+                    simulateCat: args[0] is not ("--omnirig-isolated-test" or "--omnirig-pid-probe"),
                     enableArbitration: args[0] == "--omnirig-arbitration-probe",
                     receiverProfiles: args[0] == "--omnirig-profiles-probe",
-                    applicationConnection: args[0] == "--omnirig-connection-probe");
+                    applicationConnection: args[0] == "--omnirig-connection-probe",
+                    pidProbe: args[0] == "--omnirig-pid-probe");
                 base.OnFrameworkInitializationCompleted();
                 return;
             }
@@ -263,7 +264,8 @@ public partial class App : Application
 
     private static void StartIsolatedOmniRigTest(IClassicDesktopStyleApplicationLifetime desktop,
         string settingsDirectory, string libraryPath, Guid classId, bool coordinated, bool simulateCat = false,
-        bool enableArbitration = false, bool receiverProfiles = false, bool applicationConnection = false)
+        bool enableArbitration = false, bool receiverProfiles = false, bool applicationConnection = false,
+        bool pidProbe = false)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         settingsDirectory = Path.GetFullPath(settingsDirectory);
@@ -272,6 +274,9 @@ public partial class App : Application
         libraryPath = Path.GetFullPath(libraryPath);
         if (!File.Exists(libraryPath)) throw new FileNotFoundException("Independent type library not found.", libraryPath);
 
+        OmniRigRpcCallProbe.Enabled = pidProbe;
+        if (pidProbe)
+            OmniRigRpcCallProbe.Record(OmniRigRpcCallProbe.Capture("OutsideRpc"));
         if (enableArbitration || receiverProfiles)
             new OmniRigSettingsStore(Path.Combine(settingsDirectory, "omnirig.json")).Save(
                 new OmniRigSettings(Enabled: true,
@@ -315,7 +320,16 @@ public partial class App : Application
         };
         var shutdown = new Thread(() =>
         {
-            if (transport is not null)
+            if (pidProbe)
+            {
+                string? command;
+                while ((command = Console.In.ReadLine()) is not null && command != "STOP")
+                {
+                    if (command != "PIDRESULTS") throw new InvalidOperationException("Unexpected PID probe command.");
+                    Console.WriteLine("PIDRESULTS " + System.Text.Json.JsonSerializer.Serialize(OmniRigRpcCallProbe.Snapshot()));
+                }
+            }
+            else if (transport is not null)
             {
                 string? command;
                 while ((command = Console.In.ReadLine()) is not null && command != "STOP")

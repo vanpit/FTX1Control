@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
+using FTX1Control.Services;
 
 namespace FTX1Control.Models;
 
@@ -22,6 +23,9 @@ public sealed class OmniRigEventConnectionPoint(
 
     public void Advise(object sink, out int cookie)
     {
+        if (OperatingSystem.IsWindows())
+            OmniRigRpcCallProbe.Record(OmniRigRpcCallProbe.Capture("Advise",
+                (owner as OmniRigComServer)?.Session.Id));
         var isComObject = OperatingSystem.IsWindows() && Marshal.IsComObject(sink);
         if (OperatingSystem.IsWindows() && Marshal.IsComObject(sink))
         {

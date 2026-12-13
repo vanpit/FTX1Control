@@ -33,13 +33,19 @@ public sealed class OmniRigClassFactory : IOmniRigClassFactory
 
     public int CreateInstance(IntPtr outer, ref Guid iid, out IntPtr instance)
     {
+        var observation = OmniRigRpcCallProbe.Capture("CreateInstance");
         instance = IntPtr.Zero;
         if (outer != IntPtr.Zero)
+        {
+            OmniRigRpcCallProbe.Record(observation);
             return unchecked((int)0x80040110); // CLASS_E_NOAGGREGATION
+        }
 
+        Guid? sessionId = null;
         try
         {
             var value = _createInstance() ?? throw new InvalidOperationException("The COM factory returned no object.");
+            sessionId = (value as FTX1Control.Models.OmniRigComServer)?.Session.Id;
             var unknown = Marshal.GetIUnknownForObject(value);
             try { return Marshal.QueryInterface(unknown, in iid, out instance); }
             finally { Marshal.Release(unknown); }
@@ -49,6 +55,7 @@ public sealed class OmniRigClassFactory : IOmniRigClassFactory
             instance = IntPtr.Zero;
             return Marshal.GetHRForException(exception);
         }
+        finally { OmniRigRpcCallProbe.Record(observation, sessionId); }
     }
 
     public int LockServer(int locked)
