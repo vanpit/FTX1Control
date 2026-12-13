@@ -614,6 +614,10 @@ probe also passed with both architectures; at that time its typed
 `IRigX.GetTypeInfoCount` returned `0x80131165`. Later application-process
 tests with private type-library and proxy contexts passed as described above;
 this is not evidence of production installation or physical-radio behavior.
+After the injectable CAT transport and application-process simulated CAT probe,
+the CAT, connection/UI, LocalApi and OmniRig contract checks passed again.
+SSB again reported 43 PASS, 1 FAIL and 2 XFAIL for the previously reproduced
+baseline temporal broadband assertion.
 The separately selected `--ssb-detections-only` check
 also fails because it expects four settings tabs while the view defines five.
 Running that selector from the isolated `cb25c87` archive reproduced the
