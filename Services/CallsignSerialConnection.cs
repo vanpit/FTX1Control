@@ -414,7 +414,7 @@ internal sealed class CallsignSerialConnection : IDisposable
         uint lastWaterfallStreamId = 0;
         uint lastWaterfallSequence = 0;
         bool? lastWaterfallTransmitting = null;
-        TxWaterfallText? txWaterfallText = null;
+        TxMatrixWaterfall? txWaterfall = null;
 
         void ResetWaterfallState()
         {
@@ -434,7 +434,7 @@ internal sealed class CallsignSerialConnection : IDisposable
             lastWaterfallStreamId = 0;
             lastWaterfallSequence = 0;
             lastWaterfallTransmitting = null;
-            txWaterfallText = null;
+            txWaterfall = null;
         }
 
         try
@@ -739,7 +739,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                             lastWaterfallTransmitting = spectrumTransmitting;
                             if (spectrumTransmitting)
                             {
-                                txWaterfallText = new TxWaterfallText();
+                                txWaterfall = new TxMatrixWaterfall();
                                 waterfallRangeId = NextWaterfallRangeId();
                                 var scaleFrame = FpgaWaterfallProtocol.CreateScaleFrame(waterfallRangeId, "", "", "");
                                 port.Write(scaleFrame, 0, scaleFrame.Length);
@@ -921,7 +921,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                             }
                         }
 
-                        if (spectrumTransmitting && txWaterfallText is not null
+                        if (spectrumTransmitting && txWaterfall is not null
                             && effectivePanelMode == HdmiBottomPanelMode.SdrWaterfall)
                         {
                             var interval = Stopwatch.Frequency / waterfallConfiguration.FramesPerSecond;
@@ -934,7 +934,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                                     stillTransmitting = _spectrumTransmitting;
                                 if (stillTransmitting)
                                 {
-                                    txWaterfallText.NextLine(waterfallSamples);
+                                    txWaterfall.NextLine(waterfallSamples);
                                     var packet = FpgaWaterfallProtocol.CreateLineFrame(
                                         waterfallSequence++, waterfallRangeId, waterfallSamples);
                                     port.Write(packet, 0, packet.Length);

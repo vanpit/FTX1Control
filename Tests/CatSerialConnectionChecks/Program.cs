@@ -3003,19 +3003,95 @@ static bool IsAsciiCommand(byte[] frame, byte command, byte? firstPayloadByte = 
 static bool IsWaterfallLine(byte[] frame) =>
     frame.Length > 1000 && frame[0] == 0 && frame[^1] == 0;
 
+static void TestMatrixRainGeometry()
+{
+    var generator = new TxMatrixWaterfall(23456);
+    var image = new byte[1600][];
+    for (var y = 0; y < image.Length; y++)
+    {
+        image[y] = new byte[FpgaWaterfallProtocol.SampleCount];
+        generator.NextLine(image[y]);
+    }
+    var left = Enumerable.Range(0, 150).First(x =>
+        image.Any(row => row[x] is >= 68 and <= 148));
+    var glyphs = new System.Collections.Generic.HashSet<ulong>();
+    var completeCharacters = 0;
+    var continuedGradient = 0;
+    var previousEnd = -1000;
+    var previousIntensity = 0;
+    var yPosition = 0;
+    while (yPosition < image.Length)
+    {
+        bool IsInk(int y) => image[y].AsSpan(left, 10).ToArray().Any(pixel => pixel is >= 68 and <= 148);
+        if (!IsInk(yPosition))
+        {
+            yPosition++;
+            continue;
+        }
+        var start = yPosition;
+        while (yPosition < image.Length && IsInk(yPosition))
+            yPosition++;
+        if (start == 0 || yPosition == image.Length)
+            continue;
+        Assert(yPosition - start == 14, "A Matrix character had missing or extra bitmap rows.");
+        var intensity = image[start].AsSpan(left, 10).ToArray().Max();
+        ulong glyph = 0;
+        for (var y = 0; y < 14; y += 2)
+        {
+            for (var x = 0; x < 10; x += 2)
+            {
+                var pixel = image[start + y][left + x];
+                var ink = pixel is >= 68 and <= 148;
+                Assert(ink == (image[start + y + 1][left + x] is >= 68 and <= 148)
+                    && ink == (image[start + y][left + x + 1] is >= 68 and <= 148)
+                    && (!ink || (pixel == intensity
+                        && image[start + y + 1][left + x] == intensity
+                        && image[start + y][left + x + 1] == intensity)),
+                    "A Matrix character changed shape or brightness within its bitmap.");
+                glyph = (glyph << 1) | (ink ? 1UL : 0UL);
+            }
+        }
+        if (start - previousEnd == 2)
+        {
+            Assert(intensity >= previousIntensity, "Rain did not brighten towards its head.");
+            continuedGradient++;
+        }
+        else if (previousEnd >= 0)
+            Assert(start - previousEnd >= 32, "Rain columns lacked the prepared gap between drops.");
+        previousEnd = yPosition;
+        previousIntensity = intensity;
+        glyphs.Add(glyph);
+        completeCharacters++;
+    }
+    Assert(completeCharacters > 30 && glyphs.Count > 10 && continuedGradient > 15,
+        "Matrix rain lacked distinct characters or a continuous brightness gradient.");
+}
+
 static async Task TestTxWaterfallTransitions()
 {
-    var bitmap = new TxWaterfallText();
-    var rows = new byte[90][];
+    TestMatrixRainGeometry();
+    var bitmap = new TxMatrixWaterfall(12345);
+    var duplicate = new TxMatrixWaterfall(12345);
+    var rows = new byte[180][];
+    var repeat = new byte[FpgaWaterfallProtocol.SampleCount];
     for (var index = 0; index < rows.Length; index++)
     {
         rows[index] = new byte[FpgaWaterfallProtocol.SampleCount];
         bitmap.NextLine(rows[index]);
+        duplicate.NextLine(repeat);
+        Assert(rows[index].SequenceEqual(repeat), "A seeded TX waterfall was not reproducible.");
     }
-    var repeat = new byte[FpgaWaterfallProtocol.SampleCount];
-    bitmap.NextLine(repeat);
-    Assert(rows[0].SequenceEqual(repeat) && rows.Skip(42).All(row => row.All(pixel => pixel == 0)),
-        "TX bitmap did not repeat with a blank gap.");
+    Assert(rows.All(row => row.Any(pixel => pixel is >= 6 and <= 22)
+            && row.Any(pixel => pixel is >= 68 and <= 148))
+        && rows.All(row => row.Count(pixel => pixel is >= 68 and <= 148) < 400)
+        && rows.Skip(42).Take(48).All(row => !row.Contains((byte)172))
+        && rows.Take(90).Zip(rows.Skip(90)).All(pair =>
+            pair.First.Select(pixel => pixel == 172).SequenceEqual(pair.Second.Select(pixel => pixel == 172)))
+        && rows.Take(90).Zip(rows.Skip(90)).Any(pair => !pair.First.SequenceEqual(pair.Second)),
+        "Matrix background, rain density or repeating text mask was incorrect.");
+    var rainIntensities = rows.SelectMany(row => row).Where(pixel => pixel is >= 68 and <= 148).Distinct().Count();
+    Assert(rainIntensities >= 20 && rows.SelectMany(row => row).Max() == 172,
+        "The rain did not have a varied gradient below the green message intensity.");
     var expected = new[]
     {
         "11110 11111 11111 00000 01110 10001 00000 00000 00000 11111 10001 00000 01110 10001 00000 11110 11110 01110 01110 11110 11111 01111 01111",
@@ -3035,7 +3111,7 @@ static async Task TestTxWaterfallTransitions()
                 for (var dy = 0; dy < 6; dy++)
                     for (var dx = 0; dx < 6; dx++)
                         Assert(rows[(6 - y) * 6 + dy][start + (character * 6 + x) * 6 + dx]
-                            == (glyphs[character][x] == '1' ? 255 : 0),
+                            == 172 == (glyphs[character][x] == '1'),
                             "TX waterfall bitmap did not spell the expected message.");
     }
 
@@ -3073,21 +3149,24 @@ static async Task TestTxWaterfallTransitions()
         Assert(txWrites.Any(item => item.SequenceEqual(FpgaWaterfallProtocol.CreateOverlayFrame(0, 0, 0, 0, 0)))
             && rangeId != 0 && scale[8] == 0 && scale[25] == 0 && scale[42] == 0,
             "TX did not initialize a separate unlabelled waterfall without RF overlays.");
-        var generated = new TxWaterfallText();
-        foreach (var packet in txWrites.Where(IsWaterfallLine))
-        {
-            var decoded = DecodeCobs(packet.AsSpan(1, packet.Length - 2));
-            generated.NextLine(repeat);
-            Assert(BitConverter.ToUInt32(decoded, 6) == rangeId
-                && decoded.AsSpan(12, repeat.Length).SequenceEqual(repeat),
-                "TX sent SDR data or an invalid simulated waterfall line.");
-        }
         if (!sdrAvailable)
         {
             await Task.Delay(5300);
             Assert(port.ByteWrites.Skip(txStart).Count(IsWaterfallLine) > 100
                 && !port.ByteWrites.Skip(txStart).Any(item => IsAsciiCommand(item, 0x10, 0)),
                 "Missing SDR data interrupted TX waterfall after the fallback timeout.");
+        }
+        ushort sequence = 0;
+        foreach (var packet in port.ByteWrites.Skip(txStart).Where(IsWaterfallLine))
+        {
+            var decoded = DecodeCobs(packet.AsSpan(1, packet.Length - 2));
+            Assert(BitConverter.ToUInt32(decoded, 6) == rangeId
+                && BitConverter.ToUInt16(decoded, 4) == sequence
+                && decoded.AsSpan(12, repeat.Length).ToArray().Select(pixel => pixel == 172)
+                    .SequenceEqual(rows[sequence % 90].Select(pixel => pixel == 172))
+                && decoded.AsSpan(12, repeat.Length).ToArray().Any(pixel => pixel is >= 68 and <= 148),
+                "TX sent an invalid, missing or duplicated Matrix waterfall line.");
+            sequence++;
         }
         var rxStart = port.ByteWrites.Length;
         Update(false);

@@ -527,7 +527,7 @@ opcja jest niedostępna i pakiety widma nie są wysyłane. Jeśli nie
 skonfigurowano wejścia audio lub jest ono niedostępne, znak, częstotliwość,
 alerty i pozostałe funkcje wyświetlacza nadal działają.
 Przy 3000000 baud podczas nadawania każdy z trybów dolnego panelu jest
-tymczasowo zastępowany symulowanym wodospadem z przewijanym napisem
+tymczasowo zastępowany symulowanym wodospadem w stylu Matrix z przewijanym napisem
 `PTT ON - TX IN PROGRESS`, również bez danych SDR. Po powrocie do RX wraca
 wybrany widok i jego normalne źródło danych, bez zmiany ustawień.
 W **Ustawienia → Wyświetlacz FPGA → Panel statusu** włącz panel i wybierz

@@ -552,7 +552,7 @@ unavailable and no spectrum packets are transmitted. If no audio input is
 configured or available, the callsign, frequency, alerts, and other display
 controls continue to work.
 At 3000000 baud, transmission temporarily replaces either bottom-panel view
-with a simulated waterfall scrolling `PTT ON - TX IN PROGRESS`, even without SDR
+with a simulated Matrix-style waterfall scrolling `PTT ON - TX IN PROGRESS`, even without SDR
 data. On RX the configured view and its normal source return; settings are unchanged.
 In **Settings → FPGA display → Status panel**, enable the panel and select
 **S-METER** in a field list (increase the field count if needed). It follows

@@ -136,56 +136,146 @@ internal static class FpgaWaterfallProtocol
         WriteUInt32LittleEndian(destination, offset, unchecked((uint)value));
 }
 
-internal sealed class TxWaterfallText
+internal sealed class TxMatrixWaterfall
 {
     private const string Message = "PTT ON - TX IN PROGRESS";
-    private const int PixelScale = 6;
     private const int GlyphWidth = 5;
     private const int GlyphHeight = 7;
-    private const int LineSpacing = 48;
-    private readonly byte[][] _rows = CreateRows();
-    private int _line;
+    private const int TextScale = 6;
+    private const int RainScale = 2;
+    private const int RainCellHeight = 16;
+    private const int MessagePeriod = 90;
+    // The FPGA palette maps low values to blue and 128-191 to blue-green/green.
+    private const byte TextIntensity = 172;
+    private static readonly string GlyphCharacters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789- ";
+    private static readonly byte[][] Glyphs =
+    [
+        [14, 17, 17, 31, 17, 17, 17], [30, 17, 17, 30, 17, 17, 30],
+        [15, 16, 16, 16, 16, 16, 15], [30, 17, 17, 17, 17, 17, 30],
+        [31, 16, 16, 30, 16, 16, 31], [31, 16, 16, 30, 16, 16, 16],
+        [14, 17, 16, 23, 17, 17, 15], [17, 17, 17, 31, 17, 17, 17],
+        [14, 4, 4, 4, 4, 4, 14], [7, 2, 2, 2, 18, 18, 12],
+        [17, 18, 20, 24, 20, 18, 17], [16, 16, 16, 16, 16, 16, 31],
+        [17, 27, 21, 21, 17, 17, 17], [17, 25, 21, 19, 17, 17, 17],
+        [14, 17, 17, 17, 17, 17, 14], [30, 17, 17, 30, 16, 16, 16],
+        [14, 17, 17, 17, 21, 18, 13], [30, 17, 17, 30, 20, 18, 17],
+        [15, 16, 16, 14, 1, 1, 30], [31, 4, 4, 4, 4, 4, 4],
+        [17, 17, 17, 17, 17, 17, 14], [17, 17, 17, 17, 17, 10, 4],
+        [17, 17, 17, 21, 21, 21, 10], [17, 17, 10, 4, 10, 17, 17],
+        [17, 17, 10, 4, 4, 4, 4], [31, 1, 2, 4, 8, 16, 31],
+        [14, 17, 19, 21, 25, 17, 14], [4, 12, 4, 4, 4, 4, 14],
+        [14, 17, 1, 2, 4, 8, 31], [30, 1, 1, 14, 1, 1, 30],
+        [2, 6, 10, 18, 31, 2, 2], [31, 16, 16, 30, 1, 1, 30],
+        [14, 16, 16, 30, 17, 17, 14], [31, 1, 2, 4, 8, 8, 8],
+        [14, 17, 17, 14, 17, 17, 14], [14, 17, 17, 15, 1, 1, 14],
+        [0, 0, 0, 31, 0, 0, 0], [0, 0, 0, 0, 0, 0, 0]
+    ];
+    private static readonly byte[][] MessageRows = CreateMessageRows();
+    private readonly Random _random;
+    private readonly RainColumn[] _columns;
+    private uint _line;
+
+    private sealed class RainColumn(int x)
+    {
+        internal readonly int X = x;
+        internal readonly ushort[] Masks = new ushort[8 * RainCellHeight + 112];
+        internal readonly byte[] Intensities = new byte[8 * RainCellHeight + 112];
+        internal int Length;
+        internal int Position;
+    }
+
+    internal TxMatrixWaterfall() : this(Random.Shared.Next()) { }
+
+    internal TxMatrixWaterfall(int seed)
+    {
+        _random = new Random(seed);
+        var columns = new System.Collections.Generic.List<RainColumn>();
+        for (var x = _random.Next(2, 18); x + GlyphWidth * RainScale < FpgaWaterfallProtocol.SampleCount;
+            x += _random.Next(20, 31))
+        {
+            var column = new RainColumn(x);
+            PrepareColumn(column);
+            column.Position = _random.Next(column.Length);
+            columns.Add(column);
+        }
+        _columns = columns.ToArray();
+    }
 
     internal void NextLine(Span<byte> output)
     {
         if (output.Length != FpgaWaterfallProtocol.SampleCount)
             throw new ArgumentException("Waterfall output must contain exactly 1152 samples.", nameof(output));
 
-        var row = _line % (GlyphHeight * PixelScale + LineSpacing);
-        output.Clear();
-        if (row < GlyphHeight * PixelScale)
-            _rows[GlyphHeight - 1 - row / PixelScale].CopyTo(output);
-        _line = (_line + 1) % (GlyphHeight * PixelScale + LineSpacing);
+        for (var x = 0; x < output.Length; x++)
+        {
+            var noise = unchecked((uint)x * 0x9E3779B9u + _line * 0x85EBCA6Bu);
+            noise ^= noise >> 16;
+            noise *= 0x7FEB352Du;
+            noise ^= noise >> 15;
+            output[x] = (byte)(6 + noise % 17);
+        }
+        foreach (var column in _columns)
+        {
+            var mask = column.Masks[column.Position];
+            var intensity = column.Intensities[column.Position];
+            for (var x = 0; x < GlyphWidth * RainScale; x++)
+                if ((mask & (1 << x)) != 0)
+                    output[column.X + x] = intensity;
+            if (++column.Position == column.Length)
+                PrepareColumn(column);
+        }
+
+        var row = (int)(_line % MessagePeriod);
+        if (row < GlyphHeight * TextScale)
+        {
+            var mask = MessageRows[GlyphHeight - 1 - row / TextScale];
+            for (var x = 0; x < mask.Length; x++)
+                if (mask[x] != 0)
+                    output[x] = TextIntensity;
+        }
+        _line++;
     }
 
-    private static byte[][] CreateRows()
+    private void PrepareColumn(RainColumn column)
+    {
+        Array.Clear(column.Masks);
+        Array.Clear(column.Intensities);
+        var characterCount = _random.Next(3, 9);
+        var gap = _random.Next(32, 113);
+        var peak = _random.Next(128, 149);
+        column.Length = characterCount * RainCellHeight + gap;
+        column.Position = 0;
+        for (var character = 0; character < characterCount; character++)
+        {
+            var glyph = Glyphs[_random.Next(36)];
+            var intensity = (byte)(68 + (peak - 68) * (character + 1) / characterCount);
+            for (var row = 0; row < GlyphHeight * RainScale; row++)
+            {
+                var bits = glyph[GlyphHeight - 1 - row / RainScale];
+                ushort mask = 0;
+                for (var x = 0; x < GlyphWidth; x++)
+                    if ((bits & (1 << (GlyphWidth - 1 - x))) != 0)
+                        mask |= (ushort)(3 << (x * RainScale));
+                var offset = character * RainCellHeight + row;
+                column.Masks[offset] = mask;
+                column.Intensities[offset] = intensity;
+            }
+        }
+    }
+
+    private static byte[][] CreateMessageRows()
     {
         var rows = Enumerable.Range(0, GlyphHeight)
             .Select(_ => new byte[FpgaWaterfallProtocol.SampleCount]).ToArray();
-        var start = (FpgaWaterfallProtocol.SampleCount - Message.Length * (GlyphWidth + 1) * PixelScale) / 2;
+        var start = (FpgaWaterfallProtocol.SampleCount - Message.Length * (GlyphWidth + 1) * TextScale) / 2;
         for (var character = 0; character < Message.Length; character++)
         {
-            var glyph = Message[character] switch
-            {
-                'P' => new[] { 30, 17, 17, 30, 16, 16, 16 },
-                'T' => new[] { 31, 4, 4, 4, 4, 4, 4 },
-                'O' => new[] { 14, 17, 17, 17, 17, 17, 14 },
-                'N' => new[] { 17, 25, 21, 19, 17, 17, 17 },
-                '-' => new[] { 0, 0, 0, 31, 0, 0, 0 },
-                'X' => new[] { 17, 17, 10, 4, 10, 17, 17 },
-                'I' => new[] { 14, 4, 4, 4, 4, 4, 14 },
-                'R' => new[] { 30, 17, 17, 30, 20, 18, 17 },
-                'G' => new[] { 14, 17, 16, 23, 17, 17, 15 },
-                'E' => new[] { 31, 16, 16, 30, 16, 16, 31 },
-                'S' => new[] { 15, 16, 16, 14, 1, 1, 30 },
-                ' ' => new int[GlyphHeight],
-                _ => throw new InvalidOperationException("Unsupported TX waterfall character.")
-            };
+            var glyph = Glyphs[GlyphCharacters.IndexOf(Message[character])];
             for (var y = 0; y < GlyphHeight; y++)
                 for (var x = 0; x < GlyphWidth; x++)
                     if ((glyph[y] & (1 << (GlyphWidth - 1 - x))) != 0)
-                        rows[y].AsSpan(start + (character * (GlyphWidth + 1) + x) * PixelScale, PixelScale)
-                            .Fill(byte.MaxValue);
+                        rows[y].AsSpan(start + (character * (GlyphWidth + 1) + x) * TextScale, TextScale)
+                            .Fill(1);
         }
         return rows;
     }
