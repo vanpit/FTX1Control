@@ -570,6 +570,17 @@ system registration and does not provide production activation for arbitrary
 external clients. The two additional coclasses in the type library are
 contract declarations, not evidence that separate activation is implemented.
 
+An attempted x86 client-only registry-isolation experiment used
+`RegOverridePredefKey` with a temporary HKCU subtree and the independent TLB.
+`QueryPathOfRegTypeLib` nevertheless returned the existing OmniRig
+registration, even after overriding HKCR, HKCU and HKLM in that client
+process before loading the generated COM interfaces. The probe stopped before
+COM activation and removed its temporary subtree; it did not alter OmniRig's
+registration. This observation does not establish why the lookup bypassed the
+overlay or how other Windows versions behave. It is not evidence that
+arbitrary clients can use the independent proxy without the original
+installation. Use a disposable Windows environment for that verification.
+
 From a Visual Studio Developer PowerShell with the Windows SDK installed, run:
 
 ```powershell
