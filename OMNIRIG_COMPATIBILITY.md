@@ -172,9 +172,13 @@ previous registration code could not reliably undo its modifications.
   simulated CAT frame and remained unconfirmed until a later simulated frame
   updated both rigs. Disconnect and reconnect produced status events for both
   rigs and cleared old frequency confirmations. This probe bypasses the normal
-  GUI connection sequence and GUI AI handler; it does not establish a physical
-  CAT connection or verify production activation, the normal reconnect path,
+  GUI connection sequence; it does not establish a physical CAT connection or
+  verify production activation, the normal reconnect path,
   TX protection, or all event types.
+  A separate phase attaches the real view-model AI handler to the simulated
+  connection: an injected MAIN frequency frame updates the GUI-facing state,
+  both rigs and both clients' event masks. This does not exercise the normal
+  connection handshake or an actual window.
   Both clients also checked exact `ParamsChange` masks for both rigs after
   confirmed MAIN/SUB frequency, mode, receive-VFO, SPLIT and simulated TX/RX
   transitions. An unconfirmed write and a repeated identical frame produced no
@@ -628,7 +632,8 @@ git branch --show-current
 ```
 
 This mode initializes the shared radio session directly rather than running the
-normal connection handshake or GUI AI handler; it is not a full connection test.
+normal connection handshake; its GUI AI-handler phase does not create an
+actual window, so it is not a full connection test.
 Add `-VerifyClientRundown` for the slower forced-client-termination check.
 Add `-VerifyArbitration` to exercise Enhanced arbitration and session priority
 with isolated settings; neither option accesses a physical CAT port.

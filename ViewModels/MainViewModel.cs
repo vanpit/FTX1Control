@@ -1605,10 +1605,17 @@ public partial class MainViewModel : ViewModelBase
 
     internal void DisconnectIsolatedCatProbe()
     {
+        _cat.AutoInformationReceived -= OnAutoInformationReceived;
         _radioSession.Cancel();
         _radioSession.End();
         IsConnected = false;
         _cat.Disconnect("user initiated");
+    }
+
+    internal void AttachIsolatedAutoInformationProbe()
+    {
+        _cat.AutoInformationReceived -= OnAutoInformationReceived;
+        _cat.AutoInformationReceived += OnAutoInformationReceived;
     }
 
     internal OmniRigComServer CreateOmniRigServer() =>

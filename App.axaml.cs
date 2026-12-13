@@ -229,6 +229,16 @@ public partial class App : Application
                     }
                     else if (command == "WRITES")
                         Console.WriteLine("WRITES " + string.Join("|", transport.GetWrites()));
+                    else if (command == "ATTACHGUI")
+                    {
+                        Dispatcher.UIThread.InvokeAsync(viewModel.AttachIsolatedAutoInformationProbe).GetAwaiter().GetResult();
+                        Console.WriteLine("OK ATTACHGUI");
+                    }
+                    else if (command == "GUIFREQUENCY")
+                    {
+                        var frequency = Dispatcher.UIThread.InvokeAsync(() => viewModel.MainFrequencyHz).GetAwaiter().GetResult();
+                        Console.WriteLine("GUIFREQUENCY " + frequency);
+                    }
                     else if (command == "SESSIONS")
                     {
                         GC.Collect();

@@ -149,6 +149,12 @@ try {
         Send-Line $clients[1] 'ARB 2 14170000 accept' 'PASS arbitration accepted'
         Send-Line $server 'WRITES' 'WRITES FA014150000;|FA014160000;|FA014170000;'
     }
+    foreach ($client in $clients) { Send-Line $client 'RESETMASK' 'PASS reset masks' }
+    Send-Line $server 'ATTACHGUI' 'OK ATTACHGUI'
+    Send-Line $server 'FRAME FA014200000;' 'OK FRAME'
+    Send-Line $server 'GUIFREQUENCY' 'GUIFREQUENCY 14200000'
+    foreach ($client in $clients) { Send-Line $client 'FREQUENCY 14200000' 'PASS frequency' }
+    foreach ($client in $clients) { Send-Line $client 'MASK 6' 'PASS masks' }
     Send-Line $server 'DISCONNECT' 'OK DISCONNECT'
     foreach ($client in $clients) { Send-Line $client 'OFFLINE' 'PASS disconnect' }
     Send-Line $server 'CONNECT' 'OK CONNECT'

@@ -113,6 +113,13 @@ internal static class Program
                         throw new InvalidOperationException("Unconfirmed CAT write was exposed as confirmed state.");
                     Console.WriteLine("PASS write pending");
                 }
+                else if (line.StartsWith("FREQUENCY ", StringComparison.Ordinal))
+                {
+                    var expected = int.Parse(line.Substring(10));
+                    if (!SpinWait.SpinUntil(() => rig1.FreqA == expected && rig2.FreqA == expected, 10000))
+                        throw new InvalidOperationException("The confirmed frequency did not reach both rigs.");
+                    Console.WriteLine("PASS frequency");
+                }
                 else if (line.StartsWith("ARB ", StringComparison.Ordinal))
                 {
                     var parts = line.Split(' ');
