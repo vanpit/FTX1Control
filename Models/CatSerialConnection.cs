@@ -1,4 +1,3 @@
-using System.IO.Ports;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -57,7 +56,8 @@ public sealed class CatSerialConnection : IDisposable
     private readonly CatDiagnosticsService _diagnostics;
     private readonly bool _meterDiagnosticsEnabled =
         Environment.GetEnvironmentVariable("FTX1_CAT_METER_DIAGNOSTICS") == "1";
-    private SerialPort? _serialPort;
+    private readonly Func<string, int, ICatSerialTransport> _createTransport;
+    private ICatSerialTransport? _serialPort;
     private Guid? _sessionId;
 
     private readonly object _sync = new();
@@ -97,8 +97,16 @@ public sealed class CatSerialConnection : IDisposable
     {
     }
 
-    public CatSerialConnection(CatDiagnosticsService diagnostics) =>
+    public CatSerialConnection(CatDiagnosticsService diagnostics)
+        : this(diagnostics, static (name, rate) => new CatSerialTransport(name, rate))
+    {
+    }
+
+    internal CatSerialConnection(CatDiagnosticsService diagnostics, Func<string, int, ICatSerialTransport> createTransport)
+    {
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
+        _createTransport = createTransport ?? throw new ArgumentNullException(nameof(createTransport));
+    }
 
     public CatDiagnosticsService Diagnostics => _diagnostics;
 
@@ -176,14 +184,7 @@ public sealed class CatSerialConnection : IDisposable
             _maximumResponseMilliseconds = 0;
         }
 
-        var serialPort = new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One)
-        {
-            Handshake = Handshake.None,
-            DtrEnable = false,
-            RtsEnable = false,
-            ReadTimeout = 1000,
-            WriteTimeout = 1000
-        };
+        var serialPort = _createTransport(portName, baudRate);
 
         try
         {
@@ -1553,7 +1554,7 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
-    private void WriteFrequency(SerialPort serialPort, int vfo, int frequencyHz)
+    private void WriteFrequency(ICatSerialTransport serialPort, int vfo, int frequencyHz)
     {
         var command = $"{(vfo == 0 ? "FA" : "FB")}{frequencyHz:D9};";
         WriteFrame(serialPort, command);
@@ -1607,7 +1608,7 @@ public sealed class CatSerialConnection : IDisposable
         return level;
     }
 
-    private void OnDataReceived(object sender, SerialDataReceivedEventArgs eventArgs)
+    private void OnDataReceived()
     {
         try
         {
@@ -1816,7 +1817,7 @@ public sealed class CatSerialConnection : IDisposable
     private void LogFrame(string direction, string frame) =>
         WriteDiagnosticFrame(direction, frame);
 
-    private DateTimeOffset WriteFrame(SerialPort serialPort, string frame, long? transactionId = null,
+    private DateTimeOffset WriteFrame(ICatSerialTransport serialPort, string frame, long? transactionId = null,
         string? expectedResponse = null)
     {
         DateTimeOffset sentUtc;
@@ -1937,7 +1938,7 @@ public sealed class CatSerialConnection : IDisposable
         AutoInformationReceived?.Invoke(message);
     }
 
-    private SerialPort GetOpenPort()
+    private ICatSerialTransport GetOpenPort()
     {
         while (_activeQuery is not null)
         {

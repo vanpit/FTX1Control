@@ -10,6 +10,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\..\Models\CatSerialConnection.cs" Link="CatSerialConnection.cs" />
+    <Compile Include="..\..\Models\CatSerialTransport.cs" Link="CatSerialTransport.cs" />
     <Compile Include="..\..\Models\RadioCatParser.cs" Link="RadioCatParser.cs" />
     <Compile Include="..\..\Models\RadioTuningState.cs" Link="RadioTuningState.cs" />
     <Compile Include="..\..\Models\OmniRigContracts.cs" Link="OmniRigContracts.cs" />

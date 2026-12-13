@@ -28,6 +28,28 @@ static byte[][] NonAlertWrites(SerialPort port)
     return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
 }
 
+if (args.Contains("--cat-transport-only"))
+{
+    using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
+    var transport = new ProbeCatTransport();
+    using var cat = new CatSerialConnection(diagnostics, (name, rate) =>
+    {
+        Assert(name == "SIMULATOR" && rate == 4800, "Transport factory received incorrect connection settings.");
+        return transport;
+    });
+    string? information = null;
+    cat.AutoInformationReceived += frame => information = frame;
+    cat.Connect("SIMULATOR", 4800);
+    transport.Inject("FA014074000;");
+    Assert(information == "FA014074000", "Injected transport did not deliver the AI frame.");
+    cat.SetFrequencyNoReadback(0, 14_150_000);
+    Assert(transport.Writes.SequenceEqual(new[] { "FA014150000;" }), "CAT write did not reach the injected transport.");
+    cat.Disconnect();
+    Assert(transport.Disposed && !cat.IsPortOpen, "Disconnect did not dispose the injected transport.");
+    Console.WriteLine("Injected CAT transport checks passed.");
+    return;
+}
+
 [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
 static (Guid Id, WeakReference Session) CreateSessionPolicyProbe(RadioSession radio, OmniRigCommandArbiter arbiter)
 {
@@ -4738,6 +4760,34 @@ if (Directory.Exists(TestDiagnosticsRoot.Path))
 sealed class UnpumpedSynchronizationContext : SynchronizationContext
 {
     public override void Post(SendOrPostCallback d, object? state) { }
+}
+
+sealed class ProbeCatTransport : ICatSerialTransport
+{
+    private string _input = string.Empty;
+    public bool IsOpen { get; private set; }
+    public int ReadTimeout => 1000;
+    public bool Disposed { get; private set; }
+    public List<string> Writes { get; } = new();
+    public event Action? DataReceived;
+    public void Open() => IsOpen = true;
+    public string ReadExisting()
+    {
+        var input = _input;
+        _input = string.Empty;
+        return input;
+    }
+    public void Write(string frame) => Writes.Add(frame);
+    public void Inject(string frame)
+    {
+        _input += frame;
+        DataReceived?.Invoke();
+    }
+    public void Dispose()
+    {
+        IsOpen = false;
+        Disposed = true;
+    }
 }
 
 static class TestDiagnosticsRoot
