@@ -128,7 +128,9 @@ previous registration code could not reliably undo its modifications.
   parents, including reentrant reads. Duplicate frames and unconfirmed writes
   did not generate events. A separate in-process simulated CAT test also
   replaces a subscription while its callback is blocked and checks that queued
-  events are not delivered to the replacement. Real session connection and
+  events are not delivered to the replacement. Another in-process test verifies
+  that a delayed event from an ended session cannot discard queued changes
+  from a newer session. Real session connection and
   disconnection transitions also produced `StatusChange` for enabled rigs in
   independent x86/x64 COM clients, including simultaneous subscribers and
   reentrant status reads. A simulated test covers disabled profiles, unchanged
