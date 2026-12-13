@@ -42,6 +42,8 @@ internal sealed class EncoderOsdService : IDisposable
     private readonly TransmitPeakHold _transmitPeak = new();
     private readonly AudioSpectrumService _audio = new();
     private readonly SdrSpectrumService _sdr = new();
+    private readonly OsdWaterfallHistory _tuningWaterfall = new(40);
+    private readonly OsdWaterfallHistory _panoramaWaterfall = new(20);
     private readonly SsbDetectionWorker _ssbDetector = new();
     private readonly SsbFrameIdentityTracker _ssbFrameIdentityTracker = new();
     private readonly SsbSpectrumRecorder _ssbRecorder = new();
@@ -78,7 +80,9 @@ internal sealed class EncoderOsdService : IDisposable
     private long _lastAudioStatusLogTimestamp;
     private long _lastSdrDiagnosticsTimestamp;
     private long _sdrAvailabilityStartedTimestamp;
+    private long _panoramaRxStartedTimestamp;
     private EncoderOsdWindow? _window;
+    private HamBandPanoramaWindow? _panoramaWindow;
     private SsbDetectionsOsdWindow? _ssbDetectionsWindow;
     private SsbAcquisitionOsdWindow? _ssbAcquisitionWindow;
     private PinFrequencyOsdWindow? _pinWindow;
@@ -96,6 +100,8 @@ internal sealed class EncoderOsdService : IDisposable
     {
         Dispatcher.UIThread.VerifyAccess();
         _model = model;
+        _tuningWaterfall.SetSpeed(model.TuningOverlayWaterfallSpeed);
+        _panoramaWaterfall.SetSpeed(model.BandPanoramaWaterfallSpeed);
         _ssbAcquisition.UpdateSettings(CreateSsbAcquisitionSettings());
         _ssbAcquisition.StatsChanged += OnSsbAcquisitionStatsChanged;
         _ssbAcquisition.AnnotationWritten += OnSsbAcquisitionAnnotationWritten;
@@ -334,6 +340,7 @@ internal sealed class EncoderOsdService : IDisposable
                 || !string.Equals(_lastContent.EncoderOverrideFunction, content.EncoderOverrideFunction, StringComparison.Ordinal);
             PrepareContent(content, resizeToContent);
             _window.ShowPrepared();
+            UpdateHamBandPanorama();
             SyncSsbAcquisitionWindowVisibility();
             if (content.IsFilterOverride || (content.IsTuning && _shortcutHoldActive))
             {
@@ -716,6 +723,7 @@ internal sealed class EncoderOsdService : IDisposable
         var restoredContent = _model.RefreshEncoderOsdContent(savedContent!, endContent.Sequence);
         PrepareContent(restoredContent, resizeToContent: !restoredContent.IsTuning);
         _window!.ShowPrepared();
+        UpdateHamBandPanorama();
         SyncSsbAcquisitionWindowVisibility();
 
         _idleTimer.Interval = TimeSpan.FromSeconds((double)remainingTicks / Stopwatch.Frequency);
@@ -732,6 +740,26 @@ internal sealed class EncoderOsdService : IDisposable
         }
         if (_disposed)
             return;
+        if (e.PropertyName == nameof(MainViewModel.BandPanoramaWaterfallSpeed))
+        {
+            _panoramaWaterfall.SetSpeed(_model.BandPanoramaWaterfallSpeed);
+            EnqueueRfPresentation();
+        }
+        if (e.PropertyName == nameof(MainViewModel.TuningOverlayWaterfallSpeed))
+        {
+            _tuningWaterfall.SetSpeed(_model.TuningOverlayWaterfallSpeed);
+            EnqueueRfPresentation();
+        }
+        if (e.PropertyName == nameof(MainViewModel.IsTransmitting))
+            _panoramaRxStartedTimestamp = Stopwatch.GetTimestamp();
+        if (e.PropertyName is nameof(MainViewModel.HamBandPanoramaEnabled)
+            or nameof(MainViewModel.IsConnected)
+            or nameof(MainViewModel.IsTransmitting)
+            or nameof(MainViewModel.MainFrequencyHz)
+            or nameof(MainViewModel.SubFrequencyHz)
+            or nameof(MainViewModel.TransmitVfo)
+            or nameof(MainViewModel.IsSplitActive))
+            UpdateHamBandPanorama();
         if (_pinWindow is { IsVisible: true } pinWindow)
         {
             var frequencyChanged = e.PropertyName switch
@@ -1326,6 +1354,12 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void OnSdrDetectionFrame(FtxSpectrumFrame frame)
     {
+        if (frame.FrequencyTrusted)
+        {
+            var received = Stopwatch.GetTimestamp();
+            _tuningWaterfall.Add(frame, received);
+            _panoramaWaterfall.Add(frame, received);
+        }
         var identity = _ssbFrameIdentityTracker.Observe(frame);
         _ssbAcquisition.ObserveIdentified(frame, _model.IsTransmitting, identity);
         _ssbDetector.SubmitIdentified(frame, identity);
@@ -1615,6 +1649,7 @@ internal sealed class EncoderOsdService : IDisposable
     {
         if (_disposed)
             return;
+        UpdateHamBandPanorama();
         if (_window?.IsVisible != true || _lastTuningContent is null)
         {
             _rfCoverageTimer.Stop();
@@ -1666,7 +1701,7 @@ internal sealed class EncoderOsdService : IDisposable
                     _lastTuningContent.Value.Text + " " + _lastTuningContent.Value.Unit,
                     vfo, confirmed, requested), snapshot, _rfDispatcherDelayMs);
             }
-            _window.UpdateRfSpectrum(history, centerHz,
+            _window.UpdateRfSpectrum(history, _tuningWaterfall.GetSnapshot(), centerHz,
                 _model.SdrViewWidthHz, _model.SdrAbsoluteFrequencyScale, _sdr.Levels);
             if (initializeVisibility)
             {
@@ -1891,6 +1926,8 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void OnTuningOsdGeometryChanged()
     {
+        if (_panoramaWindow?.IsVisible == true)
+            UpdateHamBandPanorama();
         if (_ssbDetectionsWindow?.IsVisible == true)
             SyncSsbDetectionsWindowGeometry();
         if (_ssbAcquisitionWindow?.IsVisible == true)
@@ -1906,9 +1943,33 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void HideSsbAdditionalWindows()
     {
+        if (_panoramaWindow?.IsVisible == true)
+            _panoramaWindow.Hide();
         HideSsbAcquisitionWindow();
         HideSsbDetectionsWindow();
     }
+
+    private void UpdateHamBandPanorama()
+    {
+        if (_disposed || !_model.HamBandPanoramaEnabled || !_model.EncoderOsdEnabled
+            || _window?.IsVisible != true || _lastContent?.IsTuning != true || _transmitFrameVisible
+            || !_model.SdrSpectrumEnabled || _model.IsTransmitting
+            || !_sdr.TryGetCurrentPresentation(out var current, out _, out var received)
+            || current is not { } receivedFrame
+            || received < _sdrAvailabilityStartedTimestamp || received < _panoramaRxStartedTimestamp)
+        {
+            if (_panoramaWindow?.IsVisible == true)
+                _panoramaWindow.Hide();
+            return;
+        }
+
+        _panoramaWindow ??= new HamBandPanoramaWindow();
+        _panoramaWindow.Update(_window, _model.GetConfirmedReceiveFrequencyHz(),
+            ToPanoramaFrame(receivedFrame), _panoramaWaterfall.GetSnapshot(), _sdr.Levels);
+    }
+
+    private static PanoramaSpectrumFrame ToPanoramaFrame(FtxSpectrumFrame frame) =>
+        new(frame.LowerEdgeHz, frame.BinSpacingHz, frame.SpectrumData);
 
     private void HideSsbDetectionsWindow()
     {
@@ -2106,6 +2167,8 @@ internal sealed class EncoderOsdService : IDisposable
         _ssbDetectionsWindow = null;
         _ssbAcquisitionWindow?.Close();
         _ssbAcquisitionWindow = null;
+        _panoramaWindow?.Close();
+        _panoramaWindow = null;
         _window?.Close();
         _pinWindow?.Close();
         _window = null;

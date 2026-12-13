@@ -60,6 +60,175 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+if (args.Contains("--osd-waterfall-speed-only"))
+{
+    var assembly = typeof(MainViewModel).Assembly;
+    var historyType = assembly.GetType("FTX1Control.Services.OsdWaterfallHistory")!;
+    var frameType = assembly.GetType("FTX1Control.Services.FtxSpectrumFrame")!;
+    var add = historyType.GetMethod("Add", PrivateInstance)!;
+    var snapshot = historyType.GetMethod("GetSnapshot", PrivateInstance)!;
+    var setSpeed = historyType.GetMethod("SetSpeed", PrivateInstance)!;
+    object NewHistory(int speed) => Activator.CreateInstance(historyType, PrivateInstance, null, new object[] { speed }, null)!;
+    object Frame(int index, ulong center = 14_075_000) => Activator.CreateInstance(frameType, new object[]
+    {
+        (ushort)1, (ushort)1, (uint)index, (uint)1, (ulong)0, center, (uint)4000, (ushort)4,
+        new byte[] { 10, (byte)(index == 3 ? 230 : index == 27 ? 240 : 10), 10, 10 }, true
+    })!;
+    IList Rows(object history) => (IList)snapshot.Invoke(history, null)!;
+    var fast = NewHistory(40);
+    var slow = NewHistory(10);
+    var verySlow = NewHistory(1);
+    var origin = Stopwatch.Frequency;
+    for (var i = 0; i < 25; i++)
+    {
+        var frame = Frame(i);
+        var timestamp = origin + i * Stopwatch.Frequency / 25;
+        add.Invoke(fast, new[] { frame, (object)timestamp });
+        add.Invoke(slow, new[] { frame, (object)timestamp });
+        add.Invoke(verySlow, new[] { frame, (object)timestamp });
+    }
+    Assert(Rows(fast).Count == 25 && Rows(slow).Count == 10 && Rows(verySlow).Count == 1,
+        "Waterfall rate did not track the input and independent configured rates.");
+    var firstLine = Rows(slow)[1]!;
+    var frames = (IList)firstLine.GetType().GetProperty("Frames")!.GetValue(firstLine)!;
+    var aggregated = (byte[])frames[0]!.GetType().GetProperty("SpectrumData")!.GetValue(frames[0])!;
+    Assert(aggregated[1] == 230, "Slow waterfall lost a transient peak.");
+    var before = Rows(slow).Count;
+    setSpeed.Invoke(slow, new object[] { 5 });
+    Assert(Rows(slow).Count == before && Rows(fast).Count == 25,
+        "Changing one speed cleared history or affected the other waterfall.");
+    add.Invoke(slow, new[] { Frame(26), (object)(origin + 2 * Stopwatch.Frequency) });
+    Assert(Rows(slow).Count == before + 1,
+        "Waterfall duplicated frames or cleared history after a gap and speed change.");
+    add.Invoke(verySlow, new[] { Frame(27, 14_076_000), (object)(origin + Stopwatch.Frequency * 24 / 25) });
+    var shifted = (IList)Rows(verySlow)[0]!.GetType().GetProperty("Frames")!.GetValue(Rows(verySlow)[0]!)!;
+    Assert(shifted.Count == 2, "Changing SDR center frequency lost a contributing frame.");
+    var linesType = assembly.GetType("FTX1Control.Services.OsdWaterfallLine")!;
+    var rasterRows = Array.CreateInstance(linesType, 1);
+    rasterRows.SetValue(Rows(verySlow)[0], 0);
+    var rangeType = assembly.GetType("FTX1Control.Services.PanoramaRange")!;
+    var range = Activator.CreateInstance(rangeType, new object[] { 14_072_500d, 14_077_500d, "20 m" })!;
+    var palette = Enumerable.Range(0, 256).Select(i => 0xff000000u | (uint)i).ToArray();
+    var pixels = (byte[])assembly.GetType("FTX1Control.Services.HamBandPanorama")!
+        .GetMethod("WaterfallPixels", PrivateStatic)!
+        .Invoke(null, new object[] { rasterRows, range, 5, 1, palette })!;
+    Assert(pixels[4] == 230 && pixels[8] == 240,
+        "Waterfall aggregation shifted signals when the SDR center changed.");
+    Console.WriteLine("Independent waterfall speed, peak aggregation and history checks passed.");
+    return;
+}
+
+if (args.Contains("--osd-waterfall-settings-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-waterfall-" + Guid.NewGuid().ToString("N"));
+    var path = Path.Combine(directory, "encoder.json");
+    Directory.CreateDirectory(directory);
+    File.WriteAllText(path, "{}");
+    var storeType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!;
+    var store = Activator.CreateInstance(storeType, path)!;
+    var model = CreateModelWithStores(null, store);
+    var view = new OsdSettingsView { DataContext = model };
+    var window = new Window { Width = 900, Height = 800, Content = view };
+    try
+    {
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        var panorama = view.FindControl<Slider>("BandPanoramaWaterfallSpeedSlider")!;
+        var tuning = view.FindControl<Slider>("TuningOverlayWaterfallSpeedSlider")!;
+        Assert(panorama.Value == 20 && tuning.Value == 40,
+            "Waterfall speed defaults or slider bindings are incorrect.");
+        panorama.Value = 7;
+        tuning.Value = 29;
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.BandPanoramaWaterfallSpeed == 7 && model.TuningOverlayWaterfallSpeed == 29,
+            "Independent waterfall sliders did not update their settings.");
+        var restored = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(restored.BandPanoramaWaterfallSpeed == 7 && restored.TuningOverlayWaterfallSpeed == 29,
+                "Waterfall speeds were not persisted independently.");
+        }
+        finally { restored.Dispose(); }
+        var previousLanguage = LanguageService.IsEnglish ? 1 : 0;
+        try
+        {
+            foreach (var (language, band, overlay) in new[]
+            {
+                (0, "Szybkość wodospadu panoramy pasma", "Szybkość wodospadu ramki strojenia"),
+                (1, "Band panorama waterfall speed", "Tuning overlay waterfall speed")
+            })
+            {
+                LanguageService.SetLanguage(language, savePreference: false);
+                Dispatcher.UIThread.RunJobs();
+                var labels = view.GetVisualDescendants().OfType<TextBlock>().Select(text => text.Text).ToArray();
+                Assert(labels.Contains(band) && labels.Contains(overlay) && labels.Contains("7") && labels.Contains("29"),
+                    "Waterfall speed labels or displayed values are incorrect.");
+            }
+        }
+        finally { LanguageService.SetLanguage(previousLanguage, savePreference: false); }
+    }
+    finally
+    {
+        window.Close();
+        model.Dispose();
+        if (File.Exists(path)) File.Delete(path);
+        if (Directory.Exists(directory)) Directory.Delete(directory);
+    }
+    Console.WriteLine("Waterfall sliders, translations and persistence checks passed.");
+    return;
+}
+
+if (args.Contains("--ham-panorama-only"))
+{
+    var assembly = typeof(MainViewModel).Assembly;
+    var logic = assembly.GetType("FTX1Control.Services.HamBandPanorama")!;
+    var getRange = logic.GetMethod("GetRange", PrivateStatic)!;
+    var cursor = logic.GetMethod("CursorPosition", PrivateStatic)!;
+    object? Range(long frequency, double start, double end) =>
+        getRange.Invoke(null, new object[] { frequency, start, end });
+    double Value(object range, string name) => (double)range.GetType().GetProperty(name)!.GetValue(range)!;
+    var full = Range(14_074_000, 13_000_000, 15_000_000)!;
+    Assert(Value(full, "StartHz") == 14_000_000 && Value(full, "EndHz") == 14_350_000,
+        "Panorama did not clip to the entire amateur band.");
+    var partial = Range(14_074_000, 14_050_000, 14_100_000)!;
+    Assert(Value(partial, "StartHz") == 14_050_000 && Value(partial, "EndHz") == 14_100_000,
+        "Panorama extended beyond SDR data.");
+    Assert((double)cursor.Invoke(null, new object[] { partial, 14_075_000d })! == 0.5,
+        "Panorama cursor is not mapped to the correct frequency.");
+    Assert(cursor.Invoke(null, new object[] { partial, 14_101_000d }) is null,
+        "Out-of-range cursor should not be displayed.");
+    Assert(Range(7_100_000, 14_000_000, 14_350_000) is null
+        && Range(12_000_000, 11_000_000, 15_000_000) is null
+        && Range(14_074_000, double.NaN, 15_000_000) is null,
+        "Band changes, absent coverage or invalid data should not retain a range.");
+    var nextBand = Range(7_100_000, 6_000_000, 8_000_000)!;
+    Assert(Value(nextBand, "StartHz") == 7_000_000 && Value(nextBand, "EndHz") == 7_200_000,
+        "Panorama did not update for the new band.");
+    var frameType = assembly.GetType("FTX1Control.Services.PanoramaSpectrumFrame")!;
+    var samples = new byte[100];
+    samples[23] = 220;
+    var frame = Activator.CreateInstance(frameType, new object[] { 14_049_750d, 500d, samples })!;
+    var actualStart = (double)frameType.GetProperty("LowerEdgeHz")!.GetValue(frame)!;
+    var actualEnd = (double)frameType.GetProperty("UpperEdgeHz", PrivateInstance)!.GetValue(frame)!;
+    var actualRange = Range(14_074_000, actualStart, actualEnd)!;
+    var reduced = (byte[])logic.GetMethod("MaxResample", PrivateStatic)!
+        .Invoke(null, new[] { frame, actualRange, (object)10 })!;
+    Assert(reduced[2] == 220, "Spectrum downsampling lost a narrow peak.");
+    var frames = Array.CreateInstance(frameType, 1);
+    frames.SetValue(frame, 0);
+    var lineType = assembly.GetType("FTX1Control.Services.OsdWaterfallLine")!;
+    var history = Array.CreateInstance(lineType, 1);
+    history.SetValue(Activator.CreateInstance(lineType, new object[] { frames }), 0);
+    var palette = Enumerable.Range(0, 256).Select(i => 0xff000000u | (uint)i).ToArray();
+    var waterfall = (byte[])logic.GetMethod("WaterfallPixels", PrivateStatic)!
+        .Invoke(null, new object[] { history, actualRange, 10, 1, palette })!;
+    Assert(waterfall[2 * 4] == reduced[2],
+        "Spectrum and waterfall did not preserve the same frame's narrow peak.");
+    Console.WriteLine("HAM panorama range, cursor, band change and shared-frame checks passed.");
+    return;
+}
+
 if (args.Contains("--application-shutdown-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseSkia().UseHeadless(
@@ -9190,8 +9359,20 @@ if (args.Contains("--encoder-osd-rf-coverage-only"))
     model.IsConnected = true;
     model.TransmitVfo = 0;
     model.TuningOsdDurationSeconds = 60;
+    Assert(!model.HamBandPanoramaEnabled, "HAM panorama should be disabled by default.");
+    model.HamBandPanoramaEnabled = true;
+    var encoderStore = typeof(MainViewModel).GetField("_encoderTuningSettingsStore", PrivateInstance)!.GetValue(model)!;
+    var loaded = encoderStore.GetType().GetMethod("Load")!.Invoke(encoderStore, null)!;
+    Assert((bool)loaded.GetType().GetProperty("HamBandPanoramaEnabled")!.GetValue(loaded)!,
+        "HAM panorama setting was not persisted.");
     typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_074_000);
     typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!.SetValue(model, false);
+    var radioState = typeof(MainViewModel).GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
+    var confirmation = new object();
+    radioState.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!.Invoke(radioState,
+        new object?[] { confirmation, false, 0, 14_074_000, 7_100_000, '2', '2' });
+    radioState.GetType().GetMethod("ConfirmSplitForConnection", PrivateInstance)!
+        .Invoke(radioState, new object[] { confirmation, false });
     typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
     typeof(MainViewModel).GetField("_sdrUdpPort", PrivateInstance)!.SetValue(model, port);
     typeof(MainViewModel).GetField("_sdrDataTimeoutMilliseconds", PrivateInstance)!.SetValue(model, 5000);
@@ -9213,6 +9394,8 @@ if (args.Contains("--encoder-osd-rf-coverage-only"))
         });
         Dispatcher.UIThread.RunJobs();
         var window = (Window)serviceType.GetField("_window", PrivateInstance)!.GetValue(service)!;
+        Assert(serviceType.GetField("_panoramaWindow", PrivateInstance)!.GetValue(service) is null,
+            "Panorama should not appear before the first SDR frame.");
         var rf = window.FindControl<Border>("RfSpectrumBorder")!;
         var audio = window.FindControl<Border>("AudioSpectrumBorder")!;
         var tuning = window.FindControl<Grid>("TuningContent")!;
@@ -9261,6 +9444,55 @@ if (args.Contains("--encoder-osd-rf-coverage-only"))
 
         Send(1, 14_079_000); // Offset center, with the viewport exactly touching the lower edge.
         Pump(100);
+        var panorama = (Window)serviceType.GetField("_panoramaWindow", PrivateInstance)!.GetValue(service)!;
+        var panoramaControl = panorama.Content is Border panel ? panel.Child! : throw new InvalidOperationException();
+        var panoramaFrame = panoramaControl.GetType().GetField("_frame", PrivateInstance)!;
+        Assert(panorama.IsVisible && panoramaFrame.GetValue(panoramaControl) is not null,
+            "Panorama did not use the shared SDR presentation.");
+        var screen = window.Screens.ScreenFromPoint(window.Position)!;
+        Assert(Math.Abs(panorama.Width * screen.Scaling - screen.WorkingArea.Width / 2d) < 0.001
+            && panorama.Position.Y == screen.WorkingArea.Y + (int)Math.Round(12 * screen.Scaling),
+            "Panorama did not use half of the tuning monitor's working width.");
+        var panoramaHistory = (IList)panoramaControl.GetType().GetField("_history", PrivateInstance)!
+            .GetValue(panoramaControl)!;
+        var lineFrames = (IList)panoramaHistory[panoramaHistory.Count - 1]!.GetType()
+            .GetProperty("Frames")!.GetValue(panoramaHistory[panoramaHistory.Count - 1]!)!;
+        Assert(panoramaHistory.Count > 0 && lineFrames.Count > 0
+            && Equals(lineFrames[0]!.GetType().GetProperty("LowerEdgeHz")!.GetValue(lineFrames[0]),
+                panoramaFrame.GetValue(panoramaControl)!.GetType().GetProperty("LowerEdgeHz")!
+                    .GetValue(panoramaFrame.GetValue(panoramaControl))),
+            "Spectrum and waterfall do not share the current SDR snapshot.");
+        var panoramaBuffer = serviceType.GetField("_panoramaWaterfall", PrivateInstance)!.GetValue(service)!;
+        var tuningBuffer = serviceType.GetField("_tuningWaterfall", PrivateInstance)!.GetValue(service)!;
+        var speedField = panoramaBuffer.GetType().GetField("_linesPerSecond", PrivateInstance)!;
+        var snapshotMethod = panoramaBuffer.GetType().GetMethod("GetSnapshot", PrivateInstance)!;
+        var originalLineCount = ((IList)snapshotMethod.Invoke(panoramaBuffer, null)!).Count;
+        model.BandPanoramaWaterfallSpeed = 5;
+        Assert((int)speedField.GetValue(panoramaBuffer)! == 5 && (int)speedField.GetValue(tuningBuffer)! == 40
+            && ((IList)snapshotMethod.Invoke(panoramaBuffer, null)!).Count == originalLineCount,
+            "Changing panorama speed affected tuning speed or cleared its history.");
+        model.TuningOverlayWaterfallSpeed = 13;
+        Assert((int)speedField.GetValue(tuningBuffer)! == 13 && (int)speedField.GetValue(panoramaBuffer)! == 5,
+            "Changing tuning speed affected panorama speed.");
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_080_000);
+        serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
+        Assert((long?)panoramaControl.GetType().GetField("_frequency", PrivateInstance)!
+            .GetValue(panoramaControl) == 14_074_000,
+            "The panorama cursor followed an unconfirmed tuning request.");
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_074_000);
+        model.HamBandPanoramaEnabled = false;
+        Assert(!panorama.IsVisible, "Disabling the panorama did not hide it.");
+        model.HamBandPanoramaEnabled = true;
+        Assert(panorama.IsVisible, "Enabling the panorama did not show it.");
+        radioState.GetType().GetMethod("ConfirmSplitForConnection", PrivateInstance)!
+            .Invoke(radioState, new object[] { confirmation, true });
+        serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
+        Assert((long?)panoramaControl.GetType().GetField("_frequency", PrivateInstance)!
+            .GetValue(panoramaControl) == 7_100_000,
+            "Panorama did not follow the confirmed receive VFO in split mode.");
+        radioState.GetType().GetMethod("ConfirmSplitForConnection", PrivateInstance)!
+            .Invoke(radioState, new object[] { confirmation, false });
+        serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
         CheckGeometry(false);
         Pump(160);
         CheckGeometry(true);
@@ -9308,13 +9540,30 @@ if (args.Contains("--encoder-osd-rf-coverage-only"))
             .SetValue(sdr, Stopwatch.GetTimestamp() - 6 * Stopwatch.Frequency);
         serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
         CheckGeometry(false);
+        Assert(!panorama.IsVisible, "Panorama remained visible after SDR data timed out.");
         Send(10, 14_079_000);
         Pump(260);
         CheckGeometry(true);
+        Assert(panorama.IsVisible, "Panorama did not return after SDR data resumed.");
         typeof(MainViewModel).GetField("_sdrViewWidthHz", PrivateInstance)!.SetValue(model, 24_000);
         serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
         Pump(260);
         CheckGeometry(false);
+        model.TransmitOsdEnabled = false;
+        model.IsTransmitting = true;
+        serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
+        Assert(!panorama.IsVisible,
+            "Panorama displayed RX spectrum during transmission.");
+        model.IsTransmitting = false;
+        serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
+        Assert(!panorama.IsVisible,
+            "Panorama reused pre-TX spectrum before receiving a fresh RX frame.");
+        Send(11, 14_079_000);
+        Pump(100);
+        Assert(panorama.IsVisible && panoramaFrame.GetValue(panoramaControl) is not null,
+            "Panorama did not resume after receiving a fresh RX frame.");
+        serviceType.GetMethod("HideWindow", PrivateInstance)!.Invoke(service, null);
+        Assert(!panorama.IsVisible, "Panorama remained visible after tuning OSD closed.");
         Console.WriteLine("OSD RF coverage, debounce, buffering and geometry checks passed.");
     }
     finally

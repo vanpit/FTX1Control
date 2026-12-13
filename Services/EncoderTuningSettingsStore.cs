@@ -74,7 +74,10 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     bool IsAlwaysOnTop = true,
     EncoderModifiers SsbSeekModifiers = EncoderModifiers.None,
     EncoderModifiers PinOsdShortcut = EncoderModifiers.Control | EncoderModifiers.AltGr,
-    EncoderModifiers CancelFramesShortcut = EncoderModifiers.None);
+    EncoderModifiers CancelFramesShortcut = EncoderModifiers.None,
+    bool HamBandPanoramaEnabled = false,
+    int BandPanoramaWaterfallSpeed = 20,
+    int TuningOverlayWaterfallSpeed = 40);
 
 internal sealed class EncoderTuningSettingsStore
 {
@@ -104,6 +107,8 @@ internal sealed class EncoderTuningSettingsStore
         && settings.EncoderIdleTimeoutMilliseconds is >= 100 and <= 2000
         && settings.RfPassbandHighlightIntensity is >= 0 and <= 100
         && settings.RfPassbandHighlightIntensity % 5 == 0
+        && settings.BandPanoramaWaterfallSpeed is >= 1 and <= 40
+        && settings.TuningOverlayWaterfallSpeed is >= 1 and <= 40
         && settings.TransmitOsdPostTxMilliseconds is >= 0 and <= 5000
         && settings.TransmitPeakHoldMilliseconds is >= 0 and <= 5000
         && Enum.IsDefined(settings.SsbDetectionOsdSortOrder)

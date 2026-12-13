@@ -19,6 +19,7 @@ internal sealed class RfSpectrumControl : Control
         Interval = TimeSpan.FromMilliseconds(40)
     };
     private IReadOnlyList<FtxSpectrumFrame> _history = [];
+    private IReadOnlyList<OsdWaterfallLine> _waterfall = [];
     private double _viewportCenterHz;
     private double _viewportWidthHz = 10_000;
     private bool _absoluteScale;
@@ -121,7 +122,21 @@ internal sealed class RfSpectrumControl : Control
     internal void Update(IReadOnlyList<FtxSpectrumFrame> history, double viewportCenterHz,
         double viewportWidthHz, bool absoluteScale, SdrWaterfallLevels levels)
     {
+        var lines = new OsdWaterfallLine[history.Count];
+        for (var i = 0; i < history.Count; i++)
+        {
+            var frame = history[i];
+            lines[i] = new OsdWaterfallLine([new PanoramaSpectrumFrame(
+                frame.LowerEdgeHz, frame.BinSpacingHz, frame.SpectrumData)]);
+        }
+        UpdateWaterfall(history, lines, viewportCenterHz, viewportWidthHz, absoluteScale, levels);
+    }
+
+    internal void UpdateWaterfall(IReadOnlyList<FtxSpectrumFrame> history, IReadOnlyList<OsdWaterfallLine> lines,
+        double viewportCenterHz, double viewportWidthHz, bool absoluteScale, SdrWaterfallLevels levels)
+    {
         _history = history;
+        _waterfall = lines;
         if (SdrTimingDiagnostics.Enabled)
             _diagnosticUpdated = Stopwatch.GetTimestamp();
         _viewportCenterHz = viewportCenterHz;
@@ -145,66 +160,16 @@ internal sealed class RfSpectrumControl : Control
     private static void GeneratePixelsInPlace(IReadOnlyList<FtxSpectrumFrame> history, double centerHz,
         double widthHz, int width, int height, uint[] palette, byte[] pixels)
     {
-        for (var offset = 0; offset < pixels.Length; offset += 4)
+        var lines = new OsdWaterfallLine[history.Count];
+        for (var i = 0; i < history.Count; i++)
         {
-            pixels[offset] = 58;
-            pixels[offset + 1] = 37;
-            pixels[offset + 2] = 16;
-            pixels[offset + 3] = 255;
+            var frame = history[i];
+            lines[i] = new OsdWaterfallLine([new PanoramaSpectrumFrame(
+                frame.LowerEdgeHz, frame.BinSpacingHz, frame.SpectrumData)]);
         }
-
-        if (history.Count == 0 || palette.Length == 0)
-            return;
-
-        var rows = Math.Min(history.Count, height);
-        var start = history.Count - rows;
-        var viewportMin = centerHz - widthHz / 2;
-        var pixelsPerHz = width / widthHz;
-        for (var row = 0; row < rows; row++)
-        {
-            var frame = history[start + row];
-            var binCount = frame.SpectrumData.Length;
-            if (binCount == 0)
-                continue;
-            var binWidth = frame.BinSpacingHz;
-            var packetMin = frame.LowerEdgeHz;
-            var y0 = rows - 1 - row;
-            var y1 = y0 + 1;
-
-            var xStart = (int)Math.Floor((packetMin - viewportMin) * pixelsPerHz);
-            var xEnd = (int)Math.Ceiling((frame.UpperEdgeHz - viewportMin) * pixelsPerHz);
-            xStart = Math.Clamp(xStart, 0, width);
-            xEnd = Math.Clamp(xEnd, 0, width);
-
-            for (var x = xStart; x < xEnd; x++)
-            {
-                var pixelFrequency0 = viewportMin + x / pixelsPerHz;
-                var pixelFrequency1 = viewportMin + (x + 1) / pixelsPerHz;
-                var binStart = (int)Math.Floor((pixelFrequency0 - packetMin) / binWidth);
-                var binEnd = (int)Math.Ceiling((pixelFrequency1 - packetMin) / binWidth);
-                binStart = Math.Clamp(binStart, 0, binCount);
-                binEnd = Math.Clamp(binEnd, 0, binCount);
-                if (binStart >= binEnd)
-                    continue;
-
-                byte maximum = frame.SpectrumData[binStart];
-                for (var b = binStart + 1; b < binEnd; b++)
-                    if (frame.SpectrumData[b] > maximum)
-                        maximum = frame.SpectrumData[b];
-                var packed = palette[maximum];
-                var blue = (byte)(packed & 0xff);
-                var green = (byte)((packed >> 8) & 0xff);
-                var red = (byte)((packed >> 16) & 0xff);
-                for (var py = y0; py < y1 && py < height; py++)
-                {
-                    var offset = (py * width + x) * 4;
-                    pixels[offset] = blue;
-                    pixels[offset + 1] = green;
-                    pixels[offset + 2] = red;
-                    pixels[offset + 3] = 255;
-                }
-            }
-        }
+        var range = new PanoramaRange(centerHz - widthHz / 2, centerHz + widthHz / 2, string.Empty);
+        var result = HamBandPanorama.WaterfallPixels(lines, range, width, height, palette);
+        Buffer.BlockCopy(result, 0, pixels, 0, result.Length);
     }
 
     public override void Render(DrawingContext context)
@@ -360,8 +325,9 @@ internal sealed class RfSpectrumControl : Control
         if (_levels is not null)
             _palette = _levels.GetPaletteSnapshot().Colors;
         var rasterStarted = SdrTimingDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
-        GeneratePixelsInPlace(_history, _viewportCenterHz, _viewportWidthHz,
-            _pixelWidth, _pixelHeight, _palette, _frontPixels);
+        var range = new PanoramaRange(_viewportCenterHz - _viewportWidthHz / 2,
+            _viewportCenterHz + _viewportWidthHz / 2, string.Empty);
+        _frontPixels = HamBandPanorama.WaterfallPixels(_waterfall, range, _pixelWidth, _pixelHeight, _palette);
         var rasterFinished = SdrTimingDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
         if (CopyPixelsToBitmap())
         {

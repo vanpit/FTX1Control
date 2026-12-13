@@ -274,6 +274,20 @@ Waterfall ukrywa się automatycznie, gdy aktualne widmo SDR nie obejmuje całego
 wybranego zakresu RF, i wraca po odzyskaniu zgodności; krótkie rozbieżności
 strojenia podczas wyświetlania ramki są ignorowane przez opóźnienie około 200 ms.
 Dane SDR nadal są buforowane.
+Opcja **Ustawienia → OSD → Pokazuj panoramę pasma HAM** włącza dodatkową,
+domyślnie wyłączoną ramkę przy górnej krawędzi ekranu, widoczną razem z OSD
+strojenia. Widmo i wodospad korzystają ze wspólnego strumienia SDR i pokazują
+wyłącznie część wspólną pasma amatorskiego IARU Region 1 i odebranego zakresu
+FFT. Znacznik śledzi potwierdzone przez radio aktywne VFO odbiorcze i znika poza tym zakresem. Przy
+braku aktualnych danych ramka jest ukrywana; po TX panorama czeka na
+nową ramkę RX. Granice pasm są orientacyjne i nie potwierdzają lokalnych
+uprawnień do nadawania.
+Szybkości obu wodospadów można niezależnie ustawić w **Ustawienia → OSD**
+(1–40 linii/s, domyślnie 20 dla panoramy i 40 dla strojenia). Linia agreguje
+maksimum odebranych ramek FFT. Rzeczywista szybkość nie przekroczy częstotliwości
+ramek SDR: FTX1SpectrumBridge domyślnie wysyła 25 klatek/s, a jego interfejs
+oferuje do 30 klatek/s. Zmiany działają bez czyszczenia historii i nie wpływają
+na widmo, detektor, odbiór UDP ani wodospad FPGA.
 W USB/LSB półprzezroczysta zielona nakładka wskazuje pasmo odbioru względem
 centralnej linii strojenia, według tego samego modelu WIDTH/SHIFT co widmo audio.
 Śledzi zmiany filtrów w radiu i jest przycinana do widocznego zakresu RF.

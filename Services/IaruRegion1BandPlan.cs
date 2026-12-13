@@ -153,6 +153,14 @@ internal static class IaruRegion1BandPlan
     internal static bool IsAmateurFrequency(long frequencyHz) =>
         AmateurBands.Any(band => frequencyHz >= band.StartHz && frequencyHz < band.EndHz);
 
+    internal static (long StartHz, long EndHz)? FindAmateurBand(long frequencyHz)
+    {
+        foreach (var band in AmateurBands)
+            if (frequencyHz >= band.StartHz && frequencyHz < band.EndHz)
+                return band;
+        return null;
+    }
+
     internal static bool IsFiltered(SsbDetection detection, SsbDetectionBandPlanFilter filter)
     {
         if (filter == SsbDetectionBandPlanFilter.None

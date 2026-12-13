@@ -10,6 +10,8 @@
                       IsChecked="{Binding EncoderOsdEnabled, Mode=TwoWay}" />
             <CheckBox x:Name="TuningSpectrumEnabledCheckBox" Content="{DynamicResource TuningSpectrumEnabled}"
                       IsChecked="{Binding TuningSpectrumEnabled, Mode=TwoWay}" />
+            <CheckBox x:Name="HamBandPanoramaEnabledCheckBox" Content="{DynamicResource HamBandPanoramaEnabled}"
+                      IsChecked="{Binding HamBandPanoramaEnabled, Mode=TwoWay}" />
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                 <TextBlock Text="{DynamicResource TuningOsdDuration}" VerticalAlignment="Center" TextWrapping="Wrap" />
                 <NumericUpDown Grid.Column="1" Minimum="1" Maximum="60" Increment="1"
@@ -36,6 +38,24 @@
             <CheckBox Content="{DynamicResource TransmitHiSwrBorderEnabled}"
                       IsChecked="{Binding TransmitHiSwrBorderEnabled, Mode=TwoWay}" />
             <TextBlock Text="{DynamicResource RfWaterfallSettings}" Classes="section-title" />
+            <StackPanel Spacing="3">
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="5">
+                    <TextBlock Text="{DynamicResource BandPanoramaWaterfallSpeed}" TextWrapping="Wrap" />
+                    <TextBlock Grid.Column="1" Text="{Binding BandPanoramaWaterfallSpeed}" />
+                    <TextBlock Grid.Column="2" Text="{DynamicResource WaterfallLinesPerSecond}" />
+                </Grid>
+                <Slider x:Name="BandPanoramaWaterfallSpeedSlider" Minimum="1" Maximum="40"
+                        TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="1"
+                        Value="{Binding BandPanoramaWaterfallSpeed, Mode=TwoWay}" />
+                <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="5">
+                    <TextBlock Text="{DynamicResource TuningOverlayWaterfallSpeed}" TextWrapping="Wrap" />
+                    <TextBlock Grid.Column="1" Text="{Binding TuningOverlayWaterfallSpeed}" />
+                    <TextBlock Grid.Column="2" Text="{DynamicResource WaterfallLinesPerSecond}" />
+                </Grid>
+                <Slider x:Name="TuningOverlayWaterfallSpeedSlider" Minimum="1" Maximum="40"
+                        TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="1"
+                        Value="{Binding TuningOverlayWaterfallSpeed, Mode=TwoWay}" />
+            </StackPanel>
             <StackPanel Spacing="3">
                 <CheckBox x:Name="RfPassbandBoundaryLinesEnabledCheckBox"
                           Content="{DynamicResource RfPassbandBoundaryLines}"

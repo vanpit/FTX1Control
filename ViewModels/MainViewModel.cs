@@ -210,6 +210,9 @@ public partial class MainViewModel : ViewModelBase
     private bool _encoderOsdEnabled = true;
 
     [ObservableProperty]
+    private bool _hamBandPanoramaEnabled;
+
+    [ObservableProperty]
     private bool _tuningSpectrumEnabled = true;
 
     [ObservableProperty]
@@ -235,6 +238,12 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private int _rfPassbandHighlightIntensity = 15;
+
+    [ObservableProperty]
+    private int _bandPanoramaWaterfallSpeed = 20;
+
+    [ObservableProperty]
+    private int _tuningOverlayWaterfallSpeed = 40;
 
     [ObservableProperty]
     private bool _rfPassbandBoundaryLinesEnabled = true;
@@ -1993,6 +2002,7 @@ public partial class MainViewModel : ViewModelBase
             _encoderControlStepHz = _encoderTuningSettings.ControlHz.ToString(CultureInfo.InvariantCulture);
             _disableEncoderTuningForDataU = _encoderTuningSettings.DisableEncoderTuningForDataU;
             _encoderOsdEnabled = _encoderTuningSettings.EncoderOsdEnabled;
+            _hamBandPanoramaEnabled = _encoderTuningSettings.HamBandPanoramaEnabled;
             _tuningSpectrumEnabled = _encoderTuningSettings.TuningSpectrumEnabled;
             _ssbDetectionListEnabled = _encoderTuningSettings.SsbDetectionListEnabled;
             _ssbDetectionOsdSortOrderIndex = (int)_encoderTuningSettings.SsbDetectionOsdSortOrder;
@@ -2076,6 +2086,8 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbDiagnosticViewIndex = (int)_sdrSpectrumSettings.SsbDiagnosticView;
             _tuningOsdDurationSeconds = _encoderTuningSettings.TuningOsdDurationSeconds;
             _rfPassbandHighlightIntensity = _encoderTuningSettings.RfPassbandHighlightIntensity;
+            _bandPanoramaWaterfallSpeed = _encoderTuningSettings.BandPanoramaWaterfallSpeed;
+            _tuningOverlayWaterfallSpeed = _encoderTuningSettings.TuningOverlayWaterfallSpeed;
             _rfPassbandBoundaryLinesEnabled = _encoderTuningSettings.RfPassbandBoundaryLinesEnabled;
             _rfPassbandColorScheme = _encoderTuningSettings.RfPassbandColorScheme;
             _transmitOsdEnabled = _encoderTuningSettings.TransmitOsdEnabled;
@@ -2444,6 +2456,13 @@ public partial class MainViewModel : ViewModelBase
     partial void OnTuningSpectrumEnabledChanged(bool value)
     {
         var settings = _encoderTuningSettings with { TuningSpectrumEnabled = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnHamBandPanoramaEnabledChanged(bool value)
+    {
+        var settings = _encoderTuningSettings with { HamBandPanoramaEnabled = value };
         _encoderTuningSettings = settings;
         SaveTuningSpectrumSettings(settings);
     }
@@ -3196,6 +3215,30 @@ public partial class MainViewModel : ViewModelBase
     {
         if (value is < 0 or > 100 || value % 5 != 0)
             throw new ArgumentOutOfRangeException(nameof(value));
+    }
+
+    partial void OnBandPanoramaWaterfallSpeedChanging(int value)
+    {
+        if (value is < 1 or > 40) throw new ArgumentOutOfRangeException(nameof(value));
+    }
+
+    partial void OnBandPanoramaWaterfallSpeedChanged(int value)
+    {
+        var settings = _encoderTuningSettings with { BandPanoramaWaterfallSpeed = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnTuningOverlayWaterfallSpeedChanging(int value)
+    {
+        if (value is < 1 or > 40) throw new ArgumentOutOfRangeException(nameof(value));
+    }
+
+    partial void OnTuningOverlayWaterfallSpeedChanged(int value)
+    {
+        var settings = _encoderTuningSettings with { TuningOverlayWaterfallSpeed = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
     }
 
     partial void OnRfPassbandHighlightIntensityChanged(int value)
@@ -7023,6 +7066,19 @@ public partial class MainViewModel : ViewModelBase
         {
             0 => _mainFrequencyHz,
             1 => _subFrequencyHz,
+            _ => null
+        };
+    }
+
+    internal long? GetConfirmedReceiveFrequencyHz()
+    {
+        if (!IsConnected)
+            return null;
+        var snapshot = _radioTuningState.Snapshot;
+        return snapshot.ConfirmedReceiveVfo switch
+        {
+            0 => snapshot.ConfirmedMainFrequencyHz,
+            1 => snapshot.ConfirmedSubFrequencyHz,
             _ => null
         };
     }

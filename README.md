@@ -314,6 +314,20 @@ The waterfall hides automatically when the current SDR spectrum does not cover
 the entire selected RF span and returns when coverage is restored. A delay of
 about 200 ms filters brief tuning mismatches while the frame is visible;
 SDR data continues to be buffered.
+**Settings → OSD → Show HAM band panorama** enables an optional, initially
+disabled top-of-screen frame while tuning OSD is visible. Its spectrum and
+waterfall share the existing SDR stream and display only the intersection of
+the current IARU Region 1 amateur band and the received FFT range. The marker
+follows the radio-confirmed active receive VFO and is omitted outside that intersection.
+The panorama hides when SDR data is unavailable or stale; after TX it
+waits for a fresh RX frame. Band limits are reference ranges, not confirmation
+of local transmitting privileges.
+The two waterfall speeds are independent in **Settings → OSD** (1–40 lines/s,
+defaults 20 for the panorama and 40 for tuning). Each line uses maximum
+aggregation of received FFT frames. The actual speed cannot exceed the SDR
+frame rate: FTX1SpectrumBridge defaults to 25 FPS and offers up to 30 FPS in
+its interface. Changes take effect without clearing the displayed history and
+do not affect the spectrum, detector, UDP input or FPGA waterfall.
 In USB/LSB, a translucent green overlay marks the receive passband relative to
 the center tuning line, using the same WIDTH/SHIFT model as the audio spectrum.
 It follows radio filter updates and is clipped to the visible RF span.
