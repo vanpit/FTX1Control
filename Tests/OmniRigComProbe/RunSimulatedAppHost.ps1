@@ -1,4 +1,4 @@
-param([switch] $VerifyClientRundown, [switch] $VerifyArbitration)
+param([switch] $VerifyClientRundown, [switch] $VerifyArbitration, [switch] $VerifyReceiverProfiles)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $branch = & git -C $root branch --show-current
@@ -58,6 +58,13 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "$architecture isolation-check compilation failed." }
         & $check --expect-unregistered
         if ($LASTEXITCODE -ne 0) { throw "$architecture test CLSID is active." }
+        if ($VerifyReceiverProfiles) {
+            $currentBranch = & git -C $root branch --show-current
+            if ($LASTEXITCODE -ne 0 -or $currentBranch -ne $branch) { throw 'Active branch changed before client compilation.' }
+            $profile = Join-Path $work "ProfilesClient-$architecture.exe"
+            & $compiler /nologo /target:exe "/platform:$architecture" "/win32manifest:$manifest" "/reference:$interop" "/out:$profile" (Join-Path $PSScriptRoot 'ReceiverProfilesClient.cs')
+            if ($LASTEXITCODE -ne 0) { throw "$architecture receiver-profile client compilation failed." }
+        }
     }
     function Start-Probe([string] $executable, [string] $arguments) {
         $info = New-Object System.Diagnostics.ProcessStartInfo
@@ -95,11 +102,54 @@ try {
         }
         return $line.Result
     }
-    $probe = if ($VerifyArbitration) { '--omnirig-arbitration-probe' } else { '--omnirig-cat-probe' }
+    if ($VerifyReceiverProfiles -and ($VerifyArbitration -or $VerifyClientRundown)) {
+        throw 'Receiver-profile verification must run separately from the other optional modes.'
+    }
+    $probe = if ($VerifyReceiverProfiles) { '--omnirig-profiles-probe' }
+        elseif ($VerifyArbitration) { '--omnirig-arbitration-probe' } else { '--omnirig-cat-probe' }
     $server = Start-Probe $app ('{0} "{1}" "{2}"' -f $probe, $settings, $library)
     $processes += $server
     Expect-Line $server 'READY isolated application COM host'
     Send-Line $server 'FRAME RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;' 'OK FRAME'
+    if ($VerifyReceiverProfiles) {
+        $profileClients = @()
+        foreach ($architecture in @('x86', 'x64')) {
+            $client = Start-Probe (Join-Path $work "ProfilesClient-$architecture.exe") ''
+            $processes += $client
+            $profileClients += $client
+            Expect-Line $client "READY profiles $architecture"
+            Send-Line $client 'INITIAL' 'PASS profiles initial'
+            Send-Line $client 'RESET' 'PASS profiles reset'
+        }
+        Send-Line $server 'FRAME ST1;' 'OK FRAME'
+        foreach ($client in $profileClients) {
+            Send-Line $client 'INITIAL' 'PASS profiles initial'
+            Send-Line $client 'MASK 0 0' 'PASS profiles masks'
+            Send-Line $client 'INVALID' 'PASS profiles constrained'
+        }
+        Send-Line $server 'WRITES' 'WRITES '
+        Send-Line $profileClients[0] 'WRITE' 'PASS profiles pending'
+        Send-Line $server 'WRITES' 'WRITES FA014200000;|FB007200000;'
+        foreach ($client in $profileClients) { Send-Line $client 'MASK 0 0' 'PASS profiles masks' }
+        Send-Line $server 'FRAME FA014200000;' 'OK FRAME'
+        foreach ($client in $profileClients) { Send-Line $client 'MASK 6 0' 'PASS profiles masks' }
+        foreach ($client in $profileClients) { Send-Line $client 'RESET' 'PASS profiles reset' }
+        Send-Line $server 'FRAME FB007200000;' 'OK FRAME'
+        foreach ($client in $profileClients) {
+            Send-Line $client 'MASK 0 10' 'PASS profiles masks'
+            Send-Line $client 'CONFIRMED' 'PASS profiles confirmed'
+            Send-Line $client 'STOP' 'PASS profiles client'
+            if (-not $client.WaitForExit(30000) -or $client.ExitCode -ne 0) { throw 'A profile client failed.' }
+        }
+        $server.StandardInput.WriteLine('STOP')
+        if (-not $server.WaitForExit(30000) -or $server.ExitCode -ne 0) { throw 'The profile host failed.' }
+        foreach ($architecture in @('x86', 'x64')) {
+            & (Join-Path $work "Check-$architecture.exe") --expect-unregistered
+            if ($LASTEXITCODE -ne 0) { throw "$architecture test CLSID remained active." }
+        }
+        Write-Host 'Receiver profiles passed in the application process with simulated CAT; no physical radio was used.'
+        return
+    }
     $clients = @()
     foreach ($architecture in @('x86', 'x64')) {
         $client = Start-Probe (Join-Path $work "SimulatedClient-$architecture.exe") ''
@@ -253,7 +303,8 @@ finally {
     if (Test-Path -LiteralPath $testSettings) { Remove-Item -LiteralPath $testSettings -Force }
     if (Test-Path -LiteralPath $settings) { Remove-Item -LiteralPath $settings -Force }
     foreach ($name in @('GenerateInterop.exe', 'OmniRigGenerated.dll', 'OmniRig-independent.tlb',
-            'SimulatedClient-x86.exe', 'SimulatedClient-x64.exe', 'Check-x86.exe', 'Check-x64.exe')) {
+            'SimulatedClient-x86.exe', 'SimulatedClient-x64.exe', 'Check-x86.exe', 'Check-x64.exe',
+            'ProfilesClient-x86.exe', 'ProfilesClient-x64.exe')) {
         $path = Join-Path $work $name
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Force }
     }

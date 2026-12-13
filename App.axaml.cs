@@ -27,14 +27,16 @@ public partial class App : Application
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
             if (desktop.Args is { Length: 3 } args
-                && (args[0] is "--omnirig-isolated-test" or "--omnirig-cat-probe" or "--omnirig-arbitration-probe"))
+                && (args[0] is "--omnirig-isolated-test" or "--omnirig-cat-probe"
+                    or "--omnirig-arbitration-probe" or "--omnirig-profiles-probe"))
             {
                 if (Program.Instance is not null)
                     throw new InvalidOperationException("The isolated COM probe cannot use the application instance coordinator.");
                 StartIsolatedOmniRigTest(desktop, args[1], args[2],
                     new Guid("F1DAAF13-692C-4D09-A1BD-89B31C24C4E1"), coordinated: false,
                     simulateCat: args[0] != "--omnirig-isolated-test",
-                    enableArbitration: args[0] == "--omnirig-arbitration-probe");
+                    enableArbitration: args[0] == "--omnirig-arbitration-probe",
+                    receiverProfiles: args[0] == "--omnirig-profiles-probe");
                 base.OnFrameworkInitializationCompleted();
                 return;
             }
@@ -171,7 +173,7 @@ public partial class App : Application
 
     private static void StartIsolatedOmniRigTest(IClassicDesktopStyleApplicationLifetime desktop,
         string settingsDirectory, string libraryPath, Guid classId, bool coordinated, bool simulateCat = false,
-        bool enableArbitration = false)
+        bool enableArbitration = false, bool receiverProfiles = false)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         settingsDirectory = Path.GetFullPath(settingsDirectory);
@@ -180,16 +182,20 @@ public partial class App : Application
         libraryPath = Path.GetFullPath(libraryPath);
         if (!File.Exists(libraryPath)) throw new FileNotFoundException("Independent type library not found.", libraryPath);
 
-        if (enableArbitration)
+        if (enableArbitration || receiverProfiles)
             new OmniRigSettingsStore(Path.Combine(settingsDirectory, "omnirig.json")).Save(
-                new OmniRigSettings(Enabled: true, Mode: OmniRigServerMode.Enhanced, ArbitrationEnabled: true));
+                new OmniRigSettings(Enabled: true,
+                    Mode: enableArbitration ? OmniRigServerMode.Enhanced : OmniRigServerMode.Compatibility,
+                    ArbitrationEnabled: enableArbitration,
+                    Rig1Profile: receiverProfiles ? OmniRigRigProfile.MainReceiver : OmniRigRigProfile.FullTransceiver,
+                    Rig2Profile: receiverProfiles ? OmniRigRigProfile.SubReceiver : OmniRigRigProfile.FullTransceiver));
         var transport = simulateCat ? new IsolatedCatTransport() : null;
         var viewModel = MainViewModel.CreateIsolatedComProbe(settingsDirectory, transport);
         OmniRigApplicationHost host;
         EventWaitHandle? stop = null;
         try
         {
-            if (enableArbitration) viewModel.SetOmniRigHostActive(true);
+            if (enableArbitration || receiverProfiles) viewModel.SetOmniRigHostActive(true);
             if (transport is not null) viewModel.ConnectIsolatedCatProbe();
             if (coordinated)
             {

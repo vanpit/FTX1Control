@@ -213,6 +213,11 @@ previous registration code could not reliably undo its modifications.
   priority could no longer be set after both parents were released. This
   covers completed reservations, not preemption of queued work, every local
   source or production startup.
+  A separate isolated-settings run configured RIG1 as MAIN receiver and RIG2
+  as SUB receiver. Both generated clients verified their distinct frequencies,
+  modes and writable masks before and after a simulated SPLIT change. Writes
+  addressed only the assigned VFOs, remained unconfirmed until incoming
+  frames, and produced the corresponding per-rig event masks.
 - An additional application-process probe temporarily registers a random,
   dedicated CLSID under the current user, after checking both registry views
   for collisions. Windows COM started the real executable with `-Embedding`
@@ -372,8 +377,9 @@ is obtaining its initial snapshot, and does not apply to local commands.
 Do not enable production control on this basis.
 The prototype MAIN and SUB receiver profiles report their respective
 radio-confirmed modes, independent of the model's selected receive side; mode
-writes remain disabled for these profiles. In-process shared-state tests cover
-both profiles, optimistic updates and disconnection, not production COM.
+writes remain disabled for these profiles. In-process shared-state tests and
+the application-process simulation described above cover both profiles;
+production activation and physical behavior remain unverified.
 The disabled profile reports `ST_DISABLED`, zero readable and writable masks,
 and does not expose live frequency, mode, routing or transmit state. Its
 readings and rejected write were also checked through the simulated prototype
@@ -421,7 +427,7 @@ identified in the behavioral status column.
 | IRigX.RitOffset, Pitch (11, 12) | D | Prototype returns zero and ignores writes; reference delegates to radio state. |
 | IRigX.Vfo, Split (13, 14) | D, U, A | VFO represents the model's receive side; its setter converts to an absolute FT transmit-side request using confirmed SPLIT. FT writes retain the CAT TX guard and readback. Unknown SPLIT is reported as unknown and prevents a VFO write. Simulated-port checks are not hardware verification; full VFO variants and reference fallbacks are missing. |
 | IRigX.Rit, Xit (15, 16) | D, U | Prototype reports unknown and does not advertise support or apply writes. Existing clarifier state is not yet integrated; hardware behavior and reference compatibility remain unverified. |
-| IRigX.Tx, Mode (17, 18) | D, U | Tx uses the last confirmed radio TX state, or unknown when unavailable; TX writes remain unsupported. Full-profile mode follows the model's receive side. MAIN and SUB profiles read their respective confirmed mode and advertise it as read-only. The bridge sends a mode-only CAT frame without rewriting frequency, verified on a simulated serial port. Rejected bridge calls return a COM error; mode mapping and TX behavior are unverified on hardware. |
+| IRigX.Tx, Mode (17, 18) | D, U, A | Tx uses the last confirmed radio TX state, or unknown when unavailable; TX writes remain unsupported. Full-profile mode follows the model's receive side. MAIN and SUB profiles read their respective confirmed mode and advertise it as read-only. The bridge sends a mode-only CAT frame without rewriting frequency, verified on a simulated serial port. Rejected bridge calls return a COM error; mode mapping and TX behavior are unverified on hardware. |
 | IRigX.ClearRit (19) | D, U | Empty prototype method. |
 | IRigX.SetSimplexMode, SetSplitMode (20, 21) | D, U | Simulated transitions use the application's RX/TX convention. Full-profile steps are serialized together on the CAT scheduler, with cached-state checks and stop-on-failure; already sent steps are not rolled back. Delayed AI, complete TX protection and arbitration remain unresolved. Reference selects commands based on capability masks and clears RIT/XIT; prototype does not. Hardware and differential behavior are unverified. |
 | IRigX.FrequencyOfTone (22) | D, U, P | Uses the confirmed receive frequency and accounts for SSB lower-sideband sign. CW returns `E_NOTIMPL` because pitch is not available; unknown mode or frequency returns an error. Lower-sideband calculation and the CW error were exercised through prototype COM x86/x64 with a simulated state. This is an intentional prototype limitation, not full reference compatibility. |
@@ -429,7 +435,7 @@ identified in the behavioral status column.
 | IRigX.GetRxFrequency, GetTxFrequency (24, 25) | D, U, A | Full-profile simulated FT/SPLIT combinations were tested across x86/x64 COM in the application process. Prototype omits other VFO combinations, RIT/XIT and reference fallbacks; hardware semantics remain unverified. |
 | IRigX.PortBits (26) | D, U, P | Prototype retains a wrapper per rig as in reference source; identity was tested across processes through the test host, but simulated bit behavior was not. |
 | IPortBits.Lock, Rts, Dtr, Cts, Dsr, Unlock (1–6) | D | Prototype simulates static bits. Reference accesses port bits; reference Lock/Unlock bodies are empty, and their runtime behavior needs testing. |
-| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D, U, P, A | The session-created prototype broadcasts confirmed tuning, mode, routing and TX parameter changes and connection-status changes asynchronously to subscribed parents. Simulated CAT frequency and connect/disconnect events, multiple parents, reentrancy, duplicate suppression and Unadvise were tested across x86/x64 COM processes. Frequency and status events were also tested from the actual application executable with an injected simulated transport and directly controlled session; the normal GUI connection path was not exercised. Exact masks for the simulated transitions listed above passed for both full-profile rigs; other profiles, combinations and differential behavior remain unverified. Rig type, visibility and targeted custom replies are not connected to actual application state. Abandoned sinks are detected on the next callback. |
+| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D, U, P, A | The session-created prototype broadcasts confirmed tuning, mode, routing and TX parameter changes and connection-status changes asynchronously to subscribed parents. Simulated CAT frequency and connect/disconnect events, multiple parents, reentrancy, duplicate suppression and Unadvise were tested across x86/x64 COM processes. Frequency and status events were also tested from the actual application executable with an injected simulated transport and directly controlled session; the normal GUI connection path was not exercised. Exact masks for the simulated transitions listed above passed for both full-profile rigs, and frequency masks passed for MAIN/SUB profiles; other combinations and differential behavior remain unverified. Rig type, visibility and targeted custom replies are not connected to actual application state. Abandoned sinks are detected on the next callback. |
 | RigParamX and RigStatusX | D, U for four masks | Definitions exist; exhaustive value and marshaling tests absent. |
 
 Reference `AutoApp.pas` uses apartment-threaded multi-instance parent objects,
@@ -658,6 +664,7 @@ actual window, so it is not a full connection test.
 Add `-VerifyClientRundown` for the slower forced-client-termination check.
 Add `-VerifyArbitration` to exercise Enhanced arbitration and session priority
 with isolated settings; neither option accesses a physical CAT port.
+Run `-VerifyReceiverProfiles` separately to test MAIN/SUB profile behavior.
 To test only the isolated process coordination without opening a CAT port:
 
 ```powershell

@@ -32,7 +32,7 @@ sealed class Program
         }
 
         if (args.Length != 0 && (args[0] is "--omnirig-isolated-test" or "--omnirig-cat-probe"
-            or "--omnirig-arbitration-probe") && args.Length != 3)
+            or "--omnirig-arbitration-probe" or "--omnirig-profiles-probe") && args.Length != 3)
             throw new ArgumentException("Invalid isolated COM probe arguments.");
         if (args.Length != 0 && (args[0] is "--omnirig-activation-probe" or "--omnirig-gui-probe"))
         {
@@ -45,7 +45,8 @@ sealed class Program
             return;
         }
         if (!OperatingSystem.IsWindows() || args is { Length: 3 }
-            && (args[0] is "--omnirig-isolated-test" or "--omnirig-cat-probe" or "--omnirig-arbitration-probe"))
+            && (args[0] is "--omnirig-isolated-test" or "--omnirig-cat-probe"
+                or "--omnirig-arbitration-probe" or "--omnirig-profiles-probe"))
         {
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
             return;
