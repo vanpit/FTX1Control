@@ -163,6 +163,17 @@ previous registration code could not reliably undo its modifications.
   This confirms the tested disconnected path, not production installation,
   connected CAT behavior, or every interface and event path without existing
   registrations.
+- An additional application-process probe temporarily registers a random,
+  dedicated CLSID under the current user, after checking both registry views
+  for collisions. Windows COM started the real executable with `-Embedding`
+  for simultaneous generated x86/x64 clients while it was closed. A second
+  scenario started the disconnected application first, activated COM, launched
+  additional normal and `-Embedding` instances, shut down with a client holding
+  references, and restarted. Forced termination followed by COM activation was
+  also exercised. The test removes only its own unchanged registration and
+  never modifies original OmniRig keys. It uses isolated empty settings, no
+  CAT connection and a dedicated coordinator name; production startup,
+  production registration and real radio behavior remain unverified.
 
 ## Architecture
 
@@ -380,10 +391,10 @@ or safe production registration exists. Windows startup now uses a per-user,
 per-login-session mutex shared across builds and branches before creating the
 view model. A subsequent launch signals the existing instance to restore and
 activate its window. An abandoned mutex can be acquired after a crash. A
-dedicated, disconnected application-process probe tested second launches,
-simultaneous launches and crash recovery using isolated names; it does not
-test normal GUI startup, `-Embedding` routing, older builds without this
-coordinator, or transitions between a running host and a new COM activation.
+dedicated, disconnected application-process probes tested second launches,
+simultaneous launches, readiness waiting, crash recovery and `-Embedding`
+routing with isolated names. They do not test normal GUI startup, older
+builds without this coordinator, or production `-Embedding` routing.
 The disconnected COM probe bypasses the production mutex and never opens CAT.
 Lifecycle,
 cross-bitness, early/late binding, real radio events, disconnection, reference
@@ -535,6 +546,14 @@ To test only the isolated process coordination without opening a CAT port:
 .\Tests\OmniRigComProbe\RunSingleInstance.ps1
 ```
 
+For the isolated per-user registered activation test:
+
+```powershell
+.\Tests\OmniRigComProbe\RunRegisteredAppHost.ps1
+```
+
+This temporarily writes only a freshly generated test CLSID in the current
+user registry and refuses to delete it if its contents change unexpectedly.
 To enable the experimental type-info path, first generate the independent
 library with the procedure above, or supply another copy generated from this
 project's IDL, and run:

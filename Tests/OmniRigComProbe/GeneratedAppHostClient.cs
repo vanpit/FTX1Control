@@ -100,10 +100,15 @@ internal static class Program
     {
         try
         {
-            if (args.Length > 1 || (args.Length == 1 && args[0] != "--require-type-info"
-                && args[0] != "--expect-invalid-proxy"))
-                throw new ArgumentException("Unexpected arguments.");
-            var expectInvalidProxy = args.Length == 1 && args[0] == "--expect-invalid-proxy";
+            var clsid = new Guid("F1DAAF13-692C-4D09-A1BD-89B31C24C4E1");
+            var expectInvalidProxy = false;
+            for (var index = 0; index < args.Length; index++)
+            {
+                if (args[index] == "--class-id" && index + 1 < args.Length)
+                    clsid = Guid.Parse(args[++index]);
+                else if (args[index] == "--expect-invalid-proxy") expectInvalidProxy = true;
+                else if (args[index] != "--require-type-info") throw new ArgumentException("Unexpected arguments.");
+            }
             var libraryId = new Guid("4FE359C5-A58F-459D-BE95-CA559FB4F270");
             string libraryPath;
             Marshal.ThrowExceptionForHR(QueryPathOfRegTypeLib(ref libraryId, 1, 0, 0, out libraryPath));
@@ -119,7 +124,6 @@ internal static class Program
                     throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),
                         "A private interface proxy is missing from the activation context.");
             }
-            var clsid = new Guid("F1DAAF13-692C-4D09-A1BD-89B31C24C4E1");
             var iid = typeof(IOmniRigX).GUID;
             IntPtr pointer;
             var activation = CoCreateInstance(ref clsid, IntPtr.Zero, 4, ref iid, out pointer);

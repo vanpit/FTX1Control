@@ -27,7 +27,15 @@ public partial class App : Application
         {
             if (desktop.Args is { Length: 3 } args && args[0] == "--omnirig-isolated-test")
             {
-                StartIsolatedOmniRigTest(desktop, args[1], args[2]);
+                StartIsolatedOmniRigTest(desktop, args[1], args[2],
+                    new Guid("F1DAAF13-692C-4D09-A1BD-89B31C24C4E1"), coordinated: false);
+                base.OnFrameworkInitializationCompleted();
+                return;
+            }
+            if (desktop.Args is { Length: 4 or 5 } activation && activation[0] == "--omnirig-activation-probe")
+            {
+                StartIsolatedOmniRigTest(desktop, activation[1], activation[2],
+                    Guid.Parse(activation[3]), coordinated: true);
                 base.OnFrameworkInitializationCompleted();
                 return;
             }
@@ -57,7 +65,7 @@ public partial class App : Application
     }
 
     private static void StartIsolatedOmniRigTest(IClassicDesktopStyleApplicationLifetime desktop,
-        string settingsDirectory, string libraryPath)
+        string settingsDirectory, string libraryPath, Guid classId, bool coordinated)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         settingsDirectory = Path.GetFullPath(settingsDirectory);
@@ -68,9 +76,15 @@ public partial class App : Application
 
         var viewModel = MainViewModel.CreateIsolatedComProbe(settingsDirectory);
         OmniRigLocalServer host;
+        EventWaitHandle? stop = null;
         try
         {
-            host = new OmniRigLocalServer(new Guid("F1DAAF13-692C-4D09-A1BD-89B31C24C4E1"), () =>
+            if (coordinated)
+            {
+                stop = new EventWaitHandle(false, EventResetMode.ManualReset, $@"Local\FTX1Control-ComProbe-{classId:N}.stop");
+                stop.Reset();
+            }
+            host = new OmniRigLocalServer(classId, () =>
             {
                 if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
                 OmniRigTypeInfoDispatch.VerifyActivationContextForTesting();
@@ -81,6 +95,7 @@ public partial class App : Application
         }
         catch
         {
+            stop?.Dispose();
             viewModel.Dispose();
             throw;
         }
@@ -89,16 +104,25 @@ public partial class App : Application
         {
             try
             {
-                if (OperatingSystem.IsWindows()) host.Dispose();
+                try
+                {
+                    if (OperatingSystem.IsWindows() && coordinated) Program.Instance?.SetHostReady(false);
+                }
+                finally { if (OperatingSystem.IsWindows()) host.Dispose(); }
             }
             finally { viewModel.Dispose(); }
         };
         var shutdown = new Thread(() =>
         {
-            Console.In.ReadLine();
+            if (stop is null) Console.In.ReadLine();
+            else
+            {
+                using (stop) stop.WaitOne();
+            }
             Dispatcher.UIThread.Post(() => desktop.Shutdown());
         }) { IsBackground = true, Name = "Isolated COM test shutdown" };
         shutdown.Start();
+        if (coordinated) Program.Instance!.SetHostReady(true);
         Console.WriteLine("READY isolated application COM host");
     }
 }

@@ -11,10 +11,10 @@ if (-not (Test-Path -LiteralPath $app -PathType Leaf) -or
 }
 
 $processes = @()
-function Start-Instance([string] $id) {
+function Start-Instance([string] $id, [string] $role = 'normal') {
     $info = New-Object System.Diagnostics.ProcessStartInfo
     $info.FileName = $app
-    $info.Arguments = "--single-instance-probe $id"
+    $info.Arguments = "--single-instance-probe $id $role"
     $info.UseShellExecute = $false
     $info.RedirectStandardInput = $true
     $info.RedirectStandardOutput = $true
@@ -49,8 +49,28 @@ try {
         Check-Exit $second
         Read-Line $first 'ACTIVATED'
     }
+    $embedding = Start-Instance $id 'embedding'
+    $processes += $embedding
+    $waiting = $embedding.StandardOutput.ReadLineAsync()
+    if ($waiting.Wait(250)) { throw "Embedding probe returned before the host was ready: '$($waiting.Result)'." }
+    $first.StandardInput.WriteLine('ready')
+    Read-Line $first 'HOST_READY'
+    if (-not $waiting.Wait(30000) -or $waiting.Result -ne 'HOST_READY') {
+        throw 'Embedding probe did not observe host readiness.'
+    }
+    Check-Exit $embedding
+    $first.StandardInput.WriteLine('unready')
+    Read-Line $first 'HOST_UNAVAILABLE'
+    $embedding = Start-Instance $id 'embedding'
+    $processes += $embedding
+    $waiting = $embedding.StandardOutput.ReadLineAsync()
+    if ($waiting.Wait(250)) { throw 'Embedding probe did not wait for the host.' }
     Stop-Process -Id $first.Id -Force
     if (-not $first.WaitForExit(30000)) { throw 'Crashed instance did not exit.' }
+    if (-not $waiting.Wait(30000) -or $waiting.Result -ne 'HOST_UNAVAILABLE') {
+        throw 'Embedding probe did not detect the failed host.'
+    }
+    Check-Exit $embedding
     $replacement = Start-Instance $id
     $processes += $replacement
     Read-Line $replacement 'PRIMARY'

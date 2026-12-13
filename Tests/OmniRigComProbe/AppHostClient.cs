@@ -59,10 +59,18 @@ internal static class Program
         try
         {
             var clsid = new Guid("F1DAAF13-692C-4D09-A1BD-89B31C24C4E1");
+            var expectUnregistered = false;
+            for (var index = 0; index < args.Length; index++)
+            {
+                if (args[index] == "--expect-unregistered") expectUnregistered = true;
+                else if (args[index] == "--class-id" && index + 1 < args.Length)
+                    clsid = Guid.Parse(args[++index]);
+                else throw new ArgumentException("Unexpected arguments.");
+            }
             var iid = typeof(IRoot).GUID;
             IntPtr pointer;
             var result = CoCreateInstance(ref clsid, IntPtr.Zero, 4, ref iid, out pointer);
-            if (args.Length == 1 && args[0] == "--expect-unregistered")
+            if (expectUnregistered)
             {
                 if (pointer != IntPtr.Zero) Marshal.Release(pointer);
                 if (result != unchecked((int)0x80040154))
@@ -70,7 +78,6 @@ internal static class Program
                 Console.WriteLine("PASS unregistered {0}", IntPtr.Size == 4 ? "x86" : "x64");
                 return 0;
             }
-            if (args.Length != 0) throw new ArgumentException("Unexpected arguments.");
             Marshal.ThrowExceptionForHR(result);
             IRoot root;
             try { root = (IRoot)Marshal.GetObjectForIUnknown(pointer); }

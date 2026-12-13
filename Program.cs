@@ -20,13 +20,28 @@ sealed class Program
     [STAThread]
     public static void Main(string[] args)
     {
-        if (OperatingSystem.IsWindows() && args.Length == 2 && args[0] == "--single-instance-probe"
-            && Guid.TryParseExact(args[1], "N", out var probe))
+        if (args.Length != 0 && args[0] == "--single-instance-probe")
         {
-            RunInstanceProbe(probe);
+            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+            if (args.Length is not (2 or 3) || !Guid.TryParseExact(args[1], "N", out var probe)
+                || args.Length == 3 && args[2] is not ("normal" or "embedding"))
+                throw new ArgumentException("Invalid isolated instance probe arguments.");
+            RunInstanceProbe(probe, args.Length == 3 && args[2] == "embedding");
             return;
         }
 
+        if (args.Length != 0 && args[0] == "--omnirig-isolated-test" && args.Length != 3)
+            throw new ArgumentException("Invalid isolated COM probe arguments.");
+        if (args.Length != 0 && args[0] == "--omnirig-activation-probe")
+        {
+            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+            if (args.Length is not (4 or 5) || !Guid.TryParse(args[3], out var classId)
+                || !classId.ToString("D").StartsWith("7a8e4f31-", StringComparison.OrdinalIgnoreCase)
+                || args.Length == 5 && !string.Equals(args[4], "-Embedding", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("Invalid isolated COM activation probe arguments.");
+            RunCoordinated(args, $"FTX1Control-ComProbe-{classId:N}", args.Length == 5);
+            return;
+        }
         if (!OperatingSystem.IsWindows() || args is { Length: 3 } && args[0] == "--omnirig-isolated-test")
         {
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
@@ -38,10 +53,21 @@ sealed class Program
             throw new InvalidOperationException("The per-user application data directory is unavailable.");
         var settings = Path.GetFullPath(localData).TrimEnd(Path.DirectorySeparatorChar).ToUpperInvariant();
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(settings)));
-        using var instance = new SingleInstanceCoordinator($"FTX1Control-{hash[..24]}");
+        RunCoordinated(args, $"FTX1Control-{hash[..24]}", false);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static void RunCoordinated(string[] args, string name, bool embedding)
+    {
+        using var instance = new SingleInstanceCoordinator(name);
         if (!instance.IsPrimary)
         {
-            instance.SignalPrimary();
+            if (embedding)
+            {
+                if (!instance.WaitForHostReady(TimeSpan.FromSeconds(30)))
+                    throw new InvalidOperationException("The existing COM host did not become ready.");
+            }
+            else instance.SignalPrimary();
             return;
         }
         Instance = instance;
@@ -50,18 +76,30 @@ sealed class Program
     }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
-    private static void RunInstanceProbe(Guid id)
+    private static void RunInstanceProbe(Guid id, bool embedding)
     {
         using var instance = new SingleInstanceCoordinator($"FTX1Control-Probe-{id:N}");
         if (!instance.IsPrimary)
         {
+            if (embedding)
+            {
+                Console.WriteLine(instance.WaitForHostReady(TimeSpan.FromSeconds(30)) ? "HOST_READY" : "HOST_UNAVAILABLE");
+                return;
+            }
             instance.SignalPrimary();
             Console.WriteLine("SECONDARY");
             return;
         }
         Console.WriteLine("PRIMARY");
         instance.StartListening(() => Console.WriteLine("ACTIVATED"));
-        Console.ReadLine();
+        while (true)
+        {
+            var line = Console.ReadLine();
+            if (string.IsNullOrEmpty(line)) break;
+            if (line == "ready") { instance.SetHostReady(true); Console.WriteLine("HOST_READY"); }
+            else if (line == "unready") { instance.SetHostReady(false); Console.WriteLine("HOST_UNAVAILABLE"); }
+            else throw new ArgumentException("Unexpected instance probe command.");
+        }
     }
 
     // Avalonia configuration, don't remove; also used by visual designer.
