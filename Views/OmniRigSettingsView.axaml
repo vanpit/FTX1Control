@@ -1,0 +1,125 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FTX1Control.ViewModels"
+             x:Class="FTX1Control.Views.OmniRigSettingsView"
+             x:DataType="vm:MainViewModel">
+    <Border Classes="settings-section">
+        <StackPanel Spacing="12">
+            <TextBlock Text="OmniRig Server" Classes="section-title" />
+            <Border Background="Transparent" ToolTip.Tip="{DynamicResource OmniRigCloseClientsTip}">
+                <CheckBox x:Name="EnableOmniRigServer" Content="Enable OmniRig Server"
+                          IsEnabled="{Binding CanToggleOmniRigServer}"
+                          IsChecked="{Binding IsOmniRigServerEnabled, Mode=OneWay}"
+                          Click="OnServerToggleClicked" />
+            </Border>
+            <CheckBox Content="Automatic startup on COM activation"
+                      IsChecked="{Binding OmniRigAutomaticStartup, Mode=TwoWay}" />
+            <CheckBox Content="{DynamicResource OmniRigArbitration}"
+                      IsChecked="{Binding OmniRigArbitrationEnabled, Mode=TwoWay}" />
+            <Grid ColumnDefinitions="220,*" ColumnSpacing="12">
+                <TextBlock Text="Maximum CAT PTT seconds" VerticalAlignment="Center" />
+                <NumericUpDown Grid.Column="1" Minimum="10" Maximum="900"
+                               Increment="10"
+                               Value="{Binding OmniRigCatPttWatchdogSeconds, Mode=TwoWay}" />
+            </Grid>
+
+            <Grid ColumnDefinitions="180,*" ColumnSpacing="12" RowDefinitions="Auto,Auto" RowSpacing="8">
+                <TextBlock Text="Rig1 profile" VerticalAlignment="Center" />
+                <ComboBox Grid.Column="1"
+                          SelectedIndex="{Binding OmniRigRig1ProfileIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="Full transceiver" />
+                    <ComboBoxItem Content="MAIN receiver" />
+                    <ComboBoxItem Content="SUB receiver" />
+                    <ComboBoxItem Content="Disabled" />
+                </ComboBox>
+                <TextBlock Grid.Row="1" Text="Rig2 profile" VerticalAlignment="Center" />
+                <ComboBox Grid.Row="1" Grid.Column="1"
+                          SelectedIndex="{Binding OmniRigRig2ProfileIndex, Mode=TwoWay}">
+                    <ComboBoxItem Content="Full transceiver" />
+                    <ComboBoxItem Content="MAIN receiver" />
+                    <ComboBoxItem Content="SUB receiver" />
+                    <ComboBoxItem Content="Disabled" />
+                </ComboBox>
+            </Grid>
+
+            <Button Classes="detector" Content="Save settings"
+                    Command="{Binding SaveOmniRigConfigurationCommand}" />
+            <Button Classes="detector" Content="Install / activate COM server"
+                    Command="{Binding InstallOmniRigServerCommand}" />
+            <Button Classes="detector" Content="Restore previous OmniRig registration"
+                    Command="{Binding RestoreOmniRigRegistrationCommand}" />
+
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                <TextBlock Text="Server status" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="1" Text="{Binding OmniRigStatus}" TextWrapping="Wrap" />
+            </Grid>
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="10">
+                <TextBlock Text="Registration" FontWeight="SemiBold" />
+                <TextBlock Grid.Column="1" Text="{Binding OmniRigRegistrationStatus}" TextWrapping="Wrap" />
+            </Grid>
+            <TextBlock Text="{Binding OmniRigSettingsError}"
+                       Foreground="#E74C3C" TextWrapping="Wrap" />
+            <TextBlock Text="{DynamicResource OmniRigClients}" Classes="section-title" />
+            <TextBlock Text="{DynamicResource OmniRigActiveClients}" FontWeight="SemiBold" />
+            <TextBlock Text="{DynamicResource OmniRigClientSelectHint}" TextWrapping="Wrap" />
+            <ListBox ItemsSource="{Binding OmniRigClients.ActiveClients}"
+                     SelectedItem="{Binding OmniRigClients.SelectedActiveClient, Mode=TwoWay}"
+                     MaxHeight="240">
+                <ListBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:OmniRigActiveClientItem">
+                        <StackPanel Spacing="2" Margin="4">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock Text="{Binding ProcessName}" FontWeight="Bold" />
+                                <TextBlock Text="{Binding ProcessId, StringFormat='PID {0}'}" />
+                                <TextBlock Text="{DynamicResource OmniRigClientPriority}" />
+                                <TextBlock Text="{Binding Priority}" />
+                            </StackPanel>
+                            <TextBlock Text="{Binding ExecutablePath}" TextWrapping="Wrap" />
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock Text="{Binding SessionCount, StringFormat='COM {0}'}" />
+                                <TextBlock Text="{Binding Rigs}" />
+                                <TextBlock Text="{DynamicResource OmniRigClientPermissions}" />
+                                <TextBlock Text="{Binding Permissions}" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock Text="{DynamicResource OmniRigClientReservations}" />
+                                <TextBlock Text="{Binding Reservations}" />
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock Text="{DynamicResource OmniRigClientActivity}" />
+                                <TextBlock Text="{Binding LastActivityUtc}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+            <Button Classes="detector" Content="{DynamicResource OmniRigEditActive}"
+                    Command="{Binding OmniRigClients.EditActiveClientCommand}" />
+            <TextBlock Text="{DynamicResource OmniRigClientProfiles}" FontWeight="SemiBold" />
+            <ComboBox ItemsSource="{Binding OmniRigClients.ClientProfiles}"
+                      SelectedItem="{Binding OmniRigClients.SelectedClientProfile, Mode=TwoWay}">
+                <ComboBox.ItemTemplate>
+                    <DataTemplate x:DataType="vm:OmniRigClientProfileItem">
+                        <TextBlock Text="{Binding Name}" />
+                    </DataTemplate>
+                </ComboBox.ItemTemplate>
+            </ComboBox>
+            <TextBlock Text="{Binding OmniRigClients.SelectedClientProfile.Path}" TextWrapping="Wrap" />
+            <Grid ColumnDefinitions="180,*" RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="8">
+                <TextBlock Text="{DynamicResource OmniRigClientName}" VerticalAlignment="Center" />
+                <TextBox Grid.Column="1" Text="{Binding OmniRigClients.ClientProfileName, Mode=TwoWay}" />
+                <TextBlock Grid.Row="1" Text="{DynamicResource OmniRigClientPriority}" VerticalAlignment="Center" />
+                <NumericUpDown Grid.Row="1" Grid.Column="1" Minimum="0" Maximum="100"
+                               Value="{Binding OmniRigClients.ClientProfilePriority, Mode=TwoWay}" />
+            </Grid>
+            <CheckBox Content="{DynamicResource OmniRigClientFrequency}" IsChecked="{Binding OmniRigClients.ClientCanTune, Mode=TwoWay}" />
+            <CheckBox Content="{DynamicResource OmniRigClientMode}" IsChecked="{Binding OmniRigClients.ClientCanChangeMode, Mode=TwoWay}" />
+            <CheckBox Content="{DynamicResource OmniRigClientRouting}" IsChecked="{Binding OmniRigClients.ClientCanChangeRouting, Mode=TwoWay}" />
+            <CheckBox Content="{DynamicResource OmniRigClientPtt}" IsChecked="{Binding OmniRigClients.ClientCanControlPtt, Mode=TwoWay}" />
+            <TextBlock Text="{DynamicResource OmniRigClientSaveHint}" TextWrapping="Wrap" />
+            <Button Classes="detector" Content="{DynamicResource OmniRigClientSave}"
+                    Command="{Binding OmniRigClients.SaveClientProfileCommand}" />
+            <TextBlock Text="{Binding OmniRigClients.ClientProfilesError}" Foreground="#E74C3C" TextWrapping="Wrap" />
+        </StackPanel>
+    </Border>
+</UserControl>

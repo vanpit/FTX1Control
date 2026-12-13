@@ -19,6 +19,18 @@ OmniRig.
 > **Prace w toku:** Projekt jest aktywnie rozwijany. Funkcje i sposób działania
 > mogą się zmieniać.
 
+## Serwer OmniRig
+
+Eksperymentalny serwer OmniRig jest nieukończony i **nie działa**.
+Rejestracja COM i automatyczne przywracanie są wyłączone, ponieważ mechanizm
+odzyskiwania nie jest niezawodny. Nie używaj tej gałęzi jako zamiennika OmniRig.
+
+Zainstalowany OmniRig podaje wersję produktu 1.0.0.0 i wersję pliku 1.20.0.285:
+ProgID `OmniRig.OmniRigX`, CLSID
+`{0839E8C6-ED30-4950-8087-966F970F0CAE}` i LIBID
+`{4FE359C5-A58F-459D-BE95-CA559FB4F270}`. Publiczne DISPID i maski parametrów
+opisano w `OMNIRIG_COMPATIBILITY.md`.
+
 ## Badawcza akwizycja danych SSB
 
 Sekcja ustawień **Akwizycja danych** udostępnia odrębny, długotrwały rejestrator

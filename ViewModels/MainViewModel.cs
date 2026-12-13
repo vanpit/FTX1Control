@@ -20,12 +20,13 @@ using System.Runtime.CompilerServices;
 using System.IO.Ports;
 using System.Text.Json;
 using System.Net;
+using static FTX1Control.Models.RadioCatParser;
 
 namespace FTX1Control.ViewModels;
 
 public partial class MainViewModel : ViewModelBase
 {
-    private const int MaxQueuedCatOperations = 64;
+    internal event Action<bool>? OmniRigServerActivationRequested;
 
     private const int MaximumCatLogLines = 300;
     private const int MaximumPinnedFrequencies = 5;
@@ -661,10 +662,13 @@ public partial class MainViewModel : ViewModelBase
         return $"{configuration} | {buildTimestamp.ToLocalTime():yyyy-MM-dd HH:mm:ss} | {buildNumber}";
     }
 
-    private readonly CatSerialConnection _cat = new();
+    private readonly CatSerialConnection _cat;
     private readonly Func<int, int, int> _setAndReadFrequency;
     private readonly Func<int, int, char, int> _setAndReadFrequencyAndMode;
     private readonly Action<int, int> _setEncoderFrequency;
+    private readonly Func<bool> _readApiSplit;
+    private readonly Func<bool, bool> _setApiSplit;
+    private readonly Func<(bool IsTransmitting, int Target, int Confirmed)> _toggleApiTransmitVfo;
     private readonly Action<int, int> _setAudioGain;
     private readonly Action<int> _setProcessorLevel;
     private Action<int, int> _setManualNotchFrequency = null!;
@@ -685,7 +689,12 @@ public partial class MainViewModel : ViewModelBase
     private readonly Log4OmSettingsStore _log4OmSettingsStore;
     private readonly CloseAfterPowerOffSettingsStore _closeAfterPowerOffSettingsStore;
     private readonly LocalApiSettingsStore _localApiSettingsStore;
+    private readonly OmniRigSettingsStore _omniRigSettingsStore;
+    public OmniRigClientManagementViewModel OmniRigClients { get; }
+    public bool CanToggleOmniRigServer => !IsOmniRigServerEnabled || !OmniRigClients.HasBlockingClients;
     private LocalApiSettings _localApiSettings = new();
+    private OmniRigSettings _omniRigSettings = new();
+    private readonly OmniRigCommandArbiter _omniRigCommandArbiter = new();
     private readonly SemaphoreSlim _localApiLifecycle = new(1, 1);
     private LocalWebSocketServer? _localApiServer;
     private MainViewModelRadioApiController? _radioApiController;
@@ -719,11 +728,15 @@ public partial class MainViewModel : ViewModelBase
     private long _transmitMeterGeneration;
     private readonly SemaphoreSlim _dLevelOperation = new(1, 1);
     private readonly SemaphoreSlim _catOperation = new(1, 1);
-    private int _catOperationWaiterCount;
-    private int _catMaximumQueueLength;
-    private long _catSkippedPollCount;
+    private readonly CatOperationScheduler _catOperationScheduler;
+    private readonly RadioCommandService _radioCommandService;
+    private readonly RadioSession _radioSession;
     private readonly SemaphoreSlim _meterSelectionOperation = new(1, 1);
-    private CancellationTokenSource? _catOperationsCancellation;
+    private CancellationTokenSource? _catOperationsCancellation
+    {
+        get => _radioCommandService.Connection;
+        set => _radioCommandService.Connection = value;
+    }
     private bool _isCatTimeoutMessageDismissed;
     private bool _catDiagnosticRunning;
     private int? _encoderPowerPendingTarget;
@@ -771,22 +784,26 @@ public partial class MainViewModel : ViewModelBase
     private bool _requestedPeakMeterDetector;
     private int? _mainMeterCode;
     private int? _subMeterCode;
-    private int? _mainFrequencyHz;
-    private int? _subFrequencyHz;
-    private bool _isSplit;
+    private readonly RadioTuningState _radioTuningState;
+    // Keep existing view-model paths on the same tuning-state instance.
+    private int? _mainFrequencyHz { get => _radioTuningState.MainFrequencyHz; set => _radioTuningState.MainFrequencyHz = value; }
+    private int? _subFrequencyHz { get => _radioTuningState.SubFrequencyHz; set => _radioTuningState.SubFrequencyHz = value; }
+    private bool _isSplit { get => _radioTuningState.IsSplit; set => _radioTuningState.IsSplit = value; }
     private bool _isInitializingSplit;
     private int _apiVfoSwapInProgressCount;
     private Action _swapMainSub = null!;
     private TaskCompletionSource<bool>? _apiVfoSwapCompletion;
     private List<string>? _apiVfoSwapFrames;
     private int _apiVfoSwapInformationMask;
+    private int _apiVfoSwapRequireSent;
+    private int _apiVfoSwapSent;
     private FrequencyChange? _activeFrequencyChange;
     private FrequencyChange? _pendingFrequencyChange;
     private readonly Dictionary<int, FrequencyChange> _pendingFrequencyChanges = new();
     private bool _frequencyChangeRunning;
     private long _encoderAdjustmentGeneration;
-    private char? _mainModeCode;
-    private char? _subModeCode;
+    private char? _mainModeCode { get => _radioTuningState.MainModeCode; set => _radioTuningState.MainModeCode = value; }
+    private char? _subModeCode { get => _radioTuningState.SubModeCode; set => _radioTuningState.SubModeCode = value; }
     private ReceiverFilterCatState? _mainFilterState;
     private ReceiverFilterCatState? _subFilterState;
     private readonly bool?[] _dnfStates = new bool?[2];
@@ -847,7 +864,9 @@ public partial class MainViewModel : ViewModelBase
         long StartedAtMilliseconds);
     private readonly record struct PendingAudioGainUpdate(AudioGainState State, int UpdatedVfoMask, long ReceivedAtMilliseconds);
     private sealed record FrequencyChange(int Vfo, int FrequencyHz, char? ModeCode, bool IsEncoder,
-        long EncoderGeneration, CancellationTokenSource? Connection, PinnedFrequencyViewModel? PinnedFrequency)
+        RadioCommandOrigin Origin,
+        long EncoderGeneration, CancellationTokenSource? Connection, PinnedFrequencyViewModel? PinnedFrequency,
+        OmniRigCommandArbiter.FrequencyReservation? Reservation, RadioTuningSnapshot? SafetySnapshot)
     {
         public TaskCompletionSource<bool> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -858,8 +877,18 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private string _selectedBaudRate = "4800";
 
-    [ObservableProperty]
-    private bool _isConnected;
+    public bool IsConnected
+    {
+        get => _radioTuningState.IsConnected;
+        set
+        {
+            if (_radioTuningState.IsConnected == value) return;
+            OnPropertyChanging();
+            _radioSession.SetConnected(value);
+            OnIsConnectedChanged(value);
+            OnPropertyChanged();
+        }
+    }
 
     [ObservableProperty]
     private bool _isAlwaysOnTop = true;
@@ -872,6 +901,40 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private string _localApiPort = "18765";
+
+    [ObservableProperty]
+    private bool _isOmniRigServerEnabled;
+    private bool _updatingOmniRigHostState;
+
+    [ObservableProperty]
+    private bool _omniRigAutomaticStartup = true;
+
+    [ObservableProperty]
+    private bool _startMinimizedToSystemTray;
+
+    [ObservableProperty]
+    private bool _minimizeToSystemTray;
+
+    [ObservableProperty]
+    private bool _omniRigArbitrationEnabled;
+
+    [ObservableProperty]
+    private int _omniRigCatPttWatchdogSeconds = 120;
+
+    [ObservableProperty]
+    private int _omniRigRig1ProfileIndex;
+
+    [ObservableProperty]
+    private int _omniRigRig2ProfileIndex;
+
+    [ObservableProperty]
+    private string _omniRigStatus = "Serwer wyłączony";
+
+    [ObservableProperty]
+    private string _omniRigRegistrationStatus = "Rejestracja nie zmodyfikowana";
+
+    [ObservableProperty]
+    private string _omniRigSettingsError = string.Empty;
 
     [ObservableProperty]
     private int _selectedLanguageIndex;
@@ -1019,11 +1082,31 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private int? _subSquelchLevel;
 
-    [ObservableProperty]
-    private bool _isTransmitting;
+    public bool IsTransmitting
+    {
+        get => _radioTuningState.IsTransmitting;
+        set
+        {
+            if (_radioTuningState.IsTransmitting == value) return;
+            OnPropertyChanging();
+            _radioTuningState.IsTransmitting = value;
+            OnIsTransmittingChanged(value);
+            OnPropertyChanged();
+        }
+    }
 
-    [ObservableProperty]
-    private int? _transmitVfo;
+    public int? TransmitVfo
+    {
+        get => _radioTuningState.TransmitVfo;
+        set
+        {
+            if (_radioTuningState.TransmitVfo == value) return;
+            OnPropertyChanging();
+            _radioTuningState.TransmitVfo = value;
+            OnTransmitVfoChanged(value);
+            OnPropertyChanged();
+        }
+    }
 
     [ObservableProperty]
     private bool? _isPeakMeterDetector;
@@ -1493,6 +1576,120 @@ public partial class MainViewModel : ViewModelBase
     {
     }
 
+    internal static MainViewModel CreateIsolatedComProbe(string settingsDirectory, ICatSerialTransport? transport = null) =>
+        new(new CatLogSettingsStore(Path.Combine(settingsDirectory, "cat-log.json")),
+            new HfPowerWarningSettingsStore(Path.Combine(settingsDirectory, "hf-warning.json")),
+            new Log4OmSettingsStore(Path.Combine(settingsDirectory, "log4om.json")),
+            new CloseAfterPowerOffSettingsStore(Path.Combine(settingsDirectory, "close.json")),
+            new CallsignSerialSettingsStore(Path.Combine(settingsDirectory, "callsign.json")),
+            null, new EncoderTuningSettingsStore(Path.Combine(settingsDirectory, "encoder.json")),
+            null, new LocalApiSettingsStore(Path.Combine(settingsDirectory, "api.json")), false,
+            new SwrAlarmSettingsStore(Path.Combine(settingsDirectory, "swr.json")),
+            new SdrSpectrumSettingsStore(Path.Combine(settingsDirectory, "sdr.json")),
+            new ConnectionSettingsStore(Path.Combine(settingsDirectory, "connection.json")), false,
+            new AlertSettingsStore(Path.Combine(settingsDirectory, "alerts.json")),
+            new OmniRigSettingsStore(Path.Combine(settingsDirectory, "omnirig.json")), new RadioTuningState(), transport,
+            new OmniRigClientProfilesStore(Path.Combine(settingsDirectory, "omnirig-client-profiles.json")));
+
+    internal void ConnectIsolatedCatProbe()
+    {
+        _radioSession.Begin();
+        try
+        {
+            _cat.Connect("isolated-simulator", 4800);
+            IsConnected = true;
+        }
+        catch
+        {
+            _radioSession.Cancel();
+            _radioSession.End();
+            _cat.Disconnect("connection attempt failed");
+            throw;
+        }
+    }
+
+    internal void DisconnectIsolatedCatProbe()
+    {
+        _cat.AutoInformationReceived -= OnAutoInformationReceived;
+        _radioSession.Cancel();
+        _radioSession.End();
+        IsConnected = false;
+        _cat.Disconnect("user initiated");
+    }
+
+    internal void AttachIsolatedAutoInformationProbe()
+    {
+        _cat.AutoInformationReceived -= OnAutoInformationReceived;
+        _cat.AutoInformationReceived += OnAutoInformationReceived;
+    }
+
+    internal async Task ConnectIsolatedThroughApplicationAsync()
+    {
+        SelectedComPort = new ComPortOption("isolated-simulator", "Isolated simulator", false);
+        SelectedBaudRate = "4800";
+        await ConnectAsync();
+        if (!IsConnected) throw new InvalidOperationException("The simulated application connection failed: " + StatusMessage);
+    }
+
+    internal async Task DisconnectIsolatedThroughApplicationAsync()
+    {
+        await BeginDisconnectAsync(userInitiated: true);
+        if (IsConnected || _cat.IsPortOpen || !string.IsNullOrEmpty(StatusMessage))
+            throw new InvalidOperationException("The simulated application disconnection failed: " + StatusMessage);
+    }
+
+    internal OmniRigComServer CreateOmniRigServer() =>
+        _radioSession.CreateOmniRigServer(_omniRigCommandArbiter,
+            _omniRigSettings.Rig1Profile, _omniRigSettings.Rig2Profile);
+
+    internal bool IsOmniRigHostRequested => _omniRigSettings.Enabled;
+
+    internal void SetOmniRigHostActive(bool active)
+    {
+        _updatingOmniRigHostState = true;
+        try { IsOmniRigServerEnabled = active; }
+        finally { _updatingOmniRigHostState = false; }
+        OmniRigStatus = active ? "Serwer aktywny" : "Serwer wyłączony";
+        if (active) OmniRigSettingsError = string.Empty;
+    }
+
+    internal void SaveOmniRigSettings() => SaveOmniRigConfiguration();
+
+    internal void ReportOmniRigHostError(string message) =>
+        OmniRigSettingsError = $"Nie można uruchomić serwera OmniRig: {message}";
+
+    internal Guid[] GetOmniRigSessions() => _radioSession.GetOmniRigSessions();
+    internal Guid[] GetBlockingOmniRigSessions() => _radioSession.GetBlockingOmniRigSessions();
+    internal int GetOmniRigReservationCountForProbe() => _radioSession.GetOmniRigReservations().Length;
+
+    internal void UpdateOmniRigClientProfilesForProbe(OmniRigClientProfiles profiles)
+    {
+        _radioSession.UpdateOmniRigClientProfiles(profiles);
+        OmniRigClients.UpdateProfiles(profiles);
+    }
+
+    internal OmniRigActiveClientItem SaveOmniRigClientTuneProfileForProbe(int processId, bool canTune)
+    {
+        OmniRigClients.Start();
+        var activeClient = OmniRigClients.ActiveClients.FirstOrDefault(item => item.ProcessId == processId)
+            ?? throw new InvalidOperationException($"Active OmniRig client PID {processId} was not found.");
+        OmniRigClients.SelectedActiveClient = activeClient;
+        OmniRigClients.ClientCanTune = canTune;
+        OmniRigClients.SaveClientProfileCommand.Execute(null);
+        if (OmniRigClients.ClientProfilesError.Length != 0)
+            throw new InvalidOperationException(OmniRigClients.ClientProfilesError);
+        return OmniRigClients.ActiveClients.First(item => item.ProcessId == processId);
+    }
+
+    internal bool ReleaseOmniRigCatPtt() => _radioSession.ReleaseCatPtt();
+
+    internal bool IsOmniRigCatPttActive => _radioSession.IsCatPttActive;
+
+    internal bool HasConfirmedReceiveState => _radioTuningState.Snapshot.ConfirmedIsTransmitting == false;
+
+    internal bool TrySetOmniRigSessionPriority(Guid id, int? priority) =>
+        _radioSession.TrySetOmniRigSessionPriority(id, priority);
+
     internal MainViewModel(CatLogSettingsStore catLogSettingsStore)
         : this(catLogSettingsStore, HfPowerWarningSettingsStore.CreateDefault())
     {
@@ -1571,7 +1768,41 @@ public partial class MainViewModel : ViewModelBase
         SwrAlarmSettingsStore? swrAlarmSettingsStore, SdrSpectrumSettingsStore? sdrSpectrumSettingsStore,
         ConnectionSettingsStore? connectionSettingsStore, bool startEncoderMonitor,
         AlertSettingsStore? alertSettingsStore = null)
+        : this(catLogSettingsStore, hfPowerWarningSettingsStore, log4OmSettingsStore, closeAfterPowerOffSettingsStore,
+            callsignSerialSettingsStore, setAndReadFrequency, encoderTuningSettingsStore, setAudioGain,
+            localApiSettingsStore, startLocalApiServer, swrAlarmSettingsStore, sdrSpectrumSettingsStore,
+            connectionSettingsStore, startEncoderMonitor, alertSettingsStore, null, new RadioTuningState())
     {
+    }
+
+    internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore,
+        Log4OmSettingsStore log4OmSettingsStore, CloseAfterPowerOffSettingsStore closeAfterPowerOffSettingsStore,
+        CallsignSerialSettingsStore callsignSerialSettingsStore, Func<int, int, int>? setAndReadFrequency,
+        EncoderTuningSettingsStore encoderTuningSettingsStore, Action<int, int>? setAudioGain,
+        LocalApiSettingsStore localApiSettingsStore, bool startLocalApiServer,
+        SwrAlarmSettingsStore? swrAlarmSettingsStore, SdrSpectrumSettingsStore? sdrSpectrumSettingsStore,
+        ConnectionSettingsStore? connectionSettingsStore, bool startEncoderMonitor,
+        AlertSettingsStore? alertSettingsStore, OmniRigSettingsStore? omniRigSettingsStore, RadioTuningState radioTuningState)
+        : this(catLogSettingsStore, hfPowerWarningSettingsStore, log4OmSettingsStore, closeAfterPowerOffSettingsStore,
+            callsignSerialSettingsStore, setAndReadFrequency, encoderTuningSettingsStore, setAudioGain,
+            localApiSettingsStore, startLocalApiServer, swrAlarmSettingsStore, sdrSpectrumSettingsStore,
+            connectionSettingsStore, startEncoderMonitor, alertSettingsStore, omniRigSettingsStore, radioTuningState, null)
+    {
+    }
+
+    internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore,
+        Log4OmSettingsStore log4OmSettingsStore, CloseAfterPowerOffSettingsStore closeAfterPowerOffSettingsStore,
+        CallsignSerialSettingsStore callsignSerialSettingsStore, Func<int, int, int>? setAndReadFrequency,
+        EncoderTuningSettingsStore encoderTuningSettingsStore, Action<int, int>? setAudioGain,
+        LocalApiSettingsStore localApiSettingsStore, bool startLocalApiServer,
+        SwrAlarmSettingsStore? swrAlarmSettingsStore, SdrSpectrumSettingsStore? sdrSpectrumSettingsStore,
+        ConnectionSettingsStore? connectionSettingsStore, bool startEncoderMonitor,
+        AlertSettingsStore? alertSettingsStore, OmniRigSettingsStore? omniRigSettingsStore, RadioTuningState radioTuningState,
+        ICatSerialTransport? isolatedTransport, OmniRigClientProfilesStore? clientProfilesStore = null)
+    {
+        _cat = isolatedTransport is null ? new CatSerialConnection() :
+            new CatSerialConnection(new CatDiagnosticsService(), (_, _) => isolatedTransport);
+        _radioTuningState = radioTuningState ?? throw new ArgumentNullException(nameof(radioTuningState));
         AlertSettings = new AlertSettingsViewModel(alertSettingsStore ?? AlertSettingsStore.CreateDefault());
         AlertSettings.PresentationChanged += OnAlertPresentationChanged;
         _sdrSpectrumSettingsStore = sdrSpectrumSettingsStore ?? SdrSpectrumSettingsStore.CreateDefault();
@@ -1580,6 +1811,9 @@ public partial class MainViewModel : ViewModelBase
         _setAndReadFrequency = setAndReadFrequency ?? _cat.SetAndReadFrequency;
         _setAndReadFrequencyAndMode = _cat.SetAndReadFrequencyAndMode;
         _setEncoderFrequency = _cat.SetFrequencyNoReadback;
+        _readApiSplit = _cat.ReadSplitState;
+        _setApiSplit = _cat.SetSplitState;
+        _toggleApiTransmitVfo = _cat.ToggleTransmitVfo;
         _setAudioGain = setAudioGain ?? _cat.SetAudioGain;
         _swapMainSub = _cat.SwapMainSub;
         _setProcessorLevel = _cat.SetProcessorLevel;
@@ -1602,6 +1836,29 @@ public partial class MainViewModel : ViewModelBase
         _encoderTuningSettingsStore = encoderTuningSettingsStore;
         _swrAlarmSettingsStore = swrAlarmSettingsStore ?? SwrAlarmSettingsStore.CreateDefault();
         _localApiSettingsStore = localApiSettingsStore;
+        _omniRigSettingsStore = omniRigSettingsStore ?? OmniRigSettingsStore.CreateDefault();
+        clientProfilesStore ??= OmniRigClientProfilesStore.CreateDefault();
+        OmniRigClientProfiles clientProfiles;
+        var clientProfilesError = "";
+        try { clientProfiles = clientProfilesStore.Load(); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+            or SecurityException or JsonException or InvalidDataException)
+        {
+            Trace.TraceError($"Unable to read OmniRig client profiles: {exception}");
+            clientProfiles = OmniRigClientProfiles.Default;
+            clientProfilesError = exception.Message;
+        }
+        _radioSession = new RadioSession(_radioTuningState, _cat, _catOperation, HandleCatTimeout,
+            _omniRigCommandArbiter, () => IsOmniRigServerEnabled, () => OmniRigCatPttWatchdogSeconds, clientProfiles);
+        OmniRigClients = new OmniRigClientManagementViewModel(_radioSession, clientProfilesStore,
+            clientProfiles, clientProfilesError);
+        OmniRigClients.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(OmniRigClientManagementViewModel.HasBlockingClients))
+                OnPropertyChanged(nameof(CanToggleOmniRigServer));
+        };
+        _catOperationScheduler = _radioSession.Scheduler;
+        _radioCommandService = _radioSession.Commands;
         _swrAlarmClearTimer.Tick += OnSwrAlarmClearTimerTick;
         _statusPanelSMeterTimer.Tick += OnStatusPanelSMeterTimerTick;
         _radioApiController = new MainViewModelRadioApiController(this);
@@ -1846,6 +2103,27 @@ public partial class MainViewModel : ViewModelBase
         {
             Trace.TraceError($"Unable to read local radio API settings: {exception}");
             LocalApiSettingsError = $"Nie można odczytać ustawień lokalnego API: {exception.Message}";
+        }
+        try
+        {
+            _omniRigSettings = _omniRigSettingsStore.Load();
+            _omniRigAutomaticStartup = _omniRigSettings.AutomaticStartup;
+            _startMinimizedToSystemTray = _omniRigSettings.StartMinimized;
+            _minimizeToSystemTray = _omniRigSettings.KeepInSystemTray;
+            _omniRigArbitrationEnabled = _omniRigSettings.ArbitrationEnabled;
+            _omniRigCatPttWatchdogSeconds = Math.Clamp(_omniRigSettings.CatPttWatchdogSeconds, 10, 900);
+            _omniRigRig1ProfileIndex = (int)_omniRigSettings.Rig1Profile;
+            _omniRigRig2ProfileIndex = (int)_omniRigSettings.Rig2Profile;
+            if (_omniRigSettings.Enabled)
+                OmniRigStatus = "Oczekiwanie na host COM";
+            _omniRigCommandArbiter.SetRigPriorities(_omniRigSettings.Rig1Priority, _omniRigSettings.Rig2Priority);
+            _omniRigCommandArbiter.ArbitrationEnabled = _omniRigSettings.ArbitrationEnabled;
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException
+            or UnauthorizedAccessException or SecurityException or JsonException)
+        {
+            Trace.TraceError($"Unable to read OmniRig server settings: {exception}");
+            OmniRigSettingsError = $"Nie można odczytać ustawień OmniRig: {exception.Message}";
         }
         try
         {
@@ -3046,6 +3324,112 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
+    partial void OnIsOmniRigServerEnabledChanged(bool value)
+    {
+        OnPropertyChanged(nameof(CanToggleOmniRigServer));
+        _radioCommandService.InvalidateFrequencyReservations();
+        if (_updatingOmniRigHostState)
+        {
+            OmniRigStatus = value ? "Serwer aktywny" : "Serwer wyłączony";
+            if (value) OmniRigSettingsError = string.Empty;
+            return;
+        }
+        if (!OperatingSystem.IsWindows())
+        {
+            IsOmniRigServerEnabled = false;
+            OmniRigSettingsError = "Serwer COM jest dostępny wyłącznie w systemie Windows.";
+            return;
+        }
+        if (OmniRigServerActivationRequested is null)
+        {
+            IsOmniRigServerEnabled = false;
+            OmniRigSettingsError = "Nie można uruchomić cyklu życia hosta COM.";
+            return;
+        }
+        OmniRigServerActivationRequested.Invoke(value);
+    }
+
+    partial void OnOmniRigAutomaticStartupChanged(bool value) => SaveOmniRigConfiguration();
+    partial void OnStartMinimizedToSystemTrayChanged(bool value) => SaveOmniRigConfiguration();
+    partial void OnMinimizeToSystemTrayChanged(bool value) => SaveOmniRigConfiguration();
+    partial void OnOmniRigArbitrationEnabledChanged(bool value)
+    {
+        _radioCommandService.InvalidateFrequencyReservations();
+        SaveOmniRigConfiguration();
+    }
+    partial void OnOmniRigCatPttWatchdogSecondsChanged(int value)
+    {
+        if (value is < 10 or > 900)
+        {
+            OmniRigSettingsError = "Watchdog CAT PTT musi mieć wartość od 10 do 900 sekund.";
+            OmniRigCatPttWatchdogSeconds = Math.Clamp(value, 10, 900);
+            return;
+        }
+        SaveOmniRigConfiguration();
+    }
+    partial void OnOmniRigRig1ProfileIndexChanged(int value) => SaveOmniRigConfiguration();
+    partial void OnOmniRigRig2ProfileIndexChanged(int value) => SaveOmniRigConfiguration();
+
+    [RelayCommand]
+    private void SaveOmniRigConfiguration()
+    {
+        _omniRigSettings = new OmniRigSettings(
+            IsOmniRigServerEnabled,
+            OmniRigAutomaticStartup,
+            StartMinimizedToSystemTray,
+            MinimizeToSystemTray,
+            OmniRigArbitrationEnabled ? OmniRigServerMode.Enhanced : OmniRigServerMode.Compatibility,
+            OmniRigArbitrationEnabled,
+            (OmniRigRigProfile)Math.Clamp(OmniRigRig1ProfileIndex, 0, 3),
+            (OmniRigRigProfile)Math.Clamp(OmniRigRig2ProfileIndex, 0, 3),
+            _omniRigSettings.RegistrationBackupPath,
+            _omniRigSettings.Rig1Priority,
+            _omniRigSettings.Rig2Priority,
+            OmniRigCatPttWatchdogSeconds);
+        _omniRigCommandArbiter.ArbitrationEnabled = OmniRigArbitrationEnabled;
+        try
+        {
+            _omniRigSettingsStore.Save(_omniRigSettings);
+            OmniRigSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save OmniRig server settings: {exception}");
+            OmniRigSettingsError = $"Nie można zapisać ustawień OmniRig: {exception.Message}";
+        }
+    }
+
+    [RelayCommand]
+    private void InstallOmniRigServer()
+    {
+        if (IsOmniRigServerEnabled)
+            OmniRigServerActivationRequested?.Invoke(true);
+        else
+            IsOmniRigServerEnabled = true;
+    }
+
+    [RelayCommand]
+    private void RestoreOmniRigRegistration()
+    {
+        if (IsOmniRigServerEnabled)
+            IsOmniRigServerEnabled = false;
+        else
+            OmniRigServerActivationRequested?.Invoke(false);
+    }
+
+    internal void ReportOmniRigRegistrationStatus(string message) => OmniRigRegistrationStatus = message;
+
+    internal void ReportOmniRigToggleError(string message)
+    {
+        if (string.IsNullOrEmpty(message))
+        {
+            OmniRigSettingsError = string.Empty;
+            return;
+        }
+        Trace.TraceError($"Unable to change OmniRig server state: {message}");
+        OmniRigSettingsError = message;
+    }
+
     private async Task ReconfigureLocalApiAsync()
     {
         await _localApiLifecycle.WaitAsync();
@@ -3314,6 +3698,7 @@ public partial class MainViewModel : ViewModelBase
             return;
         }
 
+        _radioSession.StopConfirmations();
         _powerOffRequested = true;
         if (await BeginDisconnectAsync(userInitiated: true) && CloseAfterPowerOff)
         {
@@ -3346,7 +3731,9 @@ public partial class MainViewModel : ViewModelBase
             try
             {
                 CancelFrequencyRefresh();
-                _catOperationsCancellation?.Cancel();
+                if (!await Task.Run(_radioSession.ReleaseCatPttForDisconnect))
+                    throw new InvalidOperationException("CAT PTT could not be released before disconnect.");
+                _radioSession.Cancel();
                 await StopConfirmationMonitorAsync();
                 await _catOperation.WaitAsync();
                 _catOperation.Release();
@@ -3357,8 +3744,7 @@ public partial class MainViewModel : ViewModelBase
                 disconnectErrors.Add(exception.Message);
             }
 
-            _catOperationsCancellation?.Dispose();
-            _catOperationsCancellation = null;
+            _radioSession.End();
             _cat.AutoInformationReceived -= OnAutoInformationReceived;
             _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
             _cat.AutoInformationError -= OnAutoInformationError;
@@ -3627,6 +4013,7 @@ public partial class MainViewModel : ViewModelBase
                     var baudRate = int.Parse(SelectedBaudRate);
                     using var diagnosticOperation = _cat.Diagnostics.BeginOperation(
                         $"ConnectAsync attempt {attempt}", 0, DateTimeOffset.UtcNow, 0);
+                    _radioSession.Begin();
                     var connectionReadings = await Task.Run(() =>
                     {
                         _cat.Connect(portName, baudRate);
@@ -3746,7 +4133,6 @@ public partial class MainViewModel : ViewModelBase
                     _cat.AutoInformationReceived += OnAutoInformationReceived;
                     _cat.TransmitMeterReceived += OnTransmitMeterReceived;
                     _cat.AutoInformationError += OnAutoInformationError;
-                    _catOperationsCancellation = new CancellationTokenSource();
                     _isInitializingSplit = true;
                     _cat.EnableAutoInformation();
                     await RunCatAsync(_cat.RequestInitialSplitState);
@@ -3814,9 +4200,8 @@ public partial class MainViewModel : ViewModelBase
                 catch (Exception exception)
                 {
                     _isInitializingSplit = false;
-                    _catOperationsCancellation?.Cancel();
-                    _catOperationsCancellation?.Dispose();
-                    _catOperationsCancellation = null;
+                    _radioSession.Cancel();
+                    _radioSession.End();
                     _cat.AutoInformationReceived -= OnAutoInformationReceived;
                     _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
                     _cat.AutoInformationError -= OnAutoInformationError;
@@ -3831,6 +4216,7 @@ public partial class MainViewModel : ViewModelBase
                     }
 
                     _cat.CatFrameLogged -= OnCatFrameLogged;
+                    _radioTuningState.ClearConfirmations();
                     IsConnected = false;
 
                     if (exception is TimeoutException)
@@ -3894,188 +4280,13 @@ public partial class MainViewModel : ViewModelBase
     private async Task<T> RunCatTaskAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken = default,
         Func<bool>? canExecute = null, [CallerMemberName] string source = "")
     {
-        var cancellation = _catOperationsCancellation
-            ?? throw new InvalidOperationException("Connect to the radio before sending CAT commands.");
-        var connectionToken = cancellation.Token;
-        using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(connectionToken, cancellationToken);
-        var token = linkedCancellation.Token;
-        var queuedAt = Stopwatch.GetTimestamp();
-        var enqueuedUtc = DateTimeOffset.UtcNow;
-        _cat.Diagnostics.Record("operation.queued", source: source, queueLength: Volatile.Read(ref _catOperationWaiterCount),
-            enqueuedUtc: enqueuedUtc, reason: "Waiting for the serialized CAT operation gate.");
-        bool acquiredImmediately;
-        try
-        {
-            acquiredImmediately = await _catOperation.WaitAsync(0, token);
-        }
-        catch (OperationCanceledException exception)
-        {
-            _cat.Diagnostics.Record("operation.cancelled", source: source, enqueuedUtc: enqueuedUtc,
-                reason: GetCatCancellationReason(cancellationToken, connectionToken,
-                    exception.Message, "Cancelled before acquiring the CAT operation gate."),
-                critical: true);
-            throw;
-        }
-        var queueLength = 0;
-        if (!acquiredImmediately)
-        {
-            queueLength = Interlocked.Increment(ref _catOperationWaiterCount);
-            if (queueLength > MaxQueuedCatOperations)
-            {
-                Interlocked.Decrement(ref _catOperationWaiterCount);
-                _cat.Diagnostics.Record("operation.queue_overflow", source: source, queueLength: queueLength,
-                    enqueuedUtc: enqueuedUtc, reason: $"CAT operation wait queue capacity is {MaxQueuedCatOperations}.",
-                    critical: true);
-                throw new InvalidOperationException("CAT operation queue is full; retry the operation after current radio activity settles.");
-            }
-            UpdateMaximum(ref _catMaximumQueueLength, queueLength);
-            try
-            {
-                await _catOperation.WaitAsync(token);
-            }
-            catch (OperationCanceledException exception)
-            {
-                _cat.Diagnostics.Record("operation.cancelled", source: source, queueLength: queueLength,
-                    enqueuedUtc: enqueuedUtc, queueWaitMilliseconds: Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds,
-                    reason: GetCatCancellationReason(cancellationToken, connectionToken,
-                        exception.Message, "Cancelled while waiting for the CAT operation gate."),
-                    critical: true);
-                throw;
-            }
-            finally
-            {
-                Interlocked.Decrement(ref _catOperationWaiterCount);
-            }
-        }
-        var queueWaitMilliseconds = Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds;
-        using var diagnosticOperation = _cat.Diagnostics.BeginOperation(source, queueLength, enqueuedUtc, queueWaitMilliseconds);
-        try
-        {
-            if (canExecute is not null && !canExecute())
-            {
-                throw new OperationCanceledException("CAT operation became inapplicable before execution.");
-            }
-            return await Task.Run(async () =>
-            {
-                token.ThrowIfCancellationRequested();
-                return await action();
-            }, token);
-        }
-        catch (TimeoutException exception)
-        {
-            HandleCatTimeout(exception, cancellation);
-            throw;
-        }
-        catch (OperationCanceledException exception)
-        {
-            _cat.Diagnostics.Record("operation.cancelled", source: source, queueLength: queueLength,
-                enqueuedUtc: enqueuedUtc, queueWaitMilliseconds: queueWaitMilliseconds,
-                reason: GetCatCancellationReason(cancellationToken, connectionToken, exception.Message),
-                critical: true);
-            throw;
-        }
-        catch (Exception exception)
-        {
-            _cat.Diagnostics.Record("operation.failed", source: source, queueLength: queueLength,
-                enqueuedUtc: enqueuedUtc, queueWaitMilliseconds: queueWaitMilliseconds,
-                reason: exception.Message, critical: true);
-            throw;
-        }
-        finally
-        {
-            _catOperation.Release();
-        }
+        return await _radioCommandService.RunAsync(action, cancellationToken, canExecute, source);
     }
 
     private async Task<bool> TryRunCatAsync(Action action, CancellationToken cancellationToken,
         [CallerMemberName] string source = "")
     {
-        var cancellation = _catOperationsCancellation
-            ?? throw new InvalidOperationException("Connect to the radio before sending CAT commands.");
-        var connectionToken = cancellation.Token;
-        using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(connectionToken, cancellationToken);
-        var token = linkedCancellation.Token;
-        bool acquired;
-        try
-        {
-            acquired = await _catOperation.WaitAsync(0, token);
-        }
-        catch (OperationCanceledException exception)
-        {
-            _cat.Diagnostics.Record("operation.cancelled", source: source,
-                reason: GetCatCancellationReason(cancellationToken, connectionToken, exception.Message),
-                critical: true);
-            throw;
-        }
-        if (!acquired)
-        {
-            var skipped = Interlocked.Increment(ref _catSkippedPollCount);
-            _cat.Diagnostics.Record("poll.skipped", source: source,
-                reason: $"Active CAT operation owns the gate; cumulative skipped polls={skipped}.");
-            return false;
-        }
-
-        using var diagnosticOperation = _cat.Diagnostics.BeginOperation(source, 0,
-            DateTimeOffset.UtcNow, 0);
-        try
-        {
-            token.ThrowIfCancellationRequested();
-            await Task.Run(() =>
-            {
-                token.ThrowIfCancellationRequested();
-                action();
-            }, token);
-            return true;
-        }
-        catch (TimeoutException exception)
-        {
-            HandleCatTimeout(exception, cancellation);
-            throw;
-        }
-        catch (OperationCanceledException exception)
-        {
-            _cat.Diagnostics.Record("operation.cancelled", source: source,
-                reason: GetCatCancellationReason(cancellationToken, connectionToken, exception.Message),
-                critical: true);
-            throw;
-        }
-        catch (Exception exception)
-        {
-            _cat.Diagnostics.Record("operation.failed", reason: exception.Message, critical: true);
-            throw;
-        }
-        finally
-        {
-            _catOperation.Release();
-        }
-    }
-
-    private static string GetCatCancellationReason(CancellationToken callerToken,
-        CancellationToken connectionToken, string fallback, string? defaultReason = null)
-    {
-        if (callerToken.IsCancellationRequested)
-        {
-            return "Caller-provided cancellation token was cancelled.";
-        }
-        if (connectionToken.IsCancellationRequested)
-        {
-            return "CAT connection cancellation token was cancelled (disconnect or shutdown).";
-        }
-        return string.IsNullOrWhiteSpace(fallback) ? defaultReason ?? "CAT operation was cancelled." : fallback;
-    }
-
-    private static void UpdateMaximum(ref int maximum, int value)
-    {
-        var current = Volatile.Read(ref maximum);
-        while (value > current)
-        {
-            var observed = Interlocked.CompareExchange(ref maximum, value, current);
-            if (observed == current)
-            {
-                return;
-            }
-            current = observed;
-        }
+        return await _radioCommandService.TryRunAsync(action, cancellationToken, source);
     }
 
     private void HandleCatTimeout(TimeoutException exception, CancellationTokenSource cancellation)
@@ -5184,6 +5395,7 @@ public partial class MainViewModel : ViewModelBase
     private void OnAutoInformationReceived(string message)
     {
         var connection = _catOperationsCancellation;
+        var afterSwapSend = Volatile.Read(ref _apiVfoSwapSent) != 0;
         Dispatcher.UIThread.Post(() =>
         {
             if (!ReferenceEquals(connection, _catOperationsCancellation))
@@ -5191,7 +5403,8 @@ public partial class MainViewModel : ViewModelBase
                 RecordMeterDrop(message, "connection changed before UI dispatch");
                 return;
             }
-            if (Volatile.Read(ref _apiVfoSwapInProgressCount) > 0 && IsVfoStateAutoInformation(message))
+            if (Volatile.Read(ref _apiVfoSwapInProgressCount) > 0 && IsVfoStateAutoInformation(message)
+                && (Volatile.Read(ref _apiVfoSwapRequireSent) == 0 || afterSwapSend))
             {
                 _apiVfoSwapFrames!.Add(message);
                 if (TryParseVfoInformation(message, out var vfo, out _, out _, out _))
@@ -6307,6 +6520,7 @@ public partial class MainViewModel : ViewModelBase
 
     private void ClearRadioReadings()
     {
+        _radioTuningState.ClearConfirmations();
         CancelFrequencyRefresh();
         CancelPendingReceiverFilterAdjustment();
         _meterDetectorReadCompletion?.TrySetCanceled();
@@ -6415,10 +6629,7 @@ public partial class MainViewModel : ViewModelBase
 
     internal int? GetReceiveVfo()
     {
-        var receiveVfo = IsSplitActive
-            ? TransmitVfo == 0 ? 1 : TransmitVfo == 1 ? 0 : TransmitVfo
-            : TransmitVfo;
-        return receiveVfo is 0 or 1 ? receiveVfo : null;
+        return _radioTuningState.Snapshot.ReceiveVfo;
     }
 
     internal char? GetReceiveModeCode()
@@ -6431,7 +6642,11 @@ public partial class MainViewModel : ViewModelBase
         };
     }
 
-    private void UpdateFrequency(int vfo, int frequencyHz)
+    private void UpdateFrequency(int vfo, int frequencyHz) => UpdateFrequencyCore(vfo, frequencyHz, true);
+
+    private void UpdateFrequencyUnconfirmed(int vfo, int frequencyHz) => UpdateFrequencyCore(vfo, frequencyHz, false);
+
+    private void UpdateFrequencyCore(int vfo, int frequencyHz, bool confirmed)
     {
         var previousFrequency = vfo == 0 ? _mainFrequencyHz : _subFrequencyHz;
         var frequencyChanged = previousFrequency != frequencyHz;
@@ -6448,7 +6663,8 @@ public partial class MainViewModel : ViewModelBase
 
         if (vfo == 0)
         {
-            _mainFrequencyHz = frequencyHz;
+            if (confirmed) _mainFrequencyHz = frequencyHz;
+            else _radioTuningState.SetUnconfirmedFrequency(vfo, frequencyHz);
             OnPropertyChanged(nameof(MainFrequencyHz));
             MainFrequencyDisplay = FormatFrequency(frequencyHz);
             UpdatePinnedFrequencySelection(MainPinnedFrequencies, IsConnected ? frequencyHz : null, _mainModeCode);
@@ -6456,7 +6672,8 @@ public partial class MainViewModel : ViewModelBase
         }
         else
         {
-            _subFrequencyHz = frequencyHz;
+            if (confirmed) _subFrequencyHz = frequencyHz;
+            else _radioTuningState.SetUnconfirmedFrequency(vfo, frequencyHz);
             OnPropertyChanged(nameof(SubFrequencyHz));
             SubFrequencyDisplay = FormatFrequency(frequencyHz);
             UpdatePinnedFrequencySelection(SubPinnedFrequencies, IsConnected ? frequencyHz : null, _subModeCode);
@@ -6576,13 +6793,18 @@ public partial class MainViewModel : ViewModelBase
         cancellation?.Cancel();
     }
 
-    private void UpdateMode(int vfo, char modeCode, string modeDisplay)
+    private void UpdateMode(int vfo, char modeCode, string modeDisplay) => UpdateModeCore(vfo, modeCode, modeDisplay, true);
+
+    private void UpdateModeUnconfirmed(int vfo, char modeCode, string modeDisplay) => UpdateModeCore(vfo, modeCode, modeDisplay, false);
+
+    private void UpdateModeCore(int vfo, char modeCode, string modeDisplay, bool confirmed)
     {
         modeCode = char.ToUpperInvariant(modeCode);
         var modeChanged = (vfo == 0 ? _mainModeCode : _subModeCode) != modeCode;
         if (vfo == 0)
         {
-            _mainModeCode = modeCode;
+            if (confirmed) _mainModeCode = modeCode;
+            else _radioTuningState.SetUnconfirmedMode(vfo, modeCode);
             OnPropertyChanged(nameof(MainModeCode));
             MainModulationDisplay = modeDisplay;
             UpdatePinnedFrequencySelection(MainPinnedFrequencies, IsConnected ? _mainFrequencyHz : null, modeCode);
@@ -6590,7 +6812,8 @@ public partial class MainViewModel : ViewModelBase
         }
         else
         {
-            _subModeCode = modeCode;
+            if (confirmed) _subModeCode = modeCode;
+            else _radioTuningState.SetUnconfirmedMode(vfo, modeCode);
             OnPropertyChanged(nameof(SubModeCode));
             SubModulationDisplay = modeDisplay;
             UpdatePinnedFrequencySelection(SubPinnedFrequencies, IsConnected ? _subFrequencyHz : null, modeCode);
@@ -6949,14 +7172,16 @@ public partial class MainViewModel : ViewModelBase
             || GetReceiveModeCode() != modeCode || TransmitVfo is not int vfo
             || !CanTuneEncoderVfo(vfo))
             return false;
-        if (GetRequestedFrequency(vfo) == frequencyHz)
+        if (GetRequestedFrequency(vfo) == frequencyHz && !_radioCommandService.ArbitrationActive)
             return true;
-        _ = QueueFrequencyChange(vfo, (int)frequencyHz);
-        return true;
+        var request = QueueFrequencyChange(vfo, (int)frequencyHz, origin: RadioCommandOrigin.SsbDetector);
+        if (!request.IsFaulted) return true;
+        _ = request.Exception;
+        return false;
     }
 
     private Task QueueFrequencyChange(int vfo, int frequencyHz, char? modeCode = null, bool isEncoder = false,
-        PinnedFrequencyViewModel? pinnedFrequency = null)
+        PinnedFrequencyViewModel? pinnedFrequency = null, RadioCommandOrigin origin = RadioCommandOrigin.Gui)
     {
         if (IsTransmitting && (TransmitVfo is null || TransmitVfo == vfo))
         {
@@ -6969,13 +7194,33 @@ public partial class MainViewModel : ViewModelBase
             return Task.CompletedTask;
         }
 
-        var change = new FrequencyChange(vfo, frequencyHz, modeCode, isEncoder, _encoderAdjustmentGeneration, _catOperationsCancellation, pinnedFrequency);
+        var commandOrigin = isEncoder ? RadioCommandOrigin.Encoder : origin;
+        if (!_radioCommandService.TryReserveFrequency(vfo, frequencyHz, modeCode, commandOrigin.ToString(),
+                out var ticket, out var reason))
+            return Task.FromException(new InvalidOperationException($"Frequency request rejected: {reason}."));
+        var connection = _catOperationsCancellation;
+        RadioTuningSnapshot? safetySnapshot = null;
+        if (ticket is not null)
+        {
+            if (!TryGetSafeFrequencyState(vfo, connection, null, out var snapshot, out reason))
+            {
+                _radioCommandService.CompleteFrequency(ticket, false);
+                _cat.Diagnostics.Record("arbitration.rejected", source: commandOrigin.ToString(),
+                    frame: $"VFO{vfo} {frequencyHz}", reason: reason);
+                return Task.FromException(new InvalidOperationException($"Frequency request rejected: {reason}."));
+            }
+            safetySnapshot = snapshot;
+        }
+        var change = new FrequencyChange(vfo, frequencyHz, modeCode, isEncoder,
+            commandOrigin, _encoderAdjustmentGeneration, connection, pinnedFrequency, ticket, safetySnapshot);
         if (_pendingFrequencyChanges.TryGetValue(vfo, out var replaced))
         {
-            _cat.Diagnostics.Record("frequency.command_coalesced", source: isEncoder ? "encoder" : "frequency request",
+            _cat.Diagnostics.Record("frequency.command_coalesced", source: change.Origin.ToString(),
                 frame: $"{(vfo == 0 ? "MAIN" : "SUB")} {replaced.FrequencyHz} -> {frequencyHz}",
                 reason: "Replaced a pending frequency target for the same VFO.");
-            replaced.Completion.TrySetResult(false);
+            if (replaced.Reservation is null) replaced.Completion.TrySetResult(false);
+            else replaced.Completion.TrySetException(new InvalidOperationException("Frequency request was superseded."));
+            _radioCommandService.CompleteFrequency(replaced.Reservation, false);
         }
         _pendingFrequencyChanges[vfo] = change;
         _pendingFrequencyChange = change;
@@ -6993,7 +7238,9 @@ public partial class MainViewModel : ViewModelBase
         _pendingFrequencyChange = null;
         foreach (var change in pending)
         {
-            change.Completion.TrySetResult(false);
+            _radioCommandService.CompleteFrequency(change.Reservation, false);
+            if (change.Reservation is null) change.Completion.TrySetResult(false);
+            else change.Completion.TrySetException(new InvalidOperationException("Frequency request was cancelled."));
         }
     }
 
@@ -7034,8 +7281,12 @@ public partial class MainViewModel : ViewModelBase
                 }
                 finally
                 {
+                    _radioCommandService.CompleteFrequency(change.Reservation, confirmed);
                     _activeFrequencyChange = null;
-                    change.Completion.TrySetResult(confirmed);
+                    if (!confirmed && change.Reservation is not null)
+                        change.Completion.TrySetException(new InvalidOperationException("Frequency request was not confirmed."));
+                    else
+                        change.Completion.TrySetResult(confirmed);
                 }
             }
         }
@@ -7048,7 +7299,39 @@ public partial class MainViewModel : ViewModelBase
     private async Task<bool> ExecuteFrequencyChangeAsync(FrequencyChange change)
     {
         var connection = change.Connection;
+        var modeConfirmation = change.Reservation is not null && change.ModeCode is not null
+            ? new TaskCompletionSource<char>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
+        var modeArmed = 0;
+        void ObserveMode(string frame)
+        {
+            if (Volatile.Read(ref modeArmed) == 0) return;
+            if (RadioCatParser.TryParseVfoMode(frame, out var vfo, out _) && vfo == change.Vfo)
+                modeConfirmation!.TrySetResult(char.ToUpperInvariant(frame[3]));
+            else if (RadioCatParser.TryParseVfoInformation(frame, out vfo, out _, out var mode, out _)
+                && vfo == change.Vfo)
+                modeConfirmation!.TrySetResult(char.ToUpperInvariant(mode));
+        }
+        if (modeConfirmation is not null) _cat.RadioStateFrameReceived += ObserveMode;
+        bool IsSafe()
+        {
+            if (change.Reservation is null) return true;
+            if (TryGetSafeFrequencyState(change.Vfo, connection, change.SafetySnapshot, out _, out var reason))
+                return true;
+            _cat.Diagnostics.Record("arbitration.rejected", source: change.Origin.ToString(),
+                frame: $"VFO{change.Vfo} {change.FrequencyHz}", reason: reason);
+            return false;
+        }
+        void RejectInterruptedReservation()
+        {
+            if (change.Reservation is null) return;
+            const string reason = "Frequency request was interrupted by a connection change.";
+            _radioCommandService.CompleteFrequency(change.Reservation, false);
+            _cat.Diagnostics.Record("arbitration.rejected", source: change.Origin.ToString(), reason: reason);
+            change.Completion.TrySetException(new InvalidOperationException(reason));
+        }
         bool CanExecute() => !_isDisposed && IsConnected && ReferenceEquals(_catOperationsCancellation, connection)
+            && _radioCommandService.IsFrequencyCurrent(change.Reservation)
+            && IsSafe()
             && !(IsTransmitting && (TransmitVfo is null || TransmitVfo == change.Vfo))
             && (change.PinnedFrequency is null
                 || (change.EncoderGeneration == _encoderAdjustmentGeneration && CanTuneEncoderVfo(change.Vfo)
@@ -7069,50 +7352,122 @@ public partial class MainViewModel : ViewModelBase
                 actualFrequency = await RunCatAsync(
                     () =>
                     {
-                        _setEncoderFrequency(change.Vfo, change.FrequencyHz);
-                        _lastEncoderCatSendTimestamp = Stopwatch.GetTimestamp();
+                        if (change.Reservation is null)
+                        {
+                            _setEncoderFrequency(change.Vfo, change.FrequencyHz);
+                            _lastEncoderCatSendTimestamp = Stopwatch.GetTimestamp();
+                            return change.FrequencyHz;
+                        }
+                        if (!_cat.RunSynchronized(() =>
+                        {
+                            if (!CanExecute() || !_radioCommandService.TryStartFrequency(change.Reservation)) return false;
+                            _setEncoderFrequency(change.Vfo, change.FrequencyHz);
+                            _lastEncoderCatSendTimestamp = Stopwatch.GetTimestamp();
+                            return true;
+                        })) throw new OperationCanceledException("Frequency request became inapplicable before CAT execution.");
                         return change.FrequencyHz;
                     },
-                    canExecute: CanExecute);
+                    canExecute: CanExecute, source: change.Origin.ToString());
             }
             else
             {
                 actualFrequency = await RunCatAsync(
-                    () => change.ModeCode is char mode
-                        ? _setAndReadFrequencyAndMode(change.Vfo, change.FrequencyHz, mode)
-                        : _setAndReadFrequency(change.Vfo, change.FrequencyHz),
-                    canExecute: CanExecute);
+                    () =>
+                    {
+                        if (change.Reservation is null)
+                            return change.ModeCode is char mode
+                                ? _setAndReadFrequencyAndMode(change.Vfo, change.FrequencyHz, mode)
+                                : _setAndReadFrequency(change.Vfo, change.FrequencyHz);
+                        var result = 0;
+                        if (!_cat.RunSynchronized(() =>
+                        {
+                            if (!CanExecute() || !_radioCommandService.TryStartFrequency(change.Reservation)) return false;
+                            if (modeConfirmation is not null) Volatile.Write(ref modeArmed, 1);
+                            result = change.ModeCode is char requestedMode
+                                ? _setAndReadFrequencyAndMode(change.Vfo, change.FrequencyHz, requestedMode)
+                                : _setAndReadFrequency(change.Vfo, change.FrequencyHz);
+                            return true;
+                        })) throw new OperationCanceledException("Frequency request became inapplicable before CAT execution.");
+                        return result;
+                    },
+                    canExecute: CanExecute, source: change.Origin.ToString());
             }
             if (!IsConnected || !ReferenceEquals(_catOperationsCancellation, connection))
             {
+                RejectInterruptedReservation();
                 return true;
             }
 
-            UpdateFrequency(change.Vfo, actualFrequency);
+            if (change.IsEncoder) UpdateFrequencyUnconfirmed(change.Vfo, actualFrequency);
+            else UpdateFrequency(change.Vfo, actualFrequency);
             if (actualFrequency != change.FrequencyHz)
             {
                 SetStatusError($"Radio ustawiło częstotliwość {(change.Vfo == 0 ? "MAIN" : "SUB")} {FormatFrequency(actualFrequency)} zamiast żądanej {FormatFrequency(change.FrequencyHz)}.");
                 return false;
             }
+            if (modeConfirmation is not null)
+            {
+                var confirmedMode = await modeConfirmation.Task.WaitAsync(TimeSpan.FromSeconds(2), connection!.Token);
+                if (!IsConnected || !ReferenceEquals(_catOperationsCancellation, connection))
+                {
+                    RejectInterruptedReservation();
+                    return true;
+                }
+                if (confirmedMode != char.ToUpperInvariant(change.ModeCode!.Value))
+                    throw new InvalidDataException("The radio confirmed a different VFO mode.");
+            }
             if (change.ModeCode is char modeCode && GetModeDisplay(modeCode) is string modeDisplay)
             {
-                UpdateMode(change.Vfo, modeCode, modeDisplay);
+                UpdateModeUnconfirmed(change.Vfo, modeCode, modeDisplay);
             }
             return true;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException exception)
         {
+            _radioCommandService.CompleteFrequency(change.Reservation, false);
+            if (change.Reservation is not null)
+                change.Completion.TrySetException(new InvalidOperationException(
+                    "Frequency request was rejected before CAT execution.", exception));
             return true;
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or TimeoutException or InvalidOperationException or UnauthorizedAccessException)
         {
             if (_isDisposed || !ReferenceEquals(_catOperationsCancellation, connection))
             {
+                RejectInterruptedReservation();
                 return true;
             }
             SetStatusError($"Nie udało się ustawić częstotliwości {(change.Vfo == 0 ? "MAIN" : "SUB")}: {exception.Message}");
             return false;
         }
+        finally
+        {
+            if (modeConfirmation is not null) _cat.RadioStateFrameReceived -= ObserveMode;
+        }
+    }
+
+    private bool TryGetSafeFrequencyState(int vfo, CancellationTokenSource? connection,
+        RadioTuningSnapshot? expected, out RadioTuningSnapshot snapshot, out string reason)
+    {
+        snapshot = default;
+        if (connection is null || connection.IsCancellationRequested
+            || !ReferenceEquals(connection, _catOperationsCancellation)
+            || _radioTuningState.SnapshotForConnection(connection) is not { } current)
+            reason = "connection changed or is unknown";
+        else if (current.ConfirmedIsTransmitting is not bool transmitting)
+            reason = "transmit state is unknown";
+        else if (transmitting && (current.ConfirmedTransmitVfo is not int transmitVfo || transmitVfo == vfo))
+            reason = "frequency belongs to the active or unknown transmit VFO";
+        else if (expected is { } previous && (current.TransmitRevision != previous.TransmitRevision
+            || current.RoutingRevision != previous.RoutingRevision))
+            reason = "transmit state or routing changed";
+        else
+        {
+            snapshot = current;
+            reason = "";
+            return true;
+        }
+        return false;
     }
 
     private int? GetRequestedFrequency(int vfo) =>
@@ -8161,10 +8516,11 @@ public partial class MainViewModel : ViewModelBase
         var pin = pins[target];
         if (requested is null && frequency == pin.FrequencyHz && mode == pin.ModeCode) return null;
         if (requested is not null && requested.FrequencyHz == pin.FrequencyHz && requested.ModeCode == pin.ModeCode) return null;
-        return SelectPinnedFrequency(vfo, pin.FrequencyHz, pin.ModeCode, pin);
+        return SelectPinnedFrequency(vfo, pin.FrequencyHz, pin.ModeCode, pin, RadioCommandOrigin.Encoder);
     }
 
-    private Task SelectPinnedFrequency(int vfo, int frequencyHz, char modeCode, PinnedFrequencyViewModel? pinnedFrequency = null)
+    private Task SelectPinnedFrequency(int vfo, int frequencyHz, char modeCode, PinnedFrequencyViewModel? pinnedFrequency = null,
+        RadioCommandOrigin origin = RadioCommandOrigin.Gui)
     {
         if (!IsConnected)
         {
@@ -8182,7 +8538,7 @@ public partial class MainViewModel : ViewModelBase
             _callsignSerial.RequestResend();
         }
 
-        return QueueFrequencyChange(vfo, frequencyHz, modeCode, pinnedFrequency: pinnedFrequency);
+        return QueueFrequencyChange(vfo, frequencyHz, modeCode, pinnedFrequency: pinnedFrequency, origin: origin);
     }
 
     internal static string FormatSMeterValue(int raw)
@@ -8281,58 +8637,6 @@ public partial class MainViewModel : ViewModelBase
         }
 
         isTransmitting = message[2] != '0';
-        return true;
-    }
-
-    private static bool TryParseVfoMode(string message, out int vfo, out string modeDisplay)
-    {
-        vfo = -1;
-        modeDisplay = string.Empty;
-        if (message.Length != 4
-            || !message.StartsWith("MD", StringComparison.OrdinalIgnoreCase)
-            || message[2] is not ('0' or '1')
-            || GetModeDisplay(message[3]) is not string display)
-        {
-            return false;
-        }
-
-        vfo = message[2] - '0';
-        modeDisplay = display;
-        return true;
-    }
-
-    private static bool TryParseVfoInformation(
-        string message,
-        out int vfo,
-        out int frequencyHz,
-        out char modeCode,
-        out bool? isMemory)
-    {
-        vfo = -1;
-        frequencyHz = 0;
-        modeCode = '\0';
-        isMemory = null;
-        if (message.Length != 29
-            || (!message.StartsWith("IF", StringComparison.OrdinalIgnoreCase)
-                && !message.StartsWith("OI", StringComparison.OrdinalIgnoreCase))
-            || message[16] is not ('+' or '-')
-            || !int.TryParse(message.AsSpan(7, 9), NumberStyles.None, CultureInfo.InvariantCulture, out frequencyHz)
-            || GetModeDisplay(message[23]) is null
-            || (message[24] is not ('0' or '1')
-                && !(message.StartsWith("IF", StringComparison.OrdinalIgnoreCase)
-                    && char.ToUpperInvariant(message[24]) == 'P')))
-        {
-            return false;
-        }
-
-        vfo = message.StartsWith("IF", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
-        modeCode = char.ToUpperInvariant(message[23]);
-        isMemory = message[24] switch
-        {
-            '0' => false,
-            '1' => true,
-            _ => null
-        };
         return true;
     }
 
@@ -8471,7 +8775,8 @@ public partial class MainViewModel : ViewModelBase
                 "The radio is not connected; the command was not queued.");
         }
 
-        return new RadioApiCommandStart(true, Completion: SetSplitFromApiAsync(isSplit));
+        if (!TryPrepareApiRouting($"split:{isSplit}", out var routing, out var rejection)) return rejection;
+        return new RadioApiCommandStart(true, Completion: SetSplitFromApiAsync(isSplit, routing));
     }
 
     private RadioApiCommandStart StartToggleSplitFromApi()
@@ -8482,7 +8787,8 @@ public partial class MainViewModel : ViewModelBase
                 "The radio is not connected; the command was not queued.");
         }
 
-        return new RadioApiCommandStart(true, Completion: SetSplitFromApiAsync(null));
+        if (!TryPrepareApiRouting("toggle-split", out var routing, out var rejection)) return rejection;
+        return new RadioApiCommandStart(true, Completion: SetSplitFromApiAsync(null, routing));
     }
 
     private RadioApiCommandStart StartToggleNotchFromApi() =>
@@ -8843,7 +9149,23 @@ public partial class MainViewModel : ViewModelBase
                 "The radio is not connected; the command was not queued.");
         }
 
-        return new RadioApiCommandStart(true, Completion: SwapMainSubFromApiAsync());
+        if (!_radioCommandService.ArbitrationActive)
+            return new RadioApiCommandStart(true, Completion: SwapMainSubFromApiAsync());
+        if (!TryPrepareApiRouting("swap-main-sub", out var routing, out var rejection, swap: true)) return rejection;
+        var state = routing!.Snapshot;
+        if (state.ConfirmedMainFrequencyHz is null || state.ConfirmedSubFrequencyHz is null
+            || state.ConfirmedMainModeCode is null || state.ConfirmedSubModeCode is null)
+        {
+            _radioCommandService.CompleteFrequency(routing.Ticket, false);
+            return new RadioApiCommandStart(false, "radio_state_unknown", "Both VFO frequencies and modes must be confirmed.");
+        }
+        if (state.ConfirmedMainFrequencyHz == state.ConfirmedSubFrequencyHz
+            && state.ConfirmedMainModeCode == state.ConfirmedSubModeCode)
+        {
+            _radioCommandService.CompleteFrequency(routing.Ticket, false);
+            return new RadioApiCommandStart(false, "swap_not_verifiable", "Identical VFO states cannot confirm a swap.");
+        }
+        return new RadioApiCommandStart(true, Completion: SwapMainSubArbitratedAsync(routing));
     }
 
     private RadioApiCommandStart StartToggleTransmitSideFromApi()
@@ -8853,19 +9175,100 @@ public partial class MainViewModel : ViewModelBase
         if (IsTransmitting)
             return new RadioApiCommandStart(false, "radio_transmitting", "Transmit side cannot be changed while transmitting.");
 
-        return new RadioApiCommandStart(true, Completion: ToggleTransmitSideFromApiAsync());
+        if (!TryPrepareApiRouting("toggle-transmit-vfo", out var routing, out var rejection)) return rejection;
+        return new RadioApiCommandStart(true, Completion: ToggleTransmitSideFromApiAsync(routing));
     }
 
-    private async Task<RadioApiCommandOutcome> ToggleTransmitSideFromApiAsync()
+    private sealed record ApiRoutingRequest(OmniRigCommandArbiter.FrequencyReservation Ticket,
+        CancellationTokenSource Connection, RadioTuningSnapshot Snapshot);
+
+    private bool TryPrepareApiRouting(string operation, out ApiRoutingRequest? request,
+        out RadioApiCommandStart rejection, bool swap = false)
+    {
+        request = null;
+        rejection = default!;
+        if (!_radioCommandService.ArbitrationActive) return true;
+        var connection = _catOperationsCancellation;
+        var snapshot = connection is null ? null : _radioTuningState.SnapshotForConnection(connection);
+        if (connection is null || connection.IsCancellationRequested || snapshot is null
+            || snapshot.Value.ConfirmedIsTransmitting != false)
+        {
+            var transmitting = snapshot?.ConfirmedIsTransmitting == true;
+            _cat.Diagnostics.Record("arbitration.rejected", source: "LocalApi", frame: "routing",
+                reason: transmitting ? "transmit is active" : "transmit state or connection is unknown");
+            rejection = new RadioApiCommandStart(false, transmitting ? "radio_transmitting" : "radio_transmit_unknown",
+                transmitting ? "Routing cannot be changed while transmitting."
+                    : "A confirmed receive state for the current connection is required.");
+            return false;
+        }
+        var accepted = swap
+            ? _radioCommandService.TryReserveSwap("LocalApi", out var ticket, out var reason)
+            : _radioCommandService.TryReserveRouting("LocalApi", operation, out ticket, out reason);
+        if (!accepted)
+        {
+            rejection = new RadioApiCommandStart(false, "radio_busy", $"Routing request rejected: {reason}.");
+            return false;
+        }
+        if (ticket is null)
+        {
+            const string changeReason = "arbitration changed while preparing routing";
+            _cat.Diagnostics.Record("arbitration.rejected", source: "LocalApi", frame: "routing", reason: changeReason);
+            rejection = new RadioApiCommandStart(false, "radio_busy", $"Routing request rejected: {changeReason}.");
+            return false;
+        }
+        request = new(ticket, connection, snapshot.Value);
+        return true;
+    }
+
+    private bool IsApiRoutingSafe(ApiRoutingRequest? request)
+    {
+        if (request is null) return true;
+        if (_isDisposed || !IsConnected || request.Connection.IsCancellationRequested
+            || !ReferenceEquals(request.Connection, _catOperationsCancellation))
+        {
+            _cat.Diagnostics.Record("arbitration.rejected", source: "LocalApi", frame: "routing",
+                reason: "connection changed or disconnected");
+            return false;
+        }
+        var snapshot = _radioTuningState.SnapshotForConnection(request.Connection);
+        if (snapshot is { ConfirmedIsTransmitting: false }
+            && snapshot.Value.TransmitRevision == request.Snapshot.TransmitRevision) return true;
+        _cat.Diagnostics.Record("arbitration.rejected", source: "LocalApi", frame: "routing",
+            reason: "transmit state is unknown, active or changed");
+        return false;
+    }
+
+    private bool CanStartApiRouting(ApiRoutingRequest? request) =>
+        IsApiRoutingSafe(request) && (request is null || _radioCommandService.IsFrequencyCurrent(request.Ticket));
+
+    private T RunApiRouting<T>(ApiRoutingRequest? request, Func<T> action)
+    {
+        if (request is null) return action();
+        T result = default!;
+        if (!_cat.RunSynchronized(() =>
+        {
+            if (!CanStartApiRouting(request) || !_radioCommandService.TryStartFrequency(request.Ticket)) return false;
+            result = action();
+            return true;
+        })) throw new OperationCanceledException("Routing request became inapplicable before CAT execution.");
+        return result;
+    }
+
+    private async Task<RadioApiCommandOutcome> ToggleTransmitSideFromApiAsync(ApiRoutingRequest? routing)
     {
         var connection = _catOperationsCancellation;
+        var succeeded = false;
         try
         {
-            var result = await RunCatAsync(_cat.ToggleTransmitVfo,
-                canExecute: () => ReferenceEquals(connection, _catOperationsCancellation) && !IsTransmitting);
+            var result = await RunCatAsync(() => RunApiRouting(routing, _toggleApiTransmitVfo),
+                canExecute: () => ReferenceEquals(connection, _catOperationsCancellation) && !IsTransmitting
+                    && CanStartApiRouting(routing));
             if (!ReferenceEquals(connection, _catOperationsCancellation) || !IsConnected)
                 return new RadioApiCommandOutcome(false, ErrorCode: "radio_disconnected",
                     ErrorMessage: "The radio disconnected before the transmit side was confirmed.");
+            if (!IsApiRoutingSafe(routing))
+                return new RadioApiCommandOutcome(false, ErrorCode: "radio_busy",
+                    ErrorMessage: "Transmit state changed before the transmit side was confirmed.");
             if (result.IsTransmitting)
             {
                 return new RadioApiCommandOutcome(false, ErrorCode: "radio_transmitting",
@@ -8877,6 +9280,7 @@ public partial class MainViewModel : ViewModelBase
                 return new RadioApiCommandOutcome(false, ErrorCode: "transmit_side_not_applied",
                     ErrorMessage: "The radio did not confirm the requested transmit side.");
             }
+            succeeded = true;
             return new RadioApiCommandOutcome(true, TransmitSide: result.Confirmed == 0 ? "MAIN" : "SUB");
         }
         catch (OperationCanceledException)
@@ -8886,7 +9290,11 @@ public partial class MainViewModel : ViewModelBase
         }
         catch (TimeoutException exception)
         {
-            if (ReferenceEquals(connection, _catOperationsCancellation)) TransmitVfo = null;
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                if (connection is not null) _radioTuningState.ConfirmTransmitVfo(connection, null);
+                TransmitVfo = null;
+            }
             SetStatusError($"Nie udało się potwierdzić strony nadawczej: {exception.Message}");
             return new RadioApiCommandOutcome(false, ErrorCode: "confirmation_timeout",
                 ErrorMessage: "The radio did not confirm the transmit side before the timeout.");
@@ -8894,22 +9302,33 @@ public partial class MainViewModel : ViewModelBase
         catch (Exception exception) when (exception is IOException or InvalidOperationException
             or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
         {
-            if (ReferenceEquals(connection, _catOperationsCancellation)) TransmitVfo = null;
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+            {
+                if (connection is not null) _radioTuningState.ConfirmTransmitVfo(connection, null);
+                TransmitVfo = null;
+            }
             SetStatusError($"Nie udało się przełączyć strony nadawczej: {exception.Message}");
             return new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
                 ErrorMessage: $"CAT communication failed: {exception.Message}");
         }
+        finally { if (routing is not null) _radioCommandService.CompleteFrequency(routing.Ticket, succeeded); }
     }
 
-    private async Task<RadioApiCommandOutcome> SetSplitFromApiAsync(bool? requestedSplit)
+    private async Task<RadioApiCommandOutcome> SetSplitFromApiAsync(bool? requestedSplit, ApiRoutingRequest? routing)
     {
+        var succeeded = false;
         try
         {
-            var result = await RunCatAsync(() =>
+            var result = await RunCatAsync(() => RunApiRouting(routing, () =>
             {
-                var target = requestedSplit ?? !_cat.ReadSplitState();
-                return (Target: target, Confirmed: _cat.SetSplitState(target));
-            });
+                var target = requestedSplit ?? !_readApiSplit();
+                if (!IsApiRoutingSafe(routing))
+                    throw new OperationCanceledException("Transmit state or connection changed before the SPLIT write.");
+                return (Target: target, Confirmed: _setApiSplit(target));
+            }), canExecute: routing is null ? null : () => CanStartApiRouting(routing));
+            if (!IsApiRoutingSafe(routing))
+                return new RadioApiCommandOutcome(false, ErrorCode: "radio_busy",
+                    ErrorMessage: "Transmit state or connection changed before SPLIT confirmation.");
             ApplySplitFromRadio(result.Confirmed);
             if (result.Confirmed != result.Target)
             {
@@ -8919,6 +9338,7 @@ public partial class MainViewModel : ViewModelBase
                     Split: result.Confirmed);
             }
 
+            succeeded = true;
             return new RadioApiCommandOutcome(true, Split: result.Confirmed);
         }
         catch (OperationCanceledException)
@@ -8942,6 +9362,7 @@ public partial class MainViewModel : ViewModelBase
             return new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
                 ErrorMessage: $"CAT communication failed: {exception.Message}");
         }
+        finally { if (routing is not null) _radioCommandService.CompleteFrequency(routing.Ticket, succeeded); }
     }
 
     private async Task<RadioApiCommandOutcome> ReadSplitFromApiAsync()
@@ -8979,6 +9400,130 @@ public partial class MainViewModel : ViewModelBase
             return new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
                 ErrorMessage: $"CAT communication failed: {exception.Message}");
         }
+    }
+
+    private bool IsApiSwapSafe(ApiRoutingRequest request)
+    {
+        if (!IsApiRoutingSafe(request)) return false;
+        var current = _radioTuningState.SnapshotForConnection(request.Connection);
+        var expected = request.Snapshot;
+        return current is { } state && state.RoutingRevision == expected.RoutingRevision
+            && state.ConfirmedMainFrequencyHz == expected.ConfirmedMainFrequencyHz
+            && state.ConfirmedSubFrequencyHz == expected.ConfirmedSubFrequencyHz
+            && state.ConfirmedMainModeCode == expected.ConfirmedMainModeCode
+            && state.ConfirmedSubModeCode == expected.ConfirmedSubModeCode;
+    }
+
+    private async Task<RadioApiCommandOutcome> SwapMainSubArbitratedAsync(ApiRoutingRequest request)
+    {
+        var connection = request.Connection;
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var frames = new List<string>();
+        var captured = false;
+        var sent = false;
+        var confirmed = false;
+        var receivedBoth = false;
+        var outcome = new RadioApiCommandOutcome(false, ErrorCode: "radio_busy",
+            ErrorMessage: "The MAIN/SUB swap was interrupted.");
+        try
+        {
+            bool CanStart() => IsApiSwapSafe(request) && _radioCommandService.IsFrequencyCurrent(request.Ticket);
+            await RunCatTaskAsync(async () =>
+            {
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    _apiVfoSwapFrames = frames;
+                    _apiVfoSwapCompletion = completion;
+                    _apiVfoSwapInformationMask = 0;
+                    _pendingVfoSwap = null;
+                    Volatile.Write(ref _apiVfoSwapRequireSent, 1);
+                    Volatile.Write(ref _apiVfoSwapSent, 0);
+                    Interlocked.Increment(ref _apiVfoSwapInProgressCount);
+                    captured = true;
+                });
+                if (!_cat.RunSynchronized(() =>
+                {
+                    if (!CanStart() || !_radioCommandService.TryStartFrequency(request.Ticket)) return false;
+                    Volatile.Write(ref _apiVfoSwapSent, 1);
+                    sent = true;
+                    _swapMainSub();
+                    return true;
+                })) throw new OperationCanceledException("Swap became inapplicable before CAT execution.");
+                return true;
+            }, canExecute: CanStart, source: "LocalApi.SwapMainSub");
+
+            await completion.Task.WaitAsync(TimeSpan.FromSeconds(2), connection.Token);
+            receivedBoth = true;
+        }
+        catch (OperationCanceledException)
+        {
+            outcome = new RadioApiCommandOutcome(false, ErrorCode: IsConnected ? "radio_busy" : "radio_disconnected",
+                ErrorMessage: "The MAIN/SUB swap was interrupted.");
+        }
+        catch (TimeoutException)
+        {
+            outcome = new RadioApiCommandOutcome(false, ErrorCode: "confirmation_timeout",
+                ErrorMessage: "The radio did not return updated VFO parameters before the timeout.");
+        }
+        catch (Exception exception) when (exception is IOException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            outcome = new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
+                ErrorMessage: $"CAT communication failed: {exception.Message}");
+        }
+        finally
+        {
+            try
+            {
+                if (captured)
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        try
+                        {
+                            if (sent && ReferenceEquals(connection, _catOperationsCancellation) && IsConnected)
+                            {
+                                if (receivedBoth)
+                                {
+                                    (int Frequency, char Mode)? main = null, sub = null;
+                                    foreach (var frame in frames)
+                                        if (TryParseVfoInformation(frame, out var vfo, out var frequency, out var mode, out _))
+                                        {
+                                            if (vfo == 0) main = (frequency, mode);
+                                            else if (vfo == 1) sub = (frequency, mode);
+                                        }
+                                    confirmed = IsApiRoutingSafe(request)
+                                        && main is { } m && sub is { } s
+                                        && m.Frequency == request.Snapshot.ConfirmedSubFrequencyHz
+                                        && m.Mode == request.Snapshot.ConfirmedSubModeCode
+                                        && s.Frequency == request.Snapshot.ConfirmedMainFrequencyHz
+                                        && s.Mode == request.Snapshot.ConfirmedMainModeCode;
+                                    outcome = confirmed
+                                        ? new RadioApiCommandOutcome(true, MainSubSwapped: true)
+                                        : new RadioApiCommandOutcome(false, ErrorCode: "swap_not_applied",
+                                            ErrorMessage: "The radio did not confirm the requested VFO swap.");
+                                }
+                                if (confirmed) ApplyVfoSwap(refreshFrequencies: false);
+                                foreach (var frame in frames) ApplyAutoInformation(frame);
+                                if (confirmed)
+                                {
+                                    RefreshPinnedFrequencySelections();
+                                    PublishRadioApiStateChanged();
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            _apiVfoSwapFrames = null;
+                            _apiVfoSwapCompletion = null;
+                            Volatile.Write(ref _apiVfoSwapRequireSent, 0);
+                            Volatile.Write(ref _apiVfoSwapSent, 0);
+                            Interlocked.Decrement(ref _apiVfoSwapInProgressCount);
+                        }
+                    });
+            }
+            finally { _radioCommandService.CompleteFrequency(request.Ticket, confirmed); }
+        }
+        return outcome;
     }
 
     private async Task<RadioApiCommandOutcome> SwapMainSubFromApiAsync()
@@ -9521,6 +10066,9 @@ public partial class MainViewModel : ViewModelBase
         _encoderOverrideFunction,
         _encoderTuningSettings.EncoderOverrideTimeoutSeconds);
 
+    private IOmniRigRadioBridge CreateOmniRigBridge() =>
+        _radioSession.CreateOmniRigBridge();
+
     private sealed class MainViewModelRadioApiController(MainViewModel owner) : IRadioApiController
     {
         public event Action<RadioApiState>? StateChanged;
@@ -9681,29 +10229,6 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    private static string? GetModeDisplay(char modeCode) =>
-        char.ToUpperInvariant(modeCode) switch
-        {
-            '1' => "LSB",
-            '2' => "USB",
-            '3' => "CW-U",
-            '4' => "FM",
-            '5' => "AM",
-            '6' => "RTTY-L",
-            '7' => "CW-L",
-            '8' => "DATA-L",
-            '9' => "RTTY-U",
-            'A' => "DATA-FM",
-            'B' => "FM-N",
-            'C' => "DATA-U",
-            'D' => "AM-N",
-            'E' => "PSK",
-            'F' => "DATA-FM-N",
-            'H' => "C4FM-DN",
-            'I' => "C4FM-VW",
-            _ => null
-        };
-
     private static string Localize(string polish, string english) =>
         LanguageService.IsEnglish ? english : polish;
 
@@ -9783,7 +10308,7 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    partial void OnIsConnectedChanged(bool value)
+    private void OnIsConnectedChanged(bool value)
     {
         OnPropertyChanged(nameof(IsSplitActive));
         if (!value)
@@ -10051,7 +10576,7 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnSelectedTuningSpeedChanged(int value) => SetTuningSpeed(value);
 
-    partial void OnIsTransmittingChanged(bool value)
+    private void OnIsTransmittingChanged(bool value)
     {
         Interlocked.Increment(ref _transmitMeterGeneration);
         if (value)
@@ -10121,7 +10646,7 @@ public partial class MainViewModel : ViewModelBase
         UpdateCallsignSerial();
     }
 
-    partial void OnTransmitVfoChanged(int? value)
+    private void OnTransmitVfoChanged(int? value)
     {
         if (value == 0) _startupSubWarningPending = false;
         Interlocked.Increment(ref _dspSelectionVersion);
@@ -10208,7 +10733,20 @@ public partial class MainViewModel : ViewModelBase
         _meterDetectorReadCompletion?.TrySetCanceled();
         _meterDetectorReadCompletion = null;
         _confirmationMonitorCancellation?.Cancel();
-        _catOperationsCancellation?.Cancel();
+        try
+        {
+            if (!_radioSession.ReleaseCatPtt())
+                _cat.Diagnostics.Record("omnirig.ptt.shutdown_release_failed",
+                    reason: "CAT PTT could not be released during application shutdown.", critical: true);
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException
+            or InvalidOperationException or UnauthorizedAccessException or OperationCanceledException)
+        {
+            _cat.Diagnostics.Record("omnirig.ptt.shutdown_release_failed",
+                reason: exception.Message, critical: true);
+        }
+        OmniRigClients.Dispose();
+        _radioSession.Dispose();
         _cat.AutoInformationReceived -= OnAutoInformationReceived;
         _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
         _cat.AutoInformationError -= OnAutoInformationError;

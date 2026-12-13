@@ -10,7 +10,30 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="..\..\Models\CatSerialConnection.cs" Link="CatSerialConnection.cs" />
+    <Compile Include="..\..\Models\CatSerialTransport.cs" Link="CatSerialTransport.cs" />
+    <Compile Include="..\..\Models\RadioCatParser.cs" Link="RadioCatParser.cs" />
+    <Compile Include="..\..\Models\RadioTuningState.cs" Link="RadioTuningState.cs" />
+    <Compile Include="..\..\Models\OmniRigContracts.cs" Link="OmniRigContracts.cs" />
+    <Compile Include="..\..\Models\OmniRigState.cs" Link="OmniRigState.cs" />
+    <Compile Include="..\..\Models\OmniRigComServer.cs" Link="OmniRigComServer.cs" />
+    <Compile Include="..\..\Models\OmniRigEventConnectionPoint.cs" Link="OmniRigEventConnectionPoint.cs" />
+    <Compile Include="..\..\Models\OmniRigDispatchEventInvoker.cs" Link="OmniRigDispatchEventInvoker.cs" />
+    <Compile Include="..\..\Models\OmniRigConnectionEnumerators.cs" Link="OmniRigConnectionEnumerators.cs" />
+    <Compile Include="..\..\Models\OmniRigTypeInfoDispatch.cs" Link="OmniRigTypeInfoDispatch.cs" />
     <Compile Include="..\..\Services\CatDiagnosticsService.cs" Link="CatDiagnosticsService.cs" />
+    <Compile Include="..\..\Services\CatOperationScheduler.cs" Link="CatOperationScheduler.cs" />
+    <Compile Include="..\..\Services\RadioCommandService.cs" Link="RadioCommandService.cs" />
+    <Compile Include="..\..\Services\RadioStateConfirmation.cs" Link="RadioStateConfirmation.cs" />
+    <Compile Include="..\..\Services\RadioSession.cs" Link="RadioSession.cs" />
+    <Compile Include="..\..\Services\OmniRigCatPttController.cs" Link="OmniRigCatPttController.cs" />
+    <Compile Include="..\..\Services\OmniRigRpcCallProbe.cs" Link="OmniRigRpcCallProbe.cs" />
+    <Compile Include="..\..\Services\OmniRigClientProcessTracker.cs" Link="OmniRigClientProcessTracker.cs" />
+    <Compile Include="..\..\Services\OmniRigClientProfilesStore.cs" Link="OmniRigClientProfilesStore.cs" />
+    <Compile Include="..\..\Services\OmniRigClientRegistry.cs" Link="OmniRigClientRegistry.cs" />
+    <Compile Include="..\..\Services\OmniRigRadioBridge.cs" Link="OmniRigRadioBridge.cs" />
+    <Compile Include="..\..\Services\OmniRigRadioState.cs" Link="OmniRigRadioState.cs" />
+    <Compile Include="..\..\Services\OmniRigStateEvents.cs" Link="OmniRigStateEvents.cs" />
+    <Compile Include="..\..\Services\OmniRigModeMap.cs" Link="OmniRigModeMap.cs" />
     <Compile Include="..\..\Services\CallsignSerialConnection.cs" Link="CallsignSerialConnection.cs" />
     <Compile Include="..\..\Services\CallsignSerialSettingsStore.cs" Link="CallsignSerialSettingsStore.cs" />
     <Compile Include="..\..\Services\FpgaSpectrumProtocol.cs" Link="FpgaSpectrumProtocol.cs" />

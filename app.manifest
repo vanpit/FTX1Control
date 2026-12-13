@@ -5,6 +5,22 @@
        For more details visit https://learn.microsoft.com/en-us/windows/win32/sbscs/application-manifests -->
   <assemblyIdentity version="1.0.0.0" name="FTX1Control.Desktop"/>
 
+  <file name="OmniRig-independent.tlb">
+    <typelib tlbid="{4FE359C5-A58F-459D-BE95-CA559FB4F270}" version="1.0" helpdir=""/>
+  </file>
+  <comInterfaceExternalProxyStub iid="{501A2858-3331-467A-837A-989FDEDACC7D}" name="IOmniRigX"
+    tlbid="{4FE359C5-A58F-459D-BE95-CA559FB4F270}" numMethods="13"
+    proxyStubClsid32="{00020424-0000-0000-C000-000000000046}"/>
+  <comInterfaceExternalProxyStub iid="{D30A7E51-5862-45B7-BFFA-6415917DA0CF}" name="IRigX"
+    tlbid="{4FE359C5-A58F-459D-BE95-CA559FB4F270}" numMethods="44"
+    proxyStubClsid32="{00020424-0000-0000-C000-000000000046}"/>
+  <comInterfaceExternalProxyStub iid="{3DEE2CC8-1EA3-46E7-B8B4-3E7321F2446A}" name="IPortBits"
+    tlbid="{4FE359C5-A58F-459D-BE95-CA559FB4F270}" numMethods="15"
+    proxyStubClsid32="{00020424-0000-0000-C000-000000000046}"/>
+  <comInterfaceExternalProxyStub iid="{2219175F-E561-47E7-AD17-73C4D8891AA1}" name="IOmniRigXEvents"
+    tlbid="{4FE359C5-A58F-459D-BE95-CA559FB4F270}" numMethods="7"
+    proxyStubClsid32="{00020420-0000-0000-C000-000000000046}"/>
+
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
       <!-- A list of the Windows versions that this application has been tested on

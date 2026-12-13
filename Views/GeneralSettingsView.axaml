@@ -8,6 +8,12 @@
             <TextBlock Text="{DynamicResource SettingsSectionGeneral}" Classes="section-title" />
             <CheckBox x:Name="AlwaysOnTopCheckBox" Content="{DynamicResource AlwaysOnTop}"
                       IsChecked="{Binding IsAlwaysOnTop, Mode=TwoWay}" />
+            <CheckBox x:Name="StartMinimizedToSystemTrayCheckBox"
+                      Content="{DynamicResource StartMinimizedToSystemTray}"
+                      IsChecked="{Binding StartMinimizedToSystemTray, Mode=TwoWay}" />
+            <CheckBox x:Name="MinimizeToSystemTrayCheckBox"
+                      Content="{DynamicResource MinimizeToSystemTray}"
+                      IsChecked="{Binding MinimizeToSystemTray, Mode=TwoWay}" />
             <TextBlock Text="{Binding EncoderTuningSettingsError}"
                        IsVisible="{Binding HasEncoderTuningSettingsError}"
                        Foreground="#E74C3C" TextWrapping="Wrap" />

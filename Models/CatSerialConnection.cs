@@ -1,4 +1,3 @@
-using System.IO.Ports;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -57,7 +56,8 @@ public sealed class CatSerialConnection : IDisposable
     private readonly CatDiagnosticsService _diagnostics;
     private readonly bool _meterDiagnosticsEnabled =
         Environment.GetEnvironmentVariable("FTX1_CAT_METER_DIAGNOSTICS") == "1";
-    private SerialPort? _serialPort;
+    private readonly Func<string, int, ICatSerialTransport> _createTransport;
+    private ICatSerialTransport? _serialPort;
     private Guid? _sessionId;
 
     private readonly object _sync = new();
@@ -97,12 +97,21 @@ public sealed class CatSerialConnection : IDisposable
     {
     }
 
-    public CatSerialConnection(CatDiagnosticsService diagnostics) =>
+    public CatSerialConnection(CatDiagnosticsService diagnostics)
+        : this(diagnostics, static (name, rate) => new CatSerialTransport(name, rate))
+    {
+    }
+
+    internal CatSerialConnection(CatDiagnosticsService diagnostics, Func<string, int, ICatSerialTransport> createTransport)
+    {
         _diagnostics = diagnostics ?? throw new ArgumentNullException(nameof(diagnostics));
+        _createTransport = createTransport ?? throw new ArgumentNullException(nameof(createTransport));
+    }
 
     public CatDiagnosticsService Diagnostics => _diagnostics;
 
     public event Action<string>? AutoInformationReceived;
+    internal event Action<string>? RadioStateFrameReceived;
     public event Action<string, CancellationToken>? TransmitMeterReceived;
     public event Action<Exception>? AutoInformationError;
     public event Action<string>? CatFrameLogged;
@@ -136,7 +145,14 @@ public sealed class CatSerialConnection : IDisposable
             {
                 return _serialPort?.IsOpen == true;
             }
+
         }
+    }
+
+    internal bool RunSynchronized(Func<bool> operation)
+    {
+        lock (_sync)
+            return operation();
     }
 
     public void Connect(string portName, int baudRate)
@@ -168,14 +184,7 @@ public sealed class CatSerialConnection : IDisposable
             _maximumResponseMilliseconds = 0;
         }
 
-        var serialPort = new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One)
-        {
-            Handshake = Handshake.None,
-            DtrEnable = false,
-            RtsEnable = false,
-            ReadTimeout = 1000,
-            WriteTimeout = 1000
-        };
+        var serialPort = _createTransport(portName, baudRate);
 
         try
         {
@@ -267,6 +276,53 @@ public sealed class CatSerialConnection : IDisposable
         return true;
     }
 
+    internal static bool TryParseAutoTransmitState(string message, out bool isTransmitting)
+        => TryParseAutoTransmitState(message, out isTransmitting, out _);
+
+    internal static bool TryParseAutoTransmitState(string message, out bool isTransmitting,
+        out RadioTransmitOrigin origin)
+    {
+        if (message.Equals("TX", StringComparison.OrdinalIgnoreCase))
+        {
+            isTransmitting = true;
+            origin = RadioTransmitOrigin.Unspecified;
+            return true;
+        }
+        if (message.Equals("RX", StringComparison.OrdinalIgnoreCase))
+        {
+            isTransmitting = false;
+            origin = RadioTransmitOrigin.Receive;
+            return true;
+        }
+        if (message.Length == 3 && message.StartsWith("TX", StringComparison.OrdinalIgnoreCase)
+            && message[2] is '0' or '1' or '2')
+        {
+            isTransmitting = message[2] != '0';
+            origin = message[2] switch
+            {
+                '0' => RadioTransmitOrigin.Receive,
+                '1' => RadioTransmitOrigin.CatPtt,
+                _ => RadioTransmitOrigin.PhysicalPtt
+            };
+            return true;
+        }
+        if (IsValidTransmitStatus(message))
+        {
+            isTransmitting = message[5] == '1';
+            origin = isTransmitting ? RadioTransmitOrigin.Unspecified : RadioTransmitOrigin.Receive;
+            return true;
+        }
+        isTransmitting = false;
+        origin = RadioTransmitOrigin.Unspecified;
+        return false;
+    }
+
+    internal void SetCatPtt(bool enabled)
+    {
+        lock (_sync)
+            WriteFrame(GetOpenPort(), enabled ? "TX1;" : "TX0;");
+    }
+
     public int ReadTransmitVfo() => ReadTransmitVfo(false);
 
     private int ReadTransmitVfo(bool dispatchResponse)
@@ -287,6 +343,12 @@ public sealed class CatSerialConnection : IDisposable
         response.Length == 3 && response.StartsWith("FT", StringComparison.OrdinalIgnoreCase)
         && response[2] is '0' or '1';
 
+    internal static bool TryParseAutoTransmitVfo(string message, out int transmitVfo)
+    {
+        transmitVfo = IsValidTransmitVfo(message) ? message[2] - '0' : -1;
+        return transmitVfo >= 0;
+    }
+
     public (bool IsTransmitting, int Target, int Confirmed) ToggleTransmitVfo()
     {
         lock (_sync)
@@ -298,6 +360,24 @@ public sealed class CatSerialConnection : IDisposable
             var target = 1 - current;
             WriteFrame(GetOpenPort(), $"FT{target};");
             return (false, target, ReadTransmitVfo(true));
+        }
+    }
+
+    public int SetTransmitVfo(int vfo)
+    {
+        if (vfo is not (0 or 1))
+            throw new ArgumentOutOfRangeException(nameof(vfo), "VFO must be 0 (MAIN) or 1 (SUB).");
+
+        lock (_sync)
+        {
+            var current = ReadTransmitVfo(true);
+            if (current == vfo)
+                return current;
+            if (ReadTransmitStatus(true))
+                throw new InvalidOperationException("Transmit VFO cannot be changed while transmitting.");
+
+            WriteFrame(GetOpenPort(), $"FT{vfo};");
+            return ReadTransmitVfo(true);
         }
     }
 
@@ -1431,11 +1511,7 @@ public sealed class CatSerialConnection : IDisposable
             throw new ArgumentOutOfRangeException(nameof(frequencyHz), "Frequency must fit in nine digits.");
         }
 
-        modeCode = char.ToUpperInvariant(modeCode);
-        if (modeCode is not (>= '1' and <= '9') and not (>= 'A' and <= 'F') and not ('H' or 'I'))
-        {
-            throw new ArgumentOutOfRangeException(nameof(modeCode), "Unsupported CAT mode code.");
-        }
+        modeCode = NormalizeModeCode(modeCode);
 
         lock (_sync)
         {
@@ -1444,6 +1520,31 @@ public sealed class CatSerialConnection : IDisposable
             WriteFrequency(serialPort, vfo, frequencyHz);
             WriteFrame(serialPort, modeCommand);
         }
+    }
+
+    public void SetModeNoReadback(int vfo, char modeCode)
+    {
+        if (vfo is not (0 or 1))
+        {
+            throw new ArgumentOutOfRangeException(nameof(vfo), "VFO must be 0 (MAIN) or 1 (SUB).");
+        }
+
+        modeCode = NormalizeModeCode(modeCode);
+        lock (_sync)
+        {
+            WriteFrame(GetOpenPort(), $"MD{vfo}{modeCode};");
+        }
+    }
+
+    private static char NormalizeModeCode(char modeCode)
+    {
+        modeCode = char.ToUpperInvariant(modeCode);
+        if (modeCode is not (>= '1' and <= '9') and not (>= 'A' and <= 'F') and not ('H' or 'I'))
+        {
+            throw new ArgumentOutOfRangeException(nameof(modeCode), "Unsupported CAT mode code.");
+        }
+
+        return modeCode;
     }
 
     public void SetFrequencyNoReadback(int vfo, int frequencyHz)
@@ -1473,7 +1574,7 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
-    private void WriteFrequency(SerialPort serialPort, int vfo, int frequencyHz)
+    private void WriteFrequency(ICatSerialTransport serialPort, int vfo, int frequencyHz)
     {
         var command = $"{(vfo == 0 ? "FA" : "FB")}{frequencyHz:D9};";
         WriteFrame(serialPort, command);
@@ -1527,7 +1628,7 @@ public sealed class CatSerialConnection : IDisposable
         return level;
     }
 
-    private void OnDataReceived(object sender, SerialDataReceivedEventArgs eventArgs)
+    private void OnDataReceived()
     {
         try
         {
@@ -1577,6 +1678,7 @@ public sealed class CatSerialConnection : IDisposable
                 foreach (var message in messages)
                 {
                     LogFrame("RX", $"{message};");
+                    RadioStateFrameReceived?.Invoke(message);
                     DispatchReceivedFrame(message);
                 }
                 Monitor.PulseAll(_sync);
@@ -1735,7 +1837,7 @@ public sealed class CatSerialConnection : IDisposable
     private void LogFrame(string direction, string frame) =>
         WriteDiagnosticFrame(direction, frame);
 
-    private DateTimeOffset WriteFrame(SerialPort serialPort, string frame, long? transactionId = null,
+    private DateTimeOffset WriteFrame(ICatSerialTransport serialPort, string frame, long? transactionId = null,
         string? expectedResponse = null)
     {
         DateTimeOffset sentUtc;
@@ -1856,7 +1958,7 @@ public sealed class CatSerialConnection : IDisposable
         AutoInformationReceived?.Invoke(message);
     }
 
-    private SerialPort GetOpenPort()
+    private ICatSerialTransport GetOpenPort()
     {
         while (_activeQuery is not null)
         {

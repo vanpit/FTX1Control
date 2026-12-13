@@ -18,6 +18,72 @@ radio control commands are intended to work alongside SDRuno via OmniRig.
 > **Work in progress:** This project is under active development. Features and
 > behavior may change.
 
+## OmniRig Server
+
+The experimental OmniRig server is intended only for controlled manual
+acceptance testing with a real FTX-1 and unmodified SDRuno. It is not
+production-ready or fully compatible. Registration is a per-user HKCU
+override with a rollback snapshot; no automated test changed the original
+OmniRig registration. Close the original OmniRig server before enabling this
+server, and close all OmniRig clients before restoring the previous
+registration.
+
+The audited OmniRig reference reports product version 1.0.0.0 and file
+version 1.20.0.285:
+ProgID `OmniRig.OmniRigX`, CLSID
+`{0839E8C6-ED30-4950-8087-966F970F0CAE}`, and LIBID
+`{4FE359C5-A58F-459D-BE95-CA559FB4F270}`. The public DISPIDs and parameter masks
+are documented in `OMNIRIG_COMPATIBILITY.md`.
+
+### First manual acceptance
+
+Use the Release build at
+`bin\feature-omnirig-server\Release\FTX1Control.exe`.
+
+1. Connect the FTX-1 to FTX1Control and verify the radio is in confirmed RX.
+   Close SDRuno and the original OmniRig server/client processes.
+2. In **Settings → OmniRig Server**, enable the server. FTX1Control creates
+   the per-user COM registration and starts its host against the existing
+   radio session. Keep extended arbitration disabled for this first pass.
+3. Start SDRuno with its normal OmniRig client configuration and select
+   **Rig1**. Confirm that frequency and mode changes made in FTX1Control reach
+   SDRuno, then make a low-risk frequency/mode change in SDRuno and confirm
+   it is reflected by the radio and FTX1Control. No COM read should create
+   extra CAT polling.
+4. With the radio and station safely configured, test CAT PTT manually using a
+   brief TX request and release. Confirm TX/RX only after radio state changes.
+   Set the watchdog to 10 seconds for this test and verify it requests release
+   if the client does not. Do not rely on the watchdog as a substitute for
+   normal RX confirmation.
+5. To test automatic COM activation, close FTX1Control while leaving the
+   server enabled, then reconnect SDRuno to Rig1. The COM `-Embedding`
+   activation should start FTX1Control and reuse its single-instance/radio
+   session. Confirm the host status and CAT/AI synchronization.
+6. To shut down safely, close SDRuno and all other OmniRig clients, wait for
+   confirmed RX, then disable the server in settings. This revokes the host
+   and restores the previous per-user registration. Only after that should
+   the original OmniRig server be started again.
+7. If the GUI cannot be opened, close all FTX1Control server processes and run
+   `bin\feature-omnirig-server\Release\FTX1Control.exe --omnirig-restore` from
+   PowerShell. Recovery refuses to run while another process using the
+   registered server executable is still active; it restores only the saved
+   per-user state and never writes HKLM.
+
+Automated registration and PTT tests used randomized registry identities and
+simulated CAT only. The operator subsequently confirmed registration and
+bidirectional frequency updates with SDRuno and the physical FTX-1, but found
+the feedback loop described below. PTT and corrected tuning behavior still
+require manual acceptance; this is not a claim of production readiness.
+
+After the first operator hardware test, the server suppresses exact confirmed
+frequency/mode/routing read-back writes and shared pending duplicates even in
+Compatibility mode with enhanced arbitration disabled. For the retest, turn
+the physical tuning knob as well as tuning from SDRuno and verify that CAT
+traffic settles when tuning stops. Diagnostics separately mark COM requests,
+CAT/AI confirmations, COM events and suppressed duplicates. Delayed clients
+that submit an old, different value as a new command remain indistinguishable
+from intentional retuning; see the investigation in `OMNIRIG_COMPATIBILITY.md`.
+
 ## SSB research acquisition
 
 The settings section **Data acquisition** provides a separate, long-running SSB

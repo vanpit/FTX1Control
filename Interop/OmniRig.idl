@@ -1,0 +1,163 @@
+import "oaidl.idl";
+import "ocidl.idl";
+
+[
+    uuid(4FE359C5-A58F-459D-BE95-CA559FB4F270),
+    version(1.0)
+]
+library OmniRig
+{
+    importlib("stdole2.tlb");
+
+    [uuid(80E6D479-0553-44E9-AA50-1878A12719FB), version(1.0)]
+    typedef enum RigParamX
+    {
+        PM_UNKNOWN = 0x00000001,
+        PM_FREQ = 0x00000002,
+        PM_FREQA = 0x00000004,
+        PM_FREQB = 0x00000008,
+        PM_PITCH = 0x00000010,
+        PM_RITOFFSET = 0x00000020,
+        PM_RIT0 = 0x00000040,
+        PM_VFOAA = 0x00000080,
+        PM_VFOAB = 0x00000100,
+        PM_VFOBA = 0x00000200,
+        PM_VFOBB = 0x00000400,
+        PM_VFOA = 0x00000800,
+        PM_VFOB = 0x00001000,
+        PM_VFOEQUAL = 0x00002000,
+        PM_VFOSWAP = 0x00004000,
+        PM_SPLITON = 0x00008000,
+        PM_SPLITOFF = 0x00010000,
+        PM_RITON = 0x00020000,
+        PM_RITOFF = 0x00040000,
+        PM_XITON = 0x00080000,
+        PM_XITOFF = 0x00100000,
+        PM_RX = 0x00200000,
+        PM_TX = 0x00400000,
+        PM_CW_U = 0x00800000,
+        PM_CW_L = 0x01000000,
+        PM_SSB_U = 0x02000000,
+        PM_SSB_L = 0x04000000,
+        PM_DIG_U = 0x08000000,
+        PM_DIG_L = 0x10000000,
+        PM_AM = 0x20000000,
+        PM_FM = 0x40000000
+    } RigParamX;
+
+    [uuid(47EE3D83-5CC0-4C3E-94FB-28FF8DC79C48), version(1.0)]
+    typedef enum RigStatusX
+    {
+        ST_NOTCONFIGURED = 0,
+        ST_DISABLED = 1,
+        ST_PORTBUSY = 2,
+        ST_NOTRESPONDING = 3,
+        ST_ONLINE = 4
+    } RigStatusX;
+
+    [
+        object, dual, oleautomation, version(1.0),
+        uuid(3DEE2CC8-1EA3-46E7-B8B4-3E7321F2446A)
+    ]
+    interface IPortBits : IDispatch
+    {
+        [id(1)] HRESULT Lock([out, retval] VARIANT_BOOL *result);
+        [id(2), propget] HRESULT Rts([out, retval] VARIANT_BOOL *value);
+        [id(2), propput] HRESULT Rts([in] VARIANT_BOOL value);
+        [id(3), propget] HRESULT Dtr([out, retval] VARIANT_BOOL *value);
+        [id(3), propput] HRESULT Dtr([in] VARIANT_BOOL value);
+        [id(4), propget] HRESULT Cts([out, retval] VARIANT_BOOL *value);
+        [id(5), propget] HRESULT Dsr([out, retval] VARIANT_BOOL *value);
+        [id(6)] HRESULT Unlock();
+    };
+
+    [
+        object, dual, oleautomation, version(1.0),
+        uuid(D30A7E51-5862-45B7-BFFA-6415917DA0CF)
+    ]
+    interface IRigX : IDispatch
+    {
+        [id(1), propget] HRESULT RigType([out, retval] BSTR *value);
+        [id(2), propget] HRESULT ReadableParams([out, retval] LONG *value);
+        [id(3), propget] HRESULT WriteableParams([out, retval] LONG *value);
+        [id(4)] HRESULT IsParamReadable([in] RigParamX Param, [out, retval] VARIANT_BOOL *result);
+        [id(5)] HRESULT IsParamWriteable([in] RigParamX Param, [out, retval] VARIANT_BOOL *result);
+        [id(6), propget] HRESULT Status([out, retval] RigStatusX *value);
+        [id(7), propget] HRESULT StatusStr([out, retval] BSTR *value);
+        [id(8), propget] HRESULT Freq([out, retval] LONG *value);
+        [id(8), propput] HRESULT Freq([in] LONG value);
+        [id(9), propget] HRESULT FreqA([out, retval] LONG *value);
+        [id(9), propput] HRESULT FreqA([in] LONG value);
+        [id(10), propget] HRESULT FreqB([out, retval] LONG *value);
+        [id(10), propput] HRESULT FreqB([in] LONG value);
+        [id(11), propget] HRESULT RitOffset([out, retval] LONG *value);
+        [id(11), propput] HRESULT RitOffset([in] LONG value);
+        [id(12), propget] HRESULT Pitch([out, retval] LONG *value);
+        [id(12), propput] HRESULT Pitch([in] LONG value);
+        [id(13), propget] HRESULT Vfo([out, retval] RigParamX *value);
+        [id(13), propput] HRESULT Vfo([in] RigParamX value);
+        [id(14), propget] HRESULT Split([out, retval] RigParamX *value);
+        [id(14), propput] HRESULT Split([in] RigParamX value);
+        [id(15), propget] HRESULT Rit([out, retval] RigParamX *value);
+        [id(15), propput] HRESULT Rit([in] RigParamX value);
+        [id(16), propget] HRESULT Xit([out, retval] RigParamX *value);
+        [id(16), propput] HRESULT Xit([in] RigParamX value);
+        [id(17), propget] HRESULT Tx([out, retval] RigParamX *value);
+        [id(17), propput] HRESULT Tx([in] RigParamX value);
+        [id(18), propget] HRESULT Mode([out, retval] RigParamX *value);
+        [id(18), propput] HRESULT Mode([in] RigParamX value);
+        [id(19)] HRESULT ClearRit();
+        [id(20)] HRESULT SetSimplexMode([in] LONG Freq);
+        [id(21)] HRESULT SetSplitMode([in] LONG RxFreq, [in] LONG TxFreq);
+        [id(22)] HRESULT FrequencyOfTone([in] LONG Tone, [out, retval] LONG *result);
+        [id(23)] HRESULT SendCustomCommand([in] VARIANT Command, [in] LONG ReplyLength, [in] VARIANT ReplyEnd);
+        [id(24)] HRESULT GetRxFrequency([out, retval] LONG *result);
+        [id(25)] HRESULT GetTxFrequency([out, retval] LONG *result);
+        [id(26), propget] HRESULT PortBits([out, retval] IPortBits **value);
+    };
+
+    [
+        object, dual, oleautomation, version(1.0),
+        uuid(501A2858-3331-467A-837A-989FDEDACC7D)
+    ]
+    interface IOmniRigX : IDispatch
+    {
+        [id(1), propget] HRESULT InterfaceVersion([out, retval] LONG *value);
+        [id(2), propget] HRESULT SoftwareVersion([out, retval] LONG *value);
+        [id(3), propget] HRESULT Rig1([out, retval] IRigX **value);
+        [id(4), propget] HRESULT Rig2([out, retval] IRigX **value);
+        [id(5), propget] HRESULT DialogVisible([out, retval] VARIANT_BOOL *value);
+        [id(5), propput] HRESULT DialogVisible([in] VARIANT_BOOL value);
+    };
+
+    [uuid(2219175F-E561-47E7-AD17-73C4D8891AA1), version(1.0)]
+    dispinterface IOmniRigXEvents
+    {
+        properties:
+        methods:
+            [id(1)] HRESULT VisibleChange();
+            [id(2)] HRESULT RigTypeChange([in] LONG RigNumber);
+            [id(3)] HRESULT StatusChange([in] LONG RigNumber);
+            [id(4)] HRESULT ParamsChange([in] LONG RigNumber, [in] LONG Params);
+            [id(5)] HRESULT CustomReply([in] LONG RigNumber, [in] VARIANT Command, [in] VARIANT Reply);
+    };
+
+    [uuid(0839E8C6-ED30-4950-8087-966F970F0CAE), version(1.0)]
+    coclass OmniRigX
+    {
+        [default] interface IOmniRigX;
+        [default, source] dispinterface IOmniRigXEvents;
+    };
+
+    [uuid(78AECFA2-3F52-4E39-98D3-1646C00A6234), version(1.0)]
+    coclass RigX
+    {
+        [default] interface IRigX;
+    };
+
+    [uuid(B786DE29-3B3D-4C66-B7C4-547F9A77A21D), version(1.0)]
+    coclass PortBits
+    {
+        [default] interface IPortBits;
+    };
+}

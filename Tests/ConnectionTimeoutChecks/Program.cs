@@ -46,6 +46,1359 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+static int CatWaiterCount(MainViewModel model)
+{
+    var scheduler = typeof(MainViewModel).GetField("_catOperationScheduler", PrivateInstance)!.GetValue(model)!;
+    return (int)scheduler.GetType().GetProperty("WaiterCount", PrivateInstance)!.GetValue(scheduler)!;
+}
+
+if (args.Contains("--omnirig-client-view-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var originalLanguage = LanguageService.IsEnglish;
+    var view = new OmniRigSettingsView { DataContext = model };
+    var window = new Window { Content = view };
+    try
+    {
+        var application = Application.Current ?? throw new InvalidOperationException("Avalonia was not initialized.");
+        LanguageService.SetLanguage(0, savePreference: false);
+        Assert(application.TryFindResource("OmniRigClients", out var polish) && polish is string,
+            "The Polish client-management label is unavailable.");
+        Assert(application.TryFindResource("OmniRigCloseClientsTip", out var polishTip) && polishTip is string,
+            "The Polish shutdown tooltip is unavailable.");
+        LanguageService.SetLanguage(1, savePreference: false);
+        Assert(application.TryFindResource("OmniRigClients", out var english) && english is string
+            && !Equals(polish, english), "The client-management label did not switch language.");
+        Assert(application.TryFindResource("OmniRigCloseClientsTip", out var englishTip) && englishTip is string
+            && !Equals(polishTip, englishTip), "The shutdown tooltip did not switch language.");
+        var timer = (DispatcherTimer)model.OmniRigClients.GetType().GetField("_timer", PrivateInstance)!
+            .GetValue(model.OmniRigClients)!;
+        window.Show();
+        Assert(timer.IsEnabled, "The client list did not start refreshing when attached.");
+        var checkbox = view.FindControl<CheckBox>("EnableOmniRigServer")
+            ?? throw new InvalidOperationException("The OmniRig server checkbox was not found.");
+        Assert(ToolTip.GetTip((Border)checkbox.Parent!)?.Equals(englishTip) == true,
+            "The shutdown tooltip is not attached to the enabled parent of the checkbox.");
+        LanguageService.SetLanguage(0, savePreference: false);
+        Assert(ToolTip.GetTip((Border)checkbox.Parent!)?.Equals(polishTip) == true,
+            "The displayed shutdown tooltip did not switch to Polish.");
+        LanguageService.SetLanguage(1, savePreference: false);
+        var setHost = typeof(MainViewModel).GetMethod("SetOmniRigHostActive", PrivateInstance)!;
+        var server = typeof(MainViewModel).GetMethod("CreateOmniRigServer", PrivateInstance)!.Invoke(model, null)!;
+        var session = server.GetType().GetProperty("Session", PrivateInstance)!.GetValue(server)!;
+        var sessionId = (Guid)session.GetType().GetProperty("Id", PrivateInstance)!.GetValue(session)!;
+        var radio = typeof(MainViewModel).GetField("_radioSession", PrivateInstance)!.GetValue(model)!;
+        var registry = radio.GetType().GetField("_clientRegistry", PrivateInstance)!.GetValue(radio)!;
+        var tracker = registry.GetType().GetProperty("Tracker", PrivateInstance)!.GetValue(registry)!;
+        var startInfo = new ProcessStartInfo(Environment.GetEnvironmentVariable("ComSpec")!,
+            "/d /c \"echo READY & set /p probe=\"")
+        {
+            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, CreateNoWindow = true
+        };
+        using var client = Process.Start(startInfo) ?? throw new InvalidOperationException("Client process did not start.");
+        try
+        {
+            Assert(client.StandardOutput.ReadLine()?.Trim() == "READY", "Client process was not ready.");
+            var identity = tracker.GetType().GetMethod("Identify", PrivateInstance)!
+                .Invoke(tracker, new object[] { client.Id, DateTime.UtcNow })!;
+            var capture = registry.GetType().GetMethods(PrivateInstance)
+                .Single(method => method.Name == "Capture" && method.GetParameters().Length == 3);
+            capture.Invoke(registry, new[] { identity, (object)sessionId, 1 });
+            var blockers = radio.GetType().GetMethod("GetBlockingOmniRigSessions", PrivateInstance)!;
+            Assert(((Guid[])blockers.Invoke(radio, new object[] { false })!).Length == 1,
+                "The tracked client did not block the shutdown guard.");
+            PumpRefreshForDisabledHost();
+            setHost.Invoke(model, new object[] { true });
+            void PumpRefresh()
+            {
+                var frame = new DispatcherFrame();
+                var wake = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+                wake.Tick += (_, _) => { wake.Stop(); frame.Continue = false; };
+                wake.Start();
+                Dispatcher.UIThread.PushFrame(frame);
+            }
+            void PumpRefreshForDisabledHost()
+            {
+                typeof(OmniRigClientManagementViewModel).GetMethod("Refresh", PrivateInstance)!
+                    .Invoke(model.OmniRigClients, null);
+                Assert(checkbox.IsEnabled && checkbox.IsChecked == false,
+                    "A stopped server could not be enabled while an old session remained.");
+            }
+            PumpRefresh();
+            Assert(!checkbox.IsEnabled && checkbox.IsChecked == true,
+                $"A blocking session did not disable the checked server control: enabled={checkbox.IsEnabled}, checked={checkbox.IsChecked}, host={model.IsOmniRigServerEnabled}, blocked={model.OmniRigClients.HasBlockingClients}.");
+            client.StandardInput.WriteLine("done");
+            Assert(client.WaitForExit(30000), "The client process did not exit.");
+            for (var i = 0; i < 5 && !checkbox.IsEnabled; i++)
+                PumpRefresh();
+            Assert(checkbox.IsEnabled && checkbox.IsChecked == true,
+                "The server control did not automatically re-enable after client exit.");
+            var rejected = false;
+            typeof(MainViewModel).GetField("OmniRigServerActivationRequested", PrivateInstance)!
+                .SetValue(model, (Action<bool>)(enabled =>
+                {
+                    if (!enabled) { rejected = true; setHost.Invoke(model, new object[] { true }); }
+                }));
+            checkbox.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
+            checkbox.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            PumpRefresh();
+            Assert(rejected && model.IsOmniRigServerEnabled && checkbox.IsChecked == true,
+                $"A rejected shutdown left the checkbox unchecked: invoked={rejected}, host={model.IsOmniRigServerEnabled}, checked={checkbox.IsChecked}.");
+            typeof(MainViewModel).GetField("OmniRigServerActivationRequested", PrivateInstance)!
+                .SetValue(model, (Action<bool>)(_ => { }));
+            checkbox.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
+            checkbox.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(!model.IsOmniRigServerEnabled && checkbox.IsChecked == false,
+                "A successful shutdown did not uncheck the server control.");
+            checkbox.SetCurrentValue(ToggleButton.IsCheckedProperty, true);
+            checkbox.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Assert(model.IsOmniRigServerEnabled && checkbox.IsChecked == true,
+                "The server control could not re-enable the server after shutdown.");
+            GC.KeepAlive(server);
+        }
+        finally
+        {
+            if (!client.HasExited) client.Kill();
+        }
+        window.Content = null;
+        Assert(!timer.IsEnabled, "The client list continued refreshing after detachment.");
+        Console.WriteLine("OmniRig client settings headless view checks passed.");
+    }
+    finally
+    {
+        window.Close();
+        model.Dispose();
+        LanguageService.SetLanguage(originalLanguage ? 1 : 0, savePreference: false);
+    }
+    return;
+}
+
+if (args.Contains("--omnirig-host-status-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var method = typeof(MainViewModel).GetMethod("SetOmniRigHostActive", PrivateInstance)!;
+    typeof(MainViewModel).GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
+    method.Invoke(model, new object[] { true });
+    Assert(model.IsOmniRigServerEnabled && model.OmniRigStatus == "Serwer aktywny",
+        "An already-enabled host did not refresh its actual status.");
+    method.Invoke(model, new object[] { false });
+    method.Invoke(model, new object[] { false });
+    Assert(!model.IsOmniRigServerEnabled && model.OmniRigStatus == "Serwer wyłączony",
+        "An already-disabled host did not refresh its actual status.");
+    model.Dispose();
+    Console.WriteLine("OmniRig host status checks passed.");
+    return;
+}
+
+if (args.Contains("--window-presentation-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-window-" + Guid.NewGuid().ToString("N"));
+    var settingsPath = Path.Combine(directory, "omnirig.json");
+    Directory.CreateDirectory(directory);
+    try
+    {
+        var store = new OmniRigSettingsStore(settingsPath);
+        Assert(!store.Load().StartMinimized && !store.Load().KeepInSystemTray,
+            "The tray visibility settings must default to disabled.");
+        store.Save(new OmniRigSettings(StartMinimized: true, KeepInSystemTray: true));
+        var model = CreateIsolatedModel(store);
+        try
+        {
+            Assert(model.StartMinimizedToSystemTray && model.MinimizeToSystemTray,
+                "The legacy OmniRig visibility options were not loaded as the general window preferences.");
+            var settings = new GeneralSettingsView { DataContext = model };
+            var startCheckBox = settings.FindControl<CheckBox>("StartMinimizedToSystemTrayCheckBox")!;
+            var minimizeCheckBox = settings.FindControl<CheckBox>("MinimizeToSystemTrayCheckBox")!;
+            Assert(startCheckBox.IsChecked == true && minimizeCheckBox.IsChecked == true,
+                "The general settings view did not expose both independent tray preferences.");
+
+            var originalLanguage = LanguageService.IsEnglish;
+            LanguageService.SetLanguage(0, savePreference: false);
+            var application = Application.Current
+                ?? throw new InvalidOperationException("Avalonia application was not initialized.");
+            Assert(application.TryFindResource("StartMinimizedToSystemTray", out var polishStart)
+                && application.TryFindResource("MinimizeToSystemTray", out var polishMinimize)
+                && (string?)polishStart == "Uruchom zminimalizowany do zasobnika systemowego"
+                && (string?)polishMinimize == "Minimalizuj do zasobnika systemowego",
+                "The Polish tray setting labels were not applied.");
+            LanguageService.SetLanguage(1, savePreference: false);
+            Assert(application.TryFindResource("StartMinimizedToSystemTray", out var englishStart)
+                && application.TryFindResource("MinimizeToSystemTray", out var englishMinimize)
+                && (string?)englishStart == "Start minimized to system tray"
+                && (string?)englishMinimize == "Minimize to system tray",
+                "The English tray setting labels were not applied.");
+            LanguageService.SetLanguage(originalLanguage ? 1 : 0, savePreference: false);
+
+            model.StartMinimizedToSystemTray = false;
+            Assert(!store.Load().StartMinimized && store.Load().KeepInSystemTray,
+                "Changing start visibility overwrote the independent minimize-to-tray preference.");
+            model.MinimizeToSystemTray = false;
+            Assert(!store.Load().StartMinimized && !store.Load().KeepInSystemTray,
+                "Both tray preferences were not persisted independently.");
+            model.StartMinimizedToSystemTray = true;
+
+            var window = new MainWindow { DataContext = model };
+            var windowType = typeof(MainWindow);
+            windowType.GetProperty("IsolatedProbe", PrivateInstance)!.SetValue(window, true);
+            windowType.GetMethod("ShowInitially", PrivateInstance)!.Invoke(window,
+                new object[] { model.StartMinimizedToSystemTray });
+            Assert(!window.IsVisible && !window.ShowInTaskbar,
+                "Start minimized to tray briefly left the main window visible or in the taskbar.");
+            var restoreWindow = windowType.GetMethod("RestoreFromSystemTray", PrivateInstance)!;
+            restoreWindow.Invoke(window, null);
+            restoreWindow.Invoke(window, null);
+            Assert(window.IsVisible && window.ShowInTaskbar && window.WindowState == WindowState.Normal,
+                "Repeated tray activation did not restore and activate the main window.");
+
+            model.MinimizeToSystemTray = true;
+            window.WindowState = WindowState.Minimized;
+            Assert(!window.IsVisible && !window.ShowInTaskbar,
+                "Minimize-to-tray did not hide the minimized window from the taskbar.");
+            restoreWindow.Invoke(window, null);
+            model.MinimizeToSystemTray = false;
+            window.WindowState = WindowState.Minimized;
+            Assert(window.IsVisible && window.ShowInTaskbar,
+                "Disabling minimize-to-tray did not preserve standard Windows minimization.");
+            window.DataContext = null;
+            window.Close();
+        }
+        finally { model.Dispose(); }
+
+        var reloaded = store.Load();
+        Assert(reloaded.StartMinimized && !reloaded.KeepInSystemTray,
+            "The independent tray preferences did not survive reloading.");
+        Console.WriteLine("Window startup, tray visibility, settings and restore checks passed.");
+    }
+    finally
+    {
+        if (File.Exists(settingsPath)) File.Delete(settingsPath);
+        if (Directory.Exists(directory)) Directory.Delete(directory);
+    }
+    return;
+}
+
+if (args.Contains("--pin-mode-arbitration-ui-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var type = typeof(MainViewModel);
+    foreach (var scenario in new[] { "confirmed", "wrong", "timeout", "reconnect" })
+    {
+        var model = CreateIsolatedModel();
+        using var connection = new CancellationTokenSource();
+        using var replacement = new CancellationTokenSource();
+        var connectionProperty = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
+        connectionProperty.SetValue(model, connection);
+        var state = type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
+        state.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!
+            .Invoke(state, new object?[] { connection, false, 0, 14_000_000, 7_000_000, '2', '2' });
+        model.IsConnected = true;
+        var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
+        arbiter.ArbitrationEnabled = true;
+        type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
+        var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+        var receive = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), model,
+            type.GetMethod("OnAutoInformationReceived", PrivateInstance)!);
+        cat.AutoInformationReceived += receive;
+        var writes = 0;
+        type.GetField("_setAndReadFrequencyAndMode", PrivateInstance)!.SetValue(model,
+            new Func<int, int, char, int>((_, frequency, _) => { Interlocked.Increment(ref writes); return frequency; }));
+        var originType = type.Assembly.GetType("FTX1Control.Services.RadioCommandOrigin")
+            ?? type.Assembly.GetType("FTX1Control.Models.RadioCommandOrigin")!;
+        var gui = Enum.Parse(originType, "Gui");
+        try
+        {
+            var task = (Task)type.GetMethod("SelectPinnedFrequency", PrivateInstance)!
+                .Invoke(model, new object?[] { 0, 14_200_000, '3', null, gui })!;
+            var clock = Stopwatch.StartNew();
+            while (writes == 0 && clock.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(writes == 1, "The pinned frequency and mode write did not start.");
+            var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+            clock.Restart();
+            while (gate.CurrentCount == 0 && clock.Elapsed < TimeSpan.FromSeconds(2))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(gate.CurrentCount == 1 && !task.IsCompleted,
+                "Pinned mode confirmation held the CAT gate or completed prematurely.");
+            var session = type.GetField("_radioSession", PrivateInstance)!.GetValue(model)!;
+            var bridge = (IOmniRigRadioBridge)session.GetType().GetMethod("CreateOmniRigBridge", PrivateInstance)!
+                .Invoke(session, null)!;
+            Assert(!bridge.SetMode(OmniRigCommandSource.Rig1, 0, OmniRigRigParam.CwUpper),
+                "A bridge mode write bypassed the running pin reservation.");
+            if (scenario == "reconnect")
+            {
+                connectionProperty.SetValue(model, replacement);
+                connection.Cancel();
+            }
+            else if (scenario != "timeout")
+            {
+                var frame = scenario == "confirmed" ? "MD03" : "MD02";
+                ((Action<string>?)typeof(CatSerialConnection).GetField("RadioStateFrameReceived", PrivateInstance)!
+                    .GetValue(cat))?.Invoke(frame);
+                typeof(CatSerialConnection).GetMethod("DispatchReceivedFrame", PrivateInstance)!
+                    .Invoke(cat, new object[] { frame });
+            }
+            clock.Restart();
+            while (!task.IsCompleted && clock.Elapsed < TimeSpan.FromSeconds(6))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(task.IsCompleted && task.IsCompletedSuccessfully == (scenario == "confirmed"),
+                $"Pinned mode {scenario} produced an incorrect result.");
+            if (task.IsFaulted) _ = task.Exception;
+            if (scenario != "reconnect")
+                Assert(model.MainFrequencyHz == 14_200_000,
+                    $"Confirmed frequency was lost after pinned mode {scenario}.");
+        }
+        finally
+        {
+            connection.Cancel();
+            replacement.Cancel();
+            cat.AutoInformationReceived -= receive;
+            model.Dispose();
+        }
+    }
+    Console.WriteLine("Pinned frequency and mode arbitration checks passed.");
+    return;
+}
+
+if (args.Contains("--mode-swap-arbitration-ui-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var type = typeof(MainViewModel);
+    foreach (var scenario in new[] { "swap", "wrong", "partial", "reconnect", "queued-tx" })
+    {
+        var model = CreateIsolatedModel();
+        using var connection = new CancellationTokenSource();
+        using var replacement = new CancellationTokenSource();
+        var connectionProperty = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
+        connectionProperty.SetValue(model, connection);
+        var state = type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
+        var begin = state.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!;
+        var confirmTx = state.GetType().GetMethod("ConfirmTransmitState", PrivateInstance)!;
+        void Begin(CancellationTokenSource session, bool? tx) =>
+            begin.Invoke(state, new object?[] { session, tx, 0, 14_257_000, 439_527_000, '2', 'H' });
+        Begin(connection, null);
+        model.IsConnected = true;
+        var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
+        arbiter.ArbitrationEnabled = true;
+        type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
+        var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+        var receive = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), model,
+            type.GetMethod("OnAutoInformationReceived", PrivateInstance)!);
+        cat.AutoInformationReceived += receive;
+        var dispatch = typeof(CatSerialConnection).GetMethod("DispatchReceivedFrame", PrivateInstance)!;
+        var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+        var sends = 0;
+        type.GetField("_swapMainSub", PrivateInstance)!.SetValue(model,
+            (Action)(() => Interlocked.Increment(ref sends)));
+        object Start() => type.GetMethod("StartSwapMainSubFromApi", PrivateInstance)!.Invoke(model, null)!;
+        bool Accepted(object result) => (bool)result.GetType().GetProperty("Accepted")!.GetValue(result)!;
+        try
+        {
+            Assert(!Accepted(Start()), "Unknown TX accepted an arbitrated swap.");
+            confirmTx.Invoke(state, new object[] { connection, true });
+            Assert(!Accepted(Start()), "Active TX accepted an arbitrated swap.");
+            confirmTx.Invoke(state, new object[] { connection, false });
+            if (scenario == "queued-tx") gate.Wait();
+            var start = Start();
+            Assert(Accepted(start), $"The {scenario} swap was not accepted.");
+            var operation = (Task)start.GetType().GetProperty("Completion")!.GetValue(start)!;
+            if (scenario == "queued-tx")
+            {
+                confirmTx.Invoke(state, new object[] { connection, true });
+                gate.Release();
+            }
+            else
+            {
+                var clock = Stopwatch.StartNew();
+                while (Volatile.Read(ref sends) == 0 && clock.Elapsed < TimeSpan.FromSeconds(5))
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    Thread.Sleep(5);
+                }
+                Assert(sends == 1, $"The {scenario} swap did not send.");
+                clock.Restart();
+                while (gate.CurrentCount == 0 && clock.Elapsed < TimeSpan.FromSeconds(2))
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    Thread.Sleep(5);
+                }
+                Assert(gate.CurrentCount == 1, "The CAT gate remained locked while waiting for swap AI.");
+                var synchronized = typeof(CatSerialConnection).GetMethod("RunSynchronized", PrivateInstance)!;
+                Assert((bool)synchronized.Invoke(cat, new object[] { new Func<bool>(() => true) })!,
+                    "The transport remained locked while waiting for swap AI.");
+                var session = type.GetField("_radioSession", PrivateInstance)!.GetValue(model)!;
+                var bridge = (IOmniRigRadioBridge)session.GetType().GetMethod("CreateOmniRigBridge", PrivateInstance)!
+                    .Invoke(session, null)!;
+                Assert(!bridge.SetMode(OmniRigCommandSource.Rig1, 0, OmniRigRigParam.CwUpper)
+                    && !bridge.SetMode(OmniRigCommandSource.Rig1, 1, OmniRigRigParam.CwUpper),
+                    "A running swap did not protect both VFO modes.");
+                if (scenario == "reconnect")
+                {
+                    connectionProperty.SetValue(model, replacement);
+                    Begin(replacement, false);
+                    connection.Cancel();
+                }
+                else
+                {
+                    dispatch.Invoke(cat, new object[] { $"IF00000{439_527_000:D9}+000000H02002" });
+                    if (scenario != "partial")
+                        dispatch.Invoke(cat, new object[] { scenario == "wrong"
+                            ? $"OI00000{439_527_000:D9}+000000H02002"
+                            : $"OI00000{14_257_000:D9}+000000200002" });
+                }
+            }
+            var timeout = Stopwatch.StartNew();
+            while (!operation.IsCompleted && timeout.Elapsed < TimeSpan.FromSeconds(6))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(operation.IsCompletedSuccessfully, $"The {scenario} swap did not complete.");
+            var result = operation.GetType().GetProperty("Result")!.GetValue(operation)!;
+            var success = (bool)result.GetType().GetProperty("Success")!.GetValue(result)!;
+            Assert(success == (scenario == "swap"), $"Incorrect {scenario} swap result.");
+            if (scenario is "swap" or "partial" or "wrong")
+                Assert(model.MainFrequencyHz == 439_527_000 && model.MainModeCode == 'H',
+                    $"The {scenario} swap did not replay confirmed MAIN AI.");
+            if (scenario == "swap")
+                Assert(model.SubFrequencyHz == 14_257_000 && model.SubModeCode == '2',
+                    "The swap did not replay confirmed SUB AI.");
+            if (scenario == "queued-tx") Assert(sends == 0, "A queued swap survived a TX transition.");
+        }
+        finally
+        {
+            connection.Cancel();
+            replacement.Cancel();
+            cat.AutoInformationReceived -= receive;
+            model.Dispose();
+        }
+    }
+    Console.WriteLine("LocalApi mode and swap arbitration checks passed.");
+    return;
+}
+
+if (args.Contains("--local-api-routing-arbitration-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+    var connectionProperty = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
+    using var firstConnection = new CancellationTokenSource();
+    using var secondConnection = new CancellationTokenSource();
+    connectionProperty.SetValue(model, firstConnection);
+    var state = type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
+    var begin = state.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!;
+    var confirmTx = state.GetType().GetMethod("ConfirmTransmitState", PrivateInstance)!;
+    void Begin(CancellationTokenSource connection, bool? tx) =>
+        begin.Invoke(state, new object?[] { connection, tx, 0, 14_000_000, 7_000_000, '2', '2' });
+    Begin(firstConnection, null);
+    model.IsConnected = true;
+    var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
+    arbiter.ArbitrationEnabled = true;
+    type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
+    var calls = new ConcurrentQueue<string>();
+    var split = false;
+    type.GetField("_readApiSplit", PrivateInstance)!.SetValue(model, new Func<bool>(() => { calls.Enqueue("ST?"); return split; }));
+    type.GetField("_setApiSplit", PrivateInstance)!.SetValue(model, new Func<bool, bool>(value =>
+    {
+        calls.Enqueue($"ST{value}"); split = value; return value;
+    }));
+    type.GetField("_toggleApiTransmitVfo", PrivateInstance)!.SetValue(model,
+        new Func<(bool, int, int)>(() => { calls.Enqueue("FT"); return (false, 1, 1); }));
+    object Start(string name, params object[] arguments) =>
+        type.GetMethod(name, PrivateInstance)!.Invoke(model, arguments)!;
+    bool Accepted(object start) => (bool)start.GetType().GetProperty("Accepted")!.GetValue(start)!;
+    string? Error(object start) => (string?)start.GetType().GetProperty("ErrorCode")!.GetValue(start);
+    Task Completion(object start) => (Task)start.GetType().GetProperty("Completion")!.GetValue(start)!;
+    bool Outcome(Task task)
+    {
+        for (var i = 0; i < 500 && !task.IsCompleted; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(task.IsCompletedSuccessfully, "LocalApi command did not complete.");
+        var result = task.GetType().GetProperty("Result")!.GetValue(task)!;
+        return (bool)result.GetType().GetProperty("Success")!.GetValue(result)!;
+    }
+    try
+    {
+        foreach (var name in new[] { "StartToggleSplitFromApi", "StartToggleTransmitSideFromApi" })
+        {
+            var unknown = Start(name);
+            Assert(!Accepted(unknown) && Error(unknown) == "radio_transmit_unknown",
+                "Unknown confirmed TX did not reject LocalApi routing.");
+        }
+        confirmTx.Invoke(state, new object[] { firstConnection, false });
+        var serviceField = type.GetField("_radioCommandService", PrivateInstance)!;
+        var originalService = serviceField.GetValue(model)!;
+        var scheduler = type.GetField("_catOperationScheduler", PrivateInstance)!.GetValue(model)!;
+        var catForRace = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+        var enabledChecks = 0;
+        var transientService = Activator.CreateInstance(originalService.GetType(),
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
+            new object[] { scheduler, arbiter, new Func<bool>(() => Interlocked.Increment(ref enabledChecks) == 1),
+                catForRace.Diagnostics }, null)!;
+        transientService.GetType().GetProperty("Connection", PrivateInstance)!.SetValue(transientService, firstConnection);
+        serviceField.SetValue(model, transientService);
+        try
+        {
+            var changedMode = Start("StartSetSplitFromApi", true);
+            Assert(!Accepted(changedMode) && Error(changedMode) == "radio_busy" && calls.IsEmpty,
+                "A routing request bypassed arbitration after the server mode changed.");
+        }
+        finally { serviceField.SetValue(model, originalService); }
+        gate.Wait();
+        try
+        {
+            var first = Start("StartSetSplitFromApi", true);
+            Assert(Accepted(first), "LocalApi SPLIT was not queued.");
+            var session = type.GetField("_radioSession", PrivateInstance)!.GetValue(model)!;
+            var bridge = (IOmniRigRadioBridge)session.GetType().GetMethod("CreateOmniRigBridge", PrivateInstance)!
+                .Invoke(session, null)!;
+            Assert(!bridge.SetSplit(OmniRigCommandSource.Rig1, true),
+                "A lower-priority bridge request bypassed LocalApi routing.");
+            var duplicate = Start("StartSetSplitFromApi", true);
+            Assert(!Accepted(duplicate) && Error(duplicate) == "radio_busy", "Duplicate LocalApi request was accepted.");
+            var next = Start("StartToggleSplitFromApi");
+            Assert(Accepted(next), "LocalApi toggle did not supersede its queued request.");
+            confirmTx.Invoke(state, new object[] { firstConnection, true });
+            gate.Release();
+            Assert(!Outcome(Completion(first)) && !Outcome(Completion(next)) && calls.IsEmpty,
+                "Preempted or unsafe LocalApi work reached CAT.");
+            gate.Wait();
+        }
+        finally { gate.Release(); }
+        Assert(!Accepted(Start("StartToggleTransmitSideFromApi")),
+            "Confirmed TX did not reject transmit-side routing.");
+        confirmTx.Invoke(state, new object[] { firstConnection, false });
+        var set = Start("StartSetSplitFromApi", true);
+        Assert(Accepted(set) && Outcome(Completion(set)), "LocalApi SPLIT did not complete.");
+        var toggle = Start("StartToggleSplitFromApi");
+        Assert(Accepted(toggle) && Outcome(Completion(toggle)), "LocalApi SPLIT toggle did not complete.");
+        var txVfo = Start("StartToggleTransmitSideFromApi");
+        Assert(Accepted(txVfo) && Outcome(Completion(txVfo)), "LocalApi transmit-side toggle did not complete.");
+        Assert(calls.SequenceEqual(new[] { "STTrue", "ST?", "STFalse", "FT" }),
+            "LocalApi routing did not preserve the expected CAT operations.");
+
+        using (var transportEntered = new ManualResetEventSlim())
+        using (var releaseTransport = new ManualResetEventSlim())
+        {
+            var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+            var runSynchronized = typeof(CatSerialConnection).GetMethod("RunSynchronized", PrivateInstance)!;
+            var heldTransport = Task.Run(() => (bool)runSynchronized.Invoke(cat, new object[] { new Func<bool>(() =>
+            {
+                transportEntered.Set();
+                if (!releaseTransport.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Transport was not released.");
+                return true;
+            }) })!);
+            Assert(transportEntered.Wait(TimeSpan.FromSeconds(5)), "LocalApi transport was not held.");
+            var pending = Start("StartSetSplitFromApi", true);
+            try
+            {
+                Assert(Accepted(pending) && SpinWait.SpinUntil(() => gate.CurrentCount == 0, TimeSpan.FromSeconds(5)),
+                    "LocalApi did not reach the transport lock.");
+                confirmTx.Invoke(state, new object[] { firstConnection, true });
+                confirmTx.Invoke(state, new object[] { firstConnection, false });
+            }
+            finally { releaseTransport.Set(); }
+            Assert(heldTransport.GetAwaiter().GetResult() && !Outcome(Completion(pending)),
+                "A TX transition while waiting for transport did not cancel routing.");
+        }
+
+        type.GetField("_readApiSplit", PrivateInstance)!.SetValue(model, new Func<bool>(() =>
+        {
+            calls.Enqueue("ST?");
+            confirmTx.Invoke(state, new object[] { firstConnection, true });
+            return split;
+        }));
+        var interrupted = Start("StartToggleSplitFromApi");
+        Assert(Accepted(interrupted) && !Outcome(Completion(interrupted)) && calls.Last() == "ST?",
+            "A TX transition after the SPLIT read did not stop the write.");
+        confirmTx.Invoke(state, new object[] { firstConnection, false });
+        type.GetField("_readApiSplit", PrivateInstance)!.SetValue(model, new Func<bool>(() => { calls.Enqueue("ST?"); return split; }));
+
+        gate.Wait();
+        try
+        {
+            var expired = Start("StartSetSplitFromApi", true);
+            Assert(Accepted(expired), "Expiring LocalApi request was not queued.");
+            Thread.Sleep(900);
+            gate.Release();
+            Assert(!Outcome(Completion(expired)), "Expired LocalApi request executed.");
+            gate.Wait();
+        }
+        finally { gate.Release(); }
+        gate.Wait();
+        try
+        {
+            var obsolete = Start("StartToggleSplitFromApi");
+            Assert(Accepted(obsolete), "Old-session LocalApi request was not queued.");
+            connectionProperty.SetValue(model, secondConnection);
+            Begin(secondConnection, false);
+            gate.Release();
+            Assert(!Outcome(Completion(obsolete)), "LocalApi request survived reconnect.");
+            gate.Wait();
+        }
+        finally { gate.Release(); }
+        Assert(calls.SequenceEqual(new[] { "STTrue", "ST?", "STFalse", "FT", "ST?" }),
+            "Expired or old-session routing reached CAT.");
+        var diagnostics = ((CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!).Diagnostics;
+        var events = diagnostics.GetRecentEvents();
+        Assert(events.Any(e => e.Event == "arbitration.rejected" && e.Source == "LocalApi"
+                && e.Reason!.Contains("unknown"))
+            && events.Any(e => e.Event == "arbitration.rejected" && e.Source == "LocalApi"
+                && e.Reason!.Contains("connection changed")),
+            "LocalApi TX and session rejection reasons were not diagnosed.");
+        arbiter.ArbitrationEnabled = false;
+        Begin(secondConnection, null);
+        var disabled = Start("StartSetSplitFromApi", true);
+        Assert(Accepted(disabled) && Outcome(Completion(disabled)) && calls.Last() == "STTrue",
+            "Disabled arbitration changed LocalApi behavior.");
+        Console.WriteLine("LocalApi routing arbitration checks passed.");
+    }
+    finally
+    {
+        firstConnection.Cancel();
+        secondConnection.Cancel();
+        model.Dispose();
+    }
+    return;
+}
+
+if (args.Contains("--frequency-arbitration-ui-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+    using var connection = new CancellationTokenSource();
+    var writes = new ConcurrentQueue<int>();
+    type.GetField("_setAndReadFrequency", PrivateInstance)!.SetValue(model,
+        new Func<int, int, int>((_, frequency) => { writes.Enqueue(frequency); return frequency; }));
+    type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
+    var radioState = type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
+    var beginConfirmations = radioState.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!;
+    var confirmTransmit = radioState.GetType().GetMethod("ConfirmTransmitState", PrivateInstance)!;
+    beginConfirmations.Invoke(radioState, new object?[] { connection, null, 0, 14_100_000, 7_000_000, '2', '2' });
+    type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_100_000);
+    type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+    model.IsConnected = true;
+    model.TransmitVfo = 0;
+    model.SdrSpectrumEnabled = true;
+    model.SdrSsbDetectionEnabled = true;
+    var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
+    arbiter.ArbitrationEnabled = true;
+    type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
+    gate.Wait();
+    var held = true;
+    try
+    {
+        var unknown = model.SetFrequencyFromUserAsync(0, 14_150_000);
+        Assert(unknown.IsFaulted, "Unknown confirmed TX did not reject a frequency request.");
+        _ = unknown.Exception;
+        confirmTransmit.Invoke(radioState, new object[] { connection, false });
+        var first = model.SetFrequencyFromUserAsync(0, 14_200_000);
+        var duplicate = model.SetFrequencyFromUserAsync(0, 14_200_000);
+        Assert(duplicate.IsFaulted, "A duplicate GUI request reported success before execution.");
+        _ = duplicate.Exception;
+        var encoder = (Task)type.GetMethod("OnEncoderMotion", PrivateInstance)!
+            .Invoke(model, new object[] { 1, 100 })!;
+        Assert(encoder.IsFaulted, "Encoder preempted the queued GUI request.");
+        _ = encoder.Exception;
+        Assert(!(bool)type.GetMethod("TryTuneSsbDetectionFrequency", PrivateInstance)!
+            .Invoke(model, new object[] { 14_300_000L, '2' })!, "Detector preempted the GUI request.");
+        Assert(!(bool)type.GetMethod("TryTuneSsbDetectionFrequency", PrivateInstance)!
+            .Invoke(model, new object[] { 14_200_000L, '2' })!,
+            "Detector reported success for an unexecuted duplicate target.");
+        var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+        Assert(cat.Diagnostics.GetRecentEvents().Count(e => e.Event == "arbitration.rejected") >= 3,
+            "GUI, encoder and detector rejections were not diagnosed.");
+        gate.Release();
+        held = false;
+        for (var i = 0; i < 300 && !first.IsCompleted; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(first.IsCompletedSuccessfully && writes.SequenceEqual(new[] { 14_200_000 }),
+            "The accepted GUI request did not complete through the command service.");
+        var acquireGate = gate.WaitAsync();
+        for (var i = 0; i < 300 && !acquireGate.IsCompleted; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(acquireGate.IsCompletedSuccessfully, "The CAT gate did not become available.");
+        held = true;
+        var staleTx = model.SetFrequencyFromUserAsync(0, 14_205_000);
+        confirmTransmit.Invoke(radioState, new object[] { connection, true });
+        confirmTransmit.Invoke(radioState, new object[] { connection, false });
+        gate.Release();
+        held = false;
+        for (var i = 0; i < 300 && !staleTx.IsCompleted; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(staleTx.IsFaulted && writes.SequenceEqual(new[] { 14_200_000 }),
+            "A frequency request survived a confirmed TX transition while queued.");
+        _ = staleTx.Exception;
+        confirmTransmit.Invoke(radioState, new object[] { connection, true });
+        var transmitSide = model.SetFrequencyFromUserAsync(0, 14_206_000);
+        Assert(transmitSide.IsFaulted, "The confirmed transmit VFO was tuned during TX.");
+        _ = transmitSide.Exception;
+        var receiveSide = model.SetFrequencyFromUserAsync(1, 7_200_000);
+        for (var i = 0; i < 300 && !receiveSide.IsCompleted; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(receiveSide.IsCompletedSuccessfully && writes.Last() == 7_200_000,
+            "The confirmed non-transmit VFO could not be tuned during TX.");
+        confirmTransmit.Invoke(radioState, new object[] { connection, false });
+        using var writeEntered = new ManualResetEventSlim();
+        using var releaseWrite = new ManualResetEventSlim();
+        using var replacementConnection = new CancellationTokenSource();
+        type.GetField("_setAndReadFrequency", PrivateInstance)!.SetValue(model,
+            new Func<int, int, int>((_, frequency) =>
+            {
+                writeEntered.Set();
+                if (!releaseWrite.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Test write was not released.");
+                return frequency;
+            }));
+        var interrupted = model.SetFrequencyFromUserAsync(0, 14_210_000);
+        try
+        {
+            for (var i = 0; i < 300 && !writeEntered.IsSet; i++)
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(10);
+            }
+            Assert(writeEntered.IsSet, "The frequency write did not start.");
+            type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, replacementConnection);
+            releaseWrite.Set();
+            for (var i = 0; i < 300 && !interrupted.IsCompleted; i++)
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(10);
+            }
+            Assert(interrupted.IsFaulted && interrupted.Exception!.InnerException!.Message.Contains("connection change")
+                && cat.Diagnostics.GetRecentEvents().Any(e => e.Event == "arbitration.rejected"
+                    && e.Reason!.Contains("connection change")),
+                "A frequency request interrupted by a connection change was not rejected and diagnosed.");
+            _ = interrupted.Exception;
+        }
+        finally
+        {
+            releaseWrite.Set();
+            type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
+        }
+    }
+    finally
+    {
+        if (held) gate.Release();
+        connection.Cancel();
+        model.Dispose();
+    }
+    Console.WriteLine("GUI, encoder and detector arbitration checks passed.");
+    return;
+}
+
+if (args.Contains("--radio-tuning-state-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var stateType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Models.RadioTuningState")!;
+    var state = Activator.CreateInstance(stateType, nonPublic: true)!;
+    var model = CreateIsolatedModel(state);
+    try
+    {
+        var type = typeof(MainViewModel);
+        Assert(ReferenceEquals(type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model), state),
+            "The view model did not use the supplied independent tuning state.");
+        var snapshotProperty = state.GetType().GetProperty("Snapshot", PrivateInstance)!;
+        object Snapshot() => snapshotProperty.GetValue(state)!;
+        object? Value(object snapshot, string name) => snapshot.GetType().GetProperty(name)!.GetValue(snapshot);
+        var initial = Snapshot();
+        Assert(Value(initial, "MainFrequencyHz") is null && Value(initial, "SubFrequencyHz") is null
+            && Value(initial, "MainModeCode") is null && Value(initial, "SubModeCode") is null
+            && Value(initial, "ConfirmedSplit") is null,
+            "The independent tuning state must begin unknown.");
+
+        var updateFrequency = type.GetMethod("UpdateFrequency", PrivateInstance)!;
+        var updateMode = type.GetMethod("UpdateMode", PrivateInstance)!;
+        updateFrequency.Invoke(model, new object[] { 0, 14_074_000 });
+        updateFrequency.Invoke(model, new object[] { 1, 7_100_000 });
+        updateMode.Invoke(model, new object[] { 0, '2', "test" });
+        updateMode.Invoke(model, new object[] { 1, '3', "test" });
+        var current = Snapshot();
+        Assert((int?)Value(current, "MainFrequencyHz") == 14_074_000
+            && (int?)Value(current, "SubFrequencyHz") == 7_100_000
+            && (char?)Value(current, "MainModeCode") == '2'
+            && (char?)Value(current, "SubModeCode") == '3'
+            && model.MainFrequencyHz == 14_074_000 && model.SubModeCode == '3',
+            "Radio updates were not reflected in the shared tuning state and view model.");
+        Assert(Value(initial, "MainFrequencyHz") is null && Value(initial, "MainModeCode") is null,
+            "A previously captured tuning snapshot changed.");
+
+        var notifications = new List<string>();
+        model.PropertyChanging += (_, e) =>
+        {
+            if (e.PropertyName is nameof(MainViewModel.TransmitVfo) or nameof(MainViewModel.IsTransmitting))
+                notifications.Add($"changing:{e.PropertyName}");
+        };
+        model.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(MainViewModel.TransmitVfo) or nameof(MainViewModel.IsTransmitting))
+                notifications.Add($"changed:{e.PropertyName}");
+        };
+        model.TransmitVfo = 1;
+        model.IsTransmitting = true;
+        model.IsConnected = true;
+        var confirmationConnection = new object();
+        var confirmVfo = stateType.GetMethod("ConfirmTransmitVfo", PrivateInstance)!;
+        stateType.GetMethod("BeginRadioConfirmations", PrivateInstance)!
+            .Invoke(state, new object[] { confirmationConnection, true, 1, 14_074_000, 7_100_000, '2', '3' });
+        void ApplyConfirmedSplit(bool split)
+        {
+            stateType.GetMethod("ConfirmSplitForConnection", PrivateInstance)!
+                .Invoke(state, new object[] { confirmationConnection, split });
+            type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { split });
+        }
+        model.TransmitVfo = 1;
+        model.IsTransmitting = true;
+        ApplyConfirmedSplit(true);
+        var operating = Snapshot();
+        Assert((int?)Value(operating, "TransmitVfo") == 1
+            && (bool)Value(operating, "IsTransmitting")!
+            && (bool)Value(operating, "IsSplit")!
+            && (bool)Value(operating, "IsConnected")!
+            && (bool?)Value(operating, "ConfirmedSplit") == true,
+            "Operating state updates were not reflected in the shared snapshot.");
+        Assert((int?)type.GetMethod("GetReceiveVfo", PrivateInstance | BindingFlags.Public)!
+            .Invoke(model, null) == 0, "SPLIT did not distinguish the receive side from CAT FT.");
+        Assert(notifications.SequenceEqual(new[]
+        {
+            "changing:TransmitVfo", "changed:TransmitVfo",
+            "changing:IsTransmitting", "changed:IsTransmitting"
+        }), "Operating state property notifications changed or fired redundantly.");
+
+        var bridge = (IOmniRigRadioBridge)type.GetMethod("CreateOmniRigBridge", PrivateInstance)!
+            .Invoke(model, null)!;
+        var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+            OmniRigRigProfile.FullTransceiver);
+        var mainRig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+            OmniRigRigProfile.MainReceiver);
+        var subRig = new OmniRigComRig(2, new OmniRigCommandArbiter(), bridge,
+            OmniRigRigProfile.SubReceiver);
+        Assert(rig.FreqA == 14_074_000 && rig.FreqB == 7_100_000,
+            "The OmniRig bridge did not read the shared tuning state.");
+        var omniSnapshot = bridge.GetSnapshot();
+        Assert(omniSnapshot.Vfo == OmniRigRigParam.VfoA && omniSnapshot.IsSplit
+            && omniSnapshot.IsTransmitStateKnown && omniSnapshot.IsTransmitting && omniSnapshot.IsConnected
+            && omniSnapshot.Status == OmniRigRigStatus.NotResponding
+            && omniSnapshot.StatusText == "Not responding"
+            && omniSnapshot.Mode == OmniRigRigParam.SsbUpper
+            && rig.GetRxFrequency() == 14_074_000 && rig.GetTxFrequency() == 7_100_000,
+            "The OmniRig bridge did not use the shared operating snapshot.");
+        foreach (var txVfo in new[] { 0, 1 })
+        foreach (var split in new[] { false, true })
+        {
+            model.TransmitVfo = txVfo;
+            confirmVfo.Invoke(state, new object[] { confirmationConnection, txVfo });
+            ApplyConfirmedSplit(split);
+            var rxVfo = split ? 1 - txVfo : txVfo;
+            var routed = bridge.GetSnapshot();
+            Assert(routed.Vfo == (rxVfo == 0 ? OmniRigRigParam.VfoA : OmniRigRigParam.VfoB)
+                && routed.Mode == (rxVfo == 0 ? OmniRigRigParam.SsbUpper : OmniRigRigParam.CwUpper)
+                && mainRig.Mode == OmniRigRigParam.SsbUpper && subRig.Mode == OmniRigRigParam.CwUpper
+                && rig.GetRxFrequency() == (rxVfo == 0 ? 14_074_000 : 7_100_000)
+                && rig.GetTxFrequency() == (txVfo == 0 ? 14_074_000 : 7_100_000),
+                $"Incorrect shared-state RX/TX routing for FT={txVfo}, SPLIT={split}.");
+        }
+        model.TransmitVfo = 1;
+        confirmVfo.Invoke(state, new object[] { confirmationConnection, 1 });
+        ApplyConfirmedSplit(true);
+
+        type.GetMethod("UpdateFrequencyUnconfirmed", PrivateInstance)!
+            .Invoke(model, new object[] { 0, 14_080_000 });
+        type.GetMethod("UpdateModeUnconfirmed", PrivateInstance)!
+            .Invoke(model, new object[] { 0, '3', "test" });
+        var unconfirmed = Snapshot();
+        Assert(model.MainFrequencyHz == 14_080_000 && model.MainModeCode == '3'
+            && (int?)Value(unconfirmed, "ConfirmedMainFrequencyHz") == 14_074_000
+            && (char?)Value(unconfirmed, "ConfirmedMainModeCode") == '2',
+            "An unconfirmed command replaced radio-confirmed state or changed GUI behavior.");
+        Assert(rig.FreqA == 14_074_000 && bridge.GetSnapshot().Mode == OmniRigRigParam.SsbUpper
+            && mainRig.Mode == OmniRigRigParam.SsbUpper,
+            "The OmniRig bridge exposed an unconfirmed GUI update as radio state.");
+        var applyRadio = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
+        var confirmTuning = stateType.GetMethod("ConfirmTuningForConnection", PrivateInstance)!;
+        confirmTuning.Invoke(state, new object?[] { confirmationConnection, 0, 14_081_000, '3' });
+        applyRadio.Invoke(model, new object[] { "FA014081000" });
+        applyRadio.Invoke(model, new object[] { "MD03" });
+        var confirmed = Snapshot();
+        Assert(model.MainFrequencyHz == 14_081_000 && model.MainModeCode == '3'
+            && (int?)Value(confirmed, "ConfirmedMainFrequencyHz") == 14_081_000
+            && (char?)Value(confirmed, "ConfirmedMainModeCode") == '3',
+            "Radio Auto Information did not replace the prior confirmed values.");
+        Assert(rig.FreqA == 14_081_000 && bridge.GetSnapshot().Mode == OmniRigRigParam.CwUpper
+            && mainRig.Mode == OmniRigRigParam.CwUpper,
+            "The OmniRig bridge did not expose radio-confirmed Auto Information.");
+        confirmTuning.Invoke(state, new object?[] { confirmationConnection, 0, 14_075_000, null });
+        updateFrequency.Invoke(model, new object[] { 0, 14_075_000 });
+        Assert(rig.FreqA == 14_075_000, "The OmniRig bridge returned stale tuning data.");
+
+        model.IsConnected = false;
+        type.GetMethod("ClearRadioReadings", PrivateInstance)!.Invoke(model, null);
+        var cleared = Snapshot();
+        Assert(Value(cleared, "MainFrequencyHz") is null && Value(cleared, "SubFrequencyHz") is null
+            && Value(cleared, "MainModeCode") is null && Value(cleared, "SubModeCode") is null
+            && Value(cleared, "ConfirmedMainFrequencyHz") is null && Value(cleared, "ConfirmedSubFrequencyHz") is null
+            && Value(cleared, "ConfirmedMainModeCode") is null && Value(cleared, "ConfirmedSubModeCode") is null
+            && Value(cleared, "ConfirmedSplit") is null && Value(cleared, "ConfirmedIsTransmitting") is null
+            && Value(cleared, "ConfirmedTransmitVfo") is null
+            && Value(cleared, "TransmitVfo") is null && !(bool)Value(cleared, "IsTransmitting")!
+            && !(bool)Value(cleared, "IsConnected")!,
+            "Disconnect did not clear the shared tuning state.");
+        Assert(rig.FreqA == 0 && rig.FreqB == 0,
+            "The OmniRig bridge retained tuning data after the radio state was cleared.");
+        Assert(rig.Vfo == OmniRigRigParam.Unknown && rig.Split == OmniRigRigParam.Unknown
+            && rig.GetRxFrequency() == 0 && rig.GetTxFrequency() == 0
+            && rig.Tx == OmniRigRigParam.Unknown
+            && mainRig.Mode == OmniRigRigParam.Unknown && subRig.Mode == OmniRigRigParam.Unknown,
+            "The OmniRig bridge invented a VFO or SPLIT value after disconnect.");
+        type.GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { true });
+        Assert(Value(Snapshot(), "ConfirmedSplit") is null,
+            "A delayed GUI update revived SPLIT confirmation after disconnect.");
+        type.GetMethod("ClearRadioReadings", PrivateInstance)!.Invoke(model, null);
+
+        var concurrentState = Activator.CreateInstance(stateType, nonPublic: true)!;
+        var mainProperty = stateType.GetProperty("MainFrequencyHz", PrivateInstance)!;
+        var subProperty = stateType.GetProperty("SubFrequencyHz", PrivateInstance)!;
+        using var barrier = new Barrier(3);
+        void WaitForParticipants()
+        {
+            if (!barrier.SignalAndWait(TimeSpan.FromSeconds(10)))
+                throw new TimeoutException("Concurrent tuning-state test timed out.");
+        }
+        Task WriteFrequency(PropertyInfo property) => Task.Run(() =>
+        {
+            for (var i = 1; i <= 200; i++)
+            {
+                WaitForParticipants();
+                property.SetValue(concurrentState, i);
+                WaitForParticipants();
+            }
+        });
+        var mainWriter = WriteFrequency(mainProperty);
+        var subWriter = WriteFrequency(subProperty);
+        for (var i = 1; i <= 200; i++)
+        {
+            mainProperty.SetValue(concurrentState, null);
+            subProperty.SetValue(concurrentState, null);
+            WaitForParticipants();
+            WaitForParticipants();
+            var concurrentSnapshot = snapshotProperty.GetValue(concurrentState)!;
+            Assert((int?)Value(concurrentSnapshot, "MainFrequencyHz") == i
+                && (int?)Value(concurrentSnapshot, "SubFrequencyHz") == i,
+                "Concurrent tuning-state updates lost a value.");
+        }
+        await Task.WhenAll(mainWriter, subWriter);
+
+        var standaloneState = Activator.CreateInstance(stateType, nonPublic: true)!;
+        stateType.GetProperty("MainFrequencyHz", PrivateInstance)!.SetValue(standaloneState, 7_074_000);
+        stateType.GetProperty("MainModeCode", PrivateInstance)!.SetValue(standaloneState, '3');
+        stateType.GetProperty("TransmitVfo", PrivateInstance)!.SetValue(standaloneState, 0);
+        var standaloneConnection = new object();
+        stateType.GetMethod("BeginRadioConfirmations", PrivateInstance)!
+            .Invoke(standaloneState, new object?[] { standaloneConnection, false, 0, 7_074_000, null, '3', null });
+        using var standaloneCat = new CatSerialConnection(new CatDiagnosticsService(
+            Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "diagnostics")));
+        var providerType = type.Assembly.GetType("FTX1Control.Services.OmniRigRadioState")!;
+        var provider = Activator.CreateInstance(providerType, PrivateInstance | BindingFlags.Public, null,
+            new[] { standaloneState, standaloneCat }, null)!;
+        var standaloneSnapshot = (OmniRigRadioSnapshot)providerType.GetMethod("GetSnapshot", PrivateInstance)!
+            .Invoke(provider, null)!;
+        Assert(standaloneSnapshot.MainFrequencyHz == 7_074_000
+            && standaloneSnapshot.Mode == OmniRigRigParam.Unknown
+            && standaloneSnapshot.Vfo == OmniRigRigParam.Unknown && !standaloneSnapshot.IsSplitKnown
+            && standaloneSnapshot.Status == OmniRigRigStatus.NotResponding,
+            "The OmniRig snapshot provider invented an unconfirmed SPLIT or depended on the view model.");
+        stateType.GetMethod("ConfirmSplitForConnection", PrivateInstance)!
+            .Invoke(standaloneState, new object[] { standaloneConnection, false });
+        standaloneSnapshot = (OmniRigRadioSnapshot)providerType.GetMethod("GetSnapshot", PrivateInstance)!
+            .Invoke(provider, null)!;
+        Assert(standaloneSnapshot.Vfo == OmniRigRigParam.VfoA && standaloneSnapshot.IsSplitKnown
+            && standaloneSnapshot.Mode == OmniRigRigParam.CwUpper,
+            "Confirmed simplex routing did not expose the receive mode.");
+        foreach (var (code, expectedMode) in new[]
+        {
+            ('1', OmniRigRigParam.SsbLower), ('2', OmniRigRigParam.SsbUpper),
+            ('3', OmniRigRigParam.CwUpper), ('4', OmniRigRigParam.Fm),
+            ('5', OmniRigRigParam.Am), ('6', OmniRigRigParam.DigitalLower),
+            ('7', OmniRigRigParam.CwLower), ('8', OmniRigRigParam.DigitalLower),
+            ('9', OmniRigRigParam.DigitalUpper), ('A', OmniRigRigParam.Unknown),
+            ('B', OmniRigRigParam.Fm), ('C', OmniRigRigParam.DigitalUpper),
+            ('D', OmniRigRigParam.Am), ('E', OmniRigRigParam.Unknown),
+            ('F', OmniRigRigParam.Unknown), ('H', OmniRigRigParam.Unknown),
+            ('I', OmniRigRigParam.Unknown)
+        })
+        {
+            confirmTuning.Invoke(standaloneState, new object?[] { standaloneConnection, 0, null, code });
+            standaloneSnapshot = (OmniRigRadioSnapshot)providerType.GetMethod("GetSnapshot", PrivateInstance)!
+                .Invoke(provider, null)!;
+            Assert(standaloneSnapshot.Mode == expectedMode, $"Incorrect OmniRig mapping for CAT mode {code}.");
+        }
+        var frames = 0;
+        standaloneCat.CatFrameLogged += _ => Interlocked.Increment(ref frames);
+        for (var i = 0; i < 1000; i++)
+            providerType.GetMethod("GetSnapshot", PrivateInstance)!.Invoke(provider, null);
+        Assert(frames == 0, "Reading OmniRig snapshots generated CAT traffic.");
+    }
+    finally { model.Dispose(); }
+    Console.WriteLine("Shared radio tuning state checks passed.");
+    return;
+}
+
+if (args.Contains("--transmit-confirmation-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    var state = type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
+    var stateType = state.GetType();
+    var begin = stateType.GetMethod("BeginRadioConfirmations", PrivateInstance)!;
+    var confirm = stateType.GetMethod("ConfirmTransmitState", PrivateInstance)!;
+    var confirmVfo = stateType.GetMethod("ConfirmTransmitVfo", PrivateInstance)!;
+    var end = stateType.GetMethod("EndRadioConfirmations", PrivateInstance)!;
+    var connectionProperty = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
+    var session = type.GetField("_radioSession", PrivateInstance)!.GetValue(model)!;
+    var confirmation = session.GetType().GetProperty("Confirmations", PrivateInstance)!.GetValue(session)!;
+    var processFrame = confirmation.GetType().GetMethod("ProcessFrame", PrivateInstance)!;
+    Action<object, object[]> receive = (_, values) =>
+        processFrame.Invoke(confirmation, new[] { connectionProperty.GetValue(model)!, values[0] });
+    using var first = new CancellationTokenSource();
+    using var second = new CancellationTokenSource();
+    try
+    {
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        connectionProperty.SetValue(model, first);
+        begin.Invoke(state, new object?[] { first, false, 0, null, null, null, null });
+        stateType.GetMethod("ConfirmSplitForConnection", PrivateInstance)!.Invoke(state, new object[] { first, false });
+        var bridge = (IOmniRigRadioBridge)type.GetMethod("CreateOmniRigBridge", PrivateInstance)!.Invoke(model, null)!;
+        var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge, OmniRigRigProfile.FullTransceiver);
+        Assert(rig.Tx == OmniRigRigParam.Rx, "The initial confirmed transmit state was not exposed.");
+        receive.Invoke(model, new object[] { "FA014074000" });
+        receive.Invoke(model, new object[] { "FB007100000" });
+        receive.Invoke(model, new object[] { "MD02" });
+        receive.Invoke(model, new object[] { "MD17" });
+        Assert(rig.FreqA == 14_074_000 && rig.FreqB == 7_100_000
+            && bridge.GetSnapshot().MainMode == OmniRigRigParam.SsbUpper
+            && bridge.GetSnapshot().SubMode == OmniRigRigParam.CwLower
+            && model.MainFrequencyHz is null && model.MainModeCode is null,
+            "CAT tuning confirmations did not precede the UI dispatcher.");
+        receive.Invoke(model, new object[] { "FA014075000" });
+        receive.Invoke(model, new object[] { "MD03" });
+        type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "FA014074000" });
+        type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "MD02" });
+        Assert(rig.FreqA == 14_075_000 && bridge.GetSnapshot().MainMode == OmniRigRigParam.CwUpper,
+            "Delayed GUI updates overwrote newer CAT tuning confirmations.");
+        receive.Invoke(model, new object[] { "IF00000003725000+015010402002" });
+        receive.Invoke(model, new object[] { "OI00000007100000+000000200002" });
+        Assert(rig.FreqA == 3_725_000 && rig.FreqB == 7_100_000
+            && bridge.GetSnapshot().MainMode == OmniRigRigParam.Fm
+            && bridge.GetSnapshot().SubMode == OmniRigRigParam.SsbUpper,
+            "IF/OI frames did not atomically confirm frequency and mode.");
+        receive.Invoke(model, new object[] { "FAinvalid" });
+        receive.Invoke(model, new object[] { "MD0Z" });
+        Assert(rig.FreqA == 3_725_000 && bridge.GetSnapshot().MainMode == OmniRigRigParam.Fm,
+            "Invalid CAT frames changed confirmed tuning.");
+        receive.Invoke(model, new object[] { "TX1" });
+        Assert(rig.Tx == OmniRigRigParam.Tx && !model.IsTransmitting,
+            "Confirmed TX was not updated before the UI dispatcher.");
+        receive.Invoke(model, new object[] { "FT1" });
+        Assert(rig.Vfo == OmniRigRigParam.VfoB && model.TransmitVfo == 0,
+            "Confirmed FT was not updated before the UI dispatcher.");
+        receive.Invoke(model, new object[] { "FT9" });
+        Assert(rig.Vfo == OmniRigRigParam.VfoB, "An invalid FT frame changed confirmed routing.");
+        receive.Invoke(model, new object[] { "ST1" });
+        Assert(rig.Split == OmniRigRigParam.SplitOn && !model.IsSplitActive,
+            "Confirmed SPLIT was not updated before the UI dispatcher.");
+        receive.Invoke(model, new object[] { "ST0" });
+        type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "ST1" });
+        Assert(rig.Split == OmniRigRigParam.SplitOff && model.IsSplitActive,
+            "A delayed UI update overwrote a newer SPLIT confirmation.");
+        receive.Invoke(model, new object[] { "RI00000000" });
+        Assert(rig.Tx == OmniRigRigParam.Rx, "A radio RI RX frame did not confirm receive.");
+        receive.Invoke(model, new object[] { "RI00010000" });
+        Assert(rig.Tx == OmniRigRigParam.Tx, "A radio RI TX frame did not confirm transmit.");
+        receive.Invoke(model, new object[] { "TX9" });
+        Assert(rig.Tx == OmniRigRigParam.Tx, "An invalid TX frame changed confirmed state.");
+        receive.Invoke(model, new object[] { "rx" });
+        Assert(rig.Tx == OmniRigRigParam.Rx, "A radio RX event did not confirm receive.");
+        receive.Invoke(model, new object[] { "TX2" });
+        Assert(rig.Tx == OmniRigRigParam.Tx, "A TX2 frame did not confirm transmit.");
+        receive.Invoke(model, new object[] { "RI00090000" });
+        Assert(rig.Tx == OmniRigRigParam.Tx, "An invalid RI frame changed confirmed state.");
+        begin.Invoke(state, new object?[] { second, false, 0, null, null, null, null });
+        connectionProperty.SetValue(model, second);
+        confirm.Invoke(state, new object[] { first, true });
+        confirmVfo.Invoke(state, new object[] { first, 1 });
+        stateType.GetMethod("ConfirmTuningForConnection", PrivateInstance)!
+            .Invoke(state, new object?[] { first, 0, 14_200_000, '1' });
+        stateType.GetMethod("ConfirmSplitForConnection", PrivateInstance)!.Invoke(state, new object[] { first, true });
+        end.Invoke(state, new object[] { first });
+        Assert(rig.Split == OmniRigRigParam.Unknown, "The new connection reused a stale SPLIT confirmation.");
+        Assert(rig.FreqA == 0 && bridge.GetSnapshot().MainMode == OmniRigRigParam.Unknown,
+            "A new connection reused stale tuning confirmations.");
+        receive.Invoke(model, new object[] { "ST0" });
+        Assert(rig.Tx == OmniRigRigParam.Rx && rig.Vfo == OmniRigRigParam.VfoA,
+            "A previous connection changed the current TX or FT confirmation.");
+        receive.Invoke(model, new object[] { "FA014250000" });
+        receive.Invoke(model, new object[] { "MD02" });
+        end.Invoke(state, new object[] { second });
+        receive.Invoke(model, new object[] { "TX" });
+        receive.Invoke(model, new object[] { "FA014260000" });
+        type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "FA014250000" });
+        type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "MD02" });
+        type.GetMethod("ApplyAutoInformation", PrivateInstance)!.Invoke(model, new object[] { "ST1" });
+        Assert(rig.Tx == OmniRigRigParam.Unknown && rig.Vfo == OmniRigRigParam.Unknown,
+            "An ended connection revived confirmed radio state.");
+        Assert(rig.FreqA == 0 && rig.Split == OmniRigRigParam.Unknown
+            && bridge.GetSnapshot().MainMode == OmniRigRigParam.Unknown,
+            "An ended connection retained or revived tuning confirmations.");
+    }
+    finally
+    {
+        connectionProperty.SetValue(model, null);
+        model.Dispose();
+    }
+    Console.WriteLine("Independent transmit confirmation checks passed.");
+    return;
+}
+
+if (args.Contains("--cat-scheduler-only"))
+{
+    using var gate = new SemaphoreSlim(1, 1);
+    using var connection = new CancellationTokenSource();
+    using var diagnostics = new CatDiagnosticsService(Path.Combine(Path.GetTempPath(), "FTX1Control-tests",
+        Guid.NewGuid().ToString("N"), "diagnostics"));
+    var schedulerType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.CatOperationScheduler")!;
+    var timeoutCount = 0;
+    var scheduler = Activator.CreateInstance(schedulerType, PrivateInstance | BindingFlags.Public, null,
+        new object[] { gate, diagnostics, new Action<TimeoutException, CancellationTokenSource>((_, _) => timeoutCount++) },
+        null)!;
+    var serviceType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.RadioCommandService")!;
+    var service = Activator.CreateInstance(serviceType, PrivateInstance | BindingFlags.Public, null,
+        new[] { scheduler }, null)!;
+    var serviceConnection = serviceType.GetProperty("Connection", PrivateInstance)!;
+    serviceConnection.SetValue(service, connection);
+    var run = serviceType.GetMethod("RunAsync", PrivateInstance)!.MakeGenericMethod(typeof(int));
+    var tryRun = serviceType.GetMethod("TryRunAsync", PrivateInstance)!;
+    var waiterCount = schedulerType.GetProperty("WaiterCount", PrivateInstance)!;
+    Task<int> Enqueue(Func<Task<int>> action, CancellationToken token, string source) =>
+        (Task<int>)run.Invoke(service, new object?[] { action, token, null, source })!;
+
+    var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+    var order = new ConcurrentQueue<string>();
+    var first = Enqueue(async () =>
+    {
+        order.Enqueue(diagnostics.CurrentOperationSource!);
+        started.SetResult(true);
+        await release.Task;
+        return 1;
+    }, CancellationToken.None, "client-a");
+    await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    var second = Enqueue(() =>
+    {
+        order.Enqueue(diagnostics.CurrentOperationSource!);
+        return Task.FromResult(2);
+    }, CancellationToken.None, "client-b");
+    Assert((int)waiterCount.GetValue(scheduler)! == 1, "The second operation was not queued.");
+    var skipped = (Task<bool>)tryRun.Invoke(service,
+        new object[] { (Action)(() => throw new InvalidOperationException("Poll must be skipped.")),
+            CancellationToken.None, "poll" })!;
+    Assert(!await skipped, "A poll did not yield to an active command.");
+    using var cancelled = new CancellationTokenSource();
+    var cancelledTask = Enqueue(() => Task.FromResult(3), cancelled.Token, "cancelled");
+    cancelled.Cancel();
+    try { await cancelledTask; throw new InvalidOperationException("Queued cancellation was not propagated."); }
+    catch (OperationCanceledException) { }
+    release.SetResult(true);
+    Assert(await first == 1 && await second == 2 && order.SequenceEqual(new[] { "client-a", "client-b" }),
+        "Serialized commands lost their order or diagnostic sources.");
+    Assert((int)waiterCount.GetValue(scheduler)! == 0 && gate.CurrentCount == 1,
+        "The scheduler did not restore its queue and gate.");
+    var timeout = Enqueue(() => throw new TimeoutException("test"), CancellationToken.None, "timeout");
+    try { await timeout; throw new InvalidOperationException("Timeout was not propagated."); }
+    catch (TimeoutException) { }
+    Assert(timeoutCount == 1 && gate.CurrentCount == 1, "Timeout handling did not restore the gate.");
+    serviceConnection.SetValue(service, null);
+    try
+    {
+        _ = Enqueue(() => Task.FromResult(4), CancellationToken.None, "disconnected");
+        throw new InvalidOperationException("Disconnected commands were accepted.");
+    }
+    catch (TargetInvocationException exception) when (exception.InnerException is InvalidOperationException) { }
+    using var cancelledConnection = new CancellationTokenSource();
+    serviceConnection.SetValue(service, cancelledConnection);
+    cancelledConnection.Cancel();
+    try
+    {
+        await Enqueue(() => Task.FromResult(5), CancellationToken.None, "cancelled-connection");
+        throw new InvalidOperationException("A cancelled connection accepted a command.");
+    }
+    catch (OperationCanceledException) { }
+    serviceConnection.SetValue(service, null);
+    var beginConnection = serviceType.GetMethod("BeginConnection", PrivateInstance)!;
+    var cancelConnection = serviceType.GetMethod("CancelConnection", PrivateInstance)!;
+    var endConnection = serviceType.GetMethod("EndConnection", PrivateInstance)!;
+    var ownedConnection = (CancellationTokenSource)beginConnection.Invoke(service, null)!;
+    var ownedToken = ownedConnection.Token;
+    Assert(ReferenceEquals(serviceConnection.GetValue(service), ownedConnection),
+        "The command service did not own its new connection.");
+    try
+    {
+        beginConnection.Invoke(service, null);
+        throw new InvalidOperationException("A second command connection was accepted.");
+    }
+    catch (TargetInvocationException exception) when (exception.InnerException is InvalidOperationException) { }
+    cancelConnection.Invoke(service, null);
+    Assert(ownedToken.IsCancellationRequested, "Cancelling the command connection did not cancel its token.");
+    endConnection.Invoke(service, null);
+    Assert(serviceConnection.GetValue(service) is null, "The command connection was not cleared.");
+    var reconnected = (CancellationTokenSource)beginConnection.Invoke(service, null)!;
+    Assert(!ReferenceEquals(reconnected, ownedConnection)
+        && !reconnected.IsCancellationRequested
+        && await Enqueue(() => Task.FromResult(6), CancellationToken.None, "reconnected") == 6,
+        "A new command connection did not work independently of the old one.");
+    cancelConnection.Invoke(service, null);
+    endConnection.Invoke(service, null);
+    Console.WriteLine("Independent radio command service and CAT scheduler checks passed.");
+    return;
+}
+
+if (args.Contains("--omnirig-bridge-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    var connectionProperty = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
+    var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+    using var connection = new CancellationTokenSource();
+    var gateHeld = false;
+    try
+    {
+        connectionProperty.SetValue(model, connection);
+        var bridge = (IOmniRigRadioBridge)type.GetMethod("CreateOmniRigBridge", PrivateInstance)!
+            .Invoke(model, null)!;
+        gate.Wait();
+        gateHeld = true;
+        var call = Task.Run(() =>
+        {
+            var previous = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(new QueuedOnlySynchronizationContext());
+            try { return bridge.SetFrequency(OmniRigCommandSource.Rig2, 0, 14_250_000); }
+            finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        });
+        Assert(SpinWait.SpinUntil(() => CatWaiterCount(model) == 1, TimeSpan.FromSeconds(5)),
+            "The OmniRig command did not use the shared CAT gate.");
+        gate.Release();
+        gateHeld = false;
+        Assert(call.Wait(TimeSpan.FromSeconds(5)), "The OmniRig command deadlocked on a synchronization context.");
+        Assert(!call.GetAwaiter().GetResult(), "The bridge accepted a command with no open CAT port.");
+        var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+        Assert(cat.Diagnostics.GetRecentEvents().Any(item => item.Event == "operation.queued"
+                && item.Source == "OmniRig.Rig2.SetFrequency"),
+            "The OmniRig rig identity did not reach the shared CAT command service.");
+    }
+    finally
+    {
+        if (gateHeld) gate.Release();
+        connectionProperty.SetValue(model, null);
+        model.Dispose();
+    }
+    Console.WriteLine("Independent OmniRig command bridge checks passed.");
+    return;
+}
+
+if (args.Contains("--omnirig-settings-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-OmniRig-" + Guid.NewGuid().ToString("N"));
+    var path = Path.Combine(directory, "settings.json");
+    try
+    {
+        var store = new OmniRigSettingsStore(path);
+        Directory.CreateDirectory(directory);
+        File.WriteAllText(path, "{}");
+        var defaults = store.Load();
+        Assert(defaults.Rig1Priority == 30 && defaults.Rig2Priority == 20,
+            "Existing settings without rig priorities did not use the expected defaults.");
+        File.WriteAllText(path, "{\"Mode\":0,\"ArbitrationEnabled\":true}");
+        Assert(!store.Load().ArbitrationEnabled,
+            "A legacy Compatibility configuration did not preserve its unrestricted behavior.");
+        store.Save(store.Load());
+        Assert(!store.Load().ArbitrationEnabled && store.Load().Mode == OmniRigServerMode.Compatibility,
+            "Saving migrated Compatibility settings did not canonicalize the legacy mode.");
+        File.WriteAllText(path, "{\"Mode\":1,\"ArbitrationEnabled\":true}");
+        Assert(store.Load().ArbitrationEnabled,
+            "A legacy Enhanced configuration did not preserve enabled arbitration.");
+        store.Save(store.Load());
+        Assert(store.Load().ArbitrationEnabled && store.Load().Mode == OmniRigServerMode.Enhanced,
+            "Saving migrated Enhanced settings did not canonicalize the legacy mode.");
+        File.WriteAllText(path, "{\"Mode\":1,\"ArbitrationEnabled\":false}");
+        Assert(!store.Load().ArbitrationEnabled,
+            "A disabled legacy arbitration checkbox became enabled during migration.");
+        var settings = new OmniRigSettings(Enabled: true, AutomaticStartup: false, StartMinimized: true,
+            KeepInSystemTray: false, Mode: OmniRigServerMode.Enhanced, ArbitrationEnabled: true,
+            Rig1Profile: OmniRigRigProfile.MainReceiver, Rig2Profile: OmniRigRigProfile.Disabled,
+            RegistrationBackupPath: "preserved", Rig1Priority: 5, Rig2Priority: 70);
+        store.Save(settings);
+        var original = File.ReadAllText(path);
+        var model = CreateIsolatedModel(store);
+        Assert(File.ReadAllText(path) == original, "Loading OmniRig settings must not rewrite them.");
+        Assert(!model.IsOmniRigServerEnabled && !string.IsNullOrEmpty(model.OmniRigSettingsError),
+            "The unfinished server must remain disabled and report the saved enabled setting.");
+        Assert(!model.OmniRigAutomaticStartup && model.StartMinimizedToSystemTray && !model.MinimizeToSystemTray
+            && model.OmniRigArbitrationEnabled
+            && model.OmniRigRig1ProfileIndex == (int)settings.Rig1Profile
+            && model.OmniRigRig2ProfileIndex == (int)settings.Rig2Profile,
+            "Loading OmniRig settings must preserve all configured options.");
+        var arbiter = typeof(MainViewModel).GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
+        Assert((int)arbiter.GetType().GetField("_rig1Priority", PrivateInstance)!.GetValue(arbiter)! == 5
+            && (int)arbiter.GetType().GetField("_rig2Priority", PrivateInstance)!.GetValue(arbiter)! == 70,
+            "Configured rig priorities were not applied to the arbiter.");
+        model.StartMinimizedToSystemTray = false;
+        var saved = store.Load();
+        Assert(!saved.Enabled && !saved.StartMinimized && saved.RegistrationBackupPath == "preserved"
+            && saved.Rig1Priority == 5 && saved.Rig2Priority == 70,
+            "An explicit settings change must save the disabled server and preserve unrelated settings.");
+        Console.WriteLine("OmniRig settings initialization checks passed.");
+    }
+    finally
+    {
+        if (File.Exists(path)) File.Delete(path);
+        if (Directory.Exists(directory)) Directory.Delete(directory);
+    }
+    return;
+}
+
 static object CreateOsdContent(Type assemblyType, string functionName, string value, string unit, long sequence,
     bool isTuning = false, int? frequencyHz = null, char? modeCode = null, bool refreshOnly = false,
     object? filters = null, bool isFilterOverride = false, string? activeFilterParameter = null,
@@ -1477,9 +2830,9 @@ if (args.Contains("--ssb-detections-only"))
     var tuningModel = CreateIsolatedModel();
     try
     {
-        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!
             .SetValue(tuningModel, 14_100_000);
-        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!
+        typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!
             .SetValue(tuningModel, '2');
         tuningModel.TransmitVfo = 0;
         tuningModel.SdrSpectrumEnabled = true;
@@ -2439,8 +3792,8 @@ if (args.Contains("--pin-osd-only"))
     var store = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!, path)!;
     var model = CreateModelWithStores(null, store);
     var type = typeof(MainViewModel);
-    var frequency = type.GetField("_mainFrequencyHz", PrivateInstance)!;
-    var mode = type.GetField("_mainModeCode", PrivateInstance)!;
+    var frequency = type.GetProperty("_mainFrequencyHz", PrivateInstance)!;
+    var mode = type.GetProperty("_mainModeCode", PrivateInstance)!;
     var pinType = assembly.GetType("FTX1Control.Views.PinFrequencyOsdWindow")!;
     var assignment = model.PinOsdShortcutAssignment;
     var cancelAssignment = model.CancelFramesShortcutAssignment;
@@ -2621,8 +3974,8 @@ if (args.Contains("--pin-osd-only"))
             "A duplicate was not updated and selected through the existing pin path.");
 
         model.TransmitVfo = 1;
-        type.GetField("_subFrequencyHz", PrivateInstance)!.SetValue(model, 7_074_000);
-        type.GetField("_subModeCode", PrivateInstance)!.SetValue(model, '2');
+        type.GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, 7_074_000);
+        type.GetProperty("_subModeCode", PrivateInstance)!.SetValue(model, '2');
         var sub = (Window)Activator.CreateInstance(pinType, BindingFlags.Instance | BindingFlags.NonPublic,
             null, new object[] { model }, null)!;
         sub.Show();
@@ -4028,7 +5381,7 @@ if (args.Contains("--clar-only"))
     var type = typeof(MainViewModel);
     using var cancellation = new CancellationTokenSource();
     var writes = new ConcurrentQueue<(int Side, int Kind, int Value)>();
-    type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+    type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
     type.GetField("_setClarifier", PrivateInstance)!.SetValue(model,
         (Action<int, int, int>)((side, kind, value) => writes.Enqueue((side, kind, value))));
     var apply = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
@@ -4139,11 +5492,11 @@ if (args.Contains("--clar-only"))
                 "CLAR used the tuning divider.");
         Assert((int)divider.Invoke(model, new object?[] { 1, normalAction, null })! == 0,
             "Tuning stopped using its own divider.");
-        var mainFrequency = type.GetField("_mainFrequencyHz", PrivateInstance)!;
-        var subFrequency = type.GetField("_subFrequencyHz", PrivateInstance)!;
+        var mainFrequency = type.GetProperty("_mainFrequencyHz", PrivateInstance)!;
+        var subFrequency = type.GetProperty("_subFrequencyHz", PrivateInstance)!;
         mainFrequency.SetValue(model, 3_725_000);
         subFrequency.SetValue(model, 7_100_000);
-        type.GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '4');
+        type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '4');
         Receive("IF00000003725000+015010402002");
         Receive("CF001+0150");
         Assert((int?)mainFrequency.GetValue(model) == 3_725_000 && (int?)subFrequency.GetValue(model) == 7_100_000
@@ -4167,7 +5520,7 @@ if (args.Contains("--amc-mic-eq-only"))
     var type = typeof(MainViewModel);
     using var cancellation = new CancellationTokenSource();
     var writes = new ConcurrentQueue<string>();
-    type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+    type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
     type.GetField("_setAmcLevel", PrivateInstance)!.SetValue(model, (Action<int>)(value => writes.Enqueue($"AO{value:D3};")));
     type.GetField("_setMicrophoneEqualizerEnabled", PrivateInstance)!.SetValue(model, (Action<bool>)(value => writes.Enqueue(value ? "PR11;" : "PR10;")));
     var apply = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
@@ -4308,8 +5661,8 @@ if (args.Contains("--dsp-only"))
     var writes = new ConcurrentQueue<string>();
     var agcReads = new ConcurrentQueue<int>();
     var dnfPollReads = new ConcurrentQueue<int>();
-    type.GetField("_subModeCode", PrivateInstance)!.SetValue(model, 'H');
-    type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+    type.GetProperty("_subModeCode", PrivateInstance)!.SetValue(model, 'H');
+    type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
     type.GetField("_readDigitalNotchEnabled", PrivateInstance)!.SetValue(model, (Func<int, bool>)(vfo =>
     {
         dnfPollReads.Enqueue(vfo);
@@ -4650,8 +6003,8 @@ if (args.Contains("--filter-timing-only"))
 
     try
     {
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
-        type.GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+        type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
         model.IsConnected = true;
         model.TransmitVfo = 0;
         type.GetField("_setManualNotchFrequency", PrivateInstance)!.SetValue(model,
@@ -4757,8 +6110,8 @@ if (args.Contains("--filter-toggle-only"))
     var setOverride = type.GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
     try
     {
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
-        type.GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+        type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
         model.IsConnected = true;
         model.TransmitVfo = 0;
         filterStateField.SetValue(model,
@@ -4889,7 +6242,7 @@ if (args.Contains("--cat-polling-only"))
     var model = CreateIsolatedModel();
     var type = typeof(MainViewModel);
     var cancellation = new CancellationTokenSource();
-    var operationsCancellation = type.GetField("_catOperationsCancellation", PrivateInstance)!;
+    var operationsCancellation = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
     var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
     var tryRun = type.GetMethod("TryRunCatAsync", PrivateInstance)!;
     var writes = 0;
@@ -5395,7 +6748,7 @@ if (args.Contains("--encoder-osd-only"))
     var model = CreateModelWithStores(null, store);
     var input = typeof(MainViewModel).GetMethod("OnEncoderInput", PrivateInstance)!;
     var overrideField = typeof(MainViewModel).GetField("_encoderOverrideFunction", PrivateInstance)!;
-    var mainFrequencyField = typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!;
+    var mainFrequencyField = typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!;
     var usedEvent = typeof(MainViewModel).GetEvent("EncoderFunctionUsed", PrivateInstance)!;
     var functionChangedEvent = typeof(MainViewModel).GetEvent("EncoderFunctionChanged", PrivateInstance)!;
     var names = new List<string>();
@@ -5447,7 +6800,7 @@ if (args.Contains("--encoder-osd-only"))
         Turn(control: true, alt: true);
         Assert(names[^1] == "Fine tuning" && values[^1] == "14.074 000" && units[^1] == "MHz",
             "Fine tuning did not show the current MAIN frequency.");
-        typeof(MainViewModel).GetField("_subFrequencyHz", PrivateInstance)!.SetValue(model, 145500000);
+        typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, 145500000);
         model.TransmitVfo = 1;
         Turn(control: true, alt: true);
         Assert(values[^1] == "145.500 000" && units[^1] == "MHz",
@@ -5531,9 +6884,10 @@ if (args.Contains("--encoder-osd-only"))
         Assert(FullOsdCount() == frequencyEventCount,
             "The initial frequency read after connection displayed the tuning OSD.");
         var frequencyChangeType = typeof(MainViewModel).GetNestedType("FrequencyChange", PrivateInstance)!;
+        var commandOriginType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Models.RadioCommandOrigin")!;
         var encoderChange = Activator.CreateInstance(frequencyChangeType,
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
-            new object?[] { 0, 14_081_000, null, true, 0L, null, null }, null)!;
+            new object?[] { 0, 14_081_000, null, true, Enum.Parse(commandOriginType, "Encoder"), 0L, null, null, null, null }, null)!;
         typeof(MainViewModel).GetField("_activeFrequencyChange", PrivateInstance)!.SetValue(model, encoderChange);
         applyAutoInformation.Invoke(model, new object[] { "FA014081000" });
         Assert(FullOsdCount() == frequencyEventCount && refreshOnlyContent[^1],
@@ -5611,8 +6965,8 @@ if (args.Contains("--encoder-osd-only"))
                 $"The active OSD function did not update to '{expected}' without encoder rotation.");
         }
         var cancellation = new CancellationTokenSource();
-        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
-        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+        typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
         var filterStateField = typeof(MainViewModel).GetField("_mainFilterState", PrivateInstance)!;
         var getFunctions = typeof(MainViewModel).GetMethod("GetEncoderFunctionsFromApi", PrivateInstance)!;
         var unsynchronizedWidth = ((IEnumerable<object>)getFunctions.Invoke(model, null)!)
@@ -5719,8 +7073,7 @@ if (args.Contains("--encoder-osd-only"))
                     && !apiState.RootElement.GetProperty("contourEnabled").GetBoolean(),
                     "The dynamic API did not expose disabled NOTCH and CONTOUR as OFF.");
             }
-            Assert((int)typeof(MainViewModel).GetField("_catOperationWaiterCount", PrivateInstance)!
-                .GetValue(model)! <= 1,
+            Assert(CatWaiterCount(model) <= 1,
                 "Rapid filter turns queued multiple CAT operations instead of coalescing to the latest state.");
 
             typeof(MainViewModel).GetField("_encoderOverrideDeadlineTimestamp", PrivateInstance)!.SetValue(model, 1L);
@@ -5851,9 +7204,9 @@ if (args.Contains("--meter-diagnostics-only"))
         Frame("RM4001000");
         Frame("RX");
         using var oldConnection = new CancellationTokenSource();
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, oldConnection);
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, oldConnection);
         receive("RM4128000");
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, null);
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, null);
         Dispatcher.UIThread.RunJobs();
         var events = cat.Diagnostics.GetRecentEvents().Where(e => e.Event.StartsWith("meter.", StringComparison.Ordinal)).ToArray();
         Assert(events.Any(e => e.Event == "meter.applied" && e.Frame == "RM5097000;" && e.Reason!.Contains("state=TX code=5 value=97")
@@ -5926,7 +7279,7 @@ if (args.Contains("--transmit-meter-poll-only"))
     var requests = new ConcurrentQueue<int>();
     var requestTimes = new ConcurrentQueue<long>();
     var block = 0;
-    type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
+    type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
     type.GetField("_requestTransmitMeterReading", PrivateInstance)!.SetValue(model, (Action<int, CancellationToken>)((code, token) =>
     {
         requests.Enqueue(code);
@@ -6499,7 +7852,7 @@ if (args.Contains("--encoder-osd-resize-only"))
             "The pinned frequency OSD grew beyond the available screen width.");
         sequenceField.SetValue(model, sequence);
 
-        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
         typeof(MainViewModel).GetField("_mainFilterState", PrivateInstance)!.SetValue(model,
             new ReceiverFilterCatState(20, 200, false, 1950, true, 2500, -15m, 7));
         result = activate.Invoke(model, new object[] { "filter.width" })!;
@@ -6608,10 +7961,10 @@ if (args.Contains("--encoder-osd-lifecycle-only"))
         model.IsConnected = true;
         model.TransmitVfo = 0;
         model.TransmitOsdEnabled = false;
-        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_074_000);
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_074_000);
         typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
         typeof(MainViewModel).GetField("_sdrViewWidthHz", PrivateInstance)!.SetValue(model, 10_000);
-        typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, false);
+        typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!.SetValue(model, false);
         Show(Content(1, refresh: true));
         Assert(shows == 0 && !window.IsVisible && !timer.IsEnabled,
             "RefreshOnly opened a hidden OSD.");
@@ -6801,9 +8154,9 @@ if (args.Contains("--encoder-osd-race-only"))
         model.TuningSpectrumEnabled = true;
         model.IsConnected = true;
         model.TransmitVfo = 0;
-        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_070_000);
-        typeof(MainViewModel).GetField("_subFrequencyHz", PrivateInstance)!.SetValue(model, 14_072_000);
-        typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, true);
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_070_000);
+        typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, 14_072_000);
+        typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!.SetValue(model, true);
         typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
         var sdr = serviceType.GetField("_sdr", PrivateInstance)!.GetValue(service)!;
         var sdrType = sdr.GetType();
@@ -6875,7 +8228,7 @@ if (args.Contains("--encoder-osd-race-only"))
         Assert((double)viewportField.GetValue(rfControl)! == 14_076_000,
             "A tuning refresh did not update the RF viewport to match the header.");
         typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, false);
-        typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, false);
+        typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!.SetValue(model, false);
         model.IsConnected = false;
         serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
 
@@ -7019,8 +8372,8 @@ if (args.Contains("--encoder-osd-rf-coverage-only"))
     model.IsConnected = true;
     model.TransmitVfo = 0;
     model.TuningOsdDurationSeconds = 60;
-    typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_074_000);
-    typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, false);
+    typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_074_000);
+    typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!.SetValue(model, false);
     typeof(MainViewModel).GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
     typeof(MainViewModel).GetField("_sdrUdpPort", PrivateInstance)!.SetValue(model, port);
     typeof(MainViewModel).GetField("_sdrDataTimeoutMilliseconds", PrivateInstance)!.SetValue(model, 5000);
@@ -7532,8 +8885,8 @@ if (args.Contains("--encoder-osd-native-only"))
         model.IsConnected = true;
         model.TransmitVfo = 0;
         model.TuningOsdDurationSeconds = 60;
-        var currentModeField = typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!;
-        var currentFrequencyField = typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!;
+        var currentModeField = typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!;
+        var currentFrequencyField = typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!;
         var currentFilterStateField = typeof(MainViewModel).GetField("_mainFilterState", PrivateInstance)!;
         var overrideFunctionField = typeof(MainViewModel).GetField("_encoderOverrideFunction", PrivateInstance)!;
         var publishOverrideEnded = typeof(MainViewModel).GetMethod("PublishFilterOverrideEnded", PrivateInstance)!;
@@ -8293,7 +9646,7 @@ if (args.Contains("--proc-only"))
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
     var model = CreateIsolatedModel();
     var type = typeof(MainViewModel);
-    var connectionField = type.GetField("_catOperationsCancellation", PrivateInstance)!;
+    var connectionField = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
     var cancellation = new CancellationTokenSource();
     var writes = new ConcurrentQueue<int>();
     var apply = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
@@ -8531,7 +9884,7 @@ if (args.Contains("--vfo-swap-ai-only"))
     {
         var model = CreateIsolatedModel();
         using var connection = new CancellationTokenSource();
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
         var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
         var receive = (Action<string>)Delegate.CreateDelegate(typeof(Action<string>), model,
             type.GetMethod("OnAutoInformationReceived", PrivateInstance)!);
@@ -8546,8 +9899,8 @@ if (args.Contains("--vfo-swap-ai-only"))
         var subPin = new PinnedFrequencyViewModel(sub, 'H', "C4FM-DN", () => { }, _ => { });
         model.MainPinnedFrequencies.Add(mainPin);
         model.SubPinnedFrequencies.Add(subPin);
-        type.GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, main);
-        type.GetField("_subFrequencyHz", PrivateInstance)!.SetValue(model, sub);
+        type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, main);
+        type.GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, sub);
         type.GetMethod("SetAudioGainFromRadio", PrivateInstance)!.Invoke(model, new object[] { 0, 50 });
         type.GetMethod("SetAudioGainFromRadio", PrivateInstance)!.Invoke(model, new object[] { 1, 125 });
         type.GetField("_swapMainSub", PrivateInstance)!.SetValue(model, (Action)(() =>
@@ -8582,7 +9935,7 @@ if (args.Contains("--vfo-swap-ai-only"))
                 {
                     receive("MD03");
                     Dispatcher.UIThread.RunJobs();
-                    Assert((char?)type.GetField("_mainModeCode", PrivateInstance)!.GetValue(model) == '3'
+                    Assert((char?)type.GetProperty("_mainModeCode", PrivateInstance)!.GetValue(model) == '3'
                         && sends == 0, "A queued swap suppressed unrelated VFO updates.");
                 }
                 finally
@@ -8607,10 +9960,10 @@ if (args.Contains("--vfo-swap-ai-only"))
             {
                 Assert(success && (bool?)outcome.GetType().GetProperty("MainSubSwapped")!.GetValue(outcome) == true,
                     "Valid IF/OI Auto Information did not confirm the swap.");
-                Assert((int?)type.GetField("_mainFrequencyHz", PrivateInstance)!.GetValue(model) == sub
-                    && (int?)type.GetField("_subFrequencyHz", PrivateInstance)!.GetValue(model) == main
-                    && (char?)type.GetField("_mainModeCode", PrivateInstance)!.GetValue(model) == 'H'
-                    && (char?)type.GetField("_subModeCode", PrivateInstance)!.GetValue(model) == '2',
+                Assert((int?)type.GetProperty("_mainFrequencyHz", PrivateInstance)!.GetValue(model) == sub
+                    && (int?)type.GetProperty("_subFrequencyHz", PrivateInstance)!.GetValue(model) == main
+                    && (char?)type.GetProperty("_mainModeCode", PrivateInstance)!.GetValue(model) == 'H'
+                    && (char?)type.GetProperty("_subModeCode", PrivateInstance)!.GetValue(model) == '2',
                     "The confirmed swap did not apply the radio-reported frequencies and modes.");
                 Assert(model.MainPinnedFrequencies.Single().FrequencyHz == subPin.FrequencyHz
                     && model.MainPinnedFrequencies.Single().ModeCode == subPin.ModeCode
@@ -8624,7 +9977,7 @@ if (args.Contains("--vfo-swap-ai-only"))
             {
                 Assert(!success && error == "confirmation_timeout"
                     && model.CanDismissStatusError, "Missing OI confirmation was not reported.");
-                Assert((int?)type.GetField("_mainFrequencyHz", PrivateInstance)!.GetValue(model) == sub,
+                Assert((int?)type.GetProperty("_mainFrequencyHz", PrivateInstance)!.GetValue(model) == sub,
                     "The timeout discarded received VFO state.");
             }
             else
@@ -8634,7 +9987,7 @@ if (args.Contains("--vfo-swap-ai-only"))
                 "Swap cleanup left Auto Information suppressed.");
             receive("FB007100000");
             Dispatcher.UIThread.RunJobs();
-            Assert((int?)type.GetField("_subFrequencyHz", PrivateInstance)!.GetValue(model) == 7_100_000,
+            Assert((int?)type.GetProperty("_subFrequencyHz", PrivateInstance)!.GetValue(model) == 7_100_000,
                 "VFO Auto Information was still suppressed after the swap.");
         }
         finally
@@ -8657,7 +10010,7 @@ if (args.Contains("--split-auto-only"))
     window.DataContext = model;
     var indicator = window.FindControl<TextBlock>("SplitIndicator")!;
     var type = typeof(MainViewModel);
-    var connectionField = type.GetField("_catOperationsCancellation", PrivateInstance)!;
+    var connectionField = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
     var connection = new CancellationTokenSource();
     connectionField.SetValue(model, connection);
     var controller = type.GetField("_radioApiController", PrivateInstance)!.GetValue(model)!;
@@ -8792,7 +10145,7 @@ if (args.Contains("--pinned-override-only"))
     }
     try
     {
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
         type.GetField("_setAndReadFrequencyAndMode", PrivateInstance)!.SetValue(model,
             new Func<int, int, char, int>((vfo, frequency, mode) =>
             {
@@ -9077,7 +10430,7 @@ if (args.Contains("--radio-api-values-only"))
             Assert(nb.GetProperty("available").GetBoolean(), "NB at a known level was unavailable.");
         }
         var writes = new ConcurrentQueue<(int Vfo, int Level)>();
-        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+        typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
             .SetValue(model, new CancellationTokenSource());
         typeof(MainViewModel).GetField("_setAudioGain", PrivateInstance)!
             .SetValue(model, new Action<int, int>((vfo, level) => writes.Enqueue((vfo, level))));
@@ -9112,7 +10465,7 @@ if (args.Contains("--radio-api-values-only"))
             "An unchanged CAT observation did not supersede stale reads or caused a duplicate publication.");
         var semaphore = (SemaphoreSlim)typeof(MainViewModel).GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
         var connectionCancellation = (CancellationTokenSource)typeof(MainViewModel)
-            .GetField("_catOperationsCancellation", PrivateInstance)!.GetValue(model)!;
+            .GetProperty("_catOperationsCancellation", PrivateInstance)!.GetValue(model)!;
         semaphore.Wait();
         try
         {
@@ -9554,11 +10907,11 @@ if (args.Contains("--encoder-modifiers-only"))
             refresh.Invoke(volumeModel, new object[] { new Func<int, bool>(pressed.Contains) });
         try
         {
-            typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+            typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
                 .SetValue(volumeModel, new CancellationTokenSource());
             volumeModel.IsConnected = true;
             volumeModel.TransmitVfo = 0;
-            typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(volumeModel, 7_100_000);
+            typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(volumeModel, 7_100_000);
             var setOverride = typeof(MainViewModel).GetMethod("SetEncoderOverrideFromApi", PrivateInstance)!;
             var clearOverride = typeof(MainViewModel).GetMethod("ClearEncoderOverrideFromApi", PrivateInstance)!;
             var overrideOutcome = setOverride.Invoke(volumeModel, new object[] { "sub.volume" })!;
@@ -10321,9 +11674,9 @@ if (args.Contains("--ssb-seek-osd-only"))
         model.TransmitVfo = 0;
         type.GetField("_sdrSpectrumEnabled", PrivateInstance)!.SetValue(model, true);
         type.GetField("_sdrSsbDetectionEnabled", PrivateInstance)!.SetValue(model, true);
-        type.GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
-        type.GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
+        type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+        type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
         type.GetField("_setEncoderFrequency", PrivateInstance)!.SetValue(model, new Action<int, int>((_, frequency) =>
         {
             writes.Enqueue(frequency);
@@ -10436,9 +11789,9 @@ if (args.Contains("--ssb-seek-divider-only"))
         model.TransmitVfo = 0;
         model.SdrSpectrumEnabled = true;
         model.SdrSsbDetectionEnabled = true;
-        type.GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
-        type.GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
+        type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+        type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
         var assignment = model.EncoderModifierAssignments[5];
         var modifiersType = type.Assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
         typeof(EncoderModifierAssignmentViewModel).GetMethod("UpdateCandidate", PrivateInstance)!
@@ -10550,8 +11903,8 @@ if (args.Contains("--encoder-raw-only"))
     {
         model.IsConnected = true;
         model.TransmitVfo = 0;
-        type.GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
-        type.GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
+        type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, new CancellationTokenSource());
         catGate.Wait();
         model.EncoderResolutionDivider = 4;
         model.TuningEncoderDivider = 4;
@@ -10909,8 +12262,8 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
         var requestedFrequency = typeof(MainViewModel).GetMethod("GetRequestedFrequency", PrivateInstance)!;
         var dividerSemaphore = (SemaphoreSlim)typeof(MainViewModel).GetField("_catOperation", PrivateInstance)!
             .GetValue(dividerModel)!;
-        var frequencyField = typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!;
-        var operationsCancellationField = typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!;
+        var frequencyField = typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!;
+        var operationsCancellationField = typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!;
         var activeOverrideField = typeof(MainViewModel).GetField("_encoderOverrideFunction", PrivateInstance)!;
         var deadlineField = typeof(MainViewModel).GetField("_encoderOverrideDeadlineTimestamp", PrivateInstance)!;
         var overrideGenerationField = typeof(MainViewModel).GetField("_encoderOverrideGeneration", PrivateInstance)!;
@@ -11107,7 +12460,7 @@ if (args.Contains("--encoder-settings-only") || args.Contains("--encoder-divider
                 Assert(ApplyOverridePulses(1, function) == 0, "No partial filter step was accumulated.");
             }
 
-            typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(dividerModel, '2');
+            typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(dividerModel, '2');
             typeof(MainViewModel).GetField("_mainFilterState", PrivateInstance)!.SetValue(dividerModel,
                 new ReceiverFilterCatState(1, 0, true, 1950, true, 2450));
             var dialActionField = typeof(MainViewModel).GetField("_encoderDialAction", PrivateInstance)!;
@@ -11621,9 +12974,9 @@ if (args.Contains("--encoder-only"))
     }
     try
     {
-        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
-        typeof(MainViewModel).GetField("_subFrequencyHz", PrivateInstance)!.SetValue(model, 145_500_000);
-        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+        typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, 145_500_000);
+        typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, cancellation);
         Move(model, 1, true);
         Assert(!(bool)running.GetValue(model)!, "Disconnected radio accepted encoder motion.");
         model.IsConnected = true;
@@ -11636,7 +12989,7 @@ if (args.Contains("--encoder-only"))
         Move(model, 1, true);
         Assert(!(bool)running.GetValue(model)!, "Encoder tuned a memory-mode VFO.");
         typeof(MainViewModel).GetField("_mainIsMemoryMode", PrivateInstance)!.SetValue(model, false);
-        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(model, 'C');
+        typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, 'C');
         model.NoiseBlankerLevel = 1;
         Move(model, 1, true);
         Assert(model.IsMainVfoWarning && !(bool)running.GetValue(model)!,
@@ -11646,10 +12999,10 @@ if (args.Contains("--encoder-only"))
         model.DisableEncoderTuningForDataU = true;
         Assert(!(bool)canTuneEncoderVfo.Invoke(model, new object[] { 0 })!,
             "The DATA-U setting did not disable frequency changes through the encoder.");
-        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
         Assert((bool)canTuneEncoderVfo.Invoke(model, new object[] { 0 })!,
             "The DATA-U setting disabled encoder tuning in a non-DATA-U mode.");
-        typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!.SetValue(model, 'C');
+        typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, 'C');
         model.DisableEncoderTuningForDataU = false;
         Assert((bool)canTuneEncoderVfo.Invoke(model, new object[] { 0 })!,
             "Unchecking the DATA-U setting did not restore encoder tuning.");
@@ -11673,12 +13026,12 @@ if (args.Contains("--encoder-only"))
             Assert((int?)content.GetType().GetProperty("FrequencyHz")!.GetValue(content) == 7_101_000,
                 "The RF viewport frequency did not match the queued frequency shown in the tuning header.");
         }
-        typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, true);
+        typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!.SetValue(model, true);
         var splitContent = makeContent.Invoke(model, new object?[]
             { Enum.Parse(actionType, "Fine"), null, -1, null, 2L, false })!;
         Assert((int?)splitContent.GetType().GetProperty("FrequencyHz")!.GetValue(splitContent) == 7_101_000,
             "The tuning header and RF viewport did not use the same VFO in SPLIT mode.");
-        typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!.SetValue(model, false);
+        typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!.SetValue(model, false);
         model.DisableEncoderTuningForDataU = true;
         Assert(Pending(model) is null,
             "Enabling the DATA-U setting did not discard queued encoder tuning.");
@@ -11758,10 +13111,14 @@ if (args.Contains("--encoder-only"))
 
     try
     {
-        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
-            .SetValue(connectedModel, new CancellationTokenSource());
-        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(connectedModel, 7_100_000);
-        typeof(MainViewModel).GetField("_subFrequencyHz", PrivateInstance)!.SetValue(connectedModel, 145_500_000);
+        var encoderConnection = new CancellationTokenSource();
+        typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
+            .SetValue(connectedModel, encoderConnection);
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(connectedModel, 7_100_000);
+        typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(connectedModel, 145_500_000);
+        var encoderState = typeof(MainViewModel).GetField("_radioTuningState", PrivateInstance)!.GetValue(connectedModel)!;
+        encoderState.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!
+            .Invoke(encoderState, new object?[] { encoderConnection, false, 0, 7_100_000, 145_500_000, null, null });
         connectedModel.IsConnected = true;
         connectedModel.TransmitVfo = 0;
         Move(connectedModel, 2);
@@ -11771,12 +13128,20 @@ if (args.Contains("--encoder-only"))
         Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_101_000),
             "A second CAT command was sent before the first readback.");
         var replacedEntry = connectedModel.SetFrequencyFromUserAsync(0, 7_130_000);
+        object PendingOrigin()
+        {
+            var pending = typeof(MainViewModel).GetField("_pendingFrequencyChange", PrivateInstance)!
+                .GetValue(connectedModel)!;
+            return pending.GetType().GetProperty("Origin")!.GetValue(pending)!;
+        }
+        Assert(PendingOrigin().ToString() == "Gui", "A GUI frequency command lost its source.");
         var replacedWheel = connectedModel.AdjustFrequencyDigitAsync(0, 6, 1);
         Assert(replacedEntry.IsCompleted && Pending(connectedModel) == (0, 7_130_001),
             "Manual and wheel tuning did not replace the queued frequency.");
         Move(connectedModel, -1, true);
         Assert(replacedWheel.IsCompleted && writes.Count == 1 && Pending(connectedModel) == (0, 7_130_000),
             "Encoder motion did not replace the queued wheel change.");
+        Assert(PendingOrigin().ToString() == "Encoder", "A coalesced encoder command lost its source.");
         Move(connectedModel, 2, false, true);
         Assert(writes.Count == 1 && Pending(connectedModel) == (0, 7_130_200),
             "Extra-fine motion did not replace the pending frequency while waiting for confirmation.");
@@ -11802,6 +13167,29 @@ if (args.Contains("--encoder-only"))
             "Coalesced encoder motion was not sent.");
         Assert(writes.ToArray().SequenceEqual(new[] { (0, 7_101_000), (0, expectedLatestFrequency) }),
             "The latest queued frequency was not the only frequency sent after readback.");
+        var diagnosticCat = (CatSerialConnection)typeof(MainViewModel).GetField("_cat", PrivateInstance)!
+            .GetValue(connectedModel)!;
+        Assert(diagnosticCat.Diagnostics.GetRecentEvents().Any(item =>
+                item.Event == "operation.queued" && item.Source == "Encoder"),
+            "The CAT scheduler did not receive the encoder command source.");
+        object EncoderSnapshot() => encoderState.GetType().GetProperty("Snapshot", PrivateInstance)!.GetValue(encoderState)!;
+        int? ConfirmedEncoderFrequency()
+        {
+            var snapshot = EncoderSnapshot();
+            return (int?)snapshot.GetType().GetProperty("ConfirmedMainFrequencyHz")!.GetValue(snapshot);
+        }
+        Assert(connectedModel.MainFrequencyHz == expectedLatestFrequency
+            && ConfirmedEncoderFrequency() == 7_100_000,
+            "An encoder write without radio readback was reported as confirmed.");
+        var encoderSession = typeof(MainViewModel).GetField("_radioSession", PrivateInstance)!.GetValue(connectedModel)!;
+        var encoderConfirmation = encoderSession.GetType().GetProperty("Confirmations", PrivateInstance)!
+            .GetValue(encoderSession)!;
+        encoderConfirmation.GetType().GetMethod("ProcessFrame", PrivateInstance)!
+            .Invoke(encoderConfirmation, new object[] { encoderConnection, $"FA{expectedLatestFrequency:D9}" });
+        typeof(MainViewModel).GetMethod("ApplyAutoInformation", PrivateInstance)!
+            .Invoke(connectedModel, new object[] { $"FA{expectedLatestFrequency:D9}" });
+        Assert(ConfirmedEncoderFrequency() == expectedLatestFrequency,
+            "The encoder target was not confirmed by the corresponding radio frame.");
 
         connectedModel.EncoderNormalStepHz = "250";
         connectedModel.EncoderAltStepHz = "25";
@@ -11841,9 +13229,9 @@ if (args.Contains("--encoder-only"))
         encoderInput.Invoke(volumeModel, new object[] { delta * 100, alt, control, shift, other, false });
     try
     {
-        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+        typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
             .SetValue(volumeModel, new CancellationTokenSource());
-        typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!.SetValue(volumeModel, 7_100_000);
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(volumeModel, 7_100_000);
         volumeModel.IsConnected = true;
         volumeModel.TransmitVfo = 0;
         volumeModel.MainVolumeLevel = 100;
@@ -11906,7 +13294,7 @@ if (args.Contains("--encoder-only"))
         var failureModel = (MainViewModel)Activator.CreateInstance(typeof(MainViewModel), PrivateInstance, null, failureArgs, null)!;
         try
         {
-            typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+            typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
                 .SetValue(failureModel, new CancellationTokenSource());
             failureModel.IsConnected = true;
             var first = failureModel.SetFrequencyFromUserAsync(0, 7_100_000);
@@ -12209,7 +13597,7 @@ if (args.Contains("--noise-warning-only") || args.Contains("--detector-buttons-o
     }
     using var simulatedCatCancellation = new CancellationTokenSource();
     simulatedCatCancellation.Cancel();
-    typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+    typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
         .SetValue(model, simulatedCatCancellation);
     var mainFrame = window.FindControl<Border>("MainVfoFrame")!;
     var subFrame = window.FindControl<Border>("SubVfoFrame")!;
@@ -12457,8 +13845,8 @@ if (args.Contains("--cat-status-only"))
     applyFuncUpdate.Invoke(model, new object[] { "IF00000003725000+000000402002" });
     Assert(model.MainVfoModeLabel == "VFO",
         "The IF Auto Information VFO-mode field did not update MAIN.");
-    var mainFrequencyField = typeof(MainViewModel).GetField("_mainFrequencyHz", PrivateInstance)!;
-    var mainModeField = typeof(MainViewModel).GetField("_mainModeCode", PrivateInstance)!;
+    var mainFrequencyField = typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!;
+    var mainModeField = typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!;
     applyFuncUpdate.Invoke(model, new object[] { "MD01" });
     var statusBeforeSplitInformation = model.StatusMessage;
     const string splitVfoInformation = "IF00002003710000+0000001P0002";
@@ -12497,12 +13885,12 @@ if (args.Contains("--cat-status-only"))
         && !splitVfoDescription.Contains("unrecognized CAT frame", StringComparison.Ordinal)
         && !splitVfoDescription.Contains("nierozpoznana ramka CAT", StringComparison.Ordinal),
         "A split-mode IF information frame was still described as unrecognized.");
-    var splitField = typeof(MainViewModel).GetField("_isSplit", PrivateInstance)!;
+    var splitProperty = typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!;
     applyFuncUpdate.Invoke(model, new object[] { "ST1" });
-    Assert((bool)splitField.GetValue(model)!,
+    Assert((bool)splitProperty.GetValue(model)!,
         "An Auto Information ST1 frame did not synchronize the SPLIT state.");
     applyFuncUpdate.Invoke(model, new object[] { "ST0" });
-    Assert(!(bool)splitField.GetValue(model)!,
+    Assert(!(bool)splitProperty.GetValue(model)!,
         "An Auto Information ST0 frame did not synchronize the SPLIT state.");
     var splitStatusDescription = (string)describeCatFrame.Invoke(null, new object[] { "[RX] ST1;" })!;
     Assert(splitStatusDescription.Contains("SPLIT", StringComparison.Ordinal),
@@ -12761,7 +14149,7 @@ static MainViewModel CreateModelWithStores(object? callsignStore, object? encode
 {
     var assembly = typeof(MainViewModel).Assembly;
     var names = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore", "CloseAfterPowerOffSettingsStore" };
-    var args = new object?[15];
+    var args = new object?[17];
     for (var i = 0; i < names.Length; i++)
     {
         var type = assembly.GetType("FTX1Control.Services." + names[i])!;
@@ -12791,6 +14179,13 @@ static MainViewModel CreateModelWithStores(object? callsignStore, object? encode
     args[14] = stores.FirstOrDefault(store => alertStoreType.IsInstanceOfType(store))
         ?? Activator.CreateInstance(alertStoreType,
             Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "alerts.json"))!;
+    var omniRigStoreType = assembly.GetType("FTX1Control.Services.OmniRigSettingsStore")!;
+    args[15] = stores.FirstOrDefault(store => omniRigStoreType.IsInstanceOfType(store))
+        ?? Activator.CreateInstance(omniRigStoreType,
+            Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "omnirig.json"))!;
+    var radioStateType = assembly.GetType("FTX1Control.Models.RadioTuningState")!;
+    args[16] = stores.FirstOrDefault(store => radioStateType.IsInstanceOfType(store))
+        ?? Activator.CreateInstance(radioStateType, nonPublic: true)!;
     return (MainViewModel)Activator.CreateInstance(
         typeof(MainViewModel), PrivateInstance, null, args, null)!;
 }
@@ -13280,13 +14675,13 @@ try
     {
         LanguageService.SetLanguage(0, savePreference: false);
         var connectionCancellation = new CancellationTokenSource();
-        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+        typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
             .SetValue(pendingTimeoutModel, connectionCancellation);
         pendingTimeoutModel.IsConnected = true;
         typeof(MainViewModel).GetMethod("HandleCatTimeout", PrivateInstance)!
             .Invoke(pendingTimeoutModel, new object[] { new TimeoutException("Test timeout"), connectionCancellation });
         Assert(pendingTimeoutModel.IsConnected
-            && ReferenceEquals(typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+            && ReferenceEquals(typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
                 .GetValue(pendingTimeoutModel), connectionCancellation)
             && !connectionCancellation.IsCancellationRequested,
             "A single CAT query timeout disconnected the radio or cancelled the connection.");
@@ -13298,7 +14693,7 @@ try
     var boundedQueueModel = CreateIsolatedModel();
     try
     {
-        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+        typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
             .SetValue(boundedQueueModel, new CancellationTokenSource());
         var semaphore = (SemaphoreSlim)typeof(MainViewModel).GetField("_catOperation", PrivateInstance)!
             .GetValue(boundedQueueModel)!;
@@ -13325,8 +14720,7 @@ try
         try { await queuedOperations[64]; }
         catch (InvalidOperationException) { overflowWasRejected = true; }
         Assert(overflowWasRejected, "The CAT operation queue accepted more than its configured capacity.");
-        Assert((int)typeof(MainViewModel).GetField("_catOperationWaiterCount", PrivateInstance)!
-            .GetValue(boundedQueueModel)! == 0,
+        Assert(CatWaiterCount(boundedQueueModel) == 0,
             "The CAT operation queue count was not restored after reaching capacity.");
     }
     finally
@@ -13347,7 +14741,7 @@ try
     Assert(viewModel.DigitalNoiseReductionLevel == 3 && viewModel.StatusMessage == "Test status"
         && ((ISolidColorBrush)viewModel.StatusMessageBrush).Color == Color.FromRgb(195, 206, 202),
         "An RL1 Auto Information frame was treated as a malformed RL0 DNR frame.");
-    typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+    typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
         .SetValue(viewModel, new CancellationTokenSource());
     viewModel.IsConnected = true;
     Assert(((ISolidColorBrush)viewModel.ConnectionIndicatorBrush).Color == Color.FromRgb(182, 214, 108)
@@ -13383,7 +14777,7 @@ try
 
     LanguageService.SetLanguage(0, savePreference: false);
     typeof(MainViewModel).GetField("_disconnectTask", PrivateInstance)!.SetValue(viewModel, null);
-    typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+    typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
         .SetValue(viewModel, new CancellationTokenSource());
     typeof(MainViewModel).GetField("_confirmationMonitorCancellation", PrivateInstance)!
         .SetValue(viewModel, new CancellationTokenSource());
@@ -13412,7 +14806,7 @@ try
 
     typeof(MainViewModel).GetMethod("SetCatTimeoutMessage", PrivateInstance)!.Invoke(viewModel, new object?[] { null });
     typeof(MainViewModel).GetField("_disconnectTask", PrivateInstance)!.SetValue(viewModel, null);
-    typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+    typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
         .SetValue(viewModel, new CancellationTokenSource());
     viewModel.IsConnected = true;
     using var started = new ManualResetEventSlim();
@@ -13464,7 +14858,7 @@ Console.WriteLine("Connection timeout UI checks passed.");
         Assert(!powerModel.CanPowerOffRadio && !powerModel.PowerOffRadioCommand.CanExecute(null),
             "Power-off should be disabled while a connection transition is in progress.");
         powerModel.IsConnecting = false;
-        typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+        typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
             .SetValue(powerModel, new CancellationTokenSource());
         await powerModel.PowerOffRadioCommand.ExecuteAsync(null);
         Assert(!powerModel.IsConnected && !powerModel.CanPowerOffRadio
@@ -13926,7 +15320,7 @@ try
     var limits = (Dictionary<int, int>)typeof(MainViewModel).GetField("_rfPowerLimits", PrivateInstance)!.GetValue(frequencyModel)!;
     limits[5] = 100;
     limits[6] = 100;
-    typeof(MainViewModel).GetField("_catOperationsCancellation", PrivateInstance)!
+    typeof(MainViewModel).GetProperty("_catOperationsCancellation", PrivateInstance)!
         .SetValue(frequencyModel, new CancellationTokenSource());
     var dspReads = new ConcurrentQueue<string>();
     typeof(MainViewModel).GetField("_readDigitalNotchEnabled", PrivateInstance)!.SetValue(frequencyModel,
@@ -14496,6 +15890,13 @@ sealed class FakeEncoderStream : Stream
         }
         return crc;
     }
+}
+
+sealed class QueuedOnlySynchronizationContext : SynchronizationContext
+{
+    private readonly ConcurrentQueue<(SendOrPostCallback Callback, object? State)> _callbacks = new();
+
+    public override void Post(SendOrPostCallback callback, object? state) => _callbacks.Enqueue((callback, state));
 }
 
 static class OsdNativeChecks

@@ -48,6 +48,8 @@ public partial class MainWindow : Window
     private readonly Cursor _frequencyReadOnlyCursor;
     private bool _isSendingCallSign;
     private bool _isWindowClosed;
+    internal Action? ShutdownStarting { get; set; }
+    internal bool IsolatedProbe { get; set; }
     private bool _apiShutdownStarted;
     private SettingsWindow? _settingsWindow;
 
@@ -110,10 +112,10 @@ public partial class MainWindow : Window
                 }
                 UpdateVolumeFill(MainVolumeTrack, MainVolumeFill, viewModel.MainVolumeLevel);
                 UpdateVolumeFill(SubVolumeTrack, SubVolumeFill, viewModel.SubVolumeLevel);
-                await viewModel.TryConnectOnStartupAsync();
+                if (!IsolatedProbe) await viewModel.TryConnectOnStartupAsync();
             }
         };
-        Closing += (_, _) => SaveWindowPosition();
+        Closing += (_, _) => { if (!IsolatedProbe) SaveWindowPosition(); };
         Closing += async (_, e) =>
         {
             if (_apiShutdownStarted)
@@ -122,6 +124,17 @@ public partial class MainWindow : Window
             }
 
             e.Cancel = true;
+            try
+            {
+                ShutdownStarting?.Invoke();
+            }
+            catch (Exception exception)
+            {
+                Trace.TraceError($"Unable to stop the OmniRig host: {exception}");
+                if (DataContext is MainViewModel failedViewModel)
+                    failedViewModel.ReportOmniRigHostError(exception.Message);
+                return;
+            }
             _apiShutdownStarted = true;
             if (DataContext is MainViewModel viewModel)
             {
@@ -156,6 +169,44 @@ public partial class MainWindow : Window
                 viewModel.Log4OmMessageReceived -= OnLog4OmMessageReceived;
             }
         };
+    }
+
+    internal void ShowInitially(bool startMinimizedToSystemTray)
+    {
+        if (startMinimizedToSystemTray)
+        {
+            ShowInTaskbar = false;
+            WindowState = WindowState.Minimized;
+            Show();
+            Hide();
+            return;
+        }
+
+        ShowInTaskbar = true;
+        Show();
+    }
+
+    internal void RestoreFromSystemTray()
+    {
+        if (_isWindowClosed) return;
+        ShowInTaskbar = true;
+        WindowState = WindowState.Normal;
+        if (!IsVisible) Show();
+        Activate();
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property != WindowStateProperty
+            || change.GetNewValue<WindowState>() != WindowState.Minimized
+            || !IsVisible || !OperatingSystem.IsWindows()
+            || DataContext is not MainViewModel viewModel
+            || !viewModel.MinimizeToSystemTray)
+            return;
+
+        ShowInTaskbar = false;
+        Hide();
     }
 
     private void UpdateClock() => ClockText.Text = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
