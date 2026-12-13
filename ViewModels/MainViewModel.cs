@@ -721,6 +721,9 @@ public partial class MainViewModel : ViewModelBase
     private OmniRigSettings _omniRigSettings = new();
     private readonly OmniRigCommandArbiter _omniRigCommandArbiter = new();
     private readonly SemaphoreSlim _localApiLifecycle = new(1, 1);
+    private readonly LocalApiRetry _localApiRetry = new();
+    private int _localApiRetryGeneration;
+    private long _localApiLastStartWarning;
     private LocalWebSocketServer? _localApiServer;
     private MainViewModelRadioApiController? _radioApiController;
     private string _localApiStatus = "Serwer wyłączony";
@@ -747,6 +750,13 @@ public partial class MainViewModel : ViewModelBase
         OperatingSystem.IsWindows() ? ComPortScanner.Scan() : throw new PlatformNotSupportedException();
     private bool _preferredCatPortPending;
     private bool _autoConnectRadio = true;
+    private bool _autoConnectStarted;
+    private bool _autoConnectSuspended;
+    private CancellationTokenSource? _autoConnectCancellation;
+    private Task? _autoConnectTask;
+    private CancellationTokenSource? _connectCancellation;
+    private TaskCompletionSource<bool>? _connectCompletion;
+    private bool _automaticConnectionAttempt;
     private int _preferredCatPortIndex;
     private string _connectionSettingsError = string.Empty;
     private readonly Queue<string> _catLogLines = new();
@@ -914,7 +924,21 @@ public partial class MainViewModel : ViewModelBase
         set
         {
             if (SetProperty(ref _autoConnectRadio, value))
+            {
                 SaveConnectionPreferences();
+                if (!value)
+                {
+                    StopAutomaticConnection();
+                    if (!IsConnected && !IsConnecting)
+                        ConnectionStatus = "NIEPOŁĄCZONY";
+                }
+                else if (_autoConnectStarted)
+                {
+                    _autoConnectSuspended = false;
+                    StartAutomaticConnection();
+                }
+                ToggleConnectionCommand.NotifyCanExecuteChanged();
+            }
         }
     }
 
@@ -3525,6 +3549,8 @@ public partial class MainViewModel : ViewModelBase
 
     private async Task ReconfigureLocalApiAsync()
     {
+        var generation = Interlocked.Increment(ref _localApiRetryGeneration);
+        _localApiRetry.Cancel();
         await _localApiLifecycle.WaitAsync();
         try
         {
@@ -3558,9 +3584,24 @@ public partial class MainViewModel : ViewModelBase
             {
                 server.ClientCountChanged -= OnLocalApiClientCountChanged;
                 await server.StopAsync();
-                Trace.TraceError($"Unable to start local radio API at {server.Address}: {exception}");
+                if (_localApiLastStartWarning == 0
+                    || Stopwatch.GetElapsedTime(_localApiLastStartWarning) >= TimeSpan.FromSeconds(30))
+                {
+                    Trace.TraceError($"Unable to start local radio API at {server.Address}: {exception}");
+                    _localApiLastStartWarning = Stopwatch.GetTimestamp();
+                }
                 LocalApiStatus = "Błąd serwera";
                 LocalApiSettingsError = $"Nie można uruchomić lokalnego API: {exception.Message}";
+                if (exception is HttpListenerException && !_isDisposed && _localApiSettings.Enabled
+                    && generation == Volatile.Read(ref _localApiRetryGeneration))
+                {
+                    _localApiRetry.Schedule(cancellation => Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!cancellation.IsCancellationRequested && !_isDisposed
+                            && generation == Volatile.Read(ref _localApiRetryGeneration))
+                            _ = ReconfigureLocalApiAsync();
+                    }));
+                }
             }
         }
         finally
@@ -3776,11 +3817,20 @@ public partial class MainViewModel : ViewModelBase
     {
         if (IsConnected)
         {
+            _autoConnectSuspended = true;
+            StopAutomaticConnection();
             await BeginDisconnectAsync(userInitiated: true);
             return;
         }
 
+        _autoConnectSuspended = false;
+        if (SelectedComPort is null && AutoConnectRadio)
+        {
+            await TryConnectOnStartupAsync();
+            return;
+        }
         await ConnectAsync();
+        StartAutomaticConnection();
     }
 
     [RelayCommand(CanExecute = nameof(CanPowerOffRadio))]
@@ -3803,6 +3853,11 @@ public partial class MainViewModel : ViewModelBase
 
     private Task<bool> BeginDisconnectAsync(bool userInitiated = false)
     {
+        if (userInitiated)
+        {
+            _autoConnectSuspended = true;
+            StopAutomaticConnection();
+        }
         if (_disconnectTask is not null)
         {
             return _disconnectTask;
@@ -3871,7 +3926,7 @@ public partial class MainViewModel : ViewModelBase
                     : _catTimeoutMessage is not null
                         ? _catTimeoutMessage
                         : "application disconnect";
-                _cat.Disconnect(disconnectReason);
+                await Task.Run(() => _cat.Disconnect(disconnectReason));
             }
             catch (Exception exception) when (powerOffSent && exception is (IOException or UnauthorizedAccessException
                 or InvalidOperationException or System.ComponentModel.Win32Exception))
@@ -3965,7 +4020,14 @@ public partial class MainViewModel : ViewModelBase
         {
             _cat.Diagnostics.Record("recovery.failed", expectedResponse: "ID0840",
                 reason: "The controlled radio identification query timed out.", critical: true);
-            await Task.Delay(TimeSpan.FromSeconds(5), operationCancellation);
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(5), operationCancellation);
+            }
+            catch (OperationCanceledException) when (operationCancellation.IsCancellationRequested)
+            {
+                return;
+            }
             var snapshot = _cat.GetCommunicationSnapshot();
             var silentSince = snapshot.LastValidMessageUtc == default
                 ? TimeSpan.MaxValue
@@ -3987,6 +4049,7 @@ public partial class MainViewModel : ViewModelBase
                 await BeginDisconnectAsync();
             }
         }
+        catch (OperationCanceledException) when (operationCancellation.IsCancellationRequested) { }
         finally
         {
             _catDiagnosticRunning = false;
@@ -3995,21 +4058,123 @@ public partial class MainViewModel : ViewModelBase
 
     public async Task TryConnectOnStartupAsync()
     {
-        if (!AutoConnectRadio || IsConnected || IsConnecting)
+        _autoConnectStarted = true;
+        if (!AutoConnectRadio || _autoConnectSuspended || IsConnected || IsConnecting || _isDisposed)
         {
             return;
         }
 
-        RefreshInitialComPorts();
+        await RefreshInitialComPortsAsync();
+        if (!AutoConnectRadio || _autoConnectSuspended || _isDisposed || IsConnected || IsConnecting)
+            return;
         if (SelectedComPort is not null)
         {
             await ConnectAsync(retryOnStartup: true);
+        }
+        if (!IsConnected && !_isDisposed && AutoConnectRadio && !_autoConnectSuspended)
+            ConnectionStatus = _hadCatConnection ? "UTRACONO POŁĄCZENIE — OCZEKIWANIE" : "OCZEKIWANIE NA RADIO";
+        StartAutomaticConnection();
+    }
+
+    private void StartAutomaticConnection()
+    {
+        if (!_autoConnectStarted || !AutoConnectRadio || _autoConnectSuspended || _isDisposed
+            || _autoConnectTask is { IsCompleted: false } && _autoConnectCancellation is { IsCancellationRequested: false })
+            return;
+
+        var cancellation = new CancellationTokenSource();
+        _autoConnectCancellation = cancellation;
+        _autoConnectTask = MonitorAutomaticConnectionAsync(cancellation);
+    }
+
+    private void StopAutomaticConnection()
+    {
+        _autoConnectCancellation?.Cancel();
+        if (_automaticConnectionAttempt)
+            _connectCancellation?.Cancel();
+    }
+
+    private async Task MonitorAutomaticConnectionAsync(CancellationTokenSource cancellation)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(3), cancellation.Token);
+                if (_isDisposed || !AutoConnectRadio || _autoConnectSuspended)
+                    break;
+                if (IsConnecting)
+                    continue;
+                if (IsConnected)
+                {
+                    var snapshot = _cat.GetCommunicationSnapshot();
+                    if (!_cat.IsPortOpen)
+                    {
+                        SetCatTimeoutMessage("Utracono połączenie z radiem: port CAT jest niedostępny.");
+                        await BeginDisconnectAsync();
+                    }
+                    else if (snapshot.LastValidMessageUtc != default
+                        && DateTimeOffset.UtcNow - snapshot.LastValidMessageUtc >= TimeSpan.FromSeconds(10))
+                    {
+                        try
+                        {
+                            await RunCatAsync(_cat.VerifyRadioIdentification, cancellation.Token);
+                        }
+                        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { break; }
+                        catch (OperationCanceledException) when (_isDisposed || _isDisconnecting || !IsConnected) { }
+                        catch (Exception exception) when (exception is IOException or TimeoutException
+                            or InvalidOperationException or UnauthorizedAccessException or InvalidDataException
+                            or System.ComponentModel.Win32Exception or UnsupportedRadioException)
+                        {
+                            if ((!_cat.IsPortOpen || exception is UnsupportedRadioException) && IsConnected)
+                            {
+                                SetCatTimeoutMessage($"Utracono połączenie z radiem: {exception.Message}");
+                                await BeginDisconnectAsync();
+                            }
+                        }
+                    }
+                    continue;
+                }
+                await RefreshInitialComPortsAsync();
+                cancellation.Token.ThrowIfCancellationRequested();
+                if (SelectedComPort is not null)
+                    await ConnectAsync(retryOnStartup: true);
+                if (!IsConnected && !IsConnecting)
+                    ConnectionStatus = _hadCatConnection ? "UTRACONO POŁĄCZENIE — OCZEKIWANIE" : "OCZEKIWANIE NA RADIO";
+            }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        finally
+        {
+            if (ReferenceEquals(_autoConnectCancellation, cancellation))
+                _autoConnectCancellation = null;
+            cancellation.Dispose();
         }
     }
 
     private void RefreshInitialComPorts()
     {
         RefreshComPorts(preferConfiguredPort: true);
+    }
+
+    private async Task RefreshInitialComPortsAsync()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            RefreshInitialComPorts();
+            return;
+        }
+        try
+        {
+            var ports = await Task.Run(_scanComPorts);
+            if (!_isDisposed)
+                ApplyScannedComPorts(ports, preferConfiguredPort: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException
+            or PlatformNotSupportedException or System.ComponentModel.Win32Exception)
+        {
+            ReportComPortScanError(exception);
+        }
     }
 
     public void RefreshComPorts() => RefreshComPorts(preferConfiguredPort: false);
@@ -4027,19 +4192,7 @@ public partial class MainViewModel : ViewModelBase
 
         try
         {
-            var scannedPorts = _scanComPorts();
-            AvailableComPorts.Clear();
-            foreach (var port in scannedPorts)
-            {
-                AvailableComPorts.Add(port);
-            }
-
-            var previous = preferConfiguredPort ? null : AvailableComPorts.FirstOrDefault(port =>
-                string.Equals(port.PortName, previouslySelectedPort, StringComparison.OrdinalIgnoreCase));
-            if (previous is not null)
-                SelectedComPort = previous;
-            else
-                SelectPreferredCatPort();
+            ApplyScannedComPorts(_scanComPorts(), preferConfiguredPort, previouslySelectedPort);
         }
 
         catch (Exception exception) when (
@@ -4049,22 +4202,45 @@ public partial class MainViewModel : ViewModelBase
                 or PlatformNotSupportedException
                 or System.ComponentModel.Win32Exception)
         {
-            Trace.TraceError($"Unable to scan CAT COM ports: {exception}");
-            AvailableComPorts.Clear();
-            SelectedComPort = null;
-            SetStatusError($"Nie udało się zeskanować portów COM: {exception.Message}");
+            ReportComPortScanError(exception);
         }
+    }
+
+    private void ApplyScannedComPorts(IReadOnlyList<ComPortOption> scannedPorts, bool preferConfiguredPort,
+        string? previouslySelectedPort = null)
+    {
+        AvailableComPorts.Clear();
+        foreach (var port in scannedPorts)
+            AvailableComPorts.Add(port);
+        var previous = preferConfiguredPort ? null : AvailableComPorts.FirstOrDefault(port =>
+            string.Equals(port.PortName, previouslySelectedPort, StringComparison.OrdinalIgnoreCase));
+        if (previous is not null)
+            SelectedComPort = previous;
+        else
+            SelectPreferredCatPort();
+    }
+
+    private void ReportComPortScanError(Exception exception)
+    {
+        Trace.TraceError($"Unable to scan CAT COM ports: {exception}");
+        AvailableComPorts.Clear();
+        SelectedComPort = null;
+        SetStatusError($"Nie udało się zeskanować portów COM: {exception.Message}");
     }
 
     private void SelectPreferredCatPort()
     {
-        SelectedComPort = AvailableComPorts.FirstOrDefault(port => port.IsStandard == (PreferredCatPortIndex == 1));
+        var candidates = AvailableComPorts.Where(port => port.IsStandard == (PreferredCatPortIndex == 1)).ToArray();
+        SelectedComPort = candidates.Length == 1 ? candidates[0] : null;
         if (SelectedComPort is null)
-            SetStatusError(PreferredCatPortIndex == 1
+            SetStatusError(candidates.Length > 1
+                ? "Wykryto kilka pasujących portów CAT. Wybierz port ręcznie."
+                : PreferredCatPortIndex == 1
                 ? "Nie wykryto preferowanego portu CAT Standard."
                 : "Nie wykryto preferowanego portu CAT Enhanced.");
         else if (_statusMessage is "Nie wykryto preferowanego portu CAT Standard."
-                 or "Nie wykryto preferowanego portu CAT Enhanced.")
+                 or "Nie wykryto preferowanego portu CAT Enhanced."
+                 or "Wykryto kilka pasujących portów CAT. Wybierz port ręcznie.")
             SetStatusMessage(string.Empty, isError: false);
     }
 
@@ -4090,6 +4266,8 @@ public partial class MainViewModel : ViewModelBase
 
     private async Task ConnectAsync(bool retryOnStartup = false)
     {
+        if (_isDisposed || IsConnecting)
+            return;
         if (SelectedComPort is not ComPortOption selectedComPort)
         {
             StatusMessage = "Wybierz wykryty port COM Silicon Labs.";
@@ -4097,22 +4275,25 @@ public partial class MainViewModel : ViewModelBase
         }
 
         _disconnectTask = null;
+        using var connectCancellation = new CancellationTokenSource();
+        _connectCancellation = connectCancellation;
+        _connectCompletion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _automaticConnectionAttempt = retryOnStartup;
+        var cancellationToken = connectCancellation.Token;
         SetCatTimeoutMessage(null);
         IsConnecting = true;
-        var maximumAttempts = retryOnStartup ? 3 : 1;
         try
         {
             if (retryOnStartup)
             {
-                await Task.Delay(500);
+                await Task.Delay(500, cancellationToken);
             }
 
-            for (var attempt = 1; attempt <= maximumAttempts; attempt++)
             {
                 ConnectionStatus = "ŁĄCZENIE";
                 StatusMessage = string.Empty;
-                _cat.Diagnostics.Record(attempt == 1 ? "connection.attempt" : "connection.retry",
-                    reason: $"Attempt {attempt} of {maximumAttempts}.", critical: attempt > 1);
+                _cat.Diagnostics.Record("connection.attempt",
+                    reason: retryOnStartup ? "Automatic connection attempt." : "Manual connection attempt.");
                 _cat.CatFrameLogged -= OnCatFrameLogged;
                 _cat.CatFrameLogged += OnCatFrameLogged;
 
@@ -4121,18 +4302,26 @@ public partial class MainViewModel : ViewModelBase
                     var portName = selectedComPort.PortName;
                     var baudRate = int.Parse(SelectedBaudRate);
                     using var diagnosticOperation = _cat.Diagnostics.BeginOperation(
-                        $"ConnectAsync attempt {attempt}", 0, DateTimeOffset.UtcNow, 0);
+                        "ConnectAsync", 0, DateTimeOffset.UtcNow, 0);
                     _radioSession.Begin();
                     var connectionReadings = await Task.Run(() =>
                     {
                         _cat.Connect(portName, baudRate);
+                        cancellationToken.ThrowIfCancellationRequested();
                         _cat.VerifyRadioIdentification();
+                        cancellationToken.ThrowIfCancellationRequested();
                         var meters = _cat.ReadMeters();
+                        cancellationToken.ThrowIfCancellationRequested();
                         var readings = _cat.ReadRadioState();
+                        cancellationToken.ThrowIfCancellationRequested();
                         var transmitVfo = _cat.ReadTransmitVfo();
+                        cancellationToken.ThrowIfCancellationRequested();
                         var vfoModes = _cat.ReadVfoModes();
+                        cancellationToken.ThrowIfCancellationRequested();
                         var vfoMemoryModes = _cat.ReadVfoMemoryModes();
+                        cancellationToken.ThrowIfCancellationRequested();
                         var audioGains = _cat.ReadAudioGains();
+                        cancellationToken.ThrowIfCancellationRequested();
                         bool? isPeakMeterDetector = null;
                         string? meterDetectorError = null;
                         (int Watts, Dictionary<int, int> Limits, string? Warning)? rfPowerSettings = null;
@@ -4153,6 +4342,7 @@ public partial class MainViewModel : ViewModelBase
                         {
                             meterDetectorError = exception.Message;
                         }
+                        cancellationToken.ThrowIfCancellationRequested();
 
                         try
                         {
@@ -4162,6 +4352,7 @@ public partial class MainViewModel : ViewModelBase
                         {
                             rfPowerError = exception.Message;
                         }
+                        cancellationToken.ThrowIfCancellationRequested();
 
                         try
                         {
@@ -4171,6 +4362,7 @@ public partial class MainViewModel : ViewModelBase
                         {
                             funcKnobError = exception.Message;
                         }
+                        cancellationToken.ThrowIfCancellationRequested();
 
                         try
                         {
@@ -4180,13 +4372,16 @@ public partial class MainViewModel : ViewModelBase
                         {
                             tuningSpeedError = exception.Message;
                         }
+                        cancellationToken.ThrowIfCancellationRequested();
 
                         try { mainFilterState = _cat.ReadReceiverFilterState(0); }
                         catch (Exception exception) when (exception is InvalidDataException or IOException or TimeoutException)
                         { }
+                        cancellationToken.ThrowIfCancellationRequested();
                         try { subFilterState = _cat.ReadReceiverFilterState(1); }
                         catch (Exception exception) when (exception is InvalidDataException or IOException or TimeoutException)
                         { }
+                        cancellationToken.ThrowIfCancellationRequested();
                         try { microphoneGainLevel = _cat.ReadMicrophoneGain(); }
                         catch (Exception exception) when (exception is InvalidDataException or IOException or TimeoutException
                             or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
@@ -4196,6 +4391,7 @@ public partial class MainViewModel : ViewModelBase
 
                         return (meters, readings, transmitVfo, vfoModes, vfoMemoryModes, audioGains, isPeakMeterDetector, meterDetectorError, rfPowerSettings, rfPowerError, funcKnobCode, funcKnobError, tuningSpeedCode, tuningSpeedError, mainFilterState, subFilterState, microphoneGainLevel, microphoneGainError);
                     });
+                    cancellationToken.ThrowIfCancellationRequested();
                     _mainMeterCode = connectionReadings.meters.Main;
                     _subMeterCode = connectionReadings.meters.Sub;
                     UpdateMeterSelection(MainMeters, _mainMeterCode);
@@ -4243,9 +4439,10 @@ public partial class MainViewModel : ViewModelBase
                     _cat.TransmitMeterReceived += OnTransmitMeterReceived;
                     _cat.AutoInformationError += OnAutoInformationError;
                     _isInitializingSplit = true;
-                    _cat.EnableAutoInformation();
+                    await RunCatAsync(_cat.EnableAutoInformation, cancellationToken);
                     await WaitForAutoInformationActivationAsync(_catOperationsCancellation!.Token);
                     await RunCatAsync(_cat.RequestInitialSplitState);
+                    cancellationToken.ThrowIfCancellationRequested();
                     IsConnected = true;
                     _isInitializingSplit = false;
                     InitializeStartupTransmitVfoWarning();
@@ -4318,7 +4515,7 @@ public partial class MainViewModel : ViewModelBase
                     var errorMessage = exception.Message;
                     try
                     {
-                        _cat.Disconnect("connection attempt failed");
+                        await Task.Run(() => _cat.Disconnect("connection attempt failed"));
                     }
                     catch (Exception disconnectException)
                     {
@@ -4334,6 +4531,9 @@ public partial class MainViewModel : ViewModelBase
                         SelectPreferredCatPort();
                     }
 
+                    if (exception is OperationCanceledException && cancellationToken.IsCancellationRequested)
+                        return;
+
                     if (exception is TimeoutException)
                     {
                         ConnectionStatus = "BŁĄD POŁĄCZENIA";
@@ -4348,29 +4548,26 @@ public partial class MainViewModel : ViewModelBase
                         return;
                     }
 
-                    if (attempt < maximumAttempts)
-                    {
-                        _cat.Diagnostics.Record("connection.retry_scheduled",
-                            reason: $"Attempt {attempt} failed: {errorMessage}; retrying after {750 * attempt}ms.",
-                            critical: true);
-                        ConnectionStatus = "ŁĄCZENIE";
-                        SetStatusError($"Nie udało się połączyć: {errorMessage} Ponawianie...");
-                        await Task.Delay(750 * attempt);
-                        continue;
-                    }
-
                     ConnectionStatus = "BŁĄD POŁĄCZENIA";
                     SetStatusError(errorMessage);
                 }
             }
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
         finally
         {
             IsConnecting = false;
+            if (cancellationToken.IsCancellationRequested && !IsConnected)
+                ConnectionStatus = "NIEPOŁĄCZONY";
+            _automaticConnectionAttempt = false;
+            _connectCancellation = null;
+            _connectCompletion?.TrySetResult(true);
+            _connectCompletion = null;
         }
     }
 
-    private bool CanToggleConnection() => !IsConnecting && (IsConnected || SelectedComPort is not null);
+    private bool CanToggleConnection() => !IsConnecting
+        && (IsConnected || SelectedComPort is not null || AutoConnectRadio && _autoConnectSuspended);
 
     private Task RunCatAsync(Action action, CancellationToken cancellationToken = default,
         [CallerMemberName] string source = "") =>
@@ -10866,11 +11063,10 @@ public partial class MainViewModel : ViewModelBase
     public void Dispose()
     {
         _isDisposed = true;
+        StopAutomaticConnection();
+        _connectCancellation?.Cancel();
         _radioSession.OmniRigActiveClientsChanged -= OnOmniRigActiveClientsChanged;
-        if (_localApiServer is not null)
-        {
-            _ = StopLocalApiServerAsync();
-        }
+        _ = StopLocalApiServerAsync();
         _encoderDialTimer.Stop();
         _encoderOverrideTimer.Stop();
         _swrAlarmClearTimer.Stop();
@@ -10917,8 +11113,14 @@ public partial class MainViewModel : ViewModelBase
     public async Task DisposeAsync()
     {
         _isDisposed = true;
+        StopAutomaticConnection();
+        _connectCancellation?.Cancel();
         try
         {
+            if (_autoConnectTask is { } monitor)
+                await monitor;
+            if (_connectCompletion is { } connection)
+                await connection.Task;
             await StopLocalApiServerAsync();
         }
         finally
@@ -10929,6 +11131,8 @@ public partial class MainViewModel : ViewModelBase
 
     private async Task StopLocalApiServerAsync()
     {
+        Interlocked.Increment(ref _localApiRetryGeneration);
+        _localApiRetry.Cancel();
         await _localApiLifecycle.WaitAsync();
         try
         {

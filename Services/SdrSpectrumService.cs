@@ -216,97 +216,152 @@ internal sealed class SdrSpectrumService : IDisposable
 
     private async Task ReceiveAsync(IPAddress address, int port, CancellationToken cancellation)
     {
-        UdpClient? client = null;
-        try
+        var failureReported = false;
+        var lastWarningTimestamp = 0L;
+        while (!cancellation.IsCancellationRequested)
         {
-            client = new UdpClient(AddressFamily.InterNetwork);
-            client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, false);
-            client.Client.Bind(new IPEndPoint(address, port));
-            lock (_gate) IsListening = true;
-            StateChanged?.Invoke();
-
-            while (!cancellation.IsCancellationRequested)
+            UdpClient? client = null;
+            var retry = false;
+            try
             {
-                var result = await client.ReceiveAsync(cancellation).ConfigureAwait(false);
-                var received = SdrTimingDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
-                var receivedUtcUs = SdrTimingDiagnostics.Enabled
-                    ? (DateTime.UtcNow.Ticks - DateTime.UnixEpoch.Ticks) / 10 : 0;
-                if (!FtxSpectrumProtocol.TryParse(result.Buffer, out var frame))
-                    continue;
-                if (SdrTimingDiagnostics.Enabled)
+                client = new UdpClient(AddressFamily.InterNetwork);
+                client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, false);
+                client.Client.Bind(new IPEndPoint(address, port));
+                lock (_gate)
                 {
-                    frame = frame with { DiagnosticTiming = new SdrFrameTiming
-                    {
-                        Datagram = result.Buffer, Received = received, ReceivedUtcUs = receivedUtcUs,
-                        Parsed = Stopwatch.GetTimestamp()
-                    } };
-                    SdrTimingDiagnostics.Received(frame);
+                    if (cancellation.IsCancellationRequested)
+                        return;
+                    IsListening = true;
+                    LastError = string.Empty;
                 }
-                if (!frame.FrequencyTrusted)
+                failureReported = false;
+                StateChanged?.Invoke();
+
+                while (!cancellation.IsCancellationRequested)
                 {
-                    Trace.TraceInformation(
-                        $"SDR frame ignored: sequence={frame.SequenceNumber}; stream={frame.StreamId}; reason=frequency-untrusted");
+                    var result = await client.ReceiveAsync(cancellation).ConfigureAwait(false);
+                    var received = SdrTimingDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
+                    var receivedUtcUs = SdrTimingDiagnostics.Enabled
+                        ? (DateTime.UtcNow.Ticks - DateTime.UnixEpoch.Ticks) / 10 : 0;
+                    if (!FtxSpectrumProtocol.TryParse(result.Buffer, out var frame))
+                        continue;
+                    if (SdrTimingDiagnostics.Enabled)
+                    {
+                        frame = frame with
+                        {
+                            DiagnosticTiming = new SdrFrameTiming
+                            {
+                                Datagram = result.Buffer,
+                                Received = received,
+                                ReceivedUtcUs = receivedUtcUs,
+                                Parsed = Stopwatch.GetTimestamp()
+                            }
+                        };
+                        SdrTimingDiagnostics.Received(frame);
+                    }
+                    if (!frame.FrequencyTrusted)
+                    {
+                        Trace.TraceInformation(
+                            $"SDR frame ignored: sequence={frame.SequenceNumber}; stream={frame.StreamId}; reason=frequency-untrusted");
+                        lock (_gate)
+                        {
+                            if (cancellation.IsCancellationRequested)
+                                break;
+                            PublishRecordingFrame(frame);
+                            if (!_isTransmitting)
+                                PublishDetectionFrame(frame);
+                        }
+                        continue;
+                    }
+
                     lock (_gate)
                     {
                         if (cancellation.IsCancellationRequested)
                             break;
                         PublishRecordingFrame(frame);
+                        _dataAvailabilityTimestamp = Stopwatch.GetTimestamp();
+                        if (_streamId != 0 && _streamId != frame.StreamId)
+                        {
+                            _history.Clear();
+                            _historySnapshot = [];
+                        }
+                        _streamId = frame.StreamId;
+                        if (_isTransmitting && _settings.FreezeDuringTx)
+                        {
+                            // Preserve the last RX history and do not update levels during TX.
+                        }
+                        else
+                        {
+                            LastValidFrame = frame;
+                            _lastValidTimestamp = Stopwatch.GetTimestamp();
+                            _history.AddLast(frame);
+                            var maxFrames = Math.Max(50, Math.Min(512,
+                                (int)(_settings.HistorySeconds * _settings.MaxFps)));
+                            while (_history.Count > maxFrames)
+                                _history.RemoveFirst();
+                            _historySnapshot = [.. _history];
+                            if (SdrTimingDiagnostics.Enabled)
+                                SdrTimingDiagnostics.Stored(frame);
+                        }
                         if (!_isTransmitting)
                             PublishDetectionFrame(frame);
                     }
-                    continue;
+                    if (!_isTransmitting || !_settings.FreezeDuringTx)
+                        _levels.Observe(frame);
+                    StateChanged?.Invoke();
                 }
 
+            }
+            catch (OperationCanceledException) { }
+            catch (SocketException exception) when (!cancellation.IsCancellationRequested)
+            {
                 lock (_gate)
                 {
                     if (cancellation.IsCancellationRequested)
-                        break;
-                    PublishRecordingFrame(frame);
-                    _dataAvailabilityTimestamp = Stopwatch.GetTimestamp();
-                    if (_streamId != 0 && _streamId != frame.StreamId)
-                    {
-                        _history.Clear();
-                        _historySnapshot = [];
-                    }
-                    _streamId = frame.StreamId;
-                    if (_isTransmitting && _settings.FreezeDuringTx)
-                    {
-                        // Preserve the last RX history and do not update levels during TX.
-                    }
-                    else
-                    {
-                        LastValidFrame = frame;
-                        _lastValidTimestamp = Stopwatch.GetTimestamp();
-                        _history.AddLast(frame);
-                        var maxFrames = Math.Max(50, Math.Min(512,
-                            (int)(_settings.HistorySeconds * _settings.MaxFps)));
-                        while (_history.Count > maxFrames)
-                            _history.RemoveFirst();
-                        _historySnapshot = [.. _history];
-                        if (SdrTimingDiagnostics.Enabled)
-                            SdrTimingDiagnostics.Stored(frame);
-                    }
-                    if (!_isTransmitting)
-                        PublishDetectionFrame(frame);
+                        return;
+                    IsListening = false;
+                    LastError = exception.Message;
                 }
-                if (!_isTransmitting || !_settings.FreezeDuringTx)
-                    _levels.Observe(frame);
+                if (!failureReported)
+                {
+                    if (lastWarningTimestamp == 0 || Stopwatch.GetElapsedTime(lastWarningTimestamp) >= TimeSpan.FromSeconds(30))
+                    {
+                        Trace.TraceWarning($"SDR spectrum UDP receiver: {exception.Message}");
+                        lastWarningTimestamp = Stopwatch.GetTimestamp();
+                    }
+                    StateChanged?.Invoke();
+                    failureReported = true;
+                }
+                retry = true;
+            }
+            catch (Exception exception)
+            {
+                lock (_gate)
+                {
+                    if (cancellation.IsCancellationRequested)
+                        return;
+                    LastError = exception.Message;
+                }
+                Trace.TraceWarning($"SDR spectrum UDP receiver: {exception.Message}");
                 StateChanged?.Invoke();
             }
-
-        }
-        catch (OperationCanceledException) { }
-        catch (Exception exception)
-        {
-            LastError = exception.Message;
-            Trace.TraceWarning($"SDR spectrum UDP receiver: {exception.Message}");
-            StateChanged?.Invoke();
-        }
-        finally
-        {
-            client?.Dispose();
-            lock (_gate) IsListening = false;
-            StateChanged?.Invoke();
+            finally
+            {
+                client?.Dispose();
+                if (!cancellation.IsCancellationRequested)
+                {
+                    lock (_gate)
+                    {
+                        if (!cancellation.IsCancellationRequested)
+                            IsListening = false;
+                    }
+                    StateChanged?.Invoke();
+                }
+            }
+            if (!retry)
+                return;
+            try { await Task.Delay(TimeSpan.FromSeconds(3), cancellation).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
         }
     }
 

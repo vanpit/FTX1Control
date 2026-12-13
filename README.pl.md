@@ -19,6 +19,15 @@ OmniRig.
 > **Prace w toku:** Projekt jest aktywnie rozwijany. Funkcje i sposób działania
 > mogą się zmieniać.
 
+## Autostart Windows
+
+W **Ustawienia → Ogólne** wybierz **Uruchamiaj automatycznie z systemem Windows**, aby
+uruchamiać tę aplikację przy logowaniu bieżącego użytkownika. Opcja jest
+domyślnie wyłączona i zapisywana w kluczu Run tego użytkownika. Po przeniesieniu
+pliku programu wyłącz ją i włącz ponownie z nowej lokalizacji.
+Checkbox odzwierciedla wpis Run, ale nie osobne wyłączenie w aplikacjach
+startowych Windows; w takim przypadku włącz wpis ponownie w ustawieniach Windows.
+
 ## Serwer OmniRig
 
 Eksperymentalny serwer OmniRig jest nieukończony i **nie działa**.
@@ -607,6 +616,9 @@ aktualnie wyświetlanego komunikatu, licząc od chwili jego nadejścia.
 Powiadomienie informuje o każdym poprawnym otrzymanym komunikacie, nawet gdy
 przypięty znak uniemożliwia jego wyświetlenie na terminalu.
 
+Odbiorniki UDP Log4OM ADIF i SDR ponawiają próbę po błędzie gniazda co trzy
+sekundy. Polecenia zdalnego sterowania Log4OM nie są odtwarzane.
+
 ## Pierwsze kroki
 
 Aplikacja jest zbudowana przy użyciu Avalonia i .NET 10. Wykrywanie portów CAT
@@ -624,6 +636,10 @@ wymaga obecnie systemu Windows.
 4. W **Ustawienia → Radio** wybierz automatyczne łączenie i preferowany port CAT
    Enhanced albo Standard. Domyślne są automatyczne łączenie i Enhanced;
    brak preferowanego portu jest sygnalizowany, bez automatycznej zmiany typu.
+   Automatyczne łączenie oczekuje na preferowany port i ponawia połączenie po
+   utracie komunikacji. Jeżeli wykryto kilka pasujących portów, wybierz port
+   ręcznie. Ręczne rozłączenie wstrzymuje próby do następnego ręcznego
+   połączenia albo ponownego włączenia automatycznego łączenia.
    Port nadal można wybrać ręcznie. Wybierz odpowiednią prędkość transmisji, a
    następnie wybierz **Połącz**. Język można zmienić na angielski na górnym
    pasku.
@@ -634,7 +650,7 @@ przyrządów.
 
 ## Testy regresyjne
 
-W systemie Windows uruchom cztery automatyczne projekty regresyjne w ich
+W systemie Windows uruchom osiem automatycznych projektów regresyjnych w ich
 domyślnej konfiguracji z PowerShell:
 
 ```powershell
@@ -646,6 +662,13 @@ zakończenia i zwraca kod niezerowy, jeśli którykolwiek projekt zawiedzie.
 Testy dostępne wyłącznie przez selektory, w tym natywne testy interfejsu,
 można uruchamiać osobno przy użyciu ich udokumentowanych selektorów.
 `LocalApiTestClient` jest klientem ręcznym, a nie zestawem regresyjnym.
+
+Scenariusze ponownego łączenia z radiem można uruchomić osobno:
+
+```powershell
+dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --radio-reconnect-only
+dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --radio-silent-loss-only
+```
 
 Zestaw SSB podaje liczby PASS, FAIL, XFAIL i XPASS. Testy `symmetric USB` i
 `symmetric LSB` zachowują wymaganie odrzucenia symetrycznego widma, ale są
@@ -674,6 +697,8 @@ następnie rozsyłane do wszystkich połączonych klientów. Kontrole pasma, try
 konfiguracji i limitu mocy są takie same jak w interfejsie aplikacji. API
 raportuje ustawioną moc nadawania RF oddzielnie od bieżącego wskazania
 miernika wyjściowego PO.
+Jeżeli port nasłuchu jest niedostępny, serwer ponawia próbę do wyłączenia
+lub zmiany konfiguracji.
 
 Pełną, normatywną specyfikację protokołu zawiera [docs/protocol.md](docs/protocol.md).
 Niezależne od radia testy integracyjne WebSocket można uruchomić poleceniem:

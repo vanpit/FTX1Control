@@ -8,5 +8,6 @@
     <Compile Include="..\..\Services\RadioApiContracts.cs" Link="RadioApiContracts.cs" />
     <Compile Include="..\..\Services\RadioApiProtocol.cs" Link="RadioApiProtocol.cs" />
     <Compile Include="..\..\Services\LocalWebSocketServer.cs" Link="LocalWebSocketServer.cs" />
+    <Compile Include="..\..\Services\LocalApiRetry.cs" Link="LocalApiRetry.cs" />
   </ItemGroup>
 </Project>

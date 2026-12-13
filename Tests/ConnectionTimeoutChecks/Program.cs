@@ -213,6 +213,178 @@ if (args.Contains("--cat-ai-reconnect-only"))
     return;
 }
 
+if (args.Contains("--radio-silent-loss-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-silent-loss-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(directory);
+    var type = typeof(MainViewModel);
+    var transportType = type.Assembly.GetType("FTX1Control.Services.IsolatedCatTransport")!;
+    var transport = Activator.CreateInstance(transportType, new object[] { true })!;
+    var model = (MainViewModel)type.GetMethod("CreateIsolatedComProbe", PrivateStatic)!
+        .Invoke(null, new[] { directory, transport })!;
+    type.GetField("_scanComPorts", PrivateInstance)!.SetValue(model,
+        (Func<IReadOnlyList<ComPortOption>>)(() => new[] { new ComPortOption("COM11", "Enhanced", false) }));
+    var suppress = transportType.GetProperty("SuppressedResponseFor", PrivateInstance)!;
+    void WaitUntil(Func<bool> condition, string message, int seconds = 60)
+    {
+        var timer = Stopwatch.StartNew();
+        while (!condition() && timer.Elapsed < TimeSpan.FromSeconds(seconds))
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(condition(), message);
+    }
+    try
+    {
+        var startup = model.TryConnectOnStartupAsync();
+        WaitUntil(() => startup.IsCompleted, "Initial connection did not finish.");
+        startup.GetAwaiter().GetResult();
+        Assert(model.IsConnected, "Initial connection failed.");
+        suppress.SetValue(transport, "ID;");
+        WaitUntil(() => !model.IsConnected, "An open but silent radio was not detected.");
+        suppress.SetValue(transport, null);
+        WaitUntil(() => model.IsConnected, "An open radio did not reconnect after it resumed responding.");
+        var shutdown = model.DisposeAsync();
+        WaitUntil(() => shutdown.IsCompleted, "Shutdown did not finish.");
+        shutdown.GetAwaiter().GetResult();
+    }
+    finally
+    {
+        model.Dispose();
+        Directory.Delete(directory, recursive: true);
+    }
+    Console.WriteLine("Silent radio recovery checks passed.");
+    return;
+}
+
+if (args.Contains("--radio-reconnect-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-reconnect-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(directory);
+    var type = typeof(MainViewModel);
+    var transportType = type.Assembly.GetType("FTX1Control.Services.IsolatedCatTransport")!;
+    var transport = Activator.CreateInstance(transportType, new object[] { true })!;
+    var factory = type.GetMethod("CreateIsolatedComProbe", PrivateStatic)!;
+    var model = (MainViewModel)factory.Invoke(null, new[] { directory, transport })!;
+    var scanField = type.GetField("_scanComPorts", PrivateInstance)!;
+    var suppress = transportType.GetProperty("SuppressedResponseFor", PrivateInstance)!;
+    var writes = transportType.GetMethod("GetWrites", PrivateInstance)!;
+    var radio = type.GetField("_radioSession", PrivateInstance)!.GetValue(model)!;
+    var bridge = (IOmniRigRadioBridge)radio.GetType().GetMethod("CreateOmniRigBridge", PrivateInstance)!.Invoke(radio, null)!;
+    ComPortOption[] ports = Array.Empty<ComPortOption>();
+    scanField.SetValue(model, (Func<IReadOnlyList<ComPortOption>>)(() => ports));
+    void WaitUntil(Func<bool> condition, string message, int seconds = 20)
+    {
+        var timer = Stopwatch.StartNew();
+        while (!condition() && timer.Elapsed < TimeSpan.FromSeconds(seconds))
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(condition(), message);
+    }
+    void Pump(Task task, string message)
+    {
+        WaitUntil(() => task.IsCompleted, message);
+        task.GetAwaiter().GetResult();
+    }
+    string[] Writes() => (string[])writes.Invoke(transport, null)!;
+    try
+    {
+        Pump(model.TryConnectOnStartupAsync(), "Startup scan did not finish.");
+        Assert(!model.IsConnected && model.ConnectionStatus == "OCZEKIWANIE NA RADIO",
+            "Startup without a radio did not enter the waiting state.");
+        ports = new[] { new ComPortOption("COM11", "Enhanced", false), new ComPortOption("COM12", "Enhanced", false) };
+        Pump(Task.Delay(TimeSpan.FromSeconds(4)), "Ambiguous port delay did not finish.");
+        Assert(!Writes().Contains("ID;") && !model.IsConnected, "Ambiguous devices were probed automatically.");
+        suppress.SetValue(transport, "ID;");
+        ports = new[] { new ComPortOption("COM11", "Enhanced", false) };
+        WaitUntil(() => Writes().Contains("ID;"), "The newly appearing port was not probed.");
+        WaitUntil(() => !model.IsConnecting && !model.IsConnected, "An unresponsive radio was not released.");
+        suppress.SetValue(transport, null);
+        WaitUntil(() => model.IsConnected, "The radio did not reconnect after it began responding.");
+
+        for (var cycle = 0; cycle < 2; cycle++)
+        {
+            ports = Array.Empty<ComPortOption>();
+            ((IDisposable)transport).Dispose();
+            WaitUntil(() => !model.IsConnected && !model.IsConnecting, "Lost radio was not disconnected.");
+            Assert(!bridge.SetTransmit(OmniRigCommandSource.Rig1, true),
+                "A disconnected PTT request was accepted.");
+            var beforeReconnect = Writes().Length;
+            ports = new[] { new ComPortOption(cycle == 0 ? "COM25" : "COM42", "Enhanced", false) };
+            WaitUntil(() => model.IsConnected, "The radio did not reconnect after changing COM port.");
+            Assert(model.SelectedComPort?.PortName == ports[0].PortName, "Reconnect used the wrong port.");
+            Assert(!Writes().Skip(beforeReconnect).Any(frame => frame.StartsWith("TX", StringComparison.Ordinal)),
+                "A disconnected TX request was replayed after reconnect.");
+        }
+
+        var disconnect = type.GetMethod("BeginDisconnectAsync", PrivateInstance)!;
+        Pump((Task)disconnect.Invoke(model, new object[] { true })!, "Manual disconnect did not finish.");
+        ports = Array.Empty<ComPortOption>();
+        model.RefreshComPorts();
+        var count = Writes().Length;
+        var delay = Task.Delay(TimeSpan.FromSeconds(4));
+        Pump(delay, "Manual disconnect delay did not finish.");
+        Assert(!model.IsConnected && Writes().Length == count, "Manual disconnect restarted automatic connection.");
+        Assert(model.ToggleConnectionCommand.CanExecute(null),
+            "Manual reconnect was unavailable while the port was absent.");
+        var toggle = type.GetMethod("ToggleConnectionAsync", PrivateInstance)!;
+        Pump((Task)toggle.Invoke(model, null)!, "Manual reconnect did not finish.");
+        ports = new[] { new ComPortOption("COM42", "Enhanced", false) };
+        WaitUntil(() => model.IsConnected, "Manual reconnect did not resume waiting for the radio.");
+        model.AutoConnectRadio = false;
+        ports = Array.Empty<ComPortOption>();
+        ((IDisposable)transport).Dispose();
+        Pump((Task)disconnect.Invoke(model, new object[] { false })!, "Disconnect with auto-connect disabled did not finish.");
+        ports = new[] { new ComPortOption("COM42", "Enhanced", false) };
+        count = Writes().Length;
+        Pump(Task.Delay(TimeSpan.FromSeconds(4)), "Disabled auto-connect delay did not finish.");
+        Assert(!model.IsConnected && Writes().Length == count, "Disabled auto-connect retried.");
+        suppress.SetValue(transport, "ID;");
+        model.AutoConnectRadio = true;
+        WaitUntil(() => Writes().Length > count && Writes().Last() == "ID;",
+            "The resumed automatic attempt did not start.");
+        model.AutoConnectRadio = false;
+        WaitUntil(() => !model.IsConnecting, "Disabling auto-connect did not cancel the attempt.");
+        Assert(!model.IsConnected && !(bool)transportType.GetProperty("IsOpen")!.GetValue(transport)!,
+            "Disabling auto-connect left the attempted port open.");
+        Pump(model.DisposeAsync(), "Shutdown while disconnected did not finish.");
+    }
+    finally
+    {
+        model.Dispose();
+        Directory.Delete(directory, recursive: true);
+    }
+
+    directory = Path.Combine(Path.GetTempPath(), "FTX1Control-reconnect-shutdown-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(directory);
+    transport = Activator.CreateInstance(transportType, new object[] { true })!;
+    suppress.SetValue(transport, "ID;");
+    model = (MainViewModel)factory.Invoke(null, new[] { directory, transport })!;
+    scanField.SetValue(model, (Func<IReadOnlyList<ComPortOption>>)(() =>
+        new[] { new ComPortOption("COM11", "Enhanced", false) }));
+    try
+    {
+        var startup = model.TryConnectOnStartupAsync();
+        WaitUntil(() => Writes().Contains("ID;"), "The shutdown test did not start a CAT query.");
+        Pump(model.DisposeAsync(), "Shutdown during connection did not finish.");
+        Pump(startup, "The cancelled startup connection did not finish.");
+        Assert(!model.IsConnected && !(bool)transportType.GetProperty("IsOpen")!.GetValue(transport)!,
+            "Shutdown left the attempted CAT connection open.");
+    }
+    finally
+    {
+        model.Dispose();
+        Directory.Delete(directory, recursive: true);
+    }
+    Console.WriteLine("Radio reconnect checks passed.");
+    return;
+}
+
 if (args.Contains("--radio-connection-preferences-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -16449,9 +16621,22 @@ try
         model.SaveLog4OmSettingsCommand.Execute(null);
         Assert(!model.HasLog4OmSettingsError && model.HasLog4OmReceiverError,
             "A busy UDP port was not reported.");
-        reservation.Dispose();
         model.SaveLog4OmSettingsCommand.Execute(null);
-        Assert(!model.HasLog4OmReceiverError, "The UDP receiver did not start after the port was freed.");
+        Assert(model.HasLog4OmReceiverError, "Saving unchanged settings cleared the receiver error.");
+        reservation.Dispose();
+        var retryWatch = Stopwatch.StartNew();
+        var reboundByReceiver = false;
+        while (!reboundByReceiver && retryWatch.Elapsed < TimeSpan.FromSeconds(7))
+        {
+            using (var probe = new UdpClient(AddressFamily.InterNetwork))
+            {
+                probe.Client.ExclusiveAddressUse = true;
+                try { probe.Client.Bind(new IPEndPoint(IPAddress.Loopback, receivePort)); }
+                catch (SocketException) { reboundByReceiver = true; }
+            }
+            Thread.Sleep(10);
+        }
+        Assert(reboundByReceiver, "The UDP receiver did not automatically retry after the port was freed.");
         var restoredEnabled = CreateLog4OmModel(log4OmPath);
         Assert(restoredEnabled.Log4OmReceiveEnabled && restoredEnabled.Log4OmReceivePort == receivePort.ToString()
             && restoredEnabled.Log4OmDisplayTimeout == "30"

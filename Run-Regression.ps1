@@ -3,6 +3,10 @@ $projects = @(
     'Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj'
     'Tests\LocalApiChecks\LocalApiChecks.csproj'
     'Tests\SsbSignalDetectorChecks\SsbSignalDetectorChecks.csproj'
+    'Tests\WindowsStartupChecks\WindowsStartupChecks.csproj'
+    'Tests\UdpReceiverRetryChecks\UdpReceiverRetryChecks.csproj'
+    'Tests\LocalApiViewModelChecks\LocalApiViewModelChecks.csproj'
+    'Tests\Log4OmViewModelChecks\Log4OmViewModelChecks.csproj'
 )
 
 $results = @()
@@ -10,6 +14,11 @@ foreach ($project in $projects) {
     $name = Split-Path (Split-Path $project -Parent) -Leaf
     Write-Host "`n=== $name ==="
     try {
+        $branch = & git -C $PSScriptRoot branch --show-current
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($branch)) {
+            throw 'Cannot determine the current Git branch.'
+        }
+        Write-Host "Git branch: $branch"
         $global:LASTEXITCODE = 0
         & dotnet run --project (Join-Path $PSScriptRoot $project)
         $exitCode = $LASTEXITCODE

@@ -352,10 +352,16 @@ internal sealed class SystemTrayController : IDisposable
             TrayRadioState.Receive => "RX",
             TrayRadioState.Transmit => "TX",
             TrayRadioState.Connecting => "Łączenie",
-            _ => "Rozłączono"
+            _ => GetDisconnectedRadioDetails(_model.ConnectionStatus)
         };
         return $"{LanguageService.TranslateStatus(stateText)} · {frequency} · {mode}";
     }
+
+    internal static string GetDisconnectedRadioDetails(string connectionStatus) =>
+        connectionStatus == LanguageService.TranslateStatus("OCZEKIWANIE NA RADIO")
+        || connectionStatus == LanguageService.TranslateStatus("UTRACONO POŁĄCZENIE — OCZEKIWANIE")
+            ? connectionStatus
+            : LanguageService.TranslateStatus("Rozłączono");
 
     internal static TrayIndicatorColor GetRadioIndicator(TrayRadioState state) => state switch
     {
@@ -392,7 +398,7 @@ internal sealed class SystemTrayController : IDisposable
         {
             TrayRadioState.Receive or TrayRadioState.Transmit => "Połączono",
             TrayRadioState.Connecting => "Łączenie",
-            _ => "Rozłączono"
+            _ => GetDisconnectedRadioDetails(_model.ConnectionStatus)
         };
         var text = $"FTX1Control\n{LanguageService.TranslateStatus(connection)} · {details}";
         if (_currentToolTip == text)

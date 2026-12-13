@@ -2,7 +2,6 @@ using Avalonia.Threading;
 using FTX1Control.Services;
 using System;
 using System.Diagnostics;
-using System.Net.Sockets;
 using System.Threading;
 
 namespace FTX1Control.ViewModels;
@@ -18,6 +17,7 @@ public partial class MainViewModel
     private volatile bool _pinnedCallsignVisible;
     private int _pinnedDisplayGeneration;
     private string _log4OmReceiverError = string.Empty;
+    private long _log4OmLastReceiverWarning;
 
     public string Log4OmReceiverError
     {
@@ -47,38 +47,52 @@ public partial class MainViewModel
         if (settings?.ReceiveEnabled != true) return;
 
         var generation = _log4OmReceiverGeneration;
-        try
+        var starting = true;
+        var startingThread = Environment.CurrentManagedThreadId;
+        Exception? initialFailure = null;
+        void ReportFailure(Exception exception)
         {
-            _log4OmReceiver = new Log4OmAdifReceiver(settings.ReceivePort,
-                contact =>
-                {
-                    var displayGeneration = Volatile.Read(ref _pinnedDisplayGeneration);
-                    var displayWasOccupied = _pinnedCallsignVisible;
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        if (_isDisposed || generation != _log4OmReceiverGeneration) return;
-                        Log4OmMessageReceived?.Invoke(contact.Callsign);
-                        if (!_isDisposed && !displayWasOccupied && displayGeneration == _pinnedDisplayGeneration)
-                            ReceiveLog4OmContact(contact);
-                    });
-                },
-                exception => Dispatcher.UIThread.Post(() =>
-                {
-                    if (!_isDisposed && generation == _log4OmReceiverGeneration)
-                    {
-                        Trace.TraceError($"Log4OM ADIF receiver failed: {exception}");
-                        Log4OmReceiverError = $"Błąd odbiornika Log4OM 2: {exception.Message}";
-                        DisposeLog4OmReceiver();
-                        UpdateCallsignSerial();
-                    }
-                }));
-            _activeLog4OmReceivePort = settings.ReceivePort;
-        }
-        catch (SocketException exception)
-        {
-            Trace.TraceError($"Unable to start Log4OM ADIF receiver: {exception}");
+            if (_isDisposed || generation != _log4OmReceiverGeneration) return;
+            if (_log4OmLastReceiverWarning == 0
+                || Stopwatch.GetElapsedTime(_log4OmLastReceiverWarning) >= TimeSpan.FromSeconds(30))
+            {
+                Trace.TraceError($"Log4OM ADIF receiver failed: {exception}");
+                _log4OmLastReceiverWarning = Stopwatch.GetTimestamp();
+            }
             Log4OmReceiverError = $"Błąd odbiornika Log4OM 2: {exception.Message}";
+            ClearLog4OmContact();
+            UpdateCallsignSerial();
         }
+
+        _log4OmReceiver = new Log4OmAdifReceiver(settings.ReceivePort,
+            contact =>
+            {
+                var displayGeneration = Volatile.Read(ref _pinnedDisplayGeneration);
+                var displayWasOccupied = _pinnedCallsignVisible;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (_isDisposed || generation != _log4OmReceiverGeneration) return;
+                    Log4OmMessageReceived?.Invoke(contact.Callsign);
+                    if (!_isDisposed && !displayWasOccupied && displayGeneration == _pinnedDisplayGeneration)
+                        ReceiveLog4OmContact(contact);
+                });
+            },
+            exception =>
+            {
+                if (Volatile.Read(ref starting) && Environment.CurrentManagedThreadId == startingThread)
+                    initialFailure = exception;
+                else
+                    Dispatcher.UIThread.Post(() => ReportFailure(exception));
+            },
+            () => Dispatcher.UIThread.Post(() =>
+            {
+                if (!_isDisposed && generation == _log4OmReceiverGeneration)
+                    Log4OmReceiverError = string.Empty;
+            }));
+        Volatile.Write(ref starting, false);
+        _activeLog4OmReceivePort = settings.ReceivePort;
+        if (initialFailure is not null)
+            ReportFailure(initialFailure);
     }
 
     private void ReceiveLog4OmContact(Log4OmAdifContact contact)

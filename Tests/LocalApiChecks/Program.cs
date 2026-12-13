@@ -17,6 +17,8 @@ internal static class Program
     private static async Task<int> Main()
     {
         await VerifyOccupiedPort();
+        await LocalApiRetryChecks.RunAsync(port =>
+            new LocalWebSocketServer(new FakeRadioController(new RadioApiState(false, null, null)), port));
         await VerifyTransmitSideProtocol();
 
         var controller = new FakeRadioController(new RadioApiState(

@@ -18,6 +18,13 @@ internal static class SystemTrayRegressionChecks
             "A disconnected radio was not shown as disconnected.");
         Assert(SystemTrayController.GetRadioState(true, true, false) == TrayRadioState.Receive,
             "The confirmed connection did not take precedence over a stale connecting state.");
+        Assert(SystemTrayController.GetDisconnectedRadioDetails(LanguageService.TranslateStatus("OCZEKIWANIE NA RADIO"))
+                == LanguageService.TranslateStatus("OCZEKIWANIE NA RADIO")
+            && SystemTrayController.GetDisconnectedRadioDetails(LanguageService.TranslateStatus("UTRACONO POŁĄCZENIE — OCZEKIWANIE"))
+                == LanguageService.TranslateStatus("UTRACONO POŁĄCZENIE — OCZEKIWANIE")
+            && SystemTrayController.GetDisconnectedRadioDetails(LanguageService.TranslateStatus("NIEPOŁĄCZONY"))
+                == LanguageService.TranslateStatus("Rozłączono"),
+            "The diagnostic menu did not distinguish waiting, loss and manual disconnection.");
 
         Assert(SystemTrayController.GetRadioIndicator(TrayRadioState.Receive) == TrayIndicatorColor.Green
             && SystemTrayController.GetRadioIndicator(TrayRadioState.Transmit) == TrayIndicatorColor.Red

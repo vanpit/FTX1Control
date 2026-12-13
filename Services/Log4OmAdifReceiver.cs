@@ -13,46 +13,53 @@ internal sealed record Log4OmAdifContact(string Callsign, string FrequencyText);
 
 internal sealed class Log4OmAdifReceiver : IDisposable
 {
-    private readonly UdpClient _udp;
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Task _worker;
 
-    public Log4OmAdifReceiver(int port, Action<Log4OmAdifContact> received, Action<Exception> failed)
+    public Log4OmAdifReceiver(int port, Action<Log4OmAdifContact> received, Action<Exception> failed,
+        Action? listening = null)
     {
-        _udp = new UdpClient(AddressFamily.InterNetwork);
-        var bound = false;
-        try
-        {
-            _udp.Client.ExclusiveAddressUse = true;
-            _udp.Client.Bind(new IPEndPoint(IPAddress.Loopback, port));
-            bound = true;
-        }
-        finally
-        {
-            if (!bound) _udp.Dispose();
-        }
-        _worker = ReceiveAsync(received, failed);
+        _worker = ReceiveAsync(port, received, failed, listening);
     }
 
-    private async Task ReceiveAsync(Action<Log4OmAdifContact> received, Action<Exception> failed)
+    private async Task ReceiveAsync(int port, Action<Log4OmAdifContact> received, Action<Exception> failed,
+        Action? listening)
     {
-        try
+        var failureReported = false;
+        var cancellation = _cancellation.Token;
+        while (!cancellation.IsCancellationRequested)
         {
-            while (true)
+            try
             {
-                var datagram = await _udp.ReceiveAsync(_cancellation.Token).ConfigureAwait(false);
-                var text = Encoding.Latin1.GetString(datagram.Buffer);
-                if (TryParse(text, out var contact))
-                    received(contact!);
-                else
-                    Trace.TraceWarning("Ignored invalid or incomplete Log4OM ADIF datagram.");
+                using var udp = new UdpClient(AddressFamily.InterNetwork);
+                udp.Client.ExclusiveAddressUse = true;
+                udp.Client.Bind(new IPEndPoint(IPAddress.Loopback, port));
+                if (cancellation.IsCancellationRequested) return;
+                failureReported = false;
+                listening?.Invoke();
+                while (true)
+                {
+                    var datagram = await udp.ReceiveAsync(cancellation).ConfigureAwait(false);
+                    var text = Encoding.Latin1.GetString(datagram.Buffer);
+                    if (TryParse(text, out var contact))
+                        received(contact!);
+                    else
+                        Trace.TraceWarning("Ignored invalid or incomplete Log4OM ADIF datagram.");
+                }
             }
-        }
-        catch (OperationCanceledException) when (_cancellation.IsCancellationRequested) { }
-        catch (ObjectDisposedException) when (_cancellation.IsCancellationRequested) { }
-        catch (SocketException exception)
-        {
-            failed(exception);
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return; }
+            catch (ObjectDisposedException) when (cancellation.IsCancellationRequested) { return; }
+            catch (SocketException exception)
+            {
+                if (cancellation.IsCancellationRequested) return;
+                if (!failureReported)
+                {
+                    failed(exception);
+                    failureReported = true;
+                }
+            }
+            try { await Task.Delay(TimeSpan.FromSeconds(3), cancellation).ConfigureAwait(false); }
+            catch (OperationCanceledException) { return; }
         }
     }
 
@@ -116,7 +123,6 @@ internal sealed class Log4OmAdifReceiver : IDisposable
     public void Dispose()
     {
         _cancellation.Cancel();
-        _udp.Dispose();
         _worker.GetAwaiter().GetResult();
         _cancellation.Dispose();
     }

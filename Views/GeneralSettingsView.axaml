@@ -8,6 +8,13 @@
             <TextBlock Text="{DynamicResource SettingsSectionGeneral}" Classes="section-title" />
             <CheckBox x:Name="AlwaysOnTopCheckBox" Content="{DynamicResource AlwaysOnTop}"
                       IsChecked="{Binding IsAlwaysOnTop, Mode=TwoWay}" />
+            <CheckBox Content="{DynamicResource StartWithWindows}"
+                      IsChecked="{Binding WindowsStartupSettings.IsEnabled, Mode=TwoWay}"
+                      IsEnabled="{Binding WindowsStartupSettings.CanEdit}" />
+            <StackPanel IsVisible="{Binding WindowsStartupSettings.HasError}">
+                <TextBlock Text="{DynamicResource WindowsStartupError}" Foreground="#E74C3C" TextWrapping="Wrap" />
+                <TextBlock Text="{Binding WindowsStartupSettings.Error}" Foreground="#E74C3C" TextWrapping="Wrap" />
+            </StackPanel>
             <CheckBox x:Name="StartMinimizedToSystemTrayCheckBox"
                       Content="{DynamicResource StartMinimizedToSystemTray}"
                       IsChecked="{Binding StartMinimizedToSystemTray, Mode=TwoWay}" />

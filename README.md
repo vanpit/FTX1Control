@@ -18,6 +18,15 @@ radio control commands are intended to work alongside SDRuno via OmniRig.
 > **Work in progress:** This project is under active development. Features and
 > behavior may change.
 
+## Windows startup
+
+In **Settings → General**, enable **Start automatically with Windows** to start this
+executable when the current user signs in. It is off by default and stored
+in the current user's Windows Run registry key. If you move the executable,
+turn the option off and on again from its new location.
+The checkbox reflects the Run entry, not a separate Windows Startup apps
+disablement; re-enable the entry in Windows if it was disabled there.
+
 ## OmniRig Server
 
 The experimental OmniRig server is intended only for controlled manual
@@ -627,6 +636,9 @@ new timeout applies it to the currently displayed message, measured from its
 arrival. A toast reports each valid received message, even when a pinned
 callsign prevents it from appearing on the terminal.
 
+The Log4OM ADIF and SDR UDP listeners retry socket errors every three seconds.
+Log4OM remote-control commands are not replayed.
+
 ## Getting started
 
 The application is built with Avalonia and .NET 10. CAT port discovery currently
@@ -643,6 +655,10 @@ requires Windows.
 4. Choose automatic connection and the preferred Enhanced or Standard CAT port
    under **Settings → Radio**. Enhanced and automatic connection are the
    defaults; a missing preferred port is reported rather than silently replaced.
+   When enabled, automatic connection keeps waiting for the preferred port and
+   retries after a loss of communication. If multiple matching ports are found,
+   select one manually. A manual disconnect suspends retries until the next
+   manual connection or until automatic connection is re-enabled.
    You can still select a detected port manually. Select the matching baud rate, then select
    **Connect**. The language can be changed to English from the top bar.
 
@@ -651,7 +667,7 @@ and suitable external instruments when accurate measurements are required.
 
 ## Regression tests
 
-On Windows, run all four automated regression projects in their default
+On Windows, run all eight automated regression projects in their default
 configuration from PowerShell:
 
 ```powershell
@@ -662,6 +678,13 @@ The script runs every project even if one fails, summarizes their exit codes,
 and exits nonzero if any project fails. Selector-only checks, including native
 UI checks, can also be run separately using their documented selectors. The
 interactive `LocalApiTestClient` is a manual client, not a regression suite.
+
+The radio reconnect scenarios can be run separately:
+
+```powershell
+dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --radio-reconnect-only
+dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --radio-silent-loss-only
+```
 
 The SSB suite reports PASS, FAIL, XFAIL and XPASS counts. `symmetric USB` and
 `symmetric LSB` retain the requirement to reject symmetric spectra, but are
@@ -687,6 +710,7 @@ set transmit power using `tx.power.set`; changes are then broadcast to all
 connected clients. Radio band, mode, configuration, and power-limit checks are
 the same as in the application UI. The API reports configured RF transmit
 power separately from the live PO output meter.
+If the listening port is unavailable, the server retries until disabled or reconfigured.
 
 See [docs/protocol.md](docs/protocol.md) for the complete, normative
 protocol specification. Run the radio-independent WebSocket integration
