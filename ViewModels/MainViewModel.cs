@@ -7118,6 +7118,14 @@ public partial class MainViewModel : ViewModelBase
     private async Task<bool> ExecuteFrequencyChangeAsync(FrequencyChange change)
     {
         var connection = change.Connection;
+        void RejectInterruptedReservation()
+        {
+            if (change.Reservation is null) return;
+            const string reason = "Frequency request was interrupted by a connection change.";
+            _radioCommandService.CompleteFrequency(change.Reservation, false);
+            _cat.Diagnostics.Record("arbitration.rejected", source: change.Origin.ToString(), reason: reason);
+            change.Completion.TrySetException(new InvalidOperationException(reason));
+        }
         bool CanExecute() => !_isDisposed && IsConnected && ReferenceEquals(_catOperationsCancellation, connection)
             && _radioCommandService.IsFrequencyCurrent(change.Reservation)
             && !(IsTransmitting && (TransmitVfo is null || TransmitVfo == change.Vfo))
@@ -7181,6 +7189,7 @@ public partial class MainViewModel : ViewModelBase
             }
             if (!IsConnected || !ReferenceEquals(_catOperationsCancellation, connection))
             {
+                RejectInterruptedReservation();
                 return true;
             }
 
@@ -7209,6 +7218,7 @@ public partial class MainViewModel : ViewModelBase
         {
             if (_isDisposed || !ReferenceEquals(_catOperationsCancellation, connection))
             {
+                RejectInterruptedReservation();
                 return true;
             }
             SetStatusError($"Nie udało się ustawić częstotliwości {(change.Vfo == 0 ? "MAIN" : "SUB")}: {exception.Message}");

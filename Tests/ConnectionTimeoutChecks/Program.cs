@@ -102,6 +102,43 @@ if (args.Contains("--frequency-arbitration-ui-only"))
         }
         Assert(first.IsCompletedSuccessfully && writes.SequenceEqual(new[] { 14_200_000 }),
             "The accepted GUI request did not complete through the command service.");
+        using var writeEntered = new ManualResetEventSlim();
+        using var releaseWrite = new ManualResetEventSlim();
+        using var replacementConnection = new CancellationTokenSource();
+        type.GetField("_setAndReadFrequency", PrivateInstance)!.SetValue(model,
+            new Func<int, int, int>((_, frequency) =>
+            {
+                writeEntered.Set();
+                if (!releaseWrite.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Test write was not released.");
+                return frequency;
+            }));
+        var interrupted = model.SetFrequencyFromUserAsync(0, 14_210_000);
+        try
+        {
+            for (var i = 0; i < 300 && !writeEntered.IsSet; i++)
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(10);
+            }
+            Assert(writeEntered.IsSet, "The frequency write did not start.");
+            type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, replacementConnection);
+            releaseWrite.Set();
+            for (var i = 0; i < 300 && !interrupted.IsCompleted; i++)
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(10);
+            }
+            Assert(interrupted.IsFaulted && interrupted.Exception!.InnerException!.Message.Contains("connection change")
+                && cat.Diagnostics.GetRecentEvents().Any(e => e.Event == "arbitration.rejected"
+                    && e.Reason!.Contains("connection change")),
+                "A frequency request interrupted by a connection change was not rejected and diagnosed.");
+            _ = interrupted.Exception;
+        }
+        finally
+        {
+            releaseWrite.Set();
+            type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
+        }
     }
     finally
     {
