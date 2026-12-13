@@ -363,6 +363,18 @@ migawkach do replay. Osobny przycisk przywraca wartości: wyłączona funkcja, 1
 i 0,18. Parametry nie zmieniają wymagań SNR, szerokości pasma, krawędzi,
 przecieku, NMS ani stabilizacji.
 
+**Eliminacja ciągłych emisji wąskopasmowych (eksperymentalna)** jest domyślnie
+wyłączona i działa bez restartu. Wyszukuje lokalnie wyraźne wąskie maksima
+obecne w co najmniej 90% około trzysekundowej historii FFT, dopuszcza zmianę
+położenia o jeden bin i interpoluje obszar maski wyłącznie na wejściu obu analiz
+SSB. Maska utrzymuje się krótko przy zaniku i jest zerowana po przestrojeniu
+lub zmianie geometrii FFT. Przy odstępie binów powyżej 50 Hz filtr nie działa.
+Częstotliwość, szacowana szerokość, obecność i granice maski są widoczne w
+ustawieniach i diagnostyce. Dokładność szerokości ogranicza rozdzielczość FFT;
+silne stacjonarne składowe mowy lub bliskie sygnały mogą zostać błędnie
+rozpoznane, a interpolacja nie odtworzy zasłoniętej mowy. Oryginalne FFT,
+wodospad, audio, dane FPGA i zapisywane klatki pozostają bez zmian.
+
 **Eksperymentalna analiza czasowo-częstotliwościowa** jest osobnym,
 domyślnie wyłączonym trybem z opcjami samej diagnostyki lub dodatkowych
 detekcji. Przechowuje do 10 sekund odebranych danych FFT, próbuje je z

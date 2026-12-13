@@ -11797,6 +11797,121 @@ if (args.Contains("--ssb-layout-only"))
     return;
 }
 
+if (args.Contains("--ssb-narrowband-settings-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-narrowband-settings-" + Guid.NewGuid().ToString("N"));
+    var settingsPath = Path.Combine(directory, "sdr.json");
+    Directory.CreateDirectory(directory);
+    var storeType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.SdrSpectrumSettingsStore")!;
+    var store = Activator.CreateInstance(storeType, settingsPath)!;
+    typeof(MainViewModel).GetField("_sdrSpectrumSettingsStore", PrivateInstance)!.SetValue(model, store);
+    var previousLanguage = LanguageService.IsEnglish ? 1 : 0;
+    var window = new SettingsWindow(model);
+    try
+    {
+        window.Show();
+        window.FindControl<Button>("SdrCategory")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        var view = (SdrSettingsView)window.FindControl<ContentPresenter>("SettingsCategoryContent")!.Content!;
+        var control = view.FindControl<CheckBox>("SdrSsbContinuousNarrowbandRejectionCheckBox")!;
+        var expander = view.FindControl<Expander>("SsbContinuousNarrowbandRejectionExpander")!;
+        var scroll = view.FindControl<ScrollViewer>("SsbContinuousNarrowbandListScrollViewer")!;
+        Assert(control.IsChecked == false, "Narrowband rejection is not disabled by default.");
+        foreach (var languageIndex in new[] { 0, 1 })
+        {
+            LanguageService.SetLanguage(languageIndex, savePreference: false);
+            Dispatcher.UIThread.RunJobs();
+            Assert(Equals(((TextBlock)expander.Header!).Text, languageIndex == 0
+                    ? "Eliminacja ciągłych emisji wąskopasmowych (eksperymentalna)"
+                    : "Continuous narrowband signal rejection (experimental)")
+                && Equals(control.Content, languageIndex == 0
+                    ? "Włącz eliminację ciągłych emisji wąskopasmowych"
+                    : "Enable continuous narrowband signal rejection"),
+                "Narrowband section or checkbox label is not localized.");
+        }
+        Assert(scroll.MaxHeight == 200
+            && scroll.VerticalScrollBarVisibility == Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
+            "Narrowband diagnostics list has incorrect scrolling bounds.");
+        var encoderType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+        using var encoder = (IDisposable)Activator.CreateInstance(encoderType, new object[] { model })!;
+        var worker = encoderType.GetField("_ssbDetector", PrivateInstance)!.GetValue(encoder)!;
+        var recorder = encoderType.GetField("_ssbRecorder", PrivateInstance)!.GetValue(encoder)!;
+        foreach (var enabled in new[] { true, false, true })
+        {
+            control.IsChecked = enabled;
+            Dispatcher.UIThread.RunJobs();
+            Assert(model.SdrSsbContinuousNarrowbandRejection == enabled, "Checkbox binding failed.");
+            Assert(!model.SdrSsbAdjacentEmissionDetectionEnabled,
+                "Narrowband rejection changed or required adjacent-emission detection.");
+            var stored = storeType.GetMethod("Load")!.Invoke(store, null)!;
+            Assert((bool)stored.GetType().GetProperty("SsbContinuousNarrowbandRejection")!.GetValue(stored)! == enabled,
+                "Narrowband setting was not persisted.");
+            var options = worker.GetType().GetField("_options", PrivateInstance)!.GetValue(worker)!;
+            var radio = recorder.GetType().GetField("_radio", PrivateInstance)!.GetValue(recorder)!;
+            var recordedOptions = radio.GetType().GetProperty("Options")!.GetValue(radio)!;
+            foreach (var current in new[] { options, recordedOptions })
+                Assert((bool)current.GetType().GetProperty("ContinuousNarrowbandRejection")!.GetValue(current)! == enabled,
+                    "Narrowband setting was not applied live.");
+        }
+        control.IsChecked = false;
+        model.SdrSsbAdjacentEmissionDetectionEnabled = true;
+        Dispatcher.UIThread.RunJobs();
+        Assert(!model.SdrSsbContinuousNarrowbandRejection,
+            "Adjacent-emission detection enabled narrowband rejection.");
+        model.SdrSsbAdjacentEmissionDetectionEnabled = false;
+        control.IsChecked = true;
+        view.FindControl<CheckBox>("SdrSsbDetectionEnabledCheckBox")!.IsChecked = true;
+        Dispatcher.UIThread.RunJobs();
+        view.FindControl<TabControl>("SsbDetectionSettingsTabs")!.SelectedIndex = 0;
+        window.UpdateLayout();
+        view.UpdateLayout();
+        expander.IsExpanded = true;
+        model.SdrSsbContinuousNarrowbandRejection = true;
+        model.SdrSsbNarrowbandStatisticsText = "14,005,000 Hz; width 48 Hz; presence 100%; mask 14,004,976-14,005,024 Hz";
+        model.SdrSsbNarrowbandCount = 1;
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        view.UpdateLayout();
+        Assert(scroll.Bounds.Height > 0 && scroll.Bounds.Height < 200
+            && scroll.Extent.Height <= scroll.Viewport.Height,
+            "Short diagnostics list did not size to its content.");
+        model.SdrSsbNarrowbandStatisticsText = string.Join(Environment.NewLine,
+            Enumerable.Range(0, 80).Select(index => $"{14_000_000 + index * 100} Hz; mask data"));
+        model.SdrSsbNarrowbandCount = 80;
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        view.UpdateLayout();
+        Assert(scroll.Bounds.Height <= 200 && scroll.Bounds.Height > 0
+            && scroll.Extent.Height > scroll.Viewport.Height,
+            $"Long diagnostics list does not scroll within its maximum height: bounds={scroll.Bounds}, extent={scroll.Extent}, viewport={scroll.Viewport}, visible={scroll.IsEffectivelyVisible}, expanded={expander.IsExpanded}, window={window.Bounds}.");
+        var initialWindowHeight = window.Bounds.Height;
+        scroll.Offset = new Avalonia.Vector(0, 120);
+        Dispatcher.UIThread.RunJobs();
+        var savedOffset = scroll.Offset.Y;
+        model.SdrSsbNarrowbandStatisticsText = string.Join(Environment.NewLine,
+            Enumerable.Range(0, 120).Select(index => $"{14_000_000 + index * 100} Hz; updated mask data"));
+        model.SdrSsbNarrowbandCount = 120;
+        Dispatcher.UIThread.RunJobs();
+        window.UpdateLayout();
+        view.UpdateLayout();
+        Assert(Math.Abs(scroll.Offset.Y - savedOffset) < 0.1
+            && Math.Abs(scroll.Bounds.Height - 200) < 0.1
+            && Math.Abs(window.Bounds.Height - initialWindowHeight) < 0.1
+            && model.SdrSsbNarrowbandScrollOffset.Y == scroll.Offset.Y,
+            "Updating a capped diagnostics list changed its scroll position or settings window height.");
+        Console.WriteLine("Narrowband settings checks passed.");
+    }
+    finally
+    {
+        window.Close();
+        LanguageService.SetLanguage(previousLanguage, savePreference: false);
+        Directory.Delete(directory, recursive: true);
+    }
+    return;
+}
+
 if (args.Contains("--sdr-settings-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -11809,6 +11924,7 @@ if (args.Contains("--sdr-settings-only"))
     var store = Activator.CreateInstance(storeType, settingsPath)!;
     var oldSettings = storeType.GetMethod("Load")!.Invoke(store, null)!;
     Assert(!(bool)oldSettings.GetType().GetProperty("SsbDetectionEnabled")!.GetValue(oldSettings)!
+        && !(bool)oldSettings.GetType().GetProperty("SsbContinuousNarrowbandRejection")!.GetValue(oldSettings)!
         && (int)oldSettings.GetType().GetProperty("SsbDetectionSensitivity")!.GetValue(oldSettings)! == 50
         && !(bool)oldSettings.GetType().GetProperty("SsbExperimentalSensitivityEnabled")!.GetValue(oldSettings)!
         && (double)oldSettings.GetType().GetProperty("SsbLevelExponent")!.GetValue(oldSettings)! == 1
@@ -11894,6 +12010,10 @@ if (args.Contains("--sdr-settings-only"))
             Assert(Equals(GetSdrView().FindControl<CheckBox>("SdrSsbExperimentalSensitivityCheckBox")!.Content,
                 languageIndex == 0 ? "Włącz eksperymentalną regulację czułości" : "Enable experimental sensitivity tuning"),
                 "The experimental sensitivity setting is not localized.");
+            Assert(Equals(GetSdrView().FindControl<CheckBox>("SdrSsbContinuousNarrowbandRejectionCheckBox")!.Content,
+                languageIndex == 0 ? "Eliminacja ciągłych emisji wąskopasmowych (eksperymentalna)"
+                    : "Continuous narrowband signal rejection (experimental)"),
+                "The narrowband rejection setting is not localized.");
             Assert(GetSdrView().GetVisualDescendants().OfType<TextBlock>()
                     .Any(text => text.Text == (languageIndex == 0
                         ? "Eksperymentalna analiza czasowo-częstotliwościowa"
@@ -11912,6 +12032,9 @@ if (args.Contains("--sdr-settings-only"))
         var absoluteScale = sdr.FindControl<CheckBox>("SdrAbsoluteFrequencyScaleCheckBox")!;
         var ssbEnabled = sdr.FindControl<CheckBox>("SdrSsbDetectionEnabledCheckBox")!;
         ssbEnabled.IsChecked = true;
+        var narrowband = sdr.FindControl<CheckBox>("SdrSsbContinuousNarrowbandRejectionCheckBox")!;
+        Assert(narrowband.IsChecked == false, "Narrowband rejection was enabled by default.");
+        narrowband.IsChecked = true;
         sdr.FindControl<NumericUpDown>("SdrSsbDetectionSensitivityInput")!.Value = 72;
         sdr.FindControl<ComboBox>("SdrSsbAggregationInput")!.SelectedIndex = 4;
         sdr.FindControl<NumericUpDown>("SdrSsbHistoryInput")!.Value = 1.5m;
@@ -11983,6 +12106,7 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrListenAddress == "127.0.0.2" && model.SdrUdpPort == 49234
             && model.SdrDataTimeoutMilliseconds == 1700 && model.SdrViewWidthHz == 24_000
             && model.SdrSsbDetectionEnabled && model.SdrSsbDetectionSensitivity == 72
+            && model.SdrSsbContinuousNarrowbandRejection
             && model.SdrSsbExperimentalSensitivityEnabled && model.SdrSsbLevelExponent == 0.75
             && model.SdrSsbMinimumMatchScore == 0.12
             && model.SdrSsbTemporalModeIndex == 2 && model.SdrSsbTemporalHistorySeconds == 6.5
@@ -12029,6 +12153,7 @@ if (args.Contains("--sdr-settings-only"))
             "Diagnostic layer visibility did not survive settings reload.");
         using (var saved = JsonDocument.Parse(File.ReadAllText(settingsPath)))
             Assert(saved.RootElement.GetProperty("SsbDetectionEnabled").GetBoolean()
+                && saved.RootElement.GetProperty("SsbContinuousNarrowbandRejection").GetBoolean()
                 && saved.RootElement.GetProperty("SsbDetectionSensitivity").GetInt32() == 72
                     && saved.RootElement.GetProperty("SsbExperimentalSensitivityEnabled").GetBoolean()
                     && saved.RootElement.GetProperty("SsbLevelExponent").GetDouble() == 0.75
@@ -12059,6 +12184,17 @@ if (args.Contains("--sdr-settings-only"))
         {
             var worker = encoderServiceType.GetField("_ssbDetector", PrivateInstance)!.GetValue(encoderService)!;
             var recorder = encoderServiceType.GetField("_ssbRecorder", PrivateInstance)!.GetValue(encoderService)!;
+            foreach (var rejectionEnabled in new[] { false, true })
+            {
+                model.SdrSsbContinuousNarrowbandRejection = rejectionEnabled;
+                var options = worker.GetType().GetField("_options", PrivateInstance)!.GetValue(worker)!;
+                var radio = recorder.GetType().GetField("_radio", PrivateInstance)!.GetValue(recorder)!;
+                var recordedOptions = radio.GetType().GetProperty("Options")!.GetValue(radio)!;
+                foreach (var runtimeOptions in new[] { options, recordedOptions })
+                    Assert((bool)runtimeOptions.GetType().GetProperty("ContinuousNarrowbandRejection")!
+                        .GetValue(runtimeOptions)! == rejectionEnabled,
+                        "Narrowband rejection was not propagated live to the worker and recorder.");
+            }
             foreach (var experimentalEnabled in new[] { false, true })
             {
                 model.SdrSsbExperimentalSensitivityEnabled = experimentalEnabled;
@@ -12094,6 +12230,7 @@ if (args.Contains("--sdr-settings-only"))
         finally { ((IDisposable)encoderService).Dispose(); }
         var loadedSettings = storeType.GetMethod("Load")!.Invoke(store, null)!;
         Assert((bool)loadedSettings.GetType().GetProperty("SsbDetectionEnabled")!.GetValue(loadedSettings)!
+            && (bool)loadedSettings.GetType().GetProperty("SsbContinuousNarrowbandRejection")!.GetValue(loadedSettings)!
             && (int)loadedSettings.GetType().GetProperty("SsbDetectionSensitivity")!.GetValue(loadedSettings)! == 72
             && (bool)loadedSettings.GetType().GetProperty("SsbExperimentalSensitivityEnabled")!.GetValue(loadedSettings)!
             && (double)loadedSettings.GetType().GetProperty("SsbLevelExponent")!.GetValue(loadedSettings)! == 0.75

@@ -47,6 +47,7 @@ internal sealed record SdrSpectrumSettings(
     public int SsbMinimumSeparationHz { get; init; } = 0;
     public SsbDiagnosticView SsbDiagnosticView { get; init; } = SsbDiagnosticView.MatchScore;
     public bool SsbAdjacentEmissionDetectionEnabled { get; init; }
+    public bool SsbContinuousNarrowbandRejection { get; init; }
     public bool SsbExperimentalSensitivityEnabled { get; init; }
     public double SsbLevelExponent { get; init; } = 1;
     public double SsbMinimumMatchScore { get; init; } = 0.18;

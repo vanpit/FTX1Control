@@ -140,7 +140,12 @@ internal sealed record SsbDetectorOptions(
     double MinimumMatchScore = 0.18)
 {
     public SsbTemporalOptions Temporal { get; init; } = new();
+    public bool ContinuousNarrowbandRejection { get; init; }
 }
+
+internal sealed record SsbNarrowbandMask(
+    double FrequencyHz, double WidthHz, double Presence, double StartHz, double EndHz,
+    DateTime LastConfirmedUtc);
 
 internal sealed record SsbEdgeConfirmation(double FrequencyHz, DateTime FirstUtc, DateTime LastUtc, int Count);
 
@@ -221,6 +226,19 @@ internal sealed class SsbSignalDetector
         internal const int RelocationConfirmations = 5;
     }
 
+    private static class NarrowbandSettings
+    {
+        internal const double WindowSeconds = 3;
+        internal const double MinimumCoverageSeconds = 2.75;
+        internal const double MaximumWidthHz = 150;
+        internal const double MinimumPresence = 0.9;
+        internal const double MinimumProminenceDb = 6;
+        internal const double BackgroundDistanceHz = 200;
+        internal const double MinimumBinsPerMaximumWidth = 3;
+        internal const int MinimumFrames = 10;
+        internal const double ReleaseSeconds = 1;
+    }
+
     private sealed record Sample(DateTime Time, byte[] Data, bool[]? Valid, ulong Center, uint Rate, ushort Fft, int Bins);
     internal readonly record struct EdgeCandidate(
         long Frequency, double EdgeFrequency, double BandStart, double BandEnd, double Shape,
@@ -241,7 +259,12 @@ internal sealed class SsbSignalDetector
         IReadOnlyList<PendingEdgeCandidate> Pending, DiagnosticGeometry? Geometry, SsbMode? Mode,
         DateTime? LastTime, DateTime? LastSample, DateTime? LastAnalysis,
         SsbDetectorOptions? LastClassificationOptions, int? LastSensitivity, bool NeedsReclassification,
-        int FrequencyRasterHz, double CarrierOffsetHz, bool DirectionalTrackingEnabled, int DirectionalTrackingStrength);
+        int FrequencyRasterHz, double CarrierOffsetHz, bool DirectionalTrackingEnabled, int DirectionalTrackingStrength)
+    {
+        public IReadOnlyList<SsbNarrowbandMask> NarrowbandMasks { get; init; } = Array.Empty<SsbNarrowbandMask>();
+        public ulong NarrowbandCenterHz { get; init; }
+        public DateTime? NarrowbandSinceUtc { get; init; }
+    }
     private readonly object _gate = new();
     private readonly List<Sample> _history = new();
     private readonly List<SsbDetection> _detections = new();
@@ -259,6 +282,11 @@ internal sealed class SsbSignalDetector
     private SsbDetectorOptions? _lastClassificationOptions;
     private int? _lastSensitivity;
     private bool _needsReclassification;
+    private IReadOnlyList<SsbNarrowbandMask> _narrowbandMasks = Array.Empty<SsbNarrowbandMask>();
+    private ulong _narrowbandCenterHz;
+    private DateTime? _narrowbandSinceUtc;
+    private int[] _narrowbandHits = Array.Empty<int>();
+    private bool[] _narrowbandPresent = Array.Empty<bool>();
     private static readonly double[] LinearPowers = CreateLinearPowers();
 
     /// <summary>
@@ -325,6 +353,12 @@ internal sealed class SsbSignalDetector
             }
             _lastClassificationOptions = classificationOptions;
             _lastSensitivity = sensitivity;
+            if (!options.ContinuousNarrowbandRejection || _narrowbandCenterHz != frame.CenterFrequencyHz)
+            {
+                _narrowbandMasks = Array.Empty<SsbNarrowbandMask>();
+                _narrowbandCenterHz = options.ContinuousNarrowbandRejection ? frame.CenterFrequencyHz : 0;
+                _narrowbandSinceUtc = options.ContinuousNarrowbandRejection ? now : null;
+            }
             var directionalTracking = options.DirectionalTrackingEnabled && options.DirectionalTrackingStrength > 0;
             _detections.RemoveAll(d => now - d.LastActivityUtc > TimeSpan.FromSeconds(options.HoldSeconds)
                 && (!directionalTracking || d.EdgeUntrustedSinceUtc is null));
@@ -336,7 +370,18 @@ internal sealed class SsbSignalDetector
             _lastSample = now;
             _history.Add(new Sample(now, (byte[])frame.SpectrumData.Clone(), null, frame.CenterFrequencyHz,
                 frame.SampleRateHz, frame.FftSize, frame.SpectrumData.Length));
-            _history.RemoveAll(s => now - s.Time > TimeSpan.FromSeconds(options.HistorySeconds));
+            var historySeconds = options.ContinuousNarrowbandRejection
+                ? Math.Max(options.HistorySeconds, NarrowbandSettings.WindowSeconds + Settings.SampleInterval.TotalSeconds)
+                : options.HistorySeconds;
+            _history.RemoveAll(s => now - s.Time > TimeSpan.FromSeconds(historySeconds));
+            if (options.ContinuousNarrowbandRejection)
+                UpdateNarrowbandMasks(frame, now);
+            else
+            {
+                _narrowbandMasks = Array.Empty<SsbNarrowbandMask>();
+                _narrowbandCenterHz = 0;
+                _narrowbandSinceUtc = null;
+            }
             if (_history.Count < Settings.MinHistoryFrames)
                 return false;
             if (_lastAnalysis.HasValue && now - _lastAnalysis.Value < Settings.SampleInterval)
@@ -348,6 +393,8 @@ internal sealed class SsbSignalDetector
             var aggregated = new double[count];
             var valid = new bool[count];
             var alignedHistory = RemapHistoryForFrame(frame);
+            if (options.ContinuousNarrowbandRejection)
+                alignedHistory.RemoveAll(sample => now - sample.Time > TimeSpan.FromSeconds(options.HistorySeconds));
             var temporal = new byte[alignedHistory.Count];
             var temporalValid = new bool[alignedHistory.Count];
             var requiredEdgeDuration = TimeSpan.FromSeconds(Math.Min(0.75, options.HistorySeconds / 2));
@@ -377,7 +424,13 @@ internal sealed class SsbSignalDetector
                 _profile = null;
                 return false;
             }
-            return ProcessEdgeShape(aggregated, valid, frame.SpectrumData, firstCenter, spacing, mode, sensitivity, now,
+            var live = frame.SpectrumData;
+            if (options.ContinuousNarrowbandRejection && _narrowbandMasks.Count != 0)
+            {
+                ApplyNarrowbandMask(aggregated, firstCenter, spacing, _narrowbandMasks);
+                live = ApplyNarrowbandMask(frame, _narrowbandMasks).SpectrumData;
+            }
+            return ProcessEdgeShape(aggregated, valid, live, firstCenter, spacing, mode, sensitivity, now,
                 previousAnalysis, options, diagnostics, diagnosticBefore, frame, alignedHistory);
         }
     }
@@ -404,14 +457,16 @@ internal sealed class SsbSignalDetector
         int NonMaxima, IReadOnlyList<double> NonMaximumFrequencies);
 
     internal static TemporalWindowResult AnalyzeTemporalWindow(
-        IReadOnlyList<SsbTemporalFrame> frames, SsbMode mode, int sensitivity, SsbDetectorOptions options)
+        IReadOnlyList<SsbTemporalFrame> frames, SsbMode mode, int sensitivity, SsbDetectorOptions options,
+        IReadOnlyList<SsbNarrowbandMask>? narrowbandMasks = null)
     {
         var isolated = new SsbSignalDetector();
-        return isolated.AnalyzeTemporalWindowCore(frames, mode, sensitivity, options);
+        return isolated.AnalyzeTemporalWindowCore(frames, mode, sensitivity, options, narrowbandMasks);
     }
 
     private TemporalWindowResult AnalyzeTemporalWindowCore(
-        IReadOnlyList<SsbTemporalFrame> frames, SsbMode mode, int sensitivity, SsbDetectorOptions options)
+        IReadOnlyList<SsbTemporalFrame> frames, SsbMode mode, int sensitivity, SsbDetectorOptions options,
+        IReadOnlyList<SsbNarrowbandMask>? narrowbandMasks)
     {
         if (frames.Count < 5)
             return new TemporalWindowResult(Array.Empty<SsbCandidateDiagnostics>(), 0, Array.Empty<double>());
@@ -419,7 +474,10 @@ internal sealed class SsbSignalDetector
         {
             var reducedFrames = frames.Select(item => item with
             {
-                Frame = ReduceTemporalResolution(item.Frame, options.Temporal.Resolution)
+                Frame = ReduceTemporalResolution(
+                    options.ContinuousNarrowbandRejection && narrowbandMasks is { Count: > 0 }
+                        ? ApplyNarrowbandMask(item.Frame, narrowbandMasks) : item.Frame,
+                    options.Temporal.Resolution)
             }).ToArray();
             var latest = reducedFrames[^1];
             var frame = latest.Frame;
@@ -1371,7 +1429,8 @@ internal sealed class SsbSignalDetector
                         diagnosticBefore!, CaptureState())
                     {
                         ScoreCurve = _profile.Points,
-                        TrackingEvents = Array.AsReadOnly(trackingDiagnostics.ToArray())
+                        TrackingEvents = Array.AsReadOnly(trackingDiagnostics.ToArray()),
+                        NarrowbandMasks = _narrowbandMasks
                     };
                 }
                 _profile = _profile with
@@ -2018,6 +2077,132 @@ internal sealed class SsbSignalDetector
         lock (_gate) return _profile;
     }
 
+    internal IReadOnlyList<SsbNarrowbandMask> GetNarrowbandMasks() => _narrowbandMasks;
+
+    private void UpdateNarrowbandMasks(FtxSpectrumFrame frame, DateTime now)
+    {
+        var spacing = frame.BinSpacingHz;
+        if (_narrowbandCenterHz != frame.CenterFrequencyHz)
+        {
+            _narrowbandMasks = Array.Empty<SsbNarrowbandMask>();
+            _narrowbandCenterHz = frame.CenterFrequencyHz;
+            _narrowbandSinceUtc = now;
+        }
+        if (spacing > NarrowbandSettings.MaximumWidthHz / NarrowbandSettings.MinimumBinsPerMaximumWidth)
+        {
+            _narrowbandMasks = Array.Empty<SsbNarrowbandMask>();
+            return;
+        }
+        var cutoff = now - TimeSpan.FromSeconds(NarrowbandSettings.WindowSeconds);
+        if (_narrowbandSinceUtc is { } since && since > cutoff)
+            cutoff = since;
+        var sampleCount = 0;
+        var firstTime = now;
+        foreach (var sample in _history)
+            if (sample.Center == frame.CenterFrequencyHz && sample.Time >= cutoff)
+            {
+                if (sampleCount++ == 0)
+                    firstTime = sample.Time;
+            }
+        if (sampleCount < NarrowbandSettings.MinimumFrames
+            || now - firstTime < TimeSpan.FromSeconds(NarrowbandSettings.MinimumCoverageSeconds))
+        {
+            _narrowbandMasks = Array.Empty<SsbNarrowbandMask>();
+            return;
+        }
+        var count = frame.SpectrumData.Length;
+        var distance = Math.Max(2, (int)Math.Ceiling(NarrowbandSettings.BackgroundDistanceHz / spacing));
+        if (count <= 2 * distance + 2)
+        {
+            _narrowbandMasks = Array.Empty<SsbNarrowbandMask>();
+            return;
+        }
+        if (_narrowbandHits.Length != count)
+        {
+            _narrowbandHits = new int[count];
+            _narrowbandPresent = new bool[count];
+        }
+        var hits = _narrowbandHits;
+        var present = _narrowbandPresent;
+        Array.Clear(hits, 0, hits.Length);
+        var threshold = NarrowbandSettings.MinimumProminenceDb * 255 / 128;
+        foreach (var sample in _history)
+        {
+            if (sample.Center != frame.CenterFrequencyHz || sample.Time < cutoff)
+                continue;
+            Array.Clear(present, 0, present.Length);
+            for (var i = distance; i < count - distance; i++)
+                present[i] = sample.Data[i] - sample.Data[i - distance] >= threshold
+                    && sample.Data[i] - sample.Data[i + distance] >= threshold;
+            for (var i = distance + 1; i < count - distance - 1; i++)
+                if (present[i - 1] || present[i] || present[i + 1])
+                    hits[i]++;
+        }
+        var detected = new List<SsbNarrowbandMask>();
+        var firstCenter = frame.FirstBinCenterHz;
+        for (var i = distance + 1; i < count - distance - 1;)
+        {
+            if (hits[i] < sampleCount * NarrowbandSettings.MinimumPresence)
+            {
+                i++;
+                continue;
+            }
+            var start = i;
+            var best = hits[i];
+            while (++i < count - distance - 1 && hits[i] >= sampleCount * NarrowbandSettings.MinimumPresence)
+                best = Math.Max(best, hits[i]);
+            var end = i - 1;
+            var width = Math.Max(spacing, (end - start - 1) * spacing);
+            if (width > NarrowbandSettings.MaximumWidthHz)
+                continue;
+            detected.Add(new SsbNarrowbandMask(firstCenter + (start + end) * spacing / 2,
+                width, best / (double)sampleCount,
+                firstCenter + start * spacing - spacing / 2,
+                firstCenter + end * spacing + spacing / 2, now));
+        }
+        foreach (var previous in _narrowbandMasks)
+            if (now - previous.LastConfirmedUtc <= TimeSpan.FromSeconds(NarrowbandSettings.ReleaseSeconds)
+                && !detected.Any(current => current.StartHz <= previous.EndHz && current.EndHz >= previous.StartHz))
+                detected.Add(previous);
+        _narrowbandMasks = detected.ToArray();
+    }
+
+    internal static FtxSpectrumFrame ApplyNarrowbandMask(
+        FtxSpectrumFrame frame, IReadOnlyList<SsbNarrowbandMask> masks)
+    {
+        if (masks.Count == 0)
+            return frame;
+        var values = (byte[])frame.SpectrumData.Clone();
+        foreach (var mask in masks)
+        {
+            var start = Math.Max(1, (int)Math.Ceiling((mask.StartHz - frame.FirstBinCenterHz) / frame.BinSpacingHz));
+            var end = Math.Min(values.Length - 2, (int)Math.Floor((mask.EndHz - frame.FirstBinCenterHz) / frame.BinSpacingHz));
+            if (start > end)
+                continue;
+            var left = values[start - 1];
+            var right = values[end + 1];
+            for (var i = start; i <= end; i++)
+                values[i] = (byte)Math.Clamp(Math.Round(left + (right - left) * (i - start + 1d) / (end - start + 2d)), 0, 255);
+        }
+        return frame with { SpectrumData = values };
+    }
+
+    private static void ApplyNarrowbandMask(double[] values, double firstCenter, double spacing,
+        IReadOnlyList<SsbNarrowbandMask> masks)
+    {
+        foreach (var mask in masks)
+        {
+            var start = Math.Max(1, (int)Math.Ceiling((mask.StartHz - firstCenter) / spacing));
+            var end = Math.Min(values.Length - 2, (int)Math.Floor((mask.EndHz - firstCenter) / spacing));
+            if (start > end)
+                continue;
+            var left = values[start - 1];
+            var right = values[end + 1];
+            for (var i = start; i <= end; i++)
+                values[i] = left + (right - left) * (i - start + 1d) / (end - start + 2d);
+        }
+    }
+
     private static SsbDiagnosticSample ToDiagnosticSample(Sample sample) =>
         new(sample.Time, sample.Data, sample.Valid, sample.Center, sample.Rate, sample.Fft, sample.Bins);
 
@@ -2026,7 +2211,12 @@ internal sealed class SsbSignalDetector
         Array.AsReadOnly(_detections.ToArray()), Array.AsReadOnly(_pendingEdges.ToArray()),
         _configuration is { } geometry ? new DiagnosticGeometry(geometry.Stream, geometry.Rate, geometry.Fft, geometry.Bins) : null,
         _mode, _lastTime, _lastSample, _lastAnalysis, _lastClassificationOptions, _lastSensitivity,
-        _needsReclassification, _frequencyRasterHz, _carrierOffsetHz, _directionalTrackingEnabled, _directionalTrackingStrength);
+        _needsReclassification, _frequencyRasterHz, _carrierOffsetHz, _directionalTrackingEnabled, _directionalTrackingStrength)
+    {
+        NarrowbandMasks = _narrowbandMasks,
+        NarrowbandCenterHz = _narrowbandCenterHz,
+        NarrowbandSinceUtc = _narrowbandSinceUtc
+    };
 
     internal void RestoreDiagnosticState(DiagnosticState state)
     {
@@ -2048,6 +2238,9 @@ internal sealed class SsbSignalDetector
             _carrierOffsetHz = state.CarrierOffsetHz;
             _directionalTrackingEnabled = state.DirectionalTrackingEnabled;
             _directionalTrackingStrength = state.DirectionalTrackingStrength;
+            _narrowbandMasks = state.NarrowbandMasks ?? Array.Empty<SsbNarrowbandMask>();
+            _narrowbandCenterHz = state.NarrowbandCenterHz;
+            _narrowbandSinceUtc = state.NarrowbandSinceUtc;
         }
     }
 
@@ -2131,6 +2324,9 @@ internal sealed class SsbSignalDetector
         _lastClassificationOptions = null;
         _lastSensitivity = null;
         _needsReclassification = false;
+        _narrowbandMasks = Array.Empty<SsbNarrowbandMask>();
+        _narrowbandCenterHz = 0;
+        _narrowbandSinceUtc = null;
         _profile = null;
     }
 }

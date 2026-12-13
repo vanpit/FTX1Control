@@ -9,6 +9,7 @@ using System.Linq;
 using System.Security;
 using System.Threading.Tasks;
 using System.Threading;
+using Avalonia;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
 using Avalonia.Threading;
@@ -330,6 +331,18 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private bool _sdrSsbAdjacentEmissionDetectionEnabled;
+
+    [ObservableProperty]
+    private bool _sdrSsbContinuousNarrowbandRejection;
+
+    [ObservableProperty]
+    private string _sdrSsbNarrowbandStatisticsText = "—";
+
+    [ObservableProperty]
+    private int _sdrSsbNarrowbandCount;
+
+    [ObservableProperty]
+    private Vector _sdrSsbNarrowbandScrollOffset;
 
     [ObservableProperty]
     private bool _sdrSsbExperimentalSensitivityEnabled;
@@ -1983,6 +1996,7 @@ public partial class MainViewModel : ViewModelBase
             _sdrAbsoluteFrequencyScale = _sdrSpectrumSettings.AbsoluteFrequencyScale;
             _sdrSsbDetectionEnabled = _sdrSpectrumSettings.SsbDetectionEnabled;
             _sdrSsbAdjacentEmissionDetectionEnabled = _sdrSpectrumSettings.SsbAdjacentEmissionDetectionEnabled;
+            _sdrSsbContinuousNarrowbandRejection = _sdrSpectrumSettings.SsbContinuousNarrowbandRejection;
             _sdrSsbExperimentalSensitivityEnabled = _sdrSpectrumSettings.SsbExperimentalSensitivityEnabled;
             _sdrSsbLevelExponent = _sdrSpectrumSettings.SsbLevelExponent;
             _sdrSsbMinimumMatchScore = _sdrSpectrumSettings.SsbMinimumMatchScore;
@@ -2544,6 +2558,7 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSdrAbsoluteFrequencyScaleChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbDetectionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbAdjacentEmissionDetectionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbContinuousNarrowbandRejectionChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbDetectionSensitivityChanged(int value)
     {
         if (!_applyingSsbSensitivityPreset)
@@ -2915,6 +2930,7 @@ public partial class MainViewModel : ViewModelBase
         SdrSsbFrequencyRasterIndex = 1;
         SdrSsbSuppressionEnabled = true;
         SdrSsbAdjacentEmissionDetectionEnabled = false;
+        SdrSsbContinuousNarrowbandRejection = false;
         SdrSsbDirectionalTrackingEnabled = true;
         SdrSsbDirectionalTrackingStrength = 50;
         SdrSsbMinimumSeparationHz = 0;
@@ -2944,6 +2960,7 @@ public partial class MainViewModel : ViewModelBase
         {
             SsbDetectionEnabled = SdrSsbDetectionEnabled,
             SsbAdjacentEmissionDetectionEnabled = SdrSsbAdjacentEmissionDetectionEnabled,
+            SsbContinuousNarrowbandRejection = SdrSsbContinuousNarrowbandRejection,
             SsbExperimentalSensitivityEnabled = SdrSsbExperimentalSensitivityEnabled,
             SsbLevelExponent = SdrSsbLevelExponent,
             SsbMinimumMatchScore = SdrSsbMinimumMatchScore,

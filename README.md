@@ -401,6 +401,18 @@ replay. A section-specific button restores the disabled, 1.00 and 0.18 defaults.
 These controls do not relax SNR, bandwidth, edge, leakage, NMS or stabilization
 criteria.
 
+**Continuous narrowband signal rejection (experimental)** is disabled by default
+and can be toggled live. It identifies locally prominent narrow peaks present in
+at least 90% of a roughly three-second FFT history, allows one-bin frequency
+jitter, and interpolates across their masks for both SSB analysis paths only.
+Masks persist briefly through dropouts and reset on tuning or FFT geometry
+changes. The filter requires FFT spacing no greater than 50 Hz; coarser data
+is left unchanged. Frequency, estimated width, presence and mask limits are
+shown in settings and diagnostic records. Width is limited by FFT resolution;
+strong stationary components of speech or closely spaced signals can be
+misidentified, and interpolation cannot reconstruct hidden speech. Raw FFT,
+waterfall, audio, FPGA output and recorded frames remain unchanged.
+
 **Experimental time-frequency analysis** is a separate, disabled-by-default
 mode with diagnostics-only and additional-detection options. It retains up to
 10 seconds of received FFT data, samples at up to 20 frames/s, and evaluates

@@ -52,6 +52,7 @@ internal sealed record SsbTemporalDiagnosticsSnapshot(
     public int MaximumTemporalQueueLength { get; init; }
     public long TemporalOverloadFrames { get; init; }
     public long StaleResults { get; init; }
+    public IReadOnlyList<SsbNarrowbandMask> NarrowbandMasks { get; init; } = Array.Empty<SsbNarrowbandMask>();
 }
 
 internal sealed record SsbTemporalReplayResult(
@@ -107,6 +108,7 @@ internal sealed class SsbTemporalAnalyzer
     private int _analyzedWindows;
     private int _timeoutMilliseconds = 2000;
     private bool _enabled;
+    private IReadOnlyList<SsbNarrowbandMask> _narrowbandMasks = Array.Empty<SsbNarrowbandMask>();
 
     internal int AnalyzedWindows => _analyzedWindows;
 
@@ -166,6 +168,7 @@ internal sealed class SsbTemporalAnalyzer
         _analyzedWindows = state._analyzedWindows;
         _timeoutMilliseconds = state._timeoutMilliseconds;
         _enabled = state._enabled;
+        _narrowbandMasks = state._narrowbandMasks;
     }
 
     internal void Configure(SsbTemporalOptions options, bool enabled, SsbMode? mode,
@@ -283,6 +286,9 @@ internal sealed class SsbTemporalAnalyzer
     internal void UpdateBaseDetections(IReadOnlyList<SsbDetection> detections) =>
         _baseDetections = detections;
 
+    internal void UpdateNarrowbandMasks(IReadOnlyList<SsbNarrowbandMask> masks) =>
+        _narrowbandMasks = masks;
+
     internal void ProcessReadyWindows()
     {
         if (!_enabled || _mode is null || _history.Last is not { } latest)
@@ -314,7 +320,7 @@ internal sealed class SsbTemporalAnalyzer
                 var started = Stopwatch.GetTimestamp();
                 var allocated = GC.GetAllocatedBytesForCurrentThread();
                 var result = SsbSignalDetector.AnalyzeTemporalWindow(
-                    frames, _mode.Value, _sensitivity, analysisOptions);
+                    frames, _mode.Value, _sensitivity, analysisOptions, _narrowbandMasks);
                 _localMaximumRejections += result.NonMaxima;
                 _latestWindowEndUtc = next;
                 _latestNonMaximumFrequencies = result.NonMaximumFrequencies;
@@ -415,6 +421,7 @@ internal sealed class SsbTemporalAnalyzer
                 nextMode, options, item.Radio.Sensitivity, item.Radio.DataTimeoutMilliseconds);
             detector.Process(frame, nextMode.Value, item.Radio.Sensitivity, item.ReceivedUtc,
                 options, item.Radio.DiagnosticsEnabled);
+            temporal.UpdateNarrowbandMasks(detector.GetNarrowbandMasks());
             if (changed)
                 detections = Array.Empty<SsbDetection>();
             detections = detector.GetSnapshot();

@@ -793,6 +793,7 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrDataTimeoutMilliseconds)
             or nameof(MainViewModel.SdrSsbDetectionEnabled)
             or nameof(MainViewModel.SdrSsbAdjacentEmissionDetectionEnabled)
+            or nameof(MainViewModel.SdrSsbContinuousNarrowbandRejection)
             or nameof(MainViewModel.SdrSsbDetectionSensitivity)
             or nameof(MainViewModel.SdrSsbExperimentalSensitivityEnabled)
             or nameof(MainViewModel.SdrSsbLevelExponent)
@@ -870,6 +871,7 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.IsSplitActive)
             or nameof(MainViewModel.SdrSsbDetectionEnabled)
             or nameof(MainViewModel.SdrSsbAdjacentEmissionDetectionEnabled)
+            or nameof(MainViewModel.SdrSsbContinuousNarrowbandRejection)
             or nameof(MainViewModel.SdrSsbDetectionSensitivity)
             or nameof(MainViewModel.SdrSsbExperimentalSensitivityEnabled)
             or nameof(MainViewModel.SdrSsbLevelExponent)
@@ -1128,6 +1130,7 @@ internal sealed class EncoderOsdService : IDisposable
             _model.SdrSsbAdjacentEmissionDetectionEnabled, _model.SdrSsbExperimentalSensitivityEnabled,
             _model.SdrSsbLevelExponent, _model.SdrSsbMinimumMatchScore)
         {
+            ContinuousNarrowbandRejection = _model.SdrSsbContinuousNarrowbandRejection,
             Temporal = new SsbTemporalOptions(
                 (SsbTemporalMode)_model.SdrSsbTemporalModeIndex,
                 _model.SdrSsbTemporalHistorySeconds,
@@ -1505,6 +1508,14 @@ internal sealed class EncoderOsdService : IDisposable
             return;
         _lastSdrDiagnosticsTimestamp = now;
         var temporal = _ssbDetector.GetTemporalStatistics();
+        var narrowbandMasks = temporal?.NarrowbandMasks.OrderBy(mask => mask.FrequencyHz).ToArray()
+            ?? Array.Empty<SsbNarrowbandMask>();
+        _model.SdrSsbNarrowbandCount = narrowbandMasks.Length;
+        _model.SdrSsbNarrowbandStatisticsText = narrowbandMasks.Length > 0
+            ? string.Join("\n", narrowbandMasks.Select(mask => LanguageService.IsEnglish
+                ? $"{mask.FrequencyHz:F0} Hz; width {mask.WidthHz:F0} Hz; presence {mask.Presence:P0}; mask {mask.StartHz:F0}–{mask.EndHz:F0} Hz"
+                : $"{mask.FrequencyHz:F0} Hz; szerokość {mask.WidthHz:F0} Hz; obecność {mask.Presence:P0}; maska {mask.StartHz:F0}–{mask.EndHz:F0} Hz"))
+            : "—";
         if (temporal is not null)
         _model.SdrSsbTemporalStatisticsText = LanguageService.IsEnglish
             ? $"FFT received/stored: {temporal.ReceivedFrames}/{temporal.StoredFrames}; input/history: {temporal.ObservedInputRateHz:F1}/{temporal.ObservedHistoryRateHz:F1} Hz\n"

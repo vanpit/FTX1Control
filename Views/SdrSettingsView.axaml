@@ -173,6 +173,33 @@
                             </StackPanel>
                         </Expander>
 
+                        <Expander x:Name="SsbContinuousNarrowbandRejectionExpander">
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbContinuousNarrowbandRejectionSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="6">
+                                <CheckBox x:Name="SdrSsbContinuousNarrowbandRejectionCheckBox"
+                                          Content="{DynamicResource SsbContinuousNarrowbandRejectionEnabled}"
+                                          IsChecked="{Binding SdrSsbContinuousNarrowbandRejection, Mode=TwoWay}" />
+                                <StackPanel Spacing="3" IsVisible="{Binding SdrSsbContinuousNarrowbandRejection}">
+                                    <TextBlock>
+                                        <Run Text="{DynamicResource SsbContinuousNarrowbandCount}" />
+                                        <Run Text=" " />
+                                        <Run Text="{Binding SdrSsbNarrowbandCount}" />
+                                    </TextBlock>
+                                    <ScrollViewer x:Name="SsbContinuousNarrowbandListScrollViewer"
+                                                  MaxHeight="200"
+                                                  VerticalScrollBarVisibility="Auto"
+                                                  HorizontalScrollBarVisibility="Disabled"
+                                                  Offset="{Binding SdrSsbNarrowbandScrollOffset, Mode=TwoWay}">
+                                        <TextBlock Text="{Binding SdrSsbNarrowbandStatisticsText}"
+                                                   Classes="settings-hint"
+                                                   TextWrapping="Wrap" />
+                                    </ScrollViewer>
+                                </StackPanel>
+                                <TextBlock Text="{DynamicResource SsbContinuousNarrowbandDescription}"
+                                           Classes="settings-hint" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Expander>
+
                         <Expander>
                             <Expander.Header><TextBlock Text="{DynamicResource SsbExperimentalSensitivitySection}" FontWeight="SemiBold" /></Expander.Header>
                             <StackPanel Spacing="6">

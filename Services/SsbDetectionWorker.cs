@@ -485,6 +485,7 @@ internal sealed class SsbDetectionWorker : IDisposable
         }
         var baseDetections = _detector.GetSnapshot();
         _temporalAnalyzer.UpdateBaseDetections(baseDetections);
+        _temporalAnalyzer.UpdateNarrowbandMasks(_detector.GetNarrowbandMasks());
         foreach (var item in temporalFrames)
         {
             if (DiscardIfStale(before, temporalBefore, previousTemporalGeneration,
@@ -514,7 +515,8 @@ internal sealed class SsbDetectionWorker : IDisposable
             AverageFrameWaitMilliseconds = _framesProcessed == 0 ? 0
                 : _frameWaitTicks / (double)TimeSpan.TicksPerMillisecond / _framesProcessed,
             MaximumFrameWaitMilliseconds = _maximumFrameWaitTicks / (double)TimeSpan.TicksPerMillisecond,
-            BaseAnalysesPerSecond = duration > 0 ? _baseAnalyses / duration : 0
+            BaseAnalysesPerSecond = duration > 0 ? _baseAnalyses / duration : 0,
+            NarrowbandMasks = _detector.GetNarrowbandMasks()
         };
         var temporalWindowsAnalyzed = Math.Max(0, stats.AnalyzedWindows - analyzedWindowsBefore);
         var currentBaseCandidates = profile?.Candidates ?? Array.Empty<SsbCandidateDiagnostics>();
@@ -635,6 +637,7 @@ internal sealed class SsbDetectionWorker : IDisposable
         && CandidateListsEqual(left.Candidates, right.Candidates)
         && left.RecentRejections.SequenceEqual(right.RecentRejections)
         && left.LatestNonMaximumFrequencies.SequenceEqual(right.LatestNonMaximumFrequencies)
+        && left.NarrowbandMasks.SequenceEqual(right.NarrowbandMasks)
         && left.ObservationRejections.Count == right.ObservationRejections.Count
         && left.ObservationRejections.All(item =>
             right.ObservationRejections.TryGetValue(item.Key, out var value) && value == item.Value);

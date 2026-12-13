@@ -101,6 +101,8 @@ internal sealed record SsbDiagnosticSnapshot(
     public IReadOnlyList<SsbCandidateDiagnostics> TemporalCandidates { get; init; } =
         Array.Empty<SsbCandidateDiagnostics>();
     public SsbTemporalDiagnosticsSnapshot? TemporalStatistics { get; init; }
+    public IReadOnlyList<SsbNarrowbandMask> NarrowbandMasks { get; init; } =
+        Array.Empty<SsbNarrowbandMask>();
 }
 
 internal sealed class SsbDiagnosticPresentation

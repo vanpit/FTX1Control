@@ -9,6 +9,14 @@ using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Services;
 
+if (args.Length > 0 && args[0] == "--narrowband-replay")
+{
+    if (args.Length != 3 || args[2] is not ("USB" or "LSB"))
+        return 2;
+    NarrowbandChecks.ReplaySession(args[1], args[2] == "USB" ? SsbMode.Usb : SsbMode.Lsb);
+    return 0;
+}
+
 if (args.Length > 0 && args[0] == "--replay-snapshot")
 {
     if (args.Length != 2)
@@ -76,7 +84,8 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
     ("--stabilization-only" or "--edge-only" or "--leakage-only" or "--symmetry-only" or "--diagnostics-only"
         or "--temporal-only" or "--temporal-corrections-only" or "--temporal-resolution-only"
         or "--temporal-worker-benchmark" or "--temporal-scenarios-only" or "--thresholds-only"
-        or "--presets-only" or "--worker-concurrency-only" or "--acquisition-integration-only")))
+        or "--presets-only" or "--worker-concurrency-only" or "--acquisition-integration-only"
+        or "--narrowband-only")))
 {
     Console.Error.WriteLine("Usage: --replay <recording.json>");
     return 2;
@@ -2277,6 +2286,7 @@ var tests = new (string Name, Action Run)[]
     ("worker fault recovery", WorkerConcurrencyChecks.FaultRecovery),
     ("temporal configuration independence", WorkerConcurrencyChecks.TemporalConfiguration),
     ("real SSB acquisition integration", () => SsbAcquisitionIntegrationChecks.RunAsync().GetAwaiter().GetResult()),
+    ("continuous narrowband rejection", NarrowbandChecks.Run),
     ("low threshold interference", LowThresholdInterference),
     ("edge and shape algorithm", () => EdgeShapeAlgorithm()),
     ("time-frequency temporal evidence", () => EdgeShapeAlgorithm(temporalOnly: true)),
@@ -2307,6 +2317,7 @@ foreach (var (name, run) in tests)
         || (args[0] == "--thresholds-only" && name is not ("threshold regulation and diagnostics" or "classification option independence" or "low threshold interference"))
         || (args[0] == "--presets-only" && name != "SSB preset catalog")
         || (args[0] == "--acquisition-integration-only" && name != "real SSB acquisition integration")
+        || (args[0] == "--narrowband-only" && name != "continuous narrowband rejection")
         || (args[0] == "--worker-concurrency-only" && name is not ("worker nonblocking concurrency" or "worker controlled sequence" or "worker dispose and configuration stress" or "worker center change" or "worker fault recovery" or "temporal configuration independence"))
         || (args[0] == "--symmetry-only" && name is not ("edge and shape algorithm" or "symmetric USB" or "symmetric LSB"))
         || (args[0] == "--leakage-only" && name != "SSB leakage strengths")

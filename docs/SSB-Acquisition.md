@@ -27,3 +27,11 @@ The reader can restore original spectrum frames and ordered configuration,
 but exact replay of a worker schedule or an older in-memory state is not
 guaranteed. Re-running classification with a newer detector requires the
 configuration and input frames stored in the session.
+
+For an experimental comparison of continuous narrowband rejection, run
+`dotnet run --project Tests\SsbSignalDetectorChecks -- --narrowband-replay <session-directory> USB`
+(or `LSB`). The supplied mode is used only when a recorded frame has no mode.
+This comparison uses default detector settings and starts with an empty history;
+it does not reproduce the original worker schedule or any pre-session state.
+Detailed snapshots retain raw frames, masks, and the detector state needed for
+the existing `--replay-snapshot` check.
