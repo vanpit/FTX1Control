@@ -104,11 +104,19 @@ try {
                 $earlyBindingResult -eq 'EARLY_BINDING QI=0x00000000')) {
             throw "$architecture prototype early-binding probe failed."
         }
+        if ($IndependentTypeLibrary -and
+            $earlyBindingResult -ne 'EARLY_BINDING QI=0x00000000 frequency=14250000 write=14270000') {
+            throw "$architecture prototype early binding was unavailable with the supplied type library."
+        }
         $typedBindingResult = Read-ProbeLine $client
         Write-Host $typedBindingResult
         if ($typedBindingResult -ne 'EARLY_BOUND_TYPED frequency=14250000 write=14280000' -and
             $typedBindingResult -notmatch '^EARLY_BOUND_TYPED unavailable QI=0x[0-9A-F]{8}$') {
             throw "$architecture typed early-binding probe failed."
+        }
+        if ($IndependentTypeLibrary -and
+            $typedBindingResult -ne 'EARLY_BOUND_TYPED frequency=14250000 write=14280000') {
+            throw "$architecture typed early binding was unavailable with the supplied type library."
         }
         $typedTypeInfoResult = Read-ProbeLine $client
         Write-Host $typedTypeInfoResult
