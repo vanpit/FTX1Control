@@ -136,6 +136,11 @@ if (args.Contains("--sdrconnect-ui-hardware"))
     timer.Start();
     Dispatcher.UIThread.PushFrame(dispatcher);
     var analysesAfter = (long)analysesField.GetValue(detector)!;
+    var serial = type.GetField("_callsignSerial", PrivateInstance)!.GetValue(model)!;
+    var pending = serial.GetType().GetField("_pendingWaterfallFrame", PrivateInstance)!.GetValue(serial);
+    var forwarded = pending?.GetType().GetProperty("Frame")!.GetValue(pending);
+    var forwardedBins = forwarded is null ? 0
+        : (ushort)forwarded.GetType().GetProperty("FftSize")!.GetValue(forwarded)!;
     if (!ready)
     {
         var spectrum = serviceType.GetField("_sdr", PrivateInstance)!.GetValue(service)!;
@@ -152,7 +157,9 @@ if (args.Contains("--sdrconnect-ui-hardware"))
     model.Dispose();
     Assert(ready, "Both waterfall windows were not shown with live SDRconnect data.");
     Assert(analysesAfter > analysesAtReady, "SSB worker did not analyze live high-resolution SDR frames.");
+    Assert(forwardedBins == 32768, "Live SDRconnect FFT did not reach the FPGA serial queue.");
     Console.WriteLine($"Live SSB worker analyses after high-resolution data: {analysesAfter - analysesAtReady}.");
+    Console.WriteLine($"Live SDRconnect frame forwarded to FPGA serial queue: {forwardedBins} bins.");
     Console.WriteLine("Live SDRconnect waterfall presentation check passed.");
     return;
 }
