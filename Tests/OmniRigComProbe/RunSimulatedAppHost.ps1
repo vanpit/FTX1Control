@@ -133,10 +133,12 @@ try {
     foreach ($client in $clients) { Send-Line $client 'PTTREADONLY' 'PASS PTT unsupported' }
     Send-Line $server 'WRITES' 'WRITES FA014150000;'
     $events = @(
-        @{ Frame = 'FB007101000;'; Mask = 0x00000008 },
+        @{ Frame = 'FB007101000;'; Mask = 0x00000008; Route = '2048 65536 14150000 14150000' },
         @{ Frame = 'MD03;'; Mask = 0x00800000 },
-        @{ Frame = 'FT1;'; Mask = 0x01001002 },
-        @{ Frame = 'ST1;'; Mask = 0x00808802 },
+        @{ Frame = 'FT1;'; Mask = 0x01001002; Route = '4096 65536 7101000 7101000' },
+        @{ Frame = 'ST1;'; Mask = 0x00808802; Route = '2048 32768 14150000 7101000' },
+        @{ Frame = 'FT0;'; Mask = 0x01001002; Route = '4096 32768 7101000 14150000' },
+        @{ Frame = 'FT1;'; Mask = 0x00800802; Route = '2048 32768 14150000 7101000' },
         @{ Frame = 'TX1;'; Mask = 0x00400000 },
         @{ Frame = 'RX;'; Mask = 0x00200000 }
     )
@@ -144,6 +146,9 @@ try {
         foreach ($client in $clients) { Send-Line $client 'RESETMASK' 'PASS reset masks' }
         Send-Line $server ("FRAME " + $event.Frame) 'OK FRAME'
         foreach ($client in $clients) { Send-Line $client ("MASK " + $event.Mask) 'PASS masks' }
+        if ($event.ContainsKey('Route')) {
+            foreach ($client in $clients) { Send-Line $client ("ROUTE " + $event.Route) 'PASS routing' }
+        }
         if ($event.Frame -eq 'TX1;') {
             Send-Line $clients[0] 'ARB 1 14160000 reject' 'PASS arbitration rejected'
             Send-Line $clients[1] 'ARB 2 14170000 reject' 'PASS arbitration rejected'

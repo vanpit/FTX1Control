@@ -143,6 +143,22 @@ internal static class Program
                         throw new InvalidOperationException("The confirmed frequency did not reach both rigs.");
                     Console.WriteLine("PASS frequency");
                 }
+                else if (line.StartsWith("ROUTE ", StringComparison.Ordinal))
+                {
+                    var parts = line.Split(' ');
+                    if (parts.Length != 5) throw new InvalidOperationException("Invalid route expectation.");
+                    var vfo = (RigParamX)int.Parse(parts[1]);
+                    var split = (RigParamX)int.Parse(parts[2]);
+                    var rx = int.Parse(parts[3]);
+                    var tx = int.Parse(parts[4]);
+                    foreach (var rig in new[] { rig1, rig2 })
+                    {
+                        if (rig.Vfo != vfo || rig.Split != split || rig.Freq != rx
+                            || rig.GetRxFrequency() != rx || rig.GetTxFrequency() != tx)
+                            throw new InvalidOperationException("The rig's simulated RX/TX routing is incorrect.");
+                    }
+                    Console.WriteLine("PASS routing");
+                }
                 else if (line.StartsWith("ARB ", StringComparison.Ordinal))
                 {
                     var parts = line.Split(' ');
