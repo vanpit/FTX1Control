@@ -491,8 +491,10 @@ HKLM unchanged. A process-independent recovery command is available:
 `FTX1Control.exe --omnirig-restore`; it refuses recovery while another process
 hosting the registered executable remains active. Random-GUID install/restore
 tests exercised both registry views and verified rollback. The original
-OmniRig registration was not touched, and activation via the original CLSID
-has not yet been tested with the production registration. Windows startup uses a per-user,
+OmniRig registration was not touched by automated tests. The operator subsequently
+reported successful registration and SDRuno access; the feedback-loop investigation
+below records the hardware findings without claiming complete activation or
+lifecycle acceptance. Windows startup uses a per-user,
 per-login-session mutex shared across builds and branches before creating the
 view model. A subsequent launch signals the existing instance to restore and
 activate its window. An abandoned mutex can be acquired after a crash. A
@@ -770,6 +772,64 @@ same assertion failure. Neither baseline run used a physical radio.
 
 ### Current controlled-acceptance stage
 
+#### Hardware feedback-loop investigation (2026-12-13)
+
+The operator reported successful COM registration and SDRuno-to-FTX-1 tuning,
+with no original OmniRig process running. These are operator hardware results,
+not new automated hardware tests.
+
+The CAT sessions starting at 08:23:11 and 08:27:03 UTC show respectively
+1,297 and 481 COM frequency writes. Of those, 1,289 and 476 exactly repeat
+the latest received frequency for the same VFO (FA/FB or IF/OI, using the
+parser's nine-digit frequency field). Peak rates are 64 and 62 writes/second.
+The second session contains sustained 14,182,200 / 14,182,600 Hz alternation,
+then a 14,179,600 / 14,179,400 / 14,179,000 Hz cycle. For example, sequences
+2373–2377 receive IF at 14,182,600 and write the same FA value; 2380–2384
+receive FA at 14,182,200 and write it back. Delayed FA/IF reports therefore
+feed the same values through the client again. This is not solely repetition
+of one fixed frequency. The oscillating segment uses MAIN/FA; the evidence
+does not establish an A/B mapping error. Previous logs lack COM-event records,
+so exact event delivery timing and the client's internal intent are unknown.
+
+The bridge now accepts exact already-confirmed frequency, mode and routing
+writes without sending CAT, both before scheduling and at the transport write
+boundary. The shared command service coalesces identical sent writes awaiting
+AI confirmation across COM parents and rigs, independently of enhanced
+arbitration. A failed write removes its marker; an unconfirmed marker expires
+after one second, permitting a retry without delaying different requests.
+Matching CAT/AI clears the marker and reconnect clears all markers. Newer
+accepted writes supersede older unsent writes of the same parameter; this
+does not cancel already transmitted CAT.
+
+ParamsChange remains enabled and reads the current confirmed state rather
+than a historical event payload. No frequency tolerance or tuning debounce
+was added. COM setters carry no client-side sequence/observation token: an old
+value submitted as a new, different request after the radio has advanced
+cannot reliably be distinguished from intentional retuning. Such requests
+are not blacklisted using historical frequencies or guessed client identity.
+The fix stops the confirmed-value echo mechanism observed in these logs; it
+does not claim to infer arbitrary asynchronous client intent.
+
+Diagnostics distinguish `omnirig.command`, `omnirig.cat.confirmation`,
+`omnirig.event`, `omnirig.duplicate`, `omnirig.superseded` and confirmation
+expiry/write failure. Host status is updated explicitly even if the enabled
+property already has the requested value.
+
+The focused `--omnirig-feedback-only` simulator check uses two COM parents and
+their Connection Points, with synchronous read-back setters, delayed event
+delivery, historical FA/IF reports, rapid tuning, queued-state rechecks,
+supersession, timeout/failure retries, mode/routing and reconnect.
+`--omnirig-host-status-only` checks repeated active/inactive updates headlessly.
+These are in-process COM-contract/simulator checks, not new x86/x64
+out-of-process or physical-radio acceptance results. COM registration is
+unchanged in this fix.
+
+Revalidation for this fix passed the default OmniRig, CAT, connection/UI and
+LocalApi suites; the feedback and host-status checks; and the existing
+radio-session, state/status-event, sequence, frequency/mode/routing/session
+arbitration and simulated PTT selectors. The SSB suite was not rerun for this
+fix; its earlier baseline result below is not a new regression result.
+
 - `Tests\OmniRigChecks`: passed, including registration generation and restore
   under random CLSID, ProgID, LIBID and interface IIDs in both HKCU views.
 - `Tests\CatSerialConnectionChecks`: passed. The focused
@@ -780,7 +840,9 @@ same assertion failure. Neither baseline run used a physical radio.
 - `Tests\SsbSignalDetectorChecks`: 43 PASS, 1 FAIL, 2 XFAIL. The failure is
   the previously reproduced temporal broadband-interference assertion; SSB
   code was not changed.
-- No automated PTT test used physical hardware. Production CLSID activation,
-  physical FTX-1 PTT-source reporting, and differential behavior against the
-  original OmniRig remain unverified. These results permit only controlled
+- No automated PTT test used physical hardware. Comprehensive production CLSID
+  activation/lifecycle acceptance, physical FTX-1 PTT-source reporting and
+  differential behavior against the original OmniRig remain unverified. The
+  operator's registration/tuning results are recorded separately above.
+  These results permit only controlled
   manual acceptance testing, not a production-readiness claim.

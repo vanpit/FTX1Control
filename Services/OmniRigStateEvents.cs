@@ -14,6 +14,10 @@ internal sealed class OmniRigStateEvents(RadioTuningState state, CatSerialConnec
     private bool _lastOnline = state.IsConnected && cat.IsPortOpen;
     private bool IsOnline => state.IsConnected && cat.IsPortOpen;
 
+    private void RecordParameters(OmniRigComServer target, int rig, int parameters) =>
+        cat.Diagnostics.Record("omnirig.event", source: OmniRigClientSession.Describe($"Rig{rig}", target.Session),
+            frame: $"ParamsChange={parameters}", reason: "Read properties from the current confirmed state.");
+
     internal void SetConnected(bool connected, bool portOpen)
     {
         lock (_sync)
@@ -171,9 +175,16 @@ internal sealed class OmniRigStateEvents(RadioTuningState state, CatSerialConnec
                 }
                 if (connection is null || state.SnapshotForConnection(connection) is null)
                     continue;
-                if (first != 0) target.NotifyParamsChangeForCookie(1, first, cookie);
+                if (first != 0)
+                {
+                    owner.RecordParameters(target, 1, first);
+                    target.NotifyParamsChangeForCookie(1, first, cookie);
+                }
                 if (second != 0 && state.SnapshotForConnection(connection) is not null)
+                {
+                    owner.RecordParameters(target, 2, second);
                     target.NotifyParamsChangeForCookie(2, second, cookie);
+                }
             }
         }
     }

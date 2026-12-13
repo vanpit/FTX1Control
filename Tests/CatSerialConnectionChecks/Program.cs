@@ -1234,6 +1234,210 @@ if (args.Contains("--radio-state-events-only"))
     return;
 }
 
+if (args.Contains("--omnirig-feedback-only"))
+{
+    using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
+    using var cat = new CatSerialConnection(diagnostics);
+    using var gate = new SemaphoreSlim(1, 1);
+    var state = new RadioTuningState();
+    var session = new RadioSession(state, cat, gate, (_, _) => { });
+    session.Begin();
+    cat.Connect("COM1", 4800);
+    var port = SerialPort.Last;
+    state.IsConnected = true;
+    await port.Inject("RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;");
+    var arbiter = new OmniRigCommandArbiter();
+    var parents = Enumerable.Range(0, 2).Select(_ => session.CreateOmniRigServer(arbiter,
+        OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver)).ToArray();
+    var failures = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
+    var callbacks = 0;
+    using var delivery = new ManualResetEventSlim(true);
+    var points = new List<(IConnectionPoint Point, int Cookie)>();
+    foreach (var parent in parents)
+    {
+        var iid = typeof(IOmniRigXEvents).GUID;
+        parent.FindConnectionPoint(ref iid, out IConnectionPoint point);
+        point.Advise(new CatEventSink((number, mask) =>
+        {
+            try
+            {
+                if (!delivery.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Event delivery was not resumed.");
+                var rig = number == 1 ? parent.Rig1 : parent.Rig2;
+                rig.Freq = rig.Freq;
+                rig.FreqA = rig.FreqA;
+                rig.FreqB = rig.FreqB;
+                rig.Mode = rig.Mode;
+                rig.Split = rig.Split;
+                rig.Vfo = rig.Vfo;
+                Interlocked.Increment(ref callbacks);
+            }
+            catch (Exception exception) { failures.Enqueue(exception); }
+        }), out var cookie);
+        points.Add((point, cookie));
+    }
+    try
+    {
+        var before = port.Writes.Length;
+        foreach (var frequency in new[] { 14_182_200, 14_182_600, 14_182_200, 14_179_600, 14_179_400, 14_179_000 })
+        {
+            var previous = Volatile.Read(ref callbacks);
+            await port.Inject($"FA{frequency:D9};");
+            Assert(SpinWait.SpinUntil(() => Volatile.Read(ref callbacks) >= previous + 4 || !failures.IsEmpty,
+                TimeSpan.FromSeconds(5)), "The echoing COM client did not receive ParamsChange.");
+        }
+        delivery.Reset();
+        try
+        {
+            await port.Inject(string.Concat(Enumerable.Range(0, 100).Select(i => $"FA{14_200_000 + i:D9};"))
+                + "IF00000014182200+000000200002;FA014200099;MD03;MD14;FT1;ST1;");
+        }
+        finally { delivery.Set(); }
+        await Task.Delay(200);
+        Assert(failures.IsEmpty && port.Writes.Length == before,
+            "ParamsChange echoes, delayed IF, rapid tuning or a second client generated CAT writes: "
+                + string.Join(", ", port.Writes.Skip(before)) + "; " + string.Join("; ", failures));
+
+        var rig1 = parents[0].Rig1;
+        var rig2 = parents[1].Rig2;
+        await gate.WaitAsync();
+        Task queued;
+        try
+        {
+            queued = Task.Run(() => rig1.FreqA = 14_210_000);
+            Assert(SpinWait.SpinUntil(() => session.Scheduler.WaiterCount == 1, TimeSpan.FromSeconds(5)),
+                "The write did not enter the scheduler.");
+            await port.Inject("FA014210000;");
+        }
+        finally { gate.Release(); }
+        await queued;
+        Assert(port.Writes.Length == before, "The scheduler failed to recheck newly confirmed frequency.");
+
+        rig1.FreqA = 14_220_000;
+        rig2.FreqA = 14_220_000;
+        Assert(port.Writes.Skip(before).SequenceEqual(new[] { "FA014220000;" }),
+            "Two clients repeated a write awaiting confirmation.");
+        rig2.FreqA = 14_230_000;
+        rig1.FreqA = 14_220_000;
+        delivery.Reset();
+        try { await port.Inject("FA014220000;IF00000014210000+000000200002;FA014230000;"); }
+        finally { delivery.Set(); }
+        await Task.Delay(100);
+        Assert(port.Writes.Skip(before).SequenceEqual(new[] { "FA014220000;", "FA014230000;" }),
+            "Delayed confirmations replayed an old value or blocked a different valid request.");
+
+        before = port.Writes.Length;
+        await gate.WaitAsync();
+        Task earlier;
+        Task later;
+        try
+        {
+            earlier = Task.Run(() => rig1.FreqA = 14_231_000);
+            Assert(SpinWait.SpinUntil(() => session.Scheduler.WaiterCount == 1, TimeSpan.FromSeconds(5)),
+                "The earlier tuning request was not queued.");
+            later = Task.Run(() => rig2.FreqA = 14_232_000);
+            Assert(SpinWait.SpinUntil(() => session.Scheduler.WaiterCount == 2, TimeSpan.FromSeconds(5)),
+                "The newer tuning request was not queued.");
+        }
+        finally { gate.Release(); }
+        await Task.WhenAll(earlier, later);
+        Assert(port.Writes.Skip(before).SequenceEqual(new[] { "FA014232000;" }),
+            "A superseded queued request replayed an obsolete tuning value.");
+        await port.Inject("FA014232000;");
+
+        before = port.Writes.Length;
+        rig1.FreqA = 14_240_000;
+        rig2.FreqA = 14_240_000;
+        await Task.Delay(1100);
+        rig2.FreqA = 14_240_000;
+        Assert(port.Writes.Length == before + 2, "A timed-out pending write could not be retried.");
+        await port.Inject("FA014240000;");
+
+        before = port.Writes.Length;
+        port.AfterWrite = frame =>
+        {
+            if (frame == "FA014250000;") throw new IOException("Simulated CAT write failure");
+        };
+        var rejected = false;
+        try { rig1.FreqA = 14_250_000; }
+        catch (System.Runtime.InteropServices.COMException) { rejected = true; }
+        port.AfterWrite = null;
+        rig2.FreqA = 14_250_000;
+        Assert(rejected && port.Writes.Length == before + 2, "A failed write retained its duplicate marker.");
+        await port.Inject("FA014250000;");
+
+        before = port.Writes.Length;
+        rig1.Mode = OmniRigRigParam.Am;
+        rig2.Mode = OmniRigRigParam.Am;
+        Assert(port.Writes.Skip(before).SequenceEqual(new[] { "MD05;" }),
+            "Mode writes awaiting confirmation were not deduplicated.");
+        await port.Inject("MD05;");
+        await Task.Delay(100);
+        Assert(failures.IsEmpty && port.Writes.Length == before + 1, "Confirmed mode/routing echoes sent CAT.");
+
+        await gate.WaitAsync();
+        try
+        {
+            queued = Task.Run(() => rig1.Split = OmniRigRigParam.SplitOff);
+            Assert(SpinWait.SpinUntil(() => session.Scheduler.WaiterCount == 1, TimeSpan.FromSeconds(5)),
+                "The split write did not enter the scheduler.");
+            await port.Inject("ST0;");
+        }
+        finally { gate.Release(); }
+        await queued;
+        Assert(port.Writes.Length == before + 1, "A confirmed queued routing request still sent CAT.");
+
+        before = port.Writes.Length;
+        rig1.Vfo = rig1.Vfo;
+        rig2.Split = rig2.Split;
+        Assert(port.Writes.Length == before, "Confirmed routing writes generated queries or writes.");
+
+        rig1.FreqB = 14_250_000;
+        Assert(port.Writes.Skip(before).SequenceEqual(new[] { "FB014250000;" }),
+            "Frequency equality on MAIN incorrectly suppressed a different SUB write.");
+        await port.Inject("FB014250000;");
+        before = port.Writes.Length;
+        await gate.WaitAsync();
+        try
+        {
+            queued = Task.Run(() => rig1.Mode = OmniRigRigParam.Am);
+            Assert(SpinWait.SpinUntil(() => session.Scheduler.WaiterCount == 1, TimeSpan.FromSeconds(5)),
+                "The mode write did not enter the scheduler.");
+            await port.Inject("MD15;");
+        }
+        finally { gate.Release(); }
+        await queued;
+        Assert(port.Writes.Length == before, "The scheduler failed to recheck newly confirmed SUB mode.");
+
+        delivery.Reset();
+        try
+        {
+            rig1.FreqA = 14_270_000;
+            session.Cancel();
+            session.End();
+            session.Begin();
+            await port.Inject("RI00000000;FT0;ST0;FA014250000;FB007100000;MD02;MD17;");
+            rig2.FreqA = 14_270_000;
+        }
+        finally { delivery.Set(); }
+        Assert(port.Writes.Skip(before).SequenceEqual(new[] { "FA014270000;", "FA014270000;" }),
+            "A pending duplicate marker survived reconnect.");
+        var events = diagnostics.GetRecentEvents();
+        Assert(events.Any(e => e.Event == "omnirig.command")
+            && events.Any(e => e.Event == "omnirig.cat.confirmation")
+            && events.Any(e => e.Event == "omnirig.event")
+            && events.Any(e => e.Event == "omnirig.duplicate"),
+            "Command, confirmation, event and duplicate diagnostics were not distinguishable.");
+    }
+    finally
+    {
+        delivery.Set();
+        foreach (var (point, cookie) in points) point.Unadvise(cookie);
+        session.Dispose();
+    }
+    Console.WriteLine("OmniRig feedback-loop checks passed using only simulated CAT and two echoing COM clients.");
+    return;
+}
+
 if (args.Contains("--radio-session-bridge-only"))
 {
     using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
@@ -1265,7 +1469,7 @@ if (args.Contains("--radio-session-bridge-only"))
         "CAT Auto Information did not confirm the requested frequency.");
     var rig = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
         OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver).Rig1;
-    async Task VerifyStaleRoutingRejected(Action command, string changedRouting = "FT1;")
+    async Task VerifyStaleRoutingRejected(Action command, string changedRouting = "FT1;", bool becomesConfirmed = false)
     {
         await port.Inject("FT0;ST0;");
         var writesBefore = port.Writes.Length;
@@ -1283,13 +1487,13 @@ if (args.Contains("--radio-session-bridge-only"))
             await port.Inject(changedRouting);
         }
         finally { gate.Release(); }
-        Assert(await queued.WaitAsync(TimeSpan.FromSeconds(5)) && port.Writes.Length == writesBefore,
+        Assert(await queued.WaitAsync(TimeSpan.FromSeconds(5)) == !becomesConfirmed && port.Writes.Length == writesBefore,
             "A command based on stale receive routing reached CAT.");
     }
     await VerifyStaleRoutingRejected(() => rig.Freq = 14_076_000);
     await VerifyStaleRoutingRejected(() => rig.Freq = 14_076_000, "FT1;FT0;");
     await VerifyStaleRoutingRejected(() => rig.Mode = OmniRigRigParam.SsbLower);
-    await VerifyStaleRoutingRejected(() => rig.Vfo = OmniRigRigParam.VfoB);
+    await VerifyStaleRoutingRejected(() => rig.Vfo = OmniRigRigParam.VfoB, becomesConfirmed: true);
     async Task VerifyTransmitTransitionRejected(bool transmitAtRequest)
     {
         await port.Inject(transmitAtRequest ? "TX1;" : "RX;");

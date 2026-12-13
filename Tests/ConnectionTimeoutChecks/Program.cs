@@ -52,6 +52,24 @@ static int CatWaiterCount(MainViewModel model)
     return (int)scheduler.GetType().GetProperty("WaiterCount", PrivateInstance)!.GetValue(scheduler)!;
 }
 
+if (args.Contains("--omnirig-host-status-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var method = typeof(MainViewModel).GetMethod("SetOmniRigHostActive", PrivateInstance)!;
+    typeof(MainViewModel).GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
+    method.Invoke(model, new object[] { true });
+    Assert(model.IsOmniRigServerEnabled && model.OmniRigStatus == "Serwer aktywny",
+        "An already-enabled host did not refresh its actual status.");
+    method.Invoke(model, new object[] { false });
+    method.Invoke(model, new object[] { false });
+    Assert(!model.IsOmniRigServerEnabled && model.OmniRigStatus == "Serwer wyłączony",
+        "An already-disabled host did not refresh its actual status.");
+    model.Dispose();
+    Console.WriteLine("OmniRig host status checks passed.");
+    return;
+}
+
 if (args.Contains("--pin-mode-arbitration-ui-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();

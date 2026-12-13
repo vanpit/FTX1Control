@@ -1649,6 +1649,8 @@ public partial class MainViewModel : ViewModelBase
         _updatingOmniRigHostState = true;
         try { IsOmniRigServerEnabled = active; }
         finally { _updatingOmniRigHostState = false; }
+        OmniRigStatus = active ? "Serwer aktywny" : "Serwer wyłączony";
+        if (active) OmniRigSettingsError = string.Empty;
     }
 
     internal void SaveOmniRigSettings() => SaveOmniRigConfiguration();

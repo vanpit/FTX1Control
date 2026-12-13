@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,6 +15,92 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
     private CancellationTokenSource? _connection;
     private readonly object _catPttSync = new();
     private Guid? _catPttOwner;
+    private readonly object _confirmationSync = new();
+    private readonly Dictionary<(string Parameter, int Value), PendingWrite> _pendingWrites = new();
+    private readonly Dictionary<string, WriteRequest> _latestWrites = new();
+    private static readonly TimeSpan ConfirmationTimeout = TimeSpan.FromSeconds(1);
+    private sealed record PendingWrite(CancellationTokenSource Connection, long SentAt);
+    internal sealed record WriteRequest(string Parameter, int Value);
+
+    internal WriteRequest TrackWrite(string parameter, int value)
+    {
+        lock (_confirmationSync)
+        {
+            var request = new WriteRequest(parameter, value);
+            _latestWrites[parameter] = request;
+            return request;
+        }
+    }
+
+    internal bool IsWriteSuperseded(WriteRequest request, string source)
+    {
+        lock (_confirmationSync)
+        {
+            if (_latestWrites.TryGetValue(request.Parameter, out var latest) && ReferenceEquals(latest, request))
+                return false;
+        }
+        diagnostics?.Record("omnirig.superseded", source: source,
+            frame: $"{request.Parameter}={request.Value}", reason: "A newer request replaced this queued write.");
+        return true;
+    }
+
+    internal bool IsConfirmedWriteRedundant(string parameter, int value, int? confirmed, string source)
+    {
+        lock (_confirmationSync)
+        {
+            foreach (var entry in _pendingWrites.Where(entry => !ReferenceEquals(entry.Value.Connection, Connection)
+                || Stopwatch.GetElapsedTime(entry.Value.SentAt) >= ConfirmationTimeout).ToArray())
+            {
+                _pendingWrites.Remove(entry.Key);
+                diagnostics?.Record("omnirig.confirmation.expired", source: source,
+                    frame: $"{entry.Key.Parameter}={entry.Key.Value}", reason: "A retry is permitted.");
+            }
+            var key = (parameter, value);
+            if (confirmed == value)
+            {
+                _pendingWrites.Remove(key);
+                diagnostics?.Record("omnirig.duplicate", source: source, frame: $"{parameter}={value}",
+                    reason: "already confirmed");
+                return true;
+            }
+            if (!_pendingWrites.ContainsKey(key)) return false;
+            diagnostics?.Record("omnirig.duplicate", source: source, frame: $"{parameter}={value}",
+                reason: "awaiting CAT/AI confirmation");
+            return true;
+        }
+    }
+
+    internal bool WriteConfirmedParameter(string parameter, int value, int? confirmed,
+        string source, Func<bool> write)
+    {
+        if (IsConfirmedWriteRedundant(parameter, value, confirmed, source)) return true;
+        var pending = new PendingWrite(Connection
+            ?? throw new InvalidOperationException("The radio is disconnected."), Stopwatch.GetTimestamp());
+        var key = (parameter, value);
+        lock (_confirmationSync) _pendingWrites[key] = pending;
+        var sent = false;
+        try { return sent = write(); }
+        finally
+        {
+            if (!sent)
+            {
+                lock (_confirmationSync)
+                    if (_pendingWrites.TryGetValue(key, out var current) && ReferenceEquals(current, pending))
+                        _pendingWrites.Remove(key);
+                diagnostics?.Record("omnirig.confirmation.failed", source: source,
+                    frame: $"{parameter}={value}", reason: "Write failed; a retry is permitted.");
+            }
+        }
+    }
+
+    internal void ConfirmParameter(object connection, string parameter, int value)
+    {
+        lock (_confirmationSync)
+            if (_pendingWrites.TryGetValue((parameter, value), out var pending)
+                && ReferenceEquals(pending.Connection, connection)
+                && ReferenceEquals(connection, Connection))
+                _pendingWrites.Remove((parameter, value));
+    }
     internal RadioCommandService(CatOperationScheduler scheduler) : this(scheduler, null, null, null) { }
 
     internal bool ArbitrationActive => arbiter is not null && arbiter.ArbitrationEnabled
@@ -255,7 +343,15 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
 
     internal void CancelConnection() => Connection?.Cancel();
 
-    internal void EndConnection() => Interlocked.Exchange(ref _connection, null)?.Dispose();
+    internal void EndConnection()
+    {
+        Interlocked.Exchange(ref _connection, null)?.Dispose();
+        lock (_confirmationSync)
+        {
+            _pendingWrites.Clear();
+            _latestWrites.Clear();
+        }
+    }
 
     internal Task<T> RunAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken,
         Func<bool>? canExecute, string source, bool priority = false)

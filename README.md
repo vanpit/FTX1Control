@@ -69,10 +69,20 @@ Use the Release build at
    registered server executable is still active; it restores only the saved
    per-user state and never writes HKLM.
 
-The registration and PTT paths were tested with randomized registry identities
-and simulated CAT only. The first test against the original OmniRig CLSID and
-physical FTX-1 remains a manual acceptance task; do not treat these steps as a
-claim of production readiness.
+Automated registration and PTT tests used randomized registry identities and
+simulated CAT only. The operator subsequently confirmed registration and
+bidirectional frequency updates with SDRuno and the physical FTX-1, but found
+the feedback loop described below. PTT and corrected tuning behavior still
+require manual acceptance; this is not a claim of production readiness.
+
+After the first operator hardware test, the server suppresses exact confirmed
+frequency/mode/routing read-back writes and shared pending duplicates even in
+Compatibility mode with enhanced arbitration disabled. For the retest, turn
+the physical tuning knob as well as tuning from SDRuno and verify that CAT
+traffic settles when tuning stops. Diagnostics separately mark COM requests,
+CAT/AI confirmations, COM events and suppressed duplicates. Delayed clients
+that submit an old, different value as a new command remain indistinguishable
+from intentional retuning; see the investigation in `OMNIRIG_COMPATIBILITY.md`.
 
 ## SSB research acquisition
 

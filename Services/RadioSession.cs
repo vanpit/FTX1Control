@@ -26,7 +26,7 @@ internal sealed class RadioSession
         _events = new OmniRigStateEvents(state, cat);
         Scheduler = new CatOperationScheduler(gate, cat.Diagnostics, handleTimeout);
         Commands = new RadioCommandService(Scheduler, arbiter, serverEnabled, cat.Diagnostics);
-        Confirmations = new RadioStateConfirmation(state, cat, _events);
+        Confirmations = new RadioStateConfirmation(state, cat, _events, Commands);
         _ptt = new OmniRigCatPttController(Commands, cat,
             new OmniRigRadioState(state, cat).GetSnapshot, getPttWatchdogSeconds ?? (() => 120));
     }

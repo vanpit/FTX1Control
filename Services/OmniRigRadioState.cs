@@ -42,7 +42,9 @@ internal sealed class OmniRigRadioState(RadioTuningState state, CatSerialConnect
             radio.ConfirmedIsTransmitting.HasValue,
             radio.TransmitRevision,
             radio.RoutingRevision,
-            radio.ConfirmedTransmitOrigin);
+            radio.ConfirmedTransmitOrigin,
+            radio.ConfirmedMainFrequencyHz.HasValue,
+            radio.ConfirmedSubFrequencyHz.HasValue);
     }
 
 }

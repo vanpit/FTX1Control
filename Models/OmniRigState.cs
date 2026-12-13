@@ -30,7 +30,9 @@ public sealed record OmniRigRadioSnapshot(
     bool IsTransmitStateKnown = false,
     long TransmitRevision = 0,
     long RoutingRevision = 0,
-    RadioTransmitOrigin? ConfirmedTransmitOrigin = null);
+    RadioTransmitOrigin? ConfirmedTransmitOrigin = null,
+    bool IsMainFrequencyKnown = true,
+    bool IsSubFrequencyKnown = true);
 
 public enum OmniRigCommandSource
 {

@@ -24,27 +24,52 @@ internal sealed class OmniRigRadioBridge(
     {
         if (!ValidFrequency(vfo, frequencyHz))
             return false;
+        var parameter = $"frequency:{vfo}";
+        int? Confirmed()
+        {
+            var snapshot = getSnapshot();
+            return vfo == 0
+                ? snapshot.IsMainFrequencyKnown ? snapshot.MainFrequencyHz : null
+                : snapshot.IsSubFrequencyKnown ? snapshot.SubFrequencyHz : null;
+        }
+        if (SkipWrite(source, parameter, frequencyHz, Confirmed())) return true;
         if (!commands.TryReserveFrequency(vfo, frequencyHz, null, source.ToString(), out var ticket, out _,
                 includeRouting: requireSameRouting, session: session))
             return false;
+        var request = commands.TrackWrite(parameter, frequencyHz);
         var succeeded = false;
         try
         {
             succeeded = Execute(source, () =>
             {
+                if (commands.IsWriteSuperseded(request, Describe(source))) return true;
                 if (expected is not null && requireSameRouting ? !HasSameSafeRouting(expected) : !IsKnownReceiving(expected))
                     return false;
-                cat.SetFrequencyNoReadback(vfo, frequencyHz);
-                return true;
+                return commands.WriteConfirmedParameter(parameter, frequencyHz, Confirmed(), Describe(source), () =>
+                {
+                    cat.SetFrequencyNoReadback(vfo, frequencyHz);
+                    return true;
+                });
             }, "SetFrequency", ticket);
             return succeeded;
         }
         finally { commands.CompleteFrequency(ticket, succeeded); }
     }
 
-    public bool SetSplit(OmniRigCommandSource source, bool enabled, OmniRigRadioSnapshot? expected = null) =>
-        ExecuteRouting(source, $"split:{enabled}", () => IsKnownReceiving(expected) && IsSameRoutingVersion(expected)
-            && cat.SetSplitState(enabled) == enabled, "SetSplit");
+    public bool SetSplit(OmniRigCommandSource source, bool enabled, OmniRigRadioSnapshot? expected = null)
+    {
+        int? Confirmed()
+        {
+            var snapshot = getSnapshot();
+            return snapshot.IsSplitKnown ? snapshot.IsSplit ? 1 : 0 : null;
+        }
+        var value = enabled ? 1 : 0;
+        if (SkipWrite(source, "split", value, Confirmed())) return true;
+        return ExecuteRouting(source, $"split:{enabled}", () => IsKnownReceiving(expected)
+            && (commands.IsConfirmedWriteRedundant("split", value, Confirmed(), Describe(source))
+                || IsSameRoutingVersion(expected) && commands.WriteConfirmedParameter("split", value, Confirmed(),
+                    Describe(source), () => cat.SetSplitState(enabled) == enabled)), "SetSplit", "split", value);
+    }
 
     public bool SetTransmitVfo(OmniRigCommandSource source, int vfo, OmniRigRadioSnapshot? expected = null)
     {
@@ -54,8 +79,12 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
 
-        return ExecuteRouting(source, $"transmit-vfo:{vfo}", () => (expected is null ? IsKnownReceiving(null) : HasSameSafeRouting(expected))
-            && cat.SetTransmitVfo(vfo) == vfo, "SetTransmitVfo");
+        if (SkipWrite(source, "transmit-vfo", vfo, TransmitVfo(getSnapshot()))) return true;
+        return ExecuteRouting(source, $"transmit-vfo:{vfo}", () => IsKnownReceiving(expected)
+            && (commands.IsConfirmedWriteRedundant("transmit-vfo", vfo, TransmitVfo(getSnapshot()), Describe(source))
+                || (expected is null || HasSameSafeRouting(expected))
+                    && commands.WriteConfirmedParameter("transmit-vfo", vfo, TransmitVfo(getSnapshot()), Describe(source),
+                        () => cat.SetTransmitVfo(vfo) == vfo)), "SetTransmitVfo", "transmit-vfo", vfo);
     }
 
     public bool SetMode(OmniRigCommandSource source, int vfo, OmniRigRigParam mode, OmniRigRadioSnapshot? expected = null)
@@ -67,17 +96,30 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
 
+        var parameter = $"mode:{vfo}";
+        int? Confirmed()
+        {
+            var snapshot = getSnapshot();
+            var current = OmniRigModeMap.ToCat(vfo == 0 ? snapshot.MainMode : snapshot.SubMode);
+            return current == '\0' ? null : current;
+        }
+        if (SkipWrite(source, parameter, code, Confirmed())) return true;
         if (!commands.TryReserveMode(vfo, code, source.ToString(), out var ticket, session))
             return false;
+        var request = commands.TrackWrite(parameter, code);
         var succeeded = false;
         try
         {
             succeeded = Execute(source, () =>
             {
+                if (commands.IsWriteSuperseded(request, Describe(source))) return true;
                 if (expected is null ? !IsKnownReceiving(null) : !HasSameSafeRouting(expected))
                     return false;
-                cat.SetModeNoReadback(vfo, code);
-                return true;
+                return commands.WriteConfirmedParameter(parameter, code, Confirmed(), Describe(source), () =>
+                {
+                    cat.SetModeNoReadback(vfo, code);
+                    return true;
+                });
             }, "SetMode", ticket);
             return succeeded;
         }
@@ -229,6 +271,19 @@ internal sealed class OmniRigRadioBridge(
         cat.Diagnostics.Record("omnirig.rejected", reason: reason);
     }
 
+    private string Describe(OmniRigCommandSource source) =>
+        OmniRigClientSession.Describe(source.ToString(), session);
+
+    private bool SkipWrite(OmniRigCommandSource source, string parameter, int value, int? confirmed)
+    {
+        cat.Diagnostics.Record("omnirig.command", source: Describe(source), frame: $"{parameter}={value}");
+        var snapshot = getSnapshot();
+        return snapshot.IsConnected && snapshot.Status == OmniRigRigStatus.Online
+            && commands.Connection is not null && snapshot.IsTransmitStateKnown && !snapshot.IsTransmitting
+            && ptt?.IsActive != true
+            && commands.IsConfirmedWriteRedundant(parameter, value, confirmed, Describe(source));
+    }
+
     private static bool ValidFrequency(int vfo, int frequencyHz)
     {
         if (vfo is 0 or 1 && frequencyHz is >= 0 and <= 999_999_999)
@@ -245,14 +300,16 @@ internal sealed class OmniRigRadioBridge(
     }
 
     private bool ExecuteRouting(OmniRigCommandSource source, string reservationOperation,
-        Func<bool> action, string operation)
+        Func<bool> action, string operation, string parameter, int value)
     {
         if (!commands.TryReserveRouting(source.ToString(), reservationOperation, out var ticket, out _, session))
             return false;
+        var request = commands.TrackWrite(parameter, value);
         var succeeded = false;
         try
         {
-            succeeded = Execute(source, action, operation, ticket);
+            succeeded = Execute(source,
+                () => commands.IsWriteSuperseded(request, Describe(source)) || action(), operation, ticket);
             return succeeded;
         }
         finally { commands.CompleteFrequency(ticket, succeeded); }
