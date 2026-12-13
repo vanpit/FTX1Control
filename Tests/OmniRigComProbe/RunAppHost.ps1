@@ -1,4 +1,7 @@
-param([Parameter(Mandatory = $true)][string] $IndependentTypeLibrary)
+param(
+    [Parameter(Mandatory = $true)][string] $IndependentTypeLibrary,
+    [switch] $RequireTypedTypeInfo
+)
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
@@ -33,12 +36,26 @@ try {
     if (-not $locked) { throw 'Another application COM probe is running.' }
     New-Item -ItemType Directory -Path $settings | Out-Null
     $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+    $currentBranch = & git -C $root branch --show-current
+    if ($LASTEXITCODE -ne 0 -or $currentBranch -ne $branch) { throw 'Active branch changed before interop compilation.' }
+    $generator = Join-Path $PSScriptRoot 'obj\GenerateInterop.exe'
+    $interop = Join-Path $PSScriptRoot 'obj\OmniRigGenerated.dll'
+    & $compiler /nologo /target:exe "/out:$generator" (Join-Path $PSScriptRoot 'GenerateInterop.cs')
+    if ($LASTEXITCODE -ne 0) { throw 'Type-library importer compilation failed.' }
+    Push-Location (Join-Path $PSScriptRoot 'obj')
+    try {
+        & $generator $library $interop
+        if ($LASTEXITCODE -ne 0) { throw 'Type-library import failed.' }
+    } finally { Pop-Location }
     foreach ($architecture in @('x86', 'x64')) {
         $currentBranch = & git -C $root branch --show-current
         if ($LASTEXITCODE -ne 0 -or $currentBranch -ne $branch) { throw 'Active branch changed before client compilation.' }
         $client = Join-Path $PSScriptRoot "obj\AppHostClient-$architecture.exe"
         & $compiler /nologo /target:exe "/platform:$architecture" /reference:Microsoft.CSharp.dll "/out:$client" (Join-Path $PSScriptRoot 'AppHostClient.cs')
         if ($LASTEXITCODE -ne 0) { throw "$architecture client compilation failed." }
+        $generated = Join-Path $PSScriptRoot "obj\GeneratedAppHostClient-$architecture.exe"
+        & $compiler /nologo /target:exe "/platform:$architecture" "/reference:$interop" "/out:$generated" (Join-Path $PSScriptRoot 'GeneratedAppHostClient.cs')
+        if ($LASTEXITCODE -ne 0) { throw "$architecture generated client compilation failed." }
         & $client --expect-unregistered
         if ($LASTEXITCODE -ne 0) { throw "$architecture test CLSID is active." }
     }
@@ -68,6 +85,12 @@ try {
     $server = Start-Probe $app ('--omnirig-isolated-test "{0}" "{1}"' -f $settings, $library)
     $processes += $server
     Read-Line $server 'READY isolated application COM host'
+    foreach ($architecture in @('x86', 'x64')) {
+        $generatedArgs = @()
+        if ($RequireTypedTypeInfo) { $generatedArgs += '--require-type-info' }
+        & (Join-Path $PSScriptRoot "obj\GeneratedAppHostClient-$architecture.exe") @generatedArgs
+        if ($LASTEXITCODE -ne 0) { throw "$architecture generated client failed." }
+    }
     $clients = @()
     foreach ($architecture in @('x86', 'x64')) {
         $client = Start-Probe (Join-Path $PSScriptRoot "obj\AppHostClient-$architecture.exe") ''
@@ -115,7 +138,7 @@ try {
         & (Join-Path $PSScriptRoot "obj\AppHostClient-$architecture.exe") --expect-unregistered
         if ($LASTEXITCODE -ne 0) { throw "$architecture test CLSID remained active." }
     }
-    Write-Host 'Application COM host probe passed; no physical radio was connected.'
+    Write-Host 'Application COM property and lifecycle probe passed; typed type-info results are reported separately. No physical radio was connected.'
 }
 finally {
     foreach ($process in $processes) {

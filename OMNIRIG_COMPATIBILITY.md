@@ -153,6 +153,13 @@ previous registration code could not reliably undo its modifications.
   exercise a connected radio, test production activation or establish
   independent proxy deployment. It may use the machine's existing original
   interface proxy registration. No registry entries were changed.
+  The same application test also imports this project's independent TLB without
+  registration using .NET Framework `TypeLibConverter`, compiles separate x86
+  and x64 clients against the generated interop assembly, and verifies both
+  rigs' disconnected status and frequencies plus rejection of a write. These
+  generated-client tests also called native typed `GetTypeInfoCount`: both
+  returned the known failure `0x80131165`. They do not verify connected CAT
+  behavior or prove proxy independence.
 
 ## Architecture
 
@@ -445,10 +452,10 @@ declaration order and the `VT_INT` versus `VT_I4` type of enum constants.
 The enumerator values and their 32-bit representation match. Default values,
 custom data, binary equality and actual proxy deployment are not established.
 The independent TLB is not embedded, registered or deployed; it is loaded
-explicitly only by the optional prototype test. Cross-process tests may still
-depend on an existing system proxy or type-library registration. The two additional coclasses in
-the type library are contract declarations, not evidence that separate
-activation of those classes is implemented.
+explicitly only by the optional prototype and isolated application tests.
+Cross-process tests may still depend on an existing system proxy or type-library
+registration. The two additional coclasses in the type library are contract
+declarations, not evidence that separate activation is implemented.
 
 From a Visual Studio Developer PowerShell with the Windows SDK installed, run:
 
@@ -508,7 +515,9 @@ git branch --show-current
 
 This mode intentionally does not open a CAT port and is not an operational
 OmniRig server. The script checks the test CLSID is unregistered, verifies the
-branch output marker, and runs clients without changing registry state.
+branch output marker, and runs clients without changing registry state. Add
+`-RequireTypedTypeInfo` to make the known native type-info failure fail the
+probe instead of merely reporting it; this strict check currently fails.
 To enable the experimental type-info path, first generate the independent
 library with the procedure above, or supply another copy generated from this
 project's IDL, and run:
