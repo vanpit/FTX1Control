@@ -34,6 +34,163 @@ if (args.Contains("--isolated-cat-com-host"))
     return;
 }
 
+if (args.Contains("--routing-arbitration-only"))
+{
+    using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
+    using var cat = new CatSerialConnection(diagnostics);
+    using var gate = new SemaphoreSlim(1, 1);
+    cat.Connect("COM1", 4800);
+    var port = SerialPort.Last;
+    var arbiter = new OmniRigCommandArbiter { ArbitrationEnabled = true, Mode = OmniRigServerMode.Enhanced };
+    var radioState = new RadioTuningState();
+    var session = new RadioSession(radioState, cat, gate, (_, _) => { }, arbiter, () => true);
+    session.Begin();
+    var commands = session.Commands;
+    var snapshot = new OmniRigRadioSnapshot(OmniRigRigStatus.Online, true, 14_000_000, 7_000_000,
+        false, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false, "Online", "FTX-1",
+        IsTransmitStateKnown: true);
+    var bridge = new OmniRigRadioBridge(commands, cat, () => Volatile.Read(ref snapshot));
+    var split = false;
+    port.AfterWrite = frame =>
+    {
+        if (frame == "ST1;") split = true;
+        if (frame == "ST0;") split = false;
+        if (frame == "ST;") _ = port.Inject(split ? "ST1;" : "ST0;");
+    };
+    void Reset()
+    {
+        arbiter.Mode = OmniRigServerMode.Compatibility;
+        arbiter.Mode = OmniRigServerMode.Enhanced;
+    }
+    bool Local(out OmniRigCommandArbiter.FrequencyReservation? ticket) =>
+        commands.TryReserveRouting("LocalApi", "toggle-split", out ticket, out _);
+    void WaitQueued() => Assert(SpinWait.SpinUntil(() => session.Scheduler.WaiterCount > 0,
+        TimeSpan.FromSeconds(5)), "Routing request did not reach the CAT gate.");
+    try
+    {
+        await gate.WaitAsync();
+        var before = port.Writes.Length;
+        var sequence = Task.Run(() => bridge.SetSplitMode(OmniRigCommandSource.Rig2, snapshot,
+            1, 7_100_000, 0, 14_200_000));
+        try
+        {
+            WaitQueued();
+            Assert(Local(out var local), "LocalApi could not preempt queued split routing.");
+            Assert(commands.TryReserveFrequency(0, 14_300_000, null, "Rig2", out var a, out _),
+                "Preempting routing left VFO A reserved.");
+            Assert(commands.TryReserveFrequency(1, 7_300_000, null, "Rig2", out var b, out _),
+                "Preempting routing left VFO B reserved.");
+            commands.CompleteFrequency(a, false);
+            commands.CompleteFrequency(b, false);
+            commands.CompleteFrequency(local, false);
+        }
+        finally { gate.Release(); }
+        Assert(!await sequence && port.Writes.Length == before, "Preempted split reached CAT.");
+
+        Reset();
+        Assert(Local(out var blocker), "Could not reserve LocalApi routing.");
+        before = port.Writes.Length;
+        Assert(!bridge.SetSplit(OmniRigCommandSource.Rig2, true, snapshot)
+            && !bridge.SetTransmitVfo(OmniRigCommandSource.Rig2, 1, snapshot)
+            && !bridge.SetMode(OmniRigCommandSource.Rig2, 0, OmniRigRigParam.CwUpper, snapshot)
+            && !bridge.SetFrequency(OmniRigCommandSource.Rig2, 0, 14_250_000, snapshot, true)
+            && port.Writes.Length == before, "A routing-dependent bridge command bypassed LocalApi.");
+        Assert(bridge.SetFrequency(OmniRigCommandSource.Rig2, 0, 14_260_000, snapshot)
+            && port.Writes.Skip(before).SequenceEqual(new[] { "FA014260000;" }),
+            "An explicit-VFO frequency incorrectly depended on routing.");
+        commands.CompleteFrequency(blocker, false);
+
+        foreach (var txState in new bool?[] { null, true })
+        {
+            Reset();
+            await gate.WaitAsync();
+            before = port.Writes.Length;
+            var pending = Task.Run(() => bridge.SetSplit(OmniRigCommandSource.Rig2, true, snapshot));
+            try
+            {
+                WaitQueued();
+                Volatile.Write(ref snapshot, snapshot with
+                {
+                    IsTransmitStateKnown = txState.HasValue,
+                    IsTransmitting = txState.GetValueOrDefault(),
+                    TransmitRevision = snapshot.TransmitRevision + 1
+                });
+            }
+            finally { gate.Release(); }
+            Assert(!await pending && port.Writes.Length == before, "Unsafe or unknown TX reached CAT.");
+            Volatile.Write(ref snapshot, snapshot with { IsTransmitStateKnown = true, IsTransmitting = false });
+        }
+
+        Reset();
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        {
+            var held = Task.Run(() => cat.RunSynchronized(() =>
+            {
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Transport was not released.");
+                return true;
+            }));
+            Assert(entered.Wait(TimeSpan.FromSeconds(5)), "Transport was not held.");
+            before = port.Writes.Length;
+            var pending = Task.Run(() => bridge.SetMode(OmniRigCommandSource.Rig2, 0,
+                OmniRigRigParam.CwUpper, snapshot));
+            try
+            {
+                Assert(SpinWait.SpinUntil(() => gate.CurrentCount == 0, TimeSpan.FromSeconds(5)),
+                    "Mode request did not reach the transport lock.");
+                Volatile.Write(ref snapshot, snapshot with { TransmitRevision = snapshot.TransmitRevision + 2 });
+            }
+            finally { release.Set(); }
+            Assert(await held && !await pending && port.Writes.Length == before,
+                "A TX transition while waiting for transport reached CAT.");
+        }
+
+        Reset();
+        await gate.WaitAsync();
+        before = port.Writes.Length;
+        var expired = Task.Run(() => bridge.SetSplit(OmniRigCommandSource.Rig2, true, snapshot));
+        try { WaitQueued(); await Task.Delay(900); }
+        finally { gate.Release(); }
+        Assert(!await expired && port.Writes.Length == before, "An expired routing ticket reached CAT.");
+        Assert(Local(out var afterExpiry), "An expired routing ticket remained reserved.");
+        commands.CompleteFrequency(afterExpiry, false);
+
+        Reset();
+        await gate.WaitAsync();
+        before = port.Writes.Length;
+        var obsolete = Task.Run(() => bridge.SetSplit(OmniRigCommandSource.Rig2, true, snapshot));
+        try { WaitQueued(); session.Cancel(); session.End(); session.Begin(); }
+        finally { gate.Release(); }
+        Assert(!await obsolete && port.Writes.Length == before, "A routing request survived reconnect.");
+        Assert(Local(out var afterReconnect), "A routing request left a reservation after reconnect.");
+        commands.CompleteFrequency(afterReconnect, false);
+
+        Reset();
+        session.SetConnected(true);
+        var foreignSession = new object();
+        radioState.BeginRadioConfirmations(foreignSession, false, 0, 14_000_000, 7_000_000, '2', '2');
+        radioState.ConfirmSplitForConnection(foreignSession, false);
+        var actualBridge = session.CreateOmniRigBridge();
+        before = port.Writes.Length;
+        Assert(!actualBridge.SetSplit(OmniRigCommandSource.Rig1, true, actualBridge.GetSnapshot())
+            && port.Writes.Length == before,
+            "Confirmed TX state from another session authorized a routing write.");
+        Assert(diagnostics.GetRecentEvents().Any(e => e.Event == "omnirig.rejected"
+            && e.Reason!.Contains("not confirmed for this connection")),
+            "Cross-session transmit-state rejection was not diagnosed.");
+
+        arbiter.Mode = OmniRigServerMode.Compatibility;
+        before = port.Writes.Length;
+        Assert(bridge.SetSplit(OmniRigCommandSource.Rig2, true, snapshot)
+            && port.Writes.Skip(before).SequenceEqual(new[] { "ST1;", "ST;" }),
+            "Disabled arbitration changed the split CAT sequence.");
+        Console.WriteLine("Routing arbitration CAT integration checks passed.");
+    }
+    finally { session.Cancel(); session.End(); }
+    return;
+}
+
 if (args.Contains("--omnirig-sequence-arbitration-only"))
 {
     using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);

@@ -664,6 +664,9 @@ public partial class MainViewModel : ViewModelBase
     private readonly Func<int, int, int> _setAndReadFrequency;
     private readonly Func<int, int, char, int> _setAndReadFrequencyAndMode;
     private readonly Action<int, int> _setEncoderFrequency;
+    private readonly Func<bool> _readApiSplit;
+    private readonly Func<bool, bool> _setApiSplit;
+    private readonly Func<(bool IsTransmitting, int Target, int Confirmed)> _toggleApiTransmitVfo;
     private readonly Action<int, int> _setAudioGain;
     private readonly Action<int> _setProcessorLevel;
     private Action<int, int> _setManualNotchFrequency = null!;
@@ -857,7 +860,7 @@ public partial class MainViewModel : ViewModelBase
     private sealed record FrequencyChange(int Vfo, int FrequencyHz, char? ModeCode, bool IsEncoder,
         RadioCommandOrigin Origin,
         long EncoderGeneration, CancellationTokenSource? Connection, PinnedFrequencyViewModel? PinnedFrequency,
-        OmniRigCommandArbiter.FrequencyReservation? Reservation)
+        OmniRigCommandArbiter.FrequencyReservation? Reservation, RadioTuningSnapshot? SafetySnapshot)
     {
         public TaskCompletionSource<bool> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -1669,6 +1672,9 @@ public partial class MainViewModel : ViewModelBase
         _setAndReadFrequency = setAndReadFrequency ?? _cat.SetAndReadFrequency;
         _setAndReadFrequencyAndMode = _cat.SetAndReadFrequencyAndMode;
         _setEncoderFrequency = _cat.SetFrequencyNoReadback;
+        _readApiSplit = _cat.ReadSplitState;
+        _setApiSplit = _cat.SetSplitState;
+        _toggleApiTransmitVfo = _cat.ToggleTransmitVfo;
         _setAudioGain = setAudioGain ?? _cat.SetAudioGain;
         _swapMainSub = _cat.SwapMainSub;
         _setProcessorLevel = _cat.SetProcessorLevel;
@@ -7030,8 +7036,21 @@ public partial class MainViewModel : ViewModelBase
         if (!_radioCommandService.TryReserveFrequency(vfo, frequencyHz, modeCode, commandOrigin.ToString(),
                 out var ticket, out var reason))
             return Task.FromException(new InvalidOperationException($"Frequency request rejected: {reason}."));
+        var connection = _catOperationsCancellation;
+        RadioTuningSnapshot? safetySnapshot = null;
+        if (ticket is not null)
+        {
+            if (!TryGetSafeFrequencyState(vfo, connection, null, out var snapshot, out reason))
+            {
+                _radioCommandService.CompleteFrequency(ticket, false);
+                _cat.Diagnostics.Record("arbitration.rejected", source: commandOrigin.ToString(),
+                    frame: $"VFO{vfo} {frequencyHz}", reason: reason);
+                return Task.FromException(new InvalidOperationException($"Frequency request rejected: {reason}."));
+            }
+            safetySnapshot = snapshot;
+        }
         var change = new FrequencyChange(vfo, frequencyHz, modeCode, isEncoder,
-            commandOrigin, _encoderAdjustmentGeneration, _catOperationsCancellation, pinnedFrequency, ticket);
+            commandOrigin, _encoderAdjustmentGeneration, connection, pinnedFrequency, ticket, safetySnapshot);
         if (_pendingFrequencyChanges.TryGetValue(vfo, out var replaced))
         {
             _cat.Diagnostics.Record("frequency.command_coalesced", source: change.Origin.ToString(),
@@ -7118,6 +7137,15 @@ public partial class MainViewModel : ViewModelBase
     private async Task<bool> ExecuteFrequencyChangeAsync(FrequencyChange change)
     {
         var connection = change.Connection;
+        bool IsSafe()
+        {
+            if (change.Reservation is null) return true;
+            if (TryGetSafeFrequencyState(change.Vfo, connection, change.SafetySnapshot, out _, out var reason))
+                return true;
+            _cat.Diagnostics.Record("arbitration.rejected", source: change.Origin.ToString(),
+                frame: $"VFO{change.Vfo} {change.FrequencyHz}", reason: reason);
+            return false;
+        }
         void RejectInterruptedReservation()
         {
             if (change.Reservation is null) return;
@@ -7128,6 +7156,7 @@ public partial class MainViewModel : ViewModelBase
         }
         bool CanExecute() => !_isDisposed && IsConnected && ReferenceEquals(_catOperationsCancellation, connection)
             && _radioCommandService.IsFrequencyCurrent(change.Reservation)
+            && IsSafe()
             && !(IsTransmitting && (TransmitVfo is null || TransmitVfo == change.Vfo))
             && (change.PinnedFrequency is null
                 || (change.EncoderGeneration == _encoderAdjustmentGeneration && CanTuneEncoderVfo(change.Vfo)
@@ -7224,6 +7253,30 @@ public partial class MainViewModel : ViewModelBase
             SetStatusError($"Nie udało się ustawić częstotliwości {(change.Vfo == 0 ? "MAIN" : "SUB")}: {exception.Message}");
             return false;
         }
+    }
+
+    private bool TryGetSafeFrequencyState(int vfo, CancellationTokenSource? connection,
+        RadioTuningSnapshot? expected, out RadioTuningSnapshot snapshot, out string reason)
+    {
+        snapshot = default;
+        if (connection is null || connection.IsCancellationRequested
+            || !ReferenceEquals(connection, _catOperationsCancellation)
+            || _radioTuningState.SnapshotForConnection(connection) is not { } current)
+            reason = "connection changed or is unknown";
+        else if (current.ConfirmedIsTransmitting is not bool transmitting)
+            reason = "transmit state is unknown";
+        else if (transmitting && (current.ConfirmedTransmitVfo is not int transmitVfo || transmitVfo == vfo))
+            reason = "frequency belongs to the active or unknown transmit VFO";
+        else if (expected is { } previous && (current.TransmitRevision != previous.TransmitRevision
+            || current.RoutingRevision != previous.RoutingRevision))
+            reason = "transmit state or routing changed";
+        else
+        {
+            snapshot = current;
+            reason = "";
+            return true;
+        }
+        return false;
     }
 
     private int? GetRequestedFrequency(int vfo) =>
@@ -8531,7 +8584,8 @@ public partial class MainViewModel : ViewModelBase
                 "The radio is not connected; the command was not queued.");
         }
 
-        return new RadioApiCommandStart(true, Completion: SetSplitFromApiAsync(isSplit));
+        if (!TryPrepareApiRouting($"split:{isSplit}", out var routing, out var rejection)) return rejection;
+        return new RadioApiCommandStart(true, Completion: SetSplitFromApiAsync(isSplit, routing));
     }
 
     private RadioApiCommandStart StartToggleSplitFromApi()
@@ -8542,7 +8596,8 @@ public partial class MainViewModel : ViewModelBase
                 "The radio is not connected; the command was not queued.");
         }
 
-        return new RadioApiCommandStart(true, Completion: SetSplitFromApiAsync(null));
+        if (!TryPrepareApiRouting("toggle-split", out var routing, out var rejection)) return rejection;
+        return new RadioApiCommandStart(true, Completion: SetSplitFromApiAsync(null, routing));
     }
 
     private RadioApiCommandStart StartToggleNotchFromApi() =>
@@ -8913,19 +8968,97 @@ public partial class MainViewModel : ViewModelBase
         if (IsTransmitting)
             return new RadioApiCommandStart(false, "radio_transmitting", "Transmit side cannot be changed while transmitting.");
 
-        return new RadioApiCommandStart(true, Completion: ToggleTransmitSideFromApiAsync());
+        if (!TryPrepareApiRouting("toggle-transmit-vfo", out var routing, out var rejection)) return rejection;
+        return new RadioApiCommandStart(true, Completion: ToggleTransmitSideFromApiAsync(routing));
     }
 
-    private async Task<RadioApiCommandOutcome> ToggleTransmitSideFromApiAsync()
+    private sealed record ApiRoutingRequest(OmniRigCommandArbiter.FrequencyReservation Ticket,
+        CancellationTokenSource Connection, long TransmitRevision);
+
+    private bool TryPrepareApiRouting(string operation, out ApiRoutingRequest? request,
+        out RadioApiCommandStart rejection)
+    {
+        request = null;
+        rejection = default!;
+        if (!_radioCommandService.ArbitrationActive) return true;
+        var connection = _catOperationsCancellation;
+        var snapshot = connection is null ? null : _radioTuningState.SnapshotForConnection(connection);
+        if (connection is null || connection.IsCancellationRequested || snapshot is null
+            || snapshot.Value.ConfirmedIsTransmitting != false)
+        {
+            var transmitting = snapshot?.ConfirmedIsTransmitting == true;
+            _cat.Diagnostics.Record("arbitration.rejected", source: "LocalApi", frame: "routing",
+                reason: transmitting ? "transmit is active" : "transmit state or connection is unknown");
+            rejection = new RadioApiCommandStart(false, transmitting ? "radio_transmitting" : "radio_transmit_unknown",
+                transmitting ? "Routing cannot be changed while transmitting."
+                    : "A confirmed receive state for the current connection is required.");
+            return false;
+        }
+        if (!_radioCommandService.TryReserveRouting("LocalApi", operation, out var ticket, out var reason))
+        {
+            rejection = new RadioApiCommandStart(false, "radio_busy", $"Routing request rejected: {reason}.");
+            return false;
+        }
+        if (ticket is null)
+        {
+            const string changeReason = "arbitration changed while preparing routing";
+            _cat.Diagnostics.Record("arbitration.rejected", source: "LocalApi", frame: "routing", reason: changeReason);
+            rejection = new RadioApiCommandStart(false, "radio_busy", $"Routing request rejected: {changeReason}.");
+            return false;
+        }
+        request = new(ticket, connection, snapshot.Value.TransmitRevision);
+        return true;
+    }
+
+    private bool IsApiRoutingSafe(ApiRoutingRequest? request)
+    {
+        if (request is null) return true;
+        if (_isDisposed || !IsConnected || request.Connection.IsCancellationRequested
+            || !ReferenceEquals(request.Connection, _catOperationsCancellation))
+        {
+            _cat.Diagnostics.Record("arbitration.rejected", source: "LocalApi", frame: "routing",
+                reason: "connection changed or disconnected");
+            return false;
+        }
+        var snapshot = _radioTuningState.SnapshotForConnection(request.Connection);
+        if (snapshot is { ConfirmedIsTransmitting: false }
+            && snapshot.Value.TransmitRevision == request.TransmitRevision) return true;
+        _cat.Diagnostics.Record("arbitration.rejected", source: "LocalApi", frame: "routing",
+            reason: "transmit state is unknown, active or changed");
+        return false;
+    }
+
+    private bool CanStartApiRouting(ApiRoutingRequest? request) =>
+        IsApiRoutingSafe(request) && (request is null || _radioCommandService.IsFrequencyCurrent(request.Ticket));
+
+    private T RunApiRouting<T>(ApiRoutingRequest? request, Func<T> action)
+    {
+        if (request is null) return action();
+        T result = default!;
+        if (!_cat.RunSynchronized(() =>
+        {
+            if (!CanStartApiRouting(request) || !_radioCommandService.TryStartFrequency(request.Ticket)) return false;
+            result = action();
+            return true;
+        })) throw new OperationCanceledException("Routing request became inapplicable before CAT execution.");
+        return result;
+    }
+
+    private async Task<RadioApiCommandOutcome> ToggleTransmitSideFromApiAsync(ApiRoutingRequest? routing)
     {
         var connection = _catOperationsCancellation;
+        var succeeded = false;
         try
         {
-            var result = await RunCatAsync(_cat.ToggleTransmitVfo,
-                canExecute: () => ReferenceEquals(connection, _catOperationsCancellation) && !IsTransmitting);
+            var result = await RunCatAsync(() => RunApiRouting(routing, _toggleApiTransmitVfo),
+                canExecute: () => ReferenceEquals(connection, _catOperationsCancellation) && !IsTransmitting
+                    && CanStartApiRouting(routing));
             if (!ReferenceEquals(connection, _catOperationsCancellation) || !IsConnected)
                 return new RadioApiCommandOutcome(false, ErrorCode: "radio_disconnected",
                     ErrorMessage: "The radio disconnected before the transmit side was confirmed.");
+            if (!IsApiRoutingSafe(routing))
+                return new RadioApiCommandOutcome(false, ErrorCode: "radio_busy",
+                    ErrorMessage: "Transmit state changed before the transmit side was confirmed.");
             if (result.IsTransmitting)
             {
                 return new RadioApiCommandOutcome(false, ErrorCode: "radio_transmitting",
@@ -8937,6 +9070,7 @@ public partial class MainViewModel : ViewModelBase
                 return new RadioApiCommandOutcome(false, ErrorCode: "transmit_side_not_applied",
                     ErrorMessage: "The radio did not confirm the requested transmit side.");
             }
+            succeeded = true;
             return new RadioApiCommandOutcome(true, TransmitSide: result.Confirmed == 0 ? "MAIN" : "SUB");
         }
         catch (OperationCanceledException)
@@ -8967,17 +9101,24 @@ public partial class MainViewModel : ViewModelBase
             return new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
                 ErrorMessage: $"CAT communication failed: {exception.Message}");
         }
+        finally { if (routing is not null) _radioCommandService.CompleteFrequency(routing.Ticket, succeeded); }
     }
 
-    private async Task<RadioApiCommandOutcome> SetSplitFromApiAsync(bool? requestedSplit)
+    private async Task<RadioApiCommandOutcome> SetSplitFromApiAsync(bool? requestedSplit, ApiRoutingRequest? routing)
     {
+        var succeeded = false;
         try
         {
-            var result = await RunCatAsync(() =>
+            var result = await RunCatAsync(() => RunApiRouting(routing, () =>
             {
-                var target = requestedSplit ?? !_cat.ReadSplitState();
-                return (Target: target, Confirmed: _cat.SetSplitState(target));
-            });
+                var target = requestedSplit ?? !_readApiSplit();
+                if (!IsApiRoutingSafe(routing))
+                    throw new OperationCanceledException("Transmit state or connection changed before the SPLIT write.");
+                return (Target: target, Confirmed: _setApiSplit(target));
+            }), canExecute: routing is null ? null : () => CanStartApiRouting(routing));
+            if (!IsApiRoutingSafe(routing))
+                return new RadioApiCommandOutcome(false, ErrorCode: "radio_busy",
+                    ErrorMessage: "Transmit state or connection changed before SPLIT confirmation.");
             ApplySplitFromRadio(result.Confirmed);
             if (result.Confirmed != result.Target)
             {
@@ -8987,6 +9128,7 @@ public partial class MainViewModel : ViewModelBase
                     Split: result.Confirmed);
             }
 
+            succeeded = true;
             return new RadioApiCommandOutcome(true, Split: result.Confirmed);
         }
         catch (OperationCanceledException)
@@ -9010,6 +9152,7 @@ public partial class MainViewModel : ViewModelBase
             return new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
                 ErrorMessage: $"CAT communication failed: {exception.Message}");
         }
+        finally { if (routing is not null) _radioCommandService.CompleteFrequency(routing.Ticket, succeeded); }
     }
 
     private async Task<RadioApiCommandOutcome> ReadSplitFromApiAsync()

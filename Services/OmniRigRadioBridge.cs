@@ -10,7 +10,8 @@ namespace FTX1Control.Services;
 internal sealed class OmniRigRadioBridge(
     RadioCommandService commands,
     CatSerialConnection cat,
-    Func<OmniRigRadioSnapshot> getSnapshot) : IOmniRigRadioBridge
+    Func<OmniRigRadioSnapshot> getSnapshot,
+    Func<CancellationTokenSource, long, bool>? isConfirmedReceiving = null) : IOmniRigRadioBridge
 {
     private static readonly TimeSpan MaximumQueueAge = TimeSpan.FromMilliseconds(750);
 
@@ -21,7 +22,8 @@ internal sealed class OmniRigRadioBridge(
     {
         if (!ValidFrequency(vfo, frequencyHz))
             return false;
-        if (!commands.TryReserveFrequency(vfo, frequencyHz, null, source.ToString(), out var ticket, out _))
+        if (!commands.TryReserveFrequency(vfo, frequencyHz, null, source.ToString(), out var ticket, out _,
+                includeRouting: requireSameRouting))
             return false;
         var succeeded = false;
         try
@@ -32,15 +34,14 @@ internal sealed class OmniRigRadioBridge(
                     return false;
                 cat.SetFrequencyNoReadback(vfo, frequencyHz);
                 return true;
-            }, "SetFrequency", () => commands.IsFrequencyCurrent(ticket),
-                () => commands.TryStartFrequency(ticket));
+            }, "SetFrequency", ticket);
             return succeeded;
         }
         finally { commands.CompleteFrequency(ticket, succeeded); }
     }
 
     public bool SetSplit(OmniRigCommandSource source, bool enabled, OmniRigRadioSnapshot? expected = null) =>
-        Execute(source, () => IsKnownReceiving(expected) && IsSameRoutingVersion(expected)
+        ExecuteRouting(source, $"split:{enabled}", () => IsKnownReceiving(expected) && IsSameRoutingVersion(expected)
             && cat.SetSplitState(enabled) == enabled, "SetSplit");
 
     public bool SetTransmitVfo(OmniRigCommandSource source, int vfo, OmniRigRadioSnapshot? expected = null)
@@ -51,7 +52,7 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
 
-        return Execute(source, () => (expected is null ? IsKnownReceiving(null) : HasSameSafeRouting(expected))
+        return ExecuteRouting(source, $"transmit-vfo:{vfo}", () => (expected is null ? IsKnownReceiving(null) : HasSameSafeRouting(expected))
             && cat.SetTransmitVfo(vfo) == vfo, "SetTransmitVfo");
     }
 
@@ -64,7 +65,7 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
 
-        return Execute(source, () =>
+        return ExecuteRouting(source, $"mode:{vfo}:{code}", () =>
         {
             if (expected is null ? !IsKnownReceiving(null) : !HasSameSafeRouting(expected))
                 return false;
@@ -91,6 +92,7 @@ internal sealed class OmniRigRadioBridge(
         if (!commands.TryReserveFrequencySequence(vfo, frequencyHz, null, 0,
                 "simplex", source.ToString(), out var ticket))
             return false;
+        var connection = commands.Connection;
         var succeeded = false;
         try
         {
@@ -100,12 +102,11 @@ internal sealed class OmniRigRadioBridge(
                     return false;
                 if (cat.SetSplitState(false))
                     return false;
-                if (!IsSafeToContinue(expected))
+                if (!IsSameConnection(ticket, connection) || !IsSafeToContinue(expected))
                     return false;
                 cat.SetFrequencyNoReadback(vfo, frequencyHz);
                 return true;
-            }, "SetSimplexMode", () => commands.IsFrequencyCurrent(ticket),
-                () => commands.TryStartFrequency(ticket));
+            }, "SetSimplexMode", ticket);
             return succeeded;
         }
         finally { commands.CompleteFrequency(ticket, succeeded); }
@@ -123,6 +124,7 @@ internal sealed class OmniRigRadioBridge(
         if (!commands.TryReserveFrequencySequence(rxVfo, rxFrequencyHz, txVfo, txFrequencyHz,
                 "split", source.ToString(), out var ticket))
             return false;
+        var connection = commands.Connection;
         var succeeded = false;
         try
         {
@@ -131,14 +133,13 @@ internal sealed class OmniRigRadioBridge(
                 if (!HasSameSafeRouting(expected))
                     return false;
                 cat.SetFrequencyNoReadback(rxVfo, rxFrequencyHz);
-                if (!HasSameSafeRouting(expected))
+                if (!IsSameConnection(ticket, connection) || !HasSameSafeRouting(expected))
                     return false;
                 cat.SetFrequencyNoReadback(txVfo, txFrequencyHz);
-                if (!HasSameSafeRouting(expected))
+                if (!IsSameConnection(ticket, connection) || !HasSameSafeRouting(expected))
                     return false;
                 return cat.SetSplitState(true);
-            }, "SetSplitMode", () => commands.IsFrequencyCurrent(ticket),
-                () => commands.TryStartFrequency(ticket));
+            }, "SetSplitMode", ticket);
             return succeeded;
         }
         finally { commands.CompleteFrequency(ticket, succeeded); }
@@ -227,8 +228,27 @@ internal sealed class OmniRigRadioBridge(
         return false;
     }
 
+    private bool ExecuteRouting(OmniRigCommandSource source, string reservationOperation,
+        Func<bool> action, string operation)
+    {
+        if (!commands.TryReserveRouting(source.ToString(), reservationOperation, out var ticket, out _))
+            return false;
+        var succeeded = false;
+        try
+        {
+            succeeded = Execute(source, action, operation, ticket);
+            return succeeded;
+        }
+        finally { commands.CompleteFrequency(ticket, succeeded); }
+    }
+
+    private bool IsSameConnection(OmniRigCommandArbiter.FrequencyReservation? ticket,
+        CancellationTokenSource? connection) =>
+        ticket is null || (connection is not null && !connection.IsCancellationRequested
+            && ReferenceEquals(connection, commands.Connection));
+
     private bool Execute(OmniRigCommandSource source, Func<bool> action, string operation,
-        Func<bool>? isCurrent = null, Func<bool>? tryStart = null)
+        OmniRigCommandArbiter.FrequencyReservation? ticket = null)
     {
         var rig = source switch
         {
@@ -237,9 +257,24 @@ internal sealed class OmniRigRadioBridge(
             _ => throw new ArgumentOutOfRangeException(nameof(source))
         };
         var submittedAt = Stopwatch.GetTimestamp();
+        var connection = commands.Connection;
+        var expectedTransmit = ticket is null ? null : getSnapshot();
         bool IsFresh()
         {
-            if (isCurrent is not null && !isCurrent()) return false;
+            if (!commands.IsFrequencyCurrent(ticket)) return false;
+            if (!IsSameConnection(ticket, connection))
+            {
+                Reject("OmniRig command rejected: connection changed.");
+                return false;
+            }
+            if (ticket is not null && connection is not null && expectedTransmit is not null
+                && isConfirmedReceiving is not null
+                && !isConfirmedReceiving(connection, expectedTransmit.TransmitRevision))
+            {
+                Reject("OmniRig command rejected: receive state is not confirmed for this connection.");
+                return false;
+            }
+            if (expectedTransmit is not null && !IsKnownReceiving(expectedTransmit)) return false;
             if (Stopwatch.GetElapsedTime(submittedAt) <= MaximumQueueAge) return true;
             Reject($"OmniRig {rig} {operation} expired before execution.");
             return false;
@@ -248,7 +283,7 @@ internal sealed class OmniRigRadioBridge(
         {
             var result = Task.Run(() => commands.RunAsync(
                 () => Task.FromResult(cat.RunSynchronized(() =>
-                    IsFresh() && (tryStart?.Invoke() ?? true) && action())),
+                    IsFresh() && commands.TryStartFrequency(ticket) && action())),
                 CancellationToken.None, IsFresh, $"OmniRig.{rig}.{operation}")).GetAwaiter().GetResult();
             if (!result)
                 Trace.TraceWarning($"OmniRig {operation} was rejected or not confirmed.");

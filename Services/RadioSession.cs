@@ -69,7 +69,9 @@ internal sealed class RadioSession
     }
 
     internal IOmniRigRadioBridge CreateOmniRigBridge() =>
-        new OmniRigRadioBridge(Commands, _cat, new OmniRigRadioState(_state, _cat).GetSnapshot);
+        new OmniRigRadioBridge(Commands, _cat, new OmniRigRadioState(_state, _cat).GetSnapshot,
+            (connection, revision) => _state.SnapshotForConnection(connection) is
+                { ConfirmedIsTransmitting: false } snapshot && snapshot.TransmitRevision == revision);
 
     internal OmniRigComServer CreateOmniRigServer(OmniRigCommandArbiter arbiter,
         OmniRigRigProfile rig1Profile, OmniRigRigProfile rig2Profile)

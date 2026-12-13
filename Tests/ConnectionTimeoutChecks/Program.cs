@@ -52,6 +52,197 @@ static int CatWaiterCount(MainViewModel model)
     return (int)scheduler.GetType().GetProperty("WaiterCount", PrivateInstance)!.GetValue(scheduler)!;
 }
 
+if (args.Contains("--local-api-routing-arbitration-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+    var connectionProperty = type.GetProperty("_catOperationsCancellation", PrivateInstance)!;
+    using var firstConnection = new CancellationTokenSource();
+    using var secondConnection = new CancellationTokenSource();
+    connectionProperty.SetValue(model, firstConnection);
+    var state = type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
+    var begin = state.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!;
+    var confirmTx = state.GetType().GetMethod("ConfirmTransmitState", PrivateInstance)!;
+    void Begin(CancellationTokenSource connection, bool? tx) =>
+        begin.Invoke(state, new object?[] { connection, tx, 0, 14_000_000, 7_000_000, '2', '2' });
+    Begin(firstConnection, null);
+    model.IsConnected = true;
+    var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
+    arbiter.ArbitrationEnabled = true;
+    arbiter.Mode = OmniRigServerMode.Enhanced;
+    type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
+    var calls = new ConcurrentQueue<string>();
+    var split = false;
+    type.GetField("_readApiSplit", PrivateInstance)!.SetValue(model, new Func<bool>(() => { calls.Enqueue("ST?"); return split; }));
+    type.GetField("_setApiSplit", PrivateInstance)!.SetValue(model, new Func<bool, bool>(value =>
+    {
+        calls.Enqueue($"ST{value}"); split = value; return value;
+    }));
+    type.GetField("_toggleApiTransmitVfo", PrivateInstance)!.SetValue(model,
+        new Func<(bool, int, int)>(() => { calls.Enqueue("FT"); return (false, 1, 1); }));
+    object Start(string name, params object[] arguments) =>
+        type.GetMethod(name, PrivateInstance)!.Invoke(model, arguments)!;
+    bool Accepted(object start) => (bool)start.GetType().GetProperty("Accepted")!.GetValue(start)!;
+    string? Error(object start) => (string?)start.GetType().GetProperty("ErrorCode")!.GetValue(start);
+    Task Completion(object start) => (Task)start.GetType().GetProperty("Completion")!.GetValue(start)!;
+    bool Outcome(Task task)
+    {
+        for (var i = 0; i < 500 && !task.IsCompleted; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(task.IsCompletedSuccessfully, "LocalApi command did not complete.");
+        var result = task.GetType().GetProperty("Result")!.GetValue(task)!;
+        return (bool)result.GetType().GetProperty("Success")!.GetValue(result)!;
+    }
+    try
+    {
+        foreach (var name in new[] { "StartToggleSplitFromApi", "StartToggleTransmitSideFromApi" })
+        {
+            var unknown = Start(name);
+            Assert(!Accepted(unknown) && Error(unknown) == "radio_transmit_unknown",
+                "Unknown confirmed TX did not reject LocalApi routing.");
+        }
+        confirmTx.Invoke(state, new object[] { firstConnection, false });
+        var serviceField = type.GetField("_radioCommandService", PrivateInstance)!;
+        var originalService = serviceField.GetValue(model)!;
+        var scheduler = type.GetField("_catOperationScheduler", PrivateInstance)!.GetValue(model)!;
+        var catForRace = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+        var enabledChecks = 0;
+        var transientService = Activator.CreateInstance(originalService.GetType(),
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
+            new object[] { scheduler, arbiter, new Func<bool>(() => Interlocked.Increment(ref enabledChecks) == 1),
+                catForRace.Diagnostics }, null)!;
+        transientService.GetType().GetProperty("Connection", PrivateInstance)!.SetValue(transientService, firstConnection);
+        serviceField.SetValue(model, transientService);
+        try
+        {
+            var changedMode = Start("StartSetSplitFromApi", true);
+            Assert(!Accepted(changedMode) && Error(changedMode) == "radio_busy" && calls.IsEmpty,
+                "A routing request bypassed arbitration after the server mode changed.");
+        }
+        finally { serviceField.SetValue(model, originalService); }
+        gate.Wait();
+        try
+        {
+            var first = Start("StartSetSplitFromApi", true);
+            Assert(Accepted(first), "LocalApi SPLIT was not queued.");
+            var session = type.GetField("_radioSession", PrivateInstance)!.GetValue(model)!;
+            var bridge = (IOmniRigRadioBridge)session.GetType().GetMethod("CreateOmniRigBridge", PrivateInstance)!
+                .Invoke(session, null)!;
+            Assert(!bridge.SetSplit(OmniRigCommandSource.Rig1, true),
+                "A lower-priority bridge request bypassed LocalApi routing.");
+            var duplicate = Start("StartSetSplitFromApi", true);
+            Assert(!Accepted(duplicate) && Error(duplicate) == "radio_busy", "Duplicate LocalApi request was accepted.");
+            var next = Start("StartToggleSplitFromApi");
+            Assert(Accepted(next), "LocalApi toggle did not supersede its queued request.");
+            confirmTx.Invoke(state, new object[] { firstConnection, true });
+            gate.Release();
+            Assert(!Outcome(Completion(first)) && !Outcome(Completion(next)) && calls.IsEmpty,
+                "Preempted or unsafe LocalApi work reached CAT.");
+            gate.Wait();
+        }
+        finally { gate.Release(); }
+        Assert(!Accepted(Start("StartToggleTransmitSideFromApi")),
+            "Confirmed TX did not reject transmit-side routing.");
+        confirmTx.Invoke(state, new object[] { firstConnection, false });
+        var set = Start("StartSetSplitFromApi", true);
+        Assert(Accepted(set) && Outcome(Completion(set)), "LocalApi SPLIT did not complete.");
+        var toggle = Start("StartToggleSplitFromApi");
+        Assert(Accepted(toggle) && Outcome(Completion(toggle)), "LocalApi SPLIT toggle did not complete.");
+        var txVfo = Start("StartToggleTransmitSideFromApi");
+        Assert(Accepted(txVfo) && Outcome(Completion(txVfo)), "LocalApi transmit-side toggle did not complete.");
+        Assert(calls.SequenceEqual(new[] { "STTrue", "ST?", "STFalse", "FT" }),
+            "LocalApi routing did not preserve the expected CAT operations.");
+
+        using (var transportEntered = new ManualResetEventSlim())
+        using (var releaseTransport = new ManualResetEventSlim())
+        {
+            var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+            var runSynchronized = typeof(CatSerialConnection).GetMethod("RunSynchronized", PrivateInstance)!;
+            var heldTransport = Task.Run(() => (bool)runSynchronized.Invoke(cat, new object[] { new Func<bool>(() =>
+            {
+                transportEntered.Set();
+                if (!releaseTransport.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Transport was not released.");
+                return true;
+            }) })!);
+            Assert(transportEntered.Wait(TimeSpan.FromSeconds(5)), "LocalApi transport was not held.");
+            var pending = Start("StartSetSplitFromApi", true);
+            try
+            {
+                Assert(Accepted(pending) && SpinWait.SpinUntil(() => gate.CurrentCount == 0, TimeSpan.FromSeconds(5)),
+                    "LocalApi did not reach the transport lock.");
+                confirmTx.Invoke(state, new object[] { firstConnection, true });
+                confirmTx.Invoke(state, new object[] { firstConnection, false });
+            }
+            finally { releaseTransport.Set(); }
+            Assert(heldTransport.GetAwaiter().GetResult() && !Outcome(Completion(pending)),
+                "A TX transition while waiting for transport did not cancel routing.");
+        }
+
+        type.GetField("_readApiSplit", PrivateInstance)!.SetValue(model, new Func<bool>(() =>
+        {
+            calls.Enqueue("ST?");
+            confirmTx.Invoke(state, new object[] { firstConnection, true });
+            return split;
+        }));
+        var interrupted = Start("StartToggleSplitFromApi");
+        Assert(Accepted(interrupted) && !Outcome(Completion(interrupted)) && calls.Last() == "ST?",
+            "A TX transition after the SPLIT read did not stop the write.");
+        confirmTx.Invoke(state, new object[] { firstConnection, false });
+        type.GetField("_readApiSplit", PrivateInstance)!.SetValue(model, new Func<bool>(() => { calls.Enqueue("ST?"); return split; }));
+
+        gate.Wait();
+        try
+        {
+            var expired = Start("StartSetSplitFromApi", true);
+            Assert(Accepted(expired), "Expiring LocalApi request was not queued.");
+            Thread.Sleep(900);
+            gate.Release();
+            Assert(!Outcome(Completion(expired)), "Expired LocalApi request executed.");
+            gate.Wait();
+        }
+        finally { gate.Release(); }
+        gate.Wait();
+        try
+        {
+            var obsolete = Start("StartToggleSplitFromApi");
+            Assert(Accepted(obsolete), "Old-session LocalApi request was not queued.");
+            connectionProperty.SetValue(model, secondConnection);
+            Begin(secondConnection, false);
+            gate.Release();
+            Assert(!Outcome(Completion(obsolete)), "LocalApi request survived reconnect.");
+            gate.Wait();
+        }
+        finally { gate.Release(); }
+        Assert(calls.SequenceEqual(new[] { "STTrue", "ST?", "STFalse", "FT", "ST?" }),
+            "Expired or old-session routing reached CAT.");
+        var diagnostics = ((CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!).Diagnostics;
+        var events = diagnostics.GetRecentEvents();
+        Assert(events.Any(e => e.Event == "arbitration.rejected" && e.Source == "LocalApi"
+                && e.Reason!.Contains("unknown"))
+            && events.Any(e => e.Event == "arbitration.rejected" && e.Source == "LocalApi"
+                && e.Reason!.Contains("connection changed")),
+            "LocalApi TX and session rejection reasons were not diagnosed.");
+        arbiter.Mode = OmniRigServerMode.Compatibility;
+        Begin(secondConnection, null);
+        var disabled = Start("StartSetSplitFromApi", true);
+        Assert(Accepted(disabled) && Outcome(Completion(disabled)) && calls.Last() == "STTrue",
+            "Disabled arbitration changed LocalApi behavior.");
+        Console.WriteLine("LocalApi routing arbitration checks passed.");
+    }
+    finally
+    {
+        firstConnection.Cancel();
+        secondConnection.Cancel();
+        model.Dispose();
+    }
+    return;
+}
+
 if (args.Contains("--frequency-arbitration-ui-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -63,6 +254,10 @@ if (args.Contains("--frequency-arbitration-ui-only"))
     type.GetField("_setAndReadFrequency", PrivateInstance)!.SetValue(model,
         new Func<int, int, int>((_, frequency) => { writes.Enqueue(frequency); return frequency; }));
     type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
+    var radioState = type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
+    var beginConfirmations = radioState.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!;
+    var confirmTransmit = radioState.GetType().GetMethod("ConfirmTransmitState", PrivateInstance)!;
+    beginConfirmations.Invoke(radioState, new object?[] { connection, null, 0, 14_100_000, 7_000_000, '2', '2' });
     type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_100_000);
     type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
     model.IsConnected = true;
@@ -77,6 +272,10 @@ if (args.Contains("--frequency-arbitration-ui-only"))
     var held = true;
     try
     {
+        var unknown = model.SetFrequencyFromUserAsync(0, 14_150_000);
+        Assert(unknown.IsFaulted, "Unknown confirmed TX did not reject a frequency request.");
+        _ = unknown.Exception;
+        confirmTransmit.Invoke(radioState, new object[] { connection, false });
         var first = model.SetFrequencyFromUserAsync(0, 14_200_000);
         var duplicate = model.SetFrequencyFromUserAsync(0, 14_200_000);
         Assert(duplicate.IsFaulted, "A duplicate GUI request reported success before execution.");
@@ -102,6 +301,40 @@ if (args.Contains("--frequency-arbitration-ui-only"))
         }
         Assert(first.IsCompletedSuccessfully && writes.SequenceEqual(new[] { 14_200_000 }),
             "The accepted GUI request did not complete through the command service.");
+        var acquireGate = gate.WaitAsync();
+        for (var i = 0; i < 300 && !acquireGate.IsCompleted; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(acquireGate.IsCompletedSuccessfully, "The CAT gate did not become available.");
+        held = true;
+        var staleTx = model.SetFrequencyFromUserAsync(0, 14_205_000);
+        confirmTransmit.Invoke(radioState, new object[] { connection, true });
+        confirmTransmit.Invoke(radioState, new object[] { connection, false });
+        gate.Release();
+        held = false;
+        for (var i = 0; i < 300 && !staleTx.IsCompleted; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(staleTx.IsFaulted && writes.SequenceEqual(new[] { 14_200_000 }),
+            "A frequency request survived a confirmed TX transition while queued.");
+        _ = staleTx.Exception;
+        confirmTransmit.Invoke(radioState, new object[] { connection, true });
+        var transmitSide = model.SetFrequencyFromUserAsync(0, 14_206_000);
+        Assert(transmitSide.IsFaulted, "The confirmed transmit VFO was tuned during TX.");
+        _ = transmitSide.Exception;
+        var receiveSide = model.SetFrequencyFromUserAsync(1, 7_200_000);
+        for (var i = 0; i < 300 && !receiveSide.IsCompleted; i++)
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(receiveSide.IsCompletedSuccessfully && writes.Last() == 7_200_000,
+            "The confirmed non-transmit VFO could not be tuned during TX.");
+        confirmTransmit.Invoke(radioState, new object[] { connection, false });
         using var writeEntered = new ManualResetEventSlim();
         using var releaseWrite = new ManualResetEventSlim();
         using var replacementConnection = new CancellationTokenSource();
@@ -6205,7 +6438,7 @@ if (args.Contains("--encoder-osd-only"))
         var commandOriginType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Models.RadioCommandOrigin")!;
         var encoderChange = Activator.CreateInstance(frequencyChangeType,
             BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null,
-            new object?[] { 0, 14_081_000, null, true, Enum.Parse(commandOriginType, "Encoder"), 0L, null, null }, null)!;
+            new object?[] { 0, 14_081_000, null, true, Enum.Parse(commandOriginType, "Encoder"), 0L, null, null, null, null }, null)!;
         typeof(MainViewModel).GetField("_activeFrequencyChange", PrivateInstance)!.SetValue(model, encoderChange);
         applyAutoInformation.Invoke(model, new object[] { "FA014081000" });
         Assert(FullOsdCount() == frequencyEventCount && refreshOnlyContent[^1],

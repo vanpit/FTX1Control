@@ -205,20 +205,24 @@ view-model factory is not published by
 a COM class factory, and a parameterless COM object has no bridge and reports
 not configured. The bridge's synchronous calls enter the scheduler off the
 caller's synchronization context; this was tested with an unpumped context.
-An experimental frequency-only arbiter connects GUI, encoder, SSB detector
-and prototype bridge requests to the shared scheduler when enabled in
+An experimental arbiter connects frequency requests from GUI, encoder, SSB
+detector and the prototype bridge, and routing requests from LocalApi and the
+prototype bridge, to the shared scheduler when enabled in
 enhanced mode. It rejects duplicate or lower-priority conflicts, expires
 queued requests, atomically marks an operation running under the transport
 lock, and prevents replacement until it completes. Prototype SIMPLEX reserves
 its frequency VFO, and SPLIT atomically reserves both frequency VFOs for the
-whole sequence. Simulated CAT tests cover preemption, expiry, reconnect and
-running conflicts; they do not prove radio-side atomicity. Headless GUI tests
-cover the local frequency path. RIG1 and RIG2 priorities can be set independently
+whole sequence, along with routing. Simulated CAT tests cover preemption,
+expiry, reconnect and running conflicts; they do not prove radio-side
+atomicity. Headless tests cover local frequency and LocalApi routing paths;
+they check confirmed TX and connection changes but do not exercise HTTP or
+WebSocket transport. During confirmed TX, local frequency writes may target
+only the confirmed non-transmit VFO. RIG1 and RIG2 priorities can be set independently
 before startup with the integer fields `Rig1Priority` and `Rig2Priority` in
 `%LocalAppData%\FTX1Control\omnirig-server.json`. Higher numbers have priority;
-the defaults are 30 and 20. Local priorities remain hard-coded. LocalApi,
-Stream Deck, routing and other resources, and
-complete TX protection are not covered by this arbiter. A sent COM frequency
+the defaults are 30 and 20. Local priorities remain hard-coded. Stream Deck
+uses the same LocalApi source and is not identified separately. Other
+resources and complete TX protection are not covered. A sent COM frequency
 command is not thereby CAT-confirmed. The
 application still prevents enabling its server, and enhanced COM commands
 remain blocked; these tests do not establish production arbitration.
@@ -367,8 +371,8 @@ command, including each step of multi-step calls; the shared CAT scheduler
 records labels such as `OmniRig.Rig2.SetFrequency`. In-process checks cover
 both rig sources and confirm the label reaches scheduler diagnostics. These
 labels do not identify a process or session and are not evidence of production
-COM operation. Only the experimental frequency paths described above currently
-use them for arbitration.
+COM operation. Only the experimental frequency and routing paths described
+above currently use them for arbitration.
 
 The separate .NET prototype host also queried the call context synchronously
 inside each client's simulated `FreqA` command. Both calls returned success

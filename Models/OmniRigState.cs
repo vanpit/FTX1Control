@@ -45,6 +45,7 @@ public interface IOmniRigRadioBridge
 
 public sealed class OmniRigCommandArbiter
 {
+    internal const int RoutingResource = -1;
     private readonly object _sync = new();
     private readonly Dictionary<string, OmniRigCommandReservation> _reservations = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<int, FrequencyReservation> _frequencies = new();
@@ -56,7 +57,7 @@ public sealed class OmniRigCommandArbiter
     internal readonly record struct FrequencyTarget(int Vfo, int FrequencyHz, char? Mode);
 
     internal sealed record FrequencyReservation(FrequencyTarget First, FrequencyTarget? Second,
-        string Operation, string Source, int Priority, long SubmittedAt)
+        bool IncludesRouting, string Operation, string Source, int Priority, long SubmittedAt)
     {
         internal int Vfo => First.Vfo;
         internal int FrequencyHz => First.FrequencyHz;
@@ -66,6 +67,7 @@ public sealed class OmniRigCommandArbiter
             {
                 yield return First;
                 if (Second is { } second) yield return second;
+                if (IncludesRouting && First.Vfo != RoutingResource) yield return new(RoutingResource, 0, null);
             }
         }
         internal bool Running { get; set; }
@@ -86,11 +88,11 @@ public sealed class OmniRigCommandArbiter
     }
 
     internal bool TryReserveFrequency(int vfo, int frequencyHz, char? mode, string source,
-        out FrequencyReservation? ticket, out string reason) =>
-        TryReserveFrequencies(new(vfo, frequencyHz, mode), null, "frequency", source, out ticket, out reason);
+        out FrequencyReservation? ticket, out string reason, bool includeRouting = false) =>
+        TryReserveFrequencies(new(vfo, frequencyHz, mode), null, "frequency", source, out ticket, out reason, includeRouting);
 
     internal bool TryReserveFrequencies(FrequencyTarget first, FrequencyTarget? second, string operation,
-        string source, out FrequencyReservation? ticket, out string reason)
+        string source, out FrequencyReservation? ticket, out string reason, bool includeRouting = false)
     {
         lock (_sync)
         {
@@ -104,6 +106,7 @@ public sealed class OmniRigCommandArbiter
             {
                 "Gui" => 50,
                 "Encoder" => 40,
+                "LocalApi" => 35,
                 "Rig1" => _rig1Priority,
                 "Rig2" => _rig2Priority,
                 "SsbDetector" => 10,
@@ -111,7 +114,9 @@ public sealed class OmniRigCommandArbiter
             };
             if (second is { } other && first.Vfo == other.Vfo)
                 throw new ArgumentException("Frequency resources must be distinct.", nameof(second));
-            var targets = second is { } target ? new[] { first, target } : new[] { first };
+            var targets = new List<FrequencyTarget> { first };
+            if (second is { } target) targets.Add(target);
+            if (includeRouting && first.Vfo != RoutingResource) targets.Add(new(RoutingResource, 0, null));
             var replaced = new List<FrequencyReservation>();
             foreach (var requested in targets)
             {
@@ -135,7 +140,7 @@ public sealed class OmniRigCommandArbiter
                     return false;
                 }
                 if (!current.Completed && current.Source == source && current.Operation == operation
-                    && current.First == first && current.Second == second)
+                    && current.First == first && current.Second == second && current.IncludesRouting == includeRouting)
                 {
                     ticket = null;
                     reason = "duplicate target";
@@ -144,7 +149,7 @@ public sealed class OmniRigCommandArbiter
                 if (!replaced.Exists(item => ReferenceEquals(item, current))) replaced.Add(current);
             }
             foreach (var current in replaced) RemoveFrequencyReservationLocked(current);
-            ticket = new(first, second, operation, source, priority, Stopwatch.GetTimestamp());
+            ticket = new(first, second, includeRouting, operation, source, priority, Stopwatch.GetTimestamp());
             foreach (var requested in targets) _frequencies[requested.Vfo] = ticket;
             reason = "";
             return true;
