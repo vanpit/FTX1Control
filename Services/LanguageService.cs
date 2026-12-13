@@ -80,6 +80,8 @@ public static class LanguageService
         ("DisableEncoderTuningForDataU", "Wyłącz zmianę częstotliwości enkoderem dla DATA-U", "Disable encoder frequency changes for DATA-U"),
         ("EncoderOsdEnabled", "Pokazuj OSD enkodera", "Show encoder OSD"),
         ("TuningSpectrumEnabled", "Pokazuj widmo zawsze podczas zmiany częstotliwości", "Always show spectrum when frequency changes"),
+        ("TuningRfSpectrumHeading", "Widmo radiowe", "RF Spectrum"),
+        ("TuningAudioSpectrumHeading", "Spektrum audio", "Audio Spectrum"),
         ("SpectrumGain", "Wzmocnienie widma", "Spectrum gain"),
         ("ManualSpectrumGain", "Wzmocnienie ręczne (0–30 dB)", "Manual gain (0–30 dB)"),
         ("AutoSpectrumMaxGain", "Maksymalne wzmocnienie Auto (0–30 dB)", "Auto maximum gain (0–30 dB)"),

@@ -17,9 +17,9 @@ internal sealed partial class EncoderOsdWindow : Window
 {
     private string _spectrumStatus = "Brak urządzenia audio";
     private bool _isTuningLocked;
-    private const double TuningFrameHeight = 244;
+    private const double TuningFrameHeight = 262;
     private const double TransmitFrameHeight = 280;
-    private const double RfSectionHeight = 140;
+    private const double RfSectionHeight = 166;
     private const double SsbDiagnosticsHeight = 55;
     private bool _ssbDiagnosticFrozen;
     private bool _ssbDiagnosticLegend;

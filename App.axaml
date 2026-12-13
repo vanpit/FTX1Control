@@ -20,6 +20,8 @@
             <x:String x:Key="EncoderTuningSettings">Precyzja strojenia enkoderem</x:String>
             <x:String x:Key="EncoderOsdEnabled">Pokazuj OSD enkodera</x:String>
             <x:String x:Key="TuningSpectrumEnabled">Pokazuj widmo podczas strojenia</x:String>
+            <x:String x:Key="TuningRfSpectrumHeading">Widmo radiowe</x:String>
+            <x:String x:Key="TuningAudioSpectrumHeading">Spektrum audio</x:String>
             <x:String x:Key="SsbDetectionListEnabled">Pokazuj listę wykrytych częstotliwości obok OSD strojenia</x:String>
             <x:String x:Key="SsbDetectionListTab">Lista detekcji</x:String>
             <x:String x:Key="SsbDetectionListSortingSection">Sortowanie i liczba wyników</x:String>

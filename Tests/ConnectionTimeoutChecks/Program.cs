@@ -8373,8 +8373,8 @@ if (args.Contains("--encoder-osd-resize-only"))
             "Filter override activation failed.");
         Dispatcher.UIThread.RunJobs();
         var rfVisible = window.FindControl<Border>("RfSpectrumBorder")!.IsVisible;
-        Assert(window.FindControl<Grid>("TuningContent")!.IsVisible && window.Height == (rfVisible ? 384 : 244)
-            && window.FindControl<Grid>("TuningContent")!.RowDefinitions[1].Height == new GridLength(rfVisible ? 140 : 0),
+        Assert(window.FindControl<Grid>("TuningContent")!.IsVisible && window.Height == (rfVisible ? 428 : 262)
+            && window.FindControl<Grid>("TuningContent")!.RowDefinitions[1].Height == new GridLength(rfVisible ? 166 : 0),
             "The filter override did not show the tuning layout.");
         result = activate.Invoke(model, new object[] { "dnr.level" })!;
         Assert((bool)result.GetType().GetProperty("Success")!.GetValue(result)!,
@@ -8504,7 +8504,7 @@ if (args.Contains("--encoder-osd-lifecycle-only"))
         Assert(shows == 1 && hides == 0 && positions == initialPositions && styleWrites == initialStyleWrites,
             "Rapid value updates repeated native show/hide, style writes or positioning.");
         Show(Content(51, isTuning: true));
-        Assert(shows == 1 && hides == 0 && window.Height == 244 && !rf.IsVisible,
+        Assert(shows == 1 && hides == 0 && window.Height == 262 && !rf.IsVisible,
             $"Switching to tuning reopened the window or displayed unavailable RF data: shows={shows}, hides={hides}, height={window.Height}, rf={rf.IsVisible}.");
         Assert(meterText.Text == "S9+40 dB" && meterBar.Value == 220,
             "The tuning S-meter did not initialize from MAIN with the existing calibration.");
@@ -8544,7 +8544,7 @@ if (args.Contains("--encoder-osd-lifecycle-only"))
             "Disconnect did not clear the tuning S-meter.");
         model.IsConnected = true;
         Assert((long)deadline.GetValue(service)! == meterDeadline && shows == 1 && hides == 0
-            && window.Height == 244 && window.Position == meterPosition,
+            && window.Height == 262 && window.Position == meterPosition,
             "S-meter updates reopened, resized, moved or extended the tuning OSD.");
         typeof(MainViewModel).GetMethod("ApplySplitFromRadio", PrivateInstance)!.Invoke(model, new object[] { false });
         Data();
@@ -8556,11 +8556,11 @@ if (args.Contains("--encoder-osd-lifecycle-only"))
             Stopwatch.GetTimestamp() - Stopwatch.Frequency);
         serviceType.GetMethod("OnRfCoverageTimer", PrivateInstance)!
             .Invoke(service, new object?[] { null, EventArgs.Empty });
-        Assert(rf.IsVisible && window.Height == 384 && shows == 1 && hides == 0,
+        Assert(rf.IsVisible && window.Height == 428 && shows == 1 && hides == 0,
             "Stabilized RF availability did not resize in place.");
         Data(stale: true);
         serviceType.GetMethod("UpdateRfPresentation", PrivateInstance)!.Invoke(service, null);
-        Assert(!rf.IsVisible && window.Height == 244 && shows == 1 && hides == 0,
+        Assert(!rf.IsVisible && window.Height == 262 && shows == 1 && hides == 0,
             "Stale live RF data remained visible or caused a hide/show cycle.");
 
         Expire();
@@ -8585,13 +8585,13 @@ if (args.Contains("--encoder-osd-lifecycle-only"))
         Data();
         Show(Content(53, isTuning: true, value: "14.074 000"));
         var prepared = firstFrames[^1];
-        Assert(shows == 2 && prepared.Tuning && prepared.Rf && prepared.Height == 384
+        Assert(shows == 2 && prepared.Tuning && prepared.Rf && prepared.Height == 428
             && prepared.Value == "14.074 000" && prepared.Opacity == 1 && !rfTimer.IsEnabled,
             "Available RF data was not prepared before native Show or was delayed by debounce.");
         var screen = window.Screens.Primary!;
         Assert(window.Position == new PixelPoint(
             screen.WorkingArea.X + (int)Math.Round((screen.WorkingArea.Width - 820 * screen.Scaling) / 2),
-            screen.WorkingArea.Bottom - (int)Math.Round(396 * screen.Scaling)),
+            screen.WorkingArea.Bottom - (int)Math.Round((window.Height + 12) * screen.Scaling)),
             "Initial RF geometry was positioned incorrectly.");
         foreach (var state in new[] { (Stale: true, Trusted: true, Center: 14_074_000ul),
             (Stale: false, Trusted: false, Center: 14_074_000ul),
@@ -8601,7 +8601,7 @@ if (args.Contains("--encoder-osd-lifecycle-only"))
             Tick();
             Data(state.Center, state.Stale, state.Trusted);
             Show(Content(54 + shows, isTuning: true));
-            Assert(!firstFrames[^1].Rf && firstFrames[^1].Height == 244 && !rfTimer.IsEnabled,
+            Assert(!firstFrames[^1].Rf && firstFrames[^1].Height == 262 && !rfTimer.IsEnabled,
                 "Stale, untrusted or mismatched RF data appeared on the first frame.");
         }
         var sequence = (long)serviceType.GetField("_lastSequence", PrivateInstance)!.GetValue(service)!;
@@ -8945,8 +8945,8 @@ if (args.Contains("--encoder-osd-rf-coverage-only"))
         }
         void CheckGeometry(bool visible)
         {
-            Assert(rf.IsVisible == visible && window.Height == (visible ? 384 : 244)
-                && tuning.RowDefinitions[1].Height == new GridLength(visible ? 140 : 0)
+            Assert(rf.IsVisible == visible && window.Height == (visible ? 428 : 262)
+                && tuning.RowDefinitions[1].Height == new GridLength(visible ? 166 : 0)
                 && audio.CornerRadius == (visible ? new CornerRadius(0, 0, 8, 8) : new CornerRadius(8)),
                 $"RF coverage visibility did not update OSD geometry and corners: expected={visible}, "
                 + $"visible={rf.IsVisible}, height={window.Height}, row={tuning.RowDefinitions[1].Height}, "
@@ -9049,10 +9049,10 @@ if (args.Contains("--encoder-osd-geometry-only"))
         void CheckGeometry(bool isTuning, bool rfVisible)
         {
             window.UpdateLayout();
-            var height = isTuning ? (rfVisible ? 384 : 244) : 116;
+            var height = isTuning ? (rfVisible ? 428 : 262) : 116;
             Assert(window.Height == height && (!isTuning || window.Width == 820)
                 && tuning.IsVisible == isTuning && rf.IsVisible == rfVisible
-                && tuning.RowDefinitions[1].Height == new GridLength(rfVisible ? 140 : 0),
+                && tuning.RowDefinitions[1].Height == new GridLength(rfVisible ? 166 : 0),
                 $"Incorrect OSD geometry: tuning={isTuning}, RF={rfVisible}, "
                 + $"size={window.Width}x{window.Height}, RF row={tuning.RowDefinitions[1].Height}.");
             var screen = window.Screens.Primary!;
@@ -9065,18 +9065,68 @@ if (args.Contains("--encoder-osd-geometry-only"))
                     && title.Bounds.Right <= meter.Bounds.Left && meter.Bounds.Right <= frequency.Bounds.Left
                     && meter.Bounds.Bottom <= header.Bounds.Height
                     && header.Bounds.Bottom <= (rfVisible ? rf.Bounds.Top : audio.Bounds.Top)
-                    && audio.Bounds.Height == 110 && audio.Bounds.Bottom <= tuning.Bounds.Height
-                    && (!rfVisible || rf.Bounds.Height == 140 && rf.Bounds.Bottom == audio.Bounds.Top),
+                    && audio.Bounds.Height == 128 && audio.Bounds.Bottom <= tuning.Bounds.Height
+                    && (!rfVisible || rf.Bounds.Height == 166 && rf.Bounds.Bottom == audio.Bounds.Top),
                     $"The tuning spectra are clipped or separated: RF={rf.Bounds}, audio={audio.Bounds}.");
         }
 
         SetContent(tuningContent);
         window.Show();
+        var rfHeading = window.FindControl<TextBlock>("RfSpectrumHeading")!;
+        var audioHeading = window.FindControl<TextBlock>("AudioSpectrumHeading")!;
+        var rfPlot = window.FindControl<Control>("RfSpectrum")!;
+        var audioPlot = window.FindControl<Control>("Spectrum")!;
+        var audioViewport = window.FindControl<Grid>("AudioSpectrumViewport")!;
+        var language = LanguageService.IsEnglish ? 1 : 0;
+        try
+        {
+            foreach (var (index, rfText, audioText) in new[]
+            {
+                (0, "Widmo radiowe", "Spektrum audio"),
+                (1, "RF Spectrum", "Audio Spectrum")
+            })
+            {
+                LanguageService.SetLanguage(index, savePreference: false);
+                foreach (var visible in new[] { false, true })
+                {
+                    SetRfVisible(visible);
+                    window.UpdateLayout();
+                    Assert(rfHeading.Text == rfText && audioHeading.Text == audioText
+                        && rfHeading.IsEffectivelyVisible == visible && audioHeading.IsEffectivelyVisible,
+                        $"Spectrum heading language or visibility is incorrect: language={index}, RF={visible}.");
+                    foreach (var (heading, plot, border, plotHeight) in new[]
+                    {
+                        (audioHeading, audioPlot, audio, 110d),
+                        (rfHeading, rfPlot, rf, 140d)
+                    })
+                    {
+                        if (!border.IsVisible)
+                            continue;
+                        var grid = (Grid)heading.Parent!;
+                        var plotContainer = ReferenceEquals(plot, audioPlot) ? audioViewport : plot;
+                        Assert(grid.Parent == border && plotContainer.Parent == grid
+                            && heading.Margin == new Thickness(8, 8, 0, 4)
+                            && heading.Bounds.Top == 8 && plotContainer.Bounds.Top - heading.Bounds.Bottom == 4
+                            && heading.DesiredSize.Width - heading.Margin.Left <= heading.Bounds.Width
+                            && heading.DesiredSize.Height - heading.Margin.Top - heading.Margin.Bottom <= heading.Bounds.Height
+                            && plot.Bounds.Height == plotHeight,
+                            $"Spectrum heading overlaps or clips its plot: heading={heading.Bounds}, plot={plot.Bounds}.");
+                    }
+                    Assert(audioPlot.Parent == audioViewport && audioViewport.ClipToBounds
+                        && audioPlot.Bounds.Top == -8 && audioPlot.Bounds.Bottom == audioViewport.Bounds.Height,
+                        $"Audio plot retains extra top spacing or is clipped: viewport={audioViewport.Bounds}, plot={audioPlot.Bounds}.");
+                }
+            }
+        }
+        finally
+        {
+            LanguageService.SetLanguage(language, savePreference: false);
+        }
         SetRfVisible(true);
         windowType.GetMethod("SetSsbDiagnosticsEnabled", PrivateInstance)!.Invoke(window, new object[] { true });
         window.UpdateLayout();
         var ssbGraph = window.FindControl<Control>("SsbDiagnostics")!;
-        Assert(Math.Abs(window.Height - 439) <= 1 && ssbGraph.IsVisible && ssbGraph.Bounds.Height == 55
+        Assert(Math.Abs(window.Height - 483) <= 1 && ssbGraph.IsVisible && ssbGraph.Bounds.Height == 55
             && tuning.RowDefinitions[2].Height == new GridLength(55)
             && rf.Bounds.Bottom == ssbGraph.Bounds.Top && ssbGraph.Bounds.Bottom == audio.Bounds.Top
             && rf.Bounds.Width == ssbGraph.Bounds.Width,
@@ -9128,7 +9178,7 @@ if (args.Contains("--encoder-osd-geometry-only"))
             }
 
             window.Height = 116;
-            tuning.RowDefinitions[1].Height = new GridLength(visible ? 0 : 140);
+            tuning.RowDefinitions[1].Height = new GridLength(visible ? 0 : 166);
             SetRfVisible(visible);
             CheckGeometry(true, visible);
 
@@ -9204,7 +9254,7 @@ if (args.Contains("--encoder-osd-corners-only"))
             window.UpdateLayout();
             Assert(rf.IsVisible == visible && rf.ClipToBounds && audio.ClipToBounds,
                 "The spectrum panels lost their visibility or clipping.");
-            Assert(audio.Bounds.Height == 110 && (!visible || rf.Bounds.Height == 140),
+            Assert(audio.Bounds.Height == 128 && (!visible || rf.Bounds.Height == 166),
                 $"Changing spectrum corners changed the panel dimensions: RF={rf.Bounds}, audio={audio.Bounds}.");
             if (visible)
                 Assert(rf.Bounds.Bottom == audio.Bounds.Top && rf.Bounds.Left == audio.Bounds.Left
@@ -9481,8 +9531,8 @@ if (args.Contains("--encoder-osd-native-only"))
         void CheckRestoredTuningGeometry()
         {
             var rfVisible = window.FindControl<Border>("RfSpectrumBorder")!.IsVisible;
-            Assert(window.Width == 820 && window.Height == (rfVisible ? 384 : 244)
-                && tuningContent.RowDefinitions[1].Height == new GridLength(rfVisible ? 140 : 0),
+            Assert(window.Width == 820 && window.Height == (rfVisible ? 428 : 262)
+                && tuningContent.RowDefinitions[1].Height == new GridLength(rfVisible ? 166 : 0),
                 $"Ending Encoder Override restored incorrect geometry: size={window.Width}x{window.Height}, "
                 + $"RF visible={rfVisible}, RF row={tuningContent.RowDefinitions[1].Height}.");
         }
