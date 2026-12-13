@@ -24,7 +24,8 @@ public static class LanguageService
         ("AlwaysOnTop", "Zawsze na wierzchu", "Always on top"),
         ("StartWithWindows", "Uruchamiaj automatycznie z systemem Windows", "Start automatically with Windows"),
         ("WindowsStartupError", "Nie można odczytać lub zmienić autostartu Windows:", "Unable to read or change Windows startup:"),
-        ("StartMinimizedToSystemTray", "Uruchom zminimalizowany do zasobnika systemowego", "Start minimized to system tray"),
+        ("StartMinimizedToSystemTray", "Uruchamiaj zminimalizowany do zasobnika systemowego", "Start minimized to system tray"),
+        ("CloseToSystemTray", "Zamykanie przyciskiem X ukrywa aplikację w zasobniku systemowym", "Close button hides the application in the system tray"),
         ("MinimizeToSystemTray", "Minimalizuj do zasobnika systemowego", "Minimize to system tray"),
         ("OmniRigClients", "Klienci OmniRig", "OmniRig clients"),
         ("OmniRigCloseClientsTip", "Przed wyłączeniem serwera zamknij wszystkie aplikacje korzystające z OmniRig.",
@@ -454,6 +455,7 @@ public static class LanguageService
 
     private static readonly (string Polish, string English)[] StatusTranslations =
     {
+        ("Zamknij aplikację", "Exit application"),
         ("Nie wykryto preferowanego portu CAT Enhanced.", "The preferred Enhanced CAT port was not detected."),
         ("Nie wykryto preferowanego portu CAT Standard.", "The preferred Standard CAT port was not detected."),
         ("Wykryto kilka pasujących portów CAT. Wybierz port ręcznie.", "Multiple matching CAT ports were detected. Select a port manually."),

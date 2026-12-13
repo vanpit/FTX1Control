@@ -1004,6 +1004,9 @@ public partial class MainViewModel : ViewModelBase
     private bool _startMinimizedToSystemTray;
 
     [ObservableProperty]
+    private bool _closeToSystemTray = true;
+
+    [ObservableProperty]
     private bool _minimizeToSystemTray;
 
     [ObservableProperty]
@@ -2213,6 +2216,7 @@ public partial class MainViewModel : ViewModelBase
             _omniRigSettings = _omniRigSettingsStore.Load();
             _omniRigAutomaticStartup = _omniRigSettings.AutomaticStartup;
             _startMinimizedToSystemTray = _omniRigSettings.StartMinimized;
+            _closeToSystemTray = _omniRigSettings.CloseToSystemTray;
             _minimizeToSystemTray = _omniRigSettings.KeepInSystemTray;
             _omniRigArbitrationEnabled = _omniRigSettings.ArbitrationEnabled;
             _omniRigCatPttWatchdogSeconds = Math.Clamp(_omniRigSettings.CatPttWatchdogSeconds, 10, 900);
@@ -3468,6 +3472,7 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnOmniRigAutomaticStartupChanged(bool value) => SaveOmniRigConfiguration();
     partial void OnStartMinimizedToSystemTrayChanged(bool value) => SaveOmniRigConfiguration();
+    partial void OnCloseToSystemTrayChanged(bool value) => SaveOmniRigConfiguration();
     partial void OnMinimizeToSystemTrayChanged(bool value) => SaveOmniRigConfiguration();
     partial void OnOmniRigArbitrationEnabledChanged(bool value)
     {
@@ -3502,7 +3507,8 @@ public partial class MainViewModel : ViewModelBase
             _omniRigSettings.RegistrationBackupPath,
             _omniRigSettings.Rig1Priority,
             _omniRigSettings.Rig2Priority,
-            OmniRigCatPttWatchdogSeconds);
+            OmniRigCatPttWatchdogSeconds,
+            CloseToSystemTray);
         _omniRigCommandArbiter.ArbitrationEnabled = OmniRigArbitrationEnabled;
         try
         {

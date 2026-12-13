@@ -17,7 +17,8 @@ public sealed record OmniRigSettings(
     string? RegistrationBackupPath = null,
     int Rig1Priority = 30,
     int Rig2Priority = 20,
-    int CatPttWatchdogSeconds = 120);
+    int CatPttWatchdogSeconds = 120,
+    bool CloseToSystemTray = true);
 
 public sealed class OmniRigSettingsStore
 {

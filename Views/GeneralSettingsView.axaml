@@ -18,6 +18,9 @@
             <CheckBox x:Name="StartMinimizedToSystemTrayCheckBox"
                       Content="{DynamicResource StartMinimizedToSystemTray}"
                       IsChecked="{Binding StartMinimizedToSystemTray, Mode=TwoWay}" />
+            <CheckBox x:Name="CloseToSystemTrayCheckBox"
+                      Content="{DynamicResource CloseToSystemTray}"
+                      IsChecked="{Binding CloseToSystemTray, Mode=TwoWay}" />
             <CheckBox x:Name="MinimizeToSystemTrayCheckBox"
                       Content="{DynamicResource MinimizeToSystemTray}"
                       IsChecked="{Binding MinimizeToSystemTray, Mode=TwoWay}" />

@@ -8,6 +8,21 @@ internal static class SystemTrayRegressionChecks
 {
     internal static void Run()
     {
+        var wasEnglish = LanguageService.IsEnglish;
+        try
+        {
+            LanguageService.SetLanguage(0, savePreference: false);
+            Assert(LanguageService.TranslateStatus("Zamknij aplikację") == "Zamknij aplikację",
+                "The Polish tray exit command was not localized.");
+            LanguageService.SetLanguage(1, savePreference: false);
+            Assert(LanguageService.TranslateStatus("Zamknij aplikację") == "Exit application",
+                "The English tray exit command was not localized.");
+        }
+        finally
+        {
+            LanguageService.SetLanguage(wasEnglish ? 1 : 0, savePreference: false);
+        }
+
         Assert(SystemTrayController.GetRadioState(true, false, false) == TrayRadioState.Receive,
             "A connected radio in RX was not shown as receiving.");
         Assert(SystemTrayController.GetRadioState(true, false, true) == TrayRadioState.Transmit,

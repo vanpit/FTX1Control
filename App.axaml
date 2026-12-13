@@ -12,7 +12,8 @@
             <x:String x:Key="AlwaysOnTop">Zawsze na wierzchu</x:String>
             <x:String x:Key="StartWithWindows">Uruchamiaj automatycznie z systemem Windows</x:String>
             <x:String x:Key="WindowsStartupError">Nie można odczytać lub zmienić autostartu Windows:</x:String>
-            <x:String x:Key="StartMinimizedToSystemTray">Uruchom zminimalizowany do zasobnika systemowego</x:String>
+            <x:String x:Key="StartMinimizedToSystemTray">Uruchamiaj zminimalizowany do zasobnika systemowego</x:String>
+            <x:String x:Key="CloseToSystemTray">Zamykanie przyciskiem X ukrywa aplikację w zasobniku systemowym</x:String>
             <x:String x:Key="MinimizeToSystemTray">Minimalizuj do zasobnika systemowego</x:String>
             <x:String x:Key="HfPowerWarningLimit">Limit ostrzegawczy mocy KF (DATA-U)</x:String>
             <x:String x:Key="HfPowerOverLimit">PONAD LIMIT</x:String>

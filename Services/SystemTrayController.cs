@@ -100,7 +100,7 @@ internal sealed class SystemTrayController : IDisposable
         _menu.Items.Add(CreateCommand("Pokaż główne okno", _showMainClicked));
         _menu.Items.Add(CreateCommand("Pokaż OSD", _showOsdClicked));
         _menu.Items.Add(CreateCommand("Ustawienia", _settingsClicked));
-        _menu.Items.Add(CreateCommand("Zakończ", _exitClicked));
+        _menu.Items.Add(CreateCommand("Zamknij aplikację", _exitClicked));
 
         _icon = new TrayIcon
         {

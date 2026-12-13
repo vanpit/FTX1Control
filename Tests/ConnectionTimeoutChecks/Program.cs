@@ -721,43 +721,56 @@ if (args.Contains("--window-presentation-only"))
     try
     {
         var store = new OmniRigSettingsStore(settingsPath);
-        Assert(!store.Load().StartMinimized && !store.Load().KeepInSystemTray,
-            "The tray visibility settings must default to disabled.");
+        Assert(!store.Load().StartMinimized && !store.Load().KeepInSystemTray
+            && store.Load().CloseToSystemTray,
+            "The tray visibility settings must default to disabled except for closing to tray.");
+        File.WriteAllText(settingsPath, "{\"StartMinimized\":true,\"KeepInSystemTray\":true}");
+        Assert(store.Load().CloseToSystemTray,
+            "An older settings file did not preserve the default close-to-tray behavior.");
         store.Save(new OmniRigSettings(StartMinimized: true, KeepInSystemTray: true));
         var model = CreateIsolatedModel(store);
         try
         {
-            Assert(model.StartMinimizedToSystemTray && model.MinimizeToSystemTray,
+            Assert(model.StartMinimizedToSystemTray && model.MinimizeToSystemTray && model.CloseToSystemTray,
                 "The legacy OmniRig visibility options were not loaded as the general window preferences.");
             var settings = new GeneralSettingsView { DataContext = model };
             var startCheckBox = settings.FindControl<CheckBox>("StartMinimizedToSystemTrayCheckBox")!;
+            var closeCheckBox = settings.FindControl<CheckBox>("CloseToSystemTrayCheckBox")!;
             var minimizeCheckBox = settings.FindControl<CheckBox>("MinimizeToSystemTrayCheckBox")!;
-            Assert(startCheckBox.IsChecked == true && minimizeCheckBox.IsChecked == true,
-                "The general settings view did not expose both independent tray preferences.");
+            Assert(startCheckBox.IsChecked == true && closeCheckBox.IsChecked == true && minimizeCheckBox.IsChecked == true,
+                "The general settings view did not expose all tray preferences.");
 
             var originalLanguage = LanguageService.IsEnglish;
             LanguageService.SetLanguage(0, savePreference: false);
             var application = Application.Current
                 ?? throw new InvalidOperationException("Avalonia application was not initialized.");
             Assert(application.TryFindResource("StartMinimizedToSystemTray", out var polishStart)
+                && application.TryFindResource("CloseToSystemTray", out var polishClose)
                 && application.TryFindResource("MinimizeToSystemTray", out var polishMinimize)
-                && (string?)polishStart == "Uruchom zminimalizowany do zasobnika systemowego"
+                && (string?)polishStart == "Uruchamiaj zminimalizowany do zasobnika systemowego"
+                && (string?)polishClose == "Zamykanie przyciskiem X ukrywa aplikację w zasobniku systemowym"
                 && (string?)polishMinimize == "Minimalizuj do zasobnika systemowego",
                 "The Polish tray setting labels were not applied.");
             LanguageService.SetLanguage(1, savePreference: false);
             Assert(application.TryFindResource("StartMinimizedToSystemTray", out var englishStart)
+                && application.TryFindResource("CloseToSystemTray", out var englishClose)
                 && application.TryFindResource("MinimizeToSystemTray", out var englishMinimize)
                 && (string?)englishStart == "Start minimized to system tray"
+                && (string?)englishClose == "Close button hides the application in the system tray"
                 && (string?)englishMinimize == "Minimize to system tray",
                 "The English tray setting labels were not applied.");
             LanguageService.SetLanguage(originalLanguage ? 1 : 0, savePreference: false);
 
             model.StartMinimizedToSystemTray = false;
-            Assert(!store.Load().StartMinimized && store.Load().KeepInSystemTray,
+            Assert(!store.Load().StartMinimized && store.Load().KeepInSystemTray && store.Load().CloseToSystemTray,
                 "Changing start visibility overwrote the independent minimize-to-tray preference.");
+            model.CloseToSystemTray = false;
+            Assert(!store.Load().CloseToSystemTray && store.Load().StartMinimized == false && store.Load().KeepInSystemTray,
+                "Changing the close button preference did not persist independently.");
             model.MinimizeToSystemTray = false;
-            Assert(!store.Load().StartMinimized && !store.Load().KeepInSystemTray,
-                "Both tray preferences were not persisted independently.");
+            Assert(!store.Load().StartMinimized && !store.Load().KeepInSystemTray && !store.Load().CloseToSystemTray,
+                "Changing the minimize preference overwrote another tray preference.");
+            model.CloseToSystemTray = true;
             model.StartMinimizedToSystemTray = true;
 
             var window = new MainWindow { DataContext = model };
@@ -788,7 +801,7 @@ if (args.Contains("--window-presentation-only"))
         finally { model.Dispose(); }
 
         var reloaded = store.Load();
-        Assert(reloaded.StartMinimized && !reloaded.KeepInSystemTray,
+        Assert(reloaded.StartMinimized && !reloaded.KeepInSystemTray && reloaded.CloseToSystemTray,
             "The independent tray preferences did not survive reloading.");
         Console.WriteLine("Window startup, tray visibility, settings and restore checks passed.");
     }

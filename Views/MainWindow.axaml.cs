@@ -52,6 +52,7 @@ public partial class MainWindow : Window
     internal bool IsolatedProbe { get; set; }
     private bool _shutdownStarted;
     private bool _shutdownCompleted;
+    private bool _allowApplicationExit;
     private SettingsWindow? _settingsWindow;
 
     public MainWindow() : this(MainViewModel.IsGlobalKeyPressed)
@@ -163,12 +164,54 @@ public partial class MainWindow : Window
         Activate();
     }
 
-    internal void RequestExitFromSystemTray() => Close();
+    internal void RequestExitFromSystemTray()
+    {
+        _allowApplicationExit = true;
+        Close();
+    }
 
-    private async void OnClosing(object? sender, CancelEventArgs e)
+    private async void OnClosing(object? sender, WindowClosingEventArgs e)
     {
         if (_shutdownCompleted)
             return;
+
+        if (OperatingSystem.IsWindows()
+            && !IsolatedProbe
+            && e.CloseReason == WindowCloseReason.WindowClosing
+            && !_allowApplicationExit
+            && DataContext is MainViewModel closeViewModel
+            && closeViewModel.CloseToSystemTray)
+        {
+            e.Cancel = true;
+            ShowInTaskbar = false;
+            Hide();
+            return;
+        }
+
+        if (e.CloseReason == WindowCloseReason.OSShutdown)
+        {
+            try
+            {
+                ShutdownStarting?.Invoke();
+            }
+            catch (Exception exception)
+            {
+                Trace.TraceError($"Unable to stop application hosts during OS shutdown: {exception}");
+            }
+
+            try
+            {
+                if (DataContext is MainViewModel viewModel)
+                    viewModel.Dispose();
+            }
+            catch (Exception exception)
+            {
+                Trace.TraceError($"Unable to shut down application services for OS shutdown: {exception}");
+            }
+
+            _shutdownCompleted = true;
+            return;
+        }
 
         e.Cancel = true;
         if (_shutdownStarted)
@@ -186,7 +229,6 @@ public partial class MainWindow : Window
                 Trace.TraceError($"Unable to stop the OmniRig host: {exception}");
                 if (DataContext is MainViewModel failedViewModel)
                     failedViewModel.ReportOmniRigHostError(exception.Message);
-                return;
             }
 
             if (DataContext is MainViewModel viewModel)
@@ -317,7 +359,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnCloseRequested() => Close();
+    private void OnCloseRequested() => RequestExitFromSystemTray();
 
     private void OnCatStatusPressed(object? sender, PointerPressedEventArgs e)
     {
