@@ -811,9 +811,9 @@ The fix stops the confirmed-value echo mechanism observed in these logs; it
 does not claim to infer arbitrary asynchronous client intent.
 
 Diagnostics distinguish `omnirig.command`, `omnirig.cat.confirmation`,
-`omnirig.event`, `omnirig.duplicate`, `omnirig.superseded` and confirmation
-expiry/write failure. Host status is updated explicitly even if the enabled
-property already has the requested value.
+`omnirig.event.queued`, `omnirig.duplicate`, `omnirig.superseded` and
+confirmation expiry/write failure. Host status is updated explicitly even if
+the enabled property already has the requested value.
 
 The focused `--omnirig-feedback-only` simulator check uses two COM parents and
 their Connection Points, with synchronous read-back setters, delayed event
@@ -823,6 +823,161 @@ supersession, timeout/failure retries, mode/routing and reconnect.
 These are in-process COM-contract/simulator checks, not new x86/x64
 out-of-process or physical-radio acceptance results. COM registration is
 unchanged in this fix.
+
+#### Log4OM 2 compatibility investigation and diagnostics (2026-12-13)
+
+An earlier post-`866eaad` CAT diagnostic session was
+`CAT-session-20261213-085419-034-c5ede63cf0c74465bde44d498e6462b2.jsonl`
+(08:54:18–09:03:00 UTC). It contains 16,450 diagnostic records, 516 COM
+bridge command requests, 880 received CAT/AI confirmations, 1,054 queued
+parameter notifications and 498 confirmed-value duplicate suppressions.
+There are two parent-session IDs in the event records:
+`a27b6bd2ef9745baa9ed88888cde5fad` has 505 `ParamsChange=6` notifications for
+each rig and two mode masks for each rig; `c042158bae9746df8c7cb9594085ff71`
+has 22 `ParamsChange=6` notifications for each rig. The first session also
+accounts for the 516 bridge requests. These records show that the current
+client did not lack all subscriptions: the event aggregator saw an active
+sink-cookie for both parents and queued their notifications. They do **not**
+show that the sink callback returned successfully. The diagnostic version
+recorded the event before the callback and did not record property reads,
+`Advise`/`Unadvise` or callback HRESULTs. The IDs are server-created parent
+session IDs, not client process identities; the evidence cannot identify which
+one belongs to Log4OM or SDRuno. Thus it does not yet prove why Log4OM remains
+stale.
+
+The diagnostic build added CAT-session records for parent creation and profile,
+`FindConnectionPoint`, successful/failed `Advise` and `Unadvise`, and reads of
+`RigType`, `ReadableParams`, `WriteableParams`, `Status`, `StatusStr`, `Freq`,
+`FreqA`, `FreqB`, `Mode`, `GetRxFrequency` and `GetTxFrequency`. Masks include
+decimal and hexadecimal values. Event queue records have the explicit
+`omnirig.event.queued` name; each actual callback now records
+`omnirig.event.delivery` with event/rig/mask, parent session, cookie, sink type
+and HRESULT (`0x00000000` on normal COM return or the failure HRESULT). An
+absent sink and queued delivery invalidated by `Unadvise` are recorded
+separately. No caller PID or process name is inferred. This identifies server
+call return status, not whether Log4OM subsequently applies the event to its
+UI/model.
+
+Reference comparison: `AutoApp.Initialize` creates one parent and one
+single-sink connection point per activation; `EventSinkChanged` only stores
+the event interface and does not send an initial status notification.
+`ComNotifyParams`/`ComNotifyStatus` post messages, then `DoComNotifyParams`/
+`DoComNotifyStatus` iterate every live parent and call its advised sink.
+The current implementation likewise requires one sink per parent and routes
+confirmed-state events to each parent independently, but performs asynchronous
+per-parent delivery rather than the reference's UI-message broadcast.
+`AutoRig.Get_ReadableParams` returns the configured rig driver's dynamic
+readable mask (or zero when no rig commands are configured), while `Status`
+comes from the live rig object. The FTX-1 implementation currently reports
+profile-derived masks and considers the rig online when the application marks
+it connected and the CAT port is open. It does not additionally require a
+fresh successful radio-status response. The reference
+`GetRxFrequency`/`GetTxFrequency` use readable-parameter capabilities and
+explicit VFO/SPLIT/TX logic, including RIT/XIT offsets; our bridge derives
+frequencies from confirmed dual-VFO state and does not implement those
+clarifiers or every reference fallback. These are compatibility differences
+to compare with the newly logged values, not yet a demonstrated cause of the
+Log4OM report.
+
+`--omnirig-com-diagnostics-only` verifies property read records, three
+independent COM parent sessions, `FindConnectionPoint`, `Advise`/`Unadvise`,
+mask values, and success/failure HRESULT reporting using the CAT simulator
+and managed sinks. It is not a Log4OM run, a generated x86/x64 client test or
+a physical-radio test. The next controlled Log4OM retest should preserve the
+continuous CAT diagnostics log and capture COM reads/subscription/delivery
+records; compare the two session IDs with one-client-at-a-time runs rather
+than inferring identity from the IDs. The subsequent controlled run is
+documented below.
+
+#### Controlled Log4OM 2 retest (2026-12-13)
+
+The controlled diagnostic session
+`CAT-session-20261213-091132-365-928d3e197ee643dc9c3b8ea4a19a3abf.jsonl`
+ran from 09:11:32 to 09:13:20 UTC with one COM parent and one successful
+`Advise` (cookie 1). It records 702 queued and attempted `ParamsChange`
+callbacks: 351 for each rig, all with mask `6` (`Freq | FreqA`). Every callback
+failed with `HRESULT=0x80131603` and `COM target does not implement IDispatch`.
+The session contains 56 property reads, all during initial client setup; there
+are no later frequency reads. No `ReadableParams` or `WriteableParams`
+property reads were recorded, so the client's capability-mask negotiation
+cannot be inferred from this log. No `Unadvise` was recorded either. In the
+same session, ten frequency command requests from the client reached the
+bridge and were logged as CAT commands. Thus the client could read initial
+state and issue writes, but it never received a successful state-change
+callback to refresh its display. The callback invocation failure is
+independently proven; mask negotiation is not.
+
+An initial attempted fix used a separate `[ComImport]` event interface with
+the source DIID and DISPIDs. It passed synthetic callbacks, but did not fix the
+real client. The Release output DLL had a last-write time of 10:20:22 local;
+the following log began at 10:21:16 local and contains
+`Invocation=ImportedDispatch`, matching that attempted path. The file log does
+not include an executable hash or client PID, so it cannot cryptographically
+prove the binary path or name the client process. It does show the FTX1
+RadioSession creating two COM parents, both `FullTransceiver`, with
+`Mode=Compatibility`, and accepting the client's frequency requests.
+
+The subsequent session
+`CAT-session-20261213-092116-511-1f07741a089044b08a6bca77be5188ee.jsonl`
+ran 09:21:16–09:22:42 UTC. Both parents successfully queried the expected
+source DIID `{2219175f-e561-47e7-ad17-73c4d8891aa1}` and completed `Advise`.
+It contains 186 queued and attempted callbacks, all with mask `6`; 185 callback
+attempts again returned `0x80131603` / `COM target does not implement IDispatch`
+(one later event found no advised sink). The 112 property reads are grouped
+around the two activations; there are no subsequent reads after state-change
+notifications. It records ten frequency command requests. Thus the previous
+error remained, and the imported-interface invocation itself—not Advise,
+parameter masks, CAT confirmations or frequency reads—prevented the client's
+refresh. The log does not contain `ReadableParams`/`WriteableParams` reads,
+so no conclusion about Log4OM's capability negotiation is justified.
+
+The original `OmniRig_TLB.pas` confirms `IOmniRigXEvents` is a `dispinterface`
+with DIID `2219175F-E561-47E7-AD17-73C4D8891AA1`; `ParamsChange` is DISPID 4
+with two `Integer` arguments (`RigNumber`, `Params`). The independently
+maintained IDL has the same declaration. The connection point's IID and
+DISPID are therefore not the mismatch. The current external-sink path now
+queries that DIID and calls its `IDispatch::Invoke` vtable directly, using
+`DISPATCH_METHOD`, `IID_NULL`, `VT_I4` arguments in COM's required reverse
+order, and records the Invoke HRESULT, EXCEPINFO fields and `puArgErr` on
+failure. It releases each queried interface pointer after the call and does
+not hold the connection-point lock during callbacks. Managed in-process
+test sinks still use the direct managed callback path.
+
+The first cross-process test of this raw path caught another defect before
+Release: the initial marshaler used a 16-byte VARIANT stride on x64, which
+delivered `RigNumber=0` while preserving `Params=6`. It now uses the native
+VARIANT size for the hosting process (24 bytes on x64, 16 bytes on x86),
+including reverse-order setup and cleanup. The revised
+`-VerifyEventDispatch` test runs the actual FTX1Control application COM host
+with separate x86 and x64 STA processes, each pumping its apartment message
+queue, and simulated CAT. Both clients receive the expected masks for both
+rigs, re-read confirmed frequencies reentrantly, and verify reconnect behavior
+without extra CAT polls. This is cross-process
+application-host evidence, not a native C++ client or a new Log4OM run. The
+test now accepts `-Configuration Release`; it passed against the branch's
+Release host after the final build. No local MSVC, Clang or G++ compiler is
+available for a native C++ sink test.
+
+The user-provided log proves why the previous Release failed. The new
+implementation has not yet been tested with Log4OM, so its display issue is
+not claimed resolved. CAT command execution, RadioSession, confirmed-state
+publication, event masks and feedback suppression are otherwise unchanged.
+
+Verification after the raw-dispatch change:
+
+- Release build for `feature/omnirig-server`: passed with 0 warnings and 0
+  errors in `bin\feature-omnirig-server\Release`.
+- `RunSimulatedAppHost.ps1 -VerifyEventDispatch -Configuration Release`:
+  passed against the actual Release app host with x86/x64 STA clients, real
+  COM marshaling, pumped apartment callbacks, reentrant frequency reads,
+  reconnect and simulated CAT.
+- Full `CatSerialConnectionChecks`, `OmniRigChecks` and
+  `ConnectionTimeoutChecks`: passed. Focused COM diagnostics and echo-feedback
+  tests also passed. A raw IDispatch error-path regression verifies callback
+  HRESULT, `EXCEPINFO` fields and `puArgErr`.
+- No original OmniRig instance was started, no registration was changed and no
+  physical radio was used. A native C++ sink test was not available because no
+  MSVC, Clang or G++ compiler is installed in this environment.
 
 Revalidation for this fix passed the default OmniRig, CAT, connection/UI and
 LocalApi suites; the feedback and host-status checks; and the existing

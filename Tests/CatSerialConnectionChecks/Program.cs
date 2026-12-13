@@ -1234,6 +1234,105 @@ if (args.Contains("--radio-state-events-only"))
     return;
 }
 
+if (args.Contains("--omnirig-com-diagnostics-only"))
+{
+    if (OperatingSystem.IsWindows())
+    {
+        var failingDispatchSink = new DispatchFailureSink();
+        try
+        {
+            OmniRigDispatchEventInvoker.Invoke(failingDispatchSink, 4, out _, 1, 6);
+            throw new InvalidOperationException("The failing IDispatch sink returned success.");
+        }
+        catch (COMException exception)
+        {
+            Assert(exception.ErrorCode == unchecked((int)0x80020009)
+                && exception.Message.Contains("EXCEPINFO.wCode=7", StringComparison.Ordinal)
+                && exception.Message.Contains("EXCEPINFO.source=Simulated COM sink", StringComparison.Ordinal)
+                && exception.Message.Contains("EXCEPINFO.description=Simulated dispatch exception", StringComparison.Ordinal)
+                && exception.Message.Contains("EXCEPINFO.scode=0x8004BEEF", StringComparison.Ordinal)
+                && exception.Message.Contains("puArgErr=1", StringComparison.Ordinal),
+                $"The IDispatch failure details were not preserved (HRESULT=0x{exception.ErrorCode:X8}; {exception.Message}).");
+        }
+        Assert(failingDispatchSink.InvokeCount == 1, "The raw IDispatch failure sink was not invoked.");
+    }
+
+    using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
+    using var cat = new CatSerialConnection(diagnostics);
+    using var gate = new SemaphoreSlim(1, 1);
+    var radioState = new RadioTuningState();
+    var session = new RadioSession(radioState, cat, gate, (_, _) => { });
+    session.Begin();
+    cat.Connect("COM1", 4800);
+    var port = SerialPort.Last;
+    radioState.IsConnected = true;
+    await port.Inject("RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;");
+    var arbiter = new OmniRigCommandArbiter();
+    var parents = Enumerable.Range(0, 3).Select(_ => session.CreateOmniRigServer(arbiter,
+        OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver)).ToArray();
+    var subscriptions = new List<(IConnectionPoint Point, int Cookie)>();
+    var callbacks = 0;
+    try
+    {
+        var rig = parents[0].Rig1;
+        Assert(rig.RigType == "Yaesu FTX-1" && rig.ReadableParams != 0 && rig.WriteableParams != 0
+            && rig.Status == OmniRigRigStatus.Online && rig.Freq == 14_074_000
+            && rig.FreqA == 14_074_000 && rig.FreqB == 7_100_000
+            && rig.Mode == OmniRigRigParam.SsbUpper && rig.GetRxFrequency() == 14_074_000
+            && rig.GetTxFrequency() == 14_074_000,
+            "The instrumented COM properties returned unexpected confirmed state.");
+        for (var index = 0; index < parents.Length; index++)
+        {
+            var iid = typeof(IOmniRigXEvents).GUID;
+            parents[index].FindConnectionPoint(ref iid, out IConnectionPoint point);
+            IOmniRigXEvents sink = index == 2
+                ? new FailingEventSink()
+                : new CatEventSink((_, _) => Interlocked.Increment(ref callbacks));
+            point.Advise(sink, out var cookie);
+            subscriptions.Add((point, cookie));
+        }
+        await port.Inject("FA014075000;");
+        Assert(SpinWait.SpinUntil(() => diagnostics.GetRecentEvents().Count(item =>
+                item.Event == "omnirig.event.delivery" && item.Frame!.StartsWith("ParamsChange;Rig=1",
+                    StringComparison.Ordinal)) >= 3, TimeSpan.FromSeconds(5)),
+            "The three independent event subscriptions did not each produce a delivery result.");
+        var entries = diagnostics.GetRecentEvents();
+        var deliveries = entries.Where(item => item.Event == "omnirig.event.delivery"
+            && item.Frame!.StartsWith("ParamsChange;Rig=1", StringComparison.Ordinal)).ToArray();
+        Assert(deliveries.Count(item => item.Reason!.Contains("HRESULT=0x00000000", StringComparison.Ordinal)) == 2
+            && deliveries.Count(item => item.Reason!.Contains("HRESULT=0x80004005", StringComparison.Ordinal)) == 1,
+            "Successful and failed callback HRESULTs were not preserved.");
+        Assert(deliveries.All(item => item.Reason!.Contains("Invocation=Managed", StringComparison.Ordinal)),
+            "Managed event sinks did not use the managed callback path.");
+        Assert(callbacks >= 2 && entries.Count(item => item.Event == "omnirig.com.session.created") >= 3
+            && entries.Count(item => item.Event == "omnirig.com.activation") >= 3
+            && entries.Count(item => item.Event == "omnirig.com.find_connection_point") >= 3
+            && entries.Count(item => item.Event == "omnirig.com.advise") >= 3
+            && entries.Any(item => item.Event == "omnirig.com.read" && item.Frame == "Freq=14074000")
+            && entries.Any(item => item.Event == "omnirig.com.read" && item.Frame == "FreqA=14074000")
+            && entries.Any(item => item.Event == "omnirig.com.read" && item.Frame == "FreqB=7100000")
+            && entries.Any(item => item.Event == "omnirig.com.read" && item.Frame == "Mode=SsbUpper")
+            && entries.Any(item => item.Event == "omnirig.com.read" && item.Frame!.StartsWith("ReadableParams=",
+                StringComparison.Ordinal))
+            && entries.Any(item => item.Event == "omnirig.com.read" && item.Frame!.StartsWith("WriteableParams=",
+                StringComparison.Ordinal))
+            && entries.Any(item => item.Event == "omnirig.com.read" && item.Frame == "Status=Online")
+            && entries.Any(item => item.Event == "omnirig.com.read" && item.Frame == "GetRxFrequency=14074000")
+            && entries.Any(item => item.Event == "omnirig.com.read" && item.Frame == "GetTxFrequency=14074000")
+            && deliveries.Select(item => item.Source).Distinct().Count() == 3,
+            "COM activation, subscriptions, reads or independent callback sources were not fully diagnosed.");
+    }
+    finally
+    {
+        foreach (var (point, cookie) in subscriptions) point.Unadvise(cookie);
+        session.Dispose();
+    }
+    Assert(diagnostics.GetRecentEvents().Count(item => item.Event == "omnirig.com.unadvise") == 3,
+        "Unadvise calls were not recorded.");
+    Console.WriteLine("OmniRig COM read, subscription, mask and callback-HRESULT diagnostics checks passed.");
+    return;
+}
+
 if (args.Contains("--omnirig-feedback-only"))
 {
     using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
@@ -1424,7 +1523,7 @@ if (args.Contains("--omnirig-feedback-only"))
         var events = diagnostics.GetRecentEvents();
         Assert(events.Any(e => e.Event == "omnirig.command")
             && events.Any(e => e.Event == "omnirig.cat.confirmation")
-            && events.Any(e => e.Event == "omnirig.event")
+            && events.Any(e => e.Event == "omnirig.event.queued")
             && events.Any(e => e.Event == "omnirig.duplicate"),
             "Command, confirmation, event and duplicate diagnostics were not distinguishable.");
     }

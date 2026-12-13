@@ -15,7 +15,7 @@ internal sealed class OmniRigStateEvents(RadioTuningState state, CatSerialConnec
     private bool IsOnline => state.IsConnected && cat.IsPortOpen;
 
     private void RecordParameters(OmniRigComServer target, int rig, int parameters) =>
-        cat.Diagnostics.Record("omnirig.event", source: OmniRigClientSession.Describe($"Rig{rig}", target.Session),
+        cat.Diagnostics.Record("omnirig.event.queued", source: OmniRigClientSession.Describe($"Rig{rig}", target.Session),
             frame: $"ParamsChange={parameters}", reason: "Read properties from the current confirmed state.");
 
     internal void SetConnected(bool connected, bool portOpen)

@@ -17,6 +17,7 @@
     <Compile Include="..\..\Models\OmniRigState.cs" Link="OmniRigState.cs" />
     <Compile Include="..\..\Models\OmniRigComServer.cs" Link="OmniRigComServer.cs" />
     <Compile Include="..\..\Models\OmniRigEventConnectionPoint.cs" Link="OmniRigEventConnectionPoint.cs" />
+    <Compile Include="..\..\Models\OmniRigDispatchEventInvoker.cs" Link="OmniRigDispatchEventInvoker.cs" />
     <Compile Include="..\..\Models\OmniRigConnectionEnumerators.cs" Link="OmniRigConnectionEnumerators.cs" />
     <Compile Include="..\..\Models\OmniRigTypeInfoDispatch.cs" Link="OmniRigTypeInfoDispatch.cs" />
     <Compile Include="..\..\Services\CatDiagnosticsService.cs" Link="CatDiagnosticsService.cs" />

@@ -1,11 +1,12 @@
 param([switch] $VerifyClientRundown, [switch] $VerifyArbitration, [switch] $VerifyReceiverProfiles,
-    [switch] $VerifyConnectionPath)
+    [switch] $VerifyConnectionPath, [switch] $VerifyEventDispatch,
+    [ValidateSet('Debug', 'Release')][string] $Configuration = 'Debug')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $branch = & git -C $root branch --show-current
 if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($branch)) { throw 'Active branch unavailable.' }
-$configuration = if ($branch -eq 'main') { 'Debug' } else { ($branch -replace '/', '-') + '\Debug' }
-$directory = Join-Path $root "bin\$configuration"
+$branchDirectory = if ($branch -eq 'main') { '' } else { ($branch -replace '/', '-') + '\' }
+$directory = Join-Path $root "bin\$branchDirectory$Configuration"
 $app = Join-Path $directory 'FTX1Control.exe'
 $library = Join-Path $directory 'OmniRig-independent.tlb'
 $marker = Join-Path $directory '.ftx1-branch'
@@ -103,17 +104,20 @@ try {
         }
         return $line.Result
     }
-    if (($VerifyReceiverProfiles -or $VerifyConnectionPath) -and
-        ($VerifyArbitration -or $VerifyClientRundown -or ($VerifyReceiverProfiles -and $VerifyConnectionPath))) {
-        throw 'Receiver-profile and application-connection verification must run separately from other optional modes.'
+    $hasExclusiveProbe = $VerifyReceiverProfiles -or $VerifyConnectionPath -or $VerifyEventDispatch
+    $hasConflictingProbe = $VerifyArbitration -or $VerifyClientRundown `
+        -or ($VerifyReceiverProfiles -and ($VerifyConnectionPath -or $VerifyEventDispatch)) `
+        -or ($VerifyConnectionPath -and $VerifyEventDispatch)
+    if ($hasExclusiveProbe -and $hasConflictingProbe) {
+        throw 'Receiver-profile, application-connection, and event-dispatch verification must run separately.'
     }
-    $probe = if ($VerifyConnectionPath) { '--omnirig-connection-probe' }
+    $probe = if ($VerifyConnectionPath -or $VerifyEventDispatch) { '--omnirig-connection-probe' }
         elseif ($VerifyReceiverProfiles) { '--omnirig-profiles-probe' }
         elseif ($VerifyArbitration) { '--omnirig-arbitration-probe' } else { '--omnirig-cat-probe' }
     $server = Start-Probe $app ('{0} "{1}" "{2}"' -f $probe, $settings, $library)
     $processes += $server
     Expect-Line $server 'READY isolated application COM host'
-    if ($VerifyConnectionPath) {
+    if ($VerifyConnectionPath -or $VerifyEventDispatch) {
         Send-Line $server 'CONNECTNORMAL' 'OK CONNECTNORMAL'
         $startupWrites = (Read-Writes $server).Substring(7) -split '\|'
         $previous = -1
@@ -172,7 +176,11 @@ try {
             & (Join-Path $work "Check-$architecture.exe") --expect-unregistered
             if ($LASTEXITCODE -ne 0) { throw "$architecture test CLSID remained active." }
         }
-        Write-Host 'Application connection and reconnect passed with simulated CAT; no physical radio was used.'
+        if ($VerifyEventDispatch) {
+            Write-Host 'COM dispatch event regression passed for x86/x64 clients with simulated CAT; no physical radio was used.'
+        } else {
+            Write-Host 'Application connection and reconnect passed with simulated CAT; no physical radio was used.'
+        }
         return
     }
     Send-Line $server 'FRAME RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;' 'OK FRAME'

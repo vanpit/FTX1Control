@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
+using FTX1Control.Services;
 
 namespace FTX1Control.Models;
 
@@ -16,6 +17,7 @@ public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer, ICu
     private readonly OmniRigComRig _rig1;
     private readonly OmniRigComRig _rig2;
     private readonly OmniRigEventConnectionPoint _events;
+    private readonly Action<string, string?, string?>? _recordDiagnostic;
     private OmniRigTypeInfoDispatch? _typeInfoDispatch;
     private bool _dialogVisible;
 
@@ -40,12 +42,24 @@ public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer, ICu
         OmniRigRigProfile rig1Profile,
         OmniRigRigProfile rig2Profile,
         OmniRigClientSession session,
-        Func<bool>? hasActiveArbitration)
+        Func<bool>? hasActiveArbitration,
+        CatDiagnosticsService? diagnostics = null)
     {
         Session = session ?? throw new ArgumentNullException(nameof(session));
-        _rig1 = new OmniRigComRig(1, arbiter, bridge, rig1Profile, hasActiveArbitration);
-        _rig2 = new OmniRigComRig(2, arbiter, bridge, rig2Profile, hasActiveArbitration);
-        _events = new OmniRigEventConnectionPoint(this);
+        _recordDiagnostic = (eventName, frame, reason) =>
+            diagnostics?.Record(eventName, source: OmniRigClientSession.Describe("COM", session), frame: frame, reason: reason);
+        _rig1 = new OmniRigComRig(1, arbiter, bridge, rig1Profile, hasActiveArbitration,
+            (eventName, frame, reason) => diagnostics?.Record(eventName,
+                source: OmniRigClientSession.Describe("Rig1", session), frame: frame, reason: reason));
+        _rig2 = new OmniRigComRig(2, arbiter, bridge, rig2Profile, hasActiveArbitration,
+            (eventName, frame, reason) => diagnostics?.Record(eventName,
+                source: OmniRigClientSession.Describe("Rig2", session), frame: frame, reason: reason));
+        _events = new OmniRigEventConnectionPoint(this, (eventName, frame, reason) =>
+            diagnostics?.Record(eventName, source: OmniRigClientSession.Describe("Events", session),
+                frame: frame, reason: reason));
+        diagnostics?.Record("omnirig.com.session.created",
+            source: OmniRigClientSession.Describe("COM", session),
+            frame: $"Rig1={rig1Profile};Rig2={rig2Profile}");
     }
 
     internal OmniRigClientSession Session { get; }
@@ -86,8 +100,13 @@ public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer, ICu
     public void FindConnectionPoint(ref Guid iid, out IConnectionPoint point)
     {
         if (iid != typeof(IOmniRigXEvents).GUID)
+        {
+            _recordDiagnostic?.Invoke("omnirig.com.find_connection_point.failed", iid.ToString("B"),
+                "HRESULT=0x80040200");
             throw new COMException("The connection point is not supported.", unchecked((int)0x80040200));
+        }
         point = _events;
+        _recordDiagnostic?.Invoke("omnirig.com.find_connection_point", iid.ToString("B"), "HRESULT=0x00000000");
     }
 
     internal void NotifyVisibleChange() => _events.VisibleChange();
@@ -113,6 +132,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
     private readonly IOmniRigRadioBridge? _bridge;
     private readonly OmniRigRigProfile _profile;
     private readonly Func<bool>? _hasActiveArbitration;
+    private readonly Action<string, string?, string?>? _recordDiagnostic;
     private readonly OmniRigComPortBits _portBits = new();
     private OmniRigTypeInfoDispatch? _typeInfoDispatch;
     private static readonly OmniRigRadioSnapshot NotConfigured = new(
@@ -139,7 +159,8 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         OmniRigCommandArbiter arbiter,
         IOmniRigRadioBridge? bridge,
         OmniRigRigProfile profile,
-        Func<bool>? hasActiveArbitration)
+        Func<bool>? hasActiveArbitration,
+        Action<string, string?, string?>? recordDiagnostic = null)
     {
         _rigNumber = rigNumber;
         _source = rigNumber switch
@@ -152,6 +173,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         _bridge = bridge;
         _profile = profile;
         _hasActiveArbitration = hasActiveArbitration;
+        _recordDiagnostic = recordDiagnostic;
     }
 
     internal void EnableTypeInformationForTesting(string libraryPath)
@@ -170,16 +192,16 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         return CustomQueryInterfaceResult.NotHandled;
     }
 
-    public string RigType => _profile == OmniRigRigProfile.Disabled ? "Disabled"
-        : _bridge is null ? "NONE" : "Yaesu FTX-1";
-    public int ReadableParams => _profile == OmniRigRigProfile.Disabled ? 0 : GetMask(true);
-    public int WriteableParams => _profile == OmniRigRigProfile.Disabled ? 0 : GetMask(false);
-    public OmniRigRigStatus Status => GetSnapshot().Status;
-    public string StatusStr => GetSnapshot().StatusText;
+    public string RigType => RecordRead("RigType", _profile == OmniRigRigProfile.Disabled ? "Disabled"
+        : _bridge is null ? "NONE" : "Yaesu FTX-1");
+    public int ReadableParams => RecordRead("ReadableParams", _profile == OmniRigRigProfile.Disabled ? 0 : GetMask(true));
+    public int WriteableParams => RecordRead("WriteableParams", _profile == OmniRigRigProfile.Disabled ? 0 : GetMask(false));
+    public OmniRigRigStatus Status => RecordRead("Status", GetSnapshot().Status);
+    public string StatusStr => RecordRead("StatusStr", GetSnapshot().StatusText);
 
     public int Freq
     {
-        get => GetRxFrequency();
+        get => RecordRead("Freq", GetReceiveFrequency(GetSnapshot()));
         set
         {
             var snapshot = GetSnapshot();
@@ -190,13 +212,13 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 
     public int FreqA
     {
-        get => GetSnapshot().MainFrequencyHz;
+        get => RecordRead("FreqA", GetSnapshot().MainFrequencyHz);
         set => SetFrequency(0, value, GetSnapshot());
     }
 
     public int FreqB
     {
-        get => GetSnapshot().SubFrequencyHz;
+        get => RecordRead("FreqB", GetSnapshot().SubFrequencyHz);
         set => SetFrequency(1, value, GetSnapshot());
     }
 
@@ -276,7 +298,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 
     public OmniRigRigParam Mode
     {
-        get => GetMode(GetSnapshot());
+        get => RecordRead("Mode", GetMode(GetSnapshot()));
         set
         {
             if (TrySetParameter(OmniRigRigParam.CwUpper))
@@ -353,7 +375,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 
     public int GetRxFrequency()
     {
-        return GetReceiveFrequency(GetSnapshot());
+        return RecordRead("GetRxFrequency", GetReceiveFrequency(GetSnapshot()));
     }
 
     private int GetReceiveFrequency(OmniRigRadioSnapshot snapshot) =>
@@ -368,10 +390,19 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
     {
         var snapshot = GetSnapshot();
         if (!snapshot.IsSplitKnown || snapshot.Vfo is not (OmniRigRigParam.VfoA or OmniRigRigParam.VfoB))
-            return 0;
-        return snapshot.IsSplit
+            return RecordRead("GetTxFrequency", 0);
+        return RecordRead("GetTxFrequency", snapshot.IsSplit
             ? (snapshot.Vfo == OmniRigRigParam.VfoB ? snapshot.MainFrequencyHz : snapshot.SubFrequencyHz)
-            : (snapshot.Vfo == OmniRigRigParam.VfoB ? snapshot.SubFrequencyHz : snapshot.MainFrequencyHz);
+            : (snapshot.Vfo == OmniRigRigParam.VfoB ? snapshot.SubFrequencyHz : snapshot.MainFrequencyHz));
+    }
+
+    private T RecordRead<T>(string property, T value)
+    {
+        var formatted = value is int mask && property is "ReadableParams" or "WriteableParams"
+            ? $"{mask} (0x{mask:X8})" : value?.ToString();
+        _recordDiagnostic?.Invoke("omnirig.com.read", $"{property}={formatted}",
+            $"Profile={_profile};HRESULT=0x00000000");
+        return value;
     }
 
     public IPortBits PortBits => _portBits;

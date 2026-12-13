@@ -95,7 +95,12 @@ internal sealed class RadioSession
         var client = new OmniRigClientSession(_ptt.OnClientSessionReleased);
         var server = new OmniRigComServer(arbiter, CreateOmniRigBridgeForSession(client),
             rig1Profile, rig2Profile, client,
-            () => ReferenceEquals(_arbiter, arbiter) && Commands.ArbitrationActive);
+            () => ReferenceEquals(_arbiter, arbiter) && Commands.ArbitrationActive,
+            _cat.Diagnostics);
+        _cat.Diagnostics.Record("omnirig.com.activation",
+            source: OmniRigClientSession.Describe("COM", client),
+            frame: $"Rig1={rig1Profile};Rig2={rig2Profile};Mode={arbiter.Mode};Arbitration={arbiter.ArbitrationEnabled}",
+            reason: "Parent instance created by the application's active RadioSession.");
         _events.Subscribe(server, rig1Profile, rig2Profile);
         lock (_clientSync)
         {

@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Threading;
@@ -50,7 +52,8 @@ public sealed class SimulatedSink : IOmniRigXEvents
             {
                 if (rig == 1) _mask1 |= parameters;
                 else if (rig == 2) _mask2 |= parameters;
-                else throw new InvalidOperationException("Unexpected rig number in ParamsChange.");
+                else throw new InvalidOperationException(string.Format(
+                    "Unexpected ParamsChange arguments: rig={0}, mask=0x{1:X8}.", rig, parameters));
             }
             if (frequency > 0 && (parameters & (int)RigParamX.PM_FREQA) != 0)
             {
@@ -69,7 +72,59 @@ internal static class Program
     private static extern int CoCreateInstance(ref Guid clsid, IntPtr outer, uint context,
         ref Guid iid, out IntPtr instance);
 
-    [MTAThread]
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeMessage
+    {
+        public IntPtr Window;
+        public uint Message;
+        public UIntPtr WParam;
+        public IntPtr LParam;
+        public uint Time;
+        public NativePoint Point;
+        public uint Private;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool PeekMessage(out NativeMessage message, IntPtr window,
+        uint minimum, uint maximum, uint remove);
+
+    [DllImport("user32.dll")]
+    private static extern bool TranslateMessage(ref NativeMessage message);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr DispatchMessage(ref NativeMessage message);
+
+    private static void PumpMessages()
+    {
+        NativeMessage message;
+        while (PeekMessage(out message, IntPtr.Zero, 0, 0, 1))
+        {
+            TranslateMessage(ref message);
+            DispatchMessage(ref message);
+        }
+    }
+
+    private static bool WaitUntil(Func<bool> condition, int milliseconds)
+    {
+        var timer = Stopwatch.StartNew();
+        while (timer.ElapsedMilliseconds < milliseconds)
+        {
+            PumpMessages();
+            if (condition()) return true;
+            Thread.Sleep(10);
+        }
+        PumpMessages();
+        return condition();
+    }
+
+    [STAThread]
     private static int Main()
     {
         try
@@ -93,12 +148,27 @@ internal static class Program
             int cookie;
             point.Advise(sink, out cookie);
             Console.WriteLine("READY simulated client {0}", IntPtr.Size == 4 ? "x86" : "x64");
-            string line;
-            while ((line = Console.ReadLine()) != null && line != "STOP")
+            var input = new BlockingCollection<string>();
+            var inputReader = new Thread(() =>
             {
+                string command;
+                while ((command = Console.ReadLine()) != null) input.Add(command);
+                input.CompleteAdding();
+            }) { IsBackground = true, Name = "COM probe console reader" };
+            inputReader.Start();
+            string line;
+            while (true)
+            {
+                PumpMessages();
+                if (!input.TryTake(out line, 10))
+                {
+                    if (input.IsCompleted) break;
+                    continue;
+                }
+                if (line == "STOP") break;
                 if (line == "CHECK")
                 {
-                    if (!SpinWait.SpinUntil(() => sink.BothFrequencyEvents || sink.CallbackError != null, 10000))
+                    if (!WaitUntil(() => sink.BothFrequencyEvents || sink.CallbackError != null, 10000))
                         throw new InvalidOperationException("Confirmed frequency events did not arrive.");
                     if (sink.CallbackError != null) throw sink.CallbackError;
                     if (rig1.FreqA != 14100000 || rig2.FreqA != 14100000)
@@ -139,7 +209,7 @@ internal static class Program
                 else if (line.StartsWith("FREQUENCY ", StringComparison.Ordinal))
                 {
                     var expected = int.Parse(line.Substring(10));
-                    if (!SpinWait.SpinUntil(() => rig1.FreqA == expected && rig2.FreqA == expected, 10000))
+                    if (!WaitUntil(() => rig1.FreqA == expected && rig2.FreqA == expected, 10000))
                         throw new InvalidOperationException("The confirmed frequency did not reach both rigs.");
                     Console.WriteLine("PASS frequency");
                 }
@@ -185,7 +255,7 @@ internal static class Program
                 else if (line.StartsWith("MASK ", StringComparison.Ordinal))
                 {
                     var expected = int.Parse(line.Substring(5));
-                    if (expected != 0 && !SpinWait.SpinUntil(() => sink.HasMasks(expected) || sink.CallbackError != null, 10000))
+                    if (expected != 0 && !WaitUntil(() => sink.HasMasks(expected) || sink.CallbackError != null, 10000))
                         throw new InvalidOperationException("Expected ParamsChange masks did not arrive.");
                     Thread.Sleep(300);
                     if (sink.CallbackError != null) throw sink.CallbackError;
@@ -194,20 +264,20 @@ internal static class Program
                 }
                 else if (line == "CONFIRMED")
                 {
-                    if (!SpinWait.SpinUntil(() => rig1.FreqA == 14150000 && rig2.FreqA == 14150000, 10000))
+                    if (!WaitUntil(() => rig1.FreqA == 14150000 && rig2.FreqA == 14150000, 10000))
                         throw new InvalidOperationException("CAT confirmation was not reflected in both rigs.");
                     Console.WriteLine("PASS write confirmed");
                 }
                 else if (line == "OFFLINE")
                 {
-                    if (!SpinWait.SpinUntil(() => sink.StatusEventsAtLeast(1), 10000)
+                    if (!WaitUntil(() => sink.StatusEventsAtLeast(1), 10000)
                         || (int)rig1.Status != 3 || (int)rig2.Status != 3)
                         throw new InvalidOperationException("Disconnect status was not delivered to both rigs.");
                     Console.WriteLine("PASS disconnect");
                 }
                 else if (line == "ONLINE")
                 {
-                    if (!SpinWait.SpinUntil(() => sink.StatusEventsAtLeast(2), 10000)
+                    if (!WaitUntil(() => sink.StatusEventsAtLeast(2), 10000)
                         || (int)rig1.Status != 4 || (int)rig2.Status != 4
                         || rig1.FreqA != 0 || rig2.FreqA != 0)
                         throw new InvalidOperationException("Reconnect retained stale confirmations or missed status.");
@@ -215,7 +285,7 @@ internal static class Program
                 }
                 else if (line == "NORMALONLINE")
                 {
-                    if (!SpinWait.SpinUntil(() => sink.StatusEventsAtLeast(2), 10000)
+                    if (!WaitUntil(() => sink.StatusEventsAtLeast(2), 10000)
                         || (int)rig1.Status != 4 || (int)rig2.Status != 4
                         || rig1.FreqA != 14150000 || rig2.FreqA != 14150000)
                         throw new InvalidOperationException("The normal reconnect did not restore confirmed state.");
