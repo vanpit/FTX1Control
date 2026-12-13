@@ -86,6 +86,15 @@ try {
         $process.StandardInput.WriteLine($command)
         Expect-Line $process $expected
     }
+    function Read-Writes($process) {
+        $process.StandardInput.WriteLine('WRITES')
+        $line = $process.StandardOutput.ReadLineAsync()
+        if (-not $line.Wait(30000)) { throw 'Timed out reading simulated CAT writes.' }
+        if ($line.Result -notlike 'WRITES *') {
+            throw "Cannot read simulated CAT writes: $($line.Result)."
+        }
+        return $line.Result
+    }
     $probe = if ($VerifyArbitration) { '--omnirig-arbitration-probe' } else { '--omnirig-cat-probe' }
     $server = Start-Probe $app ('{0} "{1}" "{2}"' -f $probe, $settings, $library)
     $processes += $server
@@ -100,7 +109,8 @@ try {
         if ($VerifyArbitration -and $architecture -eq 'x86') {
             $server.StandardInput.WriteLine('SESSIONIDS')
             $line = $server.StandardOutput.ReadLineAsync()
-            if (-not $line.Wait(30000) -or $line.Result -notmatch '^SESSIONIDS ([0-9a-fA-F-]{36})$') {
+            if (-not $line.Wait(30000)) { throw 'Timed out reading COM session identifiers.' }
+            if ($line.Result -notmatch '^SESSIONIDS ([0-9a-fA-F-]{36})$') {
                 throw "Expected one COM session identifier: $($line.Result)."
             }
             $firstSession = $Matches[1]
@@ -120,6 +130,8 @@ try {
     foreach ($client in $clients) { Send-Line $client 'RESETMASK' 'PASS reset masks' }
     Send-Line $server 'FRAME FA014150000;' 'OK FRAME'
     foreach ($client in $clients) { Send-Line $client 'MASK 0' 'PASS masks' }
+    foreach ($client in $clients) { Send-Line $client 'PTTREADONLY' 'PASS PTT unsupported' }
+    Send-Line $server 'WRITES' 'WRITES FA014150000;'
     $events = @(
         @{ Frame = 'FB007101000;'; Mask = 0x00000008 },
         @{ Frame = 'MD03;'; Mask = 0x00800000 },
@@ -132,6 +144,11 @@ try {
         foreach ($client in $clients) { Send-Line $client 'RESETMASK' 'PASS reset masks' }
         Send-Line $server ("FRAME " + $event.Frame) 'OK FRAME'
         foreach ($client in $clients) { Send-Line $client ("MASK " + $event.Mask) 'PASS masks' }
+        if ($event.Frame -eq 'TX1;') {
+            Send-Line $clients[0] 'ARB 1 14160000 reject' 'PASS arbitration rejected'
+            Send-Line $clients[1] 'ARB 2 14170000 reject' 'PASS arbitration rejected'
+            Send-Line $server 'WRITES' 'WRITES FA014150000;'
+        }
     }
     Send-Line $server 'WRITES' 'WRITES FA014150000;'
     if ($VerifyArbitration) {
@@ -160,6 +177,12 @@ try {
     foreach ($client in $clients) { Send-Line $client 'OFFLINE' 'PASS disconnect' }
     Send-Line $server 'CONNECT' 'OK CONNECT'
     foreach ($client in $clients) { Send-Line $client 'ONLINE' 'PASS reconnect' }
+    $writesAfterReconnect = Read-Writes $server
+    Send-Line $clients[0] 'ARB 1 14250000 reject' 'PASS arbitration rejected'
+    Send-Line $clients[1] 'ARB 2 14260000 reject' 'PASS arbitration rejected'
+    if ((Read-Writes $server) -ne $writesAfterReconnect) {
+        throw 'A rejected command wrote CAT data after reconnect.'
+    }
     foreach ($client in $clients) {
         Send-Line $client 'STOP' 'PASS simulated client'
         if (-not $client.WaitForExit(30000) -or $client.ExitCode -ne 0) { throw 'A client did not exit cleanly.' }

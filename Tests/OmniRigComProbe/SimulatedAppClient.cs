@@ -113,6 +113,29 @@ internal static class Program
                         throw new InvalidOperationException("Unconfirmed CAT write was exposed as confirmed state.");
                     Console.WriteLine("PASS write pending");
                 }
+                else if (line == "PTTREADONLY")
+                {
+                    var txMask = (int)RigParamX.PM_TX | (int)RigParamX.PM_RX;
+                    if ((rig1.WriteableParams & txMask) != 0 || (rig2.WriteableParams & txMask) != 0)
+                        throw new InvalidOperationException("Unsupported PTT was advertised as writable.");
+                    foreach (var rig in new[] { rig1, rig2 })
+                    {
+                        foreach (var value in new[] { RigParamX.PM_TX, RigParamX.PM_RX })
+                        {
+                            var rejected = false;
+                            try { rig.Tx = value; }
+                            catch (COMException exception)
+                            {
+                                if (exception.ErrorCode != unchecked((int)0x80004005)) throw;
+                                rejected = true;
+                            }
+                            if (!rejected) throw new InvalidOperationException("Unsupported PTT was not rejected.");
+                        }
+                    }
+                    if (rig1.Tx != RigParamX.PM_RX || rig2.Tx != RigParamX.PM_RX)
+                        throw new InvalidOperationException("An unsupported PTT write changed the confirmed TX state.");
+                    Console.WriteLine("PASS PTT unsupported");
+                }
                 else if (line.StartsWith("FREQUENCY ", StringComparison.Ordinal))
                 {
                     var expected = int.Parse(line.Substring(10));

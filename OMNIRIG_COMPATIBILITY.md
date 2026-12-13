@@ -184,6 +184,11 @@ previous registration code could not reliably undo its modifications.
   transitions. An unconfirmed write and a repeated identical frame produced no
   parameter event; no additional CAT writes resulted from these checks. TX/RX
   changes were injected as simulated incoming frames, not transmitted to radio.
+  Both clients verified that TX and RX are absent from writable masks and that
+  their PTT writes are rejected without changing confirmed RX or emitting CAT.
+  Frequency writes were rejected without CAT output during simulated TX and
+  after reconnect while the TX state was unknown, with and without arbitration.
+  These checks do not establish protection against delayed physical TX reports.
   After clean client shutdown both weakly tracked parent sessions were
   collected. After forcibly terminating one client without `Unadvise`, the
   other continued to receive events and the abandoned session was eventually
