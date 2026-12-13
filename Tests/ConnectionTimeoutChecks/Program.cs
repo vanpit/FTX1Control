@@ -60,6 +60,22 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+if (args.Contains("--application-shutdown-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseSkia().UseHeadless(
+        new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+    ApplicationShutdownRegressionChecks.Run();
+    return;
+}
+
+if (args.Contains("--system-tray-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseSkia().UseHeadless(
+        new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+    SystemTrayRegressionChecks.Run();
+    return;
+}
+
 static int CatWaiterCount(MainViewModel model)
 {
     var scheduler = typeof(MainViewModel).GetField("_catOperationScheduler", PrivateInstance)!.GetValue(model)!;

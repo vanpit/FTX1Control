@@ -11,6 +11,13 @@ namespace FTX1Control.Services;
 
 internal readonly record struct EncoderMotion(int RawDelta, int Multiplier, long Timestamp);
 
+internal enum RotaryEncoderConnectionState
+{
+    Connecting,
+    Connected,
+    Disconnected
+}
+
 internal sealed class RotaryEncoderConnection : IDisposable
 {
     private const int ReportLength = 64;
@@ -18,11 +25,14 @@ internal sealed class RotaryEncoderConnection : IDisposable
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Action<EncoderMotion> _onMotion;
     private readonly Action<bool> _onAvailabilityChanged;
+    private readonly Action<RotaryEncoderConnectionState> _onConnectionStateChanged;
 
-    public RotaryEncoderConnection(Action<EncoderMotion> onMotion, Action<bool> onAvailabilityChanged)
+    public RotaryEncoderConnection(Action<EncoderMotion> onMotion, Action<bool> onAvailabilityChanged,
+        Action<RotaryEncoderConnectionState> onConnectionStateChanged)
     {
         _onMotion = onMotion;
         _onAvailabilityChanged = onAvailabilityChanged;
+        _onConnectionStateChanged = onConnectionStateChanged;
         _ = Task.Run(() => MonitorAsync(_cancellation.Token));
     }
 
@@ -42,6 +52,7 @@ internal sealed class RotaryEncoderConnection : IDisposable
     {
         while (!cancellationToken.IsCancellationRequested)
         {
+            _onConnectionStateChanged(RotaryEncoderConnectionState.Connecting);
             try
             {
                 var device = DeviceList.Local.GetHidDevices(0x1209, 0x0002)
@@ -58,12 +69,18 @@ internal sealed class RotaryEncoderConnection : IDisposable
                     {
                         stream.ReadTimeout = 500;
                         var report = new byte[Math.Max(ReportLength, device.GetMaxInputReportLength())];
-                        ProcessStream(stream, report, cancellationToken, _onMotion, _onAvailabilityChanged);
+                        ProcessStream(stream, report, cancellationToken, _onMotion, _onAvailabilityChanged,
+                            _onConnectionStateChanged);
                     }
+                }
+                else
+                {
+                    _onConnectionStateChanged(RotaryEncoderConnectionState.Disconnected);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
+                _onConnectionStateChanged(RotaryEncoderConnectionState.Disconnected);
                 break;
             }
             catch (Exception exception) when (exception is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or TimeoutException)
@@ -71,6 +88,7 @@ internal sealed class RotaryEncoderConnection : IDisposable
                 if (!cancellationToken.IsCancellationRequested)
                 {
                     Trace.TraceError($"Rotary encoder connection failed: {exception}");
+                    _onConnectionStateChanged(RotaryEncoderConnectionState.Disconnected);
                 }
             }
 
@@ -86,9 +104,11 @@ internal sealed class RotaryEncoderConnection : IDisposable
     }
 
     internal static void ProcessStream(Stream stream, byte[] report, CancellationToken cancellationToken,
-        Action<EncoderMotion> onMotion, Action<bool> onAvailabilityChanged)
+        Action<EncoderMotion> onMotion, Action<bool> onAvailabilityChanged,
+        Action<RotaryEncoderConnectionState>? onConnectionStateChanged = null)
     {
         var (profile, accelerationEnabled, accelerationFactor) = ReadConfiguration(stream, report, cancellationToken);
+        onConnectionStateChanged?.Invoke(RotaryEncoderConnectionState.Connected);
         var available = profile == 0;
         onAvailabilityChanged(available);
         try
@@ -126,6 +146,7 @@ internal sealed class RotaryEncoderConnection : IDisposable
         finally
         {
             if (available) onAvailabilityChanged(false);
+            onConnectionStateChanged?.Invoke(RotaryEncoderConnectionState.Disconnected);
         }
     }
 

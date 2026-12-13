@@ -81,6 +81,18 @@ public partial class MainViewModel : ViewModelBase
         get => _isEncoderAvailable;
         private set => SetProperty(ref _isEncoderAvailable, value);
     }
+    private bool _isEncoderConnected;
+    public bool IsEncoderConnected
+    {
+        get => _isEncoderConnected;
+        private set => SetProperty(ref _isEncoderConnected, value);
+    }
+    private bool _isEncoderConnecting;
+    public bool IsEncoderConnecting
+    {
+        get => _isEncoderConnecting;
+        private set => SetProperty(ref _isEncoderConnecting, value);
+    }
 
     internal event Action<EncoderOsdContent>? EncoderFunctionUsed;
     internal event Action<string, bool, long>? EncoderFunctionChanged;
@@ -1706,6 +1718,13 @@ public partial class MainViewModel : ViewModelBase
     internal Guid[] GetOmniRigSessions() => _radioSession.GetOmniRigSessions();
     internal Guid[] GetBlockingOmniRigSessions() => _radioSession.GetBlockingOmniRigSessions();
     internal int GetOmniRigReservationCountForProbe() => _radioSession.GetOmniRigReservations().Length;
+    internal int OmniRigActiveApplicationCount => _radioSession.GetOmniRigActiveApplicationCount();
+
+    private void OnOmniRigActiveClientsChanged() => Dispatcher.UIThread.Post(() =>
+    {
+        if (!_isDisposed)
+            OnPropertyChanged(nameof(OmniRigActiveApplicationCount));
+    });
 
     internal void UpdateOmniRigClientProfilesForProbe(OmniRigClientProfiles profiles)
     {
@@ -1896,6 +1915,7 @@ public partial class MainViewModel : ViewModelBase
         }
         _radioSession = new RadioSession(_radioTuningState, _cat, _catOperation, HandleCatTimeout,
             _omniRigCommandArbiter, () => IsOmniRigServerEnabled, () => OmniRigCatPttWatchdogSeconds, clientProfiles);
+        _radioSession.OmniRigActiveClientsChanged += OnOmniRigActiveClientsChanged;
         OmniRigClients = new OmniRigClientManagementViewModel(_radioSession, clientProfilesStore,
             clientProfiles, clientProfilesError);
         OmniRigClients.PropertyChanged += (_, args) =>
@@ -2220,6 +2240,7 @@ public partial class MainViewModel : ViewModelBase
         _encoderOverrideTimer.Tick += (_, _) => ExpireEncoderOverrideIfNeeded();
         if (startEncoderMonitor)
         {
+            IsEncoderConnecting = true;
             _rotaryEncoder = new RotaryEncoderConnection(motion =>
             {
                 var altPressed = IsGlobalKeyPressed(AltVirtualKey);
@@ -2234,7 +2255,8 @@ public partial class MainViewModel : ViewModelBase
                         OnEncoderInputAtTimestamp(motion.RawDelta, motion.Multiplier, motion.Timestamp,
                             altPressed, controlPressed, shiftPressed, otherKeyPressed, windowsPressed);
                 });
-            }, available => Dispatcher.UIThread.Post(() => SetEncoderAvailability(available)));
+            }, available => Dispatcher.UIThread.Post(() => SetEncoderAvailability(available)),
+            state => Dispatcher.UIThread.Post(() => SetEncoderConnectionState(state)));
         }
         if (startLocalApiServer && _localApiSettings.Enabled)
         {
@@ -8031,6 +8053,13 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
+    private void SetEncoderConnectionState(RotaryEncoderConnectionState state)
+    {
+        if (_isDisposed) return;
+        IsEncoderConnected = state == RotaryEncoderConnectionState.Connected;
+        IsEncoderConnecting = state == RotaryEncoderConnectionState.Connecting;
+    }
+
     private void RefreshEncoderDial(Func<int, bool> isPressed)
     {
         var modifiers = ReadEncoderModifiers(isPressed);
@@ -10820,6 +10849,7 @@ public partial class MainViewModel : ViewModelBase
     public void Dispose()
     {
         _isDisposed = true;
+        _radioSession.OmniRigActiveClientsChanged -= OnOmniRigActiveClientsChanged;
         if (_localApiServer is not null)
         {
             _ = StopLocalApiServerAsync();

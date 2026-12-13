@@ -20,15 +20,20 @@ internal static class ClientRegistryChecks
             releasedId = id;
             released.Set();
         });
+        var clientCountNotifications = 0;
+        registry.ActiveClientsChanged += () => Interlocked.Increment(ref clientCountNotifications);
         using var current = Process.GetCurrentProcess();
         var identity = registry.Tracker.Identify(current.Id, DateTime.UtcNow)
             ?? throw new InvalidOperationException("The current process could not be identified.");
         var firstSession = Guid.NewGuid();
+        var secondSession = Guid.NewGuid();
         var first = registry.Capture(identity, firstSession, 1);
-        var second = registry.Capture(identity, Guid.NewGuid(), 2);
+        var second = registry.Capture(identity, secondSession, 2);
         if (first.Caller.Id != second.Caller.Id || first.Caller.Id == firstSession
             || first.Allows(OmniRigClientPermission.Ptt) || first.Allows(OmniRigClientPermission.Frequency))
             throw new InvalidOperationException("Process grouping or conservative permissions failed.");
+        if (registry.GetActiveApplicationCount() != 1 || clientCountNotifications != 1)
+            throw new InvalidOperationException("Rig1 and Rig2 were not counted once per application process.");
         var unknown = registry.Capture(null, firstSession, 1);
         if (unknown.Identity is not null || unknown.Caller.Id == first.Caller.Id || unknown.Allows(OmniRigClientPermission.Ptt))
             throw new InvalidOperationException("An unknown client inherited a process identity or permission.");
@@ -53,6 +58,7 @@ internal static class ClientRegistryChecks
             UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, CreateNoWindow = true
         };
         using var child = Process.Start(start) ?? throw new InvalidOperationException("Process test could not start.");
+        var sharedSession = Guid.Empty;
         try
         {
             if (child.StandardOutput.ReadLine()?.Trim() != "READY")
@@ -61,7 +67,7 @@ internal static class ClientRegistryChecks
                 ?? throw new InvalidOperationException("The child process could not be identified.");
             var childCall = registry.Capture(childIdentity, firstSession, 1);
             var childOnlySession = Guid.NewGuid();
-            var sharedSession = Guid.NewGuid();
+            sharedSession = Guid.NewGuid();
             registry.Capture(childIdentity, childOnlySession, 1);
             registry.Capture(identity, sharedSession, 1);
             registry.Capture(childIdentity, sharedSession, 1);
@@ -73,11 +79,20 @@ internal static class ClientRegistryChecks
             if (!child.WaitForExit(30000) || !released.Wait(TimeSpan.FromSeconds(30))
                 || releasedId != childCall.Caller.Id || !childCall.Caller.Lifetime.IsCancellationRequested)
                 throw new InvalidOperationException("The exited caller's lifetime and reservations were not released.");
+            if (!SpinWait.SpinUntil(() => registry.GetActiveApplicationCount() == 1
+                && Volatile.Read(ref clientCountNotifications) >= 3, TimeSpan.FromSeconds(30)))
+                throw new InvalidOperationException("The active application count was not updated when a client process exited.");
             if (!SpinWait.SpinUntil(() => registry.IsAbandonedSession(childOnlySession), TimeSpan.FromSeconds(30))
                 || registry.IsAbandonedSession(firstSession) || registry.IsAbandonedSession(sharedSession))
                 throw new InvalidOperationException("Exit did not distinguish abandoned from shared or unknown sessions.");
         }
         finally { if (!child.HasExited) child.Kill(); }
+        registry.ForgetSession(firstSession);
+        registry.ForgetSession(secondSession);
+        registry.ForgetSession(sharedSession);
+        if (registry.GetActiveApplicationCount() != 0
+            || Volatile.Read(ref clientCountNotifications) < 4)
+            throw new InvalidOperationException("The client count was not updated after the last COM session ended.");
         CheckProfileUpdateCleanupRace(identity);
         Console.WriteLine("OmniRig per-process caller registry checks passed.");
     }

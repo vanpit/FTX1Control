@@ -223,9 +223,18 @@ public partial class App : Application
             SystemTrayController? systemTray = null;
             if (System.OperatingSystem.IsWindows() && !guiProbe)
             {
-                systemTray = new SystemTrayController(this, window.RestoreFromSystemTray);
-                encoderOsd = new EncoderOsdService(viewModel);
-                window.Closed += (_, _) => encoderOsd.Dispose();
+                var osdService = new EncoderOsdService(viewModel);
+                encoderOsd = osdService;
+                try
+                {
+                    systemTray = new SystemTrayController(this, window, viewModel, osdService);
+                }
+                catch
+                {
+                    osdService.Dispose();
+                    throw;
+                }
+                window.Closed += (_, _) => osdService.Dispose();
             }
             if (wasEmbedding)
                 window.Closed += (_, _) =>

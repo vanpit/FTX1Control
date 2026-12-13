@@ -195,6 +195,7 @@ internal sealed class SdrSpectrumService : IDisposable
             StateChanged?.Invoke();
             return;
         }
+        LastError = string.Empty;
         _receiverCancellation?.Cancel();
         _receiverCancellation?.Dispose();
         _receiverCancellation = CancellationTokenSource.CreateLinkedTokenSource(_disposeCancellation.Token);

@@ -14,6 +14,15 @@ using FTX1Control.Views;
 
 namespace FTX1Control.Services;
 
+internal readonly record struct SdrDataStatus(
+    bool IsEnabled,
+    bool IsListening,
+    bool HasCurrentData,
+    bool HasReceivedData,
+    long DataAgeMilliseconds,
+    long TimeWithoutDataMilliseconds,
+    string Error);
+
 internal sealed class EncoderOsdService : IDisposable
 {
     private static readonly TimeSpan RfCoverageDebounce = TimeSpan.FromMilliseconds(200);
@@ -80,6 +89,8 @@ internal sealed class EncoderOsdService : IDisposable
     private bool _cursorPausedIdleTimer;
     private long _lastAppliedSsbAcquisitionRevision;
     private bool _disposed;
+
+    internal event Action? SdrStatusChanged;
 
     public EncoderOsdService(MainViewModel model)
     {
@@ -1397,6 +1408,8 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void OnSdrStateChanged()
     {
+        if (_disposed) return;
+        SdrStatusChanged?.Invoke();
         EnqueueRfPresentation();
         var hasCurrentFrame = _sdr.TryGetCurrentPresentation(out var frame, out _, out var receivedTimestamp);
         lock (_pendingHdmiWaterfallGate)
@@ -1410,6 +1423,14 @@ internal sealed class EncoderOsdService : IDisposable
             _hdmiWaterfallDispatchPending = true;
         }
         Dispatcher.UIThread.Post(FlushPendingHdmiWaterfallFrame);
+    }
+
+    internal SdrDataStatus GetSdrDataStatus()
+    {
+        var hasCurrentData = _sdr.HasCurrentValidData(out var dataAgeMilliseconds);
+        return new(_model.SdrSpectrumEnabled, _sdr.IsListening, hasCurrentData,
+            dataAgeMilliseconds != long.MaxValue, dataAgeMilliseconds,
+            (long)_sdr.GetTimeWithoutValidData().TotalMilliseconds, _sdr.LastError);
     }
 
     private void FlushPendingHdmiWaterfallFrame()

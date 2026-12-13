@@ -37,6 +37,7 @@ internal sealed class RadioSession
         _ptt = new OmniRigCatPttController(Commands, cat,
             new OmniRigRadioState(state, cat).GetSnapshot, getPttWatchdogSeconds ?? (() => 120));
         if (clientProfiles is not null)
+        {
             _clientRegistry = new OmniRigClientRegistry(clientProfiles, id =>
             {
                 _arbiter?.ReleaseCallerReservations(id);
@@ -44,12 +45,15 @@ internal sealed class RadioSession
                 cat.Diagnostics.Record("omnirig.client.released", source: $"caller={id:N}",
                     reason: "Client process, session, or profile lifetime ended.");
             });
+            _clientRegistry.ActiveClientsChanged += OnOmniRigActiveClientsChanged;
+        }
     }
 
     internal CatOperationScheduler Scheduler { get; }
     internal RadioCommandService Commands { get; }
     internal RadioStateConfirmation Confirmations { get; }
     internal bool IsCatPttActive => _ptt.IsActive;
+    internal event Action? OmniRigActiveClientsChanged;
 
     internal void SetConnected(bool connected) => _events.SetConnected(connected, _cat.IsPortOpen);
 
@@ -170,6 +174,8 @@ internal sealed class RadioSession
         _cat.FrequencyWriteStarting -= Commands.NoteFrequencyWrite;
         _cat.FrequencyWriteFailed -= Commands.NoteFrequencyWriteFailed;
         _cat.FrequenciesInvalidated -= Commands.InvalidateFrequencies;
+        if (_clientRegistry is not null)
+            _clientRegistry.ActiveClientsChanged -= OnOmniRigActiveClientsChanged;
         _clientRegistry?.Dispose();
         _ptt.Dispose();
         Cancel();
@@ -177,7 +183,10 @@ internal sealed class RadioSession
     }
 
     internal OmniRigActiveClient[] GetOmniRigClients() => _clientRegistry?.Snapshot() ?? Array.Empty<OmniRigActiveClient>();
+    internal int GetOmniRigActiveApplicationCount() => _clientRegistry?.GetActiveApplicationCount() ?? 0;
     internal OmniRigUnknownClient[] GetOmniRigUnknownClients() => _clientRegistry?.UnknownSnapshot() ?? Array.Empty<OmniRigUnknownClient>();
+
+    private void OnOmniRigActiveClientsChanged() => OmniRigActiveClientsChanged?.Invoke();
 
     internal (Guid Owner, string Resource, bool Running)[] GetOmniRigReservations() =>
         _arbiter?.GetCallerReservations() ?? Array.Empty<(Guid, string, bool)>();

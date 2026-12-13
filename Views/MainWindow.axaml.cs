@@ -50,7 +50,8 @@ public partial class MainWindow : Window
     private bool _isWindowClosed;
     internal Action? ShutdownStarting { get; set; }
     internal bool IsolatedProbe { get; set; }
-    private bool _apiShutdownStarted;
+    private bool _shutdownStarted;
+    private bool _shutdownCompleted;
     private SettingsWindow? _settingsWindow;
 
     public MainWindow() : this(MainViewModel.IsGlobalKeyPressed)
@@ -116,40 +117,7 @@ public partial class MainWindow : Window
             }
         };
         Closing += (_, _) => { if (!IsolatedProbe) SaveWindowPosition(); };
-        Closing += async (_, e) =>
-        {
-            if (_apiShutdownStarted)
-            {
-                return;
-            }
-
-            e.Cancel = true;
-            try
-            {
-                ShutdownStarting?.Invoke();
-            }
-            catch (Exception exception)
-            {
-                Trace.TraceError($"Unable to stop the OmniRig host: {exception}");
-                if (DataContext is MainViewModel failedViewModel)
-                    failedViewModel.ReportOmniRigHostError(exception.Message);
-                return;
-            }
-            _apiShutdownStarted = true;
-            if (DataContext is MainViewModel viewModel)
-            {
-                try
-                {
-                    await viewModel.DisposeAsync();
-                }
-                catch (Exception exception)
-                {
-                    Trace.TraceError($"Unable to shut down the application services cleanly: {exception}");
-                }
-            }
-
-            Close();
-        };
+        Closing += OnClosing;
         Closed += (_, _) =>
         {
             EncoderKeyboardStateTracker.Detach(this);
@@ -195,6 +163,54 @@ public partial class MainWindow : Window
         Activate();
     }
 
+    internal void RequestExitFromSystemTray() => Close();
+
+    private async void OnClosing(object? sender, CancelEventArgs e)
+    {
+        if (_shutdownCompleted)
+            return;
+
+        e.Cancel = true;
+        if (_shutdownStarted)
+            return;
+
+        _shutdownStarted = true;
+        try
+        {
+            try
+            {
+                ShutdownStarting?.Invoke();
+            }
+            catch (Exception exception)
+            {
+                Trace.TraceError($"Unable to stop the OmniRig host: {exception}");
+                if (DataContext is MainViewModel failedViewModel)
+                    failedViewModel.ReportOmniRigHostError(exception.Message);
+                return;
+            }
+
+            if (DataContext is MainViewModel viewModel)
+            {
+                try
+                {
+                    await viewModel.DisposeAsync();
+                }
+                catch (Exception exception)
+                {
+                    Trace.TraceError($"Unable to shut down the application services cleanly: {exception}");
+                }
+            }
+
+            _shutdownCompleted = true;
+            Close();
+        }
+        finally
+        {
+            if (!_shutdownCompleted)
+                _shutdownStarted = false;
+        }
+    }
+
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
@@ -213,6 +229,12 @@ public partial class MainWindow : Window
 
     private void OnSettingsButtonClick(object? sender, RoutedEventArgs e)
     {
+        ShowSettingsFromSystemTray();
+    }
+
+    internal void ShowSettingsFromSystemTray()
+    {
+        RestoreFromSystemTray();
         if (_settingsWindow is { IsVisible: true })
         {
             _settingsWindow.Activate();

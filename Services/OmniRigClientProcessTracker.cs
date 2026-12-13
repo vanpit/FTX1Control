@@ -110,12 +110,16 @@ internal sealed class OmniRigClientProcessTracker : IDisposable
                 && entry.Identity == identity && !entry.Process.HasExited;
     }
 
-    internal void ForgetSession(Guid session)
+    internal bool ForgetSession(Guid session)
     {
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            foreach (var entry in _processes.Values) entry.Sessions.Remove(session);
+            var lastSessionRemoved = false;
+            foreach (var entry in _processes.Values)
+                if (entry.Sessions.Remove(session) && entry.Sessions.Count == 0)
+                    lastSessionRemoved = true;
+            return lastSessionRemoved;
         }
     }
 

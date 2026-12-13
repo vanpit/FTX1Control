@@ -47,6 +47,7 @@ internal sealed class OmniRigClientRegistry : IDisposable
     }
 
     internal OmniRigClientProcessTracker Tracker => _tracker;
+    internal event Action? ActiveClientsChanged;
 
     internal OmniRigClientCall Capture(Guid session, int? rig)
     {
@@ -56,6 +57,8 @@ internal sealed class OmniRigClientRegistry : IDisposable
 
     internal OmniRigClientCall Capture(OmniRigClientProcessIdentity? identity, Guid session, int? rig)
     {
+        OmniRigClientCall call;
+        var clientAdded = false;
         lock (_sync)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -74,11 +77,17 @@ internal sealed class OmniRigClientRegistry : IDisposable
             {
                 entry = new(Guid.NewGuid(), new CancellationTokenSource());
                 _entries.Add(identity, entry);
+                clientAdded = true;
             }
             var profile = _profiles.Resolve(identity.ExecutablePath);
-            return new(identity, profile, new(entry.Id, profile.Priority, entry.Lifetime.Token));
+            call = new(identity, profile, new(entry.Id, profile.Priority, entry.Lifetime.Token));
         }
+        if (clientAdded)
+            NotifyActiveClientsChanged();
+        return call;
     }
+
+    internal int GetActiveApplicationCount() => Snapshot().Length;
 
     internal void UpdateProfiles(OmniRigClientProfiles profiles)
     {
@@ -118,6 +127,7 @@ internal sealed class OmniRigClientRegistry : IDisposable
     internal void ForgetSession(Guid session)
     {
         Guid? unknownCaller = null;
+        var applicationClientRemoved = false;
         lock (_sync)
         {
             if (!_disposed)
@@ -127,7 +137,7 @@ internal sealed class OmniRigClientRegistry : IDisposable
                     unknownCaller = unknown.CallerId;
                     _activeReleases++;
                 }
-                _tracker.ForgetSession(session);
+                applicationClientRemoved = _tracker.ForgetSession(session);
                 _sessionProcesses.Remove(session);
             }
         }
@@ -138,6 +148,8 @@ internal sealed class OmniRigClientRegistry : IDisposable
                 catch (Exception exception) { Trace.TraceError($"Unknown OmniRig client cleanup failed: {exception}"); }
                 finally { FinishRelease(); }
             });
+        if (applicationClientRemoved)
+            NotifyActiveClientsChanged();
     }
 
     internal OmniRigActiveClient[] Snapshot()
@@ -200,7 +212,14 @@ internal sealed class OmniRigClientRegistry : IDisposable
                 }
             }
             FinishRelease();
+            NotifyActiveClientsChanged();
         }
+    }
+
+    private void NotifyActiveClientsChanged()
+    {
+        try { ActiveClientsChanged?.Invoke(); }
+        catch (Exception exception) { Trace.TraceError($"OmniRig active-client observer failed: {exception}"); }
     }
 
     private void Release(Entry entry)
