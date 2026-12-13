@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using FTX1Control.Models;
 
@@ -9,6 +10,9 @@ internal sealed class RadioSession
     private readonly RadioTuningState _state;
     private readonly CatSerialConnection _cat;
     private readonly OmniRigStateEvents _events;
+    private readonly OmniRigCommandArbiter? _arbiter;
+    private readonly object _clientSync = new();
+    private readonly Dictionary<Guid, (WeakReference<OmniRigClientSession> Session, OmniRigCommandArbiter Arbiter)> _clients = new();
 
     internal RadioSession(RadioTuningState state, CatSerialConnection cat, SemaphoreSlim gate,
         Action<TimeoutException, CancellationTokenSource> handleTimeout,
@@ -16,6 +20,7 @@ internal sealed class RadioSession
     {
         _state = state;
         _cat = cat;
+        _arbiter = arbiter;
         _events = new OmniRigStateEvents(state, cat);
         Scheduler = new CatOperationScheduler(gate, cat.Diagnostics, handleTimeout);
         Commands = new RadioCommandService(Scheduler, arbiter, serverEnabled, cat.Diagnostics);
@@ -68,16 +73,55 @@ internal sealed class RadioSession
         Commands.EndConnection();
     }
 
-    internal IOmniRigRadioBridge CreateOmniRigBridge() =>
+    internal IOmniRigRadioBridge CreateOmniRigBridge() => CreateOmniRigBridgeForSession(null);
+
+    private IOmniRigRadioBridge CreateOmniRigBridgeForSession(OmniRigClientSession? session) =>
         new OmniRigRadioBridge(Commands, _cat, new OmniRigRadioState(_state, _cat).GetSnapshot,
             (connection, revision) => _state.SnapshotForConnection(connection) is
-                { ConfirmedIsTransmitting: false } snapshot && snapshot.TransmitRevision == revision);
+                { ConfirmedIsTransmitting: false } snapshot && snapshot.TransmitRevision == revision, session);
 
     internal OmniRigComServer CreateOmniRigServer(OmniRigCommandArbiter arbiter,
         OmniRigRigProfile rig1Profile, OmniRigRigProfile rig2Profile)
     {
-        var server = new OmniRigComServer(arbiter, CreateOmniRigBridge(), rig1Profile, rig2Profile);
+        var client = new OmniRigClientSession();
+        var server = new OmniRigComServer(arbiter, CreateOmniRigBridgeForSession(client),
+            rig1Profile, rig2Profile, client,
+            () => ReferenceEquals(_arbiter, arbiter) && Commands.ArbitrationActive);
         _events.Subscribe(server, rig1Profile, rig2Profile);
+        lock (_clientSync)
+        {
+            PruneClients();
+            _clients.Add(client.Id, (new WeakReference<OmniRigClientSession>(client), arbiter));
+        }
         return server;
+    }
+
+    internal Guid[] GetOmniRigSessions()
+    {
+        lock (_clientSync)
+        {
+            PruneClients();
+            return new List<Guid>(_clients.Keys).ToArray();
+        }
+    }
+
+    internal bool TrySetOmniRigSessionPriority(Guid id, int? priority)
+    {
+        lock (_clientSync)
+        {
+            PruneClients();
+            if (!_clients.TryGetValue(id, out var item) || !ReferenceEquals(_arbiter, item.Arbiter)
+                || !item.Session.TryGetTarget(out var session))
+                return false;
+            item.Arbiter.SetSessionPriority(session, priority);
+            return true;
+        }
+    }
+
+    private void PruneClients()
+    {
+        foreach (var item in new List<KeyValuePair<Guid, (WeakReference<OmniRigClientSession> Session,
+                     OmniRigCommandArbiter Arbiter)>>(_clients))
+            if (!item.Value.Session.TryGetTarget(out _)) _clients.Remove(item.Key);
     }
 }

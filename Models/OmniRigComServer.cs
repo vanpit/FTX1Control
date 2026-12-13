@@ -30,11 +30,25 @@ public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer, ICu
         IOmniRigRadioBridge? bridge,
         OmniRigRigProfile rig1Profile,
         OmniRigRigProfile rig2Profile)
+        : this(arbiter, bridge, rig1Profile, rig2Profile, new OmniRigClientSession(), null)
     {
-        _rig1 = new OmniRigComRig(1, arbiter, bridge, rig1Profile);
-        _rig2 = new OmniRigComRig(2, arbiter, bridge, rig2Profile);
+    }
+
+    internal OmniRigComServer(
+        OmniRigCommandArbiter arbiter,
+        IOmniRigRadioBridge? bridge,
+        OmniRigRigProfile rig1Profile,
+        OmniRigRigProfile rig2Profile,
+        OmniRigClientSession session,
+        Func<bool>? hasActiveArbitration)
+    {
+        Session = session ?? throw new ArgumentNullException(nameof(session));
+        _rig1 = new OmniRigComRig(1, arbiter, bridge, rig1Profile, hasActiveArbitration);
+        _rig2 = new OmniRigComRig(2, arbiter, bridge, rig2Profile, hasActiveArbitration);
         _events = new OmniRigEventConnectionPoint(this);
     }
+
+    internal OmniRigClientSession Session { get; }
 
     public int InterfaceVersion => 0x0101;
     public int SoftwareVersion => 1;
@@ -98,6 +112,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
     private readonly OmniRigCommandArbiter _arbiter;
     private readonly IOmniRigRadioBridge? _bridge;
     private readonly OmniRigRigProfile _profile;
+    private readonly Func<bool>? _hasActiveArbitration;
     private readonly OmniRigComPortBits _portBits = new();
     private OmniRigTypeInfoDispatch? _typeInfoDispatch;
     private static readonly OmniRigRadioSnapshot NotConfigured = new(
@@ -115,6 +130,16 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         OmniRigCommandArbiter arbiter,
         IOmniRigRadioBridge? bridge,
         OmniRigRigProfile profile)
+        : this(rigNumber, arbiter, bridge, profile, null)
+    {
+    }
+
+    internal OmniRigComRig(
+        int rigNumber,
+        OmniRigCommandArbiter arbiter,
+        IOmniRigRadioBridge? bridge,
+        OmniRigRigProfile profile,
+        Func<bool>? hasActiveArbitration)
     {
         _rigNumber = rigNumber;
         _source = rigNumber switch
@@ -126,6 +151,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
         _arbiter = arbiter;
         _bridge = bridge;
         _profile = profile;
+        _hasActiveArbitration = hasActiveArbitration;
     }
 
     internal void EnableTypeInformationForTesting(string libraryPath)
@@ -411,7 +437,8 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
             Trace.TraceWarning("The selected OmniRig receiver profile does not permit this command.");
             return false;
         }
-        if (_arbiter.ArbitrationEnabled && _arbiter.Mode == OmniRigServerMode.Enhanced)
+        if (_arbiter.ArbitrationEnabled && _arbiter.Mode == OmniRigServerMode.Enhanced
+            && !(_hasActiveArbitration?.Invoke() ?? false))
             throw new COMException($"Rig {_rigNumber} cannot execute commands until arbitration is fully integrated.",
                 unchecked((int)0x80004001));
         return true;

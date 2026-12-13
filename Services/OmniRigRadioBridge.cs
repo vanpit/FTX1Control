@@ -11,7 +11,8 @@ internal sealed class OmniRigRadioBridge(
     RadioCommandService commands,
     CatSerialConnection cat,
     Func<OmniRigRadioSnapshot> getSnapshot,
-    Func<CancellationTokenSource, long, bool>? isConfirmedReceiving = null) : IOmniRigRadioBridge
+    Func<CancellationTokenSource, long, bool>? isConfirmedReceiving = null,
+    OmniRigClientSession? session = null) : IOmniRigRadioBridge
 {
     private static readonly TimeSpan MaximumQueueAge = TimeSpan.FromMilliseconds(750);
 
@@ -23,7 +24,7 @@ internal sealed class OmniRigRadioBridge(
         if (!ValidFrequency(vfo, frequencyHz))
             return false;
         if (!commands.TryReserveFrequency(vfo, frequencyHz, null, source.ToString(), out var ticket, out _,
-                includeRouting: requireSameRouting))
+                includeRouting: requireSameRouting, session: session))
             return false;
         var succeeded = false;
         try
@@ -65,7 +66,7 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
 
-        if (!commands.TryReserveMode(vfo, code, source.ToString(), out var ticket))
+        if (!commands.TryReserveMode(vfo, code, source.ToString(), out var ticket, session))
             return false;
         var succeeded = false;
         try
@@ -98,7 +99,7 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
         if (!commands.TryReserveFrequencySequence(vfo, frequencyHz, null, 0,
-                "simplex", source.ToString(), out var ticket))
+                "simplex", source.ToString(), out var ticket, session))
             return false;
         var connection = commands.Connection;
         var succeeded = false;
@@ -130,7 +131,7 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
         if (!commands.TryReserveFrequencySequence(rxVfo, rxFrequencyHz, txVfo, txFrequencyHz,
-                "split", source.ToString(), out var ticket))
+                "split", source.ToString(), out var ticket, session))
             return false;
         var connection = commands.Connection;
         var succeeded = false;
@@ -239,7 +240,7 @@ internal sealed class OmniRigRadioBridge(
     private bool ExecuteRouting(OmniRigCommandSource source, string reservationOperation,
         Func<bool> action, string operation)
     {
-        if (!commands.TryReserveRouting(source.ToString(), reservationOperation, out var ticket, out _))
+        if (!commands.TryReserveRouting(source.ToString(), reservationOperation, out var ticket, out _, session))
             return false;
         var succeeded = false;
         try
@@ -292,7 +293,8 @@ internal sealed class OmniRigRadioBridge(
             var result = Task.Run(() => commands.RunAsync(
                 () => Task.FromResult(cat.RunSynchronized(() =>
                     IsFresh() && commands.TryStartFrequency(ticket) && action())),
-                CancellationToken.None, IsFresh, $"OmniRig.{rig}.{operation}")).GetAwaiter().GetResult();
+                CancellationToken.None, IsFresh,
+                $"OmniRig.{OmniRigClientSession.Describe(rig, session)}.{operation}")).GetAwaiter().GetResult();
             if (!result)
                 Trace.TraceWarning($"OmniRig {operation} was rejected or not confirmed.");
             return result;

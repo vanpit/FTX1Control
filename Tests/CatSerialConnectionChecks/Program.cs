@@ -7,6 +7,7 @@ using System.IO.Ports;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Security.Cryptography;
 using System.Text;
@@ -27,10 +28,121 @@ static byte[][] NonAlertWrites(SerialPort port)
     return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
 }
 
+[System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+static (Guid Id, WeakReference Session) CreateSessionPolicyProbe(RadioSession radio, OmniRigCommandArbiter arbiter)
+{
+    var parent = radio.CreateOmniRigServer(arbiter, OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+    Assert(radio.TrySetOmniRigSessionPriority(parent.Session.Id, 99), "Could not set the active session priority.");
+    Assert(arbiter.TryReserveFrequency(1, 7_150_000, null, "Rig1", out var ticket, out _, session: parent.Session)
+        && ticket is not null && arbiter.TryStart(ticket, out _), "Could not start the session-policy probe.");
+    arbiter.Complete(ticket!, true);
+    return (parent.Session.Id, new WeakReference(parent.Session));
+}
+
 if (args.Contains("--isolated-cat-com-host"))
 {
     if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("The COM host requires Windows.");
     Environment.ExitCode = IsolatedCatComHost.Run();
+    return;
+}
+
+if (args.Contains("--omnirig-session-arbitration-only"))
+{
+    using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
+    using var cat = new CatSerialConnection(diagnostics);
+    using var gate = new SemaphoreSlim(1, 1);
+    var arbiter = new OmniRigCommandArbiter { ArbitrationEnabled = true, Mode = OmniRigServerMode.Enhanced };
+    var state = new RadioTuningState();
+    var enabled = true;
+    var radio = new RadioSession(state, cat, gate, (_, _) => { }, arbiter, () => enabled);
+    radio.Begin();
+    try
+    {
+        cat.Connect("COM1", 4800);
+        var port = SerialPort.Last;
+        radio.SetConnected(true);
+        await port.Inject("RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;");
+        var first = radio.CreateOmniRigServer(arbiter, OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+        var second = radio.CreateOmniRigServer(arbiter, OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+        Assert(first.Session.Id != Guid.Empty && second.Session.Id != Guid.Empty && first.Session.Id != second.Session.Id,
+            "Separate parents did not receive distinct session identities.");
+        var bridgeField = typeof(OmniRigComRig).GetField("_bridge",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var firstBridge = (IOmniRigRadioBridge)bridgeField.GetValue(first.Rig1)!;
+        Assert(ReferenceEquals(firstBridge, bridgeField.GetValue(first.Rig2)),
+            "Both rigs of one parent do not share its session bridge.");
+        Assert(radio.GetOmniRigSessions().Contains(first.Session.Id)
+            && radio.TrySetOmniRigSessionPriority(second.Session.Id, 60),
+            "The active parent was not available for session-priority configuration.");
+        Assert(first.Session.Priority is null && second.Session.Priority == 60,
+            "A session priority changed a different parent.");
+        static bool SetFrequency(IRigX rig, int frequency)
+        {
+            try { rig.FreqA = frequency; return true; }
+            catch (COMException) { return false; }
+        }
+        enabled = false;
+        var noArbitrationWrites = port.Writes.Length;
+        Assert(!SetFrequency(first.Rig1, 14_140_000)
+            && !radio.Commands.TryReserveFrequency(0, 14_140_000, null, "Rig1", out _, out _,
+                session: first.Session)
+            && port.Writes.Length == noArbitrationWrites,
+            "An enhanced COM command bypassed inactive arbitration.");
+        enabled = true;
+        var foreignArbiter = new OmniRigCommandArbiter
+            { ArbitrationEnabled = true, Mode = OmniRigServerMode.Enhanced };
+        var foreign = radio.CreateOmniRigServer(foreignArbiter, OmniRigRigProfile.FullTransceiver,
+            OmniRigRigProfile.FullTransceiver);
+        Assert(!radio.TrySetOmniRigSessionPriority(foreign.Session.Id, 90)
+            && !SetFrequency(foreign.Rig1, 14_140_000) && port.Writes.Length == noArbitrationWrites,
+            "A parent with a different arbiter bypassed arbitration or changed its session priority.");
+        arbiter.ArbitrationEnabled = false;
+        Assert(SetFrequency(first.Rig1, 14_130_000) && port.Writes.Length > noArbitrationWrites,
+            "Disabling arbitration changed compatibility-mode writes.");
+        arbiter.ArbitrationEnabled = true;
+        await gate.WaitAsync();
+        var before = port.Writes.Length;
+        try
+        {
+            var lower = Task.Run(() => SetFrequency(first.Rig1, 14_150_000));
+            Assert(SpinWait.SpinUntil(() => radio.Scheduler.WaiterCount == 1, TimeSpan.FromSeconds(5)),
+                "The first session did not queue its command.");
+            var higher = Task.Run(() => SetFrequency(second.Rig1, 14_160_000));
+            Assert(SpinWait.SpinUntil(() => radio.Scheduler.WaiterCount == 2, TimeSpan.FromSeconds(5)),
+                "The higher priority session did not queue its command.");
+            Assert(!await Task.Run(() => SetFrequency(first.Rig1, 14_170_000)),
+                "A lower-priority session preempted the other parent of the same rig.");
+            gate.Release();
+            Assert(!await lower && await higher
+                && port.Writes.Skip(before).SequenceEqual(new[] { "FA014160000;" }),
+                "The higher-priority parent did not exclusively control the VFO.");
+        }
+        finally { if (gate.CurrentCount == 0) gate.Release(); }
+        Assert(diagnostics.GetRecentEvents().Any(item => item.Source is string source
+            && source.Contains(second.Session.Id.ToString("N"), StringComparison.Ordinal)),
+            "The session identity was missing from command diagnostics.");
+        Assert(radio.TrySetOmniRigSessionPriority(second.Session.Id, null), "Could not clear the session priority.");
+        var third = radio.CreateOmniRigServer(arbiter, OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+        Assert(second.Session.Priority is null && third.Session.Priority is null && third.Session.Id != second.Session.Id,
+            "A session policy persisted into a different parent.");
+        var abandoned = CreateSessionPolicyProbe(radio, arbiter);
+        for (var i = 0; i < 5 && abandoned.Session.IsAlive; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+        }
+        Assert(!abandoned.Session.IsAlive && !radio.GetOmniRigSessions().Contains(abandoned.Id)
+            && !radio.TrySetOmniRigSessionPriority(abandoned.Id, 50),
+            "The session priority policy retained an abandoned parent session.");
+        Console.WriteLine("OmniRig session identity and priority arbitration checks passed.");
+    }
+    finally
+    {
+        radio.Cancel();
+        radio.End();
+        radio.SetConnected(false);
+    }
     return;
 }
 

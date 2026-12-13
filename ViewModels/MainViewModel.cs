@@ -1589,6 +1589,11 @@ public partial class MainViewModel : ViewModelBase
         _radioSession.CreateOmniRigServer(_omniRigCommandArbiter,
             _omniRigSettings.Rig1Profile, _omniRigSettings.Rig2Profile);
 
+    internal Guid[] GetOmniRigSessions() => _radioSession.GetOmniRigSessions();
+
+    internal bool TrySetOmniRigSessionPriority(Guid id, int? priority) =>
+        _radioSession.TrySetOmniRigSessionPriority(id, priority);
+
     internal MainViewModel(CatLogSettingsStore catLogSettingsStore)
         : this(catLogSettingsStore, HfPowerWarningSettingsStore.CreateDefault())
     {

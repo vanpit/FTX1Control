@@ -29,6 +29,16 @@ public enum OmniRigCommandSource
     Rig2
 }
 
+internal sealed class OmniRigClientSession
+{
+    internal Guid Id { get; } = Guid.NewGuid();
+    internal int? Priority { get; set; }
+    internal static string Describe(string source, OmniRigClientSession? session) =>
+        Describe(source, session?.Id);
+    internal static string Describe(string source, Guid? id) =>
+        id is null ? source : $"{source}:{id:N}";
+}
+
 public interface IOmniRigRadioBridge
 {
     OmniRigRadioSnapshot GetSnapshot();
@@ -63,7 +73,7 @@ public sealed class OmniRigCommandArbiter
     internal readonly record struct ResourceTarget(RadioResource Resource, int? Value = null);
 
     internal sealed record FrequencyReservation(ResourceTarget[] Targets,
-        string Operation, string Source, int Priority, long SubmittedAt)
+        string Operation, string Source, Guid? SessionId, int Priority, long SubmittedAt)
     {
         internal bool Running { get; set; }
         internal bool Completed { get; set; }
@@ -82,12 +92,25 @@ public sealed class OmniRigCommandArbiter
         }
     }
 
+    internal void SetSessionPriority(OmniRigClientSession session, int? priority)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        lock (_sync)
+        {
+            if (session.Priority == priority) return;
+            session.Priority = priority;
+            ClearFrequencyReservationsLocked();
+        }
+    }
+
     internal bool TryReserveFrequency(int vfo, int frequencyHz, char? mode, string source,
-        out FrequencyReservation? ticket, out string reason, bool includeRouting = false) =>
-        TryReserveFrequencies(new(vfo, frequencyHz, mode), null, "frequency", source, out ticket, out reason, includeRouting);
+        out FrequencyReservation? ticket, out string reason, bool includeRouting = false,
+        OmniRigClientSession? session = null) =>
+        TryReserveFrequencies(new(vfo, frequencyHz, mode), null, "frequency", source, out ticket, out reason, includeRouting, session);
 
     internal bool TryReserveFrequencies(FrequencyTarget first, FrequencyTarget? second, string operation,
-        string source, out FrequencyReservation? ticket, out string reason, bool includeRouting = false)
+        string source, out FrequencyReservation? ticket, out string reason, bool includeRouting = false,
+        OmniRigClientSession? session = null)
     {
         if (second is { } other && first.Vfo == other.Vfo)
             throw new ArgumentException("Frequency resources must be distinct.", nameof(second));
@@ -100,11 +123,11 @@ public sealed class OmniRigCommandArbiter
         Add(first);
         if (second is { } target) Add(target);
         if (includeRouting) targets.Add(new(RadioResource.Routing));
-        return TryReserveResources(targets, operation, source, out ticket, out reason);
+        return TryReserveResources(targets, operation, source, out ticket, out reason, session);
     }
 
     internal bool TryReserveResources(IReadOnlyList<ResourceTarget> targets, string operation,
-        string source, out FrequencyReservation? ticket, out string reason)
+        string source, out FrequencyReservation? ticket, out string reason, OmniRigClientSession? session = null)
     {
         lock (_sync)
         {
@@ -124,6 +147,12 @@ public sealed class OmniRigCommandArbiter
                 "SsbDetector" => 10,
                 _ => throw new ArgumentOutOfRangeException(nameof(source))
             };
+            if (session is not null)
+            {
+                if (source is not ("Rig1" or "Rig2"))
+                    throw new ArgumentException("Only OmniRig rig sources can have a COM session.", nameof(source));
+                priority = session.Priority ?? priority;
+            }
             if (targets.Count == 0 || targets.Select(target => target.Resource).Distinct().Count() != targets.Count)
                 throw new ArgumentException("Resources must be nonempty and distinct.", nameof(targets));
             var replaced = new List<FrequencyReservation>();
@@ -133,7 +162,7 @@ public sealed class OmniRigCommandArbiter
                 if (current.Running)
                 {
                     ticket = null;
-                    reason = $"conflict with running {current.Source}";
+                    reason = $"conflict with running {OmniRigClientSession.Describe(current.Source, current.SessionId)}";
                     return false;
                 }
                 if (Stopwatch.GetElapsedTime(current.Completed ? current.CompletedAt : current.SubmittedAt)
@@ -142,13 +171,14 @@ public sealed class OmniRigCommandArbiter
                     RemoveFrequencyReservationLocked(current);
                     continue;
                 }
-                if (current.Source != source && current.Priority > priority)
+                var sameSource = current.Source == source && current.SessionId == session?.Id;
+                if (!sameSource && current.Priority > priority)
                 {
                     ticket = null;
-                    reason = $"conflict with {current.Source} priority {current.Priority}";
+                    reason = $"conflict with {OmniRigClientSession.Describe(current.Source, current.SessionId)} priority {current.Priority}";
                     return false;
                 }
-                if (!current.Completed && current.Source == source && current.Operation == operation
+                if (!current.Completed && sameSource && current.Operation == operation
                     && current.Targets.SequenceEqual(targets))
                 {
                     ticket = null;
@@ -158,7 +188,7 @@ public sealed class OmniRigCommandArbiter
                 if (!replaced.Exists(item => ReferenceEquals(item, current))) replaced.Add(current);
             }
             foreach (var current in replaced) RemoveFrequencyReservationLocked(current);
-            ticket = new(targets.ToArray(), operation, source, priority, Stopwatch.GetTimestamp());
+            ticket = new(targets.ToArray(), operation, source, session?.Id, priority, Stopwatch.GetTimestamp());
             foreach (var requested in targets) _frequencies[requested.Resource] = ticket;
             reason = "";
             return true;

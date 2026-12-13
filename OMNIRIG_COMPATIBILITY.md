@@ -237,8 +237,10 @@ the defaults are 30 and 20. Local priorities remain hard-coded. Stream Deck
 uses the same LocalApi source and is not identified separately. Other
 resources and complete TX protection are not covered. A sent COM frequency
 command is not thereby CAT-confirmed. The
-application still prevents enabling its server, and enhanced COM commands
-remain blocked; these tests do not establish production arbitration.
+application still prevents enabling its server. The bound `RadioSession` bridge
+can now accept enhanced COM commands when its own arbiter is active; standalone
+or mismatched bridges still reject them. In-process simulated CAT tests cover
+same-rig session conflicts and priority, not production COM arbitration.
 The experimental reservations also distinguish each VFO's frequency and mode
 from routing. A pinned frequency-and-mode request reserves both resources;
 prototype mode writes reserve mode and routing. LocalApi MAIN/SUB swap reserves
@@ -382,18 +384,27 @@ establish that these calls can distinguish processes or identify the origin
 of a command. Rig number, object wrappers, connection-point cookies and caller
 PIDs must not be conflated. Do not assign process names or persistent
 application policies until a trustworthy documented mechanism and its limits
-are tested. The prototype therefore rejects COM commands with `E_NOTIMPL`
-when enhanced client arbitration is enabled, rather than treating a rig number
-as a client identity. A test-only switch verified this rejection and unchanged
-simulated state through x86 and x64 `IDispatch` clients. Compatibility mode
-does not apply that arbitration.
+are tested. Every parent created by `RadioSession` now has a unique session ID,
+shared by its two rigs; it identifies that parent, not a process or security
+identity. A process may create multiple parents, and clients may share one.
+Bound enhanced commands carry both rig and session through the scheduler and
+arbiter. An internal API can set an active parent's individual priority;
+otherwise its rig's configured priority applies. Weak session tracking avoids
+retaining abandoned parents or their priority policy, but collection is not
+an immediate notification of client termination. Completed reservations retain
+only the ID during their existing short lease. There is no user-facing session
+priority interface. In-process simulated CAT tests cover same-rig session
+preemption, conflict rejection, diagnostic IDs and collection. Interprocess
+session arbitration and client termination cleanup remain unverified.
+Standalone prototype objects without the bound arbiter still reject enhanced
+commands with `E_NOTIMPL`; compatibility mode does not apply arbitration.
 The prototype passes the logical RIG1 or RIG2 source through every bridge
 command, including each step of multi-step calls; the shared CAT scheduler
 records labels such as `OmniRig.Rig2.SetFrequency`. In-process checks cover
 both rig sources and confirm the label reaches scheduler diagnostics. These
-labels do not identify a process or session and are not evidence of production
-COM operation. Only the experimental frequency and routing paths described
-above currently use them for arbitration.
+labels now include the parent session ID when available; they do not identify a
+process and are not evidence of production COM operation. Only the
+experimental resources described above currently use them for arbitration.
 
 The separate .NET prototype host also queried the call context synchronously
 inside each client's simulated `FreqA` command. Both calls returned success
