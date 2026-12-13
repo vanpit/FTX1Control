@@ -25,10 +25,11 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            if (desktop.Args is { Length: 3 } args && args[0] == "--omnirig-isolated-test")
+            if (desktop.Args is { Length: 3 } args && (args[0] is "--omnirig-isolated-test" or "--omnirig-cat-probe"))
             {
                 StartIsolatedOmniRigTest(desktop, args[1], args[2],
-                    new Guid("F1DAAF13-692C-4D09-A1BD-89B31C24C4E1"), coordinated: false);
+                    new Guid("F1DAAF13-692C-4D09-A1BD-89B31C24C4E1"), coordinated: false,
+                    simulateCat: args[0] == "--omnirig-cat-probe");
                 base.OnFrameworkInitializationCompleted();
                 return;
             }
@@ -65,7 +66,7 @@ public partial class App : Application
     }
 
     private static void StartIsolatedOmniRigTest(IClassicDesktopStyleApplicationLifetime desktop,
-        string settingsDirectory, string libraryPath, Guid classId, bool coordinated)
+        string settingsDirectory, string libraryPath, Guid classId, bool coordinated, bool simulateCat = false)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         settingsDirectory = Path.GetFullPath(settingsDirectory);
@@ -74,11 +75,13 @@ public partial class App : Application
         libraryPath = Path.GetFullPath(libraryPath);
         if (!File.Exists(libraryPath)) throw new FileNotFoundException("Independent type library not found.", libraryPath);
 
-        var viewModel = MainViewModel.CreateIsolatedComProbe(settingsDirectory);
+        var transport = simulateCat ? new IsolatedCatTransport() : null;
+        var viewModel = MainViewModel.CreateIsolatedComProbe(settingsDirectory, transport);
         OmniRigLocalServer host;
         EventWaitHandle? stop = null;
         try
         {
+            if (transport is not null) viewModel.ConnectIsolatedCatProbe();
             if (coordinated)
             {
                 stop = new EventWaitHandle(false, EventResetMode.ManualReset, $@"Local\FTX1Control-ComProbe-{classId:N}.stop");
@@ -114,7 +117,32 @@ public partial class App : Application
         };
         var shutdown = new Thread(() =>
         {
-            if (stop is null) Console.In.ReadLine();
+            if (transport is not null)
+            {
+                string? command;
+                while ((command = Console.In.ReadLine()) is not null && command != "STOP")
+                {
+                    if (command.StartsWith("FRAME ", StringComparison.Ordinal))
+                    {
+                        transport.Inject(command[6..]);
+                        Console.WriteLine("OK FRAME");
+                    }
+                    else if (command == "WRITES")
+                        Console.WriteLine("WRITES " + string.Join("|", transport.GetWrites()));
+                    else if (command == "DISCONNECT")
+                    {
+                        Dispatcher.UIThread.InvokeAsync(viewModel.DisconnectIsolatedCatProbe).GetAwaiter().GetResult();
+                        Console.WriteLine("OK DISCONNECT");
+                    }
+                    else if (command == "CONNECT")
+                    {
+                        Dispatcher.UIThread.InvokeAsync(viewModel.ConnectIsolatedCatProbe).GetAwaiter().GetResult();
+                        Console.WriteLine("OK CONNECT");
+                    }
+                    else throw new InvalidOperationException("Unexpected simulated CAT probe command.");
+                }
+            }
+            else if (stop is null) Console.In.ReadLine();
             else
             {
                 using (stop) stop.WaitOne();

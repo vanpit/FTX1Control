@@ -30,7 +30,7 @@ sealed class Program
             return;
         }
 
-        if (args.Length != 0 && args[0] == "--omnirig-isolated-test" && args.Length != 3)
+        if (args.Length != 0 && (args[0] is "--omnirig-isolated-test" or "--omnirig-cat-probe") && args.Length != 3)
             throw new ArgumentException("Invalid isolated COM probe arguments.");
         if (args.Length != 0 && args[0] == "--omnirig-activation-probe")
         {
@@ -42,7 +42,7 @@ sealed class Program
             RunCoordinated(args, $"FTX1Control-ComProbe-{classId:N}", args.Length == 5);
             return;
         }
-        if (!OperatingSystem.IsWindows() || args is { Length: 3 } && args[0] == "--omnirig-isolated-test")
+        if (!OperatingSystem.IsWindows() || args is { Length: 3 } && (args[0] is "--omnirig-isolated-test" or "--omnirig-cat-probe"))
         {
             BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
             return;

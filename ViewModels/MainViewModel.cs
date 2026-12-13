@@ -660,7 +660,7 @@ public partial class MainViewModel : ViewModelBase
         return $"{configuration} | {buildTimestamp.ToLocalTime():yyyy-MM-dd HH:mm:ss} | {buildNumber}";
     }
 
-    private readonly CatSerialConnection _cat = new();
+    private readonly CatSerialConnection _cat;
     private readonly Func<int, int, int> _setAndReadFrequency;
     private readonly Func<int, int, char, int> _setAndReadFrequencyAndMode;
     private readonly Action<int, int> _setEncoderFrequency;
@@ -1571,7 +1571,7 @@ public partial class MainViewModel : ViewModelBase
     {
     }
 
-    internal static MainViewModel CreateIsolatedComProbe(string settingsDirectory) =>
+    internal static MainViewModel CreateIsolatedComProbe(string settingsDirectory, ICatSerialTransport? transport = null) =>
         new(new CatLogSettingsStore(Path.Combine(settingsDirectory, "cat-log.json")),
             new HfPowerWarningSettingsStore(Path.Combine(settingsDirectory, "hf-warning.json")),
             new Log4OmSettingsStore(Path.Combine(settingsDirectory, "log4om.json")),
@@ -1583,7 +1583,32 @@ public partial class MainViewModel : ViewModelBase
             new SdrSpectrumSettingsStore(Path.Combine(settingsDirectory, "sdr.json")),
             new ConnectionSettingsStore(Path.Combine(settingsDirectory, "connection.json")), false,
             new AlertSettingsStore(Path.Combine(settingsDirectory, "alerts.json")),
-            new OmniRigSettingsStore(Path.Combine(settingsDirectory, "omnirig.json")), new RadioTuningState());
+            new OmniRigSettingsStore(Path.Combine(settingsDirectory, "omnirig.json")), new RadioTuningState(), transport);
+
+    internal void ConnectIsolatedCatProbe()
+    {
+        _radioSession.Begin();
+        try
+        {
+            _cat.Connect("isolated-simulator", 4800);
+            IsConnected = true;
+        }
+        catch
+        {
+            _radioSession.Cancel();
+            _radioSession.End();
+            _cat.Disconnect("connection attempt failed");
+            throw;
+        }
+    }
+
+    internal void DisconnectIsolatedCatProbe()
+    {
+        _radioSession.Cancel();
+        _radioSession.End();
+        IsConnected = false;
+        _cat.Disconnect("user initiated");
+    }
 
     internal OmniRigComServer CreateOmniRigServer() =>
         _radioSession.CreateOmniRigServer(_omniRigCommandArbiter,
@@ -1687,7 +1712,25 @@ public partial class MainViewModel : ViewModelBase
         SwrAlarmSettingsStore? swrAlarmSettingsStore, SdrSpectrumSettingsStore? sdrSpectrumSettingsStore,
         ConnectionSettingsStore? connectionSettingsStore, bool startEncoderMonitor,
         AlertSettingsStore? alertSettingsStore, OmniRigSettingsStore? omniRigSettingsStore, RadioTuningState radioTuningState)
+        : this(catLogSettingsStore, hfPowerWarningSettingsStore, log4OmSettingsStore, closeAfterPowerOffSettingsStore,
+            callsignSerialSettingsStore, setAndReadFrequency, encoderTuningSettingsStore, setAudioGain,
+            localApiSettingsStore, startLocalApiServer, swrAlarmSettingsStore, sdrSpectrumSettingsStore,
+            connectionSettingsStore, startEncoderMonitor, alertSettingsStore, omniRigSettingsStore, radioTuningState, null)
     {
+    }
+
+    internal MainViewModel(CatLogSettingsStore catLogSettingsStore, HfPowerWarningSettingsStore hfPowerWarningSettingsStore,
+        Log4OmSettingsStore log4OmSettingsStore, CloseAfterPowerOffSettingsStore closeAfterPowerOffSettingsStore,
+        CallsignSerialSettingsStore callsignSerialSettingsStore, Func<int, int, int>? setAndReadFrequency,
+        EncoderTuningSettingsStore encoderTuningSettingsStore, Action<int, int>? setAudioGain,
+        LocalApiSettingsStore localApiSettingsStore, bool startLocalApiServer,
+        SwrAlarmSettingsStore? swrAlarmSettingsStore, SdrSpectrumSettingsStore? sdrSpectrumSettingsStore,
+        ConnectionSettingsStore? connectionSettingsStore, bool startEncoderMonitor,
+        AlertSettingsStore? alertSettingsStore, OmniRigSettingsStore? omniRigSettingsStore, RadioTuningState radioTuningState,
+        ICatSerialTransport? isolatedTransport)
+    {
+        _cat = isolatedTransport is null ? new CatSerialConnection() :
+            new CatSerialConnection(new CatDiagnosticsService(), (_, _) => isolatedTransport);
         _radioTuningState = radioTuningState ?? throw new ArgumentNullException(nameof(radioTuningState));
         AlertSettings = new AlertSettingsViewModel(alertSettingsStore ?? AlertSettingsStore.CreateDefault());
         AlertSettings.PresentationChanged += OnAlertPresentationChanged;
