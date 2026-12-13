@@ -44,6 +44,7 @@ internal sealed class OmniRigStateEvents(RadioTuningState state, CatSerialConnec
     {
         lock (_sync)
         {
+            if (state.SnapshotForConnection(connection) is null) return;
             for (var i = _subscribers.Count - 1; i >= 0; i--)
             {
                 if (!_subscribers[i].Enqueue(connection, before, after))

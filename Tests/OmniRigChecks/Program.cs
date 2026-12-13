@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
+using System.Threading;
 using FTX1Control.Models;
 using FTX1Control.Services;
 
@@ -109,6 +110,7 @@ internal static class Program
         CheckRigCommandSources(snapshot);
         CheckUnidentifiedClientArbitration(snapshot);
         CheckEventConnectionPoint();
+        CheckStaleSessionEvents();
         if (args.Length == 2 && args[0] == "--independent-tlb")
             CheckDispatchLifetime(args[1]);
 
@@ -540,6 +542,72 @@ internal static class Program
         Notify("NotifyVisibleChange");
         Check("Separate parent does not receive targeted callback", otherSink.Events.Count, 0);
         otherPoint.Unadvise(otherCookie);
+    }
+
+    private static void CheckStaleSessionEvents()
+    {
+        using var diagnostics = new CatDiagnosticsService();
+        using var cat = new CatSerialConnection(diagnostics);
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var state = new RadioTuningState();
+        var events = new OmniRigStateEvents(state, cat);
+        var oldConnection = new object();
+        state.BeginRadioConfirmations(oldConnection, null, null, null, null, null, null);
+        var oldBefore = state.Snapshot;
+        state.ConfirmTuningForConnection(oldConnection, 0, 14_000_000, null);
+        var oldAfter = state.Snapshot;
+        state.EndRadioConfirmations(oldConnection);
+        var connection = new object();
+        state.BeginRadioConfirmations(connection, null, null, null, null, null, null);
+        var server = new OmniRigComServer();
+        events.Subscribe(server, OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+        var sink = new BlockingEventSink(entered, release);
+        var eventId = typeof(IOmniRigXEvents).GUID;
+        server.FindConnectionPoint(ref eventId, out var point);
+        point.Advise(sink, out var cookie);
+        try
+        {
+            var before = state.Snapshot;
+            state.ConfirmTuningForConnection(connection, 0, 14_100_000, null);
+            events.Publish(connection, before, state.Snapshot);
+            if (!entered.Wait(TimeSpan.FromSeconds(5)))
+                throw new TimeoutException("The event subscriber did not start.");
+            before = state.Snapshot;
+            state.ConfirmTuningForConnection(connection, 1, 7_100_000, null);
+            events.Publish(connection, before, state.Snapshot);
+            events.Publish(oldConnection, oldBefore, oldAfter);
+            release.Set();
+            Check("Stale session does not discard current pending events",
+                SpinWait.SpinUntil(() => (Volatile.Read(ref sink.Masks) & (int)OmniRigRigParam.FreqB) != 0,
+                    TimeSpan.FromSeconds(5)), true);
+        }
+        finally
+        {
+            release.Set();
+            point.Unadvise(cookie);
+            state.EndRadioConfirmations(connection);
+        }
+    }
+
+    private sealed class BlockingEventSink(ManualResetEventSlim entered, ManualResetEventSlim release) : IOmniRigXEvents
+    {
+        private int _calls;
+        internal int Masks;
+        public void VisibleChange() { }
+        public void RigTypeChange(int rigNumber) { }
+        public void StatusChange(int rigNumber) { }
+        public void CustomReply(int rigNumber, object command, object reply) { }
+        public void ParamsChange(int rigNumber, int parameters)
+        {
+            if (Interlocked.Increment(ref _calls) == 1)
+            {
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(10)))
+                    throw new TimeoutException("The event subscriber was not released.");
+            }
+            if (rigNumber == 1) Interlocked.Or(ref Masks, parameters);
+        }
     }
 
     private sealed class ManagedEventSink : IOmniRigXEvents
