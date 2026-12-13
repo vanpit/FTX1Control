@@ -77,7 +77,7 @@ public partial class App : Application
 
         var transport = simulateCat ? new IsolatedCatTransport() : null;
         var viewModel = MainViewModel.CreateIsolatedComProbe(settingsDirectory, transport);
-        OmniRigLocalServer host;
+        OmniRigApplicationHost host;
         EventWaitHandle? stop = null;
         try
         {
@@ -87,14 +87,7 @@ public partial class App : Application
                 stop = new EventWaitHandle(false, EventResetMode.ManualReset, $@"Local\FTX1Control-ComProbe-{classId:N}.stop");
                 stop.Reset();
             }
-            host = new OmniRigLocalServer(classId, () =>
-            {
-                if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
-                OmniRigTypeInfoDispatch.VerifyActivationContextForTesting();
-                var server = viewModel.CreateOmniRigServer();
-                server.EnableTypeInformationForTesting(libraryPath);
-                return server;
-            });
+            host = new OmniRigApplicationHost(viewModel, classId, libraryPath);
         }
         catch
         {
