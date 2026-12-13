@@ -106,6 +106,8 @@
     <Compile Remove="Tests\**\*.cs" />
     <Folder Include="Models\" />
     <AvaloniaResource Include="Assets\**" />
+    <None Update="Interop\OmniRig-independent.tlb" TargetPath="OmniRig-independent.tlb"
+          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

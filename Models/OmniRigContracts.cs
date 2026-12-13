@@ -1,6 +1,9 @@
 using System;
 using System.Runtime.InteropServices;
 
+[assembly: Guid("4FE359C5-A58F-459D-BE95-CA559FB4F270")]
+[assembly: TypeLibVersion(1, 0)]
+
 namespace FTX1Control.Models;
 
 public enum OmniRigRigParam : int

@@ -3,6 +3,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
 using Avalonia.Threading;
+using FTX1Control.Models;
 using FTX1Control.Services;
 using FTX1Control.ViewModels;
 using FTX1Control.Views;
@@ -61,6 +62,8 @@ public partial class App : Application
         {
             host = new OmniRigLocalServer(new Guid("F1DAAF13-692C-4D09-A1BD-89B31C24C4E1"), () =>
             {
+                if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+                OmniRigTypeInfoDispatch.VerifyActivationContextForTesting();
                 var server = viewModel.CreateOmniRigServer();
                 server.EnableTypeInformationForTesting(libraryPath);
                 return server;

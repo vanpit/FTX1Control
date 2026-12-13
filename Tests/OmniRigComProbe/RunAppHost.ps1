@@ -11,6 +11,12 @@ $library = (Resolve-Path -LiteralPath $IndependentTypeLibrary).Path
 $configurationDirectory = if ($branch -eq 'main') { 'Debug' } else { ($branch -replace '/', '-') + '\Debug' }
 $app = Join-Path $root "bin\$configurationDirectory\FTX1Control.exe"
 if (-not (Test-Path -LiteralPath $app -PathType Leaf)) { throw "Application not found: $app" }
+$deployedLibrary = Join-Path (Split-Path $app) 'OmniRig-independent.tlb'
+if (-not (Test-Path -LiteralPath $deployedLibrary -PathType Leaf) -or
+    (Get-FileHash -LiteralPath $deployedLibrary -Algorithm SHA256).Hash -ne
+    (Get-FileHash -LiteralPath $library -Algorithm SHA256).Hash) {
+    throw 'The deployed and supplied independent type libraries differ.'
+}
 $marker = Join-Path (Split-Path $app) '.ftx1-branch'
 if (-not (Test-Path -LiteralPath $marker) -or (Get-Content -LiteralPath $marker -Raw).Trim() -ne $branch) {
     throw 'Application output does not match the active branch.'
@@ -40,6 +46,13 @@ try {
     if ($LASTEXITCODE -ne 0 -or $currentBranch -ne $branch) { throw 'Active branch changed before interop compilation.' }
     $generator = Join-Path $PSScriptRoot 'obj\GenerateInterop.exe'
     $interop = Join-Path $PSScriptRoot 'obj\OmniRigGenerated.dll'
+    $probeLibrary = Join-Path $PSScriptRoot 'obj\OmniRig-independent.tlb'
+    Copy-Item -LiteralPath $library -Destination $probeLibrary -Force
+    $manifest = Join-Path $PSScriptRoot 'GeneratedClient.manifest'
+    $invalidManifest = Join-Path $PSScriptRoot 'obj\InvalidProxy.manifest'
+    $invalidProxy = '{' + [Guid]::NewGuid().ToString().ToUpperInvariant() + '}'
+    (Get-Content -LiteralPath $manifest -Raw).Replace('{00020424-0000-0000-C000-000000000046}', $invalidProxy) |
+        Set-Content -LiteralPath $invalidManifest -Encoding UTF8
     & $compiler /nologo /target:exe "/out:$generator" (Join-Path $PSScriptRoot 'GenerateInterop.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Type-library importer compilation failed.' }
     Push-Location (Join-Path $PSScriptRoot 'obj')
@@ -54,8 +67,11 @@ try {
         & $compiler /nologo /target:exe "/platform:$architecture" /reference:Microsoft.CSharp.dll "/out:$client" (Join-Path $PSScriptRoot 'AppHostClient.cs')
         if ($LASTEXITCODE -ne 0) { throw "$architecture client compilation failed." }
         $generated = Join-Path $PSScriptRoot "obj\GeneratedAppHostClient-$architecture.exe"
-        & $compiler /nologo /target:exe "/platform:$architecture" "/reference:$interop" "/out:$generated" (Join-Path $PSScriptRoot 'GeneratedAppHostClient.cs')
+        & $compiler /nologo /target:exe "/platform:$architecture" "/win32manifest:$manifest" "/reference:$interop" "/out:$generated" (Join-Path $PSScriptRoot 'GeneratedAppHostClient.cs')
         if ($LASTEXITCODE -ne 0) { throw "$architecture generated client compilation failed." }
+        $invalid = Join-Path $PSScriptRoot "obj\InvalidProxyClient-$architecture.exe"
+        & $compiler /nologo /target:exe "/platform:$architecture" "/win32manifest:$invalidManifest" "/reference:$interop" "/out:$invalid" (Join-Path $PSScriptRoot 'GeneratedAppHostClient.cs')
+        if ($LASTEXITCODE -ne 0) { throw "$architecture invalid-proxy client compilation failed." }
         & $client --expect-unregistered
         if ($LASTEXITCODE -ne 0) { throw "$architecture test CLSID is active." }
     }
@@ -90,6 +106,8 @@ try {
         if ($RequireTypedTypeInfo) { $generatedArgs += '--require-type-info' }
         & (Join-Path $PSScriptRoot "obj\GeneratedAppHostClient-$architecture.exe") @generatedArgs
         if ($LASTEXITCODE -ne 0) { throw "$architecture generated client failed." }
+        & (Join-Path $PSScriptRoot "obj\InvalidProxyClient-$architecture.exe") --expect-invalid-proxy
+        if ($LASTEXITCODE -ne 0) { throw "$architecture invalid-proxy isolation check failed." }
     }
     $clients = @()
     foreach ($architecture in @('x86', 'x64')) {

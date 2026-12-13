@@ -33,6 +33,8 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "$architecture inspector compilation failed." }
         & $inspector --interop $reference $candidate
         if ($LASTEXITCODE -ne 0) { throw "$architecture type-library comparison failed." }
+        & $inspector --interop $candidate (Join-Path $root 'Interop\OmniRig-independent.tlb')
+        if ($LASTEXITCODE -ne 0) { throw "$architecture packaged type library differs from the generated IDL." }
     }
 
     $currentBranch = & git -C $root branch --show-current

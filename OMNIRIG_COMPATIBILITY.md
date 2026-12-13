@@ -87,16 +87,13 @@ previous registration code could not reliably undo its modifications.
   Independent x86 and x64 processes obtained the correct `IRigX` type
   information and used C# `dynamic` for parent, rig and port properties,
   methods and writes. Existing typed early binding still worked. However,
-  `GetTypeInfoCount` called directly through the typed `IRigX` vtable still
-  returned `0x80131165`, and production activation does not enable this
-  experimental path. Inspection of the installed .NET 10.0.15
-  [runtime source](https://github.com/dotnet/runtime/blob/v10.0.15/src/coreclr/vm/stdinterfaces.cpp#L1173)
-  indicates that the typed CCW resolves its assembly type library through
-  `LoadRegTypeLib`; this is an inference from the source and HRESULT, not a
-  captured call stack. A managed lifetime check verified collection after one
-  dispatch reference was released; it is not a comprehensive leak test. The
-  prototype tests may use an existing system proxy registration and do not
-  establish standalone type-library/proxy deployment.
+  An earlier typed `IRigX.GetTypeInfoCount` returned `0x80131165`. The CLR
+  loads the assembly's type library through `LoadRegTypeLib`. The actual
+  application now identifies its independently built library in its assembly
+  metadata and private activation context; current native typed type-info
+  results are detailed below. A managed lifetime check verified collection
+  after one dispatch reference was released; it is not a comprehensive leak
+  test. Prototype tests may still use the system proxy registration.
 - The same test host exposes the prototype parent's `IConnectionPointContainer`
   and original event IID. Independent x86 and x64 clients exercised
   `FindConnectionPoint`, `Advise`, `Unadvise`, enumeration, invalid IID/sink/
@@ -150,16 +147,22 @@ previous registration code could not reliably undo its modifications.
   was rejected, and advised and unadvised separate connection points. The
   application stopped normally with and without active clients and restarted;
   held clients observed disconnection. The test did not simulate CAT or AI,
-  exercise a connected radio, test production activation or establish
-  independent proxy deployment. It may use the machine's existing original
-  interface proxy registration. No registry entries were changed.
+  exercise a connected radio or test production activation. The hand-declared
+  clients may use the machine's existing interface proxy registration.
   The same application test also imports this project's independent TLB without
   registration using .NET Framework `TypeLibConverter`, compiles separate x86
   and x64 clients against the generated interop assembly, and verifies both
-  rigs' disconnected status and frequencies plus rejection of a write. These
-  generated-client tests also called native typed `GetTypeInfoCount`: both
-  returned the known failure `0x80131165`. They do not verify connected CAT
-  behavior or prove proxy independence.
+  rigs' disconnected status and frequencies, rejection of a write, and
+  `Advise`/`Unadvise`. Both clients verified native `GetTypeInfoCount` and
+  `GetTypeInfo` for parent, rig and port, including the returned interface IID.
+  Their private activation contexts contain the Automation proxy mappings and
+  resolve the test's own TLB; the server's factory thread verifies that its
+  context resolves the TLB shipped alongside the application. A deliberately
+  invalid private proxy caused activation to fail on both architectures even
+  with the original registration present. No registry entries were changed.
+  This confirms the tested disconnected path, not production installation,
+  connected CAT behavior, or every interface and event path without existing
+  registrations.
 
 ## Architecture
 
@@ -373,7 +376,7 @@ implicitly locks while marshaling the class factory and the remote
 Neither client references nor factory locks control application lifetime yet;
 shutdown with locked clients remains unverified. No production
 `CoRegisterClassObject` host for normal operation, `-Embedding` activation routing,
-proxy/stub deployment or registered type library exists. The current startup
+or safe production registration exists. The current startup
 creates a view model per application process; no existing single-instance
 coordinator was found. Lifecycle,
 cross-bitness, early/late binding, real radio events, disconnection, reference
@@ -450,12 +453,14 @@ MIDL for `win32` and inspecting it from separate x86 and x64 processes
 matched the reference metadata covered by the comparison below, ignoring type
 declaration order and the `VT_INT` versus `VT_I4` type of enum constants.
 The enumerator values and their 32-bit representation match. Default values,
-custom data, binary equality and actual proxy deployment are not established.
-The independent TLB is not embedded, registered or deployed; it is loaded
-explicitly only by the optional prototype and isolated application tests.
-Cross-process tests may still depend on an existing system proxy or type-library
-registration. The two additional coclasses in the type library are contract
-declarations, not evidence that separate activation is implemented.
+custom data and binary equality with the reference are not established.
+The checked-in `Interop\OmniRig-independent.tlb` is generated from this
+project's IDL, not copied from OmniRig. Builds and publishing copy it beside
+the application; the application manifest maps its type library and standard
+Windows Automation proxies into a private activation context. This changes no
+system registration and does not provide production activation for arbitrary
+external clients. The two additional coclasses in the type library are
+contract declarations, not evidence that separate activation is implemented.
 
 From a Visual Studio Developer PowerShell with the Windows SDK installed, run:
 
@@ -465,10 +470,10 @@ git branch --show-current
 ```
 
 The script writes generated test files only below the probe's ignored `obj`
-directory, compares with `LoadTypeLibEx(REGKIND_NONE)` and makes no registry
-changes. The script also runs the optional x86/x64 prototype dispatch test.
-Generated-client tests and isolated deployment without an existing proxy still
-remain. .NET's documented
+directory, compares with `LoadTypeLibEx(REGKIND_NONE)` against the reference
+and packaged TLB, and makes no registry changes. After changing the IDL,
+regenerate the packaged TLB from the fresh MIDL output and repeat this check.
+The script also runs the optional x86/x64 prototype dispatch test. .NET's documented
 [COM hosting](https://learn.microsoft.com/en-us/dotnet/core/native-interop/expose-components-to-com)
 can embed a precompiled TLB in a COM host, but that does not itself implement
 the required local-server class factory or verify binary compatibility.
@@ -506,18 +511,17 @@ Only the test hosts' in-memory COM class registrations are used and revoked;
 no registry keys are written. The GUI application and physical radio are not
 started.
 To exercise the isolated mode of the actual application executable, first build
-the current branch's Debug application and generate the independent TLB, then:
+the current branch's Debug application, then:
 
 ```powershell
 git branch --show-current
-.\Tests\OmniRigComProbe\RunAppHost.ps1 -IndependentTypeLibrary 'C:\path\OmniRig-independent.tlb'
+.\Tests\OmniRigComProbe\RunAppHost.ps1 -IndependentTypeLibrary .\Interop\OmniRig-independent.tlb
 ```
 
 This mode intentionally does not open a CAT port and is not an operational
 OmniRig server. The script checks the test CLSID is unregistered, verifies the
-branch output marker, and runs clients without changing registry state. Add
-`-RequireTypedTypeInfo` to make the known native type-info failure fail the
-probe instead of merely reporting it; this strict check currently fails.
+branch output marker and TLB hash, and runs clients without changing registry
+state. Typed type-info failures always fail the generated-client check.
 To enable the experimental type-info path, first generate the independent
 library with the procedure above, or supply another copy generated from this
 project's IDL, and run:
@@ -552,9 +556,10 @@ run again: CAT, connection/UI and LocalApi passed; SSB again reported
 The session, frequency and routing arbitration selectors, CAT scheduler and
 OmniRig contract checks passed. The isolated application COM probe passed with
 x86 and x64 clients and no CAT connection. The separate simulated CAT COM
-probe also passed with both architectures; its typed `IRigX.GetTypeInfoCount`
-still returned `0x80131165`, so this does not establish native type-info
-compatibility or independent proxy deployment.
+probe also passed with both architectures; at that time its typed
+`IRigX.GetTypeInfoCount` returned `0x80131165`. Later application-process
+tests with private type-library and proxy contexts passed as described above;
+this is not evidence of production installation or physical-radio behavior.
 The separately selected `--ssb-detections-only` check
 also fails because it expects four settings tabs while the view defines five.
 Running that selector from the isolated `cb25c87` archive reproduced the

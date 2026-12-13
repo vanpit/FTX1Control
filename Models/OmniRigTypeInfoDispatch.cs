@@ -17,9 +17,22 @@ internal sealed class OmniRigTypeInfoDispatch : SafeHandle
     [DllImport("oleaut32.dll", ExactSpelling = true)]
     private static extern int CreateStdDispatch(IntPtr outer, IntPtr target, IntPtr typeInfo, out IntPtr dispatch);
 
+    [DllImport("oleaut32.dll", ExactSpelling = true)]
+    private static extern int QueryPathOfRegTypeLib(in Guid id, ushort major, ushort minor, int lcid,
+        [MarshalAs(UnmanagedType.BStr)] out string path);
+
     private OmniRigTypeInfoDispatch(IntPtr dispatch) : base(IntPtr.Zero, true) => SetHandle(dispatch);
 
     public override bool IsInvalid => handle == IntPtr.Zero;
+
+    internal static void VerifyActivationContextForTesting()
+    {
+        var id = new Guid("4FE359C5-A58F-459D-BE95-CA559FB4F270");
+        Marshal.ThrowExceptionForHR(QueryPathOfRegTypeLib(in id, 1, 0, 0, out var path));
+        var expected = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "OmniRig-independent.tlb"));
+        if (!string.Equals(Path.GetFullPath(path), expected, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Type-library activation resolved to '{path}', not '{expected}'.");
+    }
 
     internal static OmniRigTypeInfoDispatch Create(object owner, Type interfaceType, string libraryPath)
     {
