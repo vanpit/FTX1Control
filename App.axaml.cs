@@ -29,6 +29,8 @@ public partial class App : Application
             if (desktop.Args is { Length: 3 } args
                 && (args[0] is "--omnirig-isolated-test" or "--omnirig-cat-probe" or "--omnirig-arbitration-probe"))
             {
+                if (Program.Instance is not null)
+                    throw new InvalidOperationException("The isolated COM probe cannot use the application instance coordinator.");
                 StartIsolatedOmniRigTest(desktop, args[1], args[2],
                     new Guid("F1DAAF13-692C-4D09-A1BD-89B31C24C4E1"), coordinated: false,
                     simulateCat: args[0] != "--omnirig-isolated-test",
