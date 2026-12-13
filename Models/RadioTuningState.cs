@@ -17,6 +17,7 @@ internal readonly record struct RadioTuningSnapshot(
     char? ConfirmedSubModeCode,
     bool? ConfirmedSplit,
     bool? ConfirmedIsTransmitting,
+    RadioTransmitOrigin? ConfirmedTransmitOrigin,
     int? ConfirmedTransmitVfo,
     long TransmitRevision,
     long RoutingRevision)
@@ -144,6 +145,7 @@ internal sealed class RadioTuningState
                 ConfirmedSubModeCode = null,
                 ConfirmedSplit = null,
                 ConfirmedIsTransmitting = null,
+                ConfirmedTransmitOrigin = null,
                 ConfirmedTransmitVfo = null
             };
         }
@@ -165,22 +167,26 @@ internal sealed class RadioTuningState
                 ConfirmedMainModeCode = mainModeCode,
                 ConfirmedSubModeCode = subModeCode,
                 ConfirmedIsTransmitting = isTransmitting,
+                ConfirmedTransmitOrigin = null,
                 ConfirmedTransmitVfo = transmitVfo,
                 ConfirmedSplit = null
             };
         }
     }
 
-    internal void ConfirmTransmitState(object connection, bool isTransmitting)
+    internal void ConfirmTransmitState(object connection, bool isTransmitting,
+        RadioTransmitOrigin origin = RadioTransmitOrigin.Unspecified)
     {
         ArgumentNullException.ThrowIfNull(connection);
         lock (_sync)
         {
             if (ReferenceEquals(_confirmationConnection, connection)
-                && _snapshot.ConfirmedIsTransmitting != isTransmitting)
+                && (_snapshot.ConfirmedIsTransmitting != isTransmitting
+                    || _snapshot.ConfirmedTransmitOrigin != origin))
                 _snapshot = _snapshot with
                 {
                     ConfirmedIsTransmitting = isTransmitting,
+                    ConfirmedTransmitOrigin = origin,
                     TransmitRevision = _snapshot.TransmitRevision + 1
                 };
         }
@@ -217,6 +223,7 @@ internal sealed class RadioTuningState
                     ConfirmedMainModeCode = null,
                     ConfirmedSubModeCode = null,
                     ConfirmedIsTransmitting = null,
+                    ConfirmedTransmitOrigin = null,
                     ConfirmedTransmitVfo = null,
                     ConfirmedSplit = null
                 };

@@ -26,6 +26,8 @@ namespace FTX1Control.ViewModels;
 
 public partial class MainViewModel : ViewModelBase
 {
+    internal event Action<bool>? OmniRigServerActivationRequested;
+
     private const int MaximumCatLogLines = 300;
     private const int MaximumPinnedFrequencies = 5;
     private const int FrequencyRefreshDelayMilliseconds = 200;
@@ -915,6 +917,9 @@ public partial class MainViewModel : ViewModelBase
     private bool _omniRigArbitrationEnabled;
 
     [ObservableProperty]
+    private int _omniRigCatPttWatchdogSeconds = 120;
+
+    [ObservableProperty]
     private int _omniRigModeIndex;
 
     [ObservableProperty]
@@ -1646,10 +1651,18 @@ public partial class MainViewModel : ViewModelBase
         finally { _updatingOmniRigHostState = false; }
     }
 
+    internal void SaveOmniRigSettings() => SaveOmniRigConfiguration();
+
     internal void ReportOmniRigHostError(string message) =>
         OmniRigSettingsError = $"Nie można uruchomić serwera OmniRig: {message}";
 
     internal Guid[] GetOmniRigSessions() => _radioSession.GetOmniRigSessions();
+
+    internal bool ReleaseOmniRigCatPtt() => _radioSession.ReleaseCatPtt();
+
+    internal bool IsOmniRigCatPttActive => _radioSession.IsCatPttActive;
+
+    internal bool HasConfirmedReceiveState => _radioTuningState.Snapshot.ConfirmedIsTransmitting == false;
 
     internal bool TrySetOmniRigSessionPriority(Guid id, int? priority) =>
         _radioSession.TrySetOmniRigSessionPriority(id, priority);
@@ -1802,7 +1815,7 @@ public partial class MainViewModel : ViewModelBase
         _localApiSettingsStore = localApiSettingsStore;
         _omniRigSettingsStore = omniRigSettingsStore ?? OmniRigSettingsStore.CreateDefault();
         _radioSession = new RadioSession(_radioTuningState, _cat, _catOperation, HandleCatTimeout,
-            _omniRigCommandArbiter, () => IsOmniRigServerEnabled);
+            _omniRigCommandArbiter, () => IsOmniRigServerEnabled, () => OmniRigCatPttWatchdogSeconds);
         _catOperationScheduler = _radioSession.Scheduler;
         _radioCommandService = _radioSession.Commands;
         _swrAlarmClearTimer.Tick += OnSwrAlarmClearTimerTick;
@@ -2057,11 +2070,12 @@ public partial class MainViewModel : ViewModelBase
             _omniRigStartMinimized = _omniRigSettings.StartMinimized;
             _omniRigKeepInSystemTray = _omniRigSettings.KeepInSystemTray;
             _omniRigArbitrationEnabled = _omniRigSettings.ArbitrationEnabled;
+            _omniRigCatPttWatchdogSeconds = Math.Clamp(_omniRigSettings.CatPttWatchdogSeconds, 10, 900);
             _omniRigModeIndex = _omniRigSettings.Mode == OmniRigServerMode.Compatibility ? 0 : 1;
             _omniRigRig1ProfileIndex = (int)_omniRigSettings.Rig1Profile;
             _omniRigRig2ProfileIndex = (int)_omniRigSettings.Rig2Profile;
             if (_omniRigSettings.Enabled)
-                OmniRigSettingsError = "Serwer COM jest niedostępny — implementacja nieukończona.";
+                OmniRigStatus = "Oczekiwanie na host COM";
             _omniRigCommandArbiter.SetRigPriorities(_omniRigSettings.Rig1Priority, _omniRigSettings.Rig2Priority);
             _omniRigCommandArbiter.ArbitrationEnabled = _omniRigSettings.ArbitrationEnabled;
             _omniRigCommandArbiter.Mode = _omniRigSettings.Mode;
@@ -3280,14 +3294,19 @@ public partial class MainViewModel : ViewModelBase
             if (value) OmniRigSettingsError = string.Empty;
             return;
         }
-        if (value)
+        if (!OperatingSystem.IsWindows())
         {
             IsOmniRigServerEnabled = false;
-            OmniRigSettingsError = "Serwer COM jest niedostępny — implementacja nieukończona.";
+            OmniRigSettingsError = "Serwer COM jest dostępny wyłącznie w systemie Windows.";
             return;
         }
-        SaveOmniRigConfiguration();
-        OmniRigStatus = "Serwer wyłączony";
+        if (OmniRigServerActivationRequested is null)
+        {
+            IsOmniRigServerEnabled = false;
+            OmniRigSettingsError = "Nie można uruchomić cyklu życia hosta COM.";
+            return;
+        }
+        OmniRigServerActivationRequested.Invoke(value);
     }
 
     partial void OnOmniRigAutomaticStartupChanged(bool value) => SaveOmniRigConfiguration();
@@ -3296,6 +3315,16 @@ public partial class MainViewModel : ViewModelBase
     partial void OnOmniRigArbitrationEnabledChanged(bool value)
     {
         _radioCommandService.InvalidateFrequencyReservations();
+        SaveOmniRigConfiguration();
+    }
+    partial void OnOmniRigCatPttWatchdogSecondsChanged(int value)
+    {
+        if (value is < 10 or > 900)
+        {
+            OmniRigSettingsError = "Watchdog CAT PTT musi mieć wartość od 10 do 900 sekund.";
+            OmniRigCatPttWatchdogSeconds = Math.Clamp(value, 10, 900);
+            return;
+        }
         SaveOmniRigConfiguration();
     }
     partial void OnOmniRigModeIndexChanged(int value)
@@ -3320,7 +3349,8 @@ public partial class MainViewModel : ViewModelBase
             (OmniRigRigProfile)Math.Clamp(OmniRigRig2ProfileIndex, 0, 3),
             _omniRigSettings.RegistrationBackupPath,
             _omniRigSettings.Rig1Priority,
-            _omniRigSettings.Rig2Priority);
+            _omniRigSettings.Rig2Priority,
+            OmniRigCatPttWatchdogSeconds);
         _omniRigCommandArbiter.ArbitrationEnabled = OmniRigArbitrationEnabled;
         _omniRigCommandArbiter.Mode = _omniRigSettings.Mode;
         try
@@ -3338,47 +3368,32 @@ public partial class MainViewModel : ViewModelBase
     [RelayCommand]
     private void InstallOmniRigServer()
     {
-        if (!IsOmniRigServerEnabled)
-        {
-            OmniRigSettingsError = "Najpierw włącz serwer OmniRig.";
-            return;
-        }
-
-        try
-        {
-            var executable = Environment.ProcessPath;
-            if (string.IsNullOrWhiteSpace(executable))
-                throw new InvalidOperationException("Nie można ustalić ścieżki FTX1Control.exe.");
-            var registration = new OmniRigRegistration();
-            registration.Install(executable);
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
-            or InvalidOperationException or ArgumentException or NotSupportedException)
-        {
-            Trace.TraceError($"Unable to install OmniRig COM registration: {exception}");
-            OmniRigSettingsError = $"Nie można przejąć rejestracji OmniRig: {exception.Message}";
-            OmniRigRegistrationStatus = "Rejestracja niezmieniona";
-        }
+        if (IsOmniRigServerEnabled)
+            OmniRigServerActivationRequested?.Invoke(true);
+        else
+            IsOmniRigServerEnabled = true;
     }
 
     [RelayCommand]
     private void RestoreOmniRigRegistration()
     {
-        try
-        {
-            new OmniRigRegistration().RestoreLatest();
+        if (IsOmniRigServerEnabled)
             IsOmniRigServerEnabled = false;
-            SaveOmniRigConfiguration();
-            OmniRigRegistrationStatus = "Przywrócono ostatnią kopię rejestracji";
-            OmniRigStatus = "Serwer wyłączony";
-            OmniRigSettingsError = string.Empty;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
-            or InvalidOperationException or ArgumentException or NotSupportedException)
+        else
+            OmniRigServerActivationRequested?.Invoke(false);
+    }
+
+    internal void ReportOmniRigRegistrationStatus(string message) => OmniRigRegistrationStatus = message;
+
+    internal void ReportOmniRigToggleError(string message)
+    {
+        if (string.IsNullOrEmpty(message))
         {
-            Trace.TraceError($"Unable to restore OmniRig COM registration: {exception}");
-            OmniRigSettingsError = $"Nie można przywrócić rejestracji OmniRig: {exception.Message}";
+            OmniRigSettingsError = string.Empty;
+            return;
         }
+        Trace.TraceError($"Unable to change OmniRig server state: {message}");
+        OmniRigSettingsError = message;
     }
 
     private async Task ReconfigureLocalApiAsync()
@@ -3682,6 +3697,8 @@ public partial class MainViewModel : ViewModelBase
             try
             {
                 CancelFrequencyRefresh();
+                if (!await Task.Run(_radioSession.ReleaseCatPttForDisconnect))
+                    throw new InvalidOperationException("CAT PTT could not be released before disconnect.");
                 _radioSession.Cancel();
                 await StopConfirmationMonitorAsync();
                 await _catOperation.WaitAsync();
@@ -10682,7 +10699,19 @@ public partial class MainViewModel : ViewModelBase
         _meterDetectorReadCompletion?.TrySetCanceled();
         _meterDetectorReadCompletion = null;
         _confirmationMonitorCancellation?.Cancel();
-        _radioSession.Cancel();
+        try
+        {
+            if (!_radioSession.ReleaseCatPtt())
+                _cat.Diagnostics.Record("omnirig.ptt.shutdown_release_failed",
+                    reason: "CAT PTT could not be released during application shutdown.", critical: true);
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException
+            or InvalidOperationException or UnauthorizedAccessException or OperationCanceledException)
+        {
+            _cat.Diagnostics.Record("omnirig.ptt.shutdown_release_failed",
+                reason: exception.Message, critical: true);
+        }
+        _radioSession.Dispose();
         _cat.AutoInformationReceived -= OnAutoInformationReceived;
         _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
         _cat.AutoInformationError -= OnAutoInformationError;

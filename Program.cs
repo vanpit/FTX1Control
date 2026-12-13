@@ -21,6 +21,14 @@ sealed class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        if (args is { Length: 1 } && args[0] == "--omnirig-restore")
+        {
+            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("COM recovery requires Windows.");
+            new OmniRigRegistration().RestoreLatest();
+            Console.WriteLine("OmniRig registration restored from the per-user snapshot.");
+            return;
+        }
+
         if (args.Length != 0 && args[0] == "--single-instance-probe")
         {
             if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();

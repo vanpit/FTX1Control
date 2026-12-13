@@ -16,7 +16,8 @@ public sealed record OmniRigSettings(
     OmniRigRigProfile Rig2Profile = OmniRigRigProfile.FullTransceiver,
     string? RegistrationBackupPath = null,
     int Rig1Priority = 30,
-    int Rig2Priority = 20);
+    int Rig2Priority = 20,
+    int CatPttWatchdogSeconds = 120);
 
 public sealed class OmniRigSettingsStore
 {

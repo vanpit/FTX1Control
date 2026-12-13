@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -45,6 +46,7 @@ internal static class Program
         ClassFactoryChecks.Run(Fail);
         RegistrationOwnershipChecks.Run();
         RegistryJournalChecks.Run();
+        RegistrationDefinitionChecks.Run();
         Check("Interface version", new OmniRigComServer().InterfaceVersion, 0x0101);
         Check("Prototype default COM interface",
             typeof(OmniRigComServer).GetCustomAttribute<ComDefaultInterfaceAttribute>()?.Value, typeof(IOmniRigX));
@@ -129,7 +131,7 @@ internal static class Program
         Check("Initial reservation", arbiter.TryReserve("low", OmniRigRigParam.Freq, 20), true);
         Check("Higher priority replaces", arbiter.TryReserve("high", OmniRigRigParam.Freq, 50), true);
         Check("Lower priority conflict rejected", arbiter.TryReserve("low", OmniRigRigParam.Freq, 20), false);
-        CheckRegistrationDisabled();
+        CheckRegistrationSafety();
 
         if (_failures == 0)
         {
@@ -233,7 +235,7 @@ internal static class Program
         Check("Unconfirmed XIT is unknown", full.Xit, OmniRigRigParam.Unknown);
         Check("Unsupported RIT is not advertised", full.IsParamReadable(OmniRigRigParam.RitOn), false);
         Check("Unsupported XIT is not advertised", full.IsParamReadable(OmniRigRigParam.XitOn), false);
-        Check("Unsupported TX write is not advertised", full.IsParamWriteable(OmniRigRigParam.Tx), false);
+        Check("CAT PTT write is advertised for the full profile", full.IsParamWriteable(OmniRigRigParam.Tx), true);
         Check("Unsupported VFO swap is not advertised", full.IsParamWriteable(OmniRigRigParam.VfoSwap), false);
         full.Freq = 14_150_000;
         Check("Freq uses selected VFO", bridge.GetSnapshot().SubFrequencyHz, 14_150_000);
@@ -784,22 +786,16 @@ internal static class Program
         }
     }
 
-    private static void CheckRegistrationDisabled()
+    private static void CheckRegistrationSafety()
     {
         var registration = new OmniRigRegistration();
+        var missingExecutable = Path.Combine(Path.GetTempPath(), "FTX1Control-missing-" + Guid.NewGuid().ToString("N") + ".exe");
         try
         {
-            registration.Install(Environment.ProcessPath ?? string.Empty);
-            Fail("COM installation must be disabled until registration and rollback are safe.");
+            registration.Install(missingExecutable);
+            Fail("COM installation accepted a missing executable.");
         }
-        catch (NotSupportedException) { }
-
-        try
-        {
-            registration.RestoreLatest();
-            Fail("Automatic recovery must be disabled until snapshots can be restored safely.");
-        }
-        catch (NotSupportedException) { }
+        catch (FileNotFoundException exception) when (exception.FileName == missingExecutable) { }
     }
 
     private static void CheckDispId(string typeName, Type type, string memberName, int expected)

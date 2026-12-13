@@ -12,7 +12,8 @@ internal sealed class OmniRigRadioBridge(
     CatSerialConnection cat,
     Func<OmniRigRadioSnapshot> getSnapshot,
     Func<CancellationTokenSource, long, bool>? isConfirmedReceiving = null,
-    OmniRigClientSession? session = null) : IOmniRigRadioBridge
+    OmniRigClientSession? session = null,
+    OmniRigCatPttController? ptt = null) : IOmniRigRadioBridge
 {
     private static readonly TimeSpan MaximumQueueAge = TimeSpan.FromMilliseconds(750);
 
@@ -85,8 +86,12 @@ internal sealed class OmniRigRadioBridge(
 
     public bool SetTransmit(OmniRigCommandSource source, bool enabled)
     {
-        Trace.TraceWarning("OmniRig transmit control is not supported.");
-        return false;
+        if (session is null || ptt is null)
+        {
+            Trace.TraceWarning("OmniRig CAT PTT is unavailable without an active server session.");
+            return false;
+        }
+        return ptt.SetTransmit(session.Id, OmniRigClientSession.Describe(source.ToString(), session), enabled);
     }
 
     public bool SetSimplexMode(OmniRigCommandSource source, OmniRigRadioSnapshot expected, int vfo, int frequencyHz)
@@ -176,6 +181,8 @@ internal sealed class OmniRigRadioBridge(
             Reject("OmniRig command rejected: transmit state is unknown.");
         else if (current.IsTransmitting)
             Reject("OmniRig command rejected: transmit is active.");
+        else if (ptt?.IsActive == true)
+            Reject("OmniRig command rejected: CAT PTT holds the shared transmitter resource.");
         else if (expected is not null && (!expected.IsConnected || expected.Status != OmniRigRigStatus.Online
             || !expected.IsTransmitStateKnown || expected.IsTransmitting
             || expected.TransmitRevision != current.TransmitRevision))

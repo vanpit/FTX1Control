@@ -50,6 +50,144 @@ if (args.Contains("--cat-transport-only"))
     return;
 }
 
+if (args.Contains("--omnirig-ptt-only"))
+{
+    using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
+    using var cat = new CatSerialConnection(diagnostics);
+    using (var priorityGate = new SemaphoreSlim(1, 1))
+    using (var priorityConnection = new CancellationTokenSource())
+    {
+        var priorityScheduler = new CatOperationScheduler(priorityGate, diagnostics, (_, _) => { });
+        var blockerStarted = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseBlocker = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var order = new ConcurrentQueue<string>();
+        var blocker = priorityScheduler.RunAsync(async () =>
+        {
+            blockerStarted.SetResult(true);
+            await releaseBlocker.Task;
+            order.Enqueue("blocker");
+            return true;
+        }, priorityConnection, CancellationToken.None, null, "PTT priority blocker");
+        await blockerStarted.Task;
+        var ordinary = priorityScheduler.RunAsync(() =>
+        {
+            order.Enqueue("ordinary");
+            return Task.FromResult(true);
+        }, priorityConnection, CancellationToken.None, null, "ordinary CAT operation");
+        await Task.Delay(20);
+        var urgent = priorityScheduler.RunAsync(() =>
+        {
+            order.Enqueue("priority");
+            return Task.FromResult(true);
+        }, priorityConnection, CancellationToken.None, null, "PTT release", priority: true);
+        await Task.Delay(20);
+        releaseBlocker.SetResult(true);
+        await Task.WhenAll(blocker, urgent, ordinary);
+        Assert(order.SequenceEqual(new[] { "blocker", "priority", "ordinary" }),
+            "A priority CAT PTT release did not overtake queued ordinary CAT operations.");
+    }
+
+    using var gate = new SemaphoreSlim(1, 1);
+    var arbiter = new OmniRigCommandArbiter();
+    var state = new RadioTuningState();
+    var radio = new RadioSession(state, cat, gate, (_, _) => { }, arbiter, () => true, () => 10);
+    try
+    {
+        Console.WriteLine("PTT setup");
+        radio.Begin();
+        cat.Connect("COM1", 4800);
+        var port = SerialPort.Last;
+        radio.SetConnected(true);
+        await port.Inject("FT0;ST0;TX0;FA014074000;FB007100000;MD02;MD17;");
+        Console.WriteLine("PTT state confirmed");
+        var first = radio.CreateOmniRigServer(arbiter,
+            OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+        var second = radio.CreateOmniRigServer(new OmniRigCommandArbiter(),
+            OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
+        var writesBefore = port.Writes.Length;
+
+        Assert(first.Rig1.IsParamWriteable(OmniRigRigParam.Tx)
+            && first.Rig2.IsParamWriteable(OmniRigRigParam.Tx)
+            && first.Rig1.IsParamReadable(OmniRigRigParam.Tx),
+            "The full-transceiver profile did not advertise writable CAT PTT.");
+        first.Rig1.Tx = OmniRigRigParam.Tx;
+        Console.WriteLine("PTT command sent");
+        first.Rig2.Tx = OmniRigRigParam.Tx;
+        Assert(port.Writes.Skip(writesBefore).SequenceEqual(new[] { "TX1;" })
+            && first.Rig1.Tx == OmniRigRigParam.Rx && first.Rig2.Tx == OmniRigRigParam.Rx,
+            "Duplicate rig requests were not deduplicated or TX was reported before radio confirmation.");
+        try
+        {
+            second.Rig1.Tx = OmniRigRigParam.Tx;
+            throw new InvalidOperationException("A second COM session acquired the shared CAT transmitter.");
+        }
+        catch (COMException) { }
+        try
+        {
+            first.Rig2.FreqA = 14_150_000;
+            throw new InvalidOperationException("A frequency write was accepted while CAT PTT owned the transmitter.");
+        }
+        catch (COMException) { }
+        Assert(port.Writes.Length == writesBefore + 1,
+            "A rejected PTT conflict produced an unexpected CAT command.");
+
+        await port.Inject("TX1;");
+        Console.WriteLine("PTT AI TX received");
+        Assert(first.Rig1.Tx == OmniRigRigParam.Tx
+            && state.Snapshot.ConfirmedTransmitOrigin == RadioTransmitOrigin.CatPtt,
+            "CAT-origin TX was not confirmed through Auto Information.");
+        first.Rig2.Tx = OmniRigRigParam.Rx;
+        Console.WriteLine("PTT release command sent");
+        Assert(port.Writes.Last() == "TX0;" && first.Rig1.Tx == OmniRigRigParam.Tx,
+            "RX release was not sent, or it was reported before radio confirmation.");
+        await port.Inject("TX0;");
+        Assert(first.Rig2.Tx == OmniRigRigParam.Rx
+            && state.Snapshot.ConfirmedTransmitOrigin == RadioTransmitOrigin.Receive,
+            "CAT-origin RX was not confirmed through Auto Information.");
+
+        await port.Inject("TX2;");
+        Console.WriteLine("Physical TX received");
+        Assert(state.Snapshot.ConfirmedTransmitOrigin == RadioTransmitOrigin.PhysicalPtt,
+            "Physical-radio TX was not distinguished from CAT PTT.");
+        writesBefore = port.Writes.Length;
+        try
+        {
+            first.Rig1.Tx = OmniRigRigParam.Rx;
+            throw new InvalidOperationException("A physical transmit state was reported as released by CAT.");
+        }
+        catch (COMException) { }
+        Assert(port.Writes.Length == writesBefore,
+            "CAT TX0 was sent while transmission was confirmed as physical PTT.");
+
+        await port.Inject("TX0;");
+        first.Rig1.Tx = OmniRigRigParam.Tx;
+        Assert(radio.ReleaseCatPttSession(first.Session.Id) && port.Writes.Last() == "TX0;",
+            "The COM session rundown did not release its CAT PTT.");
+        Console.WriteLine("Session rundown released PTT");
+        await port.Inject("TX0;");
+
+        writesBefore = port.Writes.Length;
+        first.Rig1.Tx = OmniRigRigParam.Tx;
+        Console.WriteLine("Watchdog PTT command sent");
+        await port.Inject("TX1;");
+        Assert(SpinWait.SpinUntil(() => port.Writes.Skip(writesBefore).Contains("TX0;"),
+                TimeSpan.FromSeconds(15)),
+            "The CAT PTT watchdog did not send the priority TX0 release.");
+        Assert(!radio.IsCatPttActive,
+            "The watchdog did not release the shared transmitter lease.");
+        await port.Inject("TX0;");
+        Assert(first.Rig1.Tx == OmniRigRigParam.Rx,
+            "The watchdog release was treated as a radio confirmation before TX0 Auto Information.");
+        Console.WriteLine("OmniRig CAT PTT and watchdog checks passed using only the simulated serial port.");
+    }
+    finally
+    {
+        radio.Dispose();
+        if (cat.IsPortOpen) cat.Disconnect("PTT simulator test");
+    }
+    return;
+}
+
 [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
 static (Guid Id, WeakReference Session) CreateSessionPolicyProbe(RadioSession radio, OmniRigCommandArbiter arbiter)
 {

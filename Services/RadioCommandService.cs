@@ -11,10 +11,56 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
     CatDiagnosticsService? diagnostics = null)
 {
     private CancellationTokenSource? _connection;
+    private readonly object _catPttSync = new();
+    private Guid? _catPttOwner;
     internal RadioCommandService(CatOperationScheduler scheduler) : this(scheduler, null, null, null) { }
 
     internal bool ArbitrationActive => arbiter is not null && arbiter.ArbitrationEnabled
         && arbiter.Mode == OmniRigServerMode.Enhanced && (serverEnabled?.Invoke() ?? true);
+
+    internal bool TryAcquireCatPtt(Guid owner, string source, out string reason)
+    {
+        lock (_catPttSync)
+        {
+            if (_catPttOwner == owner)
+            {
+                reason = "";
+                return true;
+            }
+            if (_catPttOwner is not null)
+            {
+                reason = "shared CAT PTT is owned by another COM session";
+                return false;
+            }
+            if (ArbitrationActive && !arbiter!.TryAcquireCatTransmit(owner, source, out reason))
+                return false;
+            _catPttOwner = owner;
+            reason = "";
+            return true;
+        }
+    }
+
+    internal bool HasCatPttOwner(Guid owner)
+    {
+        lock (_catPttSync) return _catPttOwner == owner;
+    }
+
+    internal bool HasCatPttLease
+    {
+        get { lock (_catPttSync) return _catPttOwner is not null; }
+    }
+
+    internal void ReleaseCatPtt(Guid? owner = null)
+    {
+        lock (_catPttSync)
+        {
+            if (owner is null || _catPttOwner == owner)
+            {
+                _catPttOwner = null;
+                arbiter?.ReleaseCatTransmit(owner);
+            }
+        }
+    }
 
     internal bool TryReserveFrequency(int vfo, int frequencyHz, char? mode, string source,
         out OmniRigCommandArbiter.FrequencyReservation? ticket, out string reason, bool includeRouting = false,
@@ -22,6 +68,13 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
     {
         ticket = null;
         reason = "";
+        if (HasCatPttLease)
+        {
+            reason = "CAT PTT owns the shared transmitter resource";
+            diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, session),
+                frame: $"VFO{vfo} {frequencyHz}", reason: reason);
+            return false;
+        }
         if (!ArbitrationActive)
         {
             if (IsBlockedSession(session, source, out reason)) return false;
@@ -41,6 +94,12 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
         OmniRigClientSession? session = null)
     {
         ticket = null;
+        if (HasCatPttLease)
+        {
+            diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, session),
+                frame: "frequency sequence", reason: "CAT PTT owns the shared transmitter resource");
+            return false;
+        }
         if (!ArbitrationActive)
         {
             if (IsBlockedSession(session, source, out _)) return false;
@@ -65,6 +124,13 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
     {
         ticket = null;
         reason = "";
+        if (HasCatPttLease)
+        {
+            reason = "CAT PTT owns the shared transmitter resource";
+            diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, session),
+                frame: "routing", reason: reason);
+            return false;
+        }
         if (!ArbitrationActive)
         {
             if (IsBlockedSession(session, source, out reason)) return false;
@@ -104,6 +170,13 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
     {
         ticket = null;
         reason = "";
+        if (HasCatPttLease)
+        {
+            reason = "CAT PTT owns the shared transmitter resource";
+            diagnostics?.Record("arbitration.rejected", source: OmniRigClientSession.Describe(source, session),
+                frame: string.Join("; ", targets.Select(FormatTarget)), reason: reason);
+            return false;
+        }
         if (!ArbitrationActive)
         {
             if (IsBlockedSession(session, source, out reason)) return false;
@@ -185,11 +258,11 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
     internal void EndConnection() => Interlocked.Exchange(ref _connection, null)?.Dispose();
 
     internal Task<T> RunAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken,
-        Func<bool>? canExecute, string source)
+        Func<bool>? canExecute, string source, bool priority = false)
     {
         var connection = Connection
             ?? throw new InvalidOperationException("Connect to the radio before sending CAT commands.");
-        return scheduler.RunAsync(action, connection, cancellationToken, canExecute, source);
+        return scheduler.RunAsync(action, connection, cancellationToken, canExecute, source, priority);
     }
 
     internal Task<bool> TryRunAsync(Action action, CancellationToken cancellationToken, string source)

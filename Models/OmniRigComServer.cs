@@ -459,7 +459,8 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
             return freqMask & ~((int)OmniRigRigParam.FreqB) | (readable ? (int)OmniRigRigParam.Rx | modes : 0);
         if (_profile == OmniRigRigProfile.SubReceiver)
             return freqMask & ~((int)OmniRigRigParam.FreqA) | (readable ? (int)OmniRigRigParam.Rx | modes : 0);
-        return freqMask | common | (readable ? (int)(OmniRigRigParam.Rx | OmniRigRigParam.Tx) : 0);
+        return freqMask | common
+            | (readable ? (int)(OmniRigRigParam.Rx | OmniRigRigParam.Tx) : (int)OmniRigRigParam.Tx);
     }
 }
 

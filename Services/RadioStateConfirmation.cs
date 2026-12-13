@@ -44,8 +44,8 @@ internal sealed class RadioStateConfirmation(RadioTuningState state, CatSerialCo
     {
         var before = state.SnapshotForConnection(connection);
         if (before is null) return;
-        if (CatSerialConnection.TryParseAutoTransmitState(message, out var isTransmitting))
-            state.ConfirmTransmitState(connection, isTransmitting);
+        if (CatSerialConnection.TryParseAutoTransmitState(message, out var isTransmitting, out var origin))
+            state.ConfirmTransmitState(connection, isTransmitting, origin);
         else if (CatSerialConnection.TryParseAutoTransmitVfo(message, out var transmitVfo))
             state.ConfirmTransmitVfo(connection, transmitVfo);
         else if (CatSerialConnection.TryParseSplitState(message, out var split))

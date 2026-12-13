@@ -1,8 +1,11 @@
 # OmniRig: audit and compatibility status
 
-**The server is not production-ready. Do not register this build as OmniRig.**
-Production registration and automatic restore are deliberately disabled. The
-previous registration code could not reliably undo its modifications.
+**This is an experimental build for controlled manual acceptance tests only.**
+It is not production-ready or fully compatible with OmniRig. Registration is
+available only from the application's per-user settings flow; it does not
+write HKLM, and automated tests use randomized identities rather than the
+original OmniRig CLSID, IID or LIBID. Do not enable it while the original
+OmniRig server is running.
 
 ## Evidence and reference
 
@@ -387,10 +390,11 @@ transport lock. The expiry is checked again after acquiring the transport
 lock; tests cover both wait locations and out-of-process x86/x64 callers. The
 limit starts when the bridge accepts the operation, not while the COM caller
 is obtaining its initial snapshot, and does not apply to local commands.
-Do not enable production control on this basis.
-The prototype MAIN and SUB receiver profiles report their respective
+These guards reduce stale-state risk but are not a substitute for hardware
+acceptance or proof of production compatibility.
+The MAIN and SUB receiver profiles report their respective
 radio-confirmed modes, independent of the model's selected receive side; mode
-writes remain disabled for these profiles. In-process shared-state tests and
+writes and PTT remain disabled for these profiles. In-process shared-state tests and
 the application-process simulation described above cover both profiles;
 production activation and physical behavior remain unverified.
 The disabled profile reports `ST_DISABLED`, zero readable and writable masks,
@@ -404,22 +408,24 @@ corresponding OmniRig digital, FM or AM modes. DATA-FM, PSK and C4FM variants
 are reported as unknown rather than asserted equivalent. This mapping has not
 been verified against physical hardware or differentially against OmniRig.
 
-Before feature integration: extract a radio state authority with explicit
-unknown/stale/confirmed values and connection lifetime; complete the
-asynchronous command service around the extracted scheduler, including source
-identity and existing cancellation, coalescing and hardware protections;
-migrate GUI, encoder, SSB and LocalApi callers without behavior changes, with
-focused regression tests; then build a COM adapter against those interfaces.
-Preserve AI and avoid another CAT session, cache authority or client-driven
-polling.
+The experimental server is backed by the application's existing
+`RadioTuningState`, `RadioSession`, CAT operation scheduler and Auto
+Information confirmation path. COM reads use confirmed shared state and do not
+start CAT polling. Its commands share the CAT session and retain requested
+versus confirmed state; no second radio cache or CAT connection is created.
+The settings flow installs only per-user registration and retains an explicit
+recovery snapshot. This does not establish parity for every API member,
+physical FTX-1 behavior or production compatibility.
 
 ## Public contract matrix
 
 `D` means a managed declaration exists; `U` marks metadata checked by the
 default managed unit test; `P` marks limited cross-process prototype-host
 observations; `A` marks a cross-process test against the actual application
-executable with an injected simulated CAT transport and isolated CLSID.
-Neither `P` nor `A` establishes physical-radio behavior or production
+executable with an injected simulated CAT transport and isolated CLSID; `S`
+marks an in-process test using the simulated serial transport. Neither `P`,
+`A` nor `S` establishes physical-radio behavior or production activation with
+the original CLSID. Automated tests did not modify the original OmniRig
 registration. Each row describes exactly which members or paths were tested;
 a mark does not imply the entire row is covered. The optional reference-library
 check described above additionally covers all listed interfaces and both
@@ -433,14 +439,14 @@ identified in the behavioral status column.
 | IOmniRigX.SoftwareVersion (2) | D, U | Incorrect hard-coded 1; reference derives the major/minor word from executable version metadata. |
 | IOmniRigX.Rig1, Rig2 (3, 4) | D, U, P, A | Prototype retains distinct wrappers per parent, consistent with the reference source; both identities were tested across processes through the test root and actual `IOmniRigX`. |
 | IOmniRigX.DialogVisible (5) | D, U, P | Typed test-host clients read and wrote the prototype boolean; reference shows/hides its window and notifies clients. |
-| IRigX.RigType, ReadableParams, WriteableParams (1–3) | D, U, P | `RigType` was read through the test host. The unconfigured prototype reports `NONE` and empty masks; configured masks no longer advertise unsupported TX or VFO-swap writes. Remaining capabilities and names are not verified on hardware or differentially. |
+| IRigX.RigType, ReadableParams, WriteableParams (1–3) | D, U, P, S | `RigType` was read through the test host. The unconfigured prototype reports `NONE` and empty masks; the full-transceiver profile advertises CAT PTT, while MAIN/SUB receiver profiles do not. Other configured capabilities and names are not verified on hardware or differentially. |
 | IRigX.IsParamReadable, IsParamWriteable (4, 5) | D | Prototype applies masks; selected `IsParamReadable` in-process vtable calls verify `VARIANT_BOOL` results, but FTX-1 capability masks are not established. |
 | IRigX.Status, StatusStr (6, 7) | D, U, P for disabled Status | Disabled reports `ST_DISABLED`; other statuses depend on the bridge snapshot. Freshness and strings are not verified against the reference. |
 | IRigX.Freq, FreqA, FreqB (8–10) | D, U, P, A | `Freq` reads and `FreqA` reads/writes were tested through the native `IRigX` vtable and a hand-declared early-bound interface across processes; this may use the installed original proxy/TLB registration. `FreqA` and `FreqB` reads/writes were also exercised through `IDispatch` against the real bridge with simulated CAT and AI. Generated x86/x64 clients tested `FreqA` and its confirmation in the actual executable with an injected simulated transport. Bridge rejection returns a COM error; a sent CAT write is not a hardware confirmation. Receiver profiles constrain frequency writes to their VFO; the full profile uses the model's receive VFO. Physical RX/TX VFO mapping remains unverified. |
 | IRigX.RitOffset, Pitch (11, 12) | D | Prototype returns zero and ignores writes; reference delegates to radio state. |
 | IRigX.Vfo, Split (13, 14) | D, U, A | VFO represents the model's receive side; its setter converts to an absolute FT transmit-side request using confirmed SPLIT. FT writes retain the CAT TX guard and readback. Unknown SPLIT is reported as unknown and prevents a VFO write. Simulated-port checks are not hardware verification; full VFO variants and reference fallbacks are missing. |
 | IRigX.Rit, Xit (15, 16) | D, U | Prototype reports unknown and does not advertise support or apply writes. Existing clarifier state is not yet integrated; hardware behavior and reference compatibility remain unverified. |
-| IRigX.Tx, Mode (17, 18) | D, U, A | Tx uses the last confirmed radio TX state, or unknown when unavailable; TX writes remain unsupported. Full-profile mode follows the model's receive side. MAIN and SUB profiles read their respective confirmed mode and advertise it as read-only. The bridge sends a mode-only CAT frame without rewriting frequency, verified on a simulated serial port. Rejected bridge calls return a COM error; mode mapping and TX behavior are unverified on hardware. |
+| IRigX.Tx, Mode (17, 18) | D, U, A, S | Tx reads only the confirmed radio TX/RX state. Full-transceiver profiles send CAT `TX1;`/`TX0;`; the shared lease blocks conflicting tuning/routing, and a configurable watchdog (10–900 s, default 120 s) requests release. Simulator tests cover CAT TX/RX, deduplication, separate RIG1/RIG2 requests, physical-TX rejection, rundown and watchdog; no physical PTT was tested. Incoming `TX1`/`TX2` frames are currently interpreted as CAT/physical origin, respectively; this encoding and FTX-1 physical-PTT reporting require manual confirmation. MAIN/SUB are receive-only. Mode behavior is unchanged and hardware mapping remains unverified. |
 | IRigX.ClearRit (19) | D, U | Empty prototype method. |
 | IRigX.SetSimplexMode, SetSplitMode (20, 21) | D, U | Simulated transitions use the application's RX/TX convention. Full-profile steps are serialized together on the CAT scheduler, with cached-state checks and stop-on-failure; already sent steps are not rolled back. Delayed AI, complete TX protection and arbitration remain unresolved. Reference selects commands based on capability masks and clears RIT/XIT; prototype does not. Hardware and differential behavior are unverified. |
 | IRigX.FrequencyOfTone (22) | D, U, P | Uses the confirmed receive frequency and accounts for SSB lower-sideband sign. CW returns `E_NOTIMPL` because pitch is not available; unknown mode or frequency returns an error. Lower-sideband calculation and the CW error were exercised through prototype COM x86/x64 with a simulated state. This is an intentional prototype limitation, not full reference compatibility. |
@@ -473,10 +479,20 @@ calls. This is consistent with the documented COM proxy behavior: COM
 implicitly locks while marshaling the class factory and the remote
 `LockServer` proxy returns success without forwarding each call
 ([Microsoft: out-of-process server implementation helpers](https://learn.microsoft.com/en-us/windows/win32/com/out-of-process-server-implementation-helpers)).
-Neither client references nor factory locks control application lifetime yet;
-shutdown with locked clients remains unverified. The application host now uses
-`CoRegisterClassObject` for guarded normal startup and routes `-Embedding`,
-but safe production registration does not exist. Windows startup uses a per-user,
+Neither client references nor factory locks control application lifetime; user
+disable is therefore refused while tracked COM parent sessions remain active.
+The application host uses `CoRegisterClassObject` and routes `-Embedding`.
+The normal settings flow now writes the CLSID, ProgID, interface Automation
+proxy mappings and independent type-library paths under HKCU in both registry
+views, using the existing transactional journal. It refuses to proceed when
+the previous registered server process is still running. Restore removes only
+the journal-owned HKCU overlay, checks for external modifications, and leaves
+HKLM unchanged. A process-independent recovery command is available:
+`FTX1Control.exe --omnirig-restore`; it refuses recovery while another process
+hosting the registered executable remains active. Random-GUID install/restore
+tests exercised both registry views and verified rollback. The original
+OmniRig registration was not touched, and activation via the original CLSID
+has not yet been tested with the production registration. Windows startup uses a per-user,
 per-login-session mutex shared across builds and branches before creating the
 view model. A subsequent launch signals the existing instance to restore and
 activate its window. An abandoned mutex can be acquired after a crash. A
@@ -543,17 +559,18 @@ hardware documentation and tests. The prototype's simulated port bits and
 hard-coded capability masks are not evidence of hardware limitations.
 Automated tests must never transmit.
 
-For WSJT-X, `IRigX.Tx` must request both transmit and receive, and its getter
-and notifications must reflect radio-confirmed state rather than a requested
-value. The application currently consumes TX/RX status but has no CAT PTT
-write path; the existing transmit-VFO command only selects a side and is not
-PTT. Consequently neither TX nor RX control is advertised as writable.
-Before implementing it, establish the FTX-1 command and confirmation semantics,
-arbitrate PTT ownership and conflicting tuning operations, and specify what
-happens on client loss, disconnect and server shutdown. In particular, do not
-infer a successful release or transmission from sending a frame. These are
-architectural and verification prerequisites, not proof that the hardware
-lacks CAT PTT support.
+For WSJT-X, `IRigX.Tx` now accepts CAT PTT TX/RX requests through the shared
+CAT session and scheduler. Only the full-transceiver profile advertises the
+write; RIG1 and RIG2 share a single transmitter lease. CAT TX is reported only
+after incoming radio state confirms it. RX sends `TX0;`, prioritizes it over
+queued ordinary CAT work and still waits for the radio's confirmation before
+reporting RX. Disconnect, client-session rundown, server shutdown and the
+watchdog attempt to send `TX0;` when a CAT session is available. If it is not,
+the lease is dropped without automatic TX resume on reconnect; physical
+transmit is never released by sending a CAT PTT command. The command/response
+source encoding (`TX1` versus `TX2`) is not established by the available
+manual excerpt, so source distinction must be checked during controlled
+hardware acceptance. No automated test transmits.
 
 ## Registration recovery groundwork
 
@@ -568,12 +585,14 @@ and immediately after recovery commit, as well as concurrent writers, replaced
 keys, both registry views and repeat recovery. They use random test CLSIDs
 and do not modify the original OmniRig registration.
 
-This is groundwork, not a production installer: `Install` and `RestoreLatest`
-remain disabled, the journal currently operates only under HKCU and requires
-pre-existing, explicitly supplied scope and marker roots. Mapping every
-production ProgID, CLSID, interface and type-library registration into one
-journal, access-control and power-loss validation, deployment, and testing in
-a disposable Windows environment remain outstanding.
+The registration implementation is intentionally per-user. It journals the
+complete independent COM identity, type library and standard Automation proxy
+mappings in both registry views. Restore checks recorded values and ownership
+markers before changing anything and keeps the snapshot if a conflict prevents
+recovery. Tests use random identities and only the disposable test subtrees;
+no system registration or original OmniRig identity is changed. Full
+activation, repair and recovery using the production CLSID still require a
+disposable Windows VM and acceptance testing against the intended clients.
 
 ## Independent type library
 
@@ -748,3 +767,20 @@ The separately selected `--ssb-detections-only` check
 also fails because it expects four settings tabs while the view defines five.
 Running that selector from the isolated `cb25c87` archive reproduced the
 same assertion failure. Neither baseline run used a physical radio.
+
+### Current controlled-acceptance stage
+
+- `Tests\OmniRigChecks`: passed, including registration generation and restore
+  under random CLSID, ProgID, LIBID and interface IIDs in both HKCU views.
+- `Tests\CatSerialConnectionChecks`: passed. The focused
+  `--omnirig-ptt-only` run verified simulated TX1/TX0, AI-confirmed state,
+  shared RIG1/RIG2 ownership, competing-write rejection, physical-TX guard,
+  session rundown, watchdog and priority over queued ordinary CAT operations.
+- `Tests\ConnectionTimeoutChecks` and `Tests\LocalApiChecks`: passed.
+- `Tests\SsbSignalDetectorChecks`: 43 PASS, 1 FAIL, 2 XFAIL. The failure is
+  the previously reproduced temporal broadband-interference assertion; SSB
+  code was not changed.
+- No automated PTT test used physical hardware. Production CLSID activation,
+  physical FTX-1 PTT-source reporting, and differential behavior against the
+  original OmniRig remain unverified. These results permit only controlled
+  manual acceptance testing, not a production-readiness claim.

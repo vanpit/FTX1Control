@@ -12,13 +12,14 @@ internal sealed class CatOperationScheduler(
 {
     private const int MaxQueuedOperations = 64;
     private int _waiterCount;
+    private int _priorityWaiterCount;
     private int _maximumQueueLength;
     private long _skippedPollCount;
 
     internal int WaiterCount => Volatile.Read(ref _waiterCount);
 
     internal async Task<T> RunAsync<T>(Func<Task<T>> action, CancellationTokenSource cancellation,
-        CancellationToken cancellationToken, Func<bool>? canExecute, string source)
+        CancellationToken cancellationToken, Func<bool>? canExecute, string source, bool priority = false)
     {
         var connectionToken = cancellation.Token;
         using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(connectionToken, cancellationToken);
@@ -27,10 +28,43 @@ internal sealed class CatOperationScheduler(
         var enqueuedUtc = DateTimeOffset.UtcNow;
         diagnostics.Record("operation.queued", source: source, queueLength: Volatile.Read(ref _waiterCount),
             enqueuedUtc: enqueuedUtc, reason: "Waiting for the serialized CAT operation gate.");
+        var acquiredAt = Stopwatch.GetTimestamp();
         bool acquiredImmediately;
         try
         {
-            acquiredImmediately = await gate.WaitAsync(0, token);
+            if (priority) Interlocked.Increment(ref _priorityWaiterCount);
+            while (true)
+            {
+                acquiredImmediately = await gate.WaitAsync(0, token);
+                var currentQueueLength = 0;
+                if (!acquiredImmediately)
+                {
+                    currentQueueLength = Interlocked.Increment(ref _waiterCount);
+                    if (currentQueueLength > MaxQueuedOperations)
+                    {
+                        Interlocked.Decrement(ref _waiterCount);
+                        diagnostics.Record("operation.queue_overflow", source: source, queueLength: currentQueueLength,
+                            enqueuedUtc: enqueuedUtc, reason: $"CAT operation wait queue capacity is {MaxQueuedOperations}.",
+                            critical: true);
+                        throw new InvalidOperationException("CAT operation queue is full; retry the operation after current radio activity settles.");
+                    }
+                    UpdateMaximum(ref _maximumQueueLength, currentQueueLength);
+                    try
+                    {
+                        await gate.WaitAsync(token);
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref _waiterCount);
+                    }
+                }
+
+                if (priority || Volatile.Read(ref _priorityWaiterCount) == 0)
+                    break;
+
+                gate.Release();
+                await Task.Delay(1, token);
+            }
         }
         catch (OperationCanceledException exception)
         {
@@ -40,38 +74,12 @@ internal sealed class CatOperationScheduler(
                 critical: true);
             throw;
         }
-        var queueLength = 0;
-        if (!acquiredImmediately)
+        finally
         {
-            queueLength = Interlocked.Increment(ref _waiterCount);
-            if (queueLength > MaxQueuedOperations)
-            {
-                Interlocked.Decrement(ref _waiterCount);
-                diagnostics.Record("operation.queue_overflow", source: source, queueLength: queueLength,
-                    enqueuedUtc: enqueuedUtc, reason: $"CAT operation wait queue capacity is {MaxQueuedOperations}.",
-                    critical: true);
-                throw new InvalidOperationException("CAT operation queue is full; retry the operation after current radio activity settles.");
-            }
-            UpdateMaximum(ref _maximumQueueLength, queueLength);
-            try
-            {
-                await gate.WaitAsync(token);
-            }
-            catch (OperationCanceledException exception)
-            {
-                diagnostics.Record("operation.cancelled", source: source, queueLength: queueLength,
-                    enqueuedUtc: enqueuedUtc, queueWaitMilliseconds: Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds,
-                    reason: GetCancellationReason(cancellationToken, connectionToken,
-                        exception.Message, "Cancelled while waiting for the CAT operation gate."),
-                    critical: true);
-                throw;
-            }
-            finally
-            {
-                Interlocked.Decrement(ref _waiterCount);
-            }
+            if (priority) Interlocked.Decrement(ref _priorityWaiterCount);
         }
-        var queueWaitMilliseconds = Stopwatch.GetElapsedTime(queuedAt).TotalMilliseconds;
+        var queueWaitMilliseconds = Stopwatch.GetElapsedTime(acquiredAt).TotalMilliseconds;
+        var queueLength = Volatile.Read(ref _waiterCount);
         using var diagnosticOperation = diagnostics.BeginOperation(source, queueLength, enqueuedUtc, queueWaitMilliseconds);
         try
         {
@@ -115,6 +123,13 @@ internal sealed class CatOperationScheduler(
         var connectionToken = cancellation.Token;
         using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(connectionToken, cancellationToken);
         var token = linkedCancellation.Token;
+        if (Volatile.Read(ref _priorityWaiterCount) != 0)
+        {
+            Interlocked.Increment(ref _skippedPollCount);
+            diagnostics.Record("poll.skipped", source: source,
+                reason: "A priority CAT operation is waiting for the serialized operation gate.");
+            return false;
+        }
         bool acquired;
         try
         {
@@ -126,6 +141,11 @@ internal sealed class CatOperationScheduler(
                 reason: GetCancellationReason(cancellationToken, connectionToken, exception.Message),
                 critical: true);
             throw;
+        }
+        if (acquired && Volatile.Read(ref _priorityWaiterCount) != 0)
+        {
+            gate.Release();
+            acquired = false;
         }
         if (!acquired)
         {

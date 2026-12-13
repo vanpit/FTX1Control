@@ -277,30 +277,50 @@ public sealed class CatSerialConnection : IDisposable
     }
 
     internal static bool TryParseAutoTransmitState(string message, out bool isTransmitting)
+        => TryParseAutoTransmitState(message, out isTransmitting, out _);
+
+    internal static bool TryParseAutoTransmitState(string message, out bool isTransmitting,
+        out RadioTransmitOrigin origin)
     {
         if (message.Equals("TX", StringComparison.OrdinalIgnoreCase))
         {
             isTransmitting = true;
+            origin = RadioTransmitOrigin.Unspecified;
             return true;
         }
         if (message.Equals("RX", StringComparison.OrdinalIgnoreCase))
         {
             isTransmitting = false;
+            origin = RadioTransmitOrigin.Receive;
             return true;
         }
         if (message.Length == 3 && message.StartsWith("TX", StringComparison.OrdinalIgnoreCase)
             && message[2] is '0' or '1' or '2')
         {
             isTransmitting = message[2] != '0';
+            origin = message[2] switch
+            {
+                '0' => RadioTransmitOrigin.Receive,
+                '1' => RadioTransmitOrigin.CatPtt,
+                _ => RadioTransmitOrigin.PhysicalPtt
+            };
             return true;
         }
         if (IsValidTransmitStatus(message))
         {
             isTransmitting = message[5] == '1';
+            origin = isTransmitting ? RadioTransmitOrigin.Unspecified : RadioTransmitOrigin.Receive;
             return true;
         }
         isTransmitting = false;
+        origin = RadioTransmitOrigin.Unspecified;
         return false;
+    }
+
+    internal void SetCatPtt(bool enabled)
+    {
+        lock (_sync)
+            WriteFrame(GetOpenPort(), enabled ? "TX1;" : "TX0;");
     }
 
     public int ReadTransmitVfo() => ReadTransmitVfo(false);

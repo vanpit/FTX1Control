@@ -11,12 +11,14 @@ internal sealed class RadioSession
     private readonly CatSerialConnection _cat;
     private readonly OmniRigStateEvents _events;
     private readonly OmniRigCommandArbiter? _arbiter;
+    private readonly OmniRigCatPttController _ptt;
     private readonly object _clientSync = new();
     private readonly Dictionary<Guid, (WeakReference<OmniRigClientSession> Session, OmniRigCommandArbiter Arbiter)> _clients = new();
 
     internal RadioSession(RadioTuningState state, CatSerialConnection cat, SemaphoreSlim gate,
         Action<TimeoutException, CancellationTokenSource> handleTimeout,
-        OmniRigCommandArbiter? arbiter = null, Func<bool>? serverEnabled = null)
+        OmniRigCommandArbiter? arbiter = null, Func<bool>? serverEnabled = null,
+        Func<int>? getPttWatchdogSeconds = null)
     {
         _state = state;
         _cat = cat;
@@ -25,11 +27,14 @@ internal sealed class RadioSession
         Scheduler = new CatOperationScheduler(gate, cat.Diagnostics, handleTimeout);
         Commands = new RadioCommandService(Scheduler, arbiter, serverEnabled, cat.Diagnostics);
         Confirmations = new RadioStateConfirmation(state, cat, _events);
+        _ptt = new OmniRigCatPttController(Commands, cat,
+            new OmniRigRadioState(state, cat).GetSnapshot, getPttWatchdogSeconds ?? (() => 120));
     }
 
     internal CatOperationScheduler Scheduler { get; }
     internal RadioCommandService Commands { get; }
     internal RadioStateConfirmation Confirmations { get; }
+    internal bool IsCatPttActive => _ptt.IsActive;
 
     internal void SetConnected(bool connected) => _events.SetConnected(connected, _cat.IsPortOpen);
 
@@ -73,17 +78,21 @@ internal sealed class RadioSession
         Commands.EndConnection();
     }
 
+    internal bool ReleaseCatPtt() => _ptt.ReleaseForShutdown();
+    internal bool ReleaseCatPttForDisconnect() => _ptt.ReleaseForDisconnect();
+    internal bool ReleaseCatPttSession(Guid owner) => _ptt.ReleaseOwnedBy(owner);
+
     internal IOmniRigRadioBridge CreateOmniRigBridge() => CreateOmniRigBridgeForSession(null);
 
     private IOmniRigRadioBridge CreateOmniRigBridgeForSession(OmniRigClientSession? session) =>
         new OmniRigRadioBridge(Commands, _cat, new OmniRigRadioState(_state, _cat).GetSnapshot,
             (connection, revision) => _state.SnapshotForConnection(connection) is
-                { ConfirmedIsTransmitting: false } snapshot && snapshot.TransmitRevision == revision, session);
+                { ConfirmedIsTransmitting: false } snapshot && snapshot.TransmitRevision == revision, session, _ptt);
 
     internal OmniRigComServer CreateOmniRigServer(OmniRigCommandArbiter arbiter,
         OmniRigRigProfile rig1Profile, OmniRigRigProfile rig2Profile)
     {
-        var client = new OmniRigClientSession();
+        var client = new OmniRigClientSession(_ptt.OnClientSessionReleased);
         var server = new OmniRigComServer(arbiter, CreateOmniRigBridgeForSession(client),
             rig1Profile, rig2Profile, client,
             () => ReferenceEquals(_arbiter, arbiter) && Commands.ArbitrationActive);
@@ -94,6 +103,13 @@ internal sealed class RadioSession
             _clients.Add(client.Id, (new WeakReference<OmniRigClientSession>(client), arbiter));
         }
         return server;
+    }
+
+    internal void Dispose()
+    {
+        _ptt.Dispose();
+        Cancel();
+        End();
     }
 
     internal Guid[] GetOmniRigSessions()

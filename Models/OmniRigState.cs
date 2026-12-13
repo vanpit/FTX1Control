@@ -5,6 +5,14 @@ using System.Linq;
 
 namespace FTX1Control.Models;
 
+public enum RadioTransmitOrigin
+{
+    Unspecified,
+    Receive,
+    CatPtt,
+    PhysicalPtt
+}
+
 public sealed record OmniRigRadioSnapshot(
     OmniRigRigStatus Status,
     bool IsConnected,
@@ -21,7 +29,8 @@ public sealed record OmniRigRadioSnapshot(
     OmniRigRigParam SubMode = OmniRigRigParam.Unknown,
     bool IsTransmitStateKnown = false,
     long TransmitRevision = 0,
-    long RoutingRevision = 0);
+    long RoutingRevision = 0,
+    RadioTransmitOrigin? ConfirmedTransmitOrigin = null);
 
 public enum OmniRigCommandSource
 {
@@ -31,8 +40,23 @@ public enum OmniRigCommandSource
 
 internal sealed class OmniRigClientSession
 {
-    internal Guid Id { get; } = Guid.NewGuid();
+    private readonly Action<Guid>? _released;
+
+    internal OmniRigClientSession(Action<Guid>? released = null)
+    {
+        Id = Guid.NewGuid();
+        _released = released;
+    }
+
+    internal Guid Id { get; }
     internal int? Priority { get; set; }
+
+    ~OmniRigClientSession()
+    {
+        try { _released?.Invoke(Id); }
+        catch (Exception exception) { System.Diagnostics.Trace.TraceError($"OmniRig client-session cleanup failed: {exception}"); }
+    }
+
     internal static string Describe(string source, OmniRigClientSession? session) =>
         Describe(source, session?.Id);
     internal static string Describe(string source, Guid? id) =>
@@ -63,6 +87,7 @@ public sealed class OmniRigCommandArbiter
     private OmniRigServerMode _mode = OmniRigServerMode.Compatibility;
     private int _rig1Priority = 30;
     private int _rig2Priority = 20;
+    private Guid? _catTransmitOwner;
 
     internal readonly record struct FrequencyTarget(int Vfo, int FrequencyHz, char? Mode);
     internal enum ResourceKind { Frequency, Mode, Routing }
@@ -131,12 +156,19 @@ public sealed class OmniRigCommandArbiter
     {
         lock (_sync)
         {
+            if (_catTransmitOwner is not null)
+            {
+                ticket = null;
+                reason = "CAT PTT owns the shared transmitter resource";
+                return false;
+            }
             if (!_arbitrationEnabled || _mode != OmniRigServerMode.Enhanced)
             {
                 ticket = null;
                 reason = "arbitration disabled";
                 return false;
             }
+
             var priority = source switch
             {
                 "Gui" => 50,
@@ -193,6 +225,50 @@ public sealed class OmniRigCommandArbiter
             reason = "";
             return true;
         }
+    }
+
+    internal bool TryAcquireCatTransmit(Guid owner, string source, out string reason)
+    {
+        lock (_sync)
+        {
+            if (_catTransmitOwner == owner)
+            {
+                reason = "";
+                return true;
+            }
+            if (_catTransmitOwner is not null)
+            {
+                reason = "shared CAT PTT is owned by another COM session";
+                return false;
+            }
+            if (_arbitrationEnabled && _mode == OmniRigServerMode.Enhanced)
+            {
+                var running = _frequencies.Values.FirstOrDefault(ticket => ticket.Running);
+                if (running is not null)
+                {
+                    reason = $"conflict with running {OmniRigClientSession.Describe(running.Source, running.SessionId)}";
+                    return false;
+                }
+                ClearFrequencyReservationsLocked();
+            }
+            _catTransmitOwner = owner;
+            reason = "";
+            return true;
+        }
+    }
+
+    internal void ReleaseCatTransmit(Guid? owner = null)
+    {
+        lock (_sync)
+        {
+            if (owner is null || _catTransmitOwner == owner)
+                _catTransmitOwner = null;
+        }
+    }
+
+    internal bool HasCatTransmitLease
+    {
+        get { lock (_sync) return _catTransmitOwner is not null; }
     }
 
     internal bool IsCurrent(FrequencyReservation ticket, out string reason)

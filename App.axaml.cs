@@ -70,32 +70,119 @@ public partial class App : Application
                 IsolatedProbe = guiProbe,
             };
             OmniRigApplicationHost? host = null;
-            if (OperatingSystem.IsWindows() && (guiProbe || viewModel.IsOmniRigHostRequested))
+            void StopHost()
             {
+                if (!OperatingSystem.IsWindows()) return;
+                Program.Instance?.SetHostReady(false);
+                host?.Dispose();
+                host = null;
+                if (!guiProbe) viewModel.SetOmniRigHostActive(false);
+            }
+            void StartHost(bool installRegistration)
+            {
+                var registrationInstalled = false;
                 try
                 {
+                    if (!OperatingSystem.IsWindows())
+                        throw new PlatformNotSupportedException("The OmniRig COM server requires Windows.");
                     var executable = Environment.ProcessPath
                         ?? throw new InvalidOperationException("The application executable path is unavailable.");
                     var classId = guiProbe ? probeClassId : new Guid(OmniRigRegistration.OmniRigClsId);
+                    var library = probeLibrary ?? Path.Combine(AppContext.BaseDirectory, "OmniRig-independent.tlb");
                     var probeArguments = guiProbe
                         ? $"--omnirig-gui-probe \"{desktop.Args![1]}\" \"{desktop.Args[2]}\" {desktop.Args[3]}"
                         : null;
-                    if (!OmniRigRegistration.IsRegisteredForExecutable(classId, executable, probeArguments))
-                        throw new InvalidOperationException("Rejestracja COM nie wskazuje na ten egzemplarz FTX1Control.");
-                    var library = probeLibrary ?? Path.Combine(AppContext.BaseDirectory, "OmniRig-independent.tlb");
+                    var isRegistered = guiProbe
+                        ? OmniRigRegistration.IsRegisteredForExecutable(classId, executable, probeArguments)
+                        : OmniRigRegistration.IsCompleteRegistrationForExecutable(executable, library);
+                    if (!isRegistered)
+                    {
+                        if (!installRegistration || guiProbe)
+                            throw new InvalidOperationException("COM registration does not point to this FTX1Control executable.");
+                        new OmniRigRegistration().Install(executable);
+                        registrationInstalled = true;
+                    }
+                    if (!guiProbe) new OmniRigRegistration().EnsureNoCompetingServer();
                     viewModel.SetOmniRigHostActive(true);
                     host = new OmniRigApplicationHost(viewModel, classId, library);
+                    if (!guiProbe)
+                    {
+                        viewModel.ReportOmniRigRegistrationStatus("Per-user COM registration is active");
+                        viewModel.SaveOmniRigSettings();
+                    }
                     Program.Instance?.SetHostReady(true);
                 }
                 catch (Exception exception)
                 {
-                    host?.Dispose();
+                    try { host?.Dispose(); }
+                    catch (Exception disposeError) { Trace.TraceError($"Unable to stop failed OmniRig host: {disposeError}"); }
                     host = null;
-                    viewModel.SetOmniRigHostActive(false);
+                    if (registrationInstalled)
+                    {
+                        try { new OmniRigRegistration().RestoreLatest(); }
+                        catch (Exception restoreError)
+                        {
+                            Trace.TraceError($"Unable to roll back failed OmniRig registration: {restoreError}");
+                            viewModel.ReportOmniRigRegistrationStatus("Registration rollback needs recovery");
+                        }
+                    }
+                    if (!guiProbe) viewModel.SetOmniRigHostActive(false);
                     Trace.TraceError($"Unable to start the OmniRig host: {exception}");
                     viewModel.ReportOmniRigHostError(exception.Message);
                 }
             }
+            void HandleServerToggle(bool enabled)
+            {
+                if (!OperatingSystem.IsWindows())
+                {
+                    viewModel.SetOmniRigHostActive(false);
+                    viewModel.ReportOmniRigToggleError("The OmniRig COM server requires Windows.");
+                    return;
+                }
+                if (enabled)
+                {
+                    StartHost(installRegistration: true);
+                    if (host is null) return;
+                    viewModel.SetOmniRigHostActive(true);
+                    viewModel.SaveOmniRigSettings();
+                    return;
+                }
+
+                if (viewModel.GetOmniRigSessions().Length != 0)
+                {
+                    viewModel.SetOmniRigHostActive(true);
+                    viewModel.ReportOmniRigToggleError("Close all OmniRig clients before disabling the server.");
+                    return;
+                }
+
+                if (viewModel.IsOmniRigCatPttActive
+                    && (!viewModel.ReleaseOmniRigCatPtt() || !viewModel.HasConfirmedReceiveState))
+                {
+                    viewModel.SetOmniRigHostActive(true);
+                    viewModel.ReportOmniRigToggleError("Wait for the radio to confirm RX before disabling the server.");
+                    return;
+                }
+
+                try
+                {
+                    StopHost();
+                    new OmniRigRegistration().RestoreLatest();
+                    viewModel.SetOmniRigHostActive(false);
+                    viewModel.SaveOmniRigSettings();
+                    viewModel.ReportOmniRigRegistrationStatus("Previous per-user COM registration restored");
+                    viewModel.ReportOmniRigToggleError(string.Empty);
+                }
+                catch (Exception exception)
+                {
+                    Trace.TraceError($"Unable to restore the previous OmniRig registration: {exception}");
+                    if (host is null) StartHost(installRegistration: false);
+                    if (host is not null) viewModel.SetOmniRigHostActive(true);
+                    viewModel.ReportOmniRigToggleError($"Cannot safely disable OmniRig server: {exception.Message}");
+                }
+            }
+            if (!guiProbe) viewModel.OmniRigServerActivationRequested += HandleServerToggle;
+            if (OperatingSystem.IsWindows() && (guiProbe || viewModel.IsOmniRigHostRequested))
+                StartHost(installRegistration: !guiProbe);
             if ((Program.IsEmbedding || guiProbe) && host is null)
             {
                 viewModel.Dispose();
@@ -107,15 +194,6 @@ public partial class App : Application
                 desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             else
                 desktop.MainWindow = window;
-
-            void StopHost()
-            {
-                if (!OperatingSystem.IsWindows() || host is null) return;
-                Program.Instance?.SetHostReady(false);
-                host.Dispose();
-                host = null;
-                viewModel.SetOmniRigHostActive(false);
-            }
             window.ShutdownStarting = () =>
             {
                 StopHost();

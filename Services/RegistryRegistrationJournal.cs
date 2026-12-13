@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Microsoft.Win32;
 using Microsoft.Win32.SafeHandles;
@@ -200,6 +201,22 @@ internal static class RegistryRegistrationJournal
         beforeCommit?.Invoke();
         Commit(transaction);
         afterCommit?.Invoke();
+    }
+
+    internal static IReadOnlyList<string> ReadPreviousLocalServerPaths(string journalPath, Guid classId)
+    {
+        var snapshot = JsonSerializer.Deserialize<Snapshot>(File.ReadAllBytes(journalPath))
+            ?? throw new InvalidDataException("The registry journal is empty.");
+        if (snapshot.Version != 1 || snapshot.Id == Guid.Empty
+            || !string.Equals(snapshot.Scope, @"Software\Classes", StringComparison.OrdinalIgnoreCase)
+            || snapshot.Values is null)
+            throw new InvalidDataException("The registry journal has an unexpected version or scope.");
+        var keyPath = $@"Software\Classes\CLSID\{{{classId:D}}}\LocalServer32";
+        return snapshot.Values
+            .Where(item => item.Change.KeyPath.Equals(keyPath, StringComparison.OrdinalIgnoreCase)
+                && item.Change.ValueName.Length == 0 && item.Existed && item.Type == 1)
+            .Select(item => Encoding.Unicode.GetString(item.Data).TrimEnd('\0'))
+            .ToArray();
     }
 
     private static void ValidateMarkerBase(string markerBase)
