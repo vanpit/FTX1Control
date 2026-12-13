@@ -10,10 +10,6 @@
                       IsChecked="{Binding IsOmniRigServerEnabled, Mode=TwoWay}" />
             <CheckBox Content="Automatic startup on COM activation"
                       IsChecked="{Binding OmniRigAutomaticStartup, Mode=TwoWay}" />
-            <CheckBox Content="Start minimized"
-                      IsChecked="{Binding OmniRigStartMinimized, Mode=TwoWay}" />
-            <CheckBox Content="Keep running in system tray"
-                      IsChecked="{Binding OmniRigKeepInSystemTray, Mode=TwoWay}" />
             <CheckBox Content="Enable command arbitration"
                       IsChecked="{Binding OmniRigArbitrationEnabled, Mode=TwoWay}" />
             <Grid ColumnDefinitions="220,*" ColumnSpacing="12">

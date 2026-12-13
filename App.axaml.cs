@@ -57,8 +57,14 @@ public partial class App : Application
             {
                 var probeArgs = desktop.Args!;
                 var settingsDirectory = Path.GetFullPath(probeArgs[1]);
-                if (!Directory.Exists(settingsDirectory) || Directory.EnumerateFileSystemEntries(settingsDirectory).Any())
-                    throw new InvalidOperationException("The isolated COM test requires an empty settings directory.");
+                var existingSettings = Directory.Exists(settingsDirectory)
+                    ? Directory.EnumerateFileSystemEntries(settingsDirectory).ToArray()
+                    : Array.Empty<string>();
+                var hasOnlyOmniRigSettings = existingSettings.Length == 1
+                    && string.Equals(Path.GetFileName(existingSettings[0]), "omnirig.json", StringComparison.OrdinalIgnoreCase)
+                    && File.Exists(existingSettings[0]);
+                if (!Directory.Exists(settingsDirectory) || existingSettings.Length != 0 && !hasOnlyOmniRigSettings)
+                    throw new InvalidOperationException("The isolated COM test allows only its isolated OmniRig settings file.");
                 probeClassId = Guid.Parse(probeArgs[3]);
                 probeLibrary = Path.GetFullPath(probeArgs[2]);
                 viewModel = MainViewModel.CreateIsolatedComProbe(settingsDirectory, new IsolatedCatTransport());
@@ -203,33 +209,32 @@ public partial class App : Application
             {
                 Program.Instance?.StartListening(() => Dispatcher.UIThread.Post(() =>
                 {
-                    if (desktop.MainWindow is null)
-                    {
-                        desktop.MainWindow = window;
-                        desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
-                    }
-                    if (!window.IsVisible) window.Show();
-                    if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
-                    window.Activate();
+                    window.RestoreFromSystemTray();
                 }));
             }
             EncoderOsdService? encoderOsd = null;
+            SystemTrayController? systemTray = null;
             if (System.OperatingSystem.IsWindows() && !guiProbe)
             {
+                systemTray = new SystemTrayController(this, window.RestoreFromSystemTray);
                 encoderOsd = new EncoderOsdService(viewModel);
                 window.Closed += (_, _) => encoderOsd.Dispose();
             }
+            if (wasEmbedding)
+                window.Closed += (_, _) =>
+                {
+                    if (windowClosing) desktop.Shutdown();
+                };
             desktop.Exit += (_, _) =>
             {
                 StopHost();
+                systemTray?.Dispose();
                 if (wasEmbedding && !windowClosing)
                 {
                     encoderOsd?.Dispose();
                     viewModel.Dispose();
                 }
             };
-            if (wasEmbedding && !guiProbe)
-                Dispatcher.UIThread.Post(async () => await viewModel.TryConnectOnStartupAsync());
             if (guiProbe)
             {
                 var stop = new EventWaitHandle(false, EventResetMode.ManualReset,
@@ -244,7 +249,12 @@ public partial class App : Application
                         else window.Close();
                     });
                 }) { IsBackground = true, Name = "GUI COM probe shutdown" }.Start();
+            }
+            window.ShowInitially(OperatingSystem.IsWindows() && viewModel.StartMinimizedToSystemTray);
+            if (guiProbe)
+            {
                 Console.WriteLine("READY isolated application COM host");
+                Console.WriteLine(window.IsVisible ? "WINDOW_VISIBLE" : "WINDOW_HIDDEN");
             }
         }
 

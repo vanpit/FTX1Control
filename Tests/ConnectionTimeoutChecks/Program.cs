@@ -70,6 +70,94 @@ if (args.Contains("--omnirig-host-status-only"))
     return;
 }
 
+if (args.Contains("--window-presentation-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-window-" + Guid.NewGuid().ToString("N"));
+    var settingsPath = Path.Combine(directory, "omnirig.json");
+    Directory.CreateDirectory(directory);
+    try
+    {
+        var store = new OmniRigSettingsStore(settingsPath);
+        Assert(!store.Load().StartMinimized && !store.Load().KeepInSystemTray,
+            "The tray visibility settings must default to disabled.");
+        store.Save(new OmniRigSettings(StartMinimized: true, KeepInSystemTray: true));
+        var model = CreateIsolatedModel(store);
+        try
+        {
+            Assert(model.StartMinimizedToSystemTray && model.MinimizeToSystemTray,
+                "The legacy OmniRig visibility options were not loaded as the general window preferences.");
+            var settings = new GeneralSettingsView { DataContext = model };
+            var startCheckBox = settings.FindControl<CheckBox>("StartMinimizedToSystemTrayCheckBox")!;
+            var minimizeCheckBox = settings.FindControl<CheckBox>("MinimizeToSystemTrayCheckBox")!;
+            Assert(startCheckBox.IsChecked == true && minimizeCheckBox.IsChecked == true,
+                "The general settings view did not expose both independent tray preferences.");
+
+            var originalLanguage = LanguageService.IsEnglish;
+            LanguageService.SetLanguage(0, savePreference: false);
+            var application = Application.Current
+                ?? throw new InvalidOperationException("Avalonia application was not initialized.");
+            Assert(application.TryFindResource("StartMinimizedToSystemTray", out var polishStart)
+                && application.TryFindResource("MinimizeToSystemTray", out var polishMinimize)
+                && (string?)polishStart == "Uruchom zminimalizowany do zasobnika systemowego"
+                && (string?)polishMinimize == "Minimalizuj do zasobnika systemowego",
+                "The Polish tray setting labels were not applied.");
+            LanguageService.SetLanguage(1, savePreference: false);
+            Assert(application.TryFindResource("StartMinimizedToSystemTray", out var englishStart)
+                && application.TryFindResource("MinimizeToSystemTray", out var englishMinimize)
+                && (string?)englishStart == "Start minimized to system tray"
+                && (string?)englishMinimize == "Minimize to system tray",
+                "The English tray setting labels were not applied.");
+            LanguageService.SetLanguage(originalLanguage ? 1 : 0, savePreference: false);
+
+            model.StartMinimizedToSystemTray = false;
+            Assert(!store.Load().StartMinimized && store.Load().KeepInSystemTray,
+                "Changing start visibility overwrote the independent minimize-to-tray preference.");
+            model.MinimizeToSystemTray = false;
+            Assert(!store.Load().StartMinimized && !store.Load().KeepInSystemTray,
+                "Both tray preferences were not persisted independently.");
+            model.StartMinimizedToSystemTray = true;
+
+            var window = new MainWindow { DataContext = model };
+            var windowType = typeof(MainWindow);
+            windowType.GetProperty("IsolatedProbe", PrivateInstance)!.SetValue(window, true);
+            windowType.GetMethod("ShowInitially", PrivateInstance)!.Invoke(window,
+                new object[] { model.StartMinimizedToSystemTray });
+            Assert(!window.IsVisible && !window.ShowInTaskbar,
+                "Start minimized to tray briefly left the main window visible or in the taskbar.");
+            var restoreWindow = windowType.GetMethod("RestoreFromSystemTray", PrivateInstance)!;
+            restoreWindow.Invoke(window, null);
+            restoreWindow.Invoke(window, null);
+            Assert(window.IsVisible && window.ShowInTaskbar && window.WindowState == WindowState.Normal,
+                "Repeated tray activation did not restore and activate the main window.");
+
+            model.MinimizeToSystemTray = true;
+            window.WindowState = WindowState.Minimized;
+            Assert(!window.IsVisible && !window.ShowInTaskbar,
+                "Minimize-to-tray did not hide the minimized window from the taskbar.");
+            restoreWindow.Invoke(window, null);
+            model.MinimizeToSystemTray = false;
+            window.WindowState = WindowState.Minimized;
+            Assert(window.IsVisible && window.ShowInTaskbar,
+                "Disabling minimize-to-tray did not preserve standard Windows minimization.");
+            window.DataContext = null;
+            window.Close();
+        }
+        finally { model.Dispose(); }
+
+        var reloaded = store.Load();
+        Assert(reloaded.StartMinimized && !reloaded.KeepInSystemTray,
+            "The independent tray preferences did not survive reloading.");
+        Console.WriteLine("Window startup, tray visibility, settings and restore checks passed.");
+    }
+    finally
+    {
+        if (File.Exists(settingsPath)) File.Delete(settingsPath);
+        if (Directory.Exists(directory)) Directory.Delete(directory);
+    }
+    return;
+}
+
 if (args.Contains("--pin-mode-arbitration-ui-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -1154,7 +1242,7 @@ if (args.Contains("--omnirig-settings-only"))
         Assert(File.ReadAllText(path) == original, "Loading OmniRig settings must not rewrite them.");
         Assert(!model.IsOmniRigServerEnabled && !string.IsNullOrEmpty(model.OmniRigSettingsError),
             "The unfinished server must remain disabled and report the saved enabled setting.");
-        Assert(!model.OmniRigAutomaticStartup && model.OmniRigStartMinimized && !model.OmniRigKeepInSystemTray
+        Assert(!model.OmniRigAutomaticStartup && model.StartMinimizedToSystemTray && !model.MinimizeToSystemTray
             && model.OmniRigModeIndex == 1 && model.OmniRigArbitrationEnabled
             && model.OmniRigRig1ProfileIndex == (int)settings.Rig1Profile
             && model.OmniRigRig2ProfileIndex == (int)settings.Rig2Profile,
@@ -1163,7 +1251,7 @@ if (args.Contains("--omnirig-settings-only"))
         Assert((int)arbiter.GetType().GetField("_rig1Priority", PrivateInstance)!.GetValue(arbiter)! == 5
             && (int)arbiter.GetType().GetField("_rig2Priority", PrivateInstance)!.GetValue(arbiter)! == 70,
             "Configured rig priorities were not applied to the arbiter.");
-        model.OmniRigStartMinimized = false;
+        model.StartMinimizedToSystemTray = false;
         var saved = store.Load();
         Assert(!saved.Enabled && !saved.StartMinimized && saved.RegistrationBackupPath == "preserved"
             && saved.Rig1Priority == 5 && saved.Rig2Priority == 70,

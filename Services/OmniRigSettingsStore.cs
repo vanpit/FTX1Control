@@ -9,7 +9,7 @@ public sealed record OmniRigSettings(
     bool Enabled = false,
     bool AutomaticStartup = true,
     bool StartMinimized = false,
-    bool KeepInSystemTray = true,
+    bool KeepInSystemTray = false,
     OmniRigServerMode Mode = OmniRigServerMode.Compatibility,
     bool ArbitrationEnabled = false,
     OmniRigRigProfile Rig1Profile = OmniRigRigProfile.FullTransceiver,

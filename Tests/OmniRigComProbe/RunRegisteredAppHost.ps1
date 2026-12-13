@@ -106,23 +106,22 @@ try {
         } finally { $registry.Dispose() }
     }
 
-    $clients = @()
     foreach ($architecture in @('x86', 'x64')) {
         $client = Start-Probe (Join-Path $PSScriptRoot "obj\GeneratedAppHostClient-$architecture.exe") "--class-id $id"
         $processes += $client
-        $clients += $client
-    }
-    for ($index = 0; $index -lt $clients.Count; $index++) {
-        Check-Exit $clients[$index] "PASS generated client properties $(@('x86', 'x64')[$index])"
+        Check-Exit $client "PASS generated client properties $architecture"
     }
     if ($Gui) {
         $serverInfo = @(Get-TestServers)
         if ($serverInfo.Count -ne 1) { throw 'Expected one GUI host after COM activation.' }
         $serverProcess = Get-Process -Id $serverInfo[0].ProcessId
-        $serverProcess.Refresh()
-        if ($serverProcess.MainWindowHandle -ne [IntPtr]::Zero) {
-            throw 'The embedding activation unexpectedly displayed the application window.'
+        $visible = $false
+        for ($attempt = 0; $attempt -lt 100; $attempt++) {
+            $serverProcess.Refresh()
+            if ($serverProcess.MainWindowHandle -ne [IntPtr]::Zero) { $visible = $true; break }
+            Start-Sleep -Milliseconds 100
         }
+        if (-not $visible) { throw 'The COM activation did not apply the default visible-window startup preference.' }
         $secondary = Start-Probe $app $arguments
         $processes += $secondary
         Check-Exit $secondary
@@ -139,15 +138,46 @@ try {
     }
     Stop-TestServer
 
+    [System.IO.File]::WriteAllText((Join-Path $settings 'omnirig.json'),
+        '{"StartMinimized":true,"KeepInSystemTray":false}')
     [void]$stop.Reset()
     $normal = Start-Probe $app $arguments
     $processes += $normal
     Read-Line $normal 'READY isolated application COM host'
-    foreach ($suffix in @('', ' -Embedding')) {
-        $secondary = Start-Probe $app ($arguments + $suffix)
-        $processes += $secondary
-        Check-Exit $secondary
+    Read-Line $normal 'WINDOW_HIDDEN'
+    $hiddenClient = Start-Probe (Join-Path $PSScriptRoot 'obj\GeneratedAppHostClient-x86.exe') "--class-id $id"
+    $processes += $hiddenClient
+    Check-Exit $hiddenClient 'PASS generated client properties x86'
+    $hiddenServerInfo = @(Get-TestServers)
+    if ($hiddenServerInfo.Count -ne 1) { throw 'Expected one minimized test host.' }
+    $hiddenServer = Get-Process -Id $hiddenServerInfo[0].ProcessId
+    $hiddenServer.Refresh()
+    if ($hiddenServer.MainWindowHandle -ne [IntPtr]::Zero) {
+        throw 'A COM client activation changed the minimized host visibility.'
     }
+    $hiddenServer.Dispose()
+    $comSecondary = Start-Probe $app ($arguments + ' -Embedding')
+    $processes += $comSecondary
+    Check-Exit $comSecondary
+    $hiddenServerInfo = @(Get-TestServers)
+    if ($hiddenServerInfo.Count -ne 1) { throw 'Expected one minimized test host.' }
+    $hiddenServer = Get-Process -Id $hiddenServerInfo[0].ProcessId
+    $hiddenServer.Refresh()
+    if ($hiddenServer.MainWindowHandle -ne [IntPtr]::Zero) {
+        throw 'A secondary COM activation changed the minimized host visibility.'
+    }
+    $manualSecondary = Start-Probe $app $arguments
+    $processes += $manualSecondary
+    Check-Exit $manualSecondary
+    $hiddenServer.Refresh()
+    $visible = $false
+    for ($attempt = 0; $attempt -lt 100; $attempt++) {
+        $hiddenServer.Refresh()
+        if ($hiddenServer.MainWindowHandle -ne [IntPtr]::Zero) { $visible = $true; break }
+        Start-Sleep -Milliseconds 100
+    }
+    $hiddenServer.Dispose()
+    if (-not $visible) { throw 'A manual secondary launch did not restore the minimized host window.' }
     if (@(Get-TestServers).Count -ne 1) { throw 'A second test application instance started.' }
     $holder = Start-Probe (Join-Path $PSScriptRoot 'obj\AppHostClient-x86.exe') "--class-id $id"
     $processes += $holder
@@ -201,5 +231,7 @@ finally {
             } finally { $registry.Dispose() }
         }
     }
+    $settingsFile = Join-Path $settings 'omnirig.json'
+    if (Test-Path -LiteralPath $settingsFile -PathType Leaf) { Remove-Item -LiteralPath $settingsFile -Force }
     if (Test-Path -LiteralPath $settings) { Remove-Item -LiteralPath $settings -Force }
 }

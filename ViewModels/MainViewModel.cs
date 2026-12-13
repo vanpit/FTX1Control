@@ -908,10 +908,10 @@ public partial class MainViewModel : ViewModelBase
     private bool _omniRigAutomaticStartup = true;
 
     [ObservableProperty]
-    private bool _omniRigStartMinimized;
+    private bool _startMinimizedToSystemTray;
 
     [ObservableProperty]
-    private bool _omniRigKeepInSystemTray = true;
+    private bool _minimizeToSystemTray;
 
     [ObservableProperty]
     private bool _omniRigArbitrationEnabled;
@@ -2069,8 +2069,8 @@ public partial class MainViewModel : ViewModelBase
         {
             _omniRigSettings = _omniRigSettingsStore.Load();
             _omniRigAutomaticStartup = _omniRigSettings.AutomaticStartup;
-            _omniRigStartMinimized = _omniRigSettings.StartMinimized;
-            _omniRigKeepInSystemTray = _omniRigSettings.KeepInSystemTray;
+            _startMinimizedToSystemTray = _omniRigSettings.StartMinimized;
+            _minimizeToSystemTray = _omniRigSettings.KeepInSystemTray;
             _omniRigArbitrationEnabled = _omniRigSettings.ArbitrationEnabled;
             _omniRigCatPttWatchdogSeconds = Math.Clamp(_omniRigSettings.CatPttWatchdogSeconds, 10, 900);
             _omniRigModeIndex = _omniRigSettings.Mode == OmniRigServerMode.Compatibility ? 0 : 1;
@@ -3312,8 +3312,8 @@ public partial class MainViewModel : ViewModelBase
     }
 
     partial void OnOmniRigAutomaticStartupChanged(bool value) => SaveOmniRigConfiguration();
-    partial void OnOmniRigStartMinimizedChanged(bool value) => SaveOmniRigConfiguration();
-    partial void OnOmniRigKeepInSystemTrayChanged(bool value) => SaveOmniRigConfiguration();
+    partial void OnStartMinimizedToSystemTrayChanged(bool value) => SaveOmniRigConfiguration();
+    partial void OnMinimizeToSystemTrayChanged(bool value) => SaveOmniRigConfiguration();
     partial void OnOmniRigArbitrationEnabledChanged(bool value)
     {
         _radioCommandService.InvalidateFrequencyReservations();
@@ -3343,8 +3343,8 @@ public partial class MainViewModel : ViewModelBase
         _omniRigSettings = new OmniRigSettings(
             IsOmniRigServerEnabled,
             OmniRigAutomaticStartup,
-            OmniRigStartMinimized,
-            OmniRigKeepInSystemTray,
+            StartMinimizedToSystemTray,
+            MinimizeToSystemTray,
             OmniRigModeIndex == 1 ? OmniRigServerMode.Enhanced : OmniRigServerMode.Compatibility,
             OmniRigArbitrationEnabled,
             (OmniRigRigProfile)Math.Clamp(OmniRigRig1ProfileIndex, 0, 3),

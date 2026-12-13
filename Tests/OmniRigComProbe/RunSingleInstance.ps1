@@ -83,6 +83,24 @@ try {
     Check-Exit $replacement
 
     $id = [Guid]::NewGuid().ToString('N')
+    $embeddingHost = Start-Instance $id 'embedding'
+    $processes += $embeddingHost
+    Read-Line $embeddingHost 'PRIMARY'
+    $manual = Start-Instance $id
+    $processes += $manual
+    Read-Line $manual 'SECONDARY'
+    Check-Exit $manual
+    Read-Line $embeddingHost 'ACTIVATED'
+    $embeddingHost.StandardInput.WriteLine('ready')
+    Read-Line $embeddingHost 'HOST_READY'
+    $comClient = Start-Instance $id 'embedding'
+    $processes += $comClient
+    Read-Line $comClient 'HOST_READY'
+    Check-Exit $comClient
+    $embeddingHost.StandardInput.WriteLine()
+    Check-Exit $embeddingHost
+
+    $id = [Guid]::NewGuid().ToString('N')
     $simultaneous = @()
     foreach ($attempt in 1..6) {
         $process = Start-Instance $id

@@ -171,6 +171,44 @@ public partial class MainWindow : Window
         };
     }
 
+    internal void ShowInitially(bool startMinimizedToSystemTray)
+    {
+        if (startMinimizedToSystemTray)
+        {
+            ShowInTaskbar = false;
+            WindowState = WindowState.Minimized;
+            Show();
+            Hide();
+            return;
+        }
+
+        ShowInTaskbar = true;
+        Show();
+    }
+
+    internal void RestoreFromSystemTray()
+    {
+        if (_isWindowClosed) return;
+        ShowInTaskbar = true;
+        WindowState = WindowState.Normal;
+        if (!IsVisible) Show();
+        Activate();
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property != WindowStateProperty
+            || change.GetNewValue<WindowState>() != WindowState.Minimized
+            || !IsVisible || !OperatingSystem.IsWindows()
+            || DataContext is not MainViewModel viewModel
+            || !viewModel.MinimizeToSystemTray)
+            return;
+
+        ShowInTaskbar = false;
+        Hide();
+    }
+
     private void UpdateClock() => ClockText.Text = DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture);
 
     private void OnSettingsButtonClick(object? sender, RoutedEventArgs e)

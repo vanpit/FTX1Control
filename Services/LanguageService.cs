@@ -19,6 +19,8 @@ public static class LanguageService
         ("WindowTitle", "FTX-1 | Sterowanie CAT", "FTX-1 | CAT Control"),
         ("HeaderTitle", "Panel sterowania", "Control panel"),
         ("AlwaysOnTop", "Zawsze na wierzchu", "Always on top"),
+        ("StartMinimizedToSystemTray", "Uruchom zminimalizowany do zasobnika systemowego", "Start minimized to system tray"),
+        ("MinimizeToSystemTray", "Minimalizuj do zasobnika systemowego", "Minimize to system tray"),
         ("CloseAfterPowerOff", "Zamknij po wyłączeniu FTX-1", "Close after powering off FTX-1"),
         ("LocalApiSettings", "Lokalne API WebSocket", "Local WebSocket API"),
         ("EnableLocalApi", "Włącz serwer lokalnego API", "Enable local API server"),
