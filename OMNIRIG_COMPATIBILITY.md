@@ -175,6 +175,13 @@ previous registration code could not reliably undo its modifications.
   GUI connection sequence and GUI AI handler; it does not establish a physical
   CAT connection or verify production activation, the normal reconnect path,
   TX protection, or all event types.
+  After clean client shutdown both weakly tracked parent sessions were
+  collected. After forcibly terminating one client without `Unadvise`, the
+  other continued to receive events and the abandoned session was eventually
+  collected within the eight-minute test window; it was still present after
+  60 seconds, and a repeat took 395 seconds. This does not prove prompt
+  process-death detection or exclude
+  every possible COM reference leak.
 - An additional application-process probe temporarily registers a random,
   dedicated CLSID under the current user, after checking both registry views
   for collisions. Windows COM started the real executable with `-Embedding`
@@ -259,9 +266,11 @@ injected bridge instead of maintaining a separate cache. `OmniRigRadioBridge`
 uses the shared command service and CAT connection without depending on the
 view-model type; `OmniRigRadioState` builds snapshots from the same shared
 state and existing CAT port, also without a view-model dependency. The
-view-model factory is published only by the explicitly selected isolated
-application test mode; a parameterless COM object has no bridge and reports
-not configured. The bridge's synchronous calls enter the scheduler off the
+application host creates COM objects using its view model's shared session;
+a parameterless COM object has no bridge and reports not configured. Outside
+isolated test mode, hosting is conditional on the saved setting and an exact
+registration match in both registry views; the application does not install
+that registration. The bridge's synchronous calls enter the scheduler off the
 caller's synchronization context; this was tested with an unpumped context.
 An experimental arbiter connects frequency requests from GUI, encoder, SSB
 detector and the prototype bridge, and routing requests from LocalApi and the
@@ -281,8 +290,7 @@ before startup with the integer fields `Rig1Priority` and `Rig2Priority` in
 the defaults are 30 and 20. Local priorities remain hard-coded. Stream Deck
 uses the same LocalApi source and is not identified separately. Other
 resources and complete TX protection are not covered. A sent COM frequency
-command is not thereby CAT-confirmed. The
-application still prevents enabling its server. The bound `RadioSession` bridge
+command is not thereby CAT-confirmed. The bound `RadioSession` bridge
 can now accept enhanced COM commands when its own arbiter is active; standalone
 or mismatched bridges still reject them. In-process simulated CAT tests cover
 same-rig session conflicts and priority, not production COM arbitration.
@@ -356,22 +364,27 @@ polling.
 ## Public contract matrix
 
 `D` means a managed declaration exists; `U` marks metadata checked by the
-default managed unit test; `P` marks the limited test-host observations
-described above, not a production COM server. The optional reference-library
+default managed unit test; `P` marks limited cross-process prototype-host
+observations; `A` marks a cross-process test against the actual application
+executable with an injected simulated CAT transport and isolated CLSID.
+Neither `P` nor `A` establishes physical-radio behavior or production
+registration. Each row describes exactly which members or paths were tested;
+a mark does not imply the entire row is covered. The optional reference-library
 check described above additionally covers all listed interfaces and both
 enums. **No row is validated by behavioral differential testing.**
-Behavior marked prototype is incomplete and is not advertised as supported.
+Unimplemented functionality and hardware or verification limitations are
+identified in the behavioral status column.
 
 | Interface / member (DISPID) | Declaration / unit | Behavioral status |
 |---|---|---|
 | IOmniRigX.InterfaceVersion (1) | D, U, P | Prototype returns `0x0101`; native and typed calls passed through the test host, but no differential COM comparison was performed. |
 | IOmniRigX.SoftwareVersion (2) | D, U | Incorrect hard-coded 1; reference derives the major/minor word from executable version metadata. |
-| IOmniRigX.Rig1, Rig2 (3, 4) | D, U, P | Prototype retains distinct wrappers per parent, consistent with the reference source; both identities were tested across processes through the test root and actual `IOmniRigX`. |
+| IOmniRigX.Rig1, Rig2 (3, 4) | D, U, P, A | Prototype retains distinct wrappers per parent, consistent with the reference source; both identities were tested across processes through the test root and actual `IOmniRigX`. |
 | IOmniRigX.DialogVisible (5) | D, U, P | Typed test-host clients read and wrote the prototype boolean; reference shows/hides its window and notifies clients. |
 | IRigX.RigType, ReadableParams, WriteableParams (1–3) | D, U, P | `RigType` was read through the test host. The unconfigured prototype reports `NONE` and empty masks; configured masks no longer advertise unsupported TX or VFO-swap writes. Remaining capabilities and names are not verified on hardware or differentially. |
 | IRigX.IsParamReadable, IsParamWriteable (4, 5) | D | Prototype applies masks; selected `IsParamReadable` in-process vtable calls verify `VARIANT_BOOL` results, but FTX-1 capability masks are not established. |
 | IRigX.Status, StatusStr (6, 7) | D, U, P for disabled Status | Disabled reports `ST_DISABLED`; other statuses depend on the bridge snapshot. Freshness and strings are not verified against the reference. |
-| IRigX.Freq, FreqA, FreqB (8–10) | D, U, P | `Freq` reads and `FreqA` reads/writes were tested through the native `IRigX` vtable and a hand-declared early-bound interface across processes; this may use the installed original proxy/TLB registration. `FreqA` and `FreqB` reads/writes were also exercised through `IDispatch` against the real bridge with simulated CAT and AI. Generated x86/x64 clients tested `FreqA` and its confirmation in the actual executable with an injected simulated transport. Bridge rejection returns a COM error; a sent CAT write is not a hardware confirmation. Receiver profiles constrain frequency writes to their VFO; the full profile uses the model's receive VFO. Physical RX/TX VFO mapping remains unverified. |
+| IRigX.Freq, FreqA, FreqB (8–10) | D, U, P, A | `Freq` reads and `FreqA` reads/writes were tested through the native `IRigX` vtable and a hand-declared early-bound interface across processes; this may use the installed original proxy/TLB registration. `FreqA` and `FreqB` reads/writes were also exercised through `IDispatch` against the real bridge with simulated CAT and AI. Generated x86/x64 clients tested `FreqA` and its confirmation in the actual executable with an injected simulated transport. Bridge rejection returns a COM error; a sent CAT write is not a hardware confirmation. Receiver profiles constrain frequency writes to their VFO; the full profile uses the model's receive VFO. Physical RX/TX VFO mapping remains unverified. |
 | IRigX.RitOffset, Pitch (11, 12) | D | Prototype returns zero and ignores writes; reference delegates to radio state. |
 | IRigX.Vfo, Split (13, 14) | D, U | VFO represents the model's receive side; its setter converts to an absolute FT transmit-side request using confirmed SPLIT. FT writes retain the CAT TX guard and readback. Unknown SPLIT is reported as unknown and prevents a VFO write. Simulated-port checks are not hardware verification; full VFO variants and reference fallbacks are missing. |
 | IRigX.Rit, Xit (15, 16) | D, U | Prototype reports unknown and does not advertise support or apply writes. Existing clarifier state is not yet integrated; hardware behavior and reference compatibility remain unverified. |
@@ -383,7 +396,7 @@ Behavior marked prototype is incomplete and is not advertised as supported.
 | IRigX.GetRxFrequency, GetTxFrequency (24, 25) | D, U | Prototype omits VFO combinations, RIT/XIT and reference fallbacks. |
 | IRigX.PortBits (26) | D, U, P | Prototype retains a wrapper per rig as in reference source; identity was tested across processes through the test host, but simulated bit behavior was not. |
 | IPortBits.Lock, Rts, Dtr, Cts, Dsr, Unlock (1–6) | D | Prototype simulates static bits. Reference accesses port bits; reference Lock/Unlock bodies are empty, and their runtime behavior needs testing. |
-| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D, U, P | The session-created prototype broadcasts confirmed tuning, mode, routing and TX parameter changes and connection-status changes asynchronously to subscribed parents. Simulated CAT frequency and connect/disconnect events, multiple parents, reentrancy, duplicate suppression and Unadvise were tested across x86/x64 COM processes. Frequency and status events were also tested from the actual application executable with an injected simulated transport and directly controlled session; the normal GUI connection path was not exercised. The other parameter masks were not yet tested across COM or differentially. Rig type, visibility and targeted custom replies are not connected to actual application state. Abandoned sinks are detected on the next callback. |
+| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D, U, P, A | The session-created prototype broadcasts confirmed tuning, mode, routing and TX parameter changes and connection-status changes asynchronously to subscribed parents. Simulated CAT frequency and connect/disconnect events, multiple parents, reentrancy, duplicate suppression and Unadvise were tested across x86/x64 COM processes. Frequency and status events were also tested from the actual application executable with an injected simulated transport and directly controlled session; the normal GUI connection path was not exercised. The other parameter masks were not yet tested across COM or differentially. Rig type, visibility and targeted custom replies are not connected to actual application state. Abandoned sinks are detected on the next callback. |
 | RigParamX and RigStatusX | D, U for four masks | Definitions exist; exhaustive value and marshaling tests absent. |
 
 Reference `AutoApp.pas` uses apartment-threaded multi-instance parent objects,
@@ -488,6 +501,26 @@ infer a successful release or transmission from sending a frame. These are
 architectural and verification prerequisites, not proof that the hardware
 lacks CAT PTT support.
 
+## Registration recovery groundwork
+
+An internal per-user registry journal now records exact original value types
+and bytes to a flushed, create-new snapshot before committing changes. Windows
+registry transactions cover both registry views, changed values, key-ownership
+markers and the journal's applied/restored marker. Recovery checks the expected
+values and ownership markers, refuses conflicts atomically, preserves foreign
+values, and cannot replay a completed recovery over a later installation.
+The isolated tests exercise an interrupted process before installation commit
+and immediately after recovery commit, as well as concurrent writers, replaced
+keys, both registry views and repeat recovery. They use random test CLSIDs
+and do not modify the original OmniRig registration.
+
+This is groundwork, not a production installer: `Install` and `RestoreLatest`
+remain disabled, the journal currently operates only under HKCU and requires
+pre-existing, explicitly supplied scope and marker roots. Mapping every
+production ProgID, CLSID, interface and type-library registration into one
+journal, access-control and power-loss validation, deployment, and testing in
+a disposable Windows environment remain outstanding.
+
 ## Independent type library
 
 `Interop\OmniRig.idl` independently declares the compatible Automation
@@ -575,6 +608,7 @@ git branch --show-current
 
 This mode initializes the shared radio session directly rather than running the
 normal connection handshake or GUI AI handler; it is not a full connection test.
+Add `-VerifyClientRundown` for the slower forced-client-termination check.
 To test only the isolated process coordination without opening a CAT port:
 
 ```powershell

@@ -222,6 +222,13 @@ public partial class App : Application
                     }
                     else if (command == "WRITES")
                         Console.WriteLine("WRITES " + string.Join("|", transport.GetWrites()));
+                    else if (command == "SESSIONS")
+                    {
+                        GC.Collect();
+                        GC.WaitForPendingFinalizers();
+                        GC.Collect();
+                        Console.WriteLine("SESSIONS " + viewModel.GetOmniRigSessions().Length);
+                    }
                     else if (command == "DISCONNECT")
                     {
                         Dispatcher.UIThread.InvokeAsync(viewModel.DisconnectIsolatedCatProbe).GetAwaiter().GetResult();

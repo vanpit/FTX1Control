@@ -1,3 +1,4 @@
+param([switch] $VerifyClientRundown)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $branch = & git -C $root branch --show-current
@@ -96,6 +97,7 @@ try {
         $clients += $client
         Expect-Line $client "READY simulated client $architecture"
     }
+    Send-Line $server 'SESSIONS' 'SESSIONS 2'
     Send-Line $server 'FRAME FA014100000;' 'OK FRAME'
     foreach ($client in $clients) { Send-Line $client 'CHECK' 'PASS AI and reads' }
     Send-Line $server 'WRITES' 'WRITES '
@@ -110,6 +112,47 @@ try {
     foreach ($client in $clients) {
         Send-Line $client 'STOP' 'PASS simulated client'
         if (-not $client.WaitForExit(30000) -or $client.ExitCode -ne 0) { throw 'A client did not exit cleanly.' }
+    }
+    $released = $false
+    for ($attempt = 0; $attempt -lt 60; $attempt++) {
+        $server.StandardInput.WriteLine('SESSIONS')
+        $line = $server.StandardOutput.ReadLineAsync()
+        if (-not $line.Wait(30000)) { throw 'Timed out checking released COM sessions.' }
+        if ($line.Result -eq 'SESSIONS 0') { $released = $true; break }
+        if ($line.Result -notmatch '^SESSIONS [0-9]+$') { throw "Unexpected session count: $($line.Result)." }
+        Start-Sleep -Seconds 1
+    }
+    if (-not $released) { throw "COM sessions remained alive after both clients exited: $($line.Result)." }
+    Write-Host 'PASS released COM sessions'
+    if ($VerifyClientRundown) {
+        Send-Line $server 'FRAME RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;' 'OK FRAME'
+        $clients = @()
+        foreach ($architecture in @('x86', 'x64')) {
+            $client = Start-Probe (Join-Path $work "SimulatedClient-$architecture.exe") ''
+            $processes += $client
+            $clients += $client
+            Expect-Line $client "READY simulated client $architecture"
+        }
+        Send-Line $server 'SESSIONS' 'SESSIONS 2'
+        $rundown = [System.Diagnostics.Stopwatch]::StartNew()
+        Stop-Process -Id $clients[0].Id -Force
+        if (-not $clients[0].WaitForExit(30000)) { throw 'The terminated client did not exit.' }
+        Send-Line $server 'FRAME FA014100000;' 'OK FRAME'
+        Send-Line $clients[1] 'CHECK' 'PASS AI and reads'
+        $released = $false
+        for ($attempt = 0; $attempt -lt 96; $attempt++) {
+            $server.StandardInput.WriteLine('SESSIONS')
+            $line = $server.StandardOutput.ReadLineAsync()
+            if (-not $line.Wait(30000)) { throw 'Timed out checking the terminated COM client.' }
+            if ($line.Result -eq 'SESSIONS 1') { $released = $true; break }
+            if ($line.Result -notmatch '^SESSIONS [0-9]+$') { throw "Unexpected session count: $($line.Result)." }
+            Start-Sleep -Seconds 5
+        }
+        if (-not $released) { throw "The terminated client's COM session remained alive: $($line.Result)." }
+        $rundown.Stop()
+        Send-Line $clients[1] 'STOP' 'PASS simulated client'
+        if (-not $clients[1].WaitForExit(30000) -or $clients[1].ExitCode -ne 0) { throw 'The surviving client failed.' }
+        Write-Host ("PASS terminated COM client; session collected after {0:F1} seconds" -f $rundown.Elapsed.TotalSeconds)
     }
     $server.StandardInput.WriteLine('STOP')
     if (-not $server.WaitForExit(30000) -or $server.ExitCode -ne 0) {
