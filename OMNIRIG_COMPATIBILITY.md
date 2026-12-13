@@ -211,9 +211,11 @@ lock, and prevents replacement until it completes. Prototype SIMPLEX reserves
 its frequency VFO, and SPLIT atomically reserves both frequency VFOs for the
 whole sequence. Simulated CAT tests cover preemption, expiry, reconnect and
 running conflicts; they do not prove radio-side atomicity. Headless GUI tests
-cover the local frequency path. RIG1 and RIG2 priorities can be set independently in the
-`Rig1Priority` and `Rig2Priority` settings before startup; local priorities
-remain hard-coded. LocalApi, Stream Deck, routing and other resources, and
+cover the local frequency path. RIG1 and RIG2 priorities can be set independently
+before startup with the integer fields `Rig1Priority` and `Rig2Priority` in
+`%LocalAppData%\FTX1Control\omnirig-server.json`. Higher numbers have priority;
+the defaults are 30 and 20. Local priorities remain hard-coded. LocalApi,
+Stream Deck, routing and other resources, and
 complete TX protection are not covered by this arbiter. A sent COM frequency
 command is not thereby CAT-confirmed. The
 application still prevents enabling its server, and enhanced COM commands
