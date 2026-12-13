@@ -36,6 +36,16 @@ public partial class App : Application
             {
                 DataContext = viewModel,
             };
+            if (OperatingSystem.IsWindows())
+            {
+                var window = desktop.MainWindow;
+                Program.Instance?.StartListening(() => Dispatcher.UIThread.Post(() =>
+                {
+                    if (!window.IsVisible) window.Show();
+                    if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+                    window.Activate();
+                }));
+            }
             if (System.OperatingSystem.IsWindows())
             {
                 var encoderOsd = new EncoderOsdService(viewModel);

@@ -376,9 +376,16 @@ implicitly locks while marshaling the class factory and the remote
 Neither client references nor factory locks control application lifetime yet;
 shutdown with locked clients remains unverified. No production
 `CoRegisterClassObject` host for normal operation, `-Embedding` activation routing,
-or safe production registration exists. The current startup
-creates a view model per application process; no existing single-instance
-coordinator was found. Lifecycle,
+or safe production registration exists. Windows startup now uses a per-user,
+per-login-session mutex shared across builds and branches before creating the
+view model. A subsequent launch signals the existing instance to restore and
+activate its window. An abandoned mutex can be acquired after a crash. A
+dedicated, disconnected application-process probe tested second launches,
+simultaneous launches and crash recovery using isolated names; it does not
+test normal GUI startup, `-Embedding` routing, older builds without this
+coordinator, or transitions between a running host and a new COM activation.
+The disconnected COM probe bypasses the production mutex and never opens CAT.
+Lifecycle,
 cross-bitness, early/late binding, real radio events, disconnection, reference
 leaks and simultaneous clients remain untested for a production host. The prototype
 claims interface identifiers, not binary compatibility.
@@ -522,6 +529,12 @@ This mode intentionally does not open a CAT port and is not an operational
 OmniRig server. The script checks the test CLSID is unregistered, verifies the
 branch output marker and TLB hash, and runs clients without changing registry
 state. Typed type-info failures always fail the generated-client check.
+To test only the isolated process coordination without opening a CAT port:
+
+```powershell
+.\Tests\OmniRigComProbe\RunSingleInstance.ps1
+```
+
 To enable the experimental type-info path, first generate the independent
 library with the procedure above, or supply another copy generated from this
 project's IDL, and run:
