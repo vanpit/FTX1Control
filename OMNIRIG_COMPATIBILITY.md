@@ -537,6 +537,15 @@ Running the SSB suite from an isolated archive of `cb25c87` reproduced the
 same temporal broadband failure and the same 43 PASS, 1 FAIL, 2 XFAIL totals.
 The same default regression results were reproduced after the frequency,
 mode and swap arbitration changes; the OmniRig contract checks also passed.
+After binding parent sessions to the arbiter, the four default regressions were
+run again: CAT, connection/UI and LocalApi passed; SSB again reported
+43 PASS, 1 FAIL and 2 XFAIL for the same baseline temporal broadband assertion.
+The session, frequency and routing arbitration selectors, CAT scheduler and
+OmniRig contract checks passed. The isolated application COM probe passed with
+x86 and x64 clients and no CAT connection. The separate simulated CAT COM
+probe also passed with both architectures; its typed `IRigX.GetTypeInfoCount`
+still returned `0x80131165`, so this does not establish native type-info
+compatibility or independent proxy deployment.
 The separately selected `--ssb-detections-only` check
 also fails because it expects four settings tabs while the view defines five.
 Running that selector from the isolated `cb25c87` archive reproduced the
