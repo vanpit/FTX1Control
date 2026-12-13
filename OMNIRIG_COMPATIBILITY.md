@@ -487,8 +487,9 @@ refactoring. CAT, connection/UI, and LocalApi passed. The SSB suite failed
 its temporal broadband-interference assertion (43 PASS, 1 FAIL, 2 XFAIL);
 the documented broadband false positives predate this refactoring, and the
 SSB suite and detector sources are unchanged from checkpoint `cb25c87`.
-The same default regression results were reproduced after the frequency
-arbitration changes. The separately selected `--ssb-detections-only` check
+The same default regression results were reproduced after the frequency,
+mode and swap arbitration changes; the OmniRig contract checks also passed.
+The separately selected `--ssb-detections-only` check
 also fails because it expects four settings tabs while the view defines five;
 both the assertion and the five tabs already exist at `cb25c87`. That
 checkpoint was compared by source, not executed for this check.
