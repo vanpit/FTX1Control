@@ -207,13 +207,15 @@ An experimental frequency-only arbiter connects GUI, encoder, SSB detector
 and prototype bridge requests to the shared scheduler when enabled in
 enhanced mode. It rejects duplicate or lower-priority conflicts, expires
 queued requests, atomically marks an operation running under the transport
-lock, and prevents replacement until it completes. Simulated CAT and
-headless GUI tests exercise these paths and invalidation on reconnect or mode
-changes. RIG1 and RIG2 priorities can be set independently in the
+lock, and prevents replacement until it completes. Prototype SIMPLEX reserves
+its frequency VFO, and SPLIT atomically reserves both frequency VFOs for the
+whole sequence. Simulated CAT tests cover preemption, expiry, reconnect and
+running conflicts; they do not prove radio-side atomicity. Headless GUI tests
+cover the local frequency path. RIG1 and RIG2 priorities can be set independently in the
 `Rig1Priority` and `Rig2Priority` settings before startup; local priorities
-remain hard-coded. LocalApi, Stream Deck, other
-resources, complete TX protection and SIMPLEX/SPLIT sequences are not
-covered. A sent COM frequency command is not thereby CAT-confirmed. The
+remain hard-coded. LocalApi, Stream Deck, routing and other resources, and
+complete TX protection are not covered by this arbiter. A sent COM frequency
+command is not thereby CAT-confirmed. The
 application still prevents enabling its server, and enhanced COM commands
 remain blocked; these tests do not establish production arbitration.
 The physical port-open check and application connection flag are separate

@@ -34,6 +34,266 @@ if (args.Contains("--isolated-cat-com-host"))
     return;
 }
 
+if (args.Contains("--omnirig-sequence-arbitration-only"))
+{
+    using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
+    using var cat = new CatSerialConnection(diagnostics);
+    using var gate = new SemaphoreSlim(1, 1);
+    cat.Connect("COM1", 4800);
+    var port = SerialPort.Last;
+    var arbiter = new OmniRigCommandArbiter { ArbitrationEnabled = true, Mode = OmniRigServerMode.Enhanced };
+    var session = new RadioSession(new RadioTuningState(), cat, gate, (_, _) => { }, arbiter, () => true);
+    session.Begin();
+    var commands = session.Commands;
+    var snapshot = new OmniRigRadioSnapshot(OmniRigRigStatus.Online, true, 14_000_000, 7_000_000,
+        false, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false, "Online", "FTX-1",
+        IsTransmitStateKnown: true);
+    var bridge = new OmniRigRadioBridge(commands, cat, () => Volatile.Read(ref snapshot));
+    var split = false;
+    port.AfterWrite = frame =>
+    {
+        if (frame == "ST1;") split = true;
+        if (frame == "ST0;") split = false;
+        if (frame == "ST;") _ = port.Inject(split ? "ST1;" : "ST0;");
+    };
+    void Reset()
+    {
+        arbiter.Mode = OmniRigServerMode.Compatibility;
+        arbiter.Mode = OmniRigServerMode.Enhanced;
+    }
+    bool Reserve(int vfo, string source, out OmniRigCommandArbiter.FrequencyReservation? ticket) =>
+        commands.TryReserveFrequency(vfo, vfo == 0 ? 14_300_000 : 7_300_000, null, source, out ticket, out _);
+    Task<bool> Split(OmniRigCommandSource source) => Task.Run(() =>
+        bridge.SetSplitMode(source, snapshot, 1, 7_100_000, 0, 14_200_000));
+    Task<bool> Simplex(OmniRigCommandSource source) => Task.Run(() =>
+        bridge.SetSimplexMode(source, snapshot, 0, 14_200_000));
+    void WaitQueued() => Assert(SpinWait.SpinUntil(() => session.Scheduler.WaiterCount > 0,
+        TimeSpan.FromSeconds(5)), "Sequence did not reach the CAT gate.");
+    void AssertFree()
+    {
+        Assert(Reserve(0, "Rig2", out var a), "VFO A remained reserved.");
+        Assert(Reserve(1, "Rig2", out var b), "VFO B remained reserved.");
+        commands.CompleteFrequency(a, false);
+        commands.CompleteFrequency(b, false);
+    }
+
+    try
+    {
+        Assert(Reserve(1, "Rig2", out var low), "Could not reserve the first test VFO.");
+        Assert(Reserve(0, "Gui", out var high), "Could not reserve the second test VFO.");
+        var before = port.Writes.Length;
+        Assert(!await Split(OmniRigCommandSource.Rig1)
+            && commands.IsFrequencyCurrent(low) && commands.IsFrequencyCurrent(high)
+            && port.Writes.Length == before,
+            "A rejected split partially preempted existing reservations or wrote CAT.");
+        commands.CompleteFrequency(low, false);
+        commands.CompleteFrequency(high, false);
+
+        foreach (var preemptedVfo in new[] { 0, 1 })
+        {
+            Reset();
+            await gate.WaitAsync();
+            before = port.Writes.Length;
+            var queued = Split(OmniRigCommandSource.Rig2);
+            try
+            {
+                WaitQueued();
+                Assert(!await Split(OmniRigCommandSource.Rig2), "Duplicate queued split was accepted.");
+                Assert(Reserve(preemptedVfo, "Gui", out var winner), "Could not preempt split.");
+                Assert(Reserve(1 - preemptedVfo, "Rig2", out var other),
+                    "Partial preemption left the other VFO reserved.");
+                commands.CompleteFrequency(winner, false);
+                commands.CompleteFrequency(other, false);
+            }
+            finally { gate.Release(); }
+            Assert(!await queued && port.Writes.Length == before, "Preempted split reached CAT.");
+            AssertFree();
+        }
+
+        Reset();
+        using (var transportEntered = new ManualResetEventSlim())
+        using (var releaseTransport = new ManualResetEventSlim())
+        {
+            var transport = Task.Run(() => cat.RunSynchronized(() =>
+            {
+                transportEntered.Set();
+                if (!releaseTransport.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Transport was not released.");
+                return true;
+            }));
+            Assert(transportEntered.Wait(TimeSpan.FromSeconds(5)), "Transport was not held.");
+            before = port.Writes.Length;
+            var waitingTransport = Split(OmniRigCommandSource.Rig2);
+            try
+            {
+                Assert(SpinWait.SpinUntil(() => gate.CurrentCount == 0, TimeSpan.FromSeconds(5)),
+                    "Split did not acquire the CAT gate.");
+                Assert(Reserve(1, "Gui", out var winner), "Split could not be preempted while waiting for transport.");
+                commands.CompleteFrequency(winner, false);
+            }
+            finally { releaseTransport.Set(); }
+            Assert(await transport && !await waitingTransport && port.Writes.Length == before,
+                "A split preempted at the transport lock reached CAT.");
+            AssertFree();
+        }
+
+        Reset();
+        await gate.WaitAsync();
+        before = port.Writes.Length;
+        var expired = Split(OmniRigCommandSource.Rig2);
+        try { WaitQueued(); await Task.Delay(900); }
+        finally { gate.Release(); }
+        Assert(!await expired && port.Writes.Length == before, "Expired split reached CAT.");
+        AssertFree();
+
+        Reset();
+        await gate.WaitAsync();
+        before = port.Writes.Length;
+        var oldMode = Split(OmniRigCommandSource.Rig2);
+        try { WaitQueued(); Reset(); }
+        finally { gate.Release(); }
+        Assert(!await oldMode && port.Writes.Length == before, "Split survived mode change.");
+        AssertFree();
+
+        await gate.WaitAsync();
+        before = port.Writes.Length;
+        var oldConnection = Split(OmniRigCommandSource.Rig2);
+        OmniRigCommandArbiter.FrequencyReservation? newA = null;
+        OmniRigCommandArbiter.FrequencyReservation? newB = null;
+        try
+        {
+            WaitQueued();
+            session.Cancel();
+            session.End();
+            session.Begin();
+            Assert(Reserve(0, "Gui", out newA) && Reserve(1, "Gui", out newB),
+                "Could not reserve both VFOs after reconnect.");
+        }
+        finally { gate.Release(); }
+        Assert(!await oldConnection && port.Writes.Length == before, "Split survived reconnect.");
+        Assert(commands.IsFrequencyCurrent(newA) && commands.IsFrequencyCurrent(newB),
+            "Cleanup of the old split removed a new session's reservation.");
+        commands.CompleteFrequency(newA, false);
+        commands.CompleteFrequency(newB, false);
+        AssertFree();
+
+        Reset();
+        await gate.WaitAsync();
+        before = port.Writes.Length;
+        var simplex = Simplex(OmniRigCommandSource.Rig2);
+        try
+        {
+            WaitQueued();
+            Assert(Reserve(1, "Gui", out var independent), "Simplex reserved the unrelated VFO.");
+            Assert(Reserve(0, "Gui", out var winner), "Simplex could not be preempted.");
+            commands.CompleteFrequency(independent, false);
+            commands.CompleteFrequency(winner, false);
+        }
+        finally { gate.Release(); }
+        Assert(!await simplex && port.Writes.Length == before, "Preempted simplex reached CAT.");
+        AssertFree();
+
+        Reset();
+        before = port.Writes.Length;
+        Assert(await Simplex(OmniRigCommandSource.Rig1)
+            && port.Writes.Skip(before).SequenceEqual(new[] { "ST0;", "ST;", "FA014200000;" }),
+            "Simplex did not complete its serialized CAT sequence.");
+
+        Reset();
+        before = port.Writes.Length;
+        Assert(await Split(OmniRigCommandSource.Rig1)
+            && port.Writes.Skip(before).SequenceEqual(
+                new[] { "FB007100000;", "FA014200000;", "ST1;", "ST;" }),
+            "Split did not complete its serialized CAT sequence.");
+        Assert(!Reserve(0, "Rig2", out _) && !Reserve(1, "Rig2", out _),
+            "Completed split did not retain both priority leases.");
+        Assert(Reserve(0, "Gui", out var leaseWinner), "Could not replace the completed split lease.");
+        Assert(Reserve(1, "Rig2", out var releasedLease), "Replacing one VFO orphaned the other split lease.");
+        commands.CompleteFrequency(leaseWinner, false);
+        commands.CompleteFrequency(releasedLease, false);
+
+        Reset();
+        before = port.Writes.Length;
+        port.AfterWrite = frame =>
+        {
+            if (frame == "FB007100000;")
+                Volatile.Write(ref snapshot, snapshot with { IsTransmitting = true });
+        };
+        Assert(!await Split(OmniRigCommandSource.Rig2)
+            && port.Writes.Skip(before).SequenceEqual(new[] { "FB007100000;" }),
+            "Split ignored an observed TX transition.");
+        Volatile.Write(ref snapshot, snapshot with { IsTransmitting = false });
+        AssertFree();
+
+        Reset();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        port.AfterWrite = frame =>
+        {
+            if (frame == "FB007100000;")
+            {
+                entered.Set();
+                if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Split was not released.");
+            }
+            if (frame == "ST1;") split = true;
+            if (frame == "ST;") _ = port.Inject(split ? "ST1;" : "ST0;");
+        };
+        before = port.Writes.Length;
+        var slow = Split(OmniRigCommandSource.Rig2);
+        try
+        {
+            Assert(entered.Wait(TimeSpan.FromSeconds(5)), "Split did not begin.");
+            await Task.Delay(900);
+            Assert(!Reserve(0, "Gui", out _) && !Reserve(1, "Gui", out _),
+                "A running split lost protection of either VFO.");
+            Reset();
+            Assert(!Reserve(0, "Gui", out _) && !Reserve(1, "Gui", out _),
+                "A mode change released a running split.");
+        }
+        finally { release.Set(); }
+        Assert(await slow && port.Writes.Skip(before).SequenceEqual(
+            new[] { "FB007100000;", "FA014200000;", "ST1;", "ST;" }),
+            "Slow split was preempted or interleaved.");
+        AssertFree();
+        Assert(diagnostics.GetRecentEvents().Any(e => e.Event == "arbitration.rejected"
+            && e.Reason!.Contains("conflict with running")), "Running conflict was not diagnosed.");
+
+        Reset();
+        using var reconnectEntered = new ManualResetEventSlim();
+        using var reconnectRelease = new ManualResetEventSlim();
+        port.AfterWrite = frame =>
+        {
+            if (frame == "FB007100000;")
+            {
+                reconnectEntered.Set();
+                if (!reconnectRelease.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Split was not released.");
+            }
+        };
+        before = port.Writes.Length;
+        var reconnecting = Split(OmniRigCommandSource.Rig2);
+        try
+        {
+            Assert(reconnectEntered.Wait(TimeSpan.FromSeconds(5)), "Split did not start before reconnect.");
+            session.Cancel();
+            session.End();
+            session.Begin();
+            Volatile.Write(ref snapshot, snapshot with { TransmitRevision = snapshot.TransmitRevision + 1 });
+            Assert(!Reserve(0, "Gui", out _) && !Reserve(1, "Gui", out _),
+                "Reconnect released resources of an executing split.");
+        }
+        finally { reconnectRelease.Set(); }
+        Assert(!await reconnecting && port.Writes.Skip(before).SequenceEqual(new[] { "FB007100000;" }),
+            "Split continued after a transmit revision change during reconnect.");
+        AssertFree();
+        Console.WriteLine("OmniRig sequence frequency arbitration checks passed.");
+    }
+    finally
+    {
+        session.Cancel();
+        session.End();
+    }
+    return;
+}
+
 if (args.Contains("--frequency-arbitration-only"))
 {
     using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);

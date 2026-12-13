@@ -88,17 +88,27 @@ internal sealed class OmniRigRadioBridge(
             Trace.TraceWarning("OmniRig simplex request does not match the confirmed transmit VFO.");
             return false;
         }
-        return Execute(source, () =>
+        if (!commands.TryReserveFrequencySequence(vfo, frequencyHz, null, 0,
+                "simplex", source.ToString(), out var ticket))
+            return false;
+        var succeeded = false;
+        try
         {
-            if (!HasSameSafeRouting(expected))
-                return false;
-            if (cat.SetSplitState(false))
-                return false;
-            if (!IsSafeToContinue(expected))
-                return false;
-            cat.SetFrequencyNoReadback(vfo, frequencyHz);
-            return true;
-        }, "SetSimplexMode");
+            succeeded = Execute(source, () =>
+            {
+                if (!HasSameSafeRouting(expected))
+                    return false;
+                if (cat.SetSplitState(false))
+                    return false;
+                if (!IsSafeToContinue(expected))
+                    return false;
+                cat.SetFrequencyNoReadback(vfo, frequencyHz);
+                return true;
+            }, "SetSimplexMode", () => commands.IsFrequencyCurrent(ticket),
+                () => commands.TryStartFrequency(ticket));
+            return succeeded;
+        }
+        finally { commands.CompleteFrequency(ticket, succeeded); }
     }
 
     public bool SetSplitMode(OmniRigCommandSource source, OmniRigRadioSnapshot expected,
@@ -110,18 +120,28 @@ internal sealed class OmniRigRadioBridge(
             Trace.TraceWarning("OmniRig split request has invalid frequencies or VFOs.");
             return false;
         }
-        return Execute(source, () =>
+        if (!commands.TryReserveFrequencySequence(rxVfo, rxFrequencyHz, txVfo, txFrequencyHz,
+                "split", source.ToString(), out var ticket))
+            return false;
+        var succeeded = false;
+        try
         {
-            if (!HasSameSafeRouting(expected))
-                return false;
-            cat.SetFrequencyNoReadback(rxVfo, rxFrequencyHz);
-            if (!HasSameSafeRouting(expected))
-                return false;
-            cat.SetFrequencyNoReadback(txVfo, txFrequencyHz);
-            if (!HasSameSafeRouting(expected))
-                return false;
-            return cat.SetSplitState(true);
-        }, "SetSplitMode");
+            succeeded = Execute(source, () =>
+            {
+                if (!HasSameSafeRouting(expected))
+                    return false;
+                cat.SetFrequencyNoReadback(rxVfo, rxFrequencyHz);
+                if (!HasSameSafeRouting(expected))
+                    return false;
+                cat.SetFrequencyNoReadback(txVfo, txFrequencyHz);
+                if (!HasSameSafeRouting(expected))
+                    return false;
+                return cat.SetSplitState(true);
+            }, "SetSplitMode", () => commands.IsFrequencyCurrent(ticket),
+                () => commands.TryStartFrequency(ticket));
+            return succeeded;
+        }
+        finally { commands.CompleteFrequency(ticket, succeeded); }
     }
 
     private bool HasSameSafeRouting(OmniRigRadioSnapshot expected)

@@ -32,13 +32,34 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
         return false;
     }
 
+    internal bool TryReserveFrequencySequence(int vfo, int frequencyHz, int? secondVfo, int secondFrequencyHz,
+        string operation, string source, out OmniRigCommandArbiter.FrequencyReservation? ticket)
+    {
+        ticket = null;
+        if (!ArbitrationActive)
+        {
+            arbiter?.ClearFrequencyReservations();
+            return true;
+        }
+        OmniRigCommandArbiter.FrequencyTarget? second = secondVfo is int other
+            ? new(other, secondFrequencyHz, null) : null;
+        if (arbiter!.TryReserveFrequencies(new(vfo, frequencyHz, null), second,
+                operation, source, out ticket, out var reason))
+            return true;
+        diagnostics?.Record("arbitration.rejected", source: source,
+            frame: second is { } target
+                ? $"VFO{vfo} {frequencyHz}; VFO{target.Vfo} {target.FrequencyHz}"
+                : $"VFO{vfo} {frequencyHz}", reason: reason);
+        return false;
+    }
+
     internal bool IsFrequencyCurrent(OmniRigCommandArbiter.FrequencyReservation? ticket)
     {
         if (ticket is null) return true;
         var reason = "arbitration disabled";
         if (ArbitrationActive && arbiter!.IsCurrent(ticket, out reason)) return true;
         diagnostics?.Record("arbitration.rejected", source: ticket.Source,
-            frame: $"VFO{ticket.Vfo} {ticket.FrequencyHz}", reason: reason);
+            frame: FrequencyFrame(ticket), reason: reason);
         return false;
     }
 
@@ -48,9 +69,14 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
         var reason = "arbitration disabled";
         if (ArbitrationActive && arbiter!.TryStart(ticket, out reason)) return true;
         diagnostics?.Record("arbitration.rejected", source: ticket.Source,
-            frame: $"VFO{ticket.Vfo} {ticket.FrequencyHz}", reason: reason);
+            frame: FrequencyFrame(ticket), reason: reason);
         return false;
     }
+
+    private static string FrequencyFrame(OmniRigCommandArbiter.FrequencyReservation ticket) =>
+        ticket.Second is { } second
+            ? $"VFO{ticket.Vfo} {ticket.FrequencyHz}; VFO{second.Vfo} {second.FrequencyHz}"
+            : $"VFO{ticket.Vfo} {ticket.FrequencyHz}";
 
     internal void CompleteFrequency(OmniRigCommandArbiter.FrequencyReservation? ticket, bool succeeded)
     {

@@ -53,9 +53,21 @@ public sealed class OmniRigCommandArbiter
     private int _rig1Priority = 30;
     private int _rig2Priority = 20;
 
-    internal sealed record FrequencyReservation(int Vfo, int FrequencyHz, char? Mode, string Source,
-        int Priority, long SubmittedAt)
+    internal readonly record struct FrequencyTarget(int Vfo, int FrequencyHz, char? Mode);
+
+    internal sealed record FrequencyReservation(FrequencyTarget First, FrequencyTarget? Second,
+        string Operation, string Source, int Priority, long SubmittedAt)
     {
+        internal int Vfo => First.Vfo;
+        internal int FrequencyHz => First.FrequencyHz;
+        internal IEnumerable<FrequencyTarget> Targets
+        {
+            get
+            {
+                yield return First;
+                if (Second is { } second) yield return second;
+            }
+        }
         internal bool Running { get; set; }
         internal bool Completed { get; set; }
         internal long CompletedAt { get; set; }
@@ -74,7 +86,11 @@ public sealed class OmniRigCommandArbiter
     }
 
     internal bool TryReserveFrequency(int vfo, int frequencyHz, char? mode, string source,
-        out FrequencyReservation? ticket, out string reason)
+        out FrequencyReservation? ticket, out string reason) =>
+        TryReserveFrequencies(new(vfo, frequencyHz, mode), null, "frequency", source, out ticket, out reason);
+
+    internal bool TryReserveFrequencies(FrequencyTarget first, FrequencyTarget? second, string operation,
+        string source, out FrequencyReservation? ticket, out string reason)
     {
         lock (_sync)
         {
@@ -93,8 +109,13 @@ public sealed class OmniRigCommandArbiter
                 "SsbDetector" => 10,
                 _ => throw new ArgumentOutOfRangeException(nameof(source))
             };
-            if (_frequencies.TryGetValue(vfo, out var current))
+            if (second is { } other && first.Vfo == other.Vfo)
+                throw new ArgumentException("Frequency resources must be distinct.", nameof(second));
+            var targets = second is { } target ? new[] { first, target } : new[] { first };
+            var replaced = new List<FrequencyReservation>();
+            foreach (var requested in targets)
             {
+                if (!_frequencies.TryGetValue(requested.Vfo, out var current)) continue;
                 if (current.Running)
                 {
                     ticket = null;
@@ -102,25 +123,29 @@ public sealed class OmniRigCommandArbiter
                     return false;
                 }
                 if (Stopwatch.GetElapsedTime(current.Completed ? current.CompletedAt : current.SubmittedAt)
-                    <= TimeSpan.FromMilliseconds(750))
+                    > TimeSpan.FromMilliseconds(750))
                 {
-                    if (current.Source != source && current.Priority > priority)
-                    {
-                        ticket = null;
-                        reason = $"conflict with {current.Source} priority {current.Priority}";
-                        return false;
-                    }
-                    if (!current.Completed && current.Source == source
-                        && current.FrequencyHz == frequencyHz && current.Mode == mode)
-                    {
-                        ticket = null;
-                        reason = "duplicate target";
-                        return false;
-                    }
+                    RemoveFrequencyReservationLocked(current);
+                    continue;
                 }
+                if (current.Source != source && current.Priority > priority)
+                {
+                    ticket = null;
+                    reason = $"conflict with {current.Source} priority {current.Priority}";
+                    return false;
+                }
+                if (!current.Completed && current.Source == source && current.Operation == operation
+                    && current.First == first && current.Second == second)
+                {
+                    ticket = null;
+                    reason = "duplicate target";
+                    return false;
+                }
+                if (!replaced.Exists(item => ReferenceEquals(item, current))) replaced.Add(current);
             }
-            ticket = new(vfo, frequencyHz, mode, source, priority, Stopwatch.GetTimestamp());
-            _frequencies[vfo] = ticket;
+            foreach (var current in replaced) RemoveFrequencyReservationLocked(current);
+            ticket = new(first, second, operation, source, priority, Stopwatch.GetTimestamp());
+            foreach (var requested in targets) _frequencies[requested.Vfo] = ticket;
             reason = "";
             return true;
         }
@@ -148,14 +173,22 @@ public sealed class OmniRigCommandArbiter
     {
         if (!_arbitrationEnabled || _mode != OmniRigServerMode.Enhanced)
             reason = "arbitration disabled";
-        else if (!_frequencies.TryGetValue(ticket.Vfo, out var current) || !ReferenceEquals(current, ticket))
-            reason = "preempted or superseded";
         else if (ticket.Running || ticket.Completed)
             reason = "ticket is not queued";
         else if (Stopwatch.GetElapsedTime(ticket.SubmittedAt) > TimeSpan.FromMilliseconds(750))
+        {
+            RemoveFrequencyReservationLocked(ticket);
             reason = "expired";
+        }
         else
         {
+            foreach (var target in ticket.Targets)
+                if (!_frequencies.TryGetValue(target.Vfo, out var current) || !ReferenceEquals(current, ticket))
+                {
+                    RemoveFrequencyReservationLocked(ticket);
+                    reason = "preempted or superseded";
+                    return false;
+                }
             reason = "";
             return true;
         }
@@ -165,16 +198,23 @@ public sealed class OmniRigCommandArbiter
     internal void Complete(FrequencyReservation ticket, bool succeeded)
     {
         lock (_sync)
-            if (_frequencies.TryGetValue(ticket.Vfo, out var current) && ReferenceEquals(current, ticket))
+        {
+            if (succeeded && ticket.RetainLease
+                && _frequencies.TryGetValue(ticket.Vfo, out var current) && ReferenceEquals(current, ticket))
             {
-                if (succeeded && current.RetainLease)
-                {
-                    current.Running = false;
-                    current.Completed = true;
-                    current.CompletedAt = Stopwatch.GetTimestamp();
-                }
-                else _frequencies.Remove(ticket.Vfo);
+                ticket.Running = false;
+                ticket.Completed = true;
+                ticket.CompletedAt = Stopwatch.GetTimestamp();
             }
+            else RemoveFrequencyReservationLocked(ticket);
+        }
+    }
+
+    private void RemoveFrequencyReservationLocked(FrequencyReservation ticket)
+    {
+        foreach (var target in ticket.Targets)
+            if (_frequencies.TryGetValue(target.Vfo, out var current) && ReferenceEquals(current, ticket))
+                _frequencies.Remove(target.Vfo);
     }
 
     internal void ClearFrequencyReservations()
