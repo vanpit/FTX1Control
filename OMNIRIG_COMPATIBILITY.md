@@ -140,6 +140,19 @@ previous registration code could not reliably undo its modifications.
   getter before the application's recovery path publishes the transition.
   It does not activate the production application or
   test full arbitration, independent proxy deployment or physical radio behavior.
+- An explicitly selected isolated test mode now starts a dedicated test CLSID
+  inside the actual FTX1Control executable. It creates the real view model and
+  its `RadioSession`, with empty isolated settings, no window, no startup CAT
+  connection, no encoder monitor and no LocalApi server. A dedicated MTA thread
+  registers and revokes the existing class factory. Independent x86 and x64
+  clients concurrently activated separate parents, read both disconnected
+  rigs through typed and late binding, verified a disconnected frequency write
+  was rejected, and advised and unadvised separate connection points. The
+  application stopped normally with and without active clients and restarted;
+  held clients observed disconnection. The test did not simulate CAT or AI,
+  exercise a connected radio, test production activation or establish
+  independent proxy deployment. It may use the machine's existing original
+  interface proxy registration. No registry entries were changed.
 
 ## Architecture
 
@@ -201,8 +214,8 @@ injected bridge instead of maintaining a separate cache. `OmniRigRadioBridge`
 uses the shared command service and CAT connection without depending on the
 view-model type; `OmniRigRadioState` builds snapshots from the same shared
 state and existing CAT port, also without a view-model dependency. The
-view-model factory is not published by
-a COM class factory, and a parameterless COM object has no bridge and reports
+view-model factory is published only by the explicitly selected isolated
+application test mode; a parameterless COM object has no bridge and reports
 not configured. The bridge's synchronous calls enter the scheduler off the
 caller's synchronization context; this was tested with an unpumped context.
 An experimental arbiter connects frequency requests from GUI, encoder, SSB
@@ -335,9 +348,9 @@ installed binary behavior.
 
 The previous `EnableComHosting` setting produced .NET in-process hosting
 support, not a local COM server, and has been removed. The prototype coclass
-is COM-visible for the isolated host, but production activation remains
+is COM-visible for the isolated hosts, but production activation remains
 disabled. A reusable class factory and same-thread class-object registration
-are exercised only by the isolated host. The factory can create separate
+are exercised by isolated hosts and the isolated application test mode. The factory can create separate
 parents sharing a bridge; independent x86/x64 COM processes tested separate
 parent identities, shared state and independent connection points. In an
 x86/x64 out-of-process test, `CoGetClassObject` raised the factory's tracked
@@ -350,7 +363,7 @@ implicitly locks while marshaling the class factory and the remote
 ([Microsoft: out-of-process server implementation helpers](https://learn.microsoft.com/en-us/windows/win32/com/out-of-process-server-implementation-helpers)).
 Neither client references nor factory locks control application lifetime yet;
 shutdown with locked clients remains unverified. No production
-`CoRegisterClassObject` host, `-Embedding` activation routing,
+`CoRegisterClassObject` host for normal operation, `-Embedding` activation routing,
 proxy/stub deployment or registered type library exists. The current startup
 creates a view model per application process; no existing single-instance
 coordinator was found. Lifecycle,
@@ -474,6 +487,17 @@ if their dedicated test CLSID exists in either user or machine registry view.
 Only the test hosts' in-memory COM class registrations are used and revoked;
 no registry keys are written. The GUI application and physical radio are not
 started.
+To exercise the isolated mode of the actual application executable, first build
+the current branch's Debug application and generate the independent TLB, then:
+
+```powershell
+git branch --show-current
+.\Tests\OmniRigComProbe\RunAppHost.ps1 -IndependentTypeLibrary 'C:\path\OmniRig-independent.tlb'
+```
+
+This mode intentionally does not open a CAT port and is not an operational
+OmniRig server. The script checks the test CLSID is unregistered, verifies the
+branch output marker, and runs clients without changing registry state.
 To enable the experimental type-info path, first generate the independent
 library with the procedure above, or supply another copy generated from this
 project's IDL, and run:

@@ -1571,6 +1571,24 @@ public partial class MainViewModel : ViewModelBase
     {
     }
 
+    internal static MainViewModel CreateIsolatedComProbe(string settingsDirectory) =>
+        new(new CatLogSettingsStore(Path.Combine(settingsDirectory, "cat-log.json")),
+            new HfPowerWarningSettingsStore(Path.Combine(settingsDirectory, "hf-warning.json")),
+            new Log4OmSettingsStore(Path.Combine(settingsDirectory, "log4om.json")),
+            new CloseAfterPowerOffSettingsStore(Path.Combine(settingsDirectory, "close.json")),
+            new CallsignSerialSettingsStore(Path.Combine(settingsDirectory, "callsign.json")),
+            null, new EncoderTuningSettingsStore(Path.Combine(settingsDirectory, "encoder.json")),
+            null, new LocalApiSettingsStore(Path.Combine(settingsDirectory, "api.json")), false,
+            new SwrAlarmSettingsStore(Path.Combine(settingsDirectory, "swr.json")),
+            new SdrSpectrumSettingsStore(Path.Combine(settingsDirectory, "sdr.json")),
+            new ConnectionSettingsStore(Path.Combine(settingsDirectory, "connection.json")), false,
+            new AlertSettingsStore(Path.Combine(settingsDirectory, "alerts.json")),
+            new OmniRigSettingsStore(Path.Combine(settingsDirectory, "omnirig.json")), new RadioTuningState());
+
+    internal OmniRigComServer CreateOmniRigServer() =>
+        _radioSession.CreateOmniRigServer(_omniRigCommandArbiter,
+            _omniRigSettings.Rig1Profile, _omniRigSettings.Rig2Profile);
+
     internal MainViewModel(CatLogSettingsStore catLogSettingsStore)
         : this(catLogSettingsStore, HfPowerWarningSettingsStore.CreateDefault())
     {
