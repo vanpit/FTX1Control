@@ -12,12 +12,28 @@ public sealed class SimulatedSink : IOmniRigXEvents
     private int _frequencyEvents2;
     private int _statusEvents1;
     private int _statusEvents2;
+    private readonly object _maskLock = new object();
+    private int _mask1;
+    private int _mask2;
     private Exception _callbackError;
 
     public SimulatedSink(IRigX rig) { _rig = rig; }
     public bool BothFrequencyEvents { get { return Volatile.Read(ref _frequencyEvents1) > 0 && Volatile.Read(ref _frequencyEvents2) > 0; } }
     public bool StatusEventsAtLeast(int count) { return Volatile.Read(ref _statusEvents1) >= count && Volatile.Read(ref _statusEvents2) >= count; }
     public Exception CallbackError { get { return Volatile.Read(ref _callbackError); } }
+    public void ResetMasks() { lock (_maskLock) { _mask1 = 0; _mask2 = 0; } }
+    public bool HasMasks(int expected)
+    {
+        lock (_maskLock) return (_mask1 & expected) == expected && (_mask2 & expected) == expected;
+    }
+    public void AssertMasks(int expected)
+    {
+        lock (_maskLock)
+            if (_mask1 != expected || _mask2 != expected)
+                throw new InvalidOperationException(string.Format(
+                    "Unexpected ParamsChange masks: rig1=0x{0:X8}, rig2=0x{1:X8}, expected=0x{2:X8}.",
+                    _mask1, _mask2, expected));
+    }
     public void VisibleChange() { }
     public void RigTypeChange(int rig) { }
     public void StatusChange(int rig)
@@ -30,7 +46,13 @@ public sealed class SimulatedSink : IOmniRigXEvents
         try
         {
             var frequency = _rig.FreqA;
-            if (frequency > 0)
+            lock (_maskLock)
+            {
+                if (rig == 1) _mask1 |= parameters;
+                else if (rig == 2) _mask2 |= parameters;
+                else throw new InvalidOperationException("Unexpected rig number in ParamsChange.");
+            }
+            if (frequency > 0 && (parameters & (int)RigParamX.PM_FREQA) != 0)
             {
                 if (rig == 1) Interlocked.Increment(ref _frequencyEvents1);
                 else if (rig == 2) Interlocked.Increment(ref _frequencyEvents2);
@@ -90,6 +112,21 @@ internal static class Program
                     if (rig1.FreqA != 14100000)
                         throw new InvalidOperationException("Unconfirmed CAT write was exposed as confirmed state.");
                     Console.WriteLine("PASS write pending");
+                }
+                else if (line == "RESETMASK")
+                {
+                    sink.ResetMasks();
+                    Console.WriteLine("PASS reset masks");
+                }
+                else if (line.StartsWith("MASK ", StringComparison.Ordinal))
+                {
+                    var expected = int.Parse(line.Substring(5));
+                    if (expected != 0 && !SpinWait.SpinUntil(() => sink.HasMasks(expected) || sink.CallbackError != null, 10000))
+                        throw new InvalidOperationException("Expected ParamsChange masks did not arrive.");
+                    Thread.Sleep(300);
+                    if (sink.CallbackError != null) throw sink.CallbackError;
+                    sink.AssertMasks(expected);
+                    Console.WriteLine("PASS masks");
                 }
                 else if (line == "CONFIRMED")
                 {

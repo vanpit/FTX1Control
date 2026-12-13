@@ -100,11 +100,31 @@ try {
     Send-Line $server 'SESSIONS' 'SESSIONS 2'
     Send-Line $server 'FRAME FA014100000;' 'OK FRAME'
     foreach ($client in $clients) { Send-Line $client 'CHECK' 'PASS AI and reads' }
+    foreach ($client in $clients) { Send-Line $client 'RESETMASK' 'PASS reset masks' }
     Send-Line $server 'WRITES' 'WRITES '
     Send-Line $clients[0] 'WRITE' 'PASS write pending'
     Send-Line $server 'WRITES' 'WRITES FA014150000;'
+    foreach ($client in $clients) { Send-Line $client 'MASK 0' 'PASS masks' }
     Send-Line $server 'FRAME FA014150000;' 'OK FRAME'
     foreach ($client in $clients) { Send-Line $client 'CONFIRMED' 'PASS write confirmed' }
+    foreach ($client in $clients) { Send-Line $client 'MASK 6' 'PASS masks' }
+    foreach ($client in $clients) { Send-Line $client 'RESETMASK' 'PASS reset masks' }
+    Send-Line $server 'FRAME FA014150000;' 'OK FRAME'
+    foreach ($client in $clients) { Send-Line $client 'MASK 0' 'PASS masks' }
+    $events = @(
+        @{ Frame = 'FB007101000;'; Mask = 0x00000008 },
+        @{ Frame = 'MD03;'; Mask = 0x00800000 },
+        @{ Frame = 'FT1;'; Mask = 0x01001002 },
+        @{ Frame = 'ST1;'; Mask = 0x00808802 },
+        @{ Frame = 'TX1;'; Mask = 0x00400000 },
+        @{ Frame = 'RX;'; Mask = 0x00200000 }
+    )
+    foreach ($event in $events) {
+        foreach ($client in $clients) { Send-Line $client 'RESETMASK' 'PASS reset masks' }
+        Send-Line $server ("FRAME " + $event.Frame) 'OK FRAME'
+        foreach ($client in $clients) { Send-Line $client ("MASK " + $event.Mask) 'PASS masks' }
+    }
+    Send-Line $server 'WRITES' 'WRITES FA014150000;'
     Send-Line $server 'DISCONNECT' 'OK DISCONNECT'
     foreach ($client in $clients) { Send-Line $client 'OFFLINE' 'PASS disconnect' }
     Send-Line $server 'CONNECT' 'OK CONNECT'
