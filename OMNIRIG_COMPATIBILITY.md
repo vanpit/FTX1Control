@@ -197,12 +197,14 @@ previous registration code could not reliably undo its modifications.
   conflicting RIG2 write at the default priorities. Raising the first parent
   session's priority then allowed its RIG2 to replace the second parent's
   RIG1 reservation; the lower-priority parent's subsequent write was rejected.
+  A conflicting GUI frequency request was also rejected, with the RIG2
+  session and priority in its diagnostic reason.
   Only accepted requests produced simulated CAT writes, including after the
   reservation window elapsed; with arbitration disabled, both conflicting
   requests were accepted. The session
   priority could no longer be set after both parents were released. This
-  covers completed reservations, not preemption of queued work, local GUI
-  contention or production startup.
+  covers completed reservations, not preemption of queued work, every local
+  source or production startup.
 - An additional application-process probe temporarily registers a random,
   dedicated CLSID under the current user, after checking both registry views
   for collisions. Windows COM started the real executable with `-Embedding`

@@ -140,6 +140,7 @@ try {
         Send-Line $server ("PRIORITY $firstSession 60") 'PRIORITY SET'
         Send-Line $clients[1] 'ARB 1 14170000 accept' 'PASS arbitration accepted'
         Send-Line $clients[0] 'ARB 2 14180000 accept' 'PASS arbitration accepted'
+        Send-Line $server 'GUIREJECT 14190000' 'GUIREJECT OK'
         Send-Line $clients[1] 'ARB 1 14190000 reject' 'PASS arbitration rejected'
         Start-Sleep -Seconds 1
         Send-Line $server 'WRITES' 'WRITES FA014150000;|FA014160000;|FA014170000;|FA014180000;'

@@ -255,6 +255,23 @@ public partial class App : Application
                         var updated = viewModel.TrySetOmniRigSessionPriority(Guid.Parse(parts[1]), int.Parse(parts[2]));
                         Console.WriteLine(updated ? "PRIORITY SET" : "PRIORITY MISSING");
                     }
+                    else if (enableArbitration && command.StartsWith("GUIREJECT ", StringComparison.Ordinal))
+                    {
+                        var frequency = int.Parse(command[10..]);
+                        var request = Dispatcher.UIThread.InvokeAsync<System.Threading.Tasks.Task>(
+                            () => viewModel.SetFrequencyFromUserAsync(0, frequency)).GetAwaiter().GetResult();
+                        try
+                        {
+                            request.GetAwaiter().GetResult();
+                            throw new InvalidOperationException("The conflicting GUI request was accepted.");
+                        }
+                        catch (InvalidOperationException exception) when (
+                            exception.Message.StartsWith("Frequency request rejected: conflict with Rig2:", StringComparison.Ordinal)
+                            && exception.Message.EndsWith("priority 60.", StringComparison.Ordinal))
+                        {
+                            Console.WriteLine("GUIREJECT OK");
+                        }
+                    }
                     else if (command == "DISCONNECT")
                     {
                         Dispatcher.UIThread.InvokeAsync(viewModel.DisconnectIsolatedCatProbe).GetAwaiter().GetResult();
