@@ -73,6 +73,9 @@ public sealed class CatSerialConnection : IDisposable
     private DateTimeOffset _lastValidQueryResponseUtc;
     private bool _resynchronizationRequired;
     private bool _resynchronizationAfterUnavailable;
+    private (int Vfo, int FrequencyHz)? _frequencyConfirmation;
+    private bool _frequencyConfirmed;
+    private int _frequencyConfirmationOwner;
     private long _nextTransactionId;
     private long _queriesSent;
     private long _framesReceived;
@@ -117,6 +120,10 @@ public sealed class CatSerialConnection : IDisposable
     public event Action<string, CancellationToken>? TransmitMeterReceived;
     public event Action<Exception>? AutoInformationError;
     public event Action<string>? CatFrameLogged;
+    internal event Action? Resynchronized;
+    internal event Action<int, int>? FrequencyWriteStarting;
+    internal event Action<int, int>? FrequencyWriteFailed;
+    internal event Action? FrequenciesInvalidated;
 
     public CatCommunicationSnapshot GetCommunicationSnapshot()
     {
@@ -155,6 +162,12 @@ public sealed class CatSerialConnection : IDisposable
     {
         lock (_sync)
             return operation();
+    }
+
+    internal void EnsureReadyForCommand(string description)
+    {
+        lock (_sync)
+            EnsureSynchronized(description);
     }
 
     public void Connect(string portName, int baudRate)
@@ -613,6 +626,8 @@ public sealed class CatSerialConnection : IDisposable
         lock (_sync)
         {
             var serialPort = GetOpenPort();
+            EnsureSynchronized("SV;");
+            FrequenciesInvalidated?.Invoke();
             WriteFrame(serialPort, "SV;");
         }
     }
@@ -1505,8 +1520,7 @@ public sealed class CatSerialConnection : IDisposable
 
         lock (_sync)
         {
-            WriteFrequency(GetOpenPort(), vfo, frequencyHz);
-            return ReadFrequency(vfo == 0 ? "FA" : "FB");
+            return SetAndConfirmFrequency(vfo, frequencyHz, null);
         }
     }
 
@@ -1580,15 +1594,58 @@ public sealed class CatSerialConnection : IDisposable
     {
         lock (_sync)
         {
-            SetFrequencyAndMode(vfo, frequencyHz, modeCode);
+            return SetAndConfirmFrequency(vfo, frequencyHz, modeCode);
+        }
+    }
+
+    private int SetAndConfirmFrequency(int vfo, int frequencyHz, char? modeCode)
+    {
+        GetOpenPort();
+        EnsureSynchronized(vfo == 0 ? "FA" : "FB");
+        _frequencyConfirmation = (vfo, frequencyHz);
+        _frequencyConfirmationOwner = Environment.CurrentManagedThreadId;
+        _frequencyConfirmed = false;
+        try
+        {
+            if (modeCode is char mode)
+                SetFrequencyAndMode(vfo, frequencyHz, mode);
+            else
+                WriteFrequency(GetOpenPort(), vfo, frequencyHz);
+            if (_autoInformationEnabled)
+            {
+                var elapsed = Stopwatch.StartNew();
+                while (!_frequencyConfirmed && elapsed.ElapsedMilliseconds < 150)
+                    Monitor.Wait(_sync, Math.Max(1, 150 - (int)elapsed.ElapsedMilliseconds));
+                if (_frequencyConfirmed)
+                    return frequencyHz;
+            }
+            else
+            {
+                var elapsed = Stopwatch.StartNew();
+                while (elapsed.ElapsedMilliseconds < 5)
+                    Monitor.Wait(_sync, Math.Max(1, 5 - (int)elapsed.ElapsedMilliseconds));
+            }
             return ReadFrequency(vfo == 0 ? "FA" : "FB");
+        }
+        finally
+        {
+            _frequencyConfirmation = null;
+            _frequencyConfirmationOwner = 0;
+            Monitor.PulseAll(_sync);
         }
     }
 
     private void WriteFrequency(ICatSerialTransport serialPort, int vfo, int frequencyHz)
     {
         var command = $"{(vfo == 0 ? "FA" : "FB")}{frequencyHz:D9};";
-        WriteFrame(serialPort, command);
+        EnsureSynchronized(command);
+        FrequencyWriteStarting?.Invoke(vfo, frequencyHz);
+        try { WriteFrame(serialPort, command); }
+        catch
+        {
+            FrequencyWriteFailed?.Invoke(vfo, frequencyHz);
+            throw;
+        }
     }
 
     private int ReadFrequency(string command)
@@ -1719,30 +1776,11 @@ public sealed class CatSerialConnection : IDisposable
         lock (_sync)
         {
             var serialPort = GetOpenPort();
-            if (_resynchronizationRequired && !isResynchronizationQuery)
-            {
-                _diagnostics.Record("recovery.started", expectedResponse: "ID0840",
-                    reason: _resynchronizationAfterUnavailable
-                        ? $"Resynchronizing before {command} after an unavailable setting."
-                        : $"Resynchronizing before {command} after a timed out or failed CAT transaction.",
-                    critical: !_resynchronizationAfterUnavailable);
-                var synchronizationResponse = Query("ID;", isResynchronizationQuery: true);
-                if (!string.Equals(synchronizationResponse, "ID0840", StringComparison.Ordinal))
-                {
-                    _resynchronizationRequired = true;
-                    _diagnostics.Record("synchronization.failed", frame: synchronizationResponse,
-                        expectedResponse: "ID0840", matchResult: "rejected",
-                        reason: $"Unexpected radio identification before {command}.", critical: true);
-                    throw new InvalidDataException($"Nie udało się ponownie zsynchronizować CAT: {synchronizationResponse};");
-                }
-                _resynchronizationRequired = false;
-                _resynchronizationAfterUnavailable = false;
-                _resynchronizations++;
-                _diagnostics.Record("recovery.completed", frame: synchronizationResponse,
-                    expectedResponse: "ID0840", matchResult: "matched");
-            }
+            if (!isResynchronizationQuery)
+                EnsureSynchronized(command);
 
-            while (_activeQuery is not null)
+            while (_activeQuery is not null || (_frequencyConfirmation is not null
+                && _frequencyConfirmationOwner != Environment.CurrentManagedThreadId))
             {
                 Monitor.Wait(_sync, 1100);
             }
@@ -1848,9 +1886,27 @@ public sealed class CatSerialConnection : IDisposable
     private void LogFrame(string direction, string frame) =>
         WriteDiagnosticFrame(direction, frame);
 
+    private void EnsureSynchronized(string nextCommand)
+    {
+        if (!_resynchronizationRequired) return;
+        _diagnostics.Record("recovery.started", expectedResponse: "ID0840",
+            reason: _resynchronizationAfterUnavailable
+                ? $"Resynchronizing before {nextCommand} after an unavailable setting."
+                : $"Resynchronizing before {nextCommand} after a timed out or failed CAT transaction.",
+            critical: !_resynchronizationAfterUnavailable);
+        var response = Query("ID;", isResynchronizationQuery: true);
+        _resynchronizationAfterUnavailable = false;
+        _resynchronizations++;
+        _diagnostics.Record("recovery.completed", frame: response,
+            expectedResponse: "ID0840", matchResult: "matched");
+        Resynchronized?.Invoke();
+    }
+
     private DateTimeOffset WriteFrame(ICatSerialTransport serialPort, string frame, long? transactionId = null,
         string? expectedResponse = null)
     {
+        if (transactionId is null && frame != "AI0;")
+            EnsureSynchronized(frame);
         DateTimeOffset sentUtc;
         try
         {
@@ -1860,6 +1916,11 @@ public sealed class CatSerialConnection : IDisposable
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
             or InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception)
         {
+            if (frame != "AI0;")
+            {
+                _resynchronizationRequired = true;
+                _resynchronizationAfterUnavailable = false;
+            }
             if (exception is IOException or TimeoutException or System.ComponentModel.Win32Exception)
             {
                 Interlocked.Increment(ref _portErrorCount);
@@ -1889,6 +1950,17 @@ public sealed class CatSerialConnection : IDisposable
     {
         _lastValidMessageUtc = DateTimeOffset.UtcNow;
         _framesReceived++;
+
+        if (_frequencyConfirmation is { } target)
+        {
+            if (RadioCatParser.TryParseVfoInformation(message, out var vfo, out var frequency, out _, out _)
+                && vfo == target.Vfo)
+                _frequencyConfirmed = frequency == target.FrequencyHz;
+            else if (message.Length == 11
+                && message.StartsWith(target.Vfo == 0 ? "FA" : "FB", StringComparison.OrdinalIgnoreCase)
+                && int.TryParse(message.AsSpan(2), NumberStyles.None, CultureInfo.InvariantCulture, out frequency))
+                _frequencyConfirmed = frequency == target.FrequencyHz;
+        }
 
         var pending = _activeQuery;
         if (pending is not null)
@@ -1971,7 +2043,8 @@ public sealed class CatSerialConnection : IDisposable
 
     private ICatSerialTransport GetOpenPort()
     {
-        while (_activeQuery is not null)
+        while (_activeQuery is not null || (_frequencyConfirmation is not null
+            && _frequencyConfirmationOwner != Environment.CurrentManagedThreadId))
         {
             Monitor.Wait(_sync, 1100);
         }

@@ -1010,6 +1010,63 @@ if (args.Contains("--local-api-routing-arbitration-only"))
     return;
 }
 
+if (args.Contains("--frequency-recovery-ui-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    using var connection = new CancellationTokenSource();
+    try
+    {
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
+        var state = type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
+        state.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!
+            .Invoke(state, new object?[] { connection, false, 0, 3_736_000, 7_000_000, '2', '2' });
+        type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 3_736_000);
+        type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        state.GetType().GetProperty("IsConnected", PrivateInstance)!.SetValue(state, true);
+        state.GetType().GetProperty("TransmitVfo", PrivateInstance)!.SetValue(state, 0);
+        model.SdrSpectrumEnabled = true;
+        model.SdrSsbDetectionEnabled = true;
+        var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
+        arbiter.ArbitrationEnabled = true;
+        type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
+        var writes = 0;
+        type.GetField("_setAndReadFrequency", PrivateInstance)!.SetValue(model,
+            new Func<int, int, int>((_, frequency) => { Interlocked.Increment(ref writes); return frequency; }));
+        Assert((bool)type.GetMethod("TryTuneSsbDetectionFrequency", PrivateInstance)!
+            .Invoke(model, new object[] { 3_736_000L, '2' })!, "The detector request was not accepted.");
+        var clock = Stopwatch.StartNew();
+        while ((bool)type.GetField("_frequencyChangeRunning", PrivateInstance)!.GetValue(model)!
+            && clock.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(5);
+        }
+        Assert(writes == 0 && !(bool)type.GetField("_frequencyChangeRunning", PrivateInstance)!.GetValue(model)!,
+            "The detector sent a redundant SET despite an AI-confirmed frequency.");
+
+        var error = "Nie udało się ustawić częstotliwości MAIN: timeout CAT";
+        type.GetMethod("SetStatusError", PrivateInstance)!.Invoke(model, new object[] { error });
+        type.GetField("_recoverableFrequencyCatError", PrivateInstance)!.SetValue(model, error);
+        type.GetMethod("OnCatResynchronized", PrivateInstance)!.Invoke(model, null);
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.StatusMessage == string.Empty && !model.CanDismissStatusError,
+            $"A recovered CAT timeout remained visible: {model.StatusMessage}");
+        type.GetMethod("SetStatusError", PrivateInstance)!.Invoke(model, new object[] { "Unrelated error" });
+        type.GetMethod("OnCatResynchronized", PrivateInstance)!.Invoke(model, null);
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.StatusMessage == "Unrelated error", "Recovery cleared an unrelated error.");
+    }
+    finally
+    {
+        connection.Cancel();
+        model.Dispose();
+    }
+    Console.WriteLine("Frequency duplicate and CAT recovery UI checks passed.");
+    return;
+}
+
 if (args.Contains("--frequency-arbitration-ui-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();

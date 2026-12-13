@@ -18,6 +18,9 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
     private readonly object _confirmationSync = new();
     private readonly Dictionary<(string Parameter, int Value), PendingWrite> _pendingWrites = new();
     private readonly Dictionary<string, WriteRequest> _latestWrites = new();
+    private readonly HashSet<string> _uncertainFrequencies = new();
+    private readonly Dictionary<string, int> _lastFrequencyWrites = new();
+    private readonly Dictionary<int, HashSet<object>> _frequencyRequests = new();
     private static readonly TimeSpan ConfirmationTimeout = TimeSpan.FromSeconds(1);
     private sealed record PendingWrite(CancellationTokenSource Connection, long SentAt);
     internal sealed record WriteRequest(string Parameter, int Value);
@@ -56,18 +59,96 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
                     frame: $"{entry.Key.Parameter}={entry.Key.Value}", reason: "A retry is permitted.");
             }
             var key = (parameter, value);
-            if (confirmed == value)
+            var frequencyPending = parameter.StartsWith("frequency:", StringComparison.Ordinal)
+                && (_pendingWrites.Keys.Any(entry => entry.Parameter == parameter)
+                    || (int.TryParse(parameter.AsSpan("frequency:".Length), out var vfo)
+                        && _frequencyRequests.TryGetValue(vfo, out var requests) && requests.Count != 0));
+            var queuedFrequency = parameter.StartsWith("frequency:", StringComparison.Ordinal)
+                && int.TryParse(parameter.AsSpan("frequency:".Length), out var pendingVfo)
+                && _frequencyRequests.TryGetValue(pendingVfo, out var pendingRequests) && pendingRequests.Count != 0;
+            // OmniRig clients may echo the last published value while a newer write awaits AI.
+            if (confirmed == value && !queuedFrequency
+                && (!_uncertainFrequencies.Contains(parameter) || frequencyPending))
             {
                 _pendingWrites.Remove(key);
                 diagnostics?.Record("omnirig.duplicate", source: source, frame: $"{parameter}={value}",
                     reason: "already confirmed");
                 return true;
             }
-            if (!_pendingWrites.ContainsKey(key)) return false;
+            if (!_pendingWrites.ContainsKey(key) || frequencyPending && queuedFrequency)
+                return false;
             diagnostics?.Record("omnirig.duplicate", source: source, frame: $"{parameter}={value}",
                 reason: "awaiting CAT/AI confirmation");
             return true;
         }
+    }
+
+    internal bool IsFrequencyConfirmed(int vfo, int frequencyHz, int? confirmed, string source, object? request = null)
+    {
+        var parameter = $"frequency:{vfo}";
+        lock (_confirmationSync)
+        {
+            if (_uncertainFrequencies.Contains(parameter)
+                || _pendingWrites.Keys.Any(entry => entry.Parameter == parameter)
+                || (_frequencyRequests.TryGetValue(vfo, out var requests)
+                    && requests.Any(item => !ReferenceEquals(item, request))))
+                return false;
+            if (confirmed != frequencyHz) return false;
+            diagnostics?.Record("frequency.duplicate", source: source, frame: $"{parameter}={frequencyHz}",
+                reason: "Already confirmed by the current radio connection.");
+            return true;
+        }
+    }
+
+    internal void TrackFrequencyRequest(int vfo, object request)
+    {
+        lock (_confirmationSync)
+        {
+            if (!_frequencyRequests.TryGetValue(vfo, out var requests))
+                _frequencyRequests[vfo] = requests = new HashSet<object>();
+            requests.Add(request);
+        }
+    }
+
+    internal void CompleteFrequencyRequest(int vfo, object request)
+    {
+        lock (_confirmationSync)
+            if (_frequencyRequests.TryGetValue(vfo, out var requests))
+            {
+                requests.Remove(request);
+                if (requests.Count == 0) _frequencyRequests.Remove(vfo);
+            }
+    }
+
+    internal void NoteFrequencyWrite(int vfo, int frequencyHz)
+    {
+        var connection = Connection;
+        if (connection is null) return;
+        var parameter = $"frequency:{vfo}";
+        lock (_confirmationSync)
+        {
+            _uncertainFrequencies.Add(parameter);
+            _lastFrequencyWrites[parameter] = frequencyHz;
+            _pendingWrites[(parameter, frequencyHz)] = new PendingWrite(connection, Stopwatch.GetTimestamp());
+        }
+    }
+
+    internal void InvalidateFrequencies()
+    {
+        lock (_confirmationSync)
+        {
+            foreach (var key in _pendingWrites.Keys.Where(key => key.Parameter.StartsWith("frequency:", StringComparison.Ordinal)).ToArray())
+                _pendingWrites.Remove(key);
+            _lastFrequencyWrites.Clear();
+            _uncertainFrequencies.Add("frequency:0");
+            _uncertainFrequencies.Add("frequency:1");
+        }
+    }
+
+    internal void NoteFrequencyWriteFailed(int vfo, int frequencyHz)
+    {
+        lock (_confirmationSync)
+            _pendingWrites.Remove(($"frequency:{vfo}", frequencyHz));
     }
 
     internal bool WriteConfirmedParameter(string parameter, int value, int? confirmed,
@@ -96,10 +177,20 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
     internal void ConfirmParameter(object connection, string parameter, int value)
     {
         lock (_confirmationSync)
+        {
+            if (!ReferenceEquals(connection, Connection)) return;
             if (_pendingWrites.TryGetValue((parameter, value), out var pending)
-                && ReferenceEquals(pending.Connection, connection)
-                && ReferenceEquals(connection, Connection))
+                && ReferenceEquals(pending.Connection, connection))
                 _pendingWrites.Remove((parameter, value));
+            if (parameter.StartsWith("frequency:", StringComparison.Ordinal)
+                && (!_lastFrequencyWrites.TryGetValue(parameter, out var last) || last == value))
+            {
+                foreach (var key in _pendingWrites.Keys.Where(key => key.Parameter == parameter).ToArray())
+                    _pendingWrites.Remove(key);
+                _lastFrequencyWrites.Remove(parameter);
+                _uncertainFrequencies.Remove(parameter);
+            }
+        }
     }
     internal RadioCommandService(CatOperationScheduler scheduler) : this(scheduler, null, null, null) { }
 
@@ -350,6 +441,9 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
         {
             _pendingWrites.Clear();
             _latestWrites.Clear();
+            _uncertainFrequencies.Clear();
+            _lastFrequencyWrites.Clear();
+            _frequencyRequests.Clear();
         }
     }
 

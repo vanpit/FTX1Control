@@ -142,8 +142,14 @@ metric and troubleshooting details.
 - Connect to the radio over a detected Silicon Labs serial port, with selectable
   baud rate and a live CAT status log. File logging is optional; a new log file
   is created only when the first CAT frame is recorded, when write permissions
-  are also checked. CAT queries are serialized; after a query timeout, the next
-  response-bearing request first performs an ID synchronization query. After
+  are also checked. CAT operations are serialized; after a query timeout, an ID
+  synchronization query precedes the next query or state-changing command.
+  Frequency writes use a matching Auto Information confirmation when available;
+  otherwise a delayed frequency query verifies the result. Confirmed duplicate
+  frequency requests are suppressed only while the cached state remains valid.
+  OmniRig also suppresses echoes of its last published value while a newer
+  frequency write awaits confirmation.
+  After
   enabling Auto Information, initialization waits at least 5 ms before the
   first query: physical FTX-1 testing showed that immediately following commands
   can otherwise be lost on both serial ports. During

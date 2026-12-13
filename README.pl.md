@@ -89,9 +89,14 @@ opisuje [docs/SSB-Detector.pl.md](docs/SSB-Detector.pl.md).
   wyboru prędkości transmisji i podglądem stanu CAT na żywo. Zapisywanie
   dziennika do pliku jest opcjonalne; nowy plik powstaje dopiero przy zapisie
   pierwszej ramki CAT, kiedy sprawdzane są również uprawnienia do zapisu.
-  Zapytania CAT są wykonywane kolejno; po przekroczeniu czasu oczekiwania na
-  zapytanie kolejne żądanie wymagające odpowiedzi najpierw wykonuje zapytanie
-  synchronizacyjne ID. Po włączeniu Auto Information inicjalizacja odczekuje
+  Operacje CAT są wykonywane kolejno; po przekroczeniu czasu oczekiwania
+  zapytanie synchronizacyjne ID poprzedza kolejne zapytanie lub polecenie zmiany
+  stanu. Zmiana częstotliwości korzysta z pasującego potwierdzenia Auto
+  Information, a w jego braku z opóźnionego odczytu częstotliwości. Duplikaty
+  są pomijane tylko przy ważnym, potwierdzonym stanie radia.
+  OmniRig dodatkowo tłumi echo ostatnio opublikowanej wartości, gdy nowszy
+  zapis częstotliwości oczekuje na potwierdzenie.
+  Po włączeniu Auto Information inicjalizacja odczekuje
   co najmniej 5 ms przed pierwszym zapytaniem: testy fizycznego FTX-1 wykazały,
   że bezpośrednio następujące polecenia mogą zaginąć na obu portach. Podczas TX ALC, PO i SWR są odpytywane kolejno
   RM4/RM5/RM6, z przerwą 500 ms po każdym cyklu; niezamówione odczyty tych

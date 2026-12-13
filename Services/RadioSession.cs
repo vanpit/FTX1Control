@@ -30,6 +30,9 @@ internal sealed class RadioSession
         _events = new OmniRigStateEvents(state, cat);
         Scheduler = new CatOperationScheduler(gate, cat.Diagnostics, handleTimeout);
         Commands = new RadioCommandService(Scheduler, arbiter, serverEnabled, cat.Diagnostics);
+        cat.FrequencyWriteStarting += Commands.NoteFrequencyWrite;
+        cat.FrequencyWriteFailed += Commands.NoteFrequencyWriteFailed;
+        cat.FrequenciesInvalidated += Commands.InvalidateFrequencies;
         Confirmations = new RadioStateConfirmation(state, cat, _events, Commands);
         _ptt = new OmniRigCatPttController(Commands, cat,
             new OmniRigRadioState(state, cat).GetSnapshot, getPttWatchdogSeconds ?? (() => 120));
@@ -164,6 +167,9 @@ internal sealed class RadioSession
 
     internal void Dispose()
     {
+        _cat.FrequencyWriteStarting -= Commands.NoteFrequencyWrite;
+        _cat.FrequencyWriteFailed -= Commands.NoteFrequencyWriteFailed;
+        _cat.FrequenciesInvalidated -= Commands.InvalidateFrequencies;
         _clientRegistry?.Dispose();
         _ptt.Dispose();
         Cancel();

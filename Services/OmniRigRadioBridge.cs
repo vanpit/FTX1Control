@@ -358,7 +358,11 @@ internal sealed class OmniRigRadioBridge(
         {
             var result = Task.Run(() => commands.RunAsync(
                 () => Task.FromResult(cat.RunSynchronized(() =>
-                    IsFresh() && commands.TryStartFrequency(ticket) && action())),
+                {
+                    if (!IsFresh()) return false;
+                    cat.EnsureReadyForCommand(operation);
+                    return IsFresh() && commands.TryStartFrequency(ticket) && action();
+                })),
                 CancellationToken.None, IsFresh,
                 $"OmniRig.{Describe(source)}.{operation}")).GetAwaiter().GetResult();
             if (!result)

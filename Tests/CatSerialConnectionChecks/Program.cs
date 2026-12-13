@@ -28,6 +28,102 @@ static byte[][] NonAlertWrites(SerialPort port)
     return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
 }
 
+if (args.Contains("--cat-frequency-recovery-only"))
+{
+    using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
+    using var cat = new CatSerialConnection(diagnostics);
+    using var gate = new SemaphoreSlim(1, 1);
+    var state = new RadioTuningState();
+    var session = new RadioSession(state, cat, gate, (_, _) => { });
+    var connection = session.Begin();
+    cat.Connect("COM1", 4800);
+    var port = SerialPort.Last;
+    port.ReadTimeout = 60;
+    cat.EnableAutoInformation();
+    port.AfterWrite = frame =>
+    {
+        if (frame == "FA003736000;") _ = port.Inject("FA003736000;");
+    };
+    Assert(cat.SetAndReadFrequency(0, 3_736_000) == 3_736_000
+        && port.Writes.TakeLast(1).SequenceEqual(new[] { "FA003736000;" }),
+        "A matching AI confirmation did not replace the FA query.");
+    var snapshot = state.SnapshotForConnection(connection)!.Value;
+    Assert(session.Commands.IsFrequencyConfirmed(0, 3_736_000, snapshot.ConfirmedMainFrequencyHz, "test"),
+        "The AI-confirmed frequency was not recognized.");
+    var queued = new object();
+    session.Commands.TrackFrequencyRequest(0, queued);
+    Assert(!session.Commands.IsConfirmedWriteRedundant("frequency:0", 3_736_000,
+            snapshot.ConfirmedMainFrequencyHz, "test")
+        && !session.Commands.IsFrequencyConfirmed(0, 3_736_000, snapshot.ConfirmedMainFrequencyHz, "test"),
+        "A queued frequency request was ignored when checking a cached value.");
+    Assert(session.Commands.IsFrequencyConfirmed(0, 3_736_000, snapshot.ConfirmedMainFrequencyHz, "test", queued),
+        "A request blocked its own confirmed-frequency check.");
+    session.Commands.CompleteFrequencyRequest(0, queued);
+    cat.SetFrequencyNoReadback(0, 3_742_500);
+    Assert(!session.Commands.IsFrequencyConfirmed(0, 3_736_000, snapshot.ConfirmedMainFrequencyHz, "test"),
+        "An older confirmed frequency was trusted after a conflicting write.");
+    await Task.Delay(1100);
+    Assert(!session.Commands.IsFrequencyConfirmed(0, 3_736_000,
+        snapshot.ConfirmedMainFrequencyHz, "test")
+        && !session.Commands.IsConfirmedWriteRedundant("frequency:0", 3_736_000,
+            snapshot.ConfirmedMainFrequencyHz, "test"),
+        "Expired pending writes made an old frequency confirmation valid.");
+    await port.Inject("FA003742500;");
+    Assert(session.Commands.IsFrequencyConfirmed(0, 3_742_500,
+        state.SnapshotForConnection(connection)!.Value.ConfirmedMainFrequencyHz, "test"),
+        "A fresh confirmation did not restore frequency cache validity.");
+
+    port.AfterWrite = frame =>
+    {
+        if (frame == "FA003750000;") _ = port.Inject("FB003750000;FA003750000;FA003749999;");
+        if (frame == "FA;") _ = port.Inject("FA003750000;");
+    };
+    var start = Stopwatch.StartNew();
+    Assert(cat.SetAndReadFrequency(0, 3_750_000) == 3_750_000
+        && port.Writes.TakeLast(2).SequenceEqual(new[] { "FA003750000;", "FA;" })
+        && start.ElapsedMilliseconds >= 140,
+        "Incorrect AI was accepted, or the fallback query was sent without the AI wait.");
+
+    port.AfterWrite = null;
+    try { cat.SetAndReadFrequency(0, 3_760_000); throw new InvalidOperationException("Expected timeout."); }
+    catch (TimeoutException) { }
+    var before = port.Writes.Length;
+    try { cat.SetFrequencyNoReadback(0, 3_770_000); throw new InvalidOperationException("Expected recovery timeout."); }
+    catch (TimeoutException) { }
+    Assert(port.Writes.Skip(before).SequenceEqual(new[] { "ID;" }),
+        "A frequency SET was sent before a failed resynchronization.");
+    port.AfterWrite = frame => { if (frame == "ID;") _ = port.Inject("ID0840;"); };
+    before = port.Writes.Length;
+    cat.SetFrequencyNoReadback(0, 3_770_000);
+    Assert(port.Writes.Skip(before).SequenceEqual(new[] { "ID;", "FA003770000;" })
+        && cat.GetCommunicationSnapshot().Resynchronizations == 1,
+        "A successful resynchronization did not precede the frequency SET.");
+
+    port.AfterWrite = frame =>
+    {
+        if (frame == "FA003742500;") _ = port.Inject("IF00000003742500+000000102002;");
+    };
+    before = port.Writes.Length;
+    Assert(cat.SetAndReadFrequency(0, 3_742_500) == 3_742_500
+        && port.Writes.Skip(before).SequenceEqual(new[] { "FA003742500;" }),
+        "A matching IF Auto Information frame did not confirm the frequency.");
+
+    state.IsConnected = true;
+    await port.Inject("RI00000000;FT0;ST0;");
+    port.AfterWrite = null;
+    try { cat.SetAndReadFrequency(0, 3_780_000); throw new InvalidOperationException("Expected timeout."); }
+    catch (TimeoutException) { }
+    port.AfterWrite = frame => { if (frame == "ID;") _ = port.Inject("TX1;ID0840;"); };
+    before = port.Writes.Length;
+    var bridge = session.CreateOmniRigBridge();
+    Assert(!await Task.Run(() => bridge.SetFrequency(OmniRigCommandSource.Rig1, 0, 3_790_000))
+        && port.Writes.Skip(before).SequenceEqual(new[] { "ID;" }),
+        "A frequency write was not cancelled when TX began during resynchronization.");
+    session.Dispose();
+    Console.WriteLine("CAT frequency confirmation and recovery checks passed.");
+    return;
+}
+
 if (args.Contains("--cat-reconnect-lifecycle-only"))
 {
     using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
@@ -1692,7 +1788,8 @@ if (args.Contains("--omnirig-feedback-only"))
         rig2.FreqA = 14_240_000;
         await Task.Delay(1100);
         rig2.FreqA = 14_240_000;
-        Assert(port.Writes.Length == before + 2, "A timed-out pending write could not be retried.");
+        Assert(port.Writes.Length == before + 2, "A timed-out pending write could not be retried: "
+            + string.Join(", ", port.Writes.Skip(before)));
         await port.Inject("FA014240000;");
 
         before = port.Writes.Length;
@@ -1703,9 +1800,12 @@ if (args.Contains("--omnirig-feedback-only"))
         var rejected = false;
         try { rig1.FreqA = 14_250_000; }
         catch (System.Runtime.InteropServices.COMException) { rejected = true; }
-        port.AfterWrite = null;
+        port.AfterWrite = frame => { if (frame == "ID;") _ = port.Inject("ID0840;"); };
         rig2.FreqA = 14_250_000;
-        Assert(rejected && port.Writes.Length == before + 2, "A failed write retained its duplicate marker.");
+        Assert(rejected && port.Writes.Skip(before).SequenceEqual(
+            new[] { "FA014250000;", "ID;", "FA014250000;" }),
+            "A failed write retained its duplicate marker or was retried before recovery.");
+        port.AfterWrite = null;
         await port.Inject("FA014250000;");
 
         before = port.Writes.Length;
@@ -4824,7 +4924,7 @@ CatChecks:
         };
         Assert(connection.SetAndReadFrequency(0, 7_100_000) == 7_100_000,
             "A valid frequency response was blocked after recovery from a previous timeout.");
-        Assert(port.Writes.TakeLast(3).SequenceEqual(new[] { "FA007100000;", "ID;", "FA;" }),
+        Assert(port.Writes.TakeLast(3).SequenceEqual(new[] { "ID;", "FA007100000;", "FA;" }),
             "A CAT synchronization query was not completed before the next frequency transaction.");
         lock (received)
         {
@@ -5078,8 +5178,10 @@ foreach (var isPeak in new[] { false, true })
         await WaitFor(() => port.Writes.Contains("PC;"));
         try { await request; throw new InvalidOperationException("Missing response did not time out."); }
         catch (TimeoutException) { }
+        port.AfterWrite = frame => { if (frame == "ID;") _ = port.Inject("ID0840;"); };
         connection.SetAudioGain(0, 10);
-        Assert(port.Writes.Contains("AG0010;"), "A setting command was blocked after a single timeout.");
+        Assert(port.Writes.TakeLast(2).SequenceEqual(new[] { "ID;", "AG0010;" }),
+            "A setting command was not preceded by recovery after a timeout.");
         connection.Disconnect();
         Assert(!port.IsOpen, "The serial port remained open after disconnect.");
         Assert(port.Writes.Contains("AI0;"), "Normal disconnect did not disable Auto Information.");

@@ -987,6 +987,7 @@ public partial class MainViewModel : ViewModelBase
     private string _connectionStatus = "NIEPOŁĄCZONY";
     private string _statusMessage = string.Empty;
     private bool _isStatusMessageError;
+    private string? _recoverableFrequencyCatError;
     private string _catLogFileError = string.Empty;
 
     [ObservableProperty]
@@ -1232,6 +1233,8 @@ public partial class MainViewModel : ViewModelBase
 
     private void SetStatusMessage(string message, bool isError)
     {
+        if (_recoverableFrequencyCatError != message)
+            _recoverableFrequencyCatError = null;
         if (_statusMessage != message)
         {
             _statusMessage = message;
@@ -1844,6 +1847,7 @@ public partial class MainViewModel : ViewModelBase
     {
         _cat = isolatedTransport is null ? new CatSerialConnection() :
             new CatSerialConnection(new CatDiagnosticsService(), (_, _) => isolatedTransport);
+        _cat.Resynchronized += OnCatResynchronized;
         _radioTuningState = radioTuningState ?? throw new ArgumentNullException(nameof(radioTuningState));
         AlertSettings = new AlertSettingsViewModel(alertSettingsStore ?? AlertSettingsStore.CreateDefault());
         AlertSettings.PresentationChanged += OnAlertPresentationChanged;
@@ -4381,6 +4385,20 @@ public partial class MainViewModel : ViewModelBase
                 critical: true);
             _ = DiagnoseCatConnectionAsync(cancellation.Token);
         }
+    }
+
+    private void OnCatResynchronized()
+    {
+        var connection = _catOperationsCancellation;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_isDisposed && IsConnected && connection is not null
+                && ReferenceEquals(connection, _catOperationsCancellation)
+                && _cat.GetCommunicationSnapshot().ConsecutiveTimeoutCount == 0
+                && _recoverableFrequencyCatError is not null
+                && _statusMessage == _recoverableFrequencyCatError)
+                SetStatusMessage(string.Empty, isError: false);
+        });
     }
 
     private void StartConfirmationMonitor()
@@ -7294,6 +7312,7 @@ public partial class MainViewModel : ViewModelBase
         }
         var change = new FrequencyChange(vfo, frequencyHz, modeCode, isEncoder,
             commandOrigin, _encoderAdjustmentGeneration, connection, pinnedFrequency, ticket, safetySnapshot);
+        _radioCommandService.TrackFrequencyRequest(vfo, change);
         if (_pendingFrequencyChanges.TryGetValue(vfo, out var replaced))
         {
             _cat.Diagnostics.Record("frequency.command_coalesced", source: change.Origin.ToString(),
@@ -7302,6 +7321,7 @@ public partial class MainViewModel : ViewModelBase
             if (replaced.Reservation is null) replaced.Completion.TrySetResult(false);
             else replaced.Completion.TrySetException(new InvalidOperationException("Frequency request was superseded."));
             _radioCommandService.CompleteFrequency(replaced.Reservation, false);
+            _radioCommandService.CompleteFrequencyRequest(vfo, replaced);
         }
         _pendingFrequencyChanges[vfo] = change;
         _pendingFrequencyChange = change;
@@ -7319,6 +7339,7 @@ public partial class MainViewModel : ViewModelBase
         _pendingFrequencyChange = null;
         foreach (var change in pending)
         {
+            _radioCommandService.CompleteFrequencyRequest(change.Vfo, change);
             _radioCommandService.CompleteFrequency(change.Reservation, false);
             if (change.Reservation is null) change.Completion.TrySetResult(false);
             else change.Completion.TrySetException(new InvalidOperationException("Frequency request was cancelled."));
@@ -7362,6 +7383,7 @@ public partial class MainViewModel : ViewModelBase
                 }
                 finally
                 {
+                    _radioCommandService.CompleteFrequencyRequest(change.Vfo, change);
                     _radioCommandService.CompleteFrequency(change.Reservation, confirmed);
                     _activeFrequencyChange = null;
                     if (!confirmed && change.Reservation is not null)
@@ -7380,6 +7402,7 @@ public partial class MainViewModel : ViewModelBase
     private async Task<bool> ExecuteFrequencyChangeAsync(FrequencyChange change)
     {
         var connection = change.Connection;
+        var resynchronizationsAtStart = _cat.GetCommunicationSnapshot().Resynchronizations;
         var modeConfirmation = change.Reservation is not null && change.ModeCode is not null
             ? new TaskCompletionSource<char>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
         var modeArmed = 0;
@@ -7421,6 +7444,37 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             int actualFrequency;
+            int ExecuteFrequency()
+            {
+                var result = 0;
+                if (!_cat.RunSynchronized(() =>
+                {
+                    if (!CanExecute()) return false;
+                    _cat.EnsureReadyForCommand("frequency request");
+                    if (!CanExecute() || !_radioCommandService.TryStartFrequency(change.Reservation)) return false;
+                    var snapshot = connection is null ? null : _radioTuningState.SnapshotForConnection(connection);
+                    var confirmed = change.Vfo == 0 ? snapshot?.ConfirmedMainFrequencyHz : snapshot?.ConfirmedSubFrequencyHz;
+                    if (change.ModeCode is null && _radioCommandService.IsFrequencyConfirmed(
+                            change.Vfo, change.FrequencyHz, confirmed, change.Origin.ToString(), change))
+                    {
+                        result = change.FrequencyHz;
+                        return true;
+                    }
+                    if (modeConfirmation is not null) Volatile.Write(ref modeArmed, 1);
+                    if (change.IsEncoder)
+                    {
+                        _setEncoderFrequency(change.Vfo, change.FrequencyHz);
+                        _lastEncoderCatSendTimestamp = Stopwatch.GetTimestamp();
+                        result = change.FrequencyHz;
+                    }
+                    else
+                        result = change.ModeCode is char mode
+                            ? _setAndReadFrequencyAndMode(change.Vfo, change.FrequencyHz, mode)
+                            : _setAndReadFrequency(change.Vfo, change.FrequencyHz);
+                    return true;
+                })) throw new OperationCanceledException("Frequency request became inapplicable before CAT execution.");
+                return result;
+            }
             if (change.IsEncoder)
             {
                 var elapsedMilliseconds = (Stopwatch.GetTimestamp() - _lastEncoderCatSendTimestamp)
@@ -7430,48 +7484,11 @@ public partial class MainViewModel : ViewModelBase
                 {
                     await Task.Delay(remainingMilliseconds);
                 }
-                actualFrequency = await RunCatAsync(
-                    () =>
-                    {
-                        if (change.Reservation is null)
-                        {
-                            _setEncoderFrequency(change.Vfo, change.FrequencyHz);
-                            _lastEncoderCatSendTimestamp = Stopwatch.GetTimestamp();
-                            return change.FrequencyHz;
-                        }
-                        if (!_cat.RunSynchronized(() =>
-                        {
-                            if (!CanExecute() || !_radioCommandService.TryStartFrequency(change.Reservation)) return false;
-                            _setEncoderFrequency(change.Vfo, change.FrequencyHz);
-                            _lastEncoderCatSendTimestamp = Stopwatch.GetTimestamp();
-                            return true;
-                        })) throw new OperationCanceledException("Frequency request became inapplicable before CAT execution.");
-                        return change.FrequencyHz;
-                    },
-                    canExecute: CanExecute, source: change.Origin.ToString());
+                actualFrequency = await RunCatAsync(ExecuteFrequency, canExecute: CanExecute, source: change.Origin.ToString());
             }
             else
             {
-                actualFrequency = await RunCatAsync(
-                    () =>
-                    {
-                        if (change.Reservation is null)
-                            return change.ModeCode is char mode
-                                ? _setAndReadFrequencyAndMode(change.Vfo, change.FrequencyHz, mode)
-                                : _setAndReadFrequency(change.Vfo, change.FrequencyHz);
-                        var result = 0;
-                        if (!_cat.RunSynchronized(() =>
-                        {
-                            if (!CanExecute() || !_radioCommandService.TryStartFrequency(change.Reservation)) return false;
-                            if (modeConfirmation is not null) Volatile.Write(ref modeArmed, 1);
-                            result = change.ModeCode is char requestedMode
-                                ? _setAndReadFrequencyAndMode(change.Vfo, change.FrequencyHz, requestedMode)
-                                : _setAndReadFrequency(change.Vfo, change.FrequencyHz);
-                            return true;
-                        })) throw new OperationCanceledException("Frequency request became inapplicable before CAT execution.");
-                        return result;
-                    },
-                    canExecute: CanExecute, source: change.Origin.ToString());
+                actualFrequency = await RunCatAsync(ExecuteFrequency, canExecute: CanExecute, source: change.Origin.ToString());
             }
             if (!IsConnected || !ReferenceEquals(_catOperationsCancellation, connection))
             {
@@ -7518,7 +7535,14 @@ public partial class MainViewModel : ViewModelBase
                 RejectInterruptedReservation();
                 return true;
             }
-            SetStatusError($"Nie udało się ustawić częstotliwości {(change.Vfo == 0 ? "MAIN" : "SUB")}: {exception.Message}");
+            var message = $"Nie udało się ustawić częstotliwości {(change.Vfo == 0 ? "MAIN" : "SUB")}: {exception.Message}";
+            var communication = _cat.GetCommunicationSnapshot();
+            if (exception is not TimeoutException || communication.ConsecutiveTimeoutCount != 0
+                || communication.Resynchronizations == resynchronizationsAtStart)
+            {
+                SetStatusError(message);
+                if (exception is TimeoutException) _recoverableFrequencyCatError = message;
+            }
             return false;
         }
         finally
@@ -10828,6 +10852,7 @@ public partial class MainViewModel : ViewModelBase
         }
         OmniRigClients.Dispose();
         _radioSession.Dispose();
+        _cat.Resynchronized -= OnCatResynchronized;
         _cat.AutoInformationReceived -= OnAutoInformationReceived;
         _cat.TransmitMeterReceived -= OnTransmitMeterReceived;
         _cat.AutoInformationError -= OnAutoInformationError;
