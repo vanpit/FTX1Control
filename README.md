@@ -53,7 +53,8 @@ Use the Release build at
    Close SDRuno and the original OmniRig server/client processes.
 2. In **Settings → OmniRig Server**, enable the server. FTX1Control creates
    the per-user COM registration and starts its host against the existing
-   radio session. Keep extended arbitration disabled for this first pass.
+   radio session. Keep arbitration disabled in **Settings → Arbitration** for
+   this first pass.
 3. Start SDRuno with its normal OmniRig client configuration and select
    **Rig1**. Confirm that frequency and mode changes made in FTX1Control reach
    SDRuno, then make a low-risk frequency/mode change in SDRuno and confirm
@@ -92,6 +93,17 @@ traffic settles when tuning stops. Diagnostics separately mark COM requests,
 CAT/AI confirmations, COM events and suppressed duplicates. Delayed clients
 that submit an old, different value as a new command remain indistinguishable
 from intentional retuning; see the investigation in `OMNIRIG_COMPATIBILITY.md`.
+
+### Shared radio-control arbitration
+
+Radio-command arbitration and frequency reservations are managed by one
+protocol-neutral application service. OmniRig is currently its only client;
+Hamlib, Local API and GUI control are not participants. Arbitration settings
+are stored separately in `%LOCALAPPDATA%\FTX1Control\arbitration.json`. On the
+first launch after upgrading, the previous arbitration values are copied from
+the OmniRig settings file only if the independent file does not exist. Later
+changes are kept in the independent file and are not overwritten by migration.
+Client diagnostics identify both the protocol and the individual client.
 
 ## SSB research acquisition
 

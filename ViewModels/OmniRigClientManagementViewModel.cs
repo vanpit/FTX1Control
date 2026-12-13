@@ -13,7 +13,7 @@ using FTX1Control.Services;
 
 namespace FTX1Control.ViewModels;
 
-public sealed record OmniRigActiveClientItem(Guid EntryId, string ProcessName, int? ProcessId, string ExecutablePath,
+public sealed record OmniRigActiveClientItem(Guid EntryId, string Protocol, string ProcessName, int? ProcessId, string ExecutablePath,
     DateTime StartedUtc, int SessionCount, string Rigs, string Reservations, DateTime LastActivityUtc,
     int Priority, string Permissions);
 
@@ -162,7 +162,7 @@ public sealed partial class OmniRigClientManagementViewModel : ViewModelBase, ID
         var selected = SelectedActiveClient;
         var reservations = _radio.GetOmniRigReservations();
         var clients = _radio.GetOmniRigClients().Select(item => new OmniRigActiveClientItem(
-            item.CallerId, item.Process.Identity.ProcessName, item.Process.Identity.ProcessId, item.Process.Identity.ExecutablePath,
+            item.CallerId, "OmniRig", item.Process.Identity.ProcessName, item.Process.Identity.ProcessId, item.Process.Identity.ExecutablePath,
             item.Process.Identity.CreationTimeUtc, item.Process.Sessions.Length,
             string.Join(", ", new[] { item.Process.Rig1 ? "RIG1" : null, item.Process.Rig2 ? "RIG2" : null }
                 .Where(rig => rig is not null)),
@@ -175,7 +175,8 @@ public sealed partial class OmniRigClientManagementViewModel : ViewModelBase, ID
         foreach (var unknown in _radio.GetOmniRigUnknownClients())
         {
             var profile = _profiles.Fallback;
-            clients.Add(new(unknown.CallerId, LanguageService.IsEnglish ? "Unknown client" : "Nieznany klient", null, "",
+            clients.Add(new(unknown.CallerId, "OmniRig",
+                LanguageService.IsEnglish ? "Unknown client" : "Nieznany klient", null, "",
                 DateTime.MinValue, 1, string.Join(", ", new[] { unknown.Rig1 ? "RIG1" : null, unknown.Rig2 ? "RIG2" : null }
                     .Where(rig => rig is not null)),
                 FormatList(reservations.Where(reservation => reservation.Owner == unknown.CallerId)

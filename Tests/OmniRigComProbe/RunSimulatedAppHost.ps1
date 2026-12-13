@@ -533,7 +533,7 @@ finally {
         $testSettings = Join-Path $settings $name
         if (Test-Path -LiteralPath $testSettings) { Remove-Item -LiteralPath $testSettings -Force }
     }
-    if (Test-Path -LiteralPath $settings) { Remove-Item -LiteralPath $settings -Force }
+    if (Test-Path -LiteralPath $settings) { Remove-Item -LiteralPath $settings -Recurse -Force }
     foreach ($name in @('GenerateInterop.exe', 'OmniRigGenerated.dll', 'OmniRig-independent.tlb',
             'SimulatedClient-x86.exe', 'SimulatedClient-x64.exe', 'Check-x86.exe', 'Check-x64.exe',
             'ProfilesClient-x86.exe', 'ProfilesClient-x64.exe')) {

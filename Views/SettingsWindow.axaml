@@ -83,6 +83,8 @@
                                 Tag="Api" Content="{DynamicResource SettingsCategoryApi}" Click="OnCategoryClick" />
                         <Button Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.OmniRig}}"
                                 Tag="OmniRig" Content="OmniRig Server" Click="OnCategoryClick" />
+                        <Button Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Arbitration}}"
+                                Tag="Arbitration" Content="{DynamicResource SettingsCategoryArbitration}" Click="OnCategoryClick" />
                         <Button x:Name="Log4OmCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Log4Om}}"
                                 Tag="Log4Om" Content="{DynamicResource SettingsCategoryLog4Om}" Click="OnCategoryClick" />
                         <Button x:Name="DiagnosticsCategory" Classes="category" Classes.selected="{Binding SelectedCategory, Converter={x:Static views:SettingsCategoryConverters.Diagnostics}}"

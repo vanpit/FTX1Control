@@ -40,6 +40,16 @@ ProgID `OmniRig.OmniRigX`, CLSID
 `{4FE359C5-A58F-459D-BE95-CA559FB4F270}`. Publiczne DISPID i maski parametrów
 opisano w `OMNIRIG_COMPATIBILITY.md`.
 
+Arbitraż poleceń radiowych i rezerwacje częstotliwości obsługuje jeden,
+niezależny od protokołu serwis aplikacji. Obecnie jego jedynym klientem jest
+OmniRig; Hamlib, lokalne API i sterowanie z GUI nie uczestniczą w arbitrażu.
+Ustawienia arbitrażu znajdują się w osobnej zakładce **Arbitraż** i pliku
+`%LOCALAPPDATA%\FTX1Control\arbitration.json`. Przy pierwszym uruchomieniu po
+aktualizacji poprzednie wartości są kopiowane ze starej konfiguracji OmniRig
+tylko wtedy, gdy niezależny plik jeszcze nie istnieje. Późniejsze zmiany nie
+są nadpisywane przez migrację. Diagnostyka klientów wskazuje protokół i
+konkretnego klienta.
+
 ## Badawcza akwizycja danych SSB
 
 Sekcja ustawień **Akwizycja danych** udostępnia odrębny, długotrwały rejestrator

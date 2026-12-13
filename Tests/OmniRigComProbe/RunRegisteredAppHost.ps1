@@ -233,5 +233,5 @@ finally {
     }
     $settingsFile = Join-Path $settings 'omnirig.json'
     if (Test-Path -LiteralPath $settingsFile -PathType Leaf) { Remove-Item -LiteralPath $settingsFile -Force }
-    if (Test-Path -LiteralPath $settings) { Remove-Item -LiteralPath $settings -Force }
+    if (Test-Path -LiteralPath $settings) { Remove-Item -LiteralPath $settings -Recurse -Force }
 }

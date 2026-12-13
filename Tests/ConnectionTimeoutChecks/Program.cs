@@ -577,26 +577,46 @@ if (args.Contains("--omnirig-client-view-only"))
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
     var model = CreateIsolatedModel();
     var originalLanguage = LanguageService.IsEnglish;
-    var view = new OmniRigSettingsView { DataContext = model };
+    var view = new ArbitrationSettingsView { DataContext = model };
     var window = new Window { Content = view };
+    var serverView = new OmniRigSettingsView { DataContext = model };
+    var serverWindow = new Window { Content = serverView };
+    var settingsWindow = new SettingsWindow(model);
     try
     {
         var application = Application.Current ?? throw new InvalidOperationException("Avalonia was not initialized.");
         LanguageService.SetLanguage(0, savePreference: false);
+        Assert(application.TryFindResource("SettingsCategoryArbitration", out var polishArbitration)
+            && (string?)polishArbitration == "Arbitraż"
+            && application.TryFindResource("ArbitrationEnabled", out var polishArbitrationEnabled)
+            && (string?)polishArbitrationEnabled == "Włącz wspólny arbitraż sterowania radiem",
+            "The arbitration category or description did not localize to Polish.");
         Assert(application.TryFindResource("OmniRigClients", out var polish) && polish is string,
             "The Polish client-management label is unavailable.");
         Assert(application.TryFindResource("OmniRigCloseClientsTip", out var polishTip) && polishTip is string,
             "The Polish shutdown tooltip is unavailable.");
         LanguageService.SetLanguage(1, savePreference: false);
+        Assert(application.TryFindResource("SettingsCategoryArbitration", out var englishArbitration)
+            && (string?)englishArbitration == "Arbitration"
+            && application.TryFindResource("ArbitrationEnabled", out var englishArbitrationEnabled)
+            && (string?)englishArbitrationEnabled == "Enable shared radio control arbitration",
+            "The arbitration category or description did not localize to English.");
         Assert(application.TryFindResource("OmniRigClients", out var english) && english is string
             && !Equals(polish, english), "The client-management label did not switch language.");
         Assert(application.TryFindResource("OmniRigCloseClientsTip", out var englishTip) && englishTip is string
             && !Equals(polishTip, englishTip), "The shutdown tooltip did not switch language.");
+        var categories = settingsWindow.FindControl<StackPanel>("CategoryList")!.Children
+            .OfType<Button>().Select(button => (string)button.Tag!).ToArray();
+        var omniRigCategory = Array.IndexOf(categories, "OmniRig");
+        Assert(omniRigCategory >= 0 && omniRigCategory + 1 < categories.Length
+            && categories[omniRigCategory + 1] == "Arbitration",
+            "The Arbitration settings category is not immediately after OmniRig.");
         var timer = (DispatcherTimer)model.OmniRigClients.GetType().GetField("_timer", PrivateInstance)!
             .GetValue(model.OmniRigClients)!;
         window.Show();
+        serverWindow.Show();
         Assert(timer.IsEnabled, "The client list did not start refreshing when attached.");
-        var checkbox = view.FindControl<CheckBox>("EnableOmniRigServer")
+        var checkbox = serverView.FindControl<CheckBox>("EnableOmniRigServer")
             ?? throw new InvalidOperationException("The OmniRig server checkbox was not found.");
         Assert(ToolTip.GetTip((Border)checkbox.Parent!)?.Equals(englishTip) == true,
             "The shutdown tooltip is not attached to the enabled parent of the checkbox.");
@@ -688,6 +708,8 @@ if (args.Contains("--omnirig-client-view-only"))
     finally
     {
         window.Close();
+        serverWindow.Close();
+        settingsWindow.Close();
         model.Dispose();
         LanguageService.SetLanguage(originalLanguage ? 1 : 0, savePreference: false);
     }
@@ -787,10 +809,14 @@ if (args.Contains("--window-presentation-only"))
                 "Repeated tray activation did not restore and activate the main window.");
 
             model.MinimizeToSystemTray = true;
+            var minimizedPosition = new PixelPoint(240, 160);
+            window.Position = minimizedPosition;
             window.WindowState = WindowState.Minimized;
             Assert(!window.IsVisible && !window.ShowInTaskbar,
                 "Minimize-to-tray did not hide the minimized window from the taskbar.");
             restoreWindow.Invoke(window, null);
+            Assert(window.Position == minimizedPosition,
+                $"Tray restore changed a minimized window position: expected {minimizedPosition}, actual {window.Position}.");
             model.MinimizeToSystemTray = false;
             window.WindowState = WindowState.Minimized;
             Assert(window.IsVisible && window.ShowInTaskbar,
@@ -828,7 +854,7 @@ if (args.Contains("--pin-mode-arbitration-ui-only"))
         state.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!
             .Invoke(state, new object?[] { connection, false, 0, 14_000_000, 7_000_000, '2', '2' });
         model.IsConnected = true;
-        var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
+        var arbiter = (RadioCommandArbiter)type.GetField("_radioCommandArbiter", PrivateInstance)!.GetValue(model)!;
         arbiter.ArbitrationEnabled = true;
         type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
         var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
@@ -922,7 +948,7 @@ if (args.Contains("--mode-swap-arbitration-ui-only"))
             begin.Invoke(state, new object?[] { session, tx, 0, 14_257_000, 439_527_000, '2', 'H' });
         Begin(connection, null);
         model.IsConnected = true;
-        var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
+        var arbiter = (RadioCommandArbiter)type.GetField("_radioCommandArbiter", PrivateInstance)!.GetValue(model)!;
         arbiter.ArbitrationEnabled = true;
         type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
         var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
@@ -1038,7 +1064,7 @@ if (args.Contains("--local-api-routing-arbitration-only"))
         begin.Invoke(state, new object?[] { connection, tx, 0, 14_000_000, 7_000_000, '2', '2' });
     Begin(firstConnection, null);
     model.IsConnected = true;
-    var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
+    var arbiter = (RadioCommandArbiter)type.GetField("_radioCommandArbiter", PrivateInstance)!.GetValue(model)!;
     arbiter.ArbitrationEnabled = true;
     type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
     var calls = new ConcurrentQueue<string>();
@@ -1229,7 +1255,7 @@ if (args.Contains("--frequency-recovery-ui-only"))
         state.GetType().GetProperty("TransmitVfo", PrivateInstance)!.SetValue(state, 0);
         model.SdrSpectrumEnabled = true;
         model.SdrSsbDetectionEnabled = true;
-        var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
+        var arbiter = (RadioCommandArbiter)type.GetField("_radioCommandArbiter", PrivateInstance)!.GetValue(model)!;
         arbiter.ArbitrationEnabled = true;
         type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
         var writes = 0;
@@ -1289,7 +1315,7 @@ if (args.Contains("--frequency-arbitration-ui-only"))
     model.TransmitVfo = 0;
     model.SdrSpectrumEnabled = true;
     model.SdrSsbDetectionEnabled = true;
-    var arbiter = (OmniRigCommandArbiter)type.GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
+    var arbiter = (RadioCommandArbiter)type.GetField("_radioCommandArbiter", PrivateInstance)!.GetValue(model)!;
     arbiter.ArbitrationEnabled = true;
     type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
     gate.Wait();
@@ -1487,11 +1513,11 @@ if (args.Contains("--radio-tuning-state-only"))
 
         var bridge = (IOmniRigRadioBridge)type.GetMethod("CreateOmniRigBridge", PrivateInstance)!
             .Invoke(model, null)!;
-        var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+        var rig = new OmniRigComRig(1, new RadioCommandArbiter(), bridge,
             OmniRigRigProfile.FullTransceiver);
-        var mainRig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+        var mainRig = new OmniRigComRig(1, new RadioCommandArbiter(), bridge,
             OmniRigRigProfile.MainReceiver);
-        var subRig = new OmniRigComRig(2, new OmniRigCommandArbiter(), bridge,
+        var subRig = new OmniRigComRig(2, new RadioCommandArbiter(), bridge,
             OmniRigRigProfile.SubReceiver);
         Assert(rig.FreqA == 14_074_000 && rig.FreqB == 7_100_000,
             "The OmniRig bridge did not read the shared tuning state.");
@@ -1719,7 +1745,7 @@ if (args.Contains("--transmit-confirmation-only"))
         begin.Invoke(state, new object?[] { first, false, 0, null, null, null, null });
         stateType.GetMethod("ConfirmSplitForConnection", PrivateInstance)!.Invoke(state, new object[] { first, false });
         var bridge = (IOmniRigRadioBridge)type.GetMethod("CreateOmniRigBridge", PrivateInstance)!.Invoke(model, null)!;
-        var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge, OmniRigRigProfile.FullTransceiver);
+        var rig = new OmniRigComRig(1, new RadioCommandArbiter(), bridge, OmniRigRigProfile.FullTransceiver);
         Assert(rig.Tx == OmniRigRigParam.Rx, "The initial confirmed transmit state was not exposed.");
         receive.Invoke(model, new object[] { "FA014074000" });
         receive.Invoke(model, new object[] { "FB007100000" });
@@ -1961,60 +1987,154 @@ if (args.Contains("--omnirig-settings-only"))
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
     var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-OmniRig-" + Guid.NewGuid().ToString("N"));
     var path = Path.Combine(directory, "settings.json");
+    var arbitrationPath = Path.Combine(directory, "arbitration.json");
     try
     {
         var store = new OmniRigSettingsStore(path);
+        var arbitrationStore = new ArbitrationSettingsStore(arbitrationPath);
         Directory.CreateDirectory(directory);
+        Assert(arbitrationStore.LoadOrMigrate(null) == new ArbitrationSettings()
+            && !File.Exists(arbitrationPath),
+            "Loading initial defaults without legacy settings unexpectedly created a configuration file.");
         File.WriteAllText(path, "{}");
-        var defaults = store.Load();
-        Assert(defaults.Rig1Priority == 30 && defaults.Rig2Priority == 20,
+        var defaults = store.LoadConfiguration();
+        Assert(defaults.LegacyArbitrationSettings.Rig1Priority == 30
+            && defaults.LegacyArbitrationSettings.Rig2Priority == 20,
             "Existing settings without rig priorities did not use the expected defaults.");
         File.WriteAllText(path, "{\"Mode\":0,\"ArbitrationEnabled\":true}");
-        Assert(!store.Load().ArbitrationEnabled,
+        Assert(!store.LoadConfiguration().LegacyArbitrationSettings.Enabled,
             "A legacy Compatibility configuration did not preserve its unrestricted behavior.");
-        store.Save(store.Load());
-        Assert(!store.Load().ArbitrationEnabled && store.Load().Mode == OmniRigServerMode.Compatibility,
-            "Saving migrated Compatibility settings did not canonicalize the legacy mode.");
         File.WriteAllText(path, "{\"Mode\":1,\"ArbitrationEnabled\":true}");
-        Assert(store.Load().ArbitrationEnabled,
+        var legacyArbitrationSettings = store.LoadConfiguration().LegacyArbitrationSettings;
+        Assert(legacyArbitrationSettings.Enabled,
             "A legacy Enhanced configuration did not preserve enabled arbitration.");
-        store.Save(store.Load());
-        Assert(store.Load().ArbitrationEnabled && store.Load().Mode == OmniRigServerMode.Enhanced,
-            "Saving migrated Enhanced settings did not canonicalize the legacy mode.");
+        File.WriteAllText(path, "{\"Mode\":0,\"ArbitrationEnabled\":true}");
+        Assert(!store.LoadConfiguration().LegacyArbitrationSettings.Enabled,
+            "A legacy Compatibility configuration was incorrectly migrated as enabled.");
         File.WriteAllText(path, "{\"Mode\":1,\"ArbitrationEnabled\":false}");
-        Assert(!store.Load().ArbitrationEnabled,
+        Assert(!store.LoadConfiguration().LegacyArbitrationSettings.Enabled,
             "A disabled legacy arbitration checkbox became enabled during migration.");
         var settings = new OmniRigSettings(Enabled: true, AutomaticStartup: false, StartMinimized: true,
-            KeepInSystemTray: false, Mode: OmniRigServerMode.Enhanced, ArbitrationEnabled: true,
+            KeepInSystemTray: false,
             Rig1Profile: OmniRigRigProfile.MainReceiver, Rig2Profile: OmniRigRigProfile.Disabled,
-            RegistrationBackupPath: "preserved", Rig1Priority: 5, Rig2Priority: 70);
-        store.Save(settings);
-        var original = File.ReadAllText(path);
-        var model = CreateIsolatedModel(store);
-        Assert(File.ReadAllText(path) == original, "Loading OmniRig settings must not rewrite them.");
-        Assert(!model.IsOmniRigServerEnabled && !string.IsNullOrEmpty(model.OmniRigSettingsError),
-            "The unfinished server must remain disabled and report the saved enabled setting.");
+            RegistrationBackupPath: "preserved");
+        File.WriteAllText(path, JsonSerializer.Serialize(new
+        {
+            Enabled = settings.Enabled,
+            AutomaticStartup = settings.AutomaticStartup,
+            StartMinimized = settings.StartMinimized,
+            KeepInSystemTray = settings.KeepInSystemTray,
+            Mode = OmniRigServerMode.Enhanced,
+            ArbitrationEnabled = true,
+            Rig1Profile = settings.Rig1Profile,
+            Rig2Profile = settings.Rig2Profile,
+            RegistrationBackupPath = settings.RegistrationBackupPath,
+            Rig1Priority = 5,
+            Rig2Priority = 70,
+            CatPttWatchdogSeconds = 120,
+            CloseToSystemTray = true
+        }));
+        var model = CreateIsolatedModel(store, arbitrationStore);
+        Assert(store.Load() == settings
+            && !File.ReadAllText(path).Contains("ArbitrationEnabled", StringComparison.Ordinal)
+            && !File.ReadAllText(path).Contains("Rig1Priority", StringComparison.Ordinal)
+            && !File.ReadAllText(path).Contains("CatPttWatchdogSeconds", StringComparison.Ordinal),
+            "Successful migration must retain OmniRig settings and remove arbitration values from that file.");
+        Assert(!model.IsOmniRigServerEnabled && model.OmniRigStatus == "Oczekiwanie na host COM",
+            "The saved server request must remain pending without activating the COM host.");
         Assert(!model.OmniRigAutomaticStartup && model.StartMinimizedToSystemTray && !model.MinimizeToSystemTray
-            && model.OmniRigArbitrationEnabled
+            && model.ArbitrationEnabled
             && model.OmniRigRig1ProfileIndex == (int)settings.Rig1Profile
             && model.OmniRigRig2ProfileIndex == (int)settings.Rig2Profile,
             "Loading OmniRig settings must preserve all configured options.");
-        var arbiter = typeof(MainViewModel).GetField("_omniRigCommandArbiter", PrivateInstance)!.GetValue(model)!;
-        Assert((int)arbiter.GetType().GetField("_rig1Priority", PrivateInstance)!.GetValue(arbiter)! == 5
-            && (int)arbiter.GetType().GetField("_rig2Priority", PrivateInstance)!.GetValue(arbiter)! == 70,
+        var migrated = arbitrationStore.LoadOrMigrate(legacyArbitrationSettings with
+        {
+            Enabled = true,
+            CatPttWatchdogSeconds = 120,
+            Rig1Priority = 5,
+            Rig2Priority = 70
+        });
+        Assert(migrated.Enabled && migrated.CatPttWatchdogSeconds == 120
+            && migrated.Rig1Priority == 5 && migrated.Rig2Priority == 70,
+            "Legacy arbitration values were not migrated to the independent settings store.");
+        var arbiter = typeof(MainViewModel).GetField("_radioCommandArbiter", PrivateInstance)!.GetValue(model)!;
+        Assert((int)arbiter.GetType().GetField("_firstPriority", PrivateInstance)!.GetValue(arbiter)! == 5
+            && (int)arbiter.GetType().GetField("_secondPriority", PrivateInstance)!.GetValue(arbiter)! == 70,
             "Configured rig priorities were not applied to the arbiter.");
+        model.ArbitrationEnabled = false;
+        var migratedAgain = arbitrationStore.LoadOrMigrate(legacyArbitrationSettings);
+        var migratedWithoutLegacy = arbitrationStore.LoadOrMigrate(null);
+        Assert(!migratedAgain.Enabled && migratedAgain.Rig1Priority == 5 && migratedAgain.Rig2Priority == 70,
+            "Legacy settings overwrote values changed after migration.");
+        Assert(migratedWithoutLegacy == migratedAgain,
+            "Repeated migration changed settings after the legacy section was no longer available.");
         model.StartMinimizedToSystemTray = false;
         var saved = store.Load();
         Assert(!saved.Enabled && !saved.StartMinimized && saved.RegistrationBackupPath == "preserved"
-            && saved.Rig1Priority == 5 && saved.Rig2Priority == 70,
-            "An explicit settings change must save the disabled server and preserve unrelated settings.");
+            && !File.ReadAllText(path).Contains("ArbitrationEnabled", StringComparison.Ordinal),
+            "OmniRig settings saved protocol options or retained extracted arbitration values.");
         Console.WriteLine("OmniRig settings initialization checks passed.");
     }
     finally
     {
         if (File.Exists(path)) File.Delete(path);
+        if (File.Exists(arbitrationPath)) File.Delete(arbitrationPath);
         if (Directory.Exists(directory)) Directory.Delete(directory);
     }
+    return;
+}
+
+if (args.Contains("--radio-command-arbiter-only"))
+{
+    var arbiterType = typeof(RadioCommandArbiter);
+    var members = arbiterType.GetFields(BindingFlags.Instance | BindingFlags.Public
+            | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+        .Select(field => field.FieldType.ToString())
+        .Concat(arbiterType.GetMethods(BindingFlags.Instance | BindingFlags.Public
+                | BindingFlags.NonPublic | BindingFlags.DeclaredOnly)
+            .SelectMany(method => new[] { method.ReturnType.ToString() }
+                .Concat(method.GetParameters().Select(parameter => parameter.ParameterType.ToString()))));
+    var protocolReferences = members.Where(member =>
+        member.Contains("OmniRig", StringComparison.OrdinalIgnoreCase)
+        || member.Contains("System.Runtime.InteropServices", StringComparison.Ordinal)
+        || member.Contains("FTX1Control.Models", StringComparison.Ordinal)).ToArray();
+    Assert(arbiterType.Namespace == "FTX1Control.Services"
+        && protocolReferences.Length == 0,
+        $"The common arbitration service depends on protocol-specific or COM types: {string.Join(", ", protocolReferences)}.");
+
+    var arbiter = new RadioCommandArbiter { ArbitrationEnabled = true };
+    var first = new RadioCommandClient("ProtocolA", Guid.NewGuid(), "client A", 80);
+    var second = new RadioCommandClient("ProtocolB", Guid.NewGuid(), "client B", 20);
+    Assert(arbiter.TryReserveFrequency(0, 14_100_000, null, "Rig1",
+        out var firstTicket, out _, client: first),
+        "The first protocol client could not reserve a shared radio resource.");
+    var reservation = arbiter.GetClientReservations().Single();
+    Assert(reservation.Owner == first.Id && reservation.Protocol == first.Protocol
+        && reservation.Client == first.Name && reservation.Resource == "Frequency VFO0",
+        "Reservation diagnostics did not retain the protocol-neutral client identity.");
+    Assert(!arbiter.TryReserveFrequency(0, 14_110_000, null, "Rig2",
+        out _, out _, client: second),
+        "A lower-priority client from another protocol bypassed the shared reservation.");
+    arbiter.ReleaseClientReservations(first.Id);
+    var secondAccepted = arbiter.TryReserveFrequency(0, 14_110_000, null, "Rig2",
+        out var secondTicket, out _, client: second);
+    Assert(!arbiter.IsCurrent(firstTicket!, out _) && secondAccepted,
+        "Releasing one client's reservation did not free the shared resource.");
+    var secondReservation = arbiter.GetClientReservations().Single(item => item.Owner == second.Id);
+    Assert(secondReservation.Protocol == second.Protocol && secondReservation.Client == second.Name,
+        "A second protocol did not use the same arbitration service.");
+    arbiter.Complete(secondTicket!, false);
+
+    var concurrent = Enumerable.Range(0, 16).Select(index => Task.Run(() =>
+    {
+        var client = new RadioCommandClient("ConcurrentProtocol", Guid.NewGuid(), $"client {index}", 20);
+        return arbiter.TryReserveFrequency(1, 7_100_000 + index, null, "Rig1",
+            out _, out _, client: client);
+    })).ToArray();
+    Task.WaitAll(concurrent);
+    Assert(arbiter.GetClientReservations().Count(item => item.Resource == "Frequency VFO1") == 1,
+        "Concurrent protocol clients corrupted the shared reservation state.");
+    Console.WriteLine("Protocol-neutral radio command arbitration checks passed.");
     return;
 }
 
@@ -15034,7 +15154,7 @@ static MainViewModel CreateModelWithStores(object? callsignStore, object? encode
 {
     var assembly = typeof(MainViewModel).Assembly;
     var names = new[] { "CatLogSettingsStore", "HfPowerWarningSettingsStore", "Log4OmSettingsStore", "CloseAfterPowerOffSettingsStore" };
-    var args = new object?[17];
+    var args = new object?[18];
     for (var i = 0; i < names.Length; i++)
     {
         var type = assembly.GetType("FTX1Control.Services." + names[i])!;
@@ -15071,6 +15191,10 @@ static MainViewModel CreateModelWithStores(object? callsignStore, object? encode
     var radioStateType = assembly.GetType("FTX1Control.Models.RadioTuningState")!;
     args[16] = stores.FirstOrDefault(store => radioStateType.IsInstanceOfType(store))
         ?? Activator.CreateInstance(radioStateType, nonPublic: true)!;
+    args[17] = stores.FirstOrDefault(store =>
+        assembly.GetType("FTX1Control.Services.ArbitrationSettingsStore")!.IsInstanceOfType(store))
+        ?? Activator.CreateInstance(assembly.GetType("FTX1Control.Services.ArbitrationSettingsStore")!,
+            Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "arbitration.json"))!;
     return (MainViewModel)Activator.CreateInstance(
         typeof(MainViewModel), PrivateInstance, null, args, null)!;
 }

@@ -26,6 +26,7 @@ public static class SettingsCategoryConverters
     public static SettingsCategoryConverter Fpga { get; } = new("Fpga");
     public static SettingsCategoryConverter Api { get; } = new("Api");
     public static SettingsCategoryConverter OmniRig { get; } = new("OmniRig");
+    public static SettingsCategoryConverter Arbitration { get; } = new("Arbitration");
     public static SettingsCategoryConverter Log4Om { get; } = new("Log4Om");
     public static SettingsCategoryConverter Diagnostics { get; } = new("Diagnostics");
 }

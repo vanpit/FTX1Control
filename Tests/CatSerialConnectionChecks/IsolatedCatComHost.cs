@@ -46,7 +46,7 @@ public sealed class TestCatRoot : ITestCatRoot, IDisposable
         _session = new RadioSession(_state, _cat, _gate, (_, _) => { });
         Connected = true;
         Frame = "RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;";
-        var arbiter = new OmniRigCommandArbiter();
+        var arbiter = new RadioCommandArbiter();
         var bridge = _session.CreateOmniRigBridge();
         _server = _session.CreateOmniRigServer(arbiter,
             OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
@@ -57,7 +57,7 @@ public sealed class TestCatRoot : ITestCatRoot, IDisposable
     public object Rig1 => _server.Rig1;
     public object Rig2 => _server.Rig2;
     public object OmniRig => _server;
-    public object NewOmniRig => _session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+    public object NewOmniRig => _session.CreateOmniRigServer(new RadioCommandArbiter(),
         OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
     public bool HoldCommands
     {

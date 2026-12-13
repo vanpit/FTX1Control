@@ -11,15 +11,15 @@ internal sealed class RadioSession
     private readonly RadioTuningState _state;
     private readonly CatSerialConnection _cat;
     private readonly OmniRigStateEvents _events;
-    private readonly OmniRigCommandArbiter? _arbiter;
+    private readonly RadioCommandArbiter? _arbiter;
     private readonly OmniRigCatPttController _ptt;
     private readonly OmniRigClientRegistry? _clientRegistry;
     private readonly object _clientSync = new();
-    private readonly Dictionary<Guid, (WeakReference<OmniRigClientSession> Session, OmniRigCommandArbiter Arbiter)> _clients = new();
+    private readonly Dictionary<Guid, (WeakReference<OmniRigClientSession> Session, RadioCommandArbiter Arbiter)> _clients = new();
 
     internal RadioSession(RadioTuningState state, CatSerialConnection cat, SemaphoreSlim gate,
         Action<TimeoutException, CancellationTokenSource> handleTimeout,
-        OmniRigCommandArbiter? arbiter = null, Func<bool>? serverEnabled = null,
+        RadioCommandArbiter? arbiter = null, Func<bool>? serverEnabled = null,
         Func<int>? getPttWatchdogSeconds = null, OmniRigClientProfiles? clientProfiles = null)
     {
         _state = state;
@@ -40,7 +40,7 @@ internal sealed class RadioSession
         {
             _clientRegistry = new OmniRigClientRegistry(clientProfiles, id =>
             {
-                _arbiter?.ReleaseCallerReservations(id);
+                _arbiter?.ReleaseClientReservations(id);
                 _ptt.ReleaseClientOwnedBy(id);
                 cat.Diagnostics.Record("omnirig.client.released", source: $"caller={id:N}",
                     reason: "Client process, session, or profile lifetime ended.");
@@ -104,12 +104,12 @@ internal sealed class RadioSession
     internal IOmniRigRadioBridge CreateOmniRigBridge() => CreateOmniRigBridgeForSession(null);
 
     private IOmniRigRadioBridge CreateOmniRigBridgeForSession(OmniRigClientSession? session,
-        OmniRigCommandCaller? caller = null) =>
+        RadioCommandClient? caller = null) =>
         new OmniRigRadioBridge(Commands, _cat, new OmniRigRadioState(_state, _cat).GetSnapshot,
             (connection, revision) => _state.SnapshotForConnection(connection) is
                 { ConfirmedIsTransmitting: false } snapshot && snapshot.TransmitRevision == revision, session, _ptt, caller);
 
-    internal OmniRigComServer CreateOmniRigServer(OmniRigCommandArbiter arbiter,
+    internal OmniRigComServer CreateOmniRigServer(RadioCommandArbiter arbiter,
         OmniRigRigProfile rig1Profile, OmniRigRigProfile rig2Profile)
     {
         var client = new OmniRigClientSession(id =>
@@ -123,7 +123,7 @@ internal sealed class RadioSession
             var call = _clientRegistry!.Capture(client.Id, rig);
             if (!Commands.ArbitrationActive) return bridge;
             var source = call.Identity is null ? "Unknown client" :
-                $"{call.Identity.ProcessName} pid={call.Identity.ProcessId} started={call.Identity.CreationTimeUtc:O}";
+                $"OmniRig:{call.Identity.ProcessName} pid={call.Identity.ProcessId} started={call.Identity.CreationTimeUtc:O}";
             if (!call.Allows(permission))
             {
                 _cat.Diagnostics.Record("omnirig.client.denied", source: source,
@@ -131,8 +131,8 @@ internal sealed class RadioSession
                 throw new COMException("The OmniRig client profile does not permit this operation.", unchecked((int)0x80070005));
             }
             _cat.Diagnostics.Record("omnirig.client.accepted", source: source,
-                frame: $"Rig{rig}; permission={permission}; caller={call.Caller.Id:N}; priority={call.Caller.Priority}");
-            return CreateOmniRigBridgeForSession(client, call.Caller);
+                frame: $"Rig{rig}; protocol={call.Client.Protocol}; permission={permission}; client={call.Client.Id:N}; priority={call.Client.Priority}");
+            return CreateOmniRigBridgeForSession(client, call.Client);
         }
         void ObserveCall(int? rig) => _clientRegistry!.Capture(client.Id, rig);
         int FilterWritable(int rig, int mask)
@@ -188,8 +188,8 @@ internal sealed class RadioSession
 
     private void OnOmniRigActiveClientsChanged() => OmniRigActiveClientsChanged?.Invoke();
 
-    internal (Guid Owner, string Resource, bool Running)[] GetOmniRigReservations() =>
-        _arbiter?.GetCallerReservations() ?? Array.Empty<(Guid, string, bool)>();
+    internal (Guid Owner, string Protocol, string Client, string Resource, bool Running)[] GetOmniRigReservations() =>
+        _arbiter?.GetClientReservations() ?? Array.Empty<(Guid, string, string, string, bool)>();
 
     internal void UpdateOmniRigClientProfiles(OmniRigClientProfiles profiles)
     {
@@ -233,7 +233,9 @@ internal sealed class RadioSession
             if (!_clients.TryGetValue(id, out var item) || !ReferenceEquals(_arbiter, item.Arbiter)
                 || !item.Session.TryGetTarget(out var session))
                 return false;
-            item.Arbiter.SetSessionPriority(session, priority);
+            if (session.Priority == priority) return true;
+            session.Priority = priority;
+            Commands.InvalidateFrequencyReservations();
             return true;
         }
     }
@@ -241,7 +243,7 @@ internal sealed class RadioSession
     private void PruneClients()
     {
         foreach (var item in new List<KeyValuePair<Guid, (WeakReference<OmniRigClientSession> Session,
-                     OmniRigCommandArbiter Arbiter)>>(_clients))
+                     RadioCommandArbiter Arbiter)>>(_clients))
             if (!item.Value.Session.TryGetTarget(out _)) _clients.Remove(item.Key);
     }
 }

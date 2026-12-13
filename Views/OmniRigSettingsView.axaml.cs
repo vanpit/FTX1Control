@@ -5,8 +5,6 @@ public partial class OmniRigSettingsView : Avalonia.Controls.UserControl
     public OmniRigSettingsView()
     {
         InitializeComponent();
-        AttachedToVisualTree += (_, _) => (DataContext as ViewModels.MainViewModel)?.OmniRigClients.Start();
-        DetachedFromVisualTree += (_, _) => (DataContext as ViewModels.MainViewModel)?.OmniRigClients.Stop();
     }
 
     private void OnServerToggleClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs args)

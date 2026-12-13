@@ -101,7 +101,7 @@ internal static class Program
             true, OmniRigRigParam.VfoA, OmniRigRigParam.SsbUpper, false,
             "Online", "FTX-1", IsTransmitStateKnown: true);
         var bridge = new TestPrototypeRoot.TestRadioBridge(snapshot);
-        var liveRig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+        var liveRig = new OmniRigComRig(1, new RadioCommandArbiter(), bridge,
             OmniRigRigProfile.FullTransceiver);
         Check("Bridge snapshot frequency", liveRig.FreqA, 14_250_000);
         bridge.SetFrequency(OmniRigCommandSource.Rig1, 0, 14_260_000);
@@ -112,7 +112,7 @@ internal static class Program
             IsSplit = false,
             Vfo = OmniRigRigParam.VfoB
         });
-        var simplexRig = new OmniRigComRig(1, new OmniRigCommandArbiter(), simplexBridge,
+        var simplexRig = new OmniRigComRig(1, new RadioCommandArbiter(), simplexBridge,
             OmniRigRigProfile.FullTransceiver);
         Check("Simplex TX frequency on VFO B", simplexRig.GetTxFrequency(), 14_100_000);
         CheckToneFrequency(snapshot);
@@ -127,13 +127,6 @@ internal static class Program
         if (args.Length == 2 && args[0] == "--independent-tlb")
             CheckDispatchLifetime(args[1]);
 
-        var arbiter = new OmniRigCommandArbiter
-        {
-            ArbitrationEnabled = true
-        };
-        Check("Initial reservation", arbiter.TryReserve("low", OmniRigRigParam.Freq, 20), true);
-        Check("Higher priority replaces", arbiter.TryReserve("high", OmniRigRigParam.Freq, 50), true);
-        Check("Lower priority conflict rejected", arbiter.TryReserve("low", OmniRigRigParam.Freq, 20), false);
         CheckRegistrationSafety();
 
         if (_failures == 0)
@@ -152,7 +145,7 @@ internal static class Program
     private static void CheckToneFrequency(OmniRigRadioSnapshot snapshot)
     {
         OmniRigComRig Rig(OmniRigRadioSnapshot state, OmniRigRigProfile profile = OmniRigRigProfile.FullTransceiver) =>
-            new(1, new OmniRigCommandArbiter(), new TestPrototypeRoot.TestRadioBridge(state), profile);
+            new(1, new RadioCommandArbiter(), new TestPrototypeRoot.TestRadioBridge(state), profile);
 
         Check("Upper-sideband tone", Rig(snapshot).FrequencyOfTone(1000), 14_251_000);
         Check("Lower-sideband tone", Rig(snapshot with { Mode = OmniRigRigParam.SsbLower }).FrequencyOfTone(1000), 14_249_000);
@@ -193,7 +186,7 @@ internal static class Program
         void CheckFailure(string failedOperation, Action<IRigX> command, params string[] expectedCalls)
         {
             var bridge = new RejectingBridge(snapshot, failedOperation);
-            var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+            var rig = new OmniRigComRig(1, new RadioCommandArbiter(), bridge,
                 OmniRigRigProfile.FullTransceiver);
             try
             {
@@ -231,7 +224,7 @@ internal static class Program
     private static void CheckProfileCapabilities(OmniRigRadioSnapshot snapshot)
     {
         var bridge = new TestPrototypeRoot.TestRadioBridge(snapshot with { Vfo = OmniRigRigParam.VfoB });
-        var full = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+        var full = new OmniRigComRig(1, new RadioCommandArbiter(), bridge,
             OmniRigRigProfile.FullTransceiver);
         Check("TX is readable", full.IsParamReadable(OmniRigRigParam.Tx), true);
         Check("Unconfirmed RIT is unknown", full.Rit, OmniRigRigParam.Unknown);
@@ -244,7 +237,7 @@ internal static class Program
         Check("Freq uses selected VFO", bridge.GetSnapshot().SubFrequencyHz, 14_150_000);
         Check("Freq preserves other VFO", bridge.GetSnapshot().MainFrequencyHz, 14_250_000);
 
-        var main = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+        var main = new OmniRigComRig(1, new RadioCommandArbiter(), bridge,
             OmniRigRigProfile.MainReceiver);
         Check("Main-only RX is not writeable", main.IsParamWriteable(OmniRigRigParam.Rx), false);
         Check("Main-only mode is readable", main.IsParamReadable(OmniRigRigParam.SsbUpper), true);
@@ -255,7 +248,7 @@ internal static class Program
         main.Freq = 14_260_000;
         Check("Main profile Freq targets MAIN", bridge.GetSnapshot().MainFrequencyHz, 14_260_000);
 
-        var sub = new OmniRigComRig(2, new OmniRigCommandArbiter(), bridge,
+        var sub = new OmniRigComRig(2, new RadioCommandArbiter(), bridge,
             OmniRigRigProfile.SubReceiver);
         Check("Sub-only mode is readable", sub.IsParamReadable(OmniRigRigParam.CwLower), true);
         Check("Sub-only mode is not writeable", sub.IsParamWriteable(OmniRigRigParam.CwLower), false);
@@ -269,7 +262,7 @@ internal static class Program
         sub.SetSplitMode(14_180_000, 14_190_000);
         Check("Receiver profile rejected split mode", bridge.GetSnapshot().SubFrequencyHz, 14_170_000);
 
-        var disabled = new OmniRigComRig(2, new OmniRigCommandArbiter(), bridge, OmniRigRigProfile.Disabled);
+        var disabled = new OmniRigComRig(2, new RadioCommandArbiter(), bridge, OmniRigRigProfile.Disabled);
         Check("Disabled profile status", disabled.Status, OmniRigRigStatus.Disabled);
         Check("Disabled profile status text", disabled.StatusStr, "Disabled");
         Check("Disabled profile rig type", disabled.RigType, "Disabled");
@@ -294,7 +287,7 @@ internal static class Program
         foreach (var split in new[] { false, true })
         {
             var transition = new RoutingBridge(snapshot with { IsSplit = split, Vfo = vfo });
-            var transitionRig = new OmniRigComRig(1, new OmniRigCommandArbiter(), transition,
+            var transitionRig = new OmniRigComRig(1, new RadioCommandArbiter(), transition,
                 OmniRigRigProfile.FullTransceiver);
             transitionRig.SetSplitMode(7_100_000, 14_200_000);
             Check($"RX after split {vfo}/{split}", transitionRig.GetRxFrequency(), 7_100_000);
@@ -302,7 +295,7 @@ internal static class Program
         }
 
         var bridge = new RoutingBridge(snapshot with { IsSplit = false, Vfo = OmniRigRigParam.VfoA });
-        var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+        var rig = new OmniRigComRig(1, new RadioCommandArbiter(), bridge,
             OmniRigRigProfile.FullTransceiver);
         rig.SetSplitMode(7_100_000, 14_200_000);
         Check("Split transition receive frequency", rig.GetRxFrequency(), 7_100_000);
@@ -316,7 +309,7 @@ internal static class Program
         Check("Simplex transition transmit frequency", rig.GetTxFrequency(), 7_200_000);
 
         var unknown = new RoutingBridge(snapshot with { Vfo = OmniRigRigParam.Unknown, IsSplitKnown = false });
-        var unknownRig = new OmniRigComRig(1, new OmniRigCommandArbiter(), unknown,
+        var unknownRig = new OmniRigComRig(1, new RadioCommandArbiter(), unknown,
             OmniRigRigProfile.FullTransceiver);
         Check("Unknown SPLIT is not OFF", unknownRig.Split, OmniRigRigParam.Unknown);
         Check("Unknown receive side has no frequency", unknownRig.GetRxFrequency(), 0);
@@ -345,8 +338,8 @@ internal static class Program
     private static void CheckRigCommandSources(OmniRigRadioSnapshot snapshot)
     {
         var bridge = new RoutingBridge(snapshot);
-        var first = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge, OmniRigRigProfile.FullTransceiver);
-        var second = new OmniRigComRig(2, new OmniRigCommandArbiter(), bridge, OmniRigRigProfile.FullTransceiver);
+        var first = new OmniRigComRig(1, new RadioCommandArbiter(), bridge, OmniRigRigProfile.FullTransceiver);
+        var second = new OmniRigComRig(2, new RadioCommandArbiter(), bridge, OmniRigRigProfile.FullTransceiver);
         first.FreqA = 14_250_000;
         second.SetSplitMode(7_100_000, 14_200_000);
         second.Vfo = OmniRigRigParam.VfoB;
@@ -361,7 +354,7 @@ internal static class Program
     private static void CheckUnidentifiedClientArbitration(OmniRigRadioSnapshot snapshot)
     {
         var bridge = new TestPrototypeRoot.TestRadioBridge(snapshot);
-        var arbiter = new OmniRigCommandArbiter { ArbitrationEnabled = true };
+        var arbiter = new RadioCommandArbiter { ArbitrationEnabled = true };
         var rig = new OmniRigComRig(1, arbiter, bridge, OmniRigRigProfile.FullTransceiver);
         try
         {
@@ -384,7 +377,7 @@ internal static class Program
     [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     private static (WeakReference Rig, IntPtr Dispatch) CreateTypeInfoRig(string libraryPath)
     {
-        var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), null, OmniRigRigProfile.FullTransceiver);
+        var rig = new OmniRigComRig(1, new RadioCommandArbiter(), null, OmniRigRigProfile.FullTransceiver);
         typeof(OmniRigComRig).GetMethod("EnableTypeInformationForTesting", BindingFlags.NonPublic | BindingFlags.Instance)!
             .Invoke(rig, new object[] { libraryPath });
         var unknown = Marshal.GetIUnknownForObject(rig);
@@ -399,7 +392,7 @@ internal static class Program
 
     private static void CheckDispatchLifetime(string libraryPath)
     {
-        var rigWithoutLibrary = new OmniRigComRig(1, new OmniRigCommandArbiter(), null, OmniRigRigProfile.FullTransceiver);
+        var rigWithoutLibrary = new OmniRigComRig(1, new RadioCommandArbiter(), null, OmniRigRigProfile.FullTransceiver);
         try
         {
             typeof(OmniRigComRig).GetMethod("EnableTypeInformationForTesting", BindingFlags.NonPublic | BindingFlags.Instance)!
@@ -728,7 +721,7 @@ internal static class Program
 
     private static void CheckRigVtable(IOmniRigRadioBridge bridge)
     {
-        var rig = new OmniRigComRig(1, new OmniRigCommandArbiter(), bridge,
+        var rig = new OmniRigComRig(1, new RadioCommandArbiter(), bridge,
             OmniRigRigProfile.FullTransceiver);
         var pointer = Marshal.GetComInterfaceForObject(rig, typeof(IRigX));
         var flag = Marshal.AllocHGlobal(sizeof(int));

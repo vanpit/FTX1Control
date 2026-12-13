@@ -223,7 +223,7 @@ if (args.Contains("--omnirig-ptt-only"))
     }
 
     using var gate = new SemaphoreSlim(1, 1);
-    var arbiter = new OmniRigCommandArbiter();
+    var arbiter = new RadioCommandArbiter();
     var state = new RadioTuningState();
     var radio = new RadioSession(state, cat, gate, (_, _) => { }, arbiter, () => true, () => 10);
     try
@@ -237,7 +237,7 @@ if (args.Contains("--omnirig-ptt-only"))
         Console.WriteLine("PTT state confirmed");
         var first = radio.CreateOmniRigServer(arbiter,
             OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
-        var second = radio.CreateOmniRigServer(new OmniRigCommandArbiter(),
+        var second = radio.CreateOmniRigServer(new RadioCommandArbiter(),
             OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
         var writesBefore = port.Writes.Length;
 
@@ -380,11 +380,14 @@ if (args.Contains("--omnirig-ptt-only"))
 }
 
 [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-static (Guid Id, WeakReference Session) CreateSessionPolicyProbe(RadioSession radio, OmniRigCommandArbiter arbiter)
+static (Guid Id, WeakReference Session) CreateSessionPolicyProbe(RadioSession radio, RadioCommandArbiter arbiter)
 {
     var parent = radio.CreateOmniRigServer(arbiter, OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
     Assert(radio.TrySetOmniRigSessionPriority(parent.Session.Id, 99), "Could not set the active session priority.");
-    Assert(arbiter.TryReserveFrequency(1, 7_150_000, null, "Rig1", out var ticket, out _, session: parent.Session)
+    var sessionClient = new RadioCommandClient("OmniRig", parent.Session.Id,
+        "COM session", parent.Session.Priority);
+    Assert(arbiter.TryReserveFrequency(1, 7_150_000, null, "Rig1", out var ticket, out _,
+            client: sessionClient)
         && ticket is not null && arbiter.TryStart(ticket, out _), "Could not start the session-policy probe.");
     arbiter.Complete(ticket!, true);
     return (parent.Session.Id, new WeakReference(parent.Session));
@@ -402,7 +405,7 @@ if (args.Contains("--omnirig-unknown-policy-only"))
     using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
     using var cat = new CatSerialConnection(diagnostics);
     using var gate = new SemaphoreSlim(1, 1);
-    var arbiter = new OmniRigCommandArbiter { ArbitrationEnabled = true };
+    var arbiter = new RadioCommandArbiter { ArbitrationEnabled = true };
     var state = new RadioTuningState();
     var radio = new RadioSession(state, cat, gate, (_, _) => { }, arbiter, () => true,
         clientProfiles: OmniRigClientProfiles.Default);
@@ -469,48 +472,48 @@ if (args.Contains("--omnirig-unknown-policy-only"))
 
 if (args.Contains("--omnirig-caller-arbitration-only"))
 {
-    var arbiter = new OmniRigCommandArbiter { ArbitrationEnabled = true };
+    var arbiter = new RadioCommandArbiter { ArbitrationEnabled = true };
     var sharedParent = new OmniRigClientSession();
-    var first = new OmniRigCommandCaller(Guid.NewGuid(), 80);
-    var second = new OmniRigCommandCaller(Guid.NewGuid(), 20);
+    var first = new RadioCommandClient("OmniRig", Guid.NewGuid(), "client one", 80);
+    var second = new RadioCommandClient("OmniRig", Guid.NewGuid(), "client two", 20);
     Assert(arbiter.TryReserveFrequency(0, 14_100_000, null, "Rig1",
-        out var firstTicket, out _, session: sharedParent, caller: first),
+        out var firstTicket, out _, client: first),
         "The first process could not reserve the frequency.");
     Assert(!arbiter.TryReserveFrequency(0, 14_110_000, null, "Rig1",
-        out _, out _, session: sharedParent, caller: second),
+        out _, out _, client: second),
         "A different process using the same parent bypassed the reservation.");
     Assert(arbiter.TryReserveFrequency(0, 14_120_000, null, "Rig2",
-        out var movedTicket, out _, session: sharedParent, caller: first)
+        out var movedTicket, out _, client: first)
         && !arbiter.IsCurrent(firstTicket!, out _),
         "The same process could not replace its reservation using the other rig.");
-    arbiter.ReleaseCallerReservations(first.Id);
+    arbiter.ReleaseClientReservations(first.Id);
     Assert(!arbiter.IsCurrent(movedTicket!, out _), "The exited caller's queued reservation remained active.");
     using var runningLifetime = new CancellationTokenSource();
     var runningCaller = second with { Lifetime = runningLifetime.Token };
     Assert(arbiter.TryReserveFrequency(0, 14_110_000, null, "Rig1",
-        out var secondTicket, out _, session: sharedParent, caller: runningCaller),
+        out var secondTicket, out _, client: runningCaller),
         "Releasing one caller did not free its queued reservation.");
     Assert(arbiter.TryStart(secondTicket!, out _), "The second caller could not start.");
     runningLifetime.Cancel();
     Assert(!arbiter.IsCurrent(secondTicket!, out _), "A running reservation was reported as queued.");
-    arbiter.ReleaseCallerReservations(second.Id);
+    arbiter.ReleaseClientReservations(second.Id);
     Assert(!arbiter.TryReserveFrequency(0, 14_130_000, null, "Rig1",
-        out _, out _, session: sharedParent, caller: first),
+        out _, out _, client: first),
         "A running command was incorrectly removed during caller cleanup.");
     arbiter.Complete(secondTicket!, true);
     Assert(arbiter.TryReserveFrequency(0, 14_130_000, null, "Rig1",
-        out var finalTicket, out _, session: sharedParent, caller: first),
+        out var finalTicket, out _, client: first),
         "The terminated caller retained a completed reservation.");
     arbiter.Complete(finalTicket!, false);
     using var lifetime = new CancellationTokenSource();
-    var exited = new OmniRigCommandCaller(Guid.NewGuid(), 50, lifetime.Token);
+    var exited = new RadioCommandClient("OmniRig", Guid.NewGuid(), "exiting client", 50, lifetime.Token);
     Assert(arbiter.TryReserveFrequency(0, 14_135_000, null, "Rig1",
-        out var exitingTicket, out _, session: sharedParent, caller: exited),
+        out var exitingTicket, out _, client: exited),
         "A live process could not reserve a resource.");
     lifetime.Cancel();
     Assert(!arbiter.TryStart(exitingTicket!, out _)
         && !arbiter.TryReserveFrequency(0, 14_135_000, null, "Rig1",
-            out _, out _, session: sharedParent, caller: exited),
+            out _, out _, client: exited),
         "A terminated caller could reserve or start a queued command.");
 
     using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
@@ -551,7 +554,7 @@ if (args.Contains("--omnirig-session-arbitration-only"))
     using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
     using var cat = new CatSerialConnection(diagnostics);
     using var gate = new SemaphoreSlim(1, 1);
-    var arbiter = new OmniRigCommandArbiter { ArbitrationEnabled = true };
+    var arbiter = new RadioCommandArbiter { ArbitrationEnabled = true };
     var state = new RadioTuningState();
     var enabled = true;
     var radio = new RadioSession(state, cat, gate, (_, _) => { }, arbiter, () => enabled);
@@ -585,11 +588,11 @@ if (args.Contains("--omnirig-session-arbitration-only"))
         var noArbitrationWrites = port.Writes.Length;
         Assert(!SetFrequency(first.Rig1, 14_140_000)
             && !radio.Commands.TryReserveFrequency(0, 14_140_000, null, "Rig1", out _, out _,
-                session: first.Session)
+                client: new RadioCommandClient("OmniRig", first.Session.Id, "COM session", first.Session.Priority))
             && port.Writes.Length == noArbitrationWrites,
             "An enhanced COM command bypassed inactive arbitration.");
         enabled = true;
-        var foreignArbiter = new OmniRigCommandArbiter
+        var foreignArbiter = new RadioCommandArbiter
             { ArbitrationEnabled = true };
         var foreign = radio.CreateOmniRigServer(foreignArbiter, OmniRigRigProfile.FullTransceiver,
             OmniRigRigProfile.FullTransceiver);
@@ -653,7 +656,7 @@ if (args.Contains("--mode-swap-arbitration-only"))
     using var gate = new SemaphoreSlim(1, 1);
     using var connection = new CancellationTokenSource();
     cat.Connect("COM1", 4800);
-    var arbiter = new OmniRigCommandArbiter { ArbitrationEnabled = true };
+    var arbiter = new RadioCommandArbiter { ArbitrationEnabled = true };
     var scheduler = new CatOperationScheduler(gate, diagnostics, (_, _) => { });
     var commands = new RadioCommandService(scheduler, arbiter, () => true, diagnostics) { Connection = connection };
     var snapshot = new OmniRigRadioSnapshot(OmniRigRigStatus.Online, true, 14_000_000, 7_000_000,
@@ -721,7 +724,7 @@ if (args.Contains("--routing-arbitration-only"))
     using var gate = new SemaphoreSlim(1, 1);
     cat.Connect("COM1", 4800);
     var port = SerialPort.Last;
-    var arbiter = new OmniRigCommandArbiter { ArbitrationEnabled = true };
+    var arbiter = new RadioCommandArbiter { ArbitrationEnabled = true };
     var radioState = new RadioTuningState();
     var session = new RadioSession(radioState, cat, gate, (_, _) => { }, arbiter, () => true);
     session.Begin();
@@ -742,7 +745,7 @@ if (args.Contains("--routing-arbitration-only"))
         arbiter.ArbitrationEnabled = false;
         arbiter.ArbitrationEnabled = true;
     }
-    bool Local(out OmniRigCommandArbiter.FrequencyReservation? ticket) =>
+    bool Local(out RadioCommandArbiter.FrequencyReservation? ticket) =>
         commands.TryReserveRouting("LocalApi", "toggle-split", out ticket, out _);
     void WaitQueued() => Assert(SpinWait.SpinUntil(() => session.Scheduler.WaiterCount > 0,
         TimeSpan.FromSeconds(5)), "Routing request did not reach the CAT gate.");
@@ -878,7 +881,7 @@ if (args.Contains("--omnirig-sequence-arbitration-only"))
     using var gate = new SemaphoreSlim(1, 1);
     cat.Connect("COM1", 4800);
     var port = SerialPort.Last;
-    var arbiter = new OmniRigCommandArbiter { ArbitrationEnabled = true };
+    var arbiter = new RadioCommandArbiter { ArbitrationEnabled = true };
     var session = new RadioSession(new RadioTuningState(), cat, gate, (_, _) => { }, arbiter, () => true);
     session.Begin();
     var commands = session.Commands;
@@ -898,7 +901,7 @@ if (args.Contains("--omnirig-sequence-arbitration-only"))
         arbiter.ArbitrationEnabled = false;
         arbiter.ArbitrationEnabled = true;
     }
-    bool Reserve(int vfo, string source, out OmniRigCommandArbiter.FrequencyReservation? ticket) =>
+    bool Reserve(int vfo, string source, out RadioCommandArbiter.FrequencyReservation? ticket) =>
         commands.TryReserveFrequency(vfo, vfo == 0 ? 14_300_000 : 7_300_000, null, source, out ticket, out _);
     Task<bool> Split(OmniRigCommandSource source) => Task.Run(() =>
         bridge.SetSplitMode(source, snapshot, 1, 7_100_000, 0, 14_200_000));
@@ -994,8 +997,8 @@ if (args.Contains("--omnirig-sequence-arbitration-only"))
         await gate.WaitAsync();
         before = port.Writes.Length;
         var oldConnection = Split(OmniRigCommandSource.Rig2);
-        OmniRigCommandArbiter.FrequencyReservation? newA = null;
-        OmniRigCommandArbiter.FrequencyReservation? newB = null;
+        RadioCommandArbiter.FrequencyReservation? newA = null;
+        RadioCommandArbiter.FrequencyReservation? newB = null;
         try
         {
             WaitQueued();
@@ -1139,7 +1142,7 @@ if (args.Contains("--frequency-arbitration-only"))
     using var cancellation = new CancellationTokenSource();
     cat.Connect("COM1", 4800);
     var port = SerialPort.Last;
-    var arbiter = new OmniRigCommandArbiter { ArbitrationEnabled = true };
+    var arbiter = new RadioCommandArbiter { ArbitrationEnabled = true };
     var enabled = true;
     var scheduler = new CatOperationScheduler(gate, diagnostics, (_, _) => { });
     var commands = new RadioCommandService(scheduler, arbiter, () => enabled, diagnostics) { Connection = cancellation };
@@ -1216,7 +1219,7 @@ if (args.Contains("--frequency-arbitration-only"))
     finally { if (gate.CurrentCount == 0) gate.Release(); }
 
     await Task.Delay(800);
-    arbiter.SetRigPriorities(5, 70);
+    arbiter.SetDefaultPriorities(5, 70);
     await gate.WaitAsync();
     before = port.Writes.Length;
     var lowerRig1 = Task.Run(() => bridge.SetFrequency(OmniRigCommandSource.Rig1, 0, 14_180_000));
@@ -1233,7 +1236,7 @@ if (args.Contains("--frequency-arbitration-only"))
     finally { if (gate.CurrentCount == 0) gate.Release(); }
     Assert(commands.TryReserveFrequency(0, 14_195_000, null, "Rig2", out var previousPriority, out _),
         "Could not reserve a request before changing rig priorities.");
-    arbiter.SetRigPriorities(30, 20);
+    arbiter.SetDefaultPriorities(30, 20);
     Assert(!commands.IsFrequencyCurrent(previousPriority),
         "A queued request survived a rig priority change.");
 
@@ -1372,11 +1375,11 @@ if (args.Contains("--radio-status-events-only"))
     using var releaseSlowStatus = new ManualResetEventSlim();
     var state = new RadioTuningState();
     var session = new RadioSession(state, cat, gate, (_, _) => { });
-    var server = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+    var server = session.CreateOmniRigServer(new RadioCommandArbiter(),
         OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.Disabled);
-    var second = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+    var second = session.CreateOmniRigServer(new RadioCommandArbiter(),
         OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
-    var slow = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+    var slow = session.CreateOmniRigServer(new RadioCommandArbiter(),
         OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.Disabled);
     var eventId = typeof(IOmniRigXEvents).GUID;
     server.FindConnectionPoint(ref eventId, out IConnectionPoint point);
@@ -1487,13 +1490,13 @@ if (args.Contains("--radio-state-events-only"))
     var port = SerialPort.Last;
     state.IsConnected = true;
     await port.Inject("RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;");
-    var slowServer = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+    var slowServer = session.CreateOmniRigServer(new RadioCommandArbiter(),
         OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
-    var fastServer = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+    var fastServer = session.CreateOmniRigServer(new RadioCommandArbiter(),
         OmniRigRigProfile.MainReceiver, OmniRigRigProfile.SubReceiver);
-    var fullServer = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+    var fullServer = session.CreateOmniRigServer(new RadioCommandArbiter(),
         OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
-    var replacementServer = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+    var replacementServer = session.CreateOmniRigServer(new RadioCommandArbiter(),
         OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver);
     var eventId = typeof(IOmniRigXEvents).GUID;
     slowServer.FindConnectionPoint(ref eventId, out IConnectionPoint slowPoint);
@@ -1607,7 +1610,7 @@ if (args.Contains("--omnirig-com-diagnostics-only"))
     var port = SerialPort.Last;
     radioState.IsConnected = true;
     await port.Inject("RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;");
-    var arbiter = new OmniRigCommandArbiter();
+    var arbiter = new RadioCommandArbiter();
     var parents = Enumerable.Range(0, 3).Select(_ => session.CreateOmniRigServer(arbiter,
         OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver)).ToArray();
     var subscriptions = new List<(IConnectionPoint Point, int Cookie)>();
@@ -1685,7 +1688,7 @@ if (args.Contains("--omnirig-feedback-only"))
     var port = SerialPort.Last;
     state.IsConnected = true;
     await port.Inject("RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;");
-    var arbiter = new OmniRigCommandArbiter();
+    var arbiter = new RadioCommandArbiter();
     var parents = Enumerable.Range(0, 2).Select(_ => session.CreateOmniRigServer(arbiter,
         OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver)).ToArray();
     var failures = new System.Collections.Concurrent.ConcurrentQueue<Exception>();
@@ -1910,7 +1913,7 @@ if (args.Contains("--radio-session-bridge-only"))
     await port.Inject("FA014075000;");
     Assert(bridge.GetSnapshot().MainFrequencyHz == 14_075_000,
         "CAT Auto Information did not confirm the requested frequency.");
-    var rig = session.CreateOmniRigServer(new OmniRigCommandArbiter(),
+    var rig = session.CreateOmniRigServer(new RadioCommandArbiter(),
         OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver).Rig1;
     async Task VerifyStaleRoutingRejected(Action command, string changedRouting = "FT1;", bool becomesConfirmed = false)
     {

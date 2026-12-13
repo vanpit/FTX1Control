@@ -144,6 +144,7 @@ public partial class MainWindow : Window
     {
         if (startMinimizedToSystemTray)
         {
+            CaptureWindowPosition();
             ShowInTaskbar = false;
             WindowState = WindowState.Minimized;
             Show();
@@ -158,9 +159,12 @@ public partial class MainWindow : Window
     internal void RestoreFromSystemTray()
     {
         if (_isWindowClosed) return;
+        var position = GetKnownWindowPosition();
         ShowInTaskbar = true;
-        WindowState = WindowState.Normal;
         if (!IsVisible) Show();
+        WindowState = WindowState.Normal;
+        if (position is PixelPoint savedPosition)
+            Position = savedPosition;
         Activate();
     }
 
@@ -183,6 +187,7 @@ public partial class MainWindow : Window
             && closeViewModel.CloseToSystemTray)
         {
             e.Cancel = true;
+            CaptureWindowPosition();
             ShowInTaskbar = false;
             Hide();
             return;
@@ -263,6 +268,7 @@ public partial class MainWindow : Window
             || !viewModel.MinimizeToSystemTray)
             return;
 
+        CaptureWindowPosition();
         ShowInTaskbar = false;
         Hide();
     }
@@ -1083,6 +1089,23 @@ public partial class MainWindow : Window
         var step = Math.Sign(e.Delta.Y) * MainViewModel.VolumeStep;
         var newLevel = Math.Clamp(currentLevel + step, 0, 255);
         viewModel.SetVolumeLevelFromUser(isMainVfo ? 0 : 1, newLevel);
+    }
+
+    private PixelPoint? GetKnownWindowPosition()
+    {
+        if (Position != default)
+        {
+            _lastKnownWindowPosition = Position;
+            return Position;
+        }
+
+        return _lastKnownWindowPosition;
+    }
+
+    private void CaptureWindowPosition()
+    {
+        if (Position != default)
+            _lastKnownWindowPosition = Position;
     }
 
     private static PixelPoint? LoadWindowPosition()

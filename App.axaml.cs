@@ -61,9 +61,12 @@ public partial class App : Application
                 var existingSettings = Directory.Exists(settingsDirectory)
                     ? Directory.EnumerateFileSystemEntries(settingsDirectory).ToArray()
                     : Array.Empty<string>();
-                var hasOnlyOmniRigSettings = existingSettings.Length == 1
-                    && string.Equals(Path.GetFileName(existingSettings[0]), "omnirig.json", StringComparison.OrdinalIgnoreCase)
-                    && File.Exists(existingSettings[0]);
+                var hasOnlyOmniRigSettings = existingSettings.All(path => File.Exists(path)
+                    && (string.Equals(Path.GetFileName(path), "omnirig.json", StringComparison.OrdinalIgnoreCase)
+                        || string.Equals(Path.GetFileName(path), "arbitration.json", StringComparison.OrdinalIgnoreCase)))
+                    && existingSettings.Any(path =>
+                        string.Equals(Path.GetFileName(path), "omnirig.json", StringComparison.OrdinalIgnoreCase)
+                        && File.Exists(path));
                 if (!Directory.Exists(settingsDirectory) || existingSettings.Length != 0 && !hasOnlyOmniRigSettings)
                     throw new InvalidOperationException("The isolated COM test allows only its isolated OmniRig settings file.");
                 probeClassId = Guid.Parse(probeArgs[3]);
@@ -296,12 +299,15 @@ public partial class App : Application
             OmniRigRpcCallProbe.Record(OmniRigRpcCallProbe.Capture("OutsideRpc"));
         }
         if (enableArbitration || receiverProfiles)
+        {
             new OmniRigSettingsStore(Path.Combine(settingsDirectory, "omnirig.json")).Save(
                 new OmniRigSettings(Enabled: true,
-                    Mode: enableArbitration ? OmniRigServerMode.Enhanced : OmniRigServerMode.Compatibility,
-                    ArbitrationEnabled: enableArbitration,
                     Rig1Profile: receiverProfiles ? OmniRigRigProfile.MainReceiver : OmniRigRigProfile.FullTransceiver,
                     Rig2Profile: receiverProfiles ? OmniRigRigProfile.SubReceiver : OmniRigRigProfile.FullTransceiver));
+            if (enableArbitration)
+                new ArbitrationSettingsStore(Path.Combine(settingsDirectory, "arbitration.json"))
+                    .Save(new ArbitrationSettings(Enabled: true));
+        }
         var transport = simulateCat ? new IsolatedCatTransport(applicationConnection) : null;
         var viewModel = MainViewModel.CreateIsolatedComProbe(settingsDirectory, transport);
         OmniRigApplicationHost host;
@@ -453,7 +459,8 @@ public partial class App : Application
                             throw new InvalidOperationException("The conflicting GUI request was accepted.");
                         }
                         catch (InvalidOperationException exception) when (
-                            exception.Message.StartsWith("Frequency request rejected: conflict with Rig2:", StringComparison.Ordinal)
+                            exception.Message.StartsWith("Frequency request rejected: conflict with OmniRig:", StringComparison.Ordinal)
+                            && exception.Message.Contains(" client=", StringComparison.Ordinal)
                             && exception.Message.EndsWith("priority 60.", StringComparison.Ordinal))
                         {
                             Console.WriteLine("GUIREJECT OK");

@@ -292,7 +292,7 @@ internal sealed class SystemTrayController : IDisposable
         SetStatus(5, "Serwer OmniRig", omniRigStatus.Text, omniRigStatus.Indicator);
 
         var arbitrationStatus = GetArbitrationPresentation(_model.IsOmniRigServerEnabled,
-            _model.OmniRigArbitrationEnabled);
+            _model.ArbitrationEnabled);
         SetStatus(6, "Arbitraż klientów", arbitrationStatus.Text, arbitrationStatus.Indicator);
 
         UpdateRadioIcon(radioState);

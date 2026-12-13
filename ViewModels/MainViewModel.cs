@@ -715,11 +715,13 @@ public partial class MainViewModel : ViewModelBase
     private readonly CloseAfterPowerOffSettingsStore _closeAfterPowerOffSettingsStore;
     private readonly LocalApiSettingsStore _localApiSettingsStore;
     private readonly OmniRigSettingsStore _omniRigSettingsStore;
+    private readonly ArbitrationSettingsStore _arbitrationSettingsStore;
     public OmniRigClientManagementViewModel OmniRigClients { get; }
     public bool CanToggleOmniRigServer => !IsOmniRigServerEnabled || !OmniRigClients.HasBlockingClients;
     private LocalApiSettings _localApiSettings = new();
     private OmniRigSettings _omniRigSettings = new();
-    private readonly OmniRigCommandArbiter _omniRigCommandArbiter = new();
+    private ArbitrationSettings _arbitrationSettings = new();
+    private readonly RadioCommandArbiter _radioCommandArbiter = new();
     private readonly SemaphoreSlim _localApiLifecycle = new(1, 1);
     private readonly LocalApiRetry _localApiRetry = new();
     private int _localApiRetryGeneration;
@@ -907,7 +909,7 @@ public partial class MainViewModel : ViewModelBase
     private sealed record FrequencyChange(int Vfo, int FrequencyHz, char? ModeCode, bool IsEncoder,
         RadioCommandOrigin Origin,
         long EncoderGeneration, CancellationTokenSource? Connection, PinnedFrequencyViewModel? PinnedFrequency,
-        OmniRigCommandArbiter.FrequencyReservation? Reservation, RadioTuningSnapshot? SafetySnapshot)
+        RadioCommandArbiter.FrequencyReservation? Reservation, RadioTuningSnapshot? SafetySnapshot)
     {
         public TaskCompletionSource<bool> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -1010,10 +1012,10 @@ public partial class MainViewModel : ViewModelBase
     private bool _minimizeToSystemTray;
 
     [ObservableProperty]
-    private bool _omniRigArbitrationEnabled;
+    private bool _arbitrationEnabled;
 
     [ObservableProperty]
-    private int _omniRigCatPttWatchdogSeconds = 120;
+    private int _arbitrationCatPttWatchdogSeconds = 120;
 
     [ObservableProperty]
     private int _omniRigRig1ProfileIndex;
@@ -1029,6 +1031,9 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private string _omniRigSettingsError = string.Empty;
+
+    [ObservableProperty]
+    private string _arbitrationSettingsError = string.Empty;
 
     [ObservableProperty]
     private int _selectedLanguageIndex;
@@ -1686,7 +1691,8 @@ public partial class MainViewModel : ViewModelBase
             new ConnectionSettingsStore(Path.Combine(settingsDirectory, "connection.json")), false,
             new AlertSettingsStore(Path.Combine(settingsDirectory, "alerts.json")),
             new OmniRigSettingsStore(Path.Combine(settingsDirectory, "omnirig.json")), new RadioTuningState(), transport,
-            new OmniRigClientProfilesStore(Path.Combine(settingsDirectory, "omnirig-client-profiles.json")));
+            new OmniRigClientProfilesStore(Path.Combine(settingsDirectory, "omnirig-client-profiles.json")),
+            new ArbitrationSettingsStore(Path.Combine(settingsDirectory, "arbitration.json")));
 
     internal void ConnectIsolatedCatProbe()
     {
@@ -1736,7 +1742,7 @@ public partial class MainViewModel : ViewModelBase
     }
 
     internal OmniRigComServer CreateOmniRigServer() =>
-        _radioSession.CreateOmniRigServer(_omniRigCommandArbiter,
+        _radioSession.CreateOmniRigServer(_radioCommandArbiter,
             _omniRigSettings.Rig1Profile, _omniRigSettings.Rig2Profile);
 
     internal bool IsOmniRigHostRequested => _omniRigSettings.Enabled;
@@ -1886,11 +1892,13 @@ public partial class MainViewModel : ViewModelBase
         LocalApiSettingsStore localApiSettingsStore, bool startLocalApiServer,
         SwrAlarmSettingsStore? swrAlarmSettingsStore, SdrSpectrumSettingsStore? sdrSpectrumSettingsStore,
         ConnectionSettingsStore? connectionSettingsStore, bool startEncoderMonitor,
-        AlertSettingsStore? alertSettingsStore, OmniRigSettingsStore? omniRigSettingsStore, RadioTuningState radioTuningState)
+        AlertSettingsStore? alertSettingsStore, OmniRigSettingsStore? omniRigSettingsStore, RadioTuningState radioTuningState,
+        ArbitrationSettingsStore? arbitrationSettingsStore = null)
         : this(catLogSettingsStore, hfPowerWarningSettingsStore, log4OmSettingsStore, closeAfterPowerOffSettingsStore,
             callsignSerialSettingsStore, setAndReadFrequency, encoderTuningSettingsStore, setAudioGain,
             localApiSettingsStore, startLocalApiServer, swrAlarmSettingsStore, sdrSpectrumSettingsStore,
-            connectionSettingsStore, startEncoderMonitor, alertSettingsStore, omniRigSettingsStore, radioTuningState, null)
+            connectionSettingsStore, startEncoderMonitor, alertSettingsStore, omniRigSettingsStore, radioTuningState,
+            null, null, arbitrationSettingsStore)
     {
     }
 
@@ -1902,7 +1910,8 @@ public partial class MainViewModel : ViewModelBase
         SwrAlarmSettingsStore? swrAlarmSettingsStore, SdrSpectrumSettingsStore? sdrSpectrumSettingsStore,
         ConnectionSettingsStore? connectionSettingsStore, bool startEncoderMonitor,
         AlertSettingsStore? alertSettingsStore, OmniRigSettingsStore? omniRigSettingsStore, RadioTuningState radioTuningState,
-        ICatSerialTransport? isolatedTransport, OmniRigClientProfilesStore? clientProfilesStore = null)
+        ICatSerialTransport? isolatedTransport, OmniRigClientProfilesStore? clientProfilesStore = null,
+        ArbitrationSettingsStore? arbitrationSettingsStore = null)
     {
         _cat = isolatedTransport is null ? new CatSerialConnection() :
             new CatSerialConnection(new CatDiagnosticsService(), (_, _) => isolatedTransport);
@@ -1942,6 +1951,7 @@ public partial class MainViewModel : ViewModelBase
         _swrAlarmSettingsStore = swrAlarmSettingsStore ?? SwrAlarmSettingsStore.CreateDefault();
         _localApiSettingsStore = localApiSettingsStore;
         _omniRigSettingsStore = omniRigSettingsStore ?? OmniRigSettingsStore.CreateDefault();
+        _arbitrationSettingsStore = arbitrationSettingsStore ?? ArbitrationSettingsStore.CreateDefault();
         clientProfilesStore ??= OmniRigClientProfilesStore.CreateDefault();
         OmniRigClientProfiles clientProfiles;
         var clientProfilesError = "";
@@ -1954,7 +1964,7 @@ public partial class MainViewModel : ViewModelBase
             clientProfilesError = exception.Message;
         }
         _radioSession = new RadioSession(_radioTuningState, _cat, _catOperation, HandleCatTimeout,
-            _omniRigCommandArbiter, () => IsOmniRigServerEnabled, () => OmniRigCatPttWatchdogSeconds, clientProfiles);
+            _radioCommandArbiter, () => IsOmniRigServerEnabled, () => ArbitrationCatPttWatchdogSeconds, clientProfiles);
         _radioSession.OmniRigActiveClientsChanged += OnOmniRigActiveClientsChanged;
         OmniRigClients = new OmniRigClientManagementViewModel(_radioSession, clientProfilesStore,
             clientProfiles, clientProfilesError);
@@ -2211,27 +2221,61 @@ public partial class MainViewModel : ViewModelBase
             Trace.TraceError($"Unable to read local radio API settings: {exception}");
             LocalApiSettingsError = $"Nie można odczytać ustawień lokalnego API: {exception.Message}";
         }
+        var omniRigSettingsLoaded = false;
+        var legacyOmniRigArbitrationSettingsFound = false;
+        var legacyArbitrationSettings = new ArbitrationSettings();
         try
         {
-            _omniRigSettings = _omniRigSettingsStore.Load();
+            var loadedSettings = _omniRigSettingsStore.LoadConfiguration();
+            _omniRigSettings = loadedSettings.Settings;
+            legacyArbitrationSettings = loadedSettings.LegacyArbitrationSettings;
+            legacyOmniRigArbitrationSettingsFound = loadedSettings.HasLegacyArbitrationSettings;
+            omniRigSettingsLoaded = true;
             _omniRigAutomaticStartup = _omniRigSettings.AutomaticStartup;
             _startMinimizedToSystemTray = _omniRigSettings.StartMinimized;
             _closeToSystemTray = _omniRigSettings.CloseToSystemTray;
             _minimizeToSystemTray = _omniRigSettings.KeepInSystemTray;
-            _omniRigArbitrationEnabled = _omniRigSettings.ArbitrationEnabled;
-            _omniRigCatPttWatchdogSeconds = Math.Clamp(_omniRigSettings.CatPttWatchdogSeconds, 10, 900);
             _omniRigRig1ProfileIndex = (int)_omniRigSettings.Rig1Profile;
             _omniRigRig2ProfileIndex = (int)_omniRigSettings.Rig2Profile;
             if (_omniRigSettings.Enabled)
                 OmniRigStatus = "Oczekiwanie na host COM";
-            _omniRigCommandArbiter.SetRigPriorities(_omniRigSettings.Rig1Priority, _omniRigSettings.Rig2Priority);
-            _omniRigCommandArbiter.ArbitrationEnabled = _omniRigSettings.ArbitrationEnabled;
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException
             or UnauthorizedAccessException or SecurityException or JsonException)
         {
             Trace.TraceError($"Unable to read OmniRig server settings: {exception}");
             OmniRigSettingsError = $"Nie można odczytać ustawień OmniRig: {exception.Message}";
+        }
+        var arbitrationSettingsLoaded = false;
+        try
+        {
+            _arbitrationSettings = _arbitrationSettingsStore.LoadOrMigrate(
+                omniRigSettingsLoaded && legacyOmniRigArbitrationSettingsFound
+                    ? legacyArbitrationSettings : null);
+            _arbitrationEnabled = _arbitrationSettings.Enabled;
+            _arbitrationCatPttWatchdogSeconds = Math.Clamp(_arbitrationSettings.CatPttWatchdogSeconds, 10, 900);
+            _radioCommandArbiter.SetDefaultPriorities(
+                _arbitrationSettings.Rig1Priority, _arbitrationSettings.Rig2Priority);
+            _radioCommandArbiter.ArbitrationEnabled = _arbitrationSettings.Enabled;
+            arbitrationSettingsLoaded = true;
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException
+            or UnauthorizedAccessException or SecurityException or JsonException)
+        {
+            Trace.TraceError($"Unable to read arbitration settings: {exception}");
+            ArbitrationSettingsError = $"Nie można odczytać ustawień arbitrażu: {exception.Message}";
+        }
+        if (arbitrationSettingsLoaded && legacyOmniRigArbitrationSettingsFound)
+        {
+            try
+            {
+                _omniRigSettingsStore.Save(_omniRigSettings);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+            {
+                Trace.TraceError($"Unable to remove migrated arbitration settings from the OmniRig configuration: {exception}");
+                OmniRigSettingsError = $"Nie można zaktualizować ustawień OmniRig po migracji: {exception.Message}";
+            }
         }
         try
         {
@@ -3474,20 +3518,21 @@ public partial class MainViewModel : ViewModelBase
     partial void OnStartMinimizedToSystemTrayChanged(bool value) => SaveOmniRigConfiguration();
     partial void OnCloseToSystemTrayChanged(bool value) => SaveOmniRigConfiguration();
     partial void OnMinimizeToSystemTrayChanged(bool value) => SaveOmniRigConfiguration();
-    partial void OnOmniRigArbitrationEnabledChanged(bool value)
+    partial void OnArbitrationEnabledChanged(bool value)
     {
         _radioCommandService.InvalidateFrequencyReservations();
-        SaveOmniRigConfiguration();
+        _radioCommandArbiter.ArbitrationEnabled = value;
+        SaveArbitrationSettings();
     }
-    partial void OnOmniRigCatPttWatchdogSecondsChanged(int value)
+    partial void OnArbitrationCatPttWatchdogSecondsChanged(int value)
     {
         if (value is < 10 or > 900)
         {
-            OmniRigSettingsError = "Watchdog CAT PTT musi mieć wartość od 10 do 900 sekund.";
-            OmniRigCatPttWatchdogSeconds = Math.Clamp(value, 10, 900);
+            ArbitrationSettingsError = "Watchdog CAT PTT musi mieć wartość od 10 do 900 sekund.";
+            ArbitrationCatPttWatchdogSeconds = Math.Clamp(value, 10, 900);
             return;
         }
-        SaveOmniRigConfiguration();
+        SaveArbitrationSettings();
     }
     partial void OnOmniRigRig1ProfileIndexChanged(int value) => SaveOmniRigConfiguration();
     partial void OnOmniRigRig2ProfileIndexChanged(int value) => SaveOmniRigConfiguration();
@@ -3500,16 +3545,10 @@ public partial class MainViewModel : ViewModelBase
             OmniRigAutomaticStartup,
             StartMinimizedToSystemTray,
             MinimizeToSystemTray,
-            OmniRigArbitrationEnabled ? OmniRigServerMode.Enhanced : OmniRigServerMode.Compatibility,
-            OmniRigArbitrationEnabled,
             (OmniRigRigProfile)Math.Clamp(OmniRigRig1ProfileIndex, 0, 3),
             (OmniRigRigProfile)Math.Clamp(OmniRigRig2ProfileIndex, 0, 3),
             _omniRigSettings.RegistrationBackupPath,
-            _omniRigSettings.Rig1Priority,
-            _omniRigSettings.Rig2Priority,
-            OmniRigCatPttWatchdogSeconds,
             CloseToSystemTray);
-        _omniRigCommandArbiter.ArbitrationEnabled = OmniRigArbitrationEnabled;
         try
         {
             _omniRigSettingsStore.Save(_omniRigSettings);
@@ -3519,6 +3558,26 @@ public partial class MainViewModel : ViewModelBase
         {
             Trace.TraceError($"Unable to save OmniRig server settings: {exception}");
             OmniRigSettingsError = $"Nie można zapisać ustawień OmniRig: {exception.Message}";
+        }
+    }
+
+    private void SaveArbitrationSettings()
+    {
+        _arbitrationSettings = _arbitrationSettings with
+        {
+            Enabled = ArbitrationEnabled,
+            CatPttWatchdogSeconds = ArbitrationCatPttWatchdogSeconds
+        };
+        try
+        {
+            _arbitrationSettingsStore.Save(_arbitrationSettings);
+            ArbitrationSettingsError = string.Empty;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+            or SecurityException or JsonException)
+        {
+            Trace.TraceError($"Unable to save arbitration settings: {exception}");
+            ArbitrationSettingsError = $"Nie można zapisać ustawień arbitrażu: {exception.Message}";
         }
     }
 
@@ -9533,7 +9592,7 @@ public partial class MainViewModel : ViewModelBase
         return new RadioApiCommandStart(true, Completion: ToggleTransmitSideFromApiAsync(routing));
     }
 
-    private sealed record ApiRoutingRequest(OmniRigCommandArbiter.FrequencyReservation Ticket,
+    private sealed record ApiRoutingRequest(RadioCommandArbiter.FrequencyReservation Ticket,
         CancellationTokenSource Connection, RadioTuningSnapshot Snapshot);
 
     private bool TryPrepareApiRouting(string operation, out ApiRoutingRequest? request,

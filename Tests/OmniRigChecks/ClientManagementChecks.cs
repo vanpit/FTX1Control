@@ -17,7 +17,7 @@ internal static class ClientManagementChecks
         using var cat = new CatSerialConnection();
         using var gate = new SemaphoreSlim(1, 1);
         var radio = new RadioSession(new RadioTuningState(), cat, gate, (_, _) => { },
-            new OmniRigCommandArbiter(), clientProfiles: OmniRigClientProfiles.Default);
+            new RadioCommandArbiter(), clientProfiles: OmniRigClientProfiles.Default);
         using var manager = new OmniRigClientManagementViewModel(radio, store, OmniRigClientProfiles.Default, "");
         try
         {
@@ -30,7 +30,8 @@ internal static class ClientManagementChecks
                 throw new InvalidOperationException("The fallback profile was not saved.");
 
             var exe = Path.Combine(directory, "logger.exe");
-            manager.SelectedActiveClient = new(Guid.NewGuid(), "Logger", 123, exe, DateTime.UtcNow, 2, "RIG1", "", DateTime.Now, 23, "");
+            manager.SelectedActiveClient = new(Guid.NewGuid(), "OmniRig", "Logger", 123, exe,
+                DateTime.UtcNow, 2, "RIG1", "", DateTime.Now, 23, "");
             if (manager.SelectedClientProfile?.Path != exe || manager.ClientProfileName != "Logger")
                 throw new InvalidOperationException("Selecting an active client did not select its application profile.");
             manager.EditActiveClientCommand.Execute(null);

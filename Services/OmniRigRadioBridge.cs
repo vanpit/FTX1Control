@@ -14,11 +14,15 @@ internal sealed class OmniRigRadioBridge(
     Func<CancellationTokenSource, long, bool>? isConfirmedReceiving = null,
     OmniRigClientSession? session = null,
     OmniRigCatPttController? ptt = null,
-    OmniRigCommandCaller? caller = null) : IOmniRigRadioBridge
+    RadioCommandClient? caller = null) : IOmniRigRadioBridge
 {
     private static readonly TimeSpan MaximumQueueAge = TimeSpan.FromMilliseconds(750);
 
     public OmniRigRadioSnapshot GetSnapshot() => getSnapshot();
+
+    private RadioCommandClient? GetCommandClient(OmniRigCommandSource source) =>
+        caller ?? (session is null ? null
+            : new RadioCommandClient("OmniRig", session.Id, source.ToString(), session.Priority));
 
     public bool SetFrequency(OmniRigCommandSource source, int vfo, int frequencyHz,
         OmniRigRadioSnapshot? expected = null, bool requireSameRouting = false)
@@ -35,7 +39,7 @@ internal sealed class OmniRigRadioBridge(
         }
         if (SkipWrite(source, parameter, frequencyHz, Confirmed())) return true;
         if (!commands.TryReserveFrequency(vfo, frequencyHz, null, source.ToString(), out var ticket, out _,
-                includeRouting: requireSameRouting, session: session, caller: caller))
+                includeRouting: requireSameRouting, client: GetCommandClient(source)))
             return false;
         var request = commands.TrackWrite(parameter, frequencyHz);
         var succeeded = false;
@@ -105,7 +109,7 @@ internal sealed class OmniRigRadioBridge(
             return current == '\0' ? null : current;
         }
         if (SkipWrite(source, parameter, code, Confirmed())) return true;
-        if (!commands.TryReserveMode(vfo, code, source.ToString(), out var ticket, session, caller))
+        if (!commands.TryReserveMode(vfo, code, source.ToString(), out var ticket, GetCommandClient(source)))
             return false;
         var request = commands.TrackWrite(parameter, code);
         var succeeded = false;
@@ -148,7 +152,7 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
         if (!commands.TryReserveFrequencySequence(vfo, frequencyHz, null, 0,
-                "simplex", source.ToString(), out var ticket, session, caller))
+                "simplex", source.ToString(), out var ticket, GetCommandClient(source)))
             return false;
         var connection = commands.Connection;
         var succeeded = false;
@@ -180,7 +184,7 @@ internal sealed class OmniRigRadioBridge(
             return false;
         }
         if (!commands.TryReserveFrequencySequence(rxVfo, rxFrequencyHz, txVfo, txFrequencyHz,
-                "split", source.ToString(), out var ticket, session, caller))
+                "split", source.ToString(), out var ticket, GetCommandClient(source)))
             return false;
         var connection = commands.Connection;
         var succeeded = false;
@@ -304,7 +308,7 @@ internal sealed class OmniRigRadioBridge(
     private bool ExecuteRouting(OmniRigCommandSource source, string reservationOperation,
         Func<bool> action, string operation, string parameter, int value)
     {
-        if (!commands.TryReserveRouting(source.ToString(), reservationOperation, out var ticket, out _, session, caller))
+        if (!commands.TryReserveRouting(source.ToString(), reservationOperation, out var ticket, out _, GetCommandClient(source)))
             return false;
         var request = commands.TrackWrite(parameter, value);
         var succeeded = false;
@@ -317,13 +321,13 @@ internal sealed class OmniRigRadioBridge(
         finally { commands.CompleteFrequency(ticket, succeeded); }
     }
 
-    private bool IsSameConnection(OmniRigCommandArbiter.FrequencyReservation? ticket,
+    private bool IsSameConnection(RadioCommandArbiter.FrequencyReservation? ticket,
         CancellationTokenSource? connection) =>
         ticket is null || (connection is not null && !connection.IsCancellationRequested
             && ReferenceEquals(connection, commands.Connection));
 
     private bool Execute(OmniRigCommandSource source, Func<bool> action, string operation,
-        OmniRigCommandArbiter.FrequencyReservation? ticket = null)
+        RadioCommandArbiter.FrequencyReservation? ticket = null)
     {
         var rig = source switch
         {

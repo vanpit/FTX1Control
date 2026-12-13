@@ -29,13 +29,13 @@ internal static class ClientRegistryChecks
         var secondSession = Guid.NewGuid();
         var first = registry.Capture(identity, firstSession, 1);
         var second = registry.Capture(identity, secondSession, 2);
-        if (first.Caller.Id != second.Caller.Id || first.Caller.Id == firstSession
+        if (first.Client.Id != second.Client.Id || first.Client.Id == firstSession
             || first.Allows(OmniRigClientPermission.Ptt) || first.Allows(OmniRigClientPermission.Frequency))
             throw new InvalidOperationException("Process grouping or conservative permissions failed.");
         if (registry.GetActiveApplicationCount() != 1 || clientCountNotifications != 1)
             throw new InvalidOperationException("Rig1 and Rig2 were not counted once per application process.");
         var unknown = registry.Capture(null, firstSession, 1);
-        if (unknown.Identity is not null || unknown.Caller.Id == first.Caller.Id || unknown.Allows(OmniRigClientPermission.Ptt))
+        if (unknown.Identity is not null || unknown.Client.Id == first.Client.Id || unknown.Allows(OmniRigClientPermission.Ptt))
             throw new InvalidOperationException("An unknown client inherited a process identity or permission.");
         var reusedPid = registry.Capture(identity with { CreationTimeUtc = identity.CreationTimeUtc.AddTicks(1) }, Guid.NewGuid(), 1);
         if (reusedPid.Identity is not null || reusedPid.Allows(OmniRigClientPermission.Frequency))
@@ -44,12 +44,12 @@ internal static class ClientRegistryChecks
         registry.UpdateProfiles(new(OmniRigClientProfile.Default,
             new[] { new OmniRigExecutableProfile(identity.ExecutablePath, profile) }));
         var updated = registry.Capture(identity, firstSession, 1);
-        if (updated.Caller.Id == first.Caller.Id || updated.Caller.Priority != 80
-            || first.Caller.Priority == updated.Caller.Priority || !updated.Allows(OmniRigClientPermission.Frequency)
-            || updated.Allows(OmniRigClientPermission.Mode) || !first.Caller.Lifetime.IsCancellationRequested)
+        if (updated.Client.Id == first.Client.Id || updated.Client.Priority != 80
+            || first.Client.Priority == updated.Client.Priority || !updated.Allows(OmniRigClientPermission.Frequency)
+            || updated.Allows(OmniRigClientPermission.Mode) || !first.Client.Lifetime.IsCancellationRequested)
             throw new InvalidOperationException("The per-call profile snapshot did not update independently.");
         var updatedUnknown = registry.Capture(null, firstSession, 1);
-        if (updatedUnknown.Caller.Id == unknown.Caller.Id || !unknown.Caller.Lifetime.IsCancellationRequested)
+        if (updatedUnknown.Client.Id == unknown.Client.Id || !unknown.Client.Lifetime.IsCancellationRequested)
             throw new InvalidOperationException("Old unknown-client cleanup could affect a new profile generation.");
         released.Reset();
 
@@ -73,11 +73,11 @@ internal static class ClientRegistryChecks
             registry.Capture(childIdentity, sharedSession, 1);
             if (registry.IsAbandonedSession(childOnlySession) || registry.IsAbandonedSession(Guid.NewGuid()))
                 throw new InvalidOperationException("A live or unobserved session was treated as abandoned.");
-            if (childCall.Caller.Id == first.Caller.Id)
+            if (childCall.Client.Id == first.Client.Id)
                 throw new InvalidOperationException("Different processes shared a caller identity.");
             child.StandardInput.WriteLine("done");
             if (!child.WaitForExit(30000) || !released.Wait(TimeSpan.FromSeconds(30))
-                || releasedId != childCall.Caller.Id || !childCall.Caller.Lifetime.IsCancellationRequested)
+                || releasedId != childCall.Client.Id || !childCall.Client.Lifetime.IsCancellationRequested)
                 throw new InvalidOperationException("The exited caller's lifetime and reservations were not released.");
             if (!SpinWait.SpinUntil(() => registry.GetActiveApplicationCount() == 1
                 && Volatile.Read(ref clientCountNotifications) >= 3, TimeSpan.FromSeconds(30)))
@@ -123,8 +123,8 @@ internal static class ClientRegistryChecks
             var newUnknown = registry.Capture(null, session, 1);
             continueRelease.Set();
             update.GetAwaiter().GetResult();
-            if (!released.Contains(oldKnown.Caller.Id) || !released.Contains(oldUnknown.Caller.Id)
-                || released.Contains(newKnown.Caller.Id) || released.Contains(newUnknown.Caller.Id))
+            if (!released.Contains(oldKnown.Client.Id) || !released.Contains(oldUnknown.Client.Id)
+                || released.Contains(newKnown.Client.Id) || released.Contains(newUnknown.Client.Id))
                 throw new InvalidOperationException("Old profile cleanup released a new caller generation.");
         }
         finally

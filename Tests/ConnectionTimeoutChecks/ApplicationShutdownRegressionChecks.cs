@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Threading;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Threading;
 using FTX1Control.ViewModels;
@@ -38,6 +39,8 @@ internal static class ApplicationShutdownRegressionChecks
                 ?? throw new InvalidOperationException("The Avalonia window close hook was unavailable.");
             for (var cycle = 0; cycle < 3; cycle++)
             {
+                var expectedPosition = new PixelPoint(120 + cycle * 40, 180 + cycle * 25);
+                window.Position = expectedPosition;
                 closeCore.Invoke(window, new object[] { WindowCloseReason.WindowClosing, cycle == 1, false });
                 Assert(!window.IsVisible && !window.ShowInTaskbar,
                     "Closing the main window did not hide it from the taskbar and leave the tray icon available.");
@@ -50,6 +53,8 @@ internal static class ApplicationShutdownRegressionChecks
                 window.RestoreFromSystemTray();
                 Assert(window.IsVisible && window.ShowInTaskbar && window.WindowState == WindowState.Normal,
                     "Repeated tray activation did not restore the main window.");
+                Assert(window.Position == expectedPosition,
+                    $"Tray restore changed the window position: expected {expectedPosition}, actual {window.Position}.");
             }
         }
         finally

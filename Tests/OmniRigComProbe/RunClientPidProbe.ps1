@@ -195,7 +195,7 @@ finally {
         if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
         $process.Dispose()
     }
-    if (Test-Path -LiteralPath $settings) { Remove-Item -LiteralPath $settings -Force }
+    if (Test-Path -LiteralPath $settings) { Remove-Item -LiteralPath $settings -Recurse -Force }
     if ($locked) { $mutex.ReleaseMutex() }
     $mutex.Dispose()
 }

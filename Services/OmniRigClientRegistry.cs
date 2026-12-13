@@ -10,7 +10,7 @@ namespace FTX1Control.Services;
 internal enum OmniRigClientPermission { None = 0, Frequency = 1, Mode = 2, Routing = 4, Ptt = 8 }
 
 internal sealed record OmniRigClientCall(OmniRigClientProcessIdentity? Identity,
-    OmniRigClientProfile Profile, OmniRigCommandCaller Caller)
+    OmniRigClientProfile Profile, RadioCommandClient Client)
 {
     internal bool Allows(OmniRigClientPermission permission) =>
         (permission & ~(OmniRigClientPermission.Frequency | OmniRigClientPermission.Mode
@@ -67,7 +67,8 @@ internal sealed class OmniRigClientRegistry : IDisposable
                 _unknownSessions.TryGetValue(session, out var previous);
                 var callerId = previous.CallerId == Guid.Empty ? Guid.NewGuid() : previous.CallerId;
                 _unknownSessions[session] = (callerId, (byte)(previous.Rigs | (rig == 1 ? 1 : rig == 2 ? 2 : 0)), DateTime.UtcNow);
-                return new(null, _profiles.Fallback, new(callerId, _profiles.Fallback.Priority, _unknownLifetime.Token));
+                return new(null, _profiles.Fallback,
+                    new("OmniRig", callerId, "Unknown client", _profiles.Fallback.Priority, _unknownLifetime.Token));
             }
             _tracker.Observe(identity, session, rig);
             if (!_sessionProcesses.TryGetValue(session, out var processes))
@@ -80,7 +81,8 @@ internal sealed class OmniRigClientRegistry : IDisposable
                 clientAdded = true;
             }
             var profile = _profiles.Resolve(identity.ExecutablePath);
-            call = new(identity, profile, new(entry.Id, profile.Priority, entry.Lifetime.Token));
+            call = new(identity, profile,
+                new("OmniRig", entry.Id, identity.ProcessName, profile.Priority, entry.Lifetime.Token));
         }
         if (clientAdded)
             NotifyActiveClientsChanged();

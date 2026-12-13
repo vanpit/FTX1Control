@@ -52,6 +52,7 @@ public partial class SettingsWindow : Window
             "Fpga" => new FpgaSettingsView(),
             "Api" => new ApiSettingsView(),
             "OmniRig" => new OmniRigSettingsView(),
+            "Arbitration" => new ArbitrationSettingsView(),
             "Log4Om" => new Log4OmSettingsView(),
             "Diagnostics" => new DiagnosticsSettingsView(),
             _ => new GeneralSettingsView()
@@ -71,6 +72,7 @@ public partial class SettingsWindow : Window
             "Fpga" => GetResource("SettingsCategoryFpga"),
             "Api" => GetResource("SettingsCategoryApi"),
             "OmniRig" => "OmniRig Server",
+            "Arbitration" => GetResource("SettingsCategoryArbitration"),
             "Log4Om" => GetResource("SettingsCategoryLog4Om"),
             "Diagnostics" => GetResource("SettingsCategoryDiagnostics"),
             _ => GetResource("SettingsCategoryGeneral")
@@ -87,6 +89,7 @@ public partial class SettingsWindow : Window
             "Fpga" => GetResource("SettingsCategoryFpgaDescription"),
             "Api" => GetResource("SettingsCategoryApiDescription"),
             "OmniRig" => "Native OmniRig-compatible COM server and registration.",
+            "Arbitration" => GetResource("SettingsCategoryArbitrationDescription"),
             "Log4Om" => GetResource("SettingsCategoryLog4OmDescription"),
             "Diagnostics" => GetResource("SettingsCategoryDiagnosticsDescription"),
             _ => GetResource("SettingsCategoryGeneralDescription")

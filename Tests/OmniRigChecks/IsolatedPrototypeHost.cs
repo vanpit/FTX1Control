@@ -28,7 +28,7 @@ public sealed class TestPrototypeRoot : ITestPrototypeRoot
 {
     private readonly OmniRigComServer _server;
     private readonly TestRadioBridge _bridge;
-    private readonly OmniRigCommandArbiter _arbiter = new();
+    private readonly RadioCommandArbiter _arbiter = new();
     private readonly OmniRigComRig _disabledRig;
     private readonly string? _independentTypeLibrary;
     internal Func<int>? ReadParentFactoryLocks { private get; set; }

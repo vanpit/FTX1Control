@@ -23,13 +23,13 @@ public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer, ICu
     private bool _dialogVisible;
 
     public OmniRigComServer()
-        : this(new OmniRigCommandArbiter(),
+        : this(new RadioCommandArbiter(),
             null, OmniRigRigProfile.FullTransceiver, OmniRigRigProfile.FullTransceiver)
     {
     }
 
     public OmniRigComServer(
-        OmniRigCommandArbiter arbiter,
+        RadioCommandArbiter arbiter,
         IOmniRigRadioBridge? bridge,
         OmniRigRigProfile rig1Profile,
         OmniRigRigProfile rig2Profile)
@@ -38,7 +38,7 @@ public sealed class OmniRigComServer : IOmniRigX, IConnectionPointContainer, ICu
     }
 
     internal OmniRigComServer(
-        OmniRigCommandArbiter arbiter,
+        RadioCommandArbiter arbiter,
         IOmniRigRadioBridge? bridge,
         OmniRigRigProfile rig1Profile,
         OmniRigRigProfile rig2Profile,
@@ -152,7 +152,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 {
     private readonly int _rigNumber;
     private readonly OmniRigCommandSource _source;
-    private readonly OmniRigCommandArbiter _arbiter;
+    private readonly RadioCommandArbiter _arbiter;
     private readonly IOmniRigRadioBridge? _bridge;
     private readonly OmniRigRigProfile _profile;
     private readonly Func<bool>? _hasActiveArbitration;
@@ -175,7 +175,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 
     public OmniRigComRig(
         int rigNumber,
-        OmniRigCommandArbiter arbiter,
+        RadioCommandArbiter arbiter,
         IOmniRigRadioBridge? bridge,
         OmniRigRigProfile profile)
         : this(rigNumber, arbiter, bridge, profile, null)
@@ -184,7 +184,7 @@ public sealed class OmniRigComRig : IRigX, ICustomQueryInterface
 
     internal OmniRigComRig(
         int rigNumber,
-        OmniRigCommandArbiter arbiter,
+        RadioCommandArbiter arbiter,
         IOmniRigRadioBridge? bridge,
         OmniRigRigProfile profile,
         Func<bool>? hasActiveArbitration,
