@@ -38,7 +38,8 @@ badań SSB. Zapisuje oryginalne ramki FFT, dzienniki analizy, zdarzenia
 automatyczne, oznaczenia operatora i manifesty sesji w wybranym przez użytkownika
 katalogu. Opcjonalne OSD akwizycji pozostaje po lewej stronie OSD strojenia i
 nie zastępuje istniejącej listy detekcji ani ręcznego 15-sekundowego rekordera
-widma. Format akwizycji i ograniczenia odtwarzania opisano w
+widma. Przy braku danych SDR ramka znika i powraca po wznowieniu odbioru;
+nie przerywa to aktywnej rejestracji. Format akwizycji i ograniczenia odtwarzania opisano w
 `docs/SSB-Acquisition.md`.
 
 ## Tymczasowa diagnostyka SDR

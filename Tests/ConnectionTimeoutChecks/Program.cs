@@ -1962,6 +1962,11 @@ if (args.Contains("--ssb-acquisition-osd-only"))
     var cursorAvailable = OsdNativeChecks.GetCursorPos(out var originalCursor);
     var model = CreateIsolatedModel();
     model.SsbAcquisitionShowOsd = true;
+    using var reservation = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    model.SdrUdpPort = ((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
+    reservation.Close();
+    model.SdrDataTimeoutMilliseconds = 5000;
+    model.SdrSpectrumEnabled = true;
     var assembly = typeof(MainViewModel).Assembly;
     var serviceType = assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
     var mainWindowType = assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!;
@@ -1971,6 +1976,41 @@ if (args.Contains("--ssb-acquisition-osd-only"))
     var acqWindowField = serviceType.GetField("_ssbAcquisitionWindow", PrivateInstance)!;
     var acquisitionService = serviceType.GetField("_ssbAcquisition", PrivateInstance)!.GetValue(service)!;
     var mainWindowField = serviceType.GetField("_window", PrivateInstance)!;
+    var sdr = serviceType.GetField("_sdr", PrivateInstance)!.GetValue(service)!;
+    serviceType.GetField("_shortcutHoldActive", PrivateInstance)!.SetValue(service, true);
+    using var sender = new UdpClient();
+    var datagram = new byte[40 + 2048];
+    "FTXS"u8.CopyTo(datagram);
+    BinaryPrimitives.WriteUInt16LittleEndian(datagram.AsSpan(4), 1);
+    BinaryPrimitives.WriteUInt16LittleEndian(datagram.AsSpan(6), 1);
+    BinaryPrimitives.WriteUInt32LittleEndian(datagram.AsSpan(8), 42);
+    BinaryPrimitives.WriteUInt32LittleEndian(datagram.AsSpan(12), 7);
+    BinaryPrimitives.WriteUInt64LittleEndian(datagram.AsSpan(16), 123456);
+    BinaryPrimitives.WriteUInt64LittleEndian(datagram.AsSpan(24), 14_200_000);
+    BinaryPrimitives.WriteUInt32LittleEndian(datagram.AsSpan(32), 388888);
+    BinaryPrimitives.WriteUInt16LittleEndian(datagram.AsSpan(36), 16384);
+    BinaryPrimitives.WriteUInt16LittleEndian(datagram.AsSpan(38), 2048);
+    void PumpUntil(Func<bool> condition, string message, int timeoutMilliseconds = 2000)
+    {
+        if (!condition())
+        {
+            var elapsed = Stopwatch.StartNew();
+            var frame = new DispatcherFrame();
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(10) };
+            timer.Tick += (_, _) =>
+            {
+                if (!condition() && elapsed.ElapsedMilliseconds < timeoutMilliseconds)
+                    return;
+                timer.Stop();
+                frame.Continue = false;
+            };
+            timer.Start();
+            Dispatcher.UIThread.PushFrame(frame);
+        }
+        Assert(condition(), message);
+    }
+    void SendFrame() => sender.Send(datagram, datagram.Length,
+        new IPEndPoint(IPAddress.Loopback, model.SdrUdpPort));
     void ShowTuning(long sequence) => show.Invoke(service, new[]
     {
         CreateOsdContent(assembly.GetType("FTX1Control.ViewModels.MainViewModel")!,
@@ -1983,11 +2023,54 @@ if (args.Contains("--ssb-acquisition-osd-only"))
         ShowTuning(1);
         Dispatcher.UIThread.RunJobs();
         var mainWindow = (Window)mainWindowField.GetValue(service)!;
+        Assert(mainWindow.IsVisible && acqWindowField.GetValue(service) is null,
+            "The acquisition frame appeared before the first SDR data, during the alert grace period.");
+        PumpUntil(() => (bool)sdr.GetType().GetProperty("IsListening")!.GetValue(sdr)!,
+            "The SDR listener did not start.");
+        SendFrame();
+        PumpUntil(() => acqWindowField.GetValue(service) is Window window && window.IsVisible,
+            "The acquisition frame did not appear when SDR data arrived.");
         var acquisitionWindow = (Window)acqWindowField.GetValue(service)!;
         if (cursorAvailable && mainWindow.Screens.Primary is { } primaryScreen)
             OsdNativeChecks.SetCursorPos(primaryScreen.WorkingArea.X + 4, primaryScreen.WorkingArea.Y + 4);
         Assert(mainWindow.IsVisible && acquisitionWindow.IsVisible,
             "The acquisition frame did not appear with a visible tuning OSD.");
+
+        var statusType = assembly.GetType("FTX1Control.Services.SsbAcquisitionStatus")!;
+        var acquisitionStatusField = acquisitionService.GetType().GetField("_status", PrivateInstance)!;
+        var acquisitionStatus = acquisitionService.GetType().GetProperty("Status", PrivateInstance)!;
+        acquisitionStatusField.SetValue(acquisitionService, Enum.Parse(statusType, "Recording"));
+        var pixelScaleBeforeLoss = acquisitionWindow.RenderScaling;
+        var pointBeforeLoss = new PixelPoint(
+            acquisitionWindow.Position.X + (int)(acquisitionWindow.Width * pixelScaleBeforeLoss / 2),
+            acquisitionWindow.Position.Y + (int)(acquisitionWindow.Height * pixelScaleBeforeLoss / 2));
+        var isPointInRegion = mainWindowType.GetMethod("IsPointInInteractionRegion", PrivateInstance)!;
+        PumpUntil(() => !acquisitionWindow.IsVisible,
+            "The acquisition frame did not disappear when SDR data was lost.", 5000);
+        Assert(mainWindow.IsVisible && !(bool)isPointInRegion.Invoke(mainWindow, new object[] { pointBeforeLoss })!
+            && acquisitionStatus.GetValue(acquisitionService)?.ToString() == "Recording",
+            "SDR data loss retained the frame's interaction area or changed the recording session.");
+        serviceType.GetMethod("HideWindow", PrivateInstance)!.Invoke(service, null);
+        ShowTuning(2);
+        Dispatcher.UIThread.RunJobs();
+        Assert(mainWindow.IsVisible && !acquisitionWindow.IsVisible,
+            "Opening tuning OSD without SDR data displayed the acquisition frame.");
+        model.SdrSpectrumEnabled = false;
+        model.SdrSpectrumEnabled = true;
+        Dispatcher.UIThread.RunJobs();
+        Assert(!acquisitionWindow.IsVisible,
+            "Re-enabling SDR displayed the acquisition frame using an old frame.");
+        PumpUntil(() => (bool)sdr.GetType().GetProperty("IsListening")!.GetValue(sdr)!,
+            "The SDR listener did not restart.");
+        SendFrame();
+        PumpUntil(() => acquisitionWindow.IsVisible,
+            "The acquisition frame did not reappear after SDR data resumed.");
+        Assert(acquisitionStatus.GetValue(acquisitionService)?.ToString() == "Recording",
+            "Restoring SDR data changed the recording session.");
+        acquisitionStatusField.SetValue(acquisitionService, Enum.Parse(statusType, "Standby"));
+        serviceType.GetField("_shortcutHoldActive", PrivateInstance)!.SetValue(service, false);
+        serviceType.GetMethod("ExtendVisibility", PrivateInstance)!
+            .Invoke(service, new object[] { TimeSpan.FromSeconds(30) });
 
         acquisitionWindow.UpdateLayout();
         var buttonNames = new[] { "OkButton", "FalseButton", "MissedButton", "MarkButton", "RecButton" };
@@ -2062,7 +2145,6 @@ if (args.Contains("--ssb-acquisition-osd-only"))
         var pixelScale = acquisitionWindow.RenderScaling;
         var panelPoint = new PixelPoint(acquisitionWindow.Position.X + (int)(acquisitionWindow.Width * pixelScale / 2),
             acquisitionWindow.Position.Y + (int)(acquisitionWindow.Height * pixelScale / 2));
-        var isPointInRegion = mainWindowType.GetMethod("IsPointInInteractionRegion", PrivateInstance)!;
         Assert((bool)isPointInRegion.Invoke(mainWindow, new object[] { panelPoint })!,
             "The visible acquisition frame was not included in the shared cursor interaction area.");
         var interactionChanged = serviceType.GetMethod("OnTuningOsdInteractionRegionChanged", PrivateInstance)!;
@@ -2074,9 +2156,6 @@ if (args.Contains("--ssb-acquisition-osd-only"))
         Assert(!(bool)cursorPausedField.GetValue(service)!,
             "Leaving the acquisition frame did not resume the shared OSD auto-hide timer.");
 
-        var statusType = assembly.GetType("FTX1Control.Services.SsbAcquisitionStatus")!;
-        var acquisitionStatusField = acquisitionService.GetType().GetField("_status", PrivateInstance)!;
-        var acquisitionStatus = acquisitionService.GetType().GetProperty("Status", PrivateInstance)!;
         acquisitionStatusField.SetValue(acquisitionService, Enum.Parse(statusType, "Recording"));
         serviceType.GetMethod("HideWindow", PrivateInstance)!.Invoke(service, null);
         Assert(!mainWindow.IsVisible && !acquisitionWindow.IsVisible
@@ -2094,7 +2173,7 @@ if (args.Contains("--ssb-acquisition-osd-only"))
             && acquisitionStatus.GetValue(acquisitionService)?.ToString() == "Finalizing",
             "A delayed statistics callback reopened the acquisition frame after OSD hide.");
 
-        ShowTuning(2);
+        ShowTuning(3);
         Dispatcher.UIThread.RunJobs();
         Assert(((Window)acqWindowField.GetValue(service)!).IsVisible,
             "The acquisition frame did not return with a new tuning presentation.");
@@ -2105,19 +2184,19 @@ if (args.Contains("--ssb-acquisition-osd-only"))
         show.Invoke(service, new[]
         {
             CreateOsdContent(assembly.GetType("FTX1Control.ViewModels.MainViewModel")!,
-                "Głośność MAIN", "30", "%", 3)
+                "Głośność MAIN", "30", "%", 4)
         });
         Dispatcher.UIThread.RunJobs();
         Assert(!((Window)acqWindowField.GetValue(service)!).IsVisible,
             "Replacing tuning OSD with a functional frame left acquisition OSD visible.");
 
-        ShowTuning(4);
+        ShowTuning(5);
         Dispatcher.UIThread.RunJobs();
         serviceType.GetMethod("OnEscapePressed", PrivateInstance)!.Invoke(service, null);
         Dispatcher.UIThread.RunJobs();
         Assert(!mainWindow.IsVisible && !((Window)acqWindowField.GetValue(service)!).IsVisible,
             "Escape did not hide both tuning and acquisition OSD frames.");
-        ShowTuning(5);
+        ShowTuning(6);
         Dispatcher.UIThread.RunJobs();
         model.IsTransmitting = true;
         Dispatcher.UIThread.RunJobs();

@@ -91,6 +91,8 @@ research recorder. It saves original FFT frames, analysis logs, automatic
 events, operator annotations and session manifests in a user-selected folder.
 The optional acquisition OSD stays to the left of tuning OSD and does not
 replace the existing detection list or manual 15-second spectrum recorder.
+It is hidden when SDR data is unavailable and returns when reception resumes;
+this does not stop an active recording.
 The acquisition format and replay limitations are documented in
 `docs/SSB-Acquisition.md`.
 

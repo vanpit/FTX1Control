@@ -68,6 +68,7 @@ internal sealed class EncoderOsdService : IDisposable
     private string? _lastLoggedAudioStatus;
     private long _lastAudioStatusLogTimestamp;
     private long _lastSdrDiagnosticsTimestamp;
+    private long _sdrAvailabilityStartedTimestamp;
     private EncoderOsdWindow? _window;
     private SsbDetectionsOsdWindow? _ssbDetectionsWindow;
     private SsbAcquisitionOsdWindow? _ssbAcquisitionWindow;
@@ -125,6 +126,7 @@ internal sealed class EncoderOsdService : IDisposable
         _transmitPostTimer.Tick += OnTransmitPostTimerTick;
         UpdateSpectrumGain();
         UpdateAudioDevice();
+        _sdrAvailabilityStartedTimestamp = Stopwatch.GetTimestamp();
         UpdateSdrConfiguration();
         UpdateSdrDataAlert();
         _sdr.SetTransmitting(_model.IsTransmitting);
@@ -975,6 +977,10 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrViewWidthHz)
             or nameof(MainViewModel.SdrAbsoluteFrequencyScale))
         {
+            if (e.PropertyName is nameof(MainViewModel.SdrSpectrumEnabled)
+                or nameof(MainViewModel.SdrListenAddress)
+                or nameof(MainViewModel.SdrUdpPort))
+                _sdrAvailabilityStartedTimestamp = Stopwatch.GetTimestamp();
             UpdateSdrConfiguration();
             UpdateSdrDataAlert();
             EnqueueRfPresentation();
@@ -1432,11 +1438,13 @@ internal sealed class EncoderOsdService : IDisposable
         if (!_model.SdrSpectrumEnabled)
         {
             _model.SetSdrDataAlert(false);
+            SyncSsbAcquisitionWindowVisibility();
             return;
         }
 
         var remaining = SdrDataAlertTimeout - _sdr.GetTimeWithoutValidData();
         _model.SetSdrDataAlert(remaining <= TimeSpan.Zero);
+        SyncSsbAcquisitionWindowVisibility();
         if (remaining > TimeSpan.Zero)
         {
             _sdrDataAlertTimer.Interval = remaining;
@@ -1567,6 +1575,8 @@ internal sealed class EncoderOsdService : IDisposable
             }
         }
         UpdateRfPresentation();
+        if (ShouldShowSsbAcquisitionWindow() != (_ssbAcquisitionWindow?.IsVisible == true))
+            SyncSsbAcquisitionWindowVisibility();
     }
 
     private void UpdateRfPresentation()
@@ -1672,7 +1682,11 @@ internal sealed class EncoderOsdService : IDisposable
         && _window?.IsVisible == true
         && _lastContent?.IsTuning == true
         && _lastTuningContent is not null
-        && !_transmitFrameVisible;
+        && !_transmitFrameVisible
+        && _model.SdrSpectrumEnabled
+        && !_model.SdrDataAlertActive
+        && _sdr.TryGetCurrentPresentation(out _, out _, out var receivedTimestamp)
+        && receivedTimestamp >= _sdrAvailabilityStartedTimestamp;
 
     private void SyncSsbAcquisitionWindowVisibility()
     {
