@@ -16,12 +16,27 @@ internal sealed class OsdWaterfallHistory
     private long _origin;
     private long _slot;
     private uint? _stream;
+    private bool _normalized;
+    private long _rateWindowStart;
+    private long _lastLineTimestamp;
+    private int _rateLines;
+    private double _recentLineRate;
+
+    internal double RecentLinesPerSecond
+    {
+        get
+        {
+            lock (_gate)
+                return _lastLineTimestamp != 0 && Stopwatch.GetElapsedTime(_lastLineTimestamp).TotalSeconds <= 2
+                    ? _recentLineRate : 0;
+        }
+    }
 
     internal OsdWaterfallHistory(int linesPerSecond) => SetSpeed(linesPerSecond);
 
     internal void SetSpeed(int linesPerSecond)
     {
-        if (linesPerSecond is < 1 or > 40)
+        if (linesPerSecond is < 1 or > 60)
             throw new ArgumentOutOfRangeException(nameof(linesPerSecond));
         lock (_gate)
         {
@@ -33,31 +48,45 @@ internal sealed class OsdWaterfallHistory
         }
     }
 
-    internal void Add(FtxSpectrumFrame frame, long timestamp)
+    internal void Add(FtxSpectrumFrame frame, long timestamp) => AddNormalized(frame, timestamp, null);
+
+    internal void AddNormalized(FtxSpectrumFrame frame, long timestamp, byte[]? intensities)
     {
         if (!frame.FrequencyTrusted)
             return;
         lock (_gate)
         {
-            if (_stream is uint stream && stream != frame.StreamId)
+            if (_stream is uint stream
+                && (stream != frame.StreamId || _normalized != (intensities is not null)))
             {
                 _lines.Clear();
                 _pending.Clear();
                 _origin = 0;
             }
             _stream = frame.StreamId;
+            _normalized = intensities is not null;
             if (_origin == 0)
             {
                 _origin = timestamp;
                 _slot = 0;
+                RecordLine(timestamp);
             }
             var slot = (long)((timestamp - _origin) / (double)Stopwatch.Frequency * _linesPerSecond);
             if (slot != _slot)
             {
                 CommitPending();
                 _slot = slot;
+                RecordLine(timestamp);
             }
-            var incoming = new PanoramaSpectrumFrame(frame.LowerEdgeHz, frame.BinSpacingHz, frame.SpectrumData);
+
+            var data = frame.SpectrumData;
+            if (intensities is not null)
+            {
+                data = new byte[frame.SpectrumData.Length];
+                for (var i = 0; i < data.Length; i++)
+                    data[i] = intensities[frame.SpectrumData[i]];
+            }
+            var incoming = new PanoramaSpectrumFrame(frame.LowerEdgeHz, frame.BinSpacingHz, data);
             for (var index = 0; index < _pending.Count; index++)
             {
                 var existing = _pending[index];
@@ -68,7 +97,9 @@ internal sealed class OsdWaterfallHistory
                     existing.SpectrumData[bin] = Math.Max(existing.SpectrumData[bin], incoming.SpectrumData[bin]);
                 return;
             }
-            _pending.Add(incoming with { SpectrumData = (byte[])incoming.SpectrumData.Clone() });
+            _pending.Add(intensities is null
+                ? incoming with { SpectrumData = (byte[])incoming.SpectrumData.Clone() }
+                : incoming);
         }
     }
 
@@ -85,6 +116,24 @@ internal sealed class OsdWaterfallHistory
                 result.Add(new OsdWaterfallLine(frames));
             }
             return result;
+        }
+    }
+
+    private void RecordLine(long timestamp)
+    {
+        _lastLineTimestamp = timestamp;
+        if (_rateWindowStart == 0)
+        {
+            _rateWindowStart = timestamp;
+        }
+        else
+            _rateLines++;
+        var seconds = (timestamp - _rateWindowStart) / (double)Stopwatch.Frequency;
+        if (seconds >= 1)
+        {
+            _recentLineRate = _rateLines / seconds;
+            _rateLines = 0;
+            _rateWindowStart = timestamp;
         }
     }
 

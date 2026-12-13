@@ -379,7 +379,7 @@ internal sealed class SdrWaterfallPresenter
             FpgaWaterfallProtocol.FormatFrequencyLabel(range.HighHz));
 
     internal static void Resample(FtxSpectrumFrame frame, SdrWaterfallRange range,
-        SdrWaterfallLevels levels, Span<byte> output)
+        SdrWaterfallLevels levels, Span<byte> output, byte[]? intensitySnapshot = null)
     {
         if (output.Length != FpgaWaterfallProtocol.SampleCount)
             throw new ArgumentException("Waterfall output must contain exactly 1152 samples.", nameof(output));
@@ -401,8 +401,23 @@ internal sealed class SdrWaterfallPresenter
                 var start = Math.Clamp((int)Math.Floor((frequency0 - sourceLowHz) / binWidthHz), 0, data.Length - 1);
                 var end = Math.Clamp((int)Math.Ceiling((frequency1 - sourceLowHz) / binWidthHz), start + 1, data.Length);
                 byte maximum = data[start];
+                long sum = intensitySnapshot is null ? 0 : intensitySnapshot[data[start]];
+                var normalizedMaximum = intensitySnapshot is null ? (byte)0 : intensitySnapshot[data[start]];
                 for (var bin = start + 1; bin < end; bin++)
+                {
                     maximum = Math.Max(maximum, data[bin]);
+                    if (intensitySnapshot is not null)
+                    {
+                        var normalized = intensitySnapshot[data[bin]];
+                        sum += normalized;
+                        normalizedMaximum = Math.Max(normalizedMaximum, normalized);
+                    }
+                }
+                if (intensitySnapshot is not null)
+                {
+                    output[x] = SdrWaterfallLevels.NoisePreservingIntensity(sum, end - start, normalizedMaximum);
+                    continue;
+                }
                 intensity = maximum;
             }
             else
@@ -411,10 +426,17 @@ internal sealed class SdrWaterfallPresenter
                 var lower = Math.Clamp((int)Math.Floor(position), 0, data.Length - 1);
                 var upper = Math.Min(lower + 1, data.Length - 1);
                 var fraction = Math.Clamp(position - lower, 0d, 1d);
+                if (intensitySnapshot is not null)
+                {
+                    var normalized = intensitySnapshot[data[lower]]
+                        + (intensitySnapshot[data[upper]] - intensitySnapshot[data[lower]]) * fraction;
+                    output[x] = (byte)Math.Clamp((int)Math.Round(normalized, MidpointRounding.AwayFromZero), 0, 255);
+                    continue;
+                }
                 intensity = data[lower] + (data[upper] - data[lower]) * fraction;
             }
-            output[x] = levels.NormalizeIntensity((byte)Math.Clamp(
-                (int)Math.Round(intensity, MidpointRounding.AwayFromZero), 0, 255));
+            var value = (byte)Math.Clamp((int)Math.Round(intensity, MidpointRounding.AwayFromZero), 0, 255);
+            output[x] = intensitySnapshot is null ? levels.NormalizeIntensity(value) : intensitySnapshot[value];
         }
     }
 }

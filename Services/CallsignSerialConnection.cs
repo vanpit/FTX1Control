@@ -48,7 +48,7 @@ internal sealed class CallsignSerialConnection : IDisposable
     private static int _waterfallRangeIdSequence = unchecked((int)Environment.TickCount);
 
     private readonly record struct PendingSpectrumFrame(float[] Samples, int SampleRate, long Timestamp, int ConfigurationVersion);
-    private readonly record struct PendingWaterfallFrame(FtxSpectrumFrame Frame, long Timestamp);
+    private readonly record struct PendingWaterfallFrame(FtxSpectrumFrame Frame, long Timestamp, byte[]? IntensitySnapshot);
 
     public event Action<string>? ErrorChanged;
     public event Action<bool>? ConnectionStateChanged;
@@ -129,7 +129,7 @@ internal sealed class CallsignSerialConnection : IDisposable
     }
 
     public void SubmitWaterfallFrame(FtxSpectrumFrame? frame, SdrWaterfallLevels levels,
-        long receivedTimestamp = 0)
+        long receivedTimestamp = 0, byte[]? intensitySnapshot = null)
     {
         if (frame is not { FrequencyTrusted: true } current || current.SpectrumData.Length == 0)
             return;
@@ -145,7 +145,8 @@ internal sealed class CallsignSerialConnection : IDisposable
             if (_pendingWaterfallFrame is not null)
                 Interlocked.Increment(ref _skippedWaterfallFrameCount);
             _pendingWaterfallFrame = new PendingWaterfallFrame(
-                current, receivedTimestamp == 0 ? Stopwatch.GetTimestamp() : receivedTimestamp);
+                current, receivedTimestamp == 0 ? Stopwatch.GetTimestamp() : receivedTimestamp,
+                levels.IsSdrConnect ? intensitySnapshot ?? levels.GetIntensitySnapshot() : null);
             _changed.Set();
         }
     }
@@ -1154,7 +1155,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                         if (currentWaterfallFrame)
                         {
                             SdrWaterfallPresenter.Resample(lineToSend.Frame, lineRange,
-                                waterfallLevels, waterfallSamples);
+                                waterfallLevels, waterfallSamples, lineToSend.IntensitySnapshot);
                             var packet = FpgaWaterfallProtocol.CreateLineFrame(
                                 waterfallSequence, waterfallLineRangeId, waterfallSamples);
                             port.Write(packet, 0, packet.Length);

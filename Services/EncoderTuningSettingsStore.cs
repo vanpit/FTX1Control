@@ -77,7 +77,11 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     EncoderModifiers CancelFramesShortcut = EncoderModifiers.None,
     bool HamBandPanoramaEnabled = false,
     int BandPanoramaWaterfallSpeed = 20,
-    int TuningOverlayWaterfallSpeed = 40);
+    int TuningOverlayWaterfallSpeed = 40)
+{
+    public bool BandSelectionOsdVisible { get; init; } = true;
+    public Dictionary<string, int>? BandLastFrequencies { get; init; }
+}
 
 internal sealed class EncoderTuningSettingsStore
 {

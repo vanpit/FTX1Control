@@ -60,6 +60,160 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+if (args.Contains("--sdrconnect-ui-hardware"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    using var connection = new CancellationTokenSource();
+    var type = typeof(MainViewModel);
+    type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
+    var state = type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
+    state.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!
+        .Invoke(state, new object?[] { connection, false, 0, 7_100_000, 7_100_000, '1', '1' });
+    state.GetType().GetMethod("ConfirmSplitForConnection", PrivateInstance)!.Invoke(state, new object[] { connection, false });
+    state.GetType().GetProperty("TransmitVfo", PrivateInstance)!.SetValue(state, 0);
+    type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+    type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '1');
+    model.IsConnected = true;
+    model.HamBandPanoramaEnabled = true;
+    model.BandSelectionOsdVisible = true;
+    model.SdrSsbDetectionEnabled = true;
+    model.SdrConnectEnabled = true;
+    model.SdrConnectFftSizeIndex = 0;
+    model.SdrDataTimeoutMilliseconds = 5000;
+    var serviceType = type.Assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+    var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+    Assert(model.ActiveSdrBand == "40 m", "The active receive band was not initialized.");
+    serviceType.GetField("_shortcutHoldActive", PrivateInstance)!.SetValue(service, true);
+    serviceType.GetMethod("Show", PrivateInstance)!.Invoke(service, new[]
+    {
+        CreateOsdContent(type, "Strojenie", "7.100 000", "MHz", 1,
+            isTuning: true, frequencyHz: 7_100_000, modeCode: '1')
+    });
+    var watch = Stopwatch.StartNew();
+    var dispatcher = new DispatcherFrame();
+    var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(50) };
+    var ready = false;
+    var testedFftSizes = 0;
+    var fftSizes = new[] { 8192, 16384, 32768 };
+    long analysesAtReady = 0;
+    var detector = serviceType.GetField("_ssbDetector", PrivateInstance)!.GetValue(service)!;
+    var analysesField = detector.GetType().GetField("_baseAnalyses", PrivateInstance)!;
+    timer.Tick += (_, _) =>
+    {
+        var panorama = (Window?)serviceType.GetField("_panoramaWindow", PrivateInstance)!.GetValue(service);
+        var rfVisible = (bool)serviceType.GetField("_rfSpectrumVisible", PrivateInstance)!.GetValue(service)!;
+        var panoramaControl = panorama?.GetType().GetField("_panorama", PrivateInstance)!.GetValue(panorama);
+        var panoramaFrame = panoramaControl?.GetType().GetField("_frame", PrivateInstance)!.GetValue(panoramaControl);
+        var panoramaFrequency = panoramaControl?.GetType().GetField("_frequency", PrivateInstance)!.GetValue(panoramaControl);
+        var bands = (Window?)serviceType.GetField("_bandSelectionWindow", PrivateInstance)!.GetValue(service);
+        var spectrumSource = serviceType.GetField("_sdrConnect", PrivateInstance)!.GetValue(service)!;
+        var bins = (int)spectrumSource.GetType().GetProperty("BinCount")!.GetValue(spectrumSource)!;
+        if (testedFftSizes < fftSizes.Length && bins == fftSizes[testedFftSizes])
+        {
+            Console.WriteLine($"UI_HARDWARE_FFT size={bins}");
+            testedFftSizes++;
+            if (testedFftSizes < fftSizes.Length)
+                model.SdrConnectFftSizeIndex = testedFftSizes;
+        }
+        if (!ready && panorama?.IsVisible == true && rfVisible && panoramaFrame is not null
+            && panoramaFrequency is long frequency && frequency == 7_100_000 && bands?.IsVisible == true
+            && testedFftSizes == fftSizes.Length && bins == 32768)
+        {
+            ready = true;
+            analysesAtReady = (long)analysesField.GetValue(detector)!;
+            Console.WriteLine("READY_HARDWARE_WATERFALLS simulated_radio=7100000 SDR=RSPdx-R2 bins=32768");
+            Console.Out.Flush();
+            model.SdrConnectPanoramaWaterfallSpeed = 60;
+            model.SdrConnectTuningWaterfallSpeed = 60;
+            model.SdrConnectFftFramesPerSecond = 60;
+            watch.Restart();
+        }
+        if ((ready && watch.Elapsed > TimeSpan.FromSeconds(20))
+            || (!ready && watch.Elapsed > TimeSpan.FromSeconds(35)))
+        {
+            timer.Stop();
+            dispatcher.Continue = false;
+        }
+    };
+    timer.Start();
+    Dispatcher.UIThread.PushFrame(dispatcher);
+    var analysesAfter = (long)analysesField.GetValue(detector)!;
+    var serial = type.GetField("_callsignSerial", PrivateInstance)!.GetValue(model)!;
+    var pending = serial.GetType().GetField("_pendingWaterfallFrame", PrivateInstance)!.GetValue(serial);
+    var forwarded = pending?.GetType().GetProperty("Frame")!.GetValue(pending);
+    var forwardedBins = forwarded is null ? 0
+        : (ushort)forwarded.GetType().GetProperty("FftSize")!.GetValue(forwarded)!;
+    Console.WriteLine($"UI_HARDWARE_STATUS {model.SdrConnectStatus}");
+    if (!ready)
+    {
+        var spectrum = serviceType.GetField("_sdr", PrivateInstance)!.GetValue(service)!;
+        var source = serviceType.GetField("_sdrConnect", PrivateInstance)!.GetValue(service)!;
+        Console.WriteLine($"UI diagnostic: modelConnected={model.IsConnected}; sourceEnabled={model.SdrConnectEnabled}; "
+            + $"receive={type.GetMethod("GetReceiveFrequencyHz", PrivateInstance)!.Invoke(model, null)}; "
+            + $"status={model.SdrConnectStatus}; lastFrame={spectrum.GetType().GetProperty("LastValidFrame")!.GetValue(spectrum)}; "
+            + $"frames={source.GetType().GetProperty("FrameCount")!.GetValue(source)}; "
+            + $"window={serviceType.GetField("_window", PrivateInstance)!.GetValue(service)}; "
+            + $"rfVisible={serviceType.GetField("_rfSpectrumVisible", PrivateInstance)!.GetValue(service)}; "
+            + $"panorama={serviceType.GetField("_panoramaWindow", PrivateInstance)!.GetValue(service)}");
+    }
+    ((IDisposable)service).Dispose();
+    model.Dispose();
+    Assert(ready, "Both waterfall windows were not shown with live SDRconnect data.");
+    Assert(analysesAfter > analysesAtReady, "SSB worker did not analyze live high-resolution SDR frames.");
+    Assert(forwardedBins == 32768, "Live SDRconnect FFT did not reach the FPGA serial queue.");
+    Console.WriteLine($"Live SSB worker analyses after high-resolution data: {analysesAfter - analysesAtReady}.");
+    Console.WriteLine($"Live SDRconnect frame forwarded to FPGA serial queue: {forwardedBins} bins.");
+    Console.WriteLine("Live SDRconnect waterfall presentation check passed.");
+    return;
+}
+
+if (args.Contains("--sdrconnect-ui-fft-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var view = new SdrSettingsView { DataContext = model };
+    var window = new Window { Content = view, Width = 900, Height = 700 };
+    window.Show();
+    Dispatcher.UIThread.RunJobs();
+    var selector = view.FindControl<ComboBox>("SdrConnectFftSizeInput")!;
+    Assert(selector.SelectedIndex == 2 && model.SdrConnectFftSize == 32768,
+        "Default SDRconnect FFT size was not selected.");
+    foreach (var (index, size) in new[] { (0, 8192), (1, 16384), (2, 32768) })
+    {
+        selector.SelectedIndex = index;
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.SdrConnectFftSize == size, $"FFT selector did not choose {size}.");
+    }
+    var rateSelector = view.FindControl<ComboBox>("SdrConnectFftRateInput")!;
+    Assert(rateSelector.SelectedIndex == 4 && model.SdrConnectFftFramesPerSecond == 50,
+        "Default SDRconnect FFT rate was not selected.");
+    foreach (var (index, rate) in new[] { (0, 15), (1, 25), (2, 30), (3, 40), (4, 50), (5, 60) })
+    {
+        rateSelector.SelectedIndex = index;
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.SdrConnectFftFramesPerSecond == rate && model.SdrConnectFftSize == 32768,
+            $"FFT rate selector did not independently choose {rate}.");
+    }
+    view.FindControl<CheckBox>("SdrConnectAutoCalibrationInput")!.IsChecked = false;
+    view.FindControl<NumericUpDown>("SdrConnectBrightnessInput")!.Value = 7;
+    view.FindControl<NumericUpDown>("SdrConnectRangeInput")!.Value = 45;
+    view.FindControl<NumericUpDown>("SdrConnectGammaInput")!.Value = 1.5m;
+    Dispatcher.UIThread.RunJobs();
+    Assert(!model.SdrConnectAutoCalibration && model.SdrConnectBrightnessDb == 7
+        && model.SdrConnectDynamicRangeDb == 45 && model.SdrConnectGamma == 1.5,
+        "SDRconnect waterfall controls did not update settings.");
+    view.FindControl<Button>("SdrConnectWaterfallResetButton")!.Command!.Execute(null);
+    Dispatcher.UIThread.RunJobs();
+    Assert(model.SdrConnectAutoCalibration && model.SdrConnectBrightnessDb == 0
+        && model.SdrConnectDynamicRangeDb == 60 && model.SdrConnectGamma == 1,
+        "SDRconnect waterfall defaults were not restored.");
+    window.Close();
+    model.Dispose();
+    Console.WriteLine("SDRconnect FFT size selector bindings passed.");
+    return;
+}
+
 if (args.Contains("--osd-waterfall-speed-only"))
 {
     var assembly = typeof(MainViewModel).Assembly;
@@ -78,7 +232,19 @@ if (args.Contains("--osd-waterfall-speed-only"))
     var fast = NewHistory(40);
     var slow = NewHistory(10);
     var verySlow = NewHistory(1);
+    var sixty = NewHistory(60);
     var origin = Stopwatch.Frequency;
+    var calibrated = NewHistory(40);
+    var normalizedAdd = historyType.GetMethod("AddNormalized", PrivateInstance)!;
+    var firstMap = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+    var secondMap = Enumerable.Range(0, 256).Select(i => (byte)(255 - i)).ToArray();
+    normalizedAdd.Invoke(calibrated, new object?[] { Frame(0), origin, firstMap });
+    normalizedAdd.Invoke(calibrated, new object?[] { Frame(1), origin + Stopwatch.Frequency, secondMap });
+    var frozenFrames = (IList)Rows(calibrated)[0]!.GetType().GetProperty("Frames")!.GetValue(Rows(calibrated)[0])!;
+    var frozenData = (byte[])frozenFrames[0]!.GetType().GetProperty("SpectrumData")!.GetValue(frozenFrames[0])!;
+    Assert(frozenData[0] == 10, "A later calibration changed a historical waterfall line.");
+    add.Invoke(calibrated, new[] { Frame(2), (object)(origin + 2 * Stopwatch.Frequency) });
+    Assert(Rows(calibrated).Count == 1, "Switching SDR sources mixed normalized and raw history.");
     for (var i = 0; i < 25; i++)
     {
         var frame = Frame(i);
@@ -87,6 +253,12 @@ if (args.Contains("--osd-waterfall-speed-only"))
         add.Invoke(slow, new[] { frame, (object)timestamp });
         add.Invoke(verySlow, new[] { frame, (object)timestamp });
     }
+    for (var i = 0; i < 120; i++)
+        normalizedAdd.Invoke(sixty, new object?[]
+        {
+            Frame(i), origin + (long)Math.Ceiling(i * (double)Stopwatch.Frequency / 120), firstMap
+        });
+    Assert(Rows(sixty).Count == 60, "SDRconnect waterfall did not support 60 distinct lines per second.");
     Assert(Rows(fast).Count == 25 && Rows(slow).Count == 10 && Rows(verySlow).Count == 1,
         "Waterfall rate did not track the input and independent configured rates.");
     var firstLine = Rows(slow)[1]!;
@@ -114,6 +286,41 @@ if (args.Contains("--osd-waterfall-speed-only"))
         .Invoke(null, new object[] { rasterRows, range, 5, 1, palette })!;
     Assert(pixels[4] == 230 && pixels[8] == 240,
         "Waterfall aggregation shifted signals when the SDR center changed.");
+    var noiseHistory = NewHistory(40);
+    var noiseData = Enumerable.Range(0, 1024).Select(i => (byte)(90 + (i * 37 % 21) - 10)).ToArray();
+    noiseData[510] = 220;
+    var noiseFrame = Activator.CreateInstance(frameType, new object[]
+    {
+        (ushort)1, (ushort)1, (uint)1, (uint)2, (ulong)0, (ulong)14_075_000, (uint)1024,
+        (ushort)1024, noiseData, true
+    })!;
+    normalizedAdd.Invoke(noiseHistory, new object?[] { noiseFrame, origin, firstMap });
+    var noiseRows = Array.CreateInstance(linesType, 1);
+    noiseRows.SetValue(Rows(noiseHistory)[0], 0);
+    var raster = assembly.GetType("FTX1Control.Services.HamBandPanorama")!
+        .GetMethod("SdrConnectWaterfallPixels", PrivateStatic)!;
+    byte[] Raster(int width) => (byte[])raster.Invoke(null, new object?[]
+    {
+        noiseRows, Activator.CreateInstance(rangeType, new object[] { 14_074_487.5d, 14_075_511.5d, "20 m" })!,
+        width, 1, palette, null
+    })!;
+    var narrow = Raster(1024);
+    var broad = Raster(16);
+    var narrowNoise = Enumerable.Range(0, 1024).Where(i => i != 510).Average(i => narrow[4 * i]);
+    var broadNoise = Enumerable.Range(0, 16).Where(i => i != 7).Average(i => broad[4 * i]);
+    Assert(Math.Abs(narrowNoise - broadNoise) < 3,
+        "Reducing SDRconnect waterfall resolution changed noise brightness.");
+    Assert(broad[7 * 4] == 220, "Reducing resolution lost a narrow strong signal.");
+    Assert(narrow[4 * 100] == noiseData[100], "Identical calibrated intensity mapped to a different color.");
+    var cacheType = assembly.GetType("FTX1Control.Services.SdrConnectWaterfallRasterCache")!;
+    var cache = Activator.CreateInstance(cacheType)!;
+    var renderCache = cacheType.GetMethod("Render", PrivateInstance)!;
+    var noiseRange = Activator.CreateInstance(rangeType, new object[] { 14_074_487.5d, 14_075_511.5d, "20 m" })!;
+    var cached = (byte[])renderCache.Invoke(cache, new object[] { noiseRows, noiseRange, 16, 1, palette })!;
+    Assert(cached.SequenceEqual(broad), "Cached SDRconnect raster differs from uncached rendering.");
+    var cachedAgain = (byte[])renderCache.Invoke(cache, new object[] { noiseRows, noiseRange, 16, 1, palette })!;
+    Assert(ReferenceEquals(cached, cachedAgain) && cachedAgain.SequenceEqual(broad),
+        "Repeated waterfall rendering did not reuse the raster safely.");
     Console.WriteLine("Independent waterfall speed, peak aggregation and history checks passed.");
     return;
 }

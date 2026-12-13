@@ -41,6 +41,10 @@
     <Compile Include="..\..\Services\FpgaWaterfallProtocol.cs" Link="FpgaWaterfallProtocol.cs" />
     <Compile Include="..\..\Services\HdmiStatusPanelProtocol.cs" Link="HdmiStatusPanelProtocol.cs" />
     <Compile Include="..\..\Services\FtxSpectrumProtocol.cs" Link="FtxSpectrumProtocol.cs" />
+    <Compile Include="..\..\Services\SdrConnectSpectrumSource.cs" Link="SdrConnectSpectrumSource.cs" />
+    <Compile Include="..\..\Services\SdrConnectIqSpectrum.cs" Link="SdrConnectIqSpectrum.cs" />
+    <Compile Include="..\..\Services\SdrConnectBandPlan.cs" Link="SdrConnectBandPlan.cs" />
+    <Compile Include="..\..\Services\ComplexFft.cs" Link="ComplexFft.cs" />
     <Compile Include="..\..\Services\RfPassbandColorScheme.cs" Link="RfPassbandColorScheme.cs" />
     <Compile Include="..\..\Services\SdrTimingDiagnostics.cs" Link="SdrTimingDiagnostics.cs" />
     <Compile Include="..\..\Services\SdrWaterfallLevels.cs" Link="SdrWaterfallLevels.cs" />

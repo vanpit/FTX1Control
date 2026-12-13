@@ -270,6 +270,90 @@ public partial class MainViewModel : ViewModelBase
     private bool _sdrSpectrumEnabled;
 
     [ObservableProperty]
+    private bool _sdrConnectEnabled;
+
+    public bool IsAnySdrEnabled => SdrSpectrumEnabled || SdrConnectEnabled;
+
+    [ObservableProperty]
+    private string _sdrConnectExecutablePath = @"C:\Program Files\SDRplay\SDRconnect\SDRconnect_headless.exe";
+
+    [ObservableProperty]
+    private string _sdrConnectHost = "127.0.0.1";
+
+    [ObservableProperty]
+    private int _sdrConnectPort = 5454;
+
+    [ObservableProperty]
+    private bool _sdrConnectAutoStart = true;
+
+    [ObservableProperty]
+    private bool _sdrConnectStopOnExit = true;
+
+    [ObservableProperty]
+    private bool _sdrConnectAutoReconnect = true;
+
+    [ObservableProperty]
+    private int _sdrConnectFftSize = SdrConnectIqSpectrum.DefaultFftSize;
+
+    [ObservableProperty]
+    private int _sdrConnectFftFramesPerSecond = SdrConnectIqSpectrum.DefaultFramesPerSecond;
+
+    public int SdrConnectFftFramesPerSecondIndex
+    {
+        get => SdrConnectFftFramesPerSecond switch { 15 => 0, 25 => 1, 30 => 2, 40 => 3, 50 => 4, 60 => 5, _ => 4 };
+        set
+        {
+            if (value is >= 0 and <= 5)
+                SdrConnectFftFramesPerSecond = value switch { 0 => 15, 1 => 25, 2 => 30, 3 => 40, 4 => 50, _ => 60 };
+        }
+    }
+
+    [ObservableProperty]
+    private bool _sdrConnectAutoCalibration = true;
+    [ObservableProperty]
+    private double _sdrConnectBrightnessDb;
+    [ObservableProperty]
+    private int _sdrConnectDynamicRangeDb = 60;
+    [ObservableProperty]
+    private double _sdrConnectGamma = 1;
+    [ObservableProperty]
+    private int _sdrConnectPanoramaWaterfallSpeed = 20;
+    [ObservableProperty]
+    private int _sdrConnectTuningWaterfallSpeed = 40;
+
+    [RelayCommand]
+    private void ResetSdrConnectWaterfall()
+    {
+        SdrConnectAutoCalibration = true;
+        SdrConnectBrightnessDb = 0;
+        SdrConnectDynamicRangeDb = 60;
+        SdrConnectGamma = 1;
+        SdrConnectPanoramaWaterfallSpeed = 20;
+        SdrConnectTuningWaterfallSpeed = 40;
+    }
+
+    public int SdrConnectFftSizeIndex
+    {
+        get => SdrConnectFftSize switch { 8192 => 0, 16384 => 1, _ => 2 };
+        set
+        {
+            if (value is >= 0 and <= 2)
+                SdrConnectFftSize = value switch { 0 => 8192, 1 => 16384, _ => 32768 };
+        }
+    }
+
+    [ObservableProperty]
+    private string _sdrConnectStatus = "Nieaktywne";
+
+    [ObservableProperty]
+    private string _activeSdrBand = "";
+
+    [ObservableProperty]
+    private bool _bandSelectionOsdVisible = true;
+    private readonly Dictionary<string, int> _bandLastFrequencies = new();
+    private string? _lastObservedBand;
+
+    [ObservableProperty]
     private string _sdrListenAddress = "127.0.0.1";
 
     [ObservableProperty]
@@ -2003,6 +2087,11 @@ public partial class MainViewModel : ViewModelBase
             _disableEncoderTuningForDataU = _encoderTuningSettings.DisableEncoderTuningForDataU;
             _encoderOsdEnabled = _encoderTuningSettings.EncoderOsdEnabled;
             _hamBandPanoramaEnabled = _encoderTuningSettings.HamBandPanoramaEnabled;
+            _bandSelectionOsdVisible = _encoderTuningSettings.BandSelectionOsdVisible;
+            if (_encoderTuningSettings.BandLastFrequencies is { } savedBandFrequencies)
+                foreach (var item in savedBandFrequencies)
+                    if (SdrConnectBandPlan.Find(item.Value) is { } band && band.Name == item.Key)
+                        _bandLastFrequencies[item.Key] = item.Value;
             _tuningSpectrumEnabled = _encoderTuningSettings.TuningSpectrumEnabled;
             _ssbDetectionListEnabled = _encoderTuningSettings.SsbDetectionListEnabled;
             _ssbDetectionOsdSortOrderIndex = (int)_encoderTuningSettings.SsbDetectionOsdSortOrder;
@@ -2041,6 +2130,21 @@ public partial class MainViewModel : ViewModelBase
             _sdrDataTimeoutMilliseconds = _sdrSpectrumSettings.DataTimeoutMilliseconds;
             _sdrViewWidthHz = _sdrSpectrumSettings.ViewWidthHz;
             _sdrAbsoluteFrequencyScale = _sdrSpectrumSettings.AbsoluteFrequencyScale;
+            _sdrConnectEnabled = _sdrSpectrumSettings.ActiveSource == SdrDataSource.SdrConnect;
+            _sdrConnectExecutablePath = _sdrSpectrumSettings.SdrConnect.ExecutablePath;
+            _sdrConnectHost = _sdrSpectrumSettings.SdrConnect.Host;
+            _sdrConnectPort = _sdrSpectrumSettings.SdrConnect.Port;
+            _sdrConnectAutoStart = _sdrSpectrumSettings.SdrConnect.AutoStart;
+            _sdrConnectStopOnExit = _sdrSpectrumSettings.SdrConnect.StopOnExit;
+            _sdrConnectAutoReconnect = _sdrSpectrumSettings.SdrConnect.AutoReconnect;
+            _sdrConnectFftSize = _sdrSpectrumSettings.SdrConnect.FftSize;
+            _sdrConnectFftFramesPerSecond = _sdrSpectrumSettings.SdrConnect.FftFramesPerSecond;
+            _sdrConnectAutoCalibration = _sdrSpectrumSettings.SdrConnectWaterfall.Automatic;
+            _sdrConnectBrightnessDb = _sdrSpectrumSettings.SdrConnectWaterfall.BrightnessDb;
+            _sdrConnectDynamicRangeDb = _sdrSpectrumSettings.SdrConnectWaterfall.DynamicRangeDb;
+            _sdrConnectGamma = _sdrSpectrumSettings.SdrConnectWaterfall.Gamma;
+            _sdrConnectPanoramaWaterfallSpeed = _sdrSpectrumSettings.SdrConnectWaterfall.PanoramaLinesPerSecond;
+            _sdrConnectTuningWaterfallSpeed = _sdrSpectrumSettings.SdrConnectWaterfall.TuningLinesPerSecond;
             _sdrSsbDetectionEnabled = _sdrSpectrumSettings.SsbDetectionEnabled;
             _sdrSsbAdjacentEmissionDetectionEnabled = _sdrSpectrumSettings.SsbAdjacentEmissionDetectionEnabled;
             _sdrSsbContinuousNarrowbandRejection = _sdrSpectrumSettings.SsbContinuousNarrowbandRejection;
@@ -2467,6 +2571,13 @@ public partial class MainViewModel : ViewModelBase
         SaveTuningSpectrumSettings(settings);
     }
 
+    partial void OnBandSelectionOsdVisibleChanged(bool value)
+    {
+        var settings = _encoderTuningSettings with { BandSelectionOsdVisible = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
     partial void OnSsbDetectionListEnabledChanged(bool value)
     {
         var settings = _encoderTuningSettings with { SsbDetectionListEnabled = value };
@@ -2633,7 +2744,50 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    partial void OnSdrSpectrumEnabledChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSpectrumEnabledChanged(bool value)
+    {
+        if (value)
+            SdrConnectEnabled = false;
+        OnPropertyChanged(nameof(IsAnySdrEnabled));
+        SaveSdrSpectrumSettings();
+    }
+    partial void OnSdrConnectEnabledChanged(bool value)
+    {
+        if (value)
+            SdrSpectrumEnabled = false;
+        OnPropertyChanged(nameof(IsAnySdrEnabled));
+        SaveSdrSpectrumSettings();
+    }
+    partial void OnSdrConnectExecutablePathChanged(string value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectHostChanged(string value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectPortChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectAutoStartChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectStopOnExitChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectAutoReconnectChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectFftSizeChanged(int value)
+    {
+        OnPropertyChanged(nameof(SdrConnectFftSizeIndex));
+        SaveSdrSpectrumSettings();
+    }
+    partial void OnSdrConnectFftFramesPerSecondChanged(int value)
+    {
+        OnPropertyChanged(nameof(SdrConnectFftFramesPerSecondIndex));
+        SaveSdrSpectrumSettings();
+    }
+    partial void OnSdrConnectAutoCalibrationChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectBrightnessDbChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectDynamicRangeDbChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectGammaChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectPanoramaWaterfallSpeedChanging(int value)
+    {
+        if (value is < 1 or > 60) throw new ArgumentOutOfRangeException(nameof(value));
+    }
+    partial void OnSdrConnectPanoramaWaterfallSpeedChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectTuningWaterfallSpeedChanging(int value)
+    {
+        if (value is < 1 or > 60) throw new ArgumentOutOfRangeException(nameof(value));
+    }
+    partial void OnSdrConnectTuningWaterfallSpeedChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrListenAddressChanged(string value) => SaveSdrSpectrumSettings();
     partial void OnSdrUdpPortChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrDataTimeoutMillisecondsChanged(int value)
@@ -3049,6 +3203,21 @@ public partial class MainViewModel : ViewModelBase
             true,
             SdrAbsoluteFrequencyScale)
         {
+            ActiveSource = SdrConnectEnabled ? SdrDataSource.SdrConnect
+                : SdrSpectrumEnabled ? SdrDataSource.SdRuno : SdrDataSource.None,
+            SdrConnect = new SdrConnectSettings(
+                SdrConnectEnabled,
+                SdrConnectExecutablePath,
+                SdrConnectHost,
+                SdrConnectPort,
+                SdrConnectAutoStart,
+                SdrConnectStopOnExit,
+                SdrConnectAutoReconnect,
+                FftSize: SdrConnectFftSize,
+                FftFramesPerSecond: SdrConnectFftFramesPerSecond),
+            SdrConnectWaterfall = new SdrConnectWaterfallSettings(SdrConnectAutoCalibration,
+                SdrConnectBrightnessDb, SdrConnectDynamicRangeDb, SdrConnectGamma,
+                SdrConnectPanoramaWaterfallSpeed, SdrConnectTuningWaterfallSpeed),
             SsbDetectionEnabled = SdrSsbDetectionEnabled,
             SsbAdjacentEmissionDetectionEnabled = SdrSsbAdjacentEmissionDetectionEnabled,
             SsbContinuousNarrowbandRejection = SdrSsbContinuousNarrowbandRejection,
@@ -7621,10 +7790,42 @@ public partial class MainViewModel : ViewModelBase
     public Task SetFrequencyFromUserAsync(int vfo, int frequencyHz) =>
         QueueFrequencyChange(vfo, frequencyHz);
 
+    public Task SelectSdrBandAsync(string bandName)
+    {
+        if (IsTransmitting || !IsConnected || GetReceiveVfo() is not int vfo)
+            return Task.FromException(new InvalidOperationException("Radio nie jest gotowe do zmiany pasma."));
+        var band = SdrConnectBandPlan.Find(bandName);
+        if (band is not { } selected)
+            return Task.FromException(new ArgumentOutOfRangeException(nameof(bandName)));
+        ObserveBandFrequency();
+        var frequency = _bandLastFrequencies.GetValueOrDefault(selected.Name, (int)selected.DefaultFrequencyHz);
+        var mode = selected.DefaultMode == SdrConnectMode.Lsb ? '1' : '2';
+        return QueueFrequencyChange(vfo, frequency, modeCode: mode);
+    }
+
+    internal void ObserveBandFrequency()
+    {
+        var frequency = GetReceiveFrequencyHz();
+        var band = frequency is long value ? SdrConnectBandPlan.Find(value) : null;
+        if (_lastObservedBand != band?.Name && _lastObservedBand is not null)
+            SaveBandFrequencies();
+        _lastObservedBand = band?.Name;
+        ActiveSdrBand = band?.Name ?? "";
+        if (band is { } current && frequency is long hz)
+            _bandLastFrequencies[current.Name] = (int)hz;
+    }
+
+    private void SaveBandFrequencies()
+    {
+        var settings = _encoderTuningSettings with { BandLastFrequencies = new Dictionary<string, int>(_bandLastFrequencies) };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
     internal bool TryTuneSsbDetectionFrequency(long frequencyHz, char modeCode)
     {
         if (frequencyHz is < 0 or > 999_999_999 || modeCode is not ('1' or '2')
-            || IsTransmitting || !SdrSpectrumEnabled || !SdrSsbDetectionEnabled
+            || IsTransmitting || !IsAnySdrEnabled || !SdrSsbDetectionEnabled
             || GetReceiveModeCode() != modeCode || TransmitVfo is not int vfo
             || !CanTuneEncoderVfo(vfo))
             return false;
@@ -8843,7 +9044,7 @@ public partial class MainViewModel : ViewModelBase
 
     private Task? OnSsbSeekMotion(int steps)
     {
-        if (steps == 0 || IsTransmitting || !SdrSsbDetectionEnabled || !SdrSpectrumEnabled
+        if (steps == 0 || IsTransmitting || !SdrSsbDetectionEnabled || !IsAnySdrEnabled
             || _ssbSeekResolver is null || TransmitVfo is not int vfo
             || !CanTuneEncoderVfo(vfo))
             return null;
@@ -11183,6 +11384,8 @@ public partial class MainViewModel : ViewModelBase
 
     public void Dispose()
     {
+        if (_bandLastFrequencies.Count > 0)
+            SaveBandFrequencies();
         _isDisposed = true;
         StopAutomaticConnection();
         _connectCancellation?.Cancel();

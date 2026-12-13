@@ -12,6 +12,8 @@
                       IsChecked="{Binding TuningSpectrumEnabled, Mode=TwoWay}" />
             <CheckBox x:Name="HamBandPanoramaEnabledCheckBox" Content="{DynamicResource HamBandPanoramaEnabled}"
                       IsChecked="{Binding HamBandPanoramaEnabled, Mode=TwoWay}" />
+            <CheckBox Content="{DynamicResource BandSelectionOsdVisible}"
+                      IsChecked="{Binding BandSelectionOsdVisible, Mode=TwoWay}" />
             <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                 <TextBlock Text="{DynamicResource TuningOsdDuration}" VerticalAlignment="Center" TextWrapping="Wrap" />
                 <NumericUpDown Grid.Column="1" Minimum="1" Maximum="60" Increment="1"
@@ -45,6 +47,7 @@
                     <TextBlock Grid.Column="2" Text="{DynamicResource WaterfallLinesPerSecond}" />
                 </Grid>
                 <Slider x:Name="BandPanoramaWaterfallSpeedSlider" Minimum="1" Maximum="40"
+                        IsEnabled="{Binding !SdrConnectEnabled}"
                         TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="1"
                         Value="{Binding BandPanoramaWaterfallSpeed, Mode=TwoWay}" />
                 <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="5">
@@ -53,8 +56,11 @@
                     <TextBlock Grid.Column="2" Text="{DynamicResource WaterfallLinesPerSecond}" />
                 </Grid>
                 <Slider x:Name="TuningOverlayWaterfallSpeedSlider" Minimum="1" Maximum="40"
+                        IsEnabled="{Binding !SdrConnectEnabled}"
                         TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="1"
                         Value="{Binding TuningOverlayWaterfallSpeed, Mode=TwoWay}" />
+                <TextBlock Text="{DynamicResource SdrConnectSpeedHint}" IsVisible="{Binding SdrConnectEnabled}"
+                          TextWrapping="Wrap" />
             </StackPanel>
             <StackPanel Spacing="3">
                 <CheckBox x:Name="RfPassbandBoundaryLinesEnabledCheckBox"

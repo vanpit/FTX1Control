@@ -35,7 +35,86 @@
     </UserControl.Styles>
 
     <StackPanel Spacing="0">
-        <Border Classes="settings-section">
+        <Border Classes="settings-section" Margin="0,12,0,0">
+            <StackPanel Spacing="12">
+                <TextBlock Text="SDRconnect Headless" Classes="section-title" />
+                <CheckBox Content="Włącz integrację ze SDRconnect Headless"
+                          IsChecked="{Binding SdrConnectEnabled, Mode=TwoWay}" />
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="Ścieżka SDRconnect_headless.exe" VerticalAlignment="Center" />
+                    <TextBox Text="{Binding SdrConnectExecutablePath, Mode=TwoWay}" Grid.Column="1" />
+                </Grid>
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="Adres serwera WebSocket" VerticalAlignment="Center" />
+                    <TextBox Text="{Binding SdrConnectHost, Mode=TwoWay}" Grid.Column="1" />
+                </Grid>
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="Port WebSocket" VerticalAlignment="Center" />
+                    <NumericUpDown Grid.Column="1" Minimum="1" Maximum="65535" Increment="1" FormatString="0"
+                                   ShowButtonSpinner="False" AllowSpin="False"
+                                   Value="{Binding SdrConnectPort, Mode=TwoWay}" />
+                </Grid>
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectFftSize}" VerticalAlignment="Center" />
+                    <ComboBox x:Name="SdrConnectFftSizeInput" Grid.Column="1" HorizontalAlignment="Stretch"
+                              SelectedIndex="{Binding SdrConnectFftSizeIndex, Mode=TwoWay}">
+                        <ComboBoxItem Content="8192" />
+                        <ComboBoxItem Content="16384" />
+                        <ComboBoxItem Content="32768" />
+                    </ComboBox>
+                </Grid>
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectFftRate}" VerticalAlignment="Center" />
+                    <ComboBox x:Name="SdrConnectFftRateInput" Grid.Column="1"
+                              SelectedIndex="{Binding SdrConnectFftFramesPerSecondIndex, Mode=TwoWay}">
+                        <ComboBoxItem Content="15" />
+                        <ComboBoxItem Content="25" />
+                        <ComboBoxItem Content="30" />
+                        <ComboBoxItem Content="40" />
+                        <ComboBoxItem Content="50" />
+                        <ComboBoxItem Content="60" />
+                    </ComboBox>
+                </Grid>
+                <CheckBox x:Name="SdrConnectAutoCalibrationInput" Content="{DynamicResource SdrConnectAutoCalibration}"
+                          IsChecked="{Binding SdrConnectAutoCalibration, Mode=TwoWay}" />
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectPanoramaSpeed}" VerticalAlignment="Center" />
+                    <NumericUpDown Grid.Column="1" Minimum="1" Maximum="60" Increment="1"
+                                   Value="{Binding SdrConnectPanoramaWaterfallSpeed, Mode=TwoWay}" />
+                </Grid>
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectTuningSpeed}" VerticalAlignment="Center" />
+                    <NumericUpDown Grid.Column="1" Minimum="1" Maximum="60" Increment="1"
+                                   Value="{Binding SdrConnectTuningWaterfallSpeed, Mode=TwoWay}" />
+                </Grid>
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectBrightness}" VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="SdrConnectBrightnessInput" Grid.Column="1" Minimum="-40" Maximum="40" Increment="1"
+                                   Value="{Binding SdrConnectBrightnessDb, Mode=TwoWay}" />
+                </Grid>
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectDynamicRange}" VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="SdrConnectRangeInput" Grid.Column="1" Minimum="10" Maximum="100" Increment="5"
+                                   Value="{Binding SdrConnectDynamicRangeDb, Mode=TwoWay}" />
+                </Grid>
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectGamma}" VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="SdrConnectGammaInput" Grid.Column="1" Minimum="0.2" Maximum="3" Increment="0.1" FormatString="0.0"
+                                   Value="{Binding SdrConnectGamma, Mode=TwoWay}" />
+                </Grid>
+                <Button x:Name="SdrConnectWaterfallResetButton" Content="{DynamicResource SdrConnectWaterfallReset}"
+                        Command="{Binding ResetSdrConnectWaterfallCommand}" />
+                <CheckBox Content="Automatycznie uruchamiaj SDRconnect Headless"
+                          IsChecked="{Binding SdrConnectAutoStart, Mode=TwoWay}" />
+                <CheckBox Content="Zatrzymuj instancję uruchomioną przez FTX1Control"
+                          IsChecked="{Binding SdrConnectStopOnExit, Mode=TwoWay}" />
+                <CheckBox Content="Automatycznie ponawiaj połączenie"
+                          IsChecked="{Binding SdrConnectAutoReconnect, Mode=TwoWay}" />
+                <TextBlock Text="{Binding SdrConnectStatus}" Classes="settings-hint" />
+            </StackPanel>
+        </Border>
+
+        <Border Classes="settings-section" Margin="0,12,0,0">
             <StackPanel Spacing="12">
             <TextBlock Text="SDRUno FTX1SpectrumBridge" Classes="section-title" />
             <CheckBox Content="Włącz integrację z SDRUno" IsChecked="{Binding SdrSpectrumEnabled, Mode=TwoWay}" />

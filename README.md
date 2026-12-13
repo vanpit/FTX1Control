@@ -11,9 +11,8 @@ BlackPillEncoder, and Stream Deck plugin projects. The vast majority of its
 functions are accessible through these extensions, complementing the desktop
 control panel.
 
-The application is also designed with an SDRplay receiver and SDRuno in mind.
-It does not integrate with them directly, but parts of the user interface and
-radio control commands are intended to work alongside SDRuno via OmniRig.
+The application supports spectrum data from SDRUno FTX1SpectrumBridge or
+SDRconnect Headless. Radio control can also work alongside SDRuno via OmniRig.
 
 > **Work in progress:** This project is under active development. Features and
 > behavior may change.
@@ -322,7 +321,7 @@ follows the radio-confirmed active receive VFO and is omitted outside that inter
 The panorama hides when SDR data is unavailable or stale; after TX it
 waits for a fresh RX frame. Band limits are reference ranges, not confirmation
 of local transmitting privileges.
-The two waterfall speeds are independent in **Settings → OSD** (1–40 lines/s,
+For SDRuno, the two waterfall speeds are independent in **Settings → OSD** (1–40 lines/s,
 defaults 20 for the panorama and 40 for tuning). Each line uses maximum
 aggregation of received FFT frames. The actual speed cannot exceed the SDR
 frame rate: FTX1SpectrumBridge defaults to 25 FPS and offers up to 30 FPS in
@@ -337,6 +336,56 @@ Switching back from a parameter OSD restores the tuning frame height (244 DIP,
 or 384 DIP with RF waterfall); SDR updates keep the parameter frame at 116 DIP.
 SDR connection, waterfall and diagnostic options are available separately in
 **Settings → SDR integration → SDRUno FTX1SpectrumBridge**.
+**SDRconnect Headless** can be used as a mutually exclusive alternative SDR
+source in **Settings → SDR integration**. The default installation is
+`C:\Program Files\SDRplay\SDRconnect\SDRconnect_headless.exe`, and the default
+WebSocket endpoint is `127.0.0.1:5454`. FTX1Control can start and reconnect to
+the headless process, select the RSPdx-R2 device, enable the spectrum stream and
+convert its spectrum frames into the existing SDR/SSB pipeline. When IQ data is
+available, an IQ FFT supplies the waterfall and detector; the API's
+512-bin spectrum supplies a reference for its display-level calibration. If
+IQ stops, the source falls back to the API spectrum and reports its bin count.
+The IQ FFT size can be set to 8,192, 16,384 or 32,768 bins in SDRconnect
+settings; 32,768 is the default. The independently selectable FFT target is
+15, 25, 30, 40, 50 (default), or 60 FPS. This is a maximum, not a guarantee:
+frames require fresh IQ samples and the actual rate can be lower if there are
+not enough samples or the pipeline is busy. No frames are duplicated.
+The SDRconnect settings also provide independent panorama and tuning waterfall
+speeds of 1–60 lines/s; they do not change the SDRuno waterfall settings in
+**Settings → OSD**. Actual line rates cannot exceed the received frame rate.
+Status reports IQ packets and samples per second, target and actual FFT rate,
+publication and waterfall line rates, FFT and render times, estimated FFT duty,
+skipped FFT windows, coalesced UI updates and IQ buffer, estimated IQ-to-FFT
+and UI queue delays. The IQ-to-FFT estimate excludes receiver and server latency.
+FFT windows overlap as needed, but each advances over new IQ samples. The IQ
+buffer is bounded and FFT publication is paced independently of packet arrivals.
+SDRconnect display downsampling uses the mean noise level with
+prominent narrow peaks retained; SDRuno retains its existing maximum aggregation.
+SDRconnect has its own waterfall calibration, independent of SDRuno. Automatic
+calibration is on by default and estimates the noise floor from the 20th
+percentile of each valid RX FFT, smoothing changes over approximately seven
+seconds. It pauses during TX or data gaps and restarts after band, sample-rate
+or FFT-size changes, but not ordinary tuning within a band. The settings provide
+brightness correction in dB, dynamic range (default 60 dB), gamma and a reset
+button. With automatic calibration off, the fixed reference noise level is
+−120 dB. The status shows the estimated noise, black level and dynamic range.
+Both on-screen waterfalls and the FPGA use the same calibration; previously
+drawn waterfall lines retain their original colors. Raw FFT data used for SSB
+detection, diagnostics and recording is not altered.
+The selected
+physical receiver is started before spectrum is accepted; the settings status
+shows frame freshness, bin count, nominal range, resolution, frame rate and
+rejections. Frequency and sample-rate metadata come from SDRconnect properties,
+not the binary FFT payload. If several physical receivers are listed, selection
+is rejected rather than choosing one arbitrarily. SDRuno and SDRconnect remain mutually
+exclusive; migrating existing SDRuno settings does not enable SDRconnect
+automatically. At 2 MS/s the IQ FFT provides about 61 Hz/bin, and at 250 kS/s
+about 7.6 Hz/bin. With the 512-bin fallback those figures are approximately
+3906 and 488 Hz/bin respectively. IQ and the API spectrum were compared on the
+RSPdx-R2 at 250 kS/s; absolute level calibration and live SSB classification
+still require independent verification.
+The optional band-selection OSD is configured under **Settings → OSD** and
+offers 80, 40, 20, 15 and 10 m presets.
 Optional SSB detection, disabled by default, adds dashed amber markers for
 hypothetical carriers to the waterfall. The same section offers sensitivity,
 temporal aggregation (median, P70/P75/P80/P90 or linear-power mean), history

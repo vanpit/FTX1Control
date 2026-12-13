@@ -43,6 +43,7 @@ internal sealed class RfSpectrumControl : Control
     private SdrWaterfallLevels? _levels;
     private WriteableBitmap? _bitmap;
     private byte[] _frontPixels = [];
+    private readonly SdrConnectWaterfallRasterCache _sdrConnectRaster = new();
     private byte[] _rgbaRow = [];
     private int _pixelWidth;
     private int _pixelHeight;
@@ -54,6 +55,7 @@ internal sealed class RfSpectrumControl : Control
     private long _diagnosticUpdated;
     private long _lastRasterStarted;
     private double _diagnosticDispatchDelayMs;
+    internal double LastRenderMilliseconds { get; private set; }
 
     internal void SetDiagnosticContext(SdrOsdDiagnosticContext context, long snapshot, double dispatchDelayMs)
     {
@@ -143,9 +145,15 @@ internal sealed class RfSpectrumControl : Control
         _viewportWidthHz = Math.Max(1, viewportWidthHz);
         _absoluteScale = absoluteScale;
         _levels = levels;
-        _palette = levels.GetPaletteSnapshot().Colors;
+        _palette = levels.GetWaterfallPalette();
         _dirty = true;
-        _renderTimer.Start();
+        if (levels.IsSdrConnect)
+        {
+            _renderTimer.Stop();
+            OnRenderTimerTick(null, EventArgs.Empty);
+        }
+        else
+            _renderTimer.Start();
         InvalidateVisual();
     }
 
@@ -323,12 +331,15 @@ internal sealed class RfSpectrumControl : Control
 
         EnsureBitmap();
         if (_levels is not null)
-            _palette = _levels.GetPaletteSnapshot().Colors;
-        var rasterStarted = SdrTimingDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
+            _palette = _levels.GetWaterfallPalette();
+        var rasterStarted = SdrTimingDiagnostics.Enabled || _levels?.IsSdrConnect == true
+            ? Stopwatch.GetTimestamp() : 0;
         var range = new PanoramaRange(_viewportCenterHz - _viewportWidthHz / 2,
             _viewportCenterHz + _viewportWidthHz / 2, string.Empty);
-        _frontPixels = HamBandPanorama.WaterfallPixels(_waterfall, range, _pixelWidth, _pixelHeight, _palette);
-        var rasterFinished = SdrTimingDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
+        _frontPixels = _levels?.IsSdrConnect == true
+            ? _sdrConnectRaster.Render(_waterfall, range, _pixelWidth, _pixelHeight, _palette)
+            : HamBandPanorama.WaterfallPixels(_waterfall, range, _pixelWidth, _pixelHeight, _palette);
+        var rasterFinished = rasterStarted != 0 ? Stopwatch.GetTimestamp() : 0;
         if (CopyPixelsToBitmap())
         {
             if (SdrTimingDiagnostics.Enabled && _history.Count > 0
@@ -352,6 +363,8 @@ internal sealed class RfSpectrumControl : Control
             _renderedAbsoluteScale = _absoluteScale;
             _hasRenderedBitmap = true;
             _dirty = false;
+            if (rasterStarted != 0)
+                LastRenderMilliseconds = Stopwatch.GetElapsedTime(rasterStarted).TotalMilliseconds;
         }
         InvalidateVisual();
     }

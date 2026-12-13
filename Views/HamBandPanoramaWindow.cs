@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
@@ -14,6 +15,7 @@ namespace FTX1Control.Views;
 internal sealed class HamBandPanoramaWindow : Window
 {
     private readonly HamBandPanoramaControl _panorama = new();
+    internal double LastRenderMilliseconds => _panorama.LastRenderMilliseconds;
 
     internal HamBandPanoramaWindow()
     {
@@ -70,6 +72,8 @@ internal sealed class HamBandPanoramaControl : Control
     private IReadOnlyList<OsdWaterfallLine> _history = [];
     private SdrWaterfallLevels? _levels;
     private WriteableBitmap? _bitmap;
+    private readonly SdrConnectWaterfallRasterCache _sdrConnectRaster = new();
+    internal double LastRenderMilliseconds { get; private set; }
     private static readonly IBrush TextBrush = new SolidColorBrush(Color.Parse("#C5D0DC"));
     private static readonly Pen SpectrumPen = new(new SolidColorBrush(Color.Parse("#8ECFF5")), 1);
     private static readonly Pen CursorPen = new(new SolidColorBrush(Color.Parse("#FFDB60")), 1.5);
@@ -149,8 +153,11 @@ internal sealed class HamBandPanoramaControl : Control
     private void DrawWaterfall(DrawingContext context, PanoramaRange range, int pixels,
         double width, double top, double height, IReadOnlyList<OsdWaterfallLine> history, SdrWaterfallLevels levels)
     {
+        var started = levels.IsSdrConnect ? Stopwatch.GetTimestamp() : 0;
         var rows = Math.Max(1, (int)Math.Ceiling(height));
-        var data = HamBandPanorama.WaterfallPixels(history, range, pixels, rows, levels.GetPaletteSnapshot().Colors);
+        var data = levels.IsSdrConnect
+            ? _sdrConnectRaster.Render(history, range, pixels, rows, levels.GetWaterfallPalette())
+            : HamBandPanorama.WaterfallPixels(history, range, pixels, rows, levels.GetWaterfallPalette());
         if (_bitmap is null || _bitmap.PixelSize.Width != pixels || _bitmap.PixelSize.Height != rows)
         {
             _bitmap?.Dispose();
@@ -161,6 +168,8 @@ internal sealed class HamBandPanoramaControl : Control
             for (var y = 0; y < rows; y++)
                 Marshal.Copy(data, y * pixels * 4, IntPtr.Add(buffer.Address, y * buffer.RowBytes), pixels * 4);
         context.DrawImage(_bitmap, new Rect(0, 0, pixels, rows), new Rect(0, top, width, height));
+        if (started != 0)
+            LastRenderMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
     }
 
     private static FormattedText Format(string text) => new(text, CultureInfo.CurrentCulture,
