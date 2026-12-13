@@ -181,6 +181,19 @@ if (args.Contains("--sdrconnect-ui-fft-only"))
         Dispatcher.UIThread.RunJobs();
         Assert(model.SdrConnectFftSize == size, $"FFT selector did not choose {size}.");
     }
+    view.FindControl<CheckBox>("SdrConnectAutoCalibrationInput")!.IsChecked = false;
+    view.FindControl<NumericUpDown>("SdrConnectBrightnessInput")!.Value = 7;
+    view.FindControl<NumericUpDown>("SdrConnectRangeInput")!.Value = 45;
+    view.FindControl<NumericUpDown>("SdrConnectGammaInput")!.Value = 1.5m;
+    Dispatcher.UIThread.RunJobs();
+    Assert(!model.SdrConnectAutoCalibration && model.SdrConnectBrightnessDb == 7
+        && model.SdrConnectDynamicRangeDb == 45 && model.SdrConnectGamma == 1.5,
+        "SDRconnect waterfall controls did not update settings.");
+    view.FindControl<Button>("SdrConnectWaterfallResetButton")!.Command!.Execute(null);
+    Dispatcher.UIThread.RunJobs();
+    Assert(model.SdrConnectAutoCalibration && model.SdrConnectBrightnessDb == 0
+        && model.SdrConnectDynamicRangeDb == 60 && model.SdrConnectGamma == 1,
+        "SDRconnect waterfall defaults were not restored.");
     window.Close();
     model.Dispose();
     Console.WriteLine("SDRconnect FFT size selector bindings passed.");
@@ -206,6 +219,17 @@ if (args.Contains("--osd-waterfall-speed-only"))
     var slow = NewHistory(10);
     var verySlow = NewHistory(1);
     var origin = Stopwatch.Frequency;
+    var calibrated = NewHistory(40);
+    var normalizedAdd = historyType.GetMethod("AddNormalized", PrivateInstance)!;
+    var firstMap = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+    var secondMap = Enumerable.Range(0, 256).Select(i => (byte)(255 - i)).ToArray();
+    normalizedAdd.Invoke(calibrated, new object?[] { Frame(0), origin, firstMap });
+    normalizedAdd.Invoke(calibrated, new object?[] { Frame(1), origin + Stopwatch.Frequency, secondMap });
+    var frozenFrames = (IList)Rows(calibrated)[0]!.GetType().GetProperty("Frames")!.GetValue(Rows(calibrated)[0])!;
+    var frozenData = (byte[])frozenFrames[0]!.GetType().GetProperty("SpectrumData")!.GetValue(frozenFrames[0])!;
+    Assert(frozenData[0] == 10, "A later calibration changed a historical waterfall line.");
+    add.Invoke(calibrated, new[] { Frame(2), (object)(origin + 2 * Stopwatch.Frequency) });
+    Assert(Rows(calibrated).Count == 1, "Switching SDR sources mixed normalized and raw history.");
     for (var i = 0; i < 25; i++)
     {
         var frame = Frame(i);

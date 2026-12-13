@@ -143,7 +143,7 @@ internal sealed class RfSpectrumControl : Control
         _viewportWidthHz = Math.Max(1, viewportWidthHz);
         _absoluteScale = absoluteScale;
         _levels = levels;
-        _palette = levels.GetPaletteSnapshot().Colors;
+        _palette = levels.GetWaterfallPalette();
         _dirty = true;
         _renderTimer.Start();
         InvalidateVisual();

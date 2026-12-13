@@ -694,8 +694,8 @@ public partial class MainViewModel
         _callsignSerial.SubmitSpectrum(samples, sampleRate, timestamp);
 
     internal void SubmitExternalWaterfallFrame(FtxSpectrumFrame? frame,
-        SdrWaterfallLevels levels, long receivedTimestamp) =>
-        _callsignSerial.SubmitWaterfallFrame(frame, levels, receivedTimestamp);
+        SdrWaterfallLevels levels, long receivedTimestamp, byte[]? intensitySnapshot) =>
+        _callsignSerial.SubmitWaterfallFrame(frame, levels, receivedTimestamp, intensitySnapshot);
 
     internal void InvalidateExternalSpectrum() => _callsignSerial.InvalidateSpectrumFrame();
 

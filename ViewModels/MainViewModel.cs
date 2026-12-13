@@ -295,6 +295,24 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private int _sdrConnectFftSize = SdrConnectIqSpectrum.DefaultFftSize;
 
+    [ObservableProperty]
+    private bool _sdrConnectAutoCalibration = true;
+    [ObservableProperty]
+    private double _sdrConnectBrightnessDb;
+    [ObservableProperty]
+    private int _sdrConnectDynamicRangeDb = 60;
+    [ObservableProperty]
+    private double _sdrConnectGamma = 1;
+
+    [RelayCommand]
+    private void ResetSdrConnectWaterfall()
+    {
+        SdrConnectAutoCalibration = true;
+        SdrConnectBrightnessDb = 0;
+        SdrConnectDynamicRangeDb = 60;
+        SdrConnectGamma = 1;
+    }
+
     public int SdrConnectFftSizeIndex
     {
         get => SdrConnectFftSize switch { 8192 => 0, 16384 => 1, _ => 2 };
@@ -2101,6 +2119,10 @@ public partial class MainViewModel : ViewModelBase
             _sdrConnectStopOnExit = _sdrSpectrumSettings.SdrConnect.StopOnExit;
             _sdrConnectAutoReconnect = _sdrSpectrumSettings.SdrConnect.AutoReconnect;
             _sdrConnectFftSize = _sdrSpectrumSettings.SdrConnect.FftSize;
+            _sdrConnectAutoCalibration = _sdrSpectrumSettings.SdrConnectWaterfall.Automatic;
+            _sdrConnectBrightnessDb = _sdrSpectrumSettings.SdrConnectWaterfall.BrightnessDb;
+            _sdrConnectDynamicRangeDb = _sdrSpectrumSettings.SdrConnectWaterfall.DynamicRangeDb;
+            _sdrConnectGamma = _sdrSpectrumSettings.SdrConnectWaterfall.Gamma;
             _sdrSsbDetectionEnabled = _sdrSpectrumSettings.SsbDetectionEnabled;
             _sdrSsbAdjacentEmissionDetectionEnabled = _sdrSpectrumSettings.SsbAdjacentEmissionDetectionEnabled;
             _sdrSsbContinuousNarrowbandRejection = _sdrSpectrumSettings.SsbContinuousNarrowbandRejection;
@@ -2725,6 +2747,10 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(SdrConnectFftSizeIndex));
         SaveSdrSpectrumSettings();
     }
+    partial void OnSdrConnectAutoCalibrationChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectBrightnessDbChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectDynamicRangeDbChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectGammaChanged(double value) => SaveSdrSpectrumSettings();
     partial void OnSdrListenAddressChanged(string value) => SaveSdrSpectrumSettings();
     partial void OnSdrUdpPortChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrDataTimeoutMillisecondsChanged(int value)
@@ -3151,6 +3177,8 @@ public partial class MainViewModel : ViewModelBase
                 SdrConnectStopOnExit,
                 SdrConnectAutoReconnect,
                 FftSize: SdrConnectFftSize),
+            SdrConnectWaterfall = new SdrConnectWaterfallSettings(SdrConnectAutoCalibration,
+                SdrConnectBrightnessDb, SdrConnectDynamicRangeDb, SdrConnectGamma),
             SsbDetectionEnabled = SdrSsbDetectionEnabled,
             SsbAdjacentEmissionDetectionEnabled = SdrSsbAdjacentEmissionDetectionEnabled,
             SsbContinuousNarrowbandRejection = SdrSsbContinuousNarrowbandRejection,

@@ -1,6 +1,10 @@
 using System;
+using System.Diagnostics;
 
 namespace FTX1Control.Services;
+
+internal sealed record SdrConnectWaterfallSettings(
+    bool Automatic = true, double BrightnessDb = 0, int DynamicRangeDb = 60, double Gamma = 1);
 
 internal sealed class SdrWaterfallLevels
 {
@@ -12,6 +16,12 @@ internal sealed class SdrWaterfallLevels
     private uint[] _colors = new uint[256];
     private long _revision;
     private double? _noiseDb;
+    private readonly bool _sdrConnect;
+    private SdrConnectWaterfallSettings _connectSettings = new();
+    private long _lastObservation;
+    private (string? Band, uint Rate, ushort Fft, int Bins)? _geometry;
+    private byte[] _intensities = new byte[256];
+    internal bool IsSdrConnect => _sdrConnect;
 
     public bool AutoLevels { get; private set; } = true;
     public int DynamicRangeDb
@@ -34,7 +44,39 @@ internal sealed class SdrWaterfallLevels
         get { lock (_gate) return _noiseDb; }
     }
 
-    public SdrWaterfallLevels() => RebuildColors();
+    public SdrWaterfallLevels() : this(false) { }
+
+    public SdrWaterfallLevels(bool sdrConnect)
+    {
+        _sdrConnect = sdrConnect;
+        RebuildColors();
+    }
+
+    internal void ConfigureSdrConnect(SdrConnectWaterfallSettings settings)
+    {
+        if (!_sdrConnect) throw new InvalidOperationException("Not an SDRconnect level estimator.");
+        if (!IsValid(settings)) throw new ArgumentOutOfRangeException(nameof(settings));
+        lock (_gate)
+        {
+            if (_connectSettings == settings) return;
+            var oldGamma = _connectSettings.Gamma;
+            _connectSettings = settings;
+            DynamicRangeDbCore = settings.DynamicRangeDb;
+            ApplySdrConnectLevels(oldGamma != settings.Gamma);
+        }
+    }
+
+    internal static bool IsValid(SdrConnectWaterfallSettings settings) =>
+        double.IsFinite(settings.BrightnessDb) && settings.BrightnessDb is >= -40 and <= 40
+        && settings.DynamicRangeDb is >= 10 and <= 100
+        && double.IsFinite(settings.Gamma) && settings.Gamma is >= 0.2 and <= 3;
+
+    internal byte[] GetIntensitySnapshot()
+    {
+        lock (_gate) return _intensities;
+    }
+
+    internal uint[] GetWaterfallPalette() => _sdrConnect ? _palette : GetPaletteSnapshot().Colors;
 
     public uint ColorFor(byte value)
     {
@@ -46,6 +88,8 @@ internal sealed class SdrWaterfallLevels
     {
         lock (_gate)
         {
+            if (_sdrConnect)
+                return _intensities[value];
             var normalized = Math.Clamp(
                 (ToDb(value) - MinimumDbCore) / (MaximumDbCore - MinimumDbCore), 0d, 1d);
             return (byte)Math.Round(normalized * byte.MaxValue, MidpointRounding.AwayFromZero);
@@ -58,7 +102,9 @@ internal sealed class SdrWaterfallLevels
             return new PaletteSnapshot(_revision, _colors);
     }
 
-    public void Observe(FtxSpectrumFrame frame)
+    public void Observe(FtxSpectrumFrame frame) => Observe(frame, Stopwatch.GetTimestamp(), 2000);
+
+    internal void Observe(FtxSpectrumFrame frame, long timestamp, int timeoutMilliseconds = 2000)
     {
         if (frame.SpectrumData.Length == 0)
             return;
@@ -69,6 +115,30 @@ internal sealed class SdrWaterfallLevels
             foreach (var value in frame.SpectrumData)
                 _histogram[value]++;
 
+            if (_sdrConnect)
+            {
+                var band = SdrConnectBandPlan.Find((long)frame.CenterFrequencyHz)?.Name;
+                var geometry = (band, frame.SampleRateHz, frame.FftSize, frame.SpectrumData.Length);
+                if (_geometry != geometry)
+                {
+                    _geometry = geometry;
+                    _noiseDb = null;
+                    _lastObservation = 0;
+                }
+                if (!_connectSettings.Automatic)
+                    return;
+                var measured = ToDb(Percentile((frame.SpectrumData.Length - 1) / 5));
+                var elapsed = _lastObservation == 0 ? 0
+                    : Math.Max(0, (timestamp - _lastObservation) / (double)Stopwatch.Frequency);
+                if (elapsed * 1000 > timeoutMilliseconds)
+                    elapsed = 0;
+                _noiseDb = _noiseDb is null ? measured
+                    : _noiseDb.Value + (1 - Math.Exp(-elapsed / 7)) * (measured - _noiseDb.Value);
+                _lastObservation = timestamp;
+                ApplySdrConnectLevels();
+                return;
+            }
+
             var measuredNoise = ToDb(Percentile((frame.SpectrumData.Length - 1) / 4));
             _noiseDb = _noiseDb is null
                 ? measuredNoise
@@ -76,6 +146,23 @@ internal sealed class SdrWaterfallLevels
             if (AutoLevels)
                 ApplyAutoLevels();
         }
+    }
+
+    internal void PauseSdrConnect()
+    {
+        lock (_gate)
+            _lastObservation = 0;
+    }
+
+    private void ApplySdrConnectLevels(bool forcePalette = false)
+    {
+        var noise = _connectSettings.Automatic ? _noiseDb ?? -120 : -120;
+        var minimum = Math.Round((noise - 6 - _connectSettings.BrightnessDb) * 2,
+            MidpointRounding.AwayFromZero) / 2;
+        if (minimum != MinimumDbCore || minimum + _connectSettings.DynamicRangeDb != MaximumDbCore)
+            SetLimits(minimum, minimum + _connectSettings.DynamicRangeDb);
+        else if (forcePalette)
+            RebuildColors();
     }
 
     public void SetDynamicRange(int rangeDb)
@@ -125,12 +212,18 @@ internal sealed class SdrWaterfallLevels
     private void RebuildColors()
     {
         var colors = new uint[_colors.Length];
+        var intensities = new byte[_colors.Length];
         for (var i = 0; i < _colors.Length; i++)
         {
             var normalized = Math.Clamp((ToDb(i) - MinimumDbCore) / (MaximumDbCore - MinimumDbCore), 0, 1);
-            colors[i] = _palette[(int)Math.Round(normalized * 255)];
+            if (_sdrConnect)
+                normalized = Math.Pow(normalized, 1d / _connectSettings.Gamma);
+            var index = (byte)Math.Round(normalized * 255);
+            intensities[i] = index;
+            colors[i] = _palette[index];
         }
         _colors = colors;
+        _intensities = intensities;
         _revision++;
     }
 

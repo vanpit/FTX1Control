@@ -379,7 +379,7 @@ internal sealed class SdrWaterfallPresenter
             FpgaWaterfallProtocol.FormatFrequencyLabel(range.HighHz));
 
     internal static void Resample(FtxSpectrumFrame frame, SdrWaterfallRange range,
-        SdrWaterfallLevels levels, Span<byte> output)
+        SdrWaterfallLevels levels, Span<byte> output, byte[]? intensitySnapshot = null)
     {
         if (output.Length != FpgaWaterfallProtocol.SampleCount)
             throw new ArgumentException("Waterfall output must contain exactly 1152 samples.", nameof(output));
@@ -413,8 +413,8 @@ internal sealed class SdrWaterfallPresenter
                 var fraction = Math.Clamp(position - lower, 0d, 1d);
                 intensity = data[lower] + (data[upper] - data[lower]) * fraction;
             }
-            output[x] = levels.NormalizeIntensity((byte)Math.Clamp(
-                (int)Math.Round(intensity, MidpointRounding.AwayFromZero), 0, 255));
+            var value = (byte)Math.Clamp((int)Math.Round(intensity, MidpointRounding.AwayFromZero), 0, 255);
+            output[x] = intensitySnapshot is null ? levels.NormalizeIntensity(value) : intensitySnapshot[value];
         }
     }
 }

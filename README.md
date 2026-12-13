@@ -348,6 +348,17 @@ available, an IQ FFT supplies the waterfall and detector; the API's
 IQ stops, the source falls back to the API spectrum and reports its bin count.
 The IQ FFT size can be set to 8,192, 16,384 or 32,768 bins in SDRconnect
 settings; 32,768 is the default.
+SDRconnect has its own waterfall calibration, independent of SDRuno. Automatic
+calibration is on by default and estimates the noise floor from the 20th
+percentile of each valid RX FFT, smoothing changes over approximately seven
+seconds. It pauses during TX or data gaps and restarts after band, sample-rate
+or FFT-size changes, but not ordinary tuning within a band. The settings provide
+brightness correction in dB, dynamic range (default 60 dB), gamma and a reset
+button. With automatic calibration off, the fixed reference noise level is
+−120 dB. The status shows the estimated noise, black level and dynamic range.
+Both on-screen waterfalls and the FPGA use the same calibration; previously
+drawn waterfall lines retain their original colors. Raw FFT data used for SSB
+detection, diagnostics and recording is not altered.
 The selected
 physical receiver is started before spectrum is accepted; the settings status
 shows frame freshness, bin count, nominal range, resolution, frame rate and

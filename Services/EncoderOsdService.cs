@@ -65,6 +65,8 @@ internal sealed class EncoderOsdService : IDisposable
     private readonly object _pendingHdmiWaterfallGate = new();
     private FtxSpectrumFrame? _pendingHdmiWaterfallFrame;
     private long _pendingHdmiWaterfallTimestamp;
+    private SdrWaterfallLevels? _pendingHdmiWaterfallLevels;
+    private byte[]? _pendingHdmiWaterfallIntensity;
     private bool _hdmiWaterfallDispatchPending;
     private double _rfDispatcherDelayMs;
     private EncoderOsdContent? _lastTuningContent;
@@ -1053,6 +1055,10 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrConnectStopOnExit)
             or nameof(MainViewModel.SdrConnectAutoReconnect)
             or nameof(MainViewModel.SdrConnectFftSize)
+            or nameof(MainViewModel.SdrConnectAutoCalibration)
+            or nameof(MainViewModel.SdrConnectBrightnessDb)
+            or nameof(MainViewModel.SdrConnectDynamicRangeDb)
+            or nameof(MainViewModel.SdrConnectGamma)
             or nameof(MainViewModel.SdrListenAddress)
             or nameof(MainViewModel.SdrUdpPort)
             or nameof(MainViewModel.SdrDataTimeoutMilliseconds)
@@ -1170,7 +1176,9 @@ internal sealed class EncoderOsdService : IDisposable
                 true,
                 _model.SdrAbsoluteFrequencyScale)
             {
-                ActiveSource = SdrDataSource.SdrConnect
+                ActiveSource = SdrDataSource.SdrConnect,
+                SdrConnectWaterfall = new SdrConnectWaterfallSettings(_model.SdrConnectAutoCalibration,
+                    _model.SdrConnectBrightnessDb, _model.SdrConnectDynamicRangeDb, _model.SdrConnectGamma)
             });
             _sdrConnect.Configure(new SdrConnectSettings(
                 true,
@@ -1476,8 +1484,10 @@ internal sealed class EncoderOsdService : IDisposable
         if (frame.FrequencyTrusted)
         {
             var received = Stopwatch.GetTimestamp();
-            _tuningWaterfall.Add(frame, received);
-            _panoramaWaterfall.Add(frame, received);
+            var levels = _sdr.Levels;
+            var intensities = levels.IsSdrConnect ? levels.GetIntensitySnapshot() : null;
+            _tuningWaterfall.AddNormalized(frame, received, intensities);
+            _panoramaWaterfall.AddNormalized(frame, received, intensities);
         }
 
         var identity = _ssbFrameIdentityTracker.Observe(frame);
@@ -1595,7 +1605,11 @@ internal sealed class EncoderOsdService : IDisposable
                     $" • {_sdrConnect.BinCount} bins • {_sdrConnect.CenterFrequencyHz - _sdrConnect.SampleRateHz / 2d:F0}–{_sdrConnect.CenterFrequencyHz + _sdrConnect.SampleRateHz / 2d:F0} Hz • {_sdrConnect.SampleRateHz / (double)_sdrConnect.BinCount:F1} Hz/bin • {_sdrConnect.FrameRate:F1} FPS • {_sdrConnect.FrameAgeSeconds:F1} s")
                 : "";
             _model.SdrConnectStatus = $"{status} • {_sdrConnect.ActiveDevice} • API {_sdrConnect.ApiVersion}{details} • "
-                + (english ? "rejected: " : "odrzucone: ") + _sdrConnect.RejectedFrames;
+                + (english ? "rejected: " : "odrzucone: ") + _sdrConnect.RejectedFrames
+                + (english ? " • noise: " : " • szum: ")
+                + (_sdr.Levels.NoiseDb is double noise ? $"{noise:F1} dB" : "—")
+                + (english ? " • black: " : " • czerń: ") + $"{_sdr.Levels.MinimumDb:F1} dB"
+                + (english ? " • range: " : " • zakres: ") + $"{_sdr.Levels.DynamicRangeDb} dB";
             SdrStatusChanged?.Invoke();
         });
     }
@@ -1607,13 +1621,16 @@ internal sealed class EncoderOsdService : IDisposable
         if (_disposed) return;
         SdrStatusChanged?.Invoke();
         EnqueueRfPresentation();
-        var hasCurrentFrame = _sdr.TryGetCurrentPresentation(out var frame, out _, out var receivedTimestamp);
+        var hasCurrentFrame = _sdr.TryGetCurrentPresentation(out var frame, out _, out var receivedTimestamp,
+            out var levels, out var intensity);
         lock (_pendingHdmiWaterfallGate)
         {
             if (_disposed)
                 return;
             _pendingHdmiWaterfallFrame = hasCurrentFrame ? frame : null;
             _pendingHdmiWaterfallTimestamp = hasCurrentFrame ? receivedTimestamp : 0;
+            _pendingHdmiWaterfallLevels = levels;
+            _pendingHdmiWaterfallIntensity = hasCurrentFrame ? intensity : null;
             if (_hdmiWaterfallDispatchPending)
                 return;
             _hdmiWaterfallDispatchPending = true;
@@ -1633,17 +1650,23 @@ internal sealed class EncoderOsdService : IDisposable
     {
         FtxSpectrumFrame? frame;
         long receivedTimestamp;
+        SdrWaterfallLevels? levels;
+        byte[]? intensity;
         lock (_pendingHdmiWaterfallGate)
         {
             _hdmiWaterfallDispatchPending = false;
             frame = _pendingHdmiWaterfallFrame;
             receivedTimestamp = _pendingHdmiWaterfallTimestamp;
+            levels = _pendingHdmiWaterfallLevels;
+            intensity = _pendingHdmiWaterfallIntensity;
             _pendingHdmiWaterfallFrame = null;
             _pendingHdmiWaterfallTimestamp = 0;
+            _pendingHdmiWaterfallLevels = null;
+            _pendingHdmiWaterfallIntensity = null;
         }
-        if (!_disposed)
+        if (!_disposed && levels is not null)
         {
-            _model.SubmitExternalWaterfallFrame(frame, _sdr.Levels, receivedTimestamp);
+            _model.SubmitExternalWaterfallFrame(frame, levels, receivedTimestamp, intensity);
             if (_model.SdrDataAlertActive)
                 UpdateSdrDataAlert();
         }

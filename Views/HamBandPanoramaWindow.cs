@@ -150,7 +150,7 @@ internal sealed class HamBandPanoramaControl : Control
         double width, double top, double height, IReadOnlyList<OsdWaterfallLine> history, SdrWaterfallLevels levels)
     {
         var rows = Math.Max(1, (int)Math.Ceiling(height));
-        var data = HamBandPanorama.WaterfallPixels(history, range, pixels, rows, levels.GetPaletteSnapshot().Colors);
+        var data = HamBandPanorama.WaterfallPixels(history, range, pixels, rows, levels.GetWaterfallPalette());
         if (_bitmap is null || _bitmap.PixelSize.Width != pixels || _bitmap.PixelSize.Height != rows)
         {
             _bitmap?.Dispose();

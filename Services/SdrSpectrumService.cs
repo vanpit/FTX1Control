@@ -35,6 +35,7 @@ internal sealed record SdrSpectrumSettings(
 {
     public SdrDataSource ActiveSource { get; init; }
     public SdrConnectSettings SdrConnect { get; init; } = new();
+    public SdrConnectWaterfallSettings SdrConnectWaterfall { get; init; } = new();
     public bool SsbDetectionEnabled { get; init; }
     public int SsbDetectionSensitivity { get; init; } = 50;
     public SsbAggregationMethod SsbAggregation { get; init; } = SsbAggregationMethod.Percentile75;
@@ -103,6 +104,8 @@ internal sealed class SdrSpectrumSettingsStore
 
     public static bool IsValid(SdrSpectrumSettings settings) =>
         settings.SdrConnect is not null
+        && settings.SdrConnectWaterfall is not null
+        && SdrWaterfallLevels.IsValid(settings.SdrConnectWaterfall)
         && settings.SdrConnect.FftSize is 8192 or 16384 or 32768
         && settings.Port is > 0 and <= 65535
         && settings.DataTimeoutMilliseconds is >= 500 and <= 5000
@@ -146,7 +149,9 @@ internal sealed class SdrSpectrumService : IDisposable
     private Task? _receiveTask;
     private SdrSpectrumSettings _settings = new();
     private readonly SdrWaterfallLevels _levels = new();
+    private readonly SdrWaterfallLevels _sdrConnectLevels = new(true);
     private long _lastValidTimestamp;
+    private byte[]? _lastValidIntensitySnapshot;
     private long _dataAvailabilityTimestamp;
     private uint _streamId;
     private bool _isTransmitting;
@@ -159,12 +164,17 @@ internal sealed class SdrSpectrumService : IDisposable
     public bool IsListening { get; private set; }
     public string LastError { get; private set; } = string.Empty;
     public FtxSpectrumFrame? LastValidFrame { get; private set; }
-    public SdrWaterfallLevels Levels => _levels;
+    public SdrWaterfallLevels Levels => _settings.ActiveSource == SdrDataSource.SdrConnect
+        ? _sdrConnectLevels : _levels;
 
     public void SetTransmitting(bool isTransmitting)
     {
         lock (_gate)
+        {
+            if (isTransmitting && !_isTransmitting)
+                _sdrConnectLevels.PauseSdrConnect();
             _isTransmitting = isTransmitting;
+        }
     }
 
     public void Configure(SdrSpectrumSettings settings)
@@ -174,6 +184,7 @@ internal sealed class SdrSpectrumService : IDisposable
         bool resetDataAvailability;
         lock (_gate)
         {
+            _sdrConnectLevels.ConfigureSdrConnect(settings.SdrConnectWaterfall);
             resetDataAvailability = (settings.Enabled || settings.ActiveSource == SdrDataSource.SdrConnect)
                 && (!_settings.Enabled && _settings.ActiveSource != SdrDataSource.SdrConnect
                 || _settings.ActiveSource != settings.ActiveSource
@@ -193,6 +204,7 @@ internal sealed class SdrSpectrumService : IDisposable
             if (resetDataAvailability || (!settings.Enabled && settings.ActiveSource != SdrDataSource.SdrConnect))
             {
                 LastValidFrame = null;
+                _lastValidIntensitySnapshot = null;
                 _lastValidTimestamp = 0;
                 _streamId = 0;
                 _history.Clear();
@@ -366,6 +378,8 @@ internal sealed class SdrSpectrumService : IDisposable
             PublishRecordingFrame(frame);
             if (!frame.FrequencyTrusted)
             {
+                if (source == SdrDataSource.SdrConnect)
+                    _sdrConnectLevels.PauseSdrConnect();
                 if (!_isTransmitting)
                     PublishDetectionFrame(frame);
                 return;
@@ -377,9 +391,13 @@ internal sealed class SdrSpectrumService : IDisposable
                 _historySnapshot = [];
             }
             _streamId = frame.StreamId;
+            if (source == SdrDataSource.SdrConnect && !_isTransmitting)
+                _sdrConnectLevels.Observe(frame, Stopwatch.GetTimestamp(), _settings.DataTimeoutMilliseconds);
             if (!_isTransmitting || !_settings.FreezeDuringTx)
             {
                 LastValidFrame = frame;
+                _lastValidIntensitySnapshot = source == SdrDataSource.SdrConnect
+                    ? _sdrConnectLevels.GetIntensitySnapshot() : null;
                 _lastValidTimestamp = Stopwatch.GetTimestamp();
                 _history.AddLast(frame);
                 var maxFrames = Math.Max(50, Math.Min(512, _settings.HistorySeconds * _settings.MaxFps));
@@ -393,7 +411,7 @@ internal sealed class SdrSpectrumService : IDisposable
             if (!_isTransmitting)
                 PublishDetectionFrame(frame);
         }
-        if (updateLevels)
+        if (updateLevels && source == SdrDataSource.SdRuno)
             _levels.Observe(frame);
         StateChanged?.Invoke();
     }
@@ -448,12 +466,19 @@ internal sealed class SdrSpectrumService : IDisposable
 
     internal bool TryGetCurrentPresentation(out FtxSpectrumFrame? frame,
         out IReadOnlyList<FtxSpectrumFrame> history, out long receivedTimestamp)
+        => TryGetCurrentPresentation(out frame, out history, out receivedTimestamp, out _, out _);
+
+    internal bool TryGetCurrentPresentation(out FtxSpectrumFrame? frame,
+        out IReadOnlyList<FtxSpectrumFrame> history, out long receivedTimestamp,
+        out SdrWaterfallLevels levels, out byte[]? intensitySnapshot)
     {
         lock (_gate)
         {
             frame = LastValidFrame;
             history = _historySnapshot;
             receivedTimestamp = _lastValidTimestamp;
+            levels = Levels;
+            intensitySnapshot = _lastValidIntensitySnapshot;
             return HasCurrentValidData(out _) && frame is { FrequencyTrusted: true };
         }
     }

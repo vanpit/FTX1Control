@@ -16,6 +16,7 @@ internal sealed class OsdWaterfallHistory
     private long _origin;
     private long _slot;
     private uint? _stream;
+    private bool _normalized;
 
     internal OsdWaterfallHistory(int linesPerSecond) => SetSpeed(linesPerSecond);
 
@@ -33,19 +34,23 @@ internal sealed class OsdWaterfallHistory
         }
     }
 
-    internal void Add(FtxSpectrumFrame frame, long timestamp)
+    internal void Add(FtxSpectrumFrame frame, long timestamp) => AddNormalized(frame, timestamp, null);
+
+    internal void AddNormalized(FtxSpectrumFrame frame, long timestamp, byte[]? intensities)
     {
         if (!frame.FrequencyTrusted)
             return;
         lock (_gate)
         {
-            if (_stream is uint stream && stream != frame.StreamId)
+            if (_stream is uint stream
+                && (stream != frame.StreamId || _normalized != (intensities is not null)))
             {
                 _lines.Clear();
                 _pending.Clear();
                 _origin = 0;
             }
             _stream = frame.StreamId;
+            _normalized = intensities is not null;
             if (_origin == 0)
             {
                 _origin = timestamp;
@@ -57,7 +62,14 @@ internal sealed class OsdWaterfallHistory
                 CommitPending();
                 _slot = slot;
             }
-            var incoming = new PanoramaSpectrumFrame(frame.LowerEdgeHz, frame.BinSpacingHz, frame.SpectrumData);
+            var data = frame.SpectrumData;
+            if (intensities is not null)
+            {
+                data = new byte[frame.SpectrumData.Length];
+                for (var i = 0; i < data.Length; i++)
+                    data[i] = intensities[frame.SpectrumData[i]];
+            }
+            var incoming = new PanoramaSpectrumFrame(frame.LowerEdgeHz, frame.BinSpacingHz, data);
             for (var index = 0; index < _pending.Count; index++)
             {
                 var existing = _pending[index];

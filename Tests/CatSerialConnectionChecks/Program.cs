@@ -41,7 +41,7 @@ if (args.Contains("--sdrconnect-fpga-hardware"))
         spectrumConfiguration: config, waterfallConfiguration: waterfall);
     await WaitFor(() => SerialPort.Last is { IsOpen: true });
     var port = SerialPort.Last;
-    var levels = new SdrWaterfallLevels();
+    var levels = new SdrWaterfallLevels(true);
     var fftFrames = 0;
     source.FrameReceived += frame =>
     {

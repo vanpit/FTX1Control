@@ -63,6 +63,25 @@
                         <ComboBoxItem Content="32768" />
                     </ComboBox>
                 </Grid>
+                <CheckBox x:Name="SdrConnectAutoCalibrationInput" Content="{DynamicResource SdrConnectAutoCalibration}"
+                          IsChecked="{Binding SdrConnectAutoCalibration, Mode=TwoWay}" />
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectBrightness}" VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="SdrConnectBrightnessInput" Grid.Column="1" Minimum="-40" Maximum="40" Increment="1"
+                                   Value="{Binding SdrConnectBrightnessDb, Mode=TwoWay}" />
+                </Grid>
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectDynamicRange}" VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="SdrConnectRangeInput" Grid.Column="1" Minimum="10" Maximum="100" Increment="5"
+                                   Value="{Binding SdrConnectDynamicRangeDb, Mode=TwoWay}" />
+                </Grid>
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectGamma}" VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="SdrConnectGammaInput" Grid.Column="1" Minimum="0.2" Maximum="3" Increment="0.1" FormatString="0.0"
+                                   Value="{Binding SdrConnectGamma, Mode=TwoWay}" />
+                </Grid>
+                <Button x:Name="SdrConnectWaterfallResetButton" Content="{DynamicResource SdrConnectWaterfallReset}"
+                        Command="{Binding ResetSdrConnectWaterfallCommand}" />
                 <CheckBox Content="Automatycznie uruchamiaj SDRconnect Headless"
                           IsChecked="{Binding SdrConnectAutoStart, Mode=TwoWay}" />
                 <CheckBox Content="Zatrzymuj instancję uruchomioną przez FTX1Control"

@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -33,6 +34,7 @@ TestExternalSdrFrames();
 TestSdrConnectSpectrumDecoding();
 TestSdrConnectIqSpectrum();
 TestSdrConnectFftSettings();
+TestSdrConnectWaterfallCalibration();
 Console.WriteLine("UDP receiver retry checks passed.");
 
 static UdpClient ReservePort()
@@ -165,11 +167,107 @@ static void TestSdrConnectFftSettings()
         }
         File.WriteAllText(path, "{\"SdrConnect\":{}}");
         Assert(store.Load().SdrConnect.FftSize == 32768, "Old settings did not retain the default FFT size.");
+        Assert(store.Load().SdrConnectWaterfall == new SdrConnectWaterfallSettings(),
+            "Old settings did not retain the default SDRconnect waterfall settings.");
+        var waterfall = new SdrConnectWaterfallSettings(false, 7, 45, 1.5);
+        store.Save(new SdrSpectrumSettings { SdrConnectWaterfall = waterfall });
+        Assert(store.Load().SdrConnectWaterfall == waterfall, "SDRconnect waterfall settings were not persisted.");
         Assert(!SdrSpectrumSettingsStore.IsValid(new SdrSpectrumSettings
             { SdrConnect = new SdrConnectSettings(FftSize: 4096) }), "Unsupported FFT size was accepted.");
     }
     finally { File.Delete(path); }
     Console.WriteLine("SDRconnect FFT settings persistence passed.");
+}
+
+static void TestSdrConnectWaterfallCalibration()
+{
+    foreach (var size in new[] { 8192, 16384, 32768 })
+    {
+        var levels = new SdrWaterfallLevels(true);
+        var data = new byte[size];
+        Array.Fill(data, (byte)80);
+        for (var i = 0; i < size / 100; i++) data[i] = 255;
+        var frame = new FtxSpectrumFrame(1, 1, 1, 1, 0, 7_100_000, 250_000, (ushort)size, data, true);
+        var start = Stopwatch.Frequency;
+        levels.Observe(frame, start);
+        var initial = levels.NoiseDb!.Value;
+        Assert(Math.Abs(initial - (-160 + 80 * 128d / 255)) < 0.001,
+            "Strong signals corrupted the 20th percentile.");
+        var oldMap = levels.GetIntensitySnapshot();
+        Array.Fill(data, (byte)100);
+        for (var i = 1; i <= 7; i++)
+            levels.Observe(frame with { CenterFrequencyHz = 7_110_000 }, start + i * Stopwatch.Frequency);
+        var elapsedChange = levels.NoiseDb!.Value - initial;
+        var expectedChange = (20 * 128d / 255) * (1 - Math.Exp(-1));
+        Assert(Math.Abs(elapsedChange - expectedChange) < 0.01,
+            "Calibration did not smooth over seven seconds or reset on ordinary tuning.");
+        Assert(oldMap[80] != levels.GetIntensitySnapshot()[80], "History mapping did not remain a snapshot.");
+        var beforeGap = levels.NoiseDb;
+        Array.Fill(data, (byte)150);
+        levels.Observe(frame with { CenterFrequencyHz = 7_110_000 }, start + 10 * Stopwatch.Frequency);
+        Assert(levels.NoiseDb == beforeGap, "Calibration adapted over a data gap.");
+        levels.PauseSdrConnect();
+        levels.Observe(frame with { CenterFrequencyHz = 7_110_000 }, start + 11 * Stopwatch.Frequency);
+        Assert(levels.NoiseDb == beforeGap, "Calibration included time spent in TX.");
+        Array.Fill(data, (byte)100);
+        levels.Observe(frame with { CenterFrequencyHz = 14_175_000 }, start + 12 * Stopwatch.Frequency);
+        Assert(Math.Abs(levels.NoiseDb!.Value - (-160 + 100 * 128d / 255)) < 0.001,
+            "Changing band did not promptly reset calibration.");
+        Array.Fill(data, (byte)110);
+        levels.Observe(frame with { CenterFrequencyHz = 14_175_000, SampleRateHz = 500_000 },
+            start + 13 * Stopwatch.Frequency);
+        Assert(Math.Abs(levels.NoiseDb!.Value - (-160 + 110 * 128d / 255)) < 0.001,
+            "Changing sample rate did not promptly reset calibration.");
+        var otherSize = size == 8192 ? 16384 : 8192;
+        var otherData = new byte[otherSize];
+        Array.Fill(otherData, (byte)120);
+        var otherFrame = frame with { CenterFrequencyHz = 14_175_000, SampleRateHz = 500_000,
+            FftSize = (ushort)otherSize, SpectrumData = otherData };
+        levels.Observe(otherFrame,
+            start + 14 * Stopwatch.Frequency);
+        Assert(Math.Abs(levels.NoiseDb!.Value - (-160 + 120 * 128d / 255)) < 0.001,
+            "Changing FFT size did not promptly reset calibration.");
+        levels.ConfigureSdrConnect(new SdrConnectWaterfallSettings(false, 10, 40, 2));
+        Assert(levels.DynamicRangeDb == 40 && levels.MaximumDb - levels.MinimumDb == 40
+            && levels.NormalizeIntensity(120) == levels.GetIntensitySnapshot()[120],
+            "Manual range or gamma did not apply consistently.");
+        var heldNoise = levels.NoiseDb;
+        Array.Fill(otherData, (byte)150);
+        levels.Observe(otherFrame, start + 15 * Stopwatch.Frequency);
+        Assert(levels.NoiseDb == heldNoise, "Disabled auto calibration changed the noise estimate.");
+        var mapping = levels.GetIntensitySnapshot();
+        var palette = levels.GetWaterfallPalette();
+        var colors = levels.GetPaletteSnapshot().Colors;
+        for (var i = 0; i < 256; i++)
+            Assert(colors[i] == palette[mapping[i]], "FPGA intensity and waterfall colors disagree.");
+    }
+
+    using var service = new SdrSpectrumService();
+    service.Configure(new SdrSpectrumSettings { ActiveSource = SdrDataSource.SdrConnect });
+    var raw = new byte[8192];
+    Array.Fill(raw, (byte)80);
+    var input = new FtxSpectrumFrame(1, 1, 1, 1, 0, 7_100_000, 250_000, 8192, raw, true);
+    byte[]? detector = null;
+    byte[]? recording = null;
+    service.FrameReceived += frame => detector = frame.SpectrumData;
+    service.RecordingFrameReceived += (frame, _) => recording = frame.SpectrumData;
+    service.AcceptFrame(input, SdrDataSource.SdrConnect);
+    Assert(service.TryGetCurrentPresentation(out _, out _, out _, out _, out var frameMapping)
+        && frameMapping is not null, "SDRconnect presentation did not capture its intensity map.");
+    service.Configure(new SdrSpectrumSettings { ActiveSource = SdrDataSource.SdrConnect,
+        SdrConnectWaterfall = new SdrConnectWaterfallSettings(true, 20, 60, 1) });
+    Assert(service.TryGetCurrentPresentation(out _, out _, out _, out _, out var savedMapping)
+        && ReferenceEquals(frameMapping, savedMapping)
+        && !ReferenceEquals(savedMapping, service.Levels.GetIntensitySnapshot()),
+        "Queued FPGA presentation did not retain the map captured with its frame.");
+    var beforeTx = service.Levels.NoiseDb;
+    service.SetTransmitting(true);
+    Array.Fill(raw, (byte)180);
+    service.AcceptFrame(input, SdrDataSource.SdrConnect);
+    Assert(service.Levels.NoiseDb == beforeTx, "Noise adaptation continued during TX.");
+    Assert(ReferenceEquals(detector, raw) && ReferenceEquals(recording, raw) && raw[0] == 180,
+        "Waterfall normalization modified raw detector or recording data.");
+    Console.WriteLine("SDRconnect adaptive levels, TX freeze, raw data and geometry passed.");
 }
 
 static async Task TestSdrRecovery()
@@ -223,6 +321,16 @@ static async Task TestSdrConnectHardware()
         + $"frames={source.FrameCount}, bins={source.BinCount}, rate={source.SampleRateHz}, "
         + $"center={source.CenterFrequencyHz}, fps={source.FrameRate:F1}, "
         + $"presented={history.Count}, detection={processed}, recording={recorded}.");
+    var realBins = current!.Value.SpectrumData.OrderBy(value => value).ToArray();
+    var p20 = realBins[(realBins.Length - 1) / 5];
+    var contaminated = (byte[])realBins.Clone();
+    for (var i = 0; i < contaminated.Length / 100; i++) contaminated[i] = 255;
+    Array.Sort(contaminated);
+    var contaminatedP20 = contaminated[(contaminated.Length - 1) / 5];
+    Assert((contaminatedP20 - p20) * 128d / 255 <= 2,
+        "The 20th percentile on live RSP data was sensitive to 1% strong bins.");
+    Console.WriteLine($"RSPdx-R2 20th percentile={-160 + p20 * 128d / 255:F1} dB; "
+        + $"with 1% injected strong bins={-160 + contaminatedP20 * 128d / 255:F1} dB.");
     foreach (var fftSize in new[] { 8192, 16384, 32768 })
     {
         source.Configure(new SdrConnectSettings(Enabled: true, FftSize: fftSize));
