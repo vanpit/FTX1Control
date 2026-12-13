@@ -213,6 +213,14 @@ internal static class Program
                         throw new InvalidOperationException("Reconnect retained stale confirmations or missed status.");
                     Console.WriteLine("PASS reconnect");
                 }
+                else if (line == "NORMALONLINE")
+                {
+                    if (!SpinWait.SpinUntil(() => sink.StatusEventsAtLeast(2), 10000)
+                        || (int)rig1.Status != 4 || (int)rig2.Status != 4
+                        || rig1.FreqA != 14150000 || rig2.FreqA != 14150000)
+                        throw new InvalidOperationException("The normal reconnect did not restore confirmed state.");
+                    Console.WriteLine("PASS normal reconnect");
+                }
                 else throw new InvalidOperationException("Unexpected test command.");
             }
             point.Unadvise(cookie);

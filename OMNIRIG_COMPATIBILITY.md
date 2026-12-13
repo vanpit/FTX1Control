@@ -218,6 +218,19 @@ previous registration code could not reliably undo its modifications.
   modes and writable masks before and after a simulated SPLIT change. Writes
   addressed only the assigned VFOs, remained unconfirmed until incoming
   frames, and produced the corresponding per-rig event masks.
+- A separate isolated application-process probe runs the actual view-model
+  connect and disconnect methods with a scripted in-memory CAT transport,
+  without a window or physical port. The startup queries and AI enablement
+  occurred in order. Concurrent generated x86/x64 clients received an AI
+  frequency change, and an x86 write produced exactly one CAT frequency
+  command without a frequency poll or a premature confirmed value or event.
+  An injected confirmation reached both clients and the GUI-facing state.
+  Normal disconnect and reconnect restored the simulated radio's last
+  confirmed frequency, followed by another AI change and events for both rigs.
+  The transport provides scripted startup replies and manually injected
+  confirmations; it is not a complete radio simulator. This does not verify
+  a physical connection, an actual window, production activation or
+  reconnect after an unexpected transport failure.
 - An additional application-process probe temporarily registers a random,
   dedicated CLSID under the current user, after checking both registry views
   for collisions. Windows COM started the real executable with `-Embedding`
@@ -435,7 +448,7 @@ identified in the behavioral status column.
 | IRigX.GetRxFrequency, GetTxFrequency (24, 25) | D, U, A | Full-profile simulated FT/SPLIT combinations were tested across x86/x64 COM in the application process. Prototype omits other VFO combinations, RIT/XIT and reference fallbacks; hardware semantics remain unverified. |
 | IRigX.PortBits (26) | D, U, P | Prototype retains a wrapper per rig as in reference source; identity was tested across processes through the test host, but simulated bit behavior was not. |
 | IPortBits.Lock, Rts, Dtr, Cts, Dsr, Unlock (1–6) | D | Prototype simulates static bits. Reference accesses port bits; reference Lock/Unlock bodies are empty, and their runtime behavior needs testing. |
-| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D, U, P, A | The session-created prototype broadcasts confirmed tuning, mode, routing and TX parameter changes and connection-status changes asynchronously to subscribed parents. Simulated CAT frequency and connect/disconnect events, multiple parents, reentrancy, duplicate suppression and Unadvise were tested across x86/x64 COM processes. Frequency and status events were also tested from the actual application executable with an injected simulated transport and directly controlled session; the normal GUI connection path was not exercised. Exact masks for the simulated transitions listed above passed for both full-profile rigs, and frequency masks passed for MAIN/SUB profiles; other combinations and differential behavior remain unverified. Rig type, visibility and targeted custom replies are not connected to actual application state. Abandoned sinks are detected on the next callback. |
+| IOmniRigXEvents.VisibleChange, RigTypeChange, StatusChange, ParamsChange, CustomReply (1–5) | D, U, P, A | The session-created prototype broadcasts confirmed tuning, mode, routing and TX parameter changes and connection-status changes asynchronously to subscribed parents. Simulated CAT frequency and connect/disconnect events, multiple parents, reentrancy, duplicate suppression and Unadvise were tested across x86/x64 COM processes. Frequency and status events were also tested from the actual application executable with an injected simulated transport, including the view-model's normal connect and reconnect methods without a window. Exact masks for the simulated transitions listed above passed for both full-profile rigs, and frequency masks passed for MAIN/SUB profiles; other combinations and differential behavior remain unverified. Rig type, visibility and targeted custom replies are not connected to actual application state. Abandoned sinks are detected on the next callback. |
 | RigParamX and RigStatusX | D, U for four masks | Definitions exist; exhaustive value and marshaling tests absent. |
 
 Reference `AutoApp.pas` uses apartment-threaded multi-instance parent objects,
@@ -665,6 +678,9 @@ Add `-VerifyClientRundown` for the slower forced-client-termination check.
 Add `-VerifyArbitration` to exercise Enhanced arbitration and session priority
 with isolated settings; neither option accesses a physical CAT port.
 Run `-VerifyReceiverProfiles` separately to test MAIN/SUB profile behavior.
+Run `-VerifyConnectionPath` separately to exercise the view-model's normal
+connection, disconnect and reconnect methods with scripted startup replies and
+manually injected AI confirmations; no physical CAT port is opened.
 To test only the isolated process coordination without opening a CAT port:
 
 ```powershell
@@ -723,6 +739,11 @@ After the injectable CAT transport and application-process simulated CAT probe,
 the CAT, connection/UI, LocalApi and OmniRig contract checks passed again.
 SSB again reported 43 PASS, 1 FAIL and 2 XFAIL for the previously reproduced
 baseline temporal broadband assertion.
+After adding the normal connection-path simulation, those five regression
+projects were rerun with the same results. The application-process COM,
+arbitration, receiver-profile and normal connection-path simulations passed
+with x86/x64 clients, as did the isolated single-instance and registered
+activation probes. None used a physical radio.
 The separately selected `--ssb-detections-only` check
 also fails because it expects four settings tabs while the view defines five.
 Running that selector from the isolated `cb25c87` archive reproduced the

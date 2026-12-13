@@ -28,7 +28,8 @@ public partial class App : Application
         {
             if (desktop.Args is { Length: 3 } args
                 && (args[0] is "--omnirig-isolated-test" or "--omnirig-cat-probe"
-                    or "--omnirig-arbitration-probe" or "--omnirig-profiles-probe"))
+                    or "--omnirig-arbitration-probe" or "--omnirig-profiles-probe"
+                    or "--omnirig-connection-probe"))
             {
                 if (Program.Instance is not null)
                     throw new InvalidOperationException("The isolated COM probe cannot use the application instance coordinator.");
@@ -36,7 +37,8 @@ public partial class App : Application
                     new Guid("F1DAAF13-692C-4D09-A1BD-89B31C24C4E1"), coordinated: false,
                     simulateCat: args[0] != "--omnirig-isolated-test",
                     enableArbitration: args[0] == "--omnirig-arbitration-probe",
-                    receiverProfiles: args[0] == "--omnirig-profiles-probe");
+                    receiverProfiles: args[0] == "--omnirig-profiles-probe",
+                    applicationConnection: args[0] == "--omnirig-connection-probe");
                 base.OnFrameworkInitializationCompleted();
                 return;
             }
@@ -173,7 +175,7 @@ public partial class App : Application
 
     private static void StartIsolatedOmniRigTest(IClassicDesktopStyleApplicationLifetime desktop,
         string settingsDirectory, string libraryPath, Guid classId, bool coordinated, bool simulateCat = false,
-        bool enableArbitration = false, bool receiverProfiles = false)
+        bool enableArbitration = false, bool receiverProfiles = false, bool applicationConnection = false)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         settingsDirectory = Path.GetFullPath(settingsDirectory);
@@ -189,14 +191,14 @@ public partial class App : Application
                     ArbitrationEnabled: enableArbitration,
                     Rig1Profile: receiverProfiles ? OmniRigRigProfile.MainReceiver : OmniRigRigProfile.FullTransceiver,
                     Rig2Profile: receiverProfiles ? OmniRigRigProfile.SubReceiver : OmniRigRigProfile.FullTransceiver));
-        var transport = simulateCat ? new IsolatedCatTransport() : null;
+        var transport = simulateCat ? new IsolatedCatTransport(applicationConnection) : null;
         var viewModel = MainViewModel.CreateIsolatedComProbe(settingsDirectory, transport);
         OmniRigApplicationHost host;
         EventWaitHandle? stop = null;
         try
         {
             if (enableArbitration || receiverProfiles) viewModel.SetOmniRigHostActive(true);
-            if (transport is not null) viewModel.ConnectIsolatedCatProbe();
+            if (transport is not null && !applicationConnection) viewModel.ConnectIsolatedCatProbe();
             if (coordinated)
             {
                 stop = new EventWaitHandle(false, EventResetMode.ManualReset, $@"Local\FTX1Control-ComProbe-{classId:N}.stop");
@@ -289,6 +291,20 @@ public partial class App : Application
                     {
                         Dispatcher.UIThread.InvokeAsync(viewModel.ConnectIsolatedCatProbe).GetAwaiter().GetResult();
                         Console.WriteLine("OK CONNECT");
+                    }
+                    else if (applicationConnection && command == "CONNECTNORMAL")
+                    {
+                        var connect = Dispatcher.UIThread.InvokeAsync<System.Threading.Tasks.Task>(
+                            viewModel.ConnectIsolatedThroughApplicationAsync).GetAwaiter().GetResult();
+                        connect.GetAwaiter().GetResult();
+                        Console.WriteLine("OK CONNECTNORMAL");
+                    }
+                    else if (applicationConnection && command == "DISCONNECTNORMAL")
+                    {
+                        var disconnect = Dispatcher.UIThread.InvokeAsync<System.Threading.Tasks.Task>(
+                            viewModel.DisconnectIsolatedThroughApplicationAsync).GetAwaiter().GetResult();
+                        disconnect.GetAwaiter().GetResult();
+                        Console.WriteLine("OK DISCONNECTNORMAL");
                     }
                     else throw new InvalidOperationException("Unexpected simulated CAT probe command.");
                 }

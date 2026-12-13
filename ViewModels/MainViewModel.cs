@@ -1618,6 +1618,21 @@ public partial class MainViewModel : ViewModelBase
         _cat.AutoInformationReceived += OnAutoInformationReceived;
     }
 
+    internal async Task ConnectIsolatedThroughApplicationAsync()
+    {
+        SelectedComPort = new ComPortOption("isolated-simulator", "Isolated simulator", false);
+        SelectedBaudRate = "4800";
+        await ConnectAsync();
+        if (!IsConnected) throw new InvalidOperationException("The simulated application connection failed: " + StatusMessage);
+    }
+
+    internal async Task DisconnectIsolatedThroughApplicationAsync()
+    {
+        await BeginDisconnectAsync(userInitiated: true);
+        if (IsConnected || _cat.IsPortOpen || !string.IsNullOrEmpty(StatusMessage))
+            throw new InvalidOperationException("The simulated application disconnection failed: " + StatusMessage);
+    }
+
     internal OmniRigComServer CreateOmniRigServer() =>
         _radioSession.CreateOmniRigServer(_omniRigCommandArbiter,
             _omniRigSettings.Rig1Profile, _omniRigSettings.Rig2Profile);

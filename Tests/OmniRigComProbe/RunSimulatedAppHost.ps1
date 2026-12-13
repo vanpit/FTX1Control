@@ -1,4 +1,5 @@
-param([switch] $VerifyClientRundown, [switch] $VerifyArbitration, [switch] $VerifyReceiverProfiles)
+param([switch] $VerifyClientRundown, [switch] $VerifyArbitration, [switch] $VerifyReceiverProfiles,
+    [switch] $VerifyConnectionPath)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $branch = & git -C $root branch --show-current
@@ -102,14 +103,78 @@ try {
         }
         return $line.Result
     }
-    if ($VerifyReceiverProfiles -and ($VerifyArbitration -or $VerifyClientRundown)) {
-        throw 'Receiver-profile verification must run separately from the other optional modes.'
+    if (($VerifyReceiverProfiles -or $VerifyConnectionPath) -and
+        ($VerifyArbitration -or $VerifyClientRundown -or ($VerifyReceiverProfiles -and $VerifyConnectionPath))) {
+        throw 'Receiver-profile and application-connection verification must run separately from other optional modes.'
     }
-    $probe = if ($VerifyReceiverProfiles) { '--omnirig-profiles-probe' }
+    $probe = if ($VerifyConnectionPath) { '--omnirig-connection-probe' }
+        elseif ($VerifyReceiverProfiles) { '--omnirig-profiles-probe' }
         elseif ($VerifyArbitration) { '--omnirig-arbitration-probe' } else { '--omnirig-cat-probe' }
     $server = Start-Probe $app ('{0} "{1}" "{2}"' -f $probe, $settings, $library)
     $processes += $server
     Expect-Line $server 'READY isolated application COM host'
+    if ($VerifyConnectionPath) {
+        Send-Line $server 'CONNECTNORMAL' 'OK CONNECTNORMAL'
+        $startupWrites = (Read-Writes $server).Substring(7) -split '\|'
+        $previous = -1
+        foreach ($command in @('ID;', 'MS;', 'RI0;', 'FA;', 'FB;', 'FT;', 'MD0;', 'MD1;',
+                'VM0;', 'VM1;', 'AG0;', 'AG1;', 'AI1;', 'ST;')) {
+            $index = [Array]::IndexOf($startupWrites, $command)
+            if ($index -le $previous) { throw "The normal CAT startup sequence missed or reordered $command." }
+            $previous = $index
+        }
+        $connectionClients = @()
+        foreach ($architecture in @('x86', 'x64')) {
+            $client = Start-Probe (Join-Path $work "SimulatedClient-$architecture.exe") ''
+            $processes += $client
+            $connectionClients += $client
+            Expect-Line $client "READY simulated client $architecture"
+        }
+        Send-Line $server 'FRAME FA014100000;' 'OK FRAME'
+        Send-Line $server 'GUIFREQUENCY' 'GUIFREQUENCY 14100000'
+        foreach ($client in $connectionClients) { Send-Line $client 'CHECK' 'PASS AI and reads' }
+        foreach ($client in $connectionClients) { Send-Line $client 'RESETMASK' 'PASS reset masks' }
+        $beforeWrite = @((Read-Writes $server).Substring(7) -split '\|')
+        Send-Line $connectionClients[0] 'WRITE' 'PASS write pending'
+        Send-Line $server 'GUIFREQUENCY' 'GUIFREQUENCY 14100000'
+        foreach ($client in $connectionClients) { Send-Line $client 'MASK 0' 'PASS masks' }
+        $afterWrite = @((Read-Writes $server).Substring(7) -split '\|')
+        if (@($afterWrite | Where-Object { $_ -eq 'FA014150000;' }).Count -ne 1) {
+            throw 'The COM write did not produce exactly one expected CAT frequency command.'
+        }
+        if (@($afterWrite | Where-Object { $_ -eq 'FA;' }).Count -ne @($beforeWrite | Where-Object { $_ -eq 'FA;' }).Count) {
+            throw 'COM reads or writes triggered an additional frequency poll.'
+        }
+        Send-Line $server 'FRAME FA014150000;' 'OK FRAME'
+        Send-Line $server 'GUIFREQUENCY' 'GUIFREQUENCY 14150000'
+        foreach ($client in $connectionClients) {
+            Send-Line $client 'CONFIRMED' 'PASS write confirmed'
+            Send-Line $client 'MASK 6' 'PASS masks'
+        }
+        Send-Line $server 'DISCONNECTNORMAL' 'OK DISCONNECTNORMAL'
+        foreach ($client in $connectionClients) { Send-Line $client 'OFFLINE' 'PASS disconnect' }
+        Send-Line $server 'CONNECTNORMAL' 'OK CONNECTNORMAL'
+        foreach ($client in $connectionClients) { Send-Line $client 'NORMALONLINE' 'PASS normal reconnect' }
+        Start-Sleep -Milliseconds 500
+        foreach ($client in $connectionClients) { Send-Line $client 'RESETMASK' 'PASS reset masks' }
+        Send-Line $server 'FRAME FA014250000;' 'OK FRAME'
+        Send-Line $server 'GUIFREQUENCY' 'GUIFREQUENCY 14250000'
+        foreach ($client in $connectionClients) {
+            Send-Line $client 'FREQUENCY 14250000' 'PASS frequency'
+            Send-Line $client 'MASK 6' 'PASS masks'
+            Send-Line $client 'STOP' 'PASS simulated client'
+            if (-not $client.WaitForExit(30000) -or $client.ExitCode -ne 0) { throw 'A connection client failed.' }
+        }
+        Send-Line $server 'DISCONNECTNORMAL' 'OK DISCONNECTNORMAL'
+        $server.StandardInput.WriteLine('STOP')
+        if (-not $server.WaitForExit(30000) -or $server.ExitCode -ne 0) { throw 'The connection host failed.' }
+        foreach ($architecture in @('x86', 'x64')) {
+            & (Join-Path $work "Check-$architecture.exe") --expect-unregistered
+            if ($LASTEXITCODE -ne 0) { throw "$architecture test CLSID remained active." }
+        }
+        Write-Host 'Application connection and reconnect passed with simulated CAT; no physical radio was used.'
+        return
+    }
     Send-Line $server 'FRAME RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;' 'OK FRAME'
     if ($VerifyReceiverProfiles) {
         $profileClients = @()
@@ -299,8 +364,10 @@ finally {
         if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
         $process.Dispose()
     }
-    $testSettings = Join-Path $settings 'omnirig.json'
-    if (Test-Path -LiteralPath $testSettings) { Remove-Item -LiteralPath $testSettings -Force }
+    foreach ($name in @('omnirig.json', 'connection.json')) {
+        $testSettings = Join-Path $settings $name
+        if (Test-Path -LiteralPath $testSettings) { Remove-Item -LiteralPath $testSettings -Force }
+    }
     if (Test-Path -LiteralPath $settings) { Remove-Item -LiteralPath $settings -Force }
     foreach ($name in @('GenerateInterop.exe', 'OmniRigGenerated.dll', 'OmniRig-independent.tlb',
             'SimulatedClient-x86.exe', 'SimulatedClient-x64.exe', 'Check-x86.exe', 'Check-x64.exe',
