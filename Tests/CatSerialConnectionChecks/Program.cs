@@ -28,6 +28,51 @@ static byte[][] NonAlertWrites(SerialPort port)
     return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
 }
 
+if (args.Contains("--sdrconnect-fpga-hardware"))
+{
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    using var display = new CallsignSerialConnection();
+    using var source = new SdrConnectSpectrumSource();
+    var config = FpgaSpectrumProtocol.CreateConfiguration(true, '1', null);
+    var waterfall = new HdmiWaterfallConfiguration(
+        HdmiBottomPanelMode.SdrWaterfall, 20, 20_000, 7_100_000, '1', null,
+        true, true, 15, 5000);
+    display.Update("COM12", 3000000, null, 7_100_000,
+        spectrumConfiguration: config, waterfallConfiguration: waterfall);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true });
+    var port = SerialPort.Last;
+    var levels = new SdrWaterfallLevels();
+    var fftFrames = 0;
+    source.FrameReceived += frame =>
+    {
+        if (frame.FftSize != 32768)
+            return;
+        levels.Observe(frame);
+        display.SubmitWaterfallFrame(frame, levels);
+        Interlocked.Increment(ref fftFrames);
+    };
+    source.SetSampleRate(250_000);
+    source.SetPanoramaCenter(7_110_700);
+    source.SetVfoFrequency(7_100_000);
+    source.Configure(new SdrConnectSettings(Enabled: true));
+    var watch = Stopwatch.StartNew();
+    while (!port.ByteWrites.Any(IsWaterfallLine) && watch.Elapsed < TimeSpan.FromSeconds(30))
+        await Task.Delay(20);
+    var line = port.ByteWrites.FirstOrDefault(IsWaterfallLine)
+        ?? throw new InvalidOperationException("Real SDRconnect IQ frames did not produce an FPGA waterfall line.");
+    Assert(Volatile.Read(ref fftFrames) > 0, "The FPGA line did not originate from an IQ FFT.");
+    var packet = DecodeCobs(line.AsSpan(1, line.Length - 2));
+    Assert(packet.Length == 1166 && packet[1] == 0x11 && packet[10] == 0x80 && packet[11] == 0x04
+        && FpgaSpectrumProtocol.CalculateCrc16(packet.AsSpan(0, packet.Length - 2))
+            == BitConverter.ToUInt16(packet, packet.Length - 2)
+        && packet.AsSpan(12, 1152).ToArray().Distinct().Count() > 1,
+        "The FPGA line did not preserve valid, varying real SDR data.");
+    Console.WriteLine($"Real RSPdx-R2: {fftFrames} high-resolution FFT frames; FPGA line: "
+        + $"1152 samples, CRC valid; serial transport simulated.");
+    SerialPort.AvailablePorts = Array.Empty<string>();
+    return;
+}
+
 if (args.Contains("--cat-frequency-recovery-only"))
 {
     using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
