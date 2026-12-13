@@ -1,4 +1,4 @@
-param([switch] $VerifyClientRundown)
+param([switch] $VerifyClientRundown, [switch] $VerifyArbitration)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $branch = & git -C $root branch --show-current
@@ -86,7 +86,8 @@ try {
         $process.StandardInput.WriteLine($command)
         Expect-Line $process $expected
     }
-    $server = Start-Probe $app ('--omnirig-cat-probe "{0}" "{1}"' -f $settings, $library)
+    $probe = if ($VerifyArbitration) { '--omnirig-arbitration-probe' } else { '--omnirig-cat-probe' }
+    $server = Start-Probe $app ('{0} "{1}" "{2}"' -f $probe, $settings, $library)
     $processes += $server
     Expect-Line $server 'READY isolated application COM host'
     Send-Line $server 'FRAME RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;' 'OK FRAME'
@@ -96,6 +97,14 @@ try {
         $processes += $client
         $clients += $client
         Expect-Line $client "READY simulated client $architecture"
+        if ($VerifyArbitration -and $architecture -eq 'x86') {
+            $server.StandardInput.WriteLine('SESSIONIDS')
+            $line = $server.StandardOutput.ReadLineAsync()
+            if (-not $line.Wait(30000) -or $line.Result -notmatch '^SESSIONIDS ([0-9a-fA-F-]{36})$') {
+                throw "Expected one COM session identifier: $($line.Result)."
+            }
+            $firstSession = $Matches[1]
+        }
     }
     Send-Line $server 'SESSIONS' 'SESSIONS 2'
     Send-Line $server 'FRAME FA014100000;' 'OK FRAME'
@@ -125,6 +134,15 @@ try {
         foreach ($client in $clients) { Send-Line $client ("MASK " + $event.Mask) 'PASS masks' }
     }
     Send-Line $server 'WRITES' 'WRITES FA014150000;'
+    if ($VerifyArbitration) {
+        Send-Line $clients[0] 'ARB 1 14160000 accept' 'PASS arbitration accepted'
+        Send-Line $clients[1] 'ARB 2 14170000 reject' 'PASS arbitration rejected'
+        Send-Line $server ("PRIORITY $firstSession 60") 'PRIORITY SET'
+        Send-Line $clients[1] 'ARB 1 14170000 accept' 'PASS arbitration accepted'
+        Send-Line $clients[0] 'ARB 2 14180000 accept' 'PASS arbitration accepted'
+        Send-Line $clients[1] 'ARB 1 14190000 reject' 'PASS arbitration rejected'
+        Send-Line $server 'WRITES' 'WRITES FA014150000;|FA014160000;|FA014170000;|FA014180000;'
+    }
     Send-Line $server 'DISCONNECT' 'OK DISCONNECT'
     foreach ($client in $clients) { Send-Line $client 'OFFLINE' 'PASS disconnect' }
     Send-Line $server 'CONNECT' 'OK CONNECT'
@@ -144,6 +162,7 @@ try {
     }
     if (-not $released) { throw "COM sessions remained alive after both clients exited: $($line.Result)." }
     Write-Host 'PASS released COM sessions'
+    if ($VerifyArbitration) { Send-Line $server ("PRIORITY $firstSession 60") 'PRIORITY MISSING' }
     if ($VerifyClientRundown) {
         Send-Line $server 'FRAME RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;' 'OK FRAME'
         $clients = @()
@@ -189,6 +208,8 @@ finally {
         if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
         $process.Dispose()
     }
+    $testSettings = Join-Path $settings 'omnirig.json'
+    if (Test-Path -LiteralPath $testSettings) { Remove-Item -LiteralPath $testSettings -Force }
     if (Test-Path -LiteralPath $settings) { Remove-Item -LiteralPath $settings -Force }
     foreach ($name in @('GenerateInterop.exe', 'OmniRigGenerated.dll', 'OmniRig-independent.tlb',
             'SimulatedClient-x86.exe', 'SimulatedClient-x64.exe', 'Check-x86.exe', 'Check-x64.exe')) {

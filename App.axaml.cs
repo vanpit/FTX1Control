@@ -26,11 +26,13 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            if (desktop.Args is { Length: 3 } args && (args[0] is "--omnirig-isolated-test" or "--omnirig-cat-probe"))
+            if (desktop.Args is { Length: 3 } args
+                && (args[0] is "--omnirig-isolated-test" or "--omnirig-cat-probe" or "--omnirig-arbitration-probe"))
             {
                 StartIsolatedOmniRigTest(desktop, args[1], args[2],
                     new Guid("F1DAAF13-692C-4D09-A1BD-89B31C24C4E1"), coordinated: false,
-                    simulateCat: args[0] == "--omnirig-cat-probe");
+                    simulateCat: args[0] != "--omnirig-isolated-test",
+                    enableArbitration: args[0] == "--omnirig-arbitration-probe");
                 base.OnFrameworkInitializationCompleted();
                 return;
             }
@@ -166,7 +168,8 @@ public partial class App : Application
     }
 
     private static void StartIsolatedOmniRigTest(IClassicDesktopStyleApplicationLifetime desktop,
-        string settingsDirectory, string libraryPath, Guid classId, bool coordinated, bool simulateCat = false)
+        string settingsDirectory, string libraryPath, Guid classId, bool coordinated, bool simulateCat = false,
+        bool enableArbitration = false)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
         settingsDirectory = Path.GetFullPath(settingsDirectory);
@@ -175,12 +178,16 @@ public partial class App : Application
         libraryPath = Path.GetFullPath(libraryPath);
         if (!File.Exists(libraryPath)) throw new FileNotFoundException("Independent type library not found.", libraryPath);
 
+        if (enableArbitration)
+            new OmniRigSettingsStore(Path.Combine(settingsDirectory, "omnirig.json")).Save(
+                new OmniRigSettings(Enabled: true, Mode: OmniRigServerMode.Enhanced, ArbitrationEnabled: true));
         var transport = simulateCat ? new IsolatedCatTransport() : null;
         var viewModel = MainViewModel.CreateIsolatedComProbe(settingsDirectory, transport);
         OmniRigApplicationHost host;
         EventWaitHandle? stop = null;
         try
         {
+            if (enableArbitration) viewModel.SetOmniRigHostActive(true);
             if (transport is not null) viewModel.ConnectIsolatedCatProbe();
             if (coordinated)
             {
@@ -228,6 +235,15 @@ public partial class App : Application
                         GC.WaitForPendingFinalizers();
                         GC.Collect();
                         Console.WriteLine("SESSIONS " + viewModel.GetOmniRigSessions().Length);
+                    }
+                    else if (enableArbitration && command == "SESSIONIDS")
+                        Console.WriteLine("SESSIONIDS " + string.Join(" ", viewModel.GetOmniRigSessions()));
+                    else if (enableArbitration && command.StartsWith("PRIORITY ", StringComparison.Ordinal))
+                    {
+                        var parts = command.Split(' ');
+                        if (parts.Length != 3) throw new InvalidOperationException("Invalid priority command.");
+                        var updated = viewModel.TrySetOmniRigSessionPriority(Guid.Parse(parts[1]), int.Parse(parts[2]));
+                        Console.WriteLine(updated ? "PRIORITY SET" : "PRIORITY MISSING");
                     }
                     else if (command == "DISCONNECT")
                     {

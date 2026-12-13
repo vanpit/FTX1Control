@@ -113,6 +113,24 @@ internal static class Program
                         throw new InvalidOperationException("Unconfirmed CAT write was exposed as confirmed state.");
                     Console.WriteLine("PASS write pending");
                 }
+                else if (line.StartsWith("ARB ", StringComparison.Ordinal))
+                {
+                    var parts = line.Split(' ');
+                    if (parts.Length != 4) throw new InvalidOperationException("Invalid arbitration command.");
+                    if (parts[1] != "1" && parts[1] != "2")
+                        throw new InvalidOperationException("Invalid rig number.");
+                    var rig = parts[1] == "1" ? rig1 : rig2;
+                    var rejected = false;
+                    try { rig.FreqA = int.Parse(parts[2]); }
+                    catch (COMException exception)
+                    {
+                        if (exception.ErrorCode != unchecked((int)0x80004005)) throw;
+                        rejected = true;
+                    }
+                    if (rejected != (parts[3] == "reject"))
+                        throw new InvalidOperationException("Unexpected arbitration result.");
+                    Console.WriteLine(rejected ? "PASS arbitration rejected" : "PASS arbitration accepted");
+                }
                 else if (line == "RESETMASK")
                 {
                     sink.ResetMasks();

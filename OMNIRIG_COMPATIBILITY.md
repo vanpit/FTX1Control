@@ -187,6 +187,16 @@ previous registration code could not reliably undo its modifications.
   60 seconds, and a repeat took 395 seconds. This does not prove prompt
   process-death detection or exclude
   every possible COM reference leak.
+  An additional run enables Enhanced arbitration in isolated settings and
+  activates the host against the same application session. With two separate
+  x86/x64 COM parents, a completed RIG1 frequency reservation rejected a
+  conflicting RIG2 write at the default priorities. Raising the first parent
+  session's priority then allowed its RIG2 to replace the second parent's
+  RIG1 reservation; the lower-priority parent's subsequent write was rejected.
+  Only accepted requests produced simulated CAT writes, and the session
+  priority could no longer be set after both parents were released. This
+  covers completed reservations, not preemption of queued work, local GUI
+  contention or production startup.
 - An additional application-process probe temporarily registers a random,
   dedicated CLSID under the current user, after checking both registry views
   for collisions. Windows COM started the real executable with `-Embedding`
@@ -298,7 +308,9 @@ resources and complete TX protection are not covered. A sent COM frequency
 command is not thereby CAT-confirmed. The bound `RadioSession` bridge
 can now accept enhanced COM commands when its own arbiter is active; standalone
 or mismatched bridges still reject them. In-process simulated CAT tests cover
-same-rig session conflicts and priority, not production COM arbitration.
+same-rig session conflicts and priority; the isolated application-process
+test also covers the completed-reservation cases described above. Production
+COM arbitration remains unverified.
 The experimental reservations also distinguish each VFO's frequency and mode
 from routing. A pinned frequency-and-mode request reserves both resources;
 prototype mode writes reserve mode and routing. LocalApi MAIN/SUB swap reserves
@@ -465,8 +477,10 @@ retaining abandoned parents or their priority policy, but collection is not
 an immediate notification of client termination. Completed reservations retain
 only the ID during their existing short lease. There is no user-facing session
 priority interface. In-process simulated CAT tests cover same-rig session
-preemption, conflict rejection, diagnostic IDs and collection. Interprocess
-session arbitration and client termination cleanup remain unverified.
+preemption, conflict rejection, diagnostic IDs and collection. The isolated
+application-process test covers conflicts across separate COM parents and
+priority removal after clean release. Prompt cleanup on process termination
+and comprehensive interprocess arbitration remain unverified.
 Standalone prototype objects without the bound arbiter still reject enhanced
 commands with `E_NOTIMPL`; compatibility mode does not apply arbitration.
 The prototype passes the logical RIG1 or RIG2 source through every bridge
@@ -614,6 +628,8 @@ git branch --show-current
 This mode initializes the shared radio session directly rather than running the
 normal connection handshake or GUI AI handler; it is not a full connection test.
 Add `-VerifyClientRundown` for the slower forced-client-termination check.
+Add `-VerifyArbitration` to exercise Enhanced arbitration and session priority
+with isolated settings; neither option accesses a physical CAT port.
 To test only the isolated process coordination without opening a CAT port:
 
 ```powershell
