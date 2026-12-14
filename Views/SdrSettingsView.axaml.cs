@@ -2,12 +2,43 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Platform.Storage;
 using FTX1Control.Services;
 using FTX1Control.ViewModels;
 
 namespace FTX1Control.Views;
+
+public sealed class CarrierOffsetNumericUpDown : NumericUpDown
+{
+    protected override Type StyleKeyOverride => typeof(NumericUpDown);
+
+    protected override decimal? OnCoerceValue(decimal? value) => value ?? 0m;
+
+    protected override void OnLostFocus(FocusChangedEventArgs e)
+    {
+        NormalizeInput();
+        base.OnLostFocus(e);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+            NormalizeInput();
+        base.OnKeyDown(e);
+    }
+
+    private void NormalizeInput()
+    {
+        if (!decimal.TryParse(Text, ParsingNumberStyle, NumberFormat, out var value)
+            || value < Minimum || value > Maximum)
+        {
+            SetCurrentValue(ValueProperty, 0m);
+            SetCurrentValue(TextProperty, 0m.ToString(FormatString, NumberFormat));
+        }
+    }
+}
 
 public partial class SdrSettingsView : UserControl
 {

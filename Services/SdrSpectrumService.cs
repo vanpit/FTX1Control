@@ -86,7 +86,11 @@ internal sealed class SdrSpectrumSettingsStore
         {
             var json = System.IO.File.ReadAllText(_path);
             var settings = System.Text.Json.JsonSerializer.Deserialize<SdrSpectrumSettings>(json);
-            return settings is null || !IsValid(settings) ? new SdrSpectrumSettings() : settings;
+            if (settings is null)
+                return new SdrSpectrumSettings();
+            if (!double.IsFinite(settings.SsbCarrierOffsetHz) || settings.SsbCarrierOffsetHz is < -1000 or > 1000)
+                settings = settings with { SsbCarrierOffsetHz = 0 };
+            return IsValid(settings) ? settings : new SdrSpectrumSettings();
         }
         catch (Exception exception) when (exception is System.IO.IOException
             or System.IO.DirectoryNotFoundException

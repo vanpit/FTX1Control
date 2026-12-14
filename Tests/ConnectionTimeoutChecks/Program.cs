@@ -14306,6 +14306,14 @@ if (args.Contains("--sdr-settings-only"))
     settingsRecord.GetProperty("SsbMinimumMatchScore")!.SetValue(invalidFloor, 0.115);
     Assert(!(bool)isValidSettings.Invoke(null, new[] { invalidFloor })!,
         "Settings validation accepted a minimum MatchScore outside the 0.01 step.");
+    foreach (var invalidOffset in new[] { -1001, 1001 })
+    {
+        File.WriteAllText(settingsPath, $"{{\"Enabled\":true,\"SsbCarrierOffsetHz\":{invalidOffset}}}");
+        var normalizedSettings = storeType.GetMethod("Load")!.Invoke(store, null)!;
+        Assert((bool)normalizedSettings.GetType().GetProperty("Enabled")!.GetValue(normalizedSettings)!
+            && (double)normalizedSettings.GetType().GetProperty("SsbCarrierOffsetHz")!.GetValue(normalizedSettings)! == 0,
+            "An invalid carrier offset was not reset to zero while preserving other settings.");
+    }
     foreach (var invalidStrength in new[] { -1, 101 })
     {
         File.WriteAllText(settingsPath, $"{{\"Enabled\":true,\"SsbDirectionalTrackingStrength\":{invalidStrength}}}");
@@ -14431,8 +14439,44 @@ if (args.Contains("--sdr-settings-only"))
         Labeled<NumericUpDown>("SsbRequiredAsymmetry").Value = 3m;
         Labeled<NumericUpDown>("SsbLeakageTolerance").Value = 75m;
         var carrierOffsetInput = Labeled<NumericUpDown>("SsbCarrierOffset");
-        Assert(carrierOffsetInput.Minimum == -1000 && carrierOffsetInput.Maximum == 1000,
-            "The carrier offset control does not allow signed offsets.");
+        Assert(carrierOffsetInput.Minimum == -1000 && carrierOffsetInput.Maximum == 1000
+            && carrierOffsetInput.Increment == 5,
+            "The carrier offset control has incorrect bounds or increment.");
+        var carrierOffsetText = carrierOffsetInput.GetVisualDescendants().OfType<TextBox>()
+            .Single(control => control.Name == "PART_TextBox");
+        foreach (var invalidText in new[] { "", "abc", "-1001", "1001" })
+        {
+            carrierOffsetInput.Value = -425m;
+            carrierOffsetText.Focus();
+            carrierOffsetText.Text = invalidText;
+            window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+            Dispatcher.UIThread.RunJobs();
+            Assert(carrierOffsetInput.Value == 0 && carrierOffsetInput.Text == "0"
+                && model.SdrSsbCarrierOffsetHz == 0 && !DataValidationErrors.GetHasErrors(carrierOffsetInput),
+                $"Invalid carrier offset text '{invalidText}' was not reset to zero.");
+        }
+        carrierOffsetText.Focus();
+        carrierOffsetText.Text = "-125";
+        window.KeyPress(Key.Enter, RawInputModifiers.None, PhysicalKey.Enter, null);
+        Dispatcher.UIThread.RunJobs();
+        Assert(carrierOffsetInput.Value == -125 && model.SdrSsbCarrierOffsetHz == -125,
+            "A manually entered negative carrier offset was not accepted.");
+        carrierOffsetText.Text = "invalid";
+        window.FindControl<Button>("SdrCategory")!.Focus();
+        Dispatcher.UIThread.RunJobs();
+        Assert(carrierOffsetInput.Value == 0 && carrierOffsetInput.Text == "0"
+            && model.SdrSsbCarrierOffsetHz == 0,
+            $"Invalid carrier offset text was not reset on focus loss: value={carrierOffsetInput.Value}, text={carrierOffsetInput.Text}, model={model.SdrSsbCarrierOffsetHz}, focused={carrierOffsetText.IsFocused}.");
+        var carrierOffsetSpinner = carrierOffsetInput.GetVisualDescendants().OfType<Spinner>().Single();
+        carrierOffsetSpinner.RaiseEvent(new SpinEventArgs(SpinDirection.Decrease) { RoutedEvent = Spinner.SpinEvent });
+        Dispatcher.UIThread.RunJobs();
+        Assert(carrierOffsetInput.Value == -5 && model.SdrSsbCarrierOffsetHz == -5,
+            "The carrier offset did not decrease by 5 Hz across zero.");
+        carrierOffsetInput.Value = -425m;
+        model.SdrSsbCarrierOffsetHz = -1001;
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.SdrSsbCarrierOffsetHz == 0 && carrierOffsetInput.Value == 0,
+            "An invalid runtime carrier offset was not reset to zero.");
         carrierOffsetInput.Value = -425m;
         var sensitivityEnabled = Check("SsbExperimentalSensitivityEnabled");
         var levelExponent = Labeled<Slider>("SsbLevelExponent");
@@ -14578,7 +14622,7 @@ if (args.Contains("--sdr-settings-only"))
             Assert((double)initialOptions.GetType().GetProperty("CarrierOffsetHz")!.GetValue(initialOptions)! == -425
                 && (double)initialRecordedOptions.GetType().GetProperty("CarrierOffsetHz")!
                     .GetValue(initialRecordedOptions)! == -425,
-                "The negative carrier offset was not propagated to the detector and recorder.");
+                "The carrier offset was not propagated to the detector and recorder after resetting an invalid value.");
             foreach (var rejectionEnabled in new[] { false, true })
             {
                 model.SdrSsbContinuousNarrowbandRejection = rejectionEnabled;

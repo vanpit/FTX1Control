@@ -3186,7 +3186,15 @@ public partial class MainViewModel : ViewModelBase
             SaveSdrSpectrumSettings();
         RecognizeSsbSensitivityPresetFromValues();
     }
-    partial void OnSdrSsbCarrierOffsetHzChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbCarrierOffsetHzChanged(double value)
+    {
+        if (!double.IsFinite(value) || value is < -1000 or > 1000)
+        {
+            SdrSsbCarrierOffsetHz = 0;
+            return;
+        }
+        SaveSdrSpectrumSettings();
+    }
     partial void OnSdrSsbFrequencyRasterHzChanged(int value)
     {
         var index = Array.IndexOf(new[] { 50, 100, 200, 500, 1000 }, value);
