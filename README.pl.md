@@ -792,18 +792,30 @@ przyrządów.
 
 ## Testy regresyjne
 
-W systemie Windows uruchom osiem automatycznych projektów regresyjnych w ich
-domyślnej konfiguracji z PowerShell:
+W systemie Windows uruchom automatyczną regresję z PowerShell:
 
 ```powershell
 .\Run-Regression.ps1
 ```
 
-Skrypt uruchamia każdy projekt także po niepowodzeniu innego, podsumowuje kody
-zakończenia i zwraca kod niezerowy, jeśli którykolwiek projekt zawiedzie.
-Testy dostępne wyłącznie przez selektory, w tym natywne testy interfejsu,
-można uruchamiać osobno przy użyciu ich udokumentowanych selektorów.
+Skrypt buduje dziewięć projektów po jednym razie i uruchamia ich scenariusze
+domyślne oraz bezpieczne selektory headless bez ponownej kompilacji.
+Zależności przywraca tylko, gdy brakuje plików assets lub pakietów. Każda
+kompilacja i zestaw mają limit czasu (domyślnie 300 i 180 sekund); można go
+zmienić przez `-BuildTimeoutSeconds` i `-TestTimeoutSeconds`. Podsumowanie
+podaje czasy oraz statusy PASS, FAIL, XFAIL, XPASS, SKIP i TIMEOUT; FAIL, XPASS
+lub TIMEOUT daje niezerowy kod zakończenia. Polecenie
+`.\Run-Regression.ps1 -SelfTest` sprawdza watchdog i usuwanie procesów.
 `LocalApiTestClient` jest klientem ręcznym, a nie zestawem regresyjnym.
+
+Sprzęt fizyczny, natywne UI, potencjalnie współdzielone procesy SDRconnect i
+sondy COM wymagające izolowanej rejestracji są raportowane jako SKIP. Osobnej
+weryfikacji wymagają CAT/AI FTX-1, reconnect, PTT i mierniki, rzeczywista
+akwizycja SDR i audio RX2 oraz wyświetlacz FPGA. Natywne okna, zasobnik, OSD i
+globalne skróty klawiaturowe wymagają interaktywnego pulpitu. Testy automatyczne
+nie mogą inicjować nadawania RF. Sondy COM opisano w
+[OMNIRIG_COMPATIBILITY.md](OMNIRIG_COMPATIBILITY.md); nie należy ich przymusowo
+kończyć, aby mogły usunąć własne rejestracje.
 
 Scenariusze ponownego łączenia z radiem można uruchomić osobno:
 
@@ -820,11 +832,20 @@ wyjątki są oznaczane FAIL. XPASS daje niezerowy kod zakończenia i wymaga
 przeglądu statusu testu. `--edge-only` obejmuje przypadek USB, a
 `--symmetry-only` oba przypadki i test krawędzi.
 
+Znane błędy produktu zaobserwowane w regresji z 2026-12-14 pozostają **FAIL**,
+nie XFAIL:
+
+- `--temporal-only`: zakłócenie szerokopasmowe może generować zaakceptowane
+  czasowe detekcje SSB.
+- `--encoder-modifiers-only`: przycisk „Domyślne” dla SSB SEEK nie usuwa
+  istniejącego przypisania; obejściem jest przycisk „Wyczyść”.
+
 Testy analizatora czasowego i rzeczywistego, headless renderowania wykresu
 Avalonia można uruchomić poleceniami:
 
 ```powershell
 dotnet run --project .\Tests\SsbSignalDetectorChecks\SsbSignalDetectorChecks.csproj -- --temporal-only
+dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --encoder-modifiers-only
 dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --ssb-chart-only
 dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --sdr-settings-only
 ```

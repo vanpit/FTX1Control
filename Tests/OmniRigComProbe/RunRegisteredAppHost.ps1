@@ -138,6 +138,7 @@ try {
     }
     Stop-TestServer
 
+    if ($Gui) {
     [System.IO.File]::WriteAllText((Join-Path $settings 'omnirig.json'),
         '{"StartMinimized":true,"KeepInSystemTray":false}')
     [void]$stop.Reset()
@@ -186,6 +187,9 @@ try {
     $holder.StandardInput.WriteLine('shutdown')
     Read-Line $holder 'PASS app host x86'
     Check-Exit $holder
+    } else {
+        Write-Host 'SKIP registered host window visibility and manual activation (requires -Gui).'
+    }
 
     [void]$stop.Reset()
     $restart = Start-Probe (Join-Path $PSScriptRoot 'obj\GeneratedAppHostClient-x64.exe') "--class-id $id"

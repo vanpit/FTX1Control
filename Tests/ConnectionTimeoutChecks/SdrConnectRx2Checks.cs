@@ -23,6 +23,7 @@ internal static class SdrConnectRx2Checks
     internal static void CheckBandModeSelection(MainViewModel model)
     {
         const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+        model.IsConnected = true;
         using var service = new EncoderOsdService(model);
         var type = typeof(MainViewModel);
         var activeBand = type.GetField("_activeSdrBand", privateInstance)!;

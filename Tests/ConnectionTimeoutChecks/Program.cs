@@ -2550,16 +2550,16 @@ if (args.Contains("--mode-swap-arbitration-ui-only"))
         try
         {
             Assert(!Accepted(Start()), "Unknown TX accepted an arbitrated swap.");
-            confirmTx.Invoke(state, new object[] { connection, true });
+            confirmTx.Invoke(state, new object[] { connection, true, Type.Missing });
             Assert(!Accepted(Start()), "Active TX accepted an arbitrated swap.");
-            confirmTx.Invoke(state, new object[] { connection, false });
+            confirmTx.Invoke(state, new object[] { connection, false, Type.Missing });
             if (scenario == "queued-tx") gate.Wait();
             var start = Start();
             Assert(Accepted(start), $"The {scenario} swap was not accepted.");
             var operation = (Task)start.GetType().GetProperty("Completion")!.GetValue(start)!;
             if (scenario == "queued-tx")
             {
-                confirmTx.Invoke(state, new object[] { connection, true });
+                confirmTx.Invoke(state, new object[] { connection, true, Type.Missing });
                 gate.Release();
             }
             else
@@ -2685,7 +2685,7 @@ if (args.Contains("--local-api-routing-arbitration-only"))
             Assert(!Accepted(unknown) && Error(unknown) == "radio_transmit_unknown",
                 "Unknown confirmed TX did not reject LocalApi routing.");
         }
-        confirmTx.Invoke(state, new object[] { firstConnection, false });
+        confirmTx.Invoke(state, new object[] { firstConnection, false, Type.Missing });
         var serviceField = type.GetField("_radioCommandService", PrivateInstance)!;
         var originalService = serviceField.GetValue(model)!;
         var scheduler = type.GetField("_catOperationScheduler", PrivateInstance)!.GetValue(model)!;
@@ -2718,7 +2718,7 @@ if (args.Contains("--local-api-routing-arbitration-only"))
             Assert(!Accepted(duplicate) && Error(duplicate) == "radio_busy", "Duplicate LocalApi request was accepted.");
             var next = Start("StartToggleSplitFromApi");
             Assert(Accepted(next), "LocalApi toggle did not supersede its queued request.");
-            confirmTx.Invoke(state, new object[] { firstConnection, true });
+            confirmTx.Invoke(state, new object[] { firstConnection, true, Type.Missing });
             gate.Release();
             Assert(!Outcome(Completion(first)) && !Outcome(Completion(next)) && calls.IsEmpty,
                 "Preempted or unsafe LocalApi work reached CAT.");
@@ -2727,7 +2727,7 @@ if (args.Contains("--local-api-routing-arbitration-only"))
         finally { gate.Release(); }
         Assert(!Accepted(Start("StartToggleTransmitSideFromApi")),
             "Confirmed TX did not reject transmit-side routing.");
-        confirmTx.Invoke(state, new object[] { firstConnection, false });
+        confirmTx.Invoke(state, new object[] { firstConnection, false, Type.Missing });
         var set = Start("StartSetSplitFromApi", true);
         Assert(Accepted(set) && Outcome(Completion(set)), "LocalApi SPLIT did not complete.");
         var toggle = Start("StartToggleSplitFromApi");
@@ -2754,8 +2754,8 @@ if (args.Contains("--local-api-routing-arbitration-only"))
             {
                 Assert(Accepted(pending) && SpinWait.SpinUntil(() => gate.CurrentCount == 0, TimeSpan.FromSeconds(5)),
                     "LocalApi did not reach the transport lock.");
-                confirmTx.Invoke(state, new object[] { firstConnection, true });
-                confirmTx.Invoke(state, new object[] { firstConnection, false });
+                confirmTx.Invoke(state, new object[] { firstConnection, true, Type.Missing });
+                confirmTx.Invoke(state, new object[] { firstConnection, false, Type.Missing });
             }
             finally { releaseTransport.Set(); }
             Assert(heldTransport.GetAwaiter().GetResult() && !Outcome(Completion(pending)),
@@ -2765,13 +2765,13 @@ if (args.Contains("--local-api-routing-arbitration-only"))
         type.GetField("_readApiSplit", PrivateInstance)!.SetValue(model, new Func<bool>(() =>
         {
             calls.Enqueue("ST?");
-            confirmTx.Invoke(state, new object[] { firstConnection, true });
+            confirmTx.Invoke(state, new object[] { firstConnection, true, Type.Missing });
             return split;
         }));
         var interrupted = Start("StartToggleSplitFromApi");
         Assert(Accepted(interrupted) && !Outcome(Completion(interrupted)) && calls.Last() == "ST?",
             "A TX transition after the SPLIT read did not stop the write.");
-        confirmTx.Invoke(state, new object[] { firstConnection, false });
+        confirmTx.Invoke(state, new object[] { firstConnection, false, Type.Missing });
         type.GetField("_readApiSplit", PrivateInstance)!.SetValue(model, new Func<bool>(() => { calls.Enqueue("ST?"); return split; }));
 
         gate.Wait();
@@ -2914,7 +2914,7 @@ if (args.Contains("--frequency-arbitration-ui-only"))
         var unknown = model.SetFrequencyFromUserAsync(0, 14_150_000);
         Assert(unknown.IsFaulted, "Unknown confirmed TX did not reject a frequency request.");
         _ = unknown.Exception;
-        confirmTransmit.Invoke(radioState, new object[] { connection, false });
+        confirmTransmit.Invoke(radioState, new object[] { connection, false, Type.Missing });
         var first = model.SetFrequencyFromUserAsync(0, 14_200_000);
         var duplicate = model.SetFrequencyFromUserAsync(0, 14_200_000);
         Assert(duplicate.IsFaulted, "A duplicate GUI request reported success before execution.");
@@ -2949,8 +2949,8 @@ if (args.Contains("--frequency-arbitration-ui-only"))
         Assert(acquireGate.IsCompletedSuccessfully, "The CAT gate did not become available.");
         held = true;
         var staleTx = model.SetFrequencyFromUserAsync(0, 14_205_000);
-        confirmTransmit.Invoke(radioState, new object[] { connection, true });
-        confirmTransmit.Invoke(radioState, new object[] { connection, false });
+        confirmTransmit.Invoke(radioState, new object[] { connection, true, Type.Missing });
+        confirmTransmit.Invoke(radioState, new object[] { connection, false, Type.Missing });
         gate.Release();
         held = false;
         for (var i = 0; i < 300 && !staleTx.IsCompleted; i++)
@@ -2961,7 +2961,7 @@ if (args.Contains("--frequency-arbitration-ui-only"))
         Assert(staleTx.IsFaulted && writes.SequenceEqual(new[] { 14_200_000 }),
             "A frequency request survived a confirmed TX transition while queued.");
         _ = staleTx.Exception;
-        confirmTransmit.Invoke(radioState, new object[] { connection, true });
+        confirmTransmit.Invoke(radioState, new object[] { connection, true, Type.Missing });
         var transmitSide = model.SetFrequencyFromUserAsync(0, 14_206_000);
         Assert(transmitSide.IsFaulted, "The confirmed transmit VFO was tuned during TX.");
         _ = transmitSide.Exception;
@@ -2973,7 +2973,7 @@ if (args.Contains("--frequency-arbitration-ui-only"))
         }
         Assert(receiveSide.IsCompletedSuccessfully && writes.Last() == 7_200_000,
             "The confirmed non-transmit VFO could not be tuned during TX.");
-        confirmTransmit.Invoke(radioState, new object[] { connection, false });
+        confirmTransmit.Invoke(radioState, new object[] { connection, false, Type.Missing });
         using var writeEntered = new ManualResetEventSlim();
         using var releaseWrite = new ManualResetEventSlim();
         using var replacementConnection = new CancellationTokenSource();
@@ -3390,7 +3390,7 @@ if (args.Contains("--transmit-confirmation-only"))
         Assert(rig.Tx == OmniRigRigParam.Tx, "An invalid RI frame changed confirmed state.");
         begin.Invoke(state, new object?[] { second, false, 0, null, null, null, null });
         connectionProperty.SetValue(model, second);
-        confirm.Invoke(state, new object[] { first, true });
+        confirm.Invoke(state, new object[] { first, true, Type.Missing });
         confirmVfo.Invoke(state, new object[] { first, 1 });
         stateType.GetMethod("ConfirmTuningForConnection", PrivateInstance)!
             .Invoke(state, new object?[] { first, 0, 14_200_000, '1' });
@@ -3445,7 +3445,7 @@ if (args.Contains("--cat-scheduler-only"))
     var tryRun = serviceType.GetMethod("TryRunAsync", PrivateInstance)!;
     var waiterCount = schedulerType.GetProperty("WaiterCount", PrivateInstance)!;
     Task<int> Enqueue(Func<Task<int>> action, CancellationToken token, string source) =>
-        (Task<int>)run.Invoke(service, new object?[] { action, token, null, source })!;
+        (Task<int>)run.Invoke(service, new object?[] { action, token, null, source, false })!;
 
     var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
     var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -5746,18 +5746,19 @@ if (args.Contains("--ssb-chart-only"))
         Move(MixedPosition(0));
         var basicTip = TooltipText() ?? "";
         Assert(basicTip.Contains("LeakagePenalty")
-            && (basicTip.Contains("Effective LevelScore") || basicTip.Contains("Efektywny LevelScore"))
+            && (basicTip.Contains("EffectiveLevelScore") || basicTip.Contains("Efektywny EffectiveLevelScore"))
             && (basicTip.Contains("Baseline MatchScore") || basicTip.Contains("Bazowy MatchScore"))
-            && (basicTip.Contains("Level exponent") || basicTip.Contains("Wykładnik oceny poziomu"))
+            && (basicTip.Contains("Level exponent") || basicTip.Contains("Wykładnik LevelScore"))
             && (basicTip.Contains("Effective MatchScore threshold") || basicTip.Contains("Efektywny próg MatchScore"))
-            && (basicTip.Contains("Experimental - baseline MatchScore") || basicTip.Contains("MatchScore eksperymentalny - bazowy"))
-            && basicTip.Contains("SyntheticFailedCriterion") && basicTip.Contains("[FAIL]"),
+            && (basicTip.Contains("Experimental − baseline MatchScore") || basicTip.Contains("MatchScore eksperymentalny − bazowy"))
+            && basicTip.Contains("SyntheticFailedCriterion")
+            && (basicTip.Contains("NOT SATISFIED") || basicTip.Contains("NIESPEŁNIONE")),
             $"Basic candidate tooltip lost sensitivity-score components: {basicTip}");
         Move(MixedPosition(1));
         Assert(TooltipText()?.Contains("ContextLeakagePenalty") == true
             && TooltipText()?.Contains("RegionWidthHz") == true
             && TooltipText()?.Contains("SyntheticFailedCriterion") == true
-            && TooltipText()?.Contains("[FAIL]") == true
+            && (TooltipText()?.Contains("NOT SATISFIED") == true || TooltipText()?.Contains("NIESPEŁNIONE") == true)
             && TooltipText()?.Contains("Pierwotny LevelScore") != true
             && TooltipText()?.Contains("Original LevelScore") != true,
             "Contextual candidate tooltip lost its distinct components.");
@@ -6016,8 +6017,8 @@ if (args.Contains("--ssb-chart-only"))
         var temporalHover = new Point(temporalX, temporalY);
         Move(temporalHover);
         var temporalTip = TooltipText() ?? "";
-        Assert(temporalTip.Contains("Candidate source: temporal")
-            || temporalTip.Contains("Źródło kandydata: czasowe"),
+        Assert(temporalTip.Contains("Detection type: temporal")
+            || temporalTip.Contains("Typ detekcji: czasowe"),
             $"Temporal candidates did not expose a distinct tooltip: {temporalTip}");
         Assert(temporalTip.Contains("Independent confirmations")
             || temporalTip.Contains("Niezależne potwierdzenia"),
@@ -7555,8 +7556,8 @@ if (args.Contains("--sdr-only"))
     Assert(!rfSource.Contains("DrawRectangle(new SolidColorBrush(color)", StringComparison.Ordinal),
         "RF waterfall still creates per-bin brushes or rectangles.");
     Assert(rfSource.Contains("GeneratePixels", StringComparison.Ordinal)
-        && rfSource.Contains("PaletteSnapshot", StringComparison.Ordinal),
-        "RF raster generation or palette snapshot support is missing.");
+        && rfSource.Contains("GetWaterfallPalette(", StringComparison.Ordinal),
+        "RF raster generation or its waterfall palette is missing.");
 
     var frameType = assembly.GetType("FTX1Control.Services.FtxSpectrumFrame")!;
     var frameArray = Array.CreateInstance(frameType, 116);
@@ -7578,6 +7579,9 @@ if (args.Contains("--sdr-only"))
     var paletteColors = (uint[])snapshot.GetType().GetProperty("Colors")!.GetValue(snapshot)!;
     Assert(paletteColors.Length == 256,
         "SdrWaterfallLevels palette snapshot does not contain exactly 256 colors.");
+    var waterfallPalette = (uint[])levelsType.GetMethod("GetWaterfallPalette", PrivateInstance)!.Invoke(levels, null)!;
+    Assert(waterfallPalette.SequenceEqual(paletteColors),
+        "The SDRUno waterfall palette differs from the palette snapshot.");
     var colorFor = levelsType.GetMethod("ColorFor", BindingFlags.Instance | BindingFlags.Public)!;
     for (var value = 0; value < 256; value++)
     {
@@ -9125,8 +9129,8 @@ if (args.Contains("--pinned-ui-only"))
         model.IsConnected = false;
         foreach (var prefix in new[] { "main", "sub" })
         {
-            typeof(MainViewModel).GetField("_" + prefix + "FrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
-            typeof(MainViewModel).GetField("_" + prefix + "ModeCode", PrivateInstance)!.SetValue(model, '2');
+            typeof(MainViewModel).GetProperty("_" + prefix + "FrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+            typeof(MainViewModel).GetProperty("_" + prefix + "ModeCode", PrivateInstance)!.SetValue(model, '2');
         }
         model.IsConnected = true;
         Refresh();
@@ -9146,7 +9150,7 @@ if (args.Contains("--pinned-ui-only"))
             Assert(newPin.CallSign == "N0CALL", "New pinned frequency callsign was not saved.");
             var oldest = pair.Item1[^1];
             var prefix = pair.Item2 == "MainVfoFrame" ? "main" : "sub";
-            typeof(MainViewModel).GetField("_" + prefix + "FrequencyHz", PrivateInstance)!.SetValue(model, 7_200_000);
+            typeof(MainViewModel).GetProperty("_" + prefix + "FrequencyHz", PrivateInstance)!.SetValue(model, 7_200_000);
             Click(pinButton);
             Refresh();
             Assert(pair.Item1.Count == 5 && pair.Item1[0].FrequencyHz == 7_200_000 && !pair.Item1.Contains(oldest),
@@ -12949,7 +12953,7 @@ if (args.Contains("--pinned-override-only"))
             foreach (var (frequency, expected) in new[]
             {
                 (3_739_500, "3.7395"), (14_230_000, "14.23"), (145_500_000, "145.5"),
-                (7_000_000, "7"), (1, "0.000001"), (0, "0")
+                (7_000_000, "7"), (1, "0.000001")
             })
             {
                 var pin = Pin(1, frequency, "");
@@ -12965,6 +12969,19 @@ if (args.Contains("--pinned-override-only"))
                     $"Frequency fallback for {frequency} Hz was not published.");
                 model.SubPinnedFrequencies.Remove(pin);
             }
+            Pin(1, 7_300_000, "");
+            type.GetMethod("ApplyAutoInformation", PrivateInstance)!
+                .Invoke(model, new object[] { "FB007300000" });
+            CancelRefresh();
+            using (var state = State())
+                Assert(state.RootElement.GetProperty("pinnedFrequencyValue").GetString() == "7.3",
+                    "The valid frequency was not selected before testing an invalid frame.");
+            type.GetMethod("ApplyAutoInformation", PrivateInstance)!
+                .Invoke(model, new object[] { "FB000000000" });
+            CancelRefresh();
+            using (var state = State())
+                Assert(state.RootElement.GetProperty("pinnedFrequencyValue").GetString() == "7.3",
+                    "An invalid zero-Hz CAT frame changed the selected frequency.");
         }
         finally { System.Globalization.CultureInfo.CurrentCulture = originalCulture; }
         Console.WriteLine("Pinned frequency override checks passed.");
@@ -13356,10 +13373,10 @@ if (args.Contains("--encoder-modifiers-only"))
         var fields = items.GetVisualDescendants().OfType<TextBox>().ToArray();
         var buttons = items.GetVisualDescendants().OfType<Button>().Where(button => (string?)button.Content == "Przypisz").ToArray();
         var clearButtons = items.GetVisualDescendants().OfType<Button>().Where(button => (string?)button.Content == "Wyczyść").ToArray();
-        Assert(fields.Length == 5 && buttons.Length == 5 && clearButtons.Length == 5 && fields.All(field => field.IsReadOnly),
-            "The five modifier fields, assign buttons, and clear buttons were not displayed.");
+        Assert(fields.Length == 6 && buttons.Length == 6 && clearButtons.Length == 6 && fields.All(field => field.IsReadOnly),
+            "The six modifier fields, assign buttons, and clear buttons were not displayed.");
         Assert(fields[0].Text == "Alt" && fields[1].Text == "Ctrl" && fields[2].Text == "Ctrl + Alt"
-            && fields[3].Text == "Alt + Shift" && fields[4].Text == "Ctrl + Shift",
+            && fields[3].Text == "Alt + Shift" && fields[4].Text == "Ctrl + Shift" && fields[5].Text == "Brak",
             "Default modifier assignments were not displayed.");
         var shortcutField = keyboardSettings.FindControl<TextBox>("TuningOsdShortcutField")!;
         var shortcutActions = keyboardSettings.FindControl<Grid>("TuningOsdShortcutActions")!;
@@ -13372,7 +13389,7 @@ if (args.Contains("--encoder-modifiers-only"))
             .Where(button => (string?)button.Content == "Domyślne").ToArray();
         Assert(shortcutField.Text == "Win + Shift",
             "The default tuning OSD shortcut was not Win+Shift.");
-        Assert(defaultButtons.Length == 5 && shortcutResetButton.Content?.ToString() == "Domyślne",
+        Assert(defaultButtons.Length == 6 && shortcutResetButton.Content?.ToString() == "Domyślne",
             "A default button was not displayed for every encoder modifier assignment.");
         Assert(ReferenceEquals(shortcutLabel.Parent, shortcutActions)
             && ReferenceEquals(shortcutField.Parent, shortcutActions)
@@ -13386,9 +13403,9 @@ if (args.Contains("--encoder-modifiers-only"))
             && shortcutResetButton.Bounds.Right <= shortcutActions.Bounds.Width + 0.1
             && settingsScrollViewer?.HorizontalScrollBarVisibility == ScrollBarVisibility.Disabled,
             "The tuning shortcut row was clipped or inconsistent at minimum window width.");
-        var defaultFlags = new[] { 8, 10, 12, 8, 14 };
-        var defaultTexts = new[] { "Alt", "Ctrl", "Ctrl + Alt", "Alt + Shift", "Ctrl + Shift" };
-        for (var index = 0; index < defaultButtons.Length; index++)
+        var defaultFlags = new[] { 8, 10, 12, 8, 14, 8 };
+        var defaultTexts = new[] { "Alt", "Ctrl", "Ctrl + Alt", "Alt + Shift", "Ctrl + Shift", "Brak" };
+        for (var index = 0; index < defaultButtons.Length - 1; index++)
         {
             Candidate(index, defaultFlags[index]);
             Assign(index);
@@ -13397,6 +13414,12 @@ if (args.Contains("--encoder-modifiers-only"))
             Assert(model.EncoderModifierAssignments[index].ModifierText == defaultTexts[index],
                 $"The default button did not restore encoder modifier assignment {index}.");
         }
+        Candidate(5, defaultFlags[5]);
+        Assign(5);
+        Assert(!model.HasEncoderModifiersError, "A custom SSB SEEK modifier could not be assigned.");
+        defaultButtons[5].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var seekDefaultRestored = model.EncoderModifierAssignments[5].ModifierText == defaultTexts[5];
+        clearButtons[5].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var shortcutAssignment = model.TuningOsdShortcutAssignment;
         updateCandidate.Invoke(shortcutAssignment, new[] { Enum.ToObject(modifierType, 10) });
         assign.Invoke(shortcutAssignment, null);
@@ -13517,7 +13540,7 @@ if (args.Contains("--encoder-modifiers-only"))
         try
         {
             Assert(restored.EncoderModifierAssignments.Select(item => item.ModifierText).SequenceEqual(
-                new[] { "Ctrl + Win", "Win + Shift", "Alt + Win", "Win", "Ctrl + Alt + Win + Shift" })
+                new[] { "Ctrl + Win", "Win + Shift", "Alt + Win", "Win", "Ctrl + Alt + Win + Shift", "Brak" })
                 && restored.TuningOsdShortcutAssignment.ModifierText == "Brak"
                 && (int)step.Invoke(restored, new object[] { false, false, false, false })! == 750,
                 "Saved steps and modifier assignments were not restored.");
@@ -13609,7 +13632,7 @@ if (args.Contains("--encoder-modifiers-only"))
         {
             Assert(!cleared.HasEncoderTuningSettingsError
                 && cleared.EncoderModifierAssignments.Select(item => item.ModifierText).SequenceEqual(
-                    new[] { "Brak", "Brak", "Ctrl + Win", "Win", "Ctrl + Alt + Win + Shift" })
+                    new[] { "Brak", "Brak", "Ctrl + Win", "Win", "Ctrl + Alt + Win + Shift", "Brak" })
                 && (int)step.Invoke(cleared, new object[] { false, false, false, false })! == 800,
                 "Cleared assignments or remaining settings were not restored.");
         }
@@ -13639,6 +13662,7 @@ if (args.Contains("--encoder-modifiers-only"))
                 "A failed clear changed the active or displayed combination.");
         }
         finally { unavailable.Dispose(); }
+        Assert(seekDefaultRestored, "The default button did not clear the SSB SEEK assignment.");
     }
     finally
     {
@@ -13791,6 +13815,9 @@ if (args.Contains("--ssb-layout-only"))
     firstExpander.IsExpanded = true;
     Dispatcher.UIThread.RunJobs();
     window.UpdateLayout();
+    headerBackground.BringIntoView();
+    Dispatcher.UIThread.RunJobs();
+    window.UpdateLayout();
     var headerPoint = headerBackground.TranslatePoint(
         new Point(headerBackground.Bounds.Width / 2, headerBackground.Bounds.Height / 2), window)
         ?? throw new InvalidOperationException("The Fluent Expander header could not be positioned in the window.");
@@ -13798,7 +13825,7 @@ if (args.Contains("--ssb-layout-only"))
     Dispatcher.UIThread.RunJobs();
     Assert(headerBackground.Background is ISolidColorBrush hoverBrush
         && hoverBrush.Color == Color.Parse("#254258"),
-        "The Fluent Expander header did not resolve its SSB pointer-over color.");
+        $"The Fluent Expander header did not resolve its SSB pointer-over color at {headerPoint} in {window.Bounds}.");
     window.MouseDown(headerPoint, MouseButton.Left, RawInputModifiers.LeftMouseButton);
     Dispatcher.UIThread.RunJobs();
     Assert(headerBackground.Background is ISolidColorBrush pressedBrush
@@ -14103,11 +14130,49 @@ if (args.Contains("--sdr-settings-only"))
         SdrSettingsView GetSdrView() =>
             window.FindControl<ContentPresenter>("SettingsCategoryContent")!.Content as SdrSettingsView
             ?? throw new InvalidOperationException("The SDR settings page is missing.");
+        void ShowSsbTab(int index)
+        {
+            var tabs = GetSdrView().FindControl<TabControl>("SsbDetectionSettingsTabs")!;
+            tabs.SelectedIndex = index;
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+            foreach (var expander in tabs.GetVisualDescendants().OfType<Expander>())
+                expander.IsExpanded = true;
+            Dispatcher.UIThread.RunJobs();
+            window.UpdateLayout();
+        }
+        string Resource(string key) => (string)Application.Current!.Resources[key]!;
+        CheckBox Check(string key, int tab = 0)
+        {
+            ShowSsbTab(tab);
+            return GetSdrView().GetVisualDescendants().OfType<CheckBox>()
+                .Single(control => Equals(control.Content, Resource(key)));
+        }
+        T ByLabel<T>(string text) where T : Control
+        {
+            var label = GetSdrView().GetVisualDescendants().OfType<TextBlock>()
+                .Single(control => control.Text == text);
+            if (typeof(T) == typeof(Slider))
+            {
+                var grid = label.GetVisualAncestors().OfType<Grid>().First();
+                var panel = (Panel)grid.Parent!;
+                return (T)(Control)panel.Children.Skip(panel.Children.IndexOf(grid) + 1).OfType<Slider>().First();
+            }
+            return label.GetVisualAncestors().OfType<Control>()
+                .Select(ancestor => ancestor.GetVisualDescendants().OfType<T>().ToArray())
+                .First(controls => controls.Length == 1)[0];
+        }
+        T Labeled<T>(string key, int tab = 0) where T : Control
+        {
+            ShowSsbTab(tab);
+            return ByLabel<T>(Resource(key));
+        }
 
         foreach (var languageIndex in new[] { 0, 1 })
         {
             LanguageService.SetLanguage(languageIndex, savePreference: false);
             Select("Sdr");
+            GetSdrView().FindControl<CheckBox>("SdrSsbDetectionEnabledCheckBox")!.IsChecked = true;
             var title = languageIndex == 0 ? "Integracja z SDR" : "SDR integration";
             Assert(Equals(window.FindControl<Button>("SdrCategory")!.Content, title)
                 && window.FindControl<Button>("SdrCategory")!.Classes.Contains("selected")
@@ -14117,67 +14182,67 @@ if (args.Contains("--sdr-settings-only"))
                     .Any(text => text.Text == "SDRUno FTX1SpectrumBridge"),
                 "The SDR category did not navigate to the correctly titled and bound bridge page.");
             Assert(Equals(GetSdrView().FindControl<CheckBox>("SdrSsbDetectionEnabledCheckBox")!.Content,
-                languageIndex == 0 ? "Wykrywanie transmisji SSB" : "Detect SSB transmissions"),
+                languageIndex == 0 ? "Włącz detekcję i analizę SSB" : "Enable SSB detection and analysis"),
                 "The SSB detection setting is not localized.");
-            Assert(Equals(GetSdrView().FindControl<CheckBox>("SdrSsbDiagnosticsCheckBox")!.Content,
+            Assert(Equals(Check("SsbDiagnosticsEnabled", 1).Content,
                 languageIndex == 0 ? "Wykres diagnostyczny SSB" : "SSB diagnostic graph"),
                 "The SSB diagnostic setting is not localized.");
-            Assert(Equals(GetSdrView().FindControl<CheckBox>("SdrSsbDirectionalTrackingEnabledCheckBox")!.Content,
+            Assert(Equals(Check("SsbDirectionalTrackingEnabled").Content,
                 languageIndex == 0 ? "Kierunkowa stabilizacja nośnej SSB" : "Directional SSB carrier stabilization"),
                 "The directional tracking setting is not localized.");
-            Assert(Equals(GetSdrView().FindControl<CheckBox>("SdrSsbExperimentalSensitivityCheckBox")!.Content,
+            Assert(Equals(Check("SsbExperimentalSensitivityEnabled").Content,
                 languageIndex == 0 ? "Włącz eksperymentalną regulację czułości" : "Enable experimental sensitivity tuning"),
                 "The experimental sensitivity setting is not localized.");
             Assert(Equals(GetSdrView().FindControl<CheckBox>("SdrSsbContinuousNarrowbandRejectionCheckBox")!.Content,
-                languageIndex == 0 ? "Eliminacja ciągłych emisji wąskopasmowych (eksperymentalna)"
-                    : "Continuous narrowband signal rejection (experimental)"),
+                languageIndex == 0 ? "Włącz eliminację ciągłych emisji wąskopasmowych"
+                    : "Enable continuous narrowband signal rejection"),
                 "The narrowband rejection setting is not localized.");
             Assert(GetSdrView().GetVisualDescendants().OfType<TextBlock>()
                     .Any(text => text.Text == (languageIndex == 0
                         ? "Eksperymentalna analiza czasowo-częstotliwościowa"
                         : "Experimental time-frequency analysis"))
-                && Equals(((ComboBoxItem)GetSdrView().FindControl<ComboBox>("SdrSsbTemporalModeInput")!
+                && Equals(((ComboBoxItem)Labeled<ComboBox>("SsbTemporalMode")
                     .Items[0]!).Content,
                     languageIndex == 0 ? "Wyłączona" : "Disabled"),
                 "The temporal-analysis section or mode choices are not localized.");
-            Assert(GetSdrView().FindControl<TextBlock>("SdrSsbDirectionalTrackingStrengthLabel")!.Text
-                == (languageIndex == 0 ? "Siła stabilizacji kierunkowej" : "Directional Tracking Strength"),
+            Assert(Labeled<Slider>("SsbDirectionalTrackingStrength") is not null,
                 "The directional tracking strength setting is not localized.");
         }
 
         var sdr = GetSdrView();
-        var enabled = sdr.FindControl<CheckBox>("SdrSpectrumEnabledCheckBox")!;
-        var absoluteScale = sdr.FindControl<CheckBox>("SdrAbsoluteFrequencyScaleCheckBox")!;
+        var enabled = sdr.GetVisualDescendants().OfType<CheckBox>()
+            .Single(control => Equals(control.Content, "Włącz integrację z SDRUno"));
+        var absoluteScale = sdr.GetVisualDescendants().OfType<CheckBox>()
+            .Single(control => Equals(control.Content, "Skala częstotliwości absolutna"));
         var ssbEnabled = sdr.FindControl<CheckBox>("SdrSsbDetectionEnabledCheckBox")!;
         ssbEnabled.IsChecked = true;
         var narrowband = sdr.FindControl<CheckBox>("SdrSsbContinuousNarrowbandRejectionCheckBox")!;
         Assert(narrowband.IsChecked == false, "Narrowband rejection was enabled by default.");
         narrowband.IsChecked = true;
         sdr.FindControl<NumericUpDown>("SdrSsbDetectionSensitivityInput")!.Value = 72;
-        sdr.FindControl<ComboBox>("SdrSsbAggregationInput")!.SelectedIndex = 4;
-        sdr.FindControl<NumericUpDown>("SdrSsbHistoryInput")!.Value = 1.5m;
-        sdr.FindControl<NumericUpDown>("SdrSsbHoldInput")!.Value = 12m;
-        sdr.FindControl<CheckBox>("SdrSsbDiagnosticsCheckBox")!.IsChecked = true;
-        sdr.FindControl<NumericUpDown>("SdrSsbMinimumBandwidthInput")!.Value = 3000m;
-        sdr.FindControl<NumericUpDown>("SdrSsbMaximumBandwidthInput")!.Value = 3200m;
-        sdr.FindControl<NumericUpDown>("SdrSsbSmoothingInput")!.Value = 400m;
-        sdr.FindControl<NumericUpDown>("SdrSsbEdgeProminenceInput")!.Value = 4.5m;
-        sdr.FindControl<NumericUpDown>("SdrSsbAsymmetryInput")!.Value = 3m;
-        sdr.FindControl<NumericUpDown>("SdrSsbLeakageInput")!.Value = 75m;
-        sdr.FindControl<NumericUpDown>("SdrSsbCarrierOffsetInput")!.Value = 425m;
-        var sensitivityEnabled = sdr.FindControl<CheckBox>("SdrSsbExperimentalSensitivityCheckBox")!;
-        var levelExponent = sdr.FindControl<Slider>("SdrSsbLevelExponentInput")!;
-        var minimumMatchScore = sdr.FindControl<Slider>("SdrSsbMinimumMatchScoreInput")!;
-        var temporalMode = sdr.FindControl<ComboBox>("SdrSsbTemporalModeInput")!;
-        var temporalHistory = sdr.FindControl<NumericUpDown>("SdrSsbTemporalHistoryInput")!;
-        var temporalWindow = sdr.FindControl<NumericUpDown>("SdrSsbTemporalWindowInput")!;
-        var temporalOverlap = sdr.FindControl<NumericUpDown>("SdrSsbTemporalOverlapInput")!;
-        var temporalSampleRate = sdr.FindControl<NumericUpDown>("SdrSsbTemporalSampleRateInput")!;
-        var temporalAggregation = sdr.FindControl<ComboBox>("SdrSsbTemporalAggregationInput")!;
-        var temporalResolution = sdr.FindControl<ComboBox>("SdrSsbTemporalResolutionInput")!;
-        var temporalTolerance = sdr.FindControl<NumericUpDown>("SdrSsbTemporalFrequencyToleranceInput")!;
-        var temporalConfirmations = sdr.FindControl<NumericUpDown>("SdrSsbTemporalConfirmationsInput")!;
-        var temporalConfidence = sdr.FindControl<NumericUpDown>("SdrSsbTemporalConfidenceInput")!;
+        Labeled<ComboBox>("SsbAggregation").SelectedIndex = 4;
+        Labeled<NumericUpDown>("SsbHistorySeconds").Value = 1.5m;
+        Labeled<NumericUpDown>("SsbHoldSeconds").Value = 12m;
+        Labeled<NumericUpDown>("SsbNominalMinimumWidth").Value = 3000m;
+        Labeled<NumericUpDown>("SsbNominalMaximumWidth").Value = 3200m;
+        Labeled<NumericUpDown>("SsbSmoothingWidth").Value = 400m;
+        Labeled<NumericUpDown>("SsbEdgeProminence").Value = 4.5m;
+        Labeled<NumericUpDown>("SsbRequiredAsymmetry").Value = 3m;
+        Labeled<NumericUpDown>("SsbLeakageTolerance").Value = 75m;
+        Labeled<NumericUpDown>("SsbCarrierOffset").Value = 425m;
+        var sensitivityEnabled = Check("SsbExperimentalSensitivityEnabled");
+        var levelExponent = Labeled<Slider>("SsbLevelExponent");
+        var minimumMatchScore = Labeled<Slider>("SsbMinimumMatchScore");
+        var temporalMode = Labeled<ComboBox>("SsbTemporalMode");
+        var temporalHistory = Labeled<NumericUpDown>("SsbTemporalHistory");
+        var temporalWindow = Labeled<NumericUpDown>("SsbTemporalWindow");
+        var temporalOverlap = Labeled<NumericUpDown>("SsbTemporalOverlap");
+        var temporalSampleRate = Labeled<NumericUpDown>("SsbTemporalSampleRate");
+        var temporalAggregation = Labeled<ComboBox>("SsbTemporalAggregation");
+        var temporalResolution = Labeled<ComboBox>("SsbTemporalResolution");
+        var temporalTolerance = Labeled<NumericUpDown>("SsbTemporalFrequencyTolerance");
+        var temporalConfirmations = Labeled<NumericUpDown>("SsbTemporalConfirmations");
+        var temporalConfidence = Labeled<NumericUpDown>("SsbTemporalConfidence");
         Assert(!sensitivityEnabled.IsChecked.GetValueOrDefault()
             && levelExponent.Minimum == 0.25 && levelExponent.Maximum == 1 && levelExponent.TickFrequency == 0.05
             && levelExponent.IsSnapToTickEnabled && levelExponent.Value == 1
@@ -14200,24 +14265,27 @@ if (args.Contains("--sdr-settings-only"))
         temporalTolerance.Value = 300m;
         temporalConfirmations.Value = 4m;
         temporalConfidence.Value = 0.75m;
-        sdr.FindControl<ComboBox>("SdrSsbMinimumSeparationInput")!.SelectedIndex = 3;
-        sdr.FindControl<CheckBox>("SdrSsbSuppressionEnabledCheckBox")!.IsChecked = false;
-        var strengthInput = sdr.FindControl<Slider>("SdrSsbDirectionalTrackingStrengthInput")!;
+        Labeled<ComboBox>("SsbMinimumSeparation").SelectedIndex = 3;
+        Check("SsbSuppressionEnabled").IsChecked = false;
+        var strengthInput = Labeled<Slider>("SsbDirectionalTrackingStrength");
         Assert(strengthInput.Minimum == 0 && strengthInput.Maximum == 100 && strengthInput.TickFrequency == 5
             && strengthInput.IsSnapToTickEnabled && strengthInput.SmallChange == 5 && strengthInput.LargeChange == 5
             && strengthInput.Value == 50 && strengthInput.IsEffectivelyEnabled,
             "The directional strength control has incorrect bounds, step, default or enabled state.");
         strengthInput.Value = 75;
-        sdr.FindControl<CheckBox>("SdrSsbDirectionalTrackingEnabledCheckBox")!.IsChecked = false;
+        Check("SsbDirectionalTrackingEnabled").IsChecked = false;
         Dispatcher.UIThread.RunJobs();
         Assert(!strengthInput.IsEffectivelyEnabled, "Directional strength remained enabled when tracking was disabled.");
-        sdr.FindControl<ComboBox>("SdrSsbDiagnosticViewInput")!.SelectedIndex = 1;
+        Assert(levelExponent.IsEffectivelyEnabled && minimumMatchScore.IsEffectivelyEnabled,
+            "Experimental sensitivity controls did not enable with their opt-in checkbox.");
+        Check("SsbDiagnosticsEnabled", 1).IsChecked = true;
+        Labeled<ComboBox>("SsbDiagnosticView", 1).SelectedIndex = 1;
         enabled.IsChecked = !model.SdrSpectrumEnabled;
         absoluteScale.IsChecked = !model.SdrAbsoluteFrequencyScale;
-        sdr.FindControl<TextBox>("SdrListenAddressInput")!.Text = "127.0.0.2";
-        sdr.FindControl<NumericUpDown>("SdrUdpPortInput")!.Value = 49234;
-        sdr.FindControl<NumericUpDown>("SdrDataTimeoutInput")!.Value = 1700;
-        sdr.FindControl<ComboBox>("SdrViewWidthComboBox")!.SelectedIndex = 7;
+        ByLabel<TextBox>("Adres lokalnego nasłuchiwania").Text = "127.0.0.2";
+        ByLabel<NumericUpDown>("Port UDP").Value = 49234;
+        ByLabel<NumericUpDown>("Limit czasu danych (ms)").Value = 1700;
+        ByLabel<ComboBox>("Szerokość pasma wodospadu").SelectedIndex = 7;
         Dispatcher.UIThread.RunJobs();
         Assert(model.SdrSpectrumEnabled == enabled.IsChecked
             && model.SdrAbsoluteFrequencyScale == absoluteScale.IsChecked
@@ -14247,8 +14315,6 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrSsbMinimumSeparationHz == 2000
             && model.SdrSsbDiagnosticViewIndex == 1,
             "The moved SDR controls lost their two-way settings bindings.");
-        Assert(levelExponent.IsEffectivelyEnabled && minimumMatchScore.IsEffectivelyEnabled,
-            "Experimental sensitivity controls did not enable with their opt-in checkbox.");
         var layerChecks = sdr.GetVisualDescendants().OfType<CheckBox>()
             .Where(c => Equals(c.Content, "Live FFT spectrum") || Equals(c.Content, "Diagnostic tooltip")).ToArray();
         Assert(layerChecks.Length == 2 && layerChecks.All(c => c.IsChecked == false),
@@ -14377,7 +14443,9 @@ if (args.Contains("--sdr-settings-only"))
             && (int)loadedSettings.GetType().GetProperty("SsbMinimumSeparationHz")!.GetValue(loadedSettings)! == 2000
             && loadedSettings.GetType().GetProperty("SsbDiagnosticView")!.GetValue(loadedSettings)!.ToString() == "Gradient",
             "SSB detection settings were not restored.");
-        sdr.FindControl<Button>("SdrSsbRestoreDefaultsButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        ShowSsbTab(0);
+        sdr.GetVisualDescendants().OfType<Button>().Single(button => Equals(button.Content, Resource("SsbRestoreDefaults")))
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
         Assert(!model.SdrSsbExperimentalSensitivityEnabled && model.SdrSsbLevelExponent == 1
             && model.SdrSsbMinimumMatchScore == 0.18,
@@ -14385,7 +14453,8 @@ if (args.Contains("--sdr-settings-only"))
         sensitivityEnabled.IsChecked = true;
         levelExponent.Value = 0.5;
         minimumMatchScore.Value = 0.1;
-        sdr.FindControl<Button>("SdrSsbSensitivityRestoreDefaultsButton")!
+        sdr.GetVisualDescendants().OfType<Button>()
+            .Single(button => Equals(button.Content, Resource("SsbExperimentalSensitivityRestoreDefaults")))
             .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
         Assert(!model.SdrSsbExperimentalSensitivityEnabled && model.SdrSsbLevelExponent == 1
@@ -14405,7 +14474,8 @@ if (args.Contains("--sdr-settings-only"))
         temporalMode.SelectedIndex = 2;
         temporalHistory.Value = 7m;
         model.SdrSsbLevelExponent = 0.5;
-        sdr.FindControl<Button>("SdrSsbTemporalRestoreDefaultsButton")!
+        sdr.GetVisualDescendants().OfType<Button>()
+            .Single(button => Equals(button.Content, Resource("SsbTemporalRestoreDefaults")))
             .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
         Assert(model.SdrSsbTemporalModeIndex == 0 && model.SdrSsbTemporalHistorySeconds == 5
@@ -14417,6 +14487,7 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrSsbLevelExponent == 0.5,
             "The temporal-analysis reset did not restore its own defaults independently.");
         model.SdrLastHideReason = "SDR settings regression";
+        ShowSsbTab(4);
         Dispatcher.UIThread.RunJobs();
         Assert(sdr.GetVisualDescendants().OfType<TextBlock>()
             .Any(text => text.Text == "Ostatnia przyczyna ukrycia: SDR settings regression"),
@@ -14432,8 +14503,8 @@ if (args.Contains("--sdr-settings-only"))
                 .Any(box => Equals(box.Content, "Włącz integrację z SDRUno")),
             "The OSD page lost its own controls or retained the moved SDR section.");
         Select("Sdr");
-        Assert(GetSdrView().FindControl<NumericUpDown>("SdrUdpPortInput")!.Value == 49234
-            && GetSdrView().FindControl<ComboBox>("SdrViewWidthComboBox")!.SelectedIndex == 7,
+        Assert(ByLabel<NumericUpDown>("Port UDP").Value == 49234
+            && ByLabel<ComboBox>("Szerokość pasma wodospadu").SelectedIndex == 7,
             "Switching settings pages reset SDR configuration.");
         Console.WriteLine("SDR settings navigation, bindings and diagnostics checks passed.");
     }
@@ -15522,7 +15593,13 @@ if (args.Contains("--dial-only"))
         availability.Invoke(model, new object[] { false });
         Assert(!dial.IsVisible && !timer.IsEnabled, "DIAL did not hide or stop polling on disconnection.");
         availability.Invoke(model, new object[] { true });
-        window.Close();
+        typeof(MainWindow).GetMethod("RequestExitFromSystemTray", PrivateInstance)!.Invoke(window, null);
+        var shutdownDeadline = Stopwatch.StartNew();
+        while ((model.IsEncoderAvailable || timer.IsEnabled) && shutdownDeadline.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(5);
+        }
         Assert(!model.IsEncoderAvailable && !timer.IsEnabled, "DIAL polling was not stopped on disposal.");
         availability.Invoke(model, new object[] { true });
         Assert(!model.IsEncoderAvailable && !timer.IsEnabled, "A late HID notification revived a disposed DIAL.");
@@ -15623,7 +15700,7 @@ if (args.Contains("--encoder-only"))
         try
         {
             processStream.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None,
-                onMotion, new Action<bool>(availabilityChanges.Add) });
+                onMotion, new Action<bool>(availabilityChanges.Add), Type.Missing });
             throw new InvalidOperationException("The simulated HID stream did not disconnect.");
         }
         catch (TargetInvocationException exception) when (exception.InnerException is IOException)
@@ -15643,7 +15720,7 @@ if (args.Contains("--encoder-only"))
         try
         {
             processStream.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None,
-                onMotion, new Action<bool>(_ => { }) });
+                onMotion, new Action<bool>(_ => { }), Type.Missing });
             throw new InvalidOperationException("The simulated HID stream did not disconnect.");
         }
         catch (TargetInvocationException exception) when (exception.InnerException is IOException) { }
@@ -15655,7 +15732,7 @@ if (args.Contains("--encoder-only"))
         try
         {
             processStream.Invoke(null, new object[] { stream, new byte[64], CancellationToken.None,
-                onMotion, new Action<bool>(availabilityChanges.Add) });
+                onMotion, new Action<bool>(availabilityChanges.Add), Type.Missing });
             throw new InvalidOperationException("A corrupt setup response was accepted.");
         }
         catch (TargetInvocationException exception) when (exception.InnerException is InvalidDataException)

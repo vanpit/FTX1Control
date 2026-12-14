@@ -829,17 +829,30 @@ and suitable external instruments when accurate measurements are required.
 
 ## Regression tests
 
-On Windows, run all eight automated regression projects in their default
-configuration from PowerShell:
+On Windows, run the automated regression from PowerShell:
 
 ```powershell
 .\Run-Regression.ps1
 ```
 
-The script runs every project even if one fails, summarizes their exit codes,
-and exits nonzero if any project fails. Selector-only checks, including native
-UI checks, can also be run separately using their documented selectors. The
-interactive `LocalApiTestClient` is a manual client, not a regression suite.
+The runner builds nine projects once and runs their default and safe headless
+selectors without rebuilding. It restores dependencies only if assets or
+packages are missing.
+Each build and suite has a watchdog (defaults: 300 and 180 seconds); use
+`-BuildTimeoutSeconds` and `-TestTimeoutSeconds` to change these limits.
+The summary reports elapsed time and PASS, FAIL, XFAIL, XPASS, SKIP and TIMEOUT;
+FAIL, XPASS or TIMEOUT produces a nonzero exit code. Run
+`.\Run-Regression.ps1 -SelfTest` to check the watchdog and process cleanup.
+The interactive `LocalApiTestClient` is a manual client, not a regression suite.
+
+The runner reports physical hardware, native UI, potentially shared SDRconnect
+processes and COM probes requiring isolated registration as SKIP. Separate
+verification is needed for FTX-1 CAT/AI, reconnect, PTT and meters, real SDR
+acquisition and RX2 audio, and the FPGA display. Native window, tray, OSD and
+global-keyboard behavior also require an interactive desktop. Do not initiate
+RF transmission in automated tests. See [OMNIRIG_COMPATIBILITY.md](OMNIRIG_COMPATIBILITY.md)
+for isolated COM probes; let them clean up their own registrations rather than
+forcibly terminating them.
 
 The radio reconnect scenarios can be run separately:
 
@@ -855,10 +868,19 @@ classification assertion is expected to fail; other exceptions are FAIL.
 An XPASS exits nonzero so the test status must be reviewed. `--edge-only`
 includes the USB case; `--symmetry-only` includes both cases and the edge test.
 
+Known product failures, observed in the 2026-12-14 regression, remain **FAIL**,
+not XFAIL:
+
+- `--temporal-only`: broadband interference can produce accepted temporal SSB
+  candidates.
+- `--encoder-modifiers-only`: the SSB SEEK default button does not clear an
+  existing assignment; the Clear button is a workaround.
+
 The temporal analyzer and real headless Avalonia chart checks can be run with:
 
 ```powershell
 dotnet run --project .\Tests\SsbSignalDetectorChecks\SsbSignalDetectorChecks.csproj -- --temporal-only
+dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --encoder-modifiers-only
 dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --ssb-chart-only
 dotnet run --project .\Tests\ConnectionTimeoutChecks\ConnectionTimeoutChecks.csproj -- --sdr-settings-only
 ```

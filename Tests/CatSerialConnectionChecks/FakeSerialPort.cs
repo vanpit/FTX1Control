@@ -49,6 +49,7 @@ public sealed class SerialPort : IDisposable
     public Stream BaseStream { get; }
     public bool IsOpen { get; private set; }
     public Action<string>? AfterWrite { get; set; }
+    public Action<string, string>? TraceEvent { get; set; }
     public Action<byte[]>? BeforeByteWrite { get; set; }
     public Action<string>? LifecycleEvent { get; set; }
     private readonly List<byte[]> _byteWrites = new();
@@ -73,6 +74,7 @@ public sealed class SerialPort : IDisposable
         lock (_gate)
         {
             _writes.Add(value);
+            TraceEvent?.Invoke("write", value);
         }
         AfterWrite?.Invoke(value);
     }
@@ -173,6 +175,7 @@ public sealed class SerialPort : IDisposable
     {
         lock (_gate)
         {
+            TraceEvent?.Invoke("inject", value);
             _input += value;
             Monitor.PulseAll(_gate);
         }

@@ -207,7 +207,7 @@ try {
         $previous = -1
         foreach ($command in @('ID;', 'MS;', 'RI0;', 'FA;', 'FB;', 'FT;', 'MD0;', 'MD1;',
                 'VM0;', 'VM1;', 'AG0;', 'AG1;', 'AI1;', 'ST;')) {
-            $index = [Array]::IndexOf($startupWrites, $command)
+            $index = [Array]::IndexOf($startupWrites, $command, $previous + 1)
             if ($index -le $previous) { throw "The normal CAT startup sequence missed or reordered $command." }
             $previous = $index
         }

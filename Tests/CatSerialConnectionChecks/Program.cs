@@ -1836,6 +1836,19 @@ if (args.Contains("--omnirig-feedback-only"))
     session.Begin();
     cat.Connect("COM1", 4800);
     var port = SerialPort.Last;
+    var traceFeedback = args.Contains("--trace-feedback");
+    void TraceFeedback(string name, string? frame = null, string? detail = null)
+    {
+        if (traceFeedback)
+            diagnostics.Record("test." + name, frame: frame,
+                reason: $"thread={Environment.CurrentManagedThreadId}; {detail}", inheritOperationContext: false);
+    }
+    if (traceFeedback)
+    {
+        port.TraceEvent = (name, value) => TraceFeedback("cat." + name, value);
+        cat.RadioStateFrameReceived += frame =>
+            TraceFeedback("state.confirmed", frame, state.Snapshot.ToString());
+    }
     state.IsConnected = true;
     await port.Inject("RI00000000;FT0;ST0;FA014074000;FB007100000;MD02;MD17;");
     var arbiter = new RadioCommandArbiter();
@@ -1845,6 +1858,33 @@ if (args.Contains("--omnirig-feedback-only"))
     var callbacks = 0;
     using var delivery = new ManualResetEventSlim(true);
     var points = new List<(IConnectionPoint Point, int Cookie)>();
+    var eventQueue = typeof(RadioSession).GetField("_events", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+        .GetValue(session)!;
+    var queueSync = eventQueue.GetType().GetField("_sync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+        .GetValue(eventQueue)!;
+    var subscribers = (System.Collections.IEnumerable)eventQueue.GetType()
+        .GetField("_subscribers", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(eventQueue)!;
+    void WaitForFeedbackIdle()
+    {
+        Assert(SpinWait.SpinUntil(() =>
+        {
+            lock (queueSync)
+            {
+                foreach (var subscriber in subscribers)
+                {
+                    var type = subscriber.GetType();
+                    var sync = type.GetField("_sync", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                        .GetValue(subscriber)!;
+                    lock (sync)
+                    {
+                        if ((bool)type.GetField("_scheduled", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                            .GetValue(subscriber)!) return false;
+                    }
+                }
+                return true;
+            }
+        }, TimeSpan.FromSeconds(5)), "Echoing OmniRig clients did not finish their queued callbacks.");
+    }
     foreach (var parent in parents)
     {
         var iid = typeof(IOmniRigXEvents).GUID;
@@ -1853,17 +1893,29 @@ if (args.Contains("--omnirig-feedback-only"))
         {
             try
             {
+                TraceFeedback("callback.wait", detail: $"rig={number}; mask={mask}");
                 if (!delivery.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException("Event delivery was not resumed.");
                 var rig = number == 1 ? parent.Rig1 : parent.Rig2;
-                rig.Freq = rig.Freq;
-                rig.FreqA = rig.FreqA;
-                rig.FreqB = rig.FreqB;
-                rig.Mode = rig.Mode;
-                rig.Split = rig.Split;
-                rig.Vfo = rig.Vfo;
+                void Echo<T>(string parameter, Func<T> get, Action<T> set)
+                {
+                    var value = get();
+                    TraceFeedback("callback.read", detail: $"rig={number}; {parameter}={value}; {state.Snapshot}");
+                    set(value);
+                    TraceFeedback("callback.write", detail: $"rig={number}; {parameter}={value}; {state.Snapshot}");
+                }
+                Echo("Freq", () => rig.Freq, value => rig.Freq = value);
+                Echo("FreqA", () => rig.FreqA, value => rig.FreqA = value);
+                Echo("FreqB", () => rig.FreqB, value => rig.FreqB = value);
+                Echo("Mode", () => rig.Mode, value => rig.Mode = value);
+                Echo("Split", () => rig.Split, value => rig.Split = value);
+                Echo("Vfo", () => rig.Vfo, value => rig.Vfo = value);
                 Interlocked.Increment(ref callbacks);
             }
-            catch (Exception exception) { failures.Enqueue(exception); }
+            catch (Exception exception)
+            {
+                TraceFeedback("callback.error", detail: exception.ToString());
+                failures.Enqueue(exception);
+            }
         }), out var cookie);
         points.Add((point, cookie));
     }
@@ -1874,8 +1926,9 @@ if (args.Contains("--omnirig-feedback-only"))
         {
             var previous = Volatile.Read(ref callbacks);
             await port.Inject($"FA{frequency:D9};");
-            Assert(SpinWait.SpinUntil(() => Volatile.Read(ref callbacks) >= previous + 4 || !failures.IsEmpty,
-                TimeSpan.FromSeconds(5)), "The echoing COM client did not receive ParamsChange.");
+            WaitForFeedbackIdle();
+            Assert(Volatile.Read(ref callbacks) >= previous + 4 && failures.IsEmpty,
+                "The echoing COM client did not receive ParamsChange: " + string.Join("; ", failures));
         }
         delivery.Reset();
         try
@@ -1884,7 +1937,7 @@ if (args.Contains("--omnirig-feedback-only"))
                 + "IF00000014182200+000000200002;FA014200099;MD03;MD14;FT1;ST1;");
         }
         finally { delivery.Set(); }
-        await Task.Delay(200);
+        WaitForFeedbackIdle();
         Assert(failures.IsEmpty && port.Writes.Length == before,
             "ParamsChange echoes, delayed IF, rapid tuning or a second client generated CAT writes: "
                 + string.Join(", ", port.Writes.Skip(before)) + "; " + string.Join("; ", failures));
@@ -1902,6 +1955,7 @@ if (args.Contains("--omnirig-feedback-only"))
         }
         finally { gate.Release(); }
         await queued;
+        WaitForFeedbackIdle();
         Assert(port.Writes.Length == before, "The scheduler failed to recheck newly confirmed frequency.");
 
         rig1.FreqA = 14_220_000;
@@ -1913,7 +1967,7 @@ if (args.Contains("--omnirig-feedback-only"))
         delivery.Reset();
         try { await port.Inject("FA014220000;IF00000014210000+000000200002;FA014230000;"); }
         finally { delivery.Set(); }
-        await Task.Delay(100);
+        WaitForFeedbackIdle();
         Assert(port.Writes.Skip(before).SequenceEqual(new[] { "FA014220000;", "FA014230000;" }),
             "Delayed confirmations replayed an old value or blocked a different valid request.");
 
@@ -1935,6 +1989,7 @@ if (args.Contains("--omnirig-feedback-only"))
         Assert(port.Writes.Skip(before).SequenceEqual(new[] { "FA014232000;" }),
             "A superseded queued request replayed an obsolete tuning value.");
         await port.Inject("FA014232000;");
+        WaitForFeedbackIdle();
 
         before = port.Writes.Length;
         rig1.FreqA = 14_240_000;
@@ -1944,22 +1999,26 @@ if (args.Contains("--omnirig-feedback-only"))
         Assert(port.Writes.Length == before + 2, "A timed-out pending write could not be retried: "
             + string.Join(", ", port.Writes.Skip(before)));
         await port.Inject("FA014240000;");
+        WaitForFeedbackIdle();
 
         before = port.Writes.Length;
+        var failNextFrequencyWrite = 1;
         port.AfterWrite = frame =>
         {
-            if (frame == "FA014250000;") throw new IOException("Simulated CAT write failure");
+            if (frame == "FA014250000;" && Interlocked.Exchange(ref failNextFrequencyWrite, 0) == 1)
+                throw new IOException("Simulated CAT write failure");
+            if (frame == "ID;") _ = port.Inject("ID0840;");
         };
         var rejected = false;
         try { rig1.FreqA = 14_250_000; }
         catch (System.Runtime.InteropServices.COMException) { rejected = true; }
-        port.AfterWrite = frame => { if (frame == "ID;") _ = port.Inject("ID0840;"); };
         rig2.FreqA = 14_250_000;
         Assert(rejected && port.Writes.Skip(before).SequenceEqual(
             new[] { "FA014250000;", "ID;", "FA014250000;" }),
             "A failed write retained its duplicate marker or was retried before recovery.");
         port.AfterWrite = null;
         await port.Inject("FA014250000;");
+        WaitForFeedbackIdle();
 
         before = port.Writes.Length;
         rig1.Mode = OmniRigRigParam.Am;
@@ -1967,7 +2026,7 @@ if (args.Contains("--omnirig-feedback-only"))
         Assert(port.Writes.Skip(before).SequenceEqual(new[] { "MD05;" }),
             "Mode writes awaiting confirmation were not deduplicated.");
         await port.Inject("MD05;");
-        await Task.Delay(100);
+        WaitForFeedbackIdle();
         Assert(failures.IsEmpty && port.Writes.Length == before + 1, "Confirmed mode/routing echoes sent CAT.");
 
         await gate.WaitAsync();
@@ -1980,6 +2039,7 @@ if (args.Contains("--omnirig-feedback-only"))
         }
         finally { gate.Release(); }
         await queued;
+        WaitForFeedbackIdle();
         Assert(port.Writes.Length == before + 1, "A confirmed queued routing request still sent CAT.");
 
         before = port.Writes.Length;
@@ -1991,6 +2051,7 @@ if (args.Contains("--omnirig-feedback-only"))
         Assert(port.Writes.Skip(before).SequenceEqual(new[] { "FB014250000;" }),
             "Frequency equality on MAIN incorrectly suppressed a different SUB write.");
         await port.Inject("FB014250000;");
+        WaitForFeedbackIdle();
         before = port.Writes.Length;
         await gate.WaitAsync();
         try
@@ -2002,6 +2063,7 @@ if (args.Contains("--omnirig-feedback-only"))
         }
         finally { gate.Release(); }
         await queued;
+        WaitForFeedbackIdle();
         Assert(port.Writes.Length == before, "The scheduler failed to recheck newly confirmed SUB mode.");
 
         delivery.Reset();
@@ -2015,8 +2077,10 @@ if (args.Contains("--omnirig-feedback-only"))
             rig2.FreqA = 14_270_000;
         }
         finally { delivery.Set(); }
+        WaitForFeedbackIdle();
         Assert(port.Writes.Skip(before).SequenceEqual(new[] { "FA014270000;", "FA014270000;" }),
             "A pending duplicate marker survived reconnect.");
+        Assert(failures.IsEmpty, "A feedback client callback failed: " + string.Join("; ", failures));
         var events = diagnostics.GetRecentEvents();
         Assert(events.Any(e => e.Event == "omnirig.command")
             && events.Any(e => e.Event == "omnirig.cat.confirmation")
@@ -2029,6 +2093,12 @@ if (args.Contains("--omnirig-feedback-only"))
         delivery.Set();
         foreach (var (point, cookie) in points) point.Unadvise(cookie);
         session.Dispose();
+        if (traceFeedback)
+        {
+            port.TraceEvent = null;
+            foreach (var item in diagnostics.GetRecentEvents().OrderBy(item => item.Sequence))
+                Console.WriteLine("FEEDBACK_TRACE " + System.Text.Json.JsonSerializer.Serialize(item));
+        }
     }
     Console.WriteLine("OmniRig feedback-loop checks passed using only simulated CAT and two echoing COM clients.");
     return;

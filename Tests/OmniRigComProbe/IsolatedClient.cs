@@ -596,14 +596,19 @@ internal static class Program
                     });
                     if (!SpinWait.SpinUntil(() => (int)DispatchGet(root, "QueuedCommands") == 1, TimeSpan.FromSeconds(5)))
                         throw new InvalidOperationException("The COM command did not reach the shared CAT queue.");
-                    DispatchSet(root, "Frame", property == "FreqRestored" ? "FT1;FT0;" : "FT1;");
+                    DispatchSet(root, "Frame", property == "FreqRestored" || property == "Vfo"
+                        ? "FT1;FT0;" : "FT1;");
                 }
                 finally { DispatchSet(root, "HoldCommands", false); }
                 if (!command.Wait(TimeSpan.FromSeconds(5)))
                     throw new InvalidOperationException("The queued COM command did not complete.");
                 bool fixedVfo = property == "FreqA";
-                if (command.Result != fixedVfo || (int)DispatchGet(root, "WriteCount") != before + (fixedVfo ? 1 : 0))
-                    throw new InvalidOperationException("A stale route was accepted or an explicit VFO was rejected.");
+                int after = (int)DispatchGet(root, "WriteCount");
+                if (command.Result != fixedVfo || after != before + (fixedVfo ? 1 : 0))
+                    throw new InvalidOperationException(string.Format(
+                        "A stale route was accepted or an explicit VFO was rejected: property={0}, accepted={1}, writes={2}->{3}, last={4}.",
+                        property, command.Result, before, after, DispatchGet(root, "LastWrite")));
+                if (fixedVfo) DispatchSet(root, "Frame", "FA014077000;");
             }
             foreach (bool transmitAtRequest in new[] { false, true })
             {
@@ -912,11 +917,11 @@ internal static class Program
                         IConnectionPoint ignored;
                         container.FindConnectionPoint(ref missingId, out ignored);
                     }, unchecked((int)0x80040200));
-                    ExpectComError(delegate
+                    ExpectInvalidAdvise(delegate
                     {
                         int ignored;
                         eventPoint.Advise(new TestEventSink(), out ignored);
-                    }, unchecked((int)0x80040202));
+                    });
                     var sink = new OriginalEventSink();
                     int cookie;
                     eventPoint.Advise(sink, out cookie);
@@ -1325,6 +1330,22 @@ internal static class Program
             Marshal.ReleaseComObject(rig1Again);
             Marshal.ReleaseComObject(rig1);
         }
+    }
+
+    private static void ExpectInvalidAdvise(Action operation)
+    {
+        try { operation(); }
+        catch (InvalidCastException exception)
+        {
+            if (exception.HResult == unchecked((int)0x80004002)) return;
+            throw;
+        }
+        catch (COMException exception)
+        {
+            if (exception.ErrorCode == unchecked((int)0x80040202)) return;
+            throw;
+        }
+        throw new InvalidOperationException("An incompatible COM event sink was accepted.");
     }
 
     private static void ExpectComError(Action operation, int expected)
