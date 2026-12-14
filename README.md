@@ -311,7 +311,10 @@ It sends no additional CAT requests. The last readings remain visible after TX
 its timer can be configured in **Settings → OSD**. SWR warnings and the optional
 red border reflect software thresholds, not a radio-reported HI-SWR alarm.
 OSD frames appear and disappear immediately, without fade animations; the
-background transparency is unchanged. Content refreshes do not reopen the
+background transparency is unchanged. One adjustment frame can appear above
+the tuning frame, with independent timeouts. When tuning expires, the adjustment
+returns to its usual position without extending its remaining time.
+Content refreshes do not reopen the
 window or extend its timeout. The initial tuning frame includes the RF
 waterfall only when fresh, trusted SDR data already covers the selected span,
 without waiting for new data or the live coverage debounce.

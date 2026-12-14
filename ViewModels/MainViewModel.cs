@@ -8687,11 +8687,12 @@ public partial class MainViewModel : ViewModelBase
             IsTuningLocked: isTuningLocked);
     }
 
-    internal EncoderOsdContent RefreshEncoderOsdContent(EncoderOsdContent previousContent, long sequence)
+    internal EncoderOsdContent RefreshEncoderOsdContent(EncoderOsdContent previousContent, long sequence,
+        bool preserveTuning = false)
     {
         RefreshEncoderDial(IsGlobalKeyPressed);
         var action = _encoderDialAction;
-        var overrideFunction = action == EncoderAction.Normal
+        var overrideFunction = !preserveTuning && action == EncoderAction.Normal
             ? GetActiveEncoderOverrideFunction()
                 ?? (IsFilterOverrideFunction(previousContent.EncoderOverrideFunction)
                     ? null

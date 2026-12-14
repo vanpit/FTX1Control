@@ -50,6 +50,7 @@ internal sealed partial class EncoderOsdWindow : Window
     private PixelRect? _panoramaInteractionBounds;
     private double _adjacentWindowWidth;
     private double _tuningFrameWidth = DefaultTuningFrameWidth;
+    private EncoderOsdWindow? _positionAnchor;
     private readonly DispatcherTimer _diagnosticPointerTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
     internal event Action<bool>? InteractionRegionChanged;
     internal event Action? GeometryChanged;
@@ -778,14 +779,35 @@ internal sealed partial class EncoderOsdWindow : Window
     internal void PositionOnPrimaryScreen()
     {
         var screen = Screens.Primary ?? throw new InvalidOperationException("No primary screen is available for the encoder OSD.");
-        var position = CalculateTuningGroupPosition(screen.WorkingArea, screen.Scaling,
-            Width, Height, _adjacentWindowWidth, AdjacentOsdGap);
+        var position = _positionAnchor?.IsVisible == true
+            ? CalculateAbovePosition(screen.WorkingArea, screen.Scaling, _positionAnchor.Position,
+                _positionAnchor.Width, Width, Height, AdjacentOsdGap)
+            : CalculateTuningGroupPosition(screen.WorkingArea, screen.Scaling,
+                Width, Height, _adjacentWindowWidth, AdjacentOsdGap);
         if (Position == position)
             return;
         Position = position;
         GeometryChanged?.Invoke();
         Trace.WriteLine(
             $"OSD position updated: X={Position.X}; Y={Position.Y}; width={Width}; height={Height}; clientSize={ClientSize}", "Debug");
+    }
+
+    internal void SetPositionAnchor(EncoderOsdWindow? anchor)
+    {
+        _positionAnchor = anchor;
+        if (IsVisible)
+            PositionOnPrimaryScreen();
+    }
+
+    internal static PixelPoint CalculateAbovePosition(PixelRect workingArea, double scale,
+        PixelPoint anchor, double anchorWidth, double width, double height, double gapDip)
+    {
+        var pixelWidth = (int)Math.Ceiling(width * scale);
+        var x = anchor.X + (int)Math.Round((anchorWidth - width) * scale / 2);
+        var y = anchor.Y - (int)Math.Round((height + gapDip) * scale);
+        return new PixelPoint(
+            Math.Clamp(x, workingArea.X, Math.Max(workingArea.X, workingArea.Right - pixelWidth)),
+            Math.Max(workingArea.Y, y));
     }
 
     internal static PixelPoint CalculatePosition(PixelRect workingArea, double scale, double width, double height) =>

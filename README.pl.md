@@ -270,7 +270,10 @@ ramkę TX i jej licznik można skonfigurować w **Ustawienia → OSD**. Ostrzeż
 SWR i opcjonalne czerwone obramowanie wynikają z progów programowych, a nie
 potwierdzonego alertu HI-SWR zgłoszonego przez radio.
 Ramki OSD pojawiają się i znikają natychmiast, bez animacji; przezroczystość
-tła pozostaje bez zmian. Odświeżenia treści nie otwierają ponownie okna ani nie
+tła pozostaje bez zmian. Jedna ramka regulacji może być wyświetlana nad ramką
+strojenia; obie wygasają niezależnie. Po zniknięciu strojenia ramka regulacji
+wraca na swoją standardową pozycję bez przedłużania czasu wyświetlania.
+Odświeżenia treści nie otwierają ponownie okna ani nie
 przedłużają timeoutu. Początkowa ramka strojenia zawiera wodospad RF tylko wtedy,
 gdy dostępne są już aktualne, wiarygodne dane SDR pokrywające wybrany zakres,
 bez oczekiwania na nowe dane lub stabilizację pokrycia.
@@ -299,8 +302,7 @@ centralnej linii strojenia, według tego samego modelu WIDTH/SHIFT co widmo audi
 Śledzi zmiany filtrów w radiu i jest przycinana do widocznego zakresu RF.
 Jej intensywność można zmieniać w **Ustawienia → OSD** od 0% (wyłączona) do
 100%, co 5%; domyślnie wynosi 15% i jest zapamiętywana.
-Powrót z OSD regulacji parametru przywraca wysokość ramki strojenia (244 DIP
-lub 384 DIP z waterfall RF); aktualizacje SDR nie zmieniają wysokości małej ramki (116 DIP).
+Aktualizacje SDR nie zmieniają wysokości małej ramki regulacji (116 DIP).
 Opcje połączenia SDR, wodospadu i diagnostyki znajdują się na osobnej stronie
 **Ustawienia → Integracja z SDR → SDRUno FTX1SpectrumBridge**.
 Alternatywnym, wzajemnie wykluczającym się źródłem jest **SDRconnect Headless**
