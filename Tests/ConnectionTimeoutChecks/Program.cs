@@ -1482,6 +1482,13 @@ if (args.Contains("--application-shutdown-only"))
     return;
 }
 
+if (args.Contains("--window-lifetime-native-only"))
+{
+    AppBuilder.Configure<WindowLifetimeNativeChecks.TestApp>().UsePlatformDetect()
+        .StartWithClassicDesktopLifetime(args);
+    return;
+}
+
 if (args.Contains("--system-tray-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseSkia().UseHeadless(
@@ -2365,15 +2372,26 @@ if (args.Contains("--window-presentation-only"))
             var window = new MainWindow { DataContext = model };
             var windowType = typeof(MainWindow);
             windowType.GetProperty("IsolatedProbe", PrivateInstance)!.SetValue(window, true);
-            windowType.GetMethod("ShowInitially", PrivateInstance)!.Invoke(window,
-                new object[] { model.StartMinimizedToSystemTray });
-            Assert(!window.IsVisible && !window.ShowInTaskbar,
+            var expectedFirstPosition = new PixelPoint(350, 220);
+            windowType.GetField("_savedWindowPosition", PrivateInstance)!.SetValue(window, expectedFirstPosition);
+            var openedCount = 0;
+            window.Opened += (_, _) => openedCount++;
+            var originalSize = new Size(window.Width, window.Height);
+            var lifetime = new Avalonia.Controls.ApplicationLifetimes.ClassicDesktopStyleApplicationLifetime();
+            FTX1Control.App.ConfigureInitialWindow(lifetime, window, true, model.StartMinimizedToSystemTray);
+            Assert(lifetime.MainWindow is null
+                && lifetime.ShutdownMode == Avalonia.Controls.ShutdownMode.OnExplicitShutdown,
+                "The desktop lifetime would automatically show the tray-started window.");
+            Assert(!window.IsVisible && !window.ShowInTaskbar && openedCount == 0
+                && window.WindowState == WindowState.Normal && new Size(window.Width, window.Height) == originalSize,
                 "Start minimized to tray briefly left the main window visible or in the taskbar.");
             var restoreWindow = windowType.GetMethod("RestoreFromSystemTray", PrivateInstance)!;
             restoreWindow.Invoke(window, null);
             restoreWindow.Invoke(window, null);
             Assert(window.IsVisible && window.ShowInTaskbar && window.WindowState == WindowState.Normal,
                 "Repeated tray activation did not restore and activate the main window.");
+            Assert(window.Position == expectedFirstPosition,
+                "The first tray restore did not use the saved window position.");
 
             model.MinimizeToSystemTray = true;
             var minimizedPosition = new PixelPoint(240, 160);

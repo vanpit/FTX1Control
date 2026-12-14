@@ -159,6 +159,8 @@ metric and troubleshooting details.
 
 ## Features
 
+- When configured to start in the system tray, the main window stays hidden
+  until requested, while background services continue to initialize.
 - The system tray menu provides “Power off FTX-1”: the application stays open
   and waits for reconnection. Automatic retries follow the auto-connect setting.
 - The “TUNER OFF” alert for a confirmed SPA-1 initially reads `AC;` and antenna

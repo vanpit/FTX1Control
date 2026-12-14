@@ -205,11 +205,10 @@ public partial class App : Application
                 throw new InvalidOperationException("OmniRig COM activation is unavailable: " + viewModel.OmniRigSettingsError);
             }
             var wasEmbedding = Program.IsEmbedding;
+            var startInTray = OperatingSystem.IsWindows() && viewModel.StartMinimizedToSystemTray;
+            var explicitWindowLifetime = wasEmbedding || startInTray;
             var windowClosing = false;
-            if (wasEmbedding)
-                desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            else
-                desktop.MainWindow = window;
+            ConfigureInitialWindow(desktop, window, explicitWindowLifetime, startInTray);
             window.ShutdownStarting = () =>
             {
                 StopHost();
@@ -239,7 +238,7 @@ public partial class App : Application
                 }
                 window.Closed += (_, _) => osdService.Dispose();
             }
-            if (wasEmbedding)
+            if (explicitWindowLifetime)
                 window.Closed += (_, _) =>
                 {
                     if (windowClosing) desktop.Shutdown();
@@ -248,7 +247,7 @@ public partial class App : Application
             {
                 StopHost();
                 systemTray?.Dispose();
-                if (wasEmbedding && !windowClosing)
+                if (explicitWindowLifetime && !windowClosing)
                 {
                     encoderOsd?.Dispose();
                     viewModel.Dispose();
@@ -269,7 +268,9 @@ public partial class App : Application
                     });
                 }) { IsBackground = true, Name = "GUI COM probe shutdown" }.Start();
             }
-            window.ShowInitially(OperatingSystem.IsWindows() && viewModel.StartMinimizedToSystemTray);
+            window.InitializeBackgroundServices();
+            if (!startInTray)
+                window.Show();
             if (guiProbe)
             {
                 Console.WriteLine("READY isolated application COM host");
@@ -278,6 +279,18 @@ public partial class App : Application
         }
 
         base.OnFrameworkInitializationCompleted();
+    }
+
+    internal static void ConfigureInitialWindow(IClassicDesktopStyleApplicationLifetime desktop, MainWindow window,
+        bool explicitWindowLifetime, bool startInTray)
+    {
+        if (explicitWindowLifetime)
+            desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        else
+            desktop.MainWindow = window;
+
+        if (startInTray)
+            window.ShowInTaskbar = false;
     }
 
     private static void StartIsolatedOmniRigTest(IClassicDesktopStyleApplicationLifetime desktop,

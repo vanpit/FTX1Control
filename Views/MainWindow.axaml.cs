@@ -28,6 +28,7 @@ public partial class MainWindow : Window
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "FTX1Control",
         "window-position.txt");
+    private readonly string _windowPositionPath;
     private PixelPoint? _savedWindowPosition;
     private PixelPoint? _lastKnownWindowPosition;
     private double _lastCatLogVerticalOffset;
@@ -53,6 +54,7 @@ public partial class MainWindow : Window
     private bool _shutdownStarted;
     private bool _shutdownCompleted;
     private bool _allowApplicationExit;
+    private bool _hasOpened;
     private SettingsWindow? _settingsWindow;
 
     public MainWindow() : this(MainViewModel.IsGlobalKeyPressed)
@@ -60,8 +62,19 @@ public partial class MainWindow : Window
     }
 
     internal MainWindow(Func<int, bool> encoderModifierKeyState)
+        : this(encoderModifierKeyState, WindowPositionPath)
+    {
+    }
+
+    internal MainWindow(string windowPositionPath)
+        : this(MainViewModel.IsGlobalKeyPressed, windowPositionPath)
+    {
+    }
+
+    private MainWindow(Func<int, bool> encoderModifierKeyState, string windowPositionPath)
     {
         _encoderModifierKeyState = encoderModifierKeyState;
+        _windowPositionPath = windowPositionPath;
         InitializeComponent();
         _frequencyEditCursor = new Cursor(StandardCursorType.Hand);
         _frequencyReadOnlyCursor = new Cursor(StandardCursorType.Arrow);
@@ -69,10 +82,11 @@ public partial class MainWindow : Window
         SubFrequencyEntry.Cancelled += () => CloseFrequencyEditor(SubFrequencyEntry, SubVfoFrame, SubCallSignDisplays);
         MainFrequencyEntry.Submitted += frequency => SubmitFrequency(MainFrequencyEntry, MainVfoFrame, MainCallSignDisplays, 0, frequency);
         SubFrequencyEntry.Submitted += frequency => SubmitFrequency(SubFrequencyEntry, SubVfoFrame, SubCallSignDisplays, 1, frequency);
-        _savedWindowPosition = LoadWindowPosition();
+        _savedWindowPosition = LoadWindowPosition(_windowPositionPath);
         CatLogScrollViewer.ScrollChanged += OnCatLogScrollChanged;
         Opened += (_, _) =>
         {
+            _hasOpened = true;
             EncoderKeyboardStateTracker.Attach(this);
             UpdateClock();
             _clockTimer.Start();
@@ -91,8 +105,12 @@ public partial class MainWindow : Window
             CallSignToast.IsVisible = false;
             _callSignToastTimer.Stop();
         };
-        PositionChanged += (_, _) => _lastKnownWindowPosition = Position;
-        Loaded += async (_, _) =>
+        PositionChanged += (_, _) =>
+        {
+            if (_hasOpened && IsVisible && WindowState == WindowState.Normal)
+                _lastKnownWindowPosition = Position;
+        };
+        Loaded += (_, _) =>
         {
             if (DataContext is MainViewModel viewModel)
             {
@@ -102,7 +120,6 @@ public partial class MainWindow : Window
                 UpdateVfoBlur(SubFrequencyEntry, SubVfoFrame, SubCallSignDisplays);
                 viewModel.CatLogOldestLineRemoved += OnCatLogOldestLineRemoved;
                 viewModel.CatLogLineAdded += OnCatLogLineAdded;
-                viewModel.CloseRequested += OnCloseRequested;
                 viewModel.Log4OmMessageReceived += OnLog4OmMessageReceived;
                 CatLogText.Inlines!.Clear();
                 if (!string.IsNullOrEmpty(viewModel.CatLog))
@@ -114,7 +131,6 @@ public partial class MainWindow : Window
                 }
                 UpdateVolumeFill(MainVolumeTrack, MainVolumeFill, viewModel.MainVolumeLevel);
                 UpdateVolumeFill(SubVolumeTrack, SubVolumeFill, viewModel.SubVolumeLevel);
-                if (!IsolatedProbe) await viewModel.TryConnectOnStartupAsync();
             }
         };
         Closing += (_, _) => { if (!IsolatedProbe) SaveWindowPosition(); };
@@ -140,20 +156,15 @@ public partial class MainWindow : Window
         };
     }
 
-    internal void ShowInitially(bool startMinimizedToSystemTray)
+    internal async void InitializeBackgroundServices()
     {
-        if (startMinimizedToSystemTray)
+        EncoderKeyboardStateTracker.Attach(this);
+        if (DataContext is MainViewModel viewModel)
         {
-            CaptureWindowPosition();
-            ShowInTaskbar = false;
-            WindowState = WindowState.Minimized;
-            Show();
-            Hide();
-            return;
+            viewModel.CloseRequested += OnCloseRequested;
+            if (!IsolatedProbe)
+                await viewModel.TryConnectOnStartupAsync();
         }
-
-        ShowInTaskbar = true;
-        Show();
     }
 
     internal void RestoreFromSystemTray()
@@ -1093,7 +1104,9 @@ public partial class MainWindow : Window
 
     private PixelPoint? GetKnownWindowPosition()
     {
-        if (Position != default)
+        if (!_hasOpened)
+            return _savedWindowPosition;
+        if (IsVisible && WindowState == WindowState.Normal && Position != default)
         {
             _lastKnownWindowPosition = Position;
             return Position;
@@ -1104,20 +1117,20 @@ public partial class MainWindow : Window
 
     private void CaptureWindowPosition()
     {
-        if (Position != default)
+        if (_hasOpened && IsVisible && WindowState == WindowState.Normal && Position != default)
             _lastKnownWindowPosition = Position;
     }
 
-    private static PixelPoint? LoadWindowPosition()
+    private static PixelPoint? LoadWindowPosition(string path)
     {
-        if (!File.Exists(WindowPositionPath))
+        if (!File.Exists(path))
         {
             return null;
         }
 
         try
         {
-            var coordinates = File.ReadAllText(WindowPositionPath).Split(',');
+            var coordinates = File.ReadAllText(path).Split(',');
             if (coordinates.Length != 2
                 || !int.TryParse(coordinates[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var x)
                 || !int.TryParse(coordinates[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var y))
@@ -1142,18 +1155,18 @@ public partial class MainWindow : Window
 
     private void SaveWindowPosition()
     {
+        if (!_hasOpened)
+            return;
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(WindowPositionPath)!);
-            var position = Position;
-            if (position == default && _lastKnownWindowPosition is PixelPoint lastKnownPosition)
-            {
-                position = lastKnownPosition;
-            }
+            Directory.CreateDirectory(Path.GetDirectoryName(_windowPositionPath)!);
+            var position = GetKnownWindowPosition();
+            if (position is null)
+                return;
 
             File.WriteAllText(
-                WindowPositionPath,
-                $"{position.X.ToString(CultureInfo.InvariantCulture)},{position.Y.ToString(CultureInfo.InvariantCulture)}");
+                _windowPositionPath,
+                $"{position.Value.X.ToString(CultureInfo.InvariantCulture)},{position.Value.Y.ToString(CultureInfo.InvariantCulture)}");
         }
         catch (IOException exception)
         {

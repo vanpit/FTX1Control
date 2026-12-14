@@ -26,7 +26,8 @@ internal static class ApplicationShutdownRegressionChecks
     {
         var settingsDirectory = Path.Combine(Path.GetTempPath(), "FTX1Control-hide-" + Guid.NewGuid().ToString("N"));
         var model = MainViewModel.CreateIsolatedComProbe(settingsDirectory);
-        var window = new MainWindow { DataContext = model, IsolatedProbe = false };
+        var window = new MainWindow(Path.Combine(settingsDirectory, "window-position.txt"))
+            { DataContext = model, IsolatedProbe = false };
         var shutdownStartingCalls = 0;
         var closed = false;
         window.ShutdownStarting = () => shutdownStartingCalls++;
@@ -104,7 +105,8 @@ internal static class ApplicationShutdownRegressionChecks
         var lifecycle = (SemaphoreSlim)typeof(MainViewModel)
             .GetField("_localApiLifecycle", BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(model)!;
-        var window = new MainWindow { DataContext = model, IsolatedProbe = false };
+        var window = new MainWindow(Path.Combine(settingsDirectory, "window-position.txt"))
+            { DataContext = model, IsolatedProbe = false };
         var shutdownStartingCalls = 0;
         var closed = false;
         window.ShutdownStarting = () => shutdownStartingCalls++;
