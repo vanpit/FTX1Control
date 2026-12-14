@@ -686,21 +686,21 @@ internal sealed class HamBandPanoramaControl : Control
         using var clip = context.PushClip(new Rect(0, top, width, bottom - top));
         for (var i = 0; i < _markers.Length; i++)
         {
-        var marker = _markers[i];
-        var highlighted = marker.Active || _hoveredMarker == (marker.Detection.FrequencyHz, marker.Detection.Mode);
-        var brush = highlighted ? HighlightedMarkerBrush : MarkerBrush;
-        context.DrawLine(highlighted ? HighlightedMarkerLine : MarkerLine,
-            new Point(marker.X, top), new Point(marker.X, bottom));
-        var triangleTop = marker.Label?.Bottom ?? top;
-        if (marker.Label is { } label)
+            var marker = _markers[i];
+            var highlighted = marker.Active || _hoveredMarker == (marker.Detection.FrequencyHz, marker.Detection.Mode);
+            var brush = highlighted ? HighlightedMarkerBrush : MarkerBrush;
+            context.DrawLine(highlighted ? HighlightedMarkerLine : MarkerLine,
+                new Point(marker.X, marker.Label?.Y ?? top), new Point(marker.X, bottom));
+            var triangleTop = marker.Label?.Bottom ?? top;
+            if (marker.Label is { } label)
             {
-            context.DrawRectangle(MarkerBackground, highlighted ? HighlightedMarkerBorder : MarkerBorder,
-                label, 3, 3);
-            var text = _markerTexts[i]!;
-            context.DrawText(text, new Point(label.X + (label.Width - text.Width) / 2, label.Y));
-        }
-        using (context.PushTransform(Matrix.CreateTranslation(marker.X, triangleTop)))
-            context.DrawGeometry(brush, null, MarkerTriangle);
+                context.DrawRectangle(MarkerBackground, highlighted ? HighlightedMarkerBorder : MarkerBorder,
+                    label, 3, 3);
+                var text = _markerTexts[i]!;
+                context.DrawText(text, new Point(label.X + (label.Width - text.Width) / 2, label.Y));
+            }
+            using (context.PushTransform(Matrix.CreateTranslation(marker.X, triangleTop)))
+                context.DrawGeometry(brush, null, MarkerTriangle);
         }
     }
 

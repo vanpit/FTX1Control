@@ -83,6 +83,19 @@ internal static class PanoramaSsbMarkerChecks
                 marked.Pixels.Take(spectrumBottom * marked.RowBytes)), "SSB marker did not render on the spectrum.");
             Assert(baseline.Pixels.Skip(spectrumBottom * marked.RowBytes).SequenceEqual(
                 marked.Pixels.Skip(spectrumBottom * marked.RowBytes)), "SSB marker leaked into the waterfall.");
+            var lowerDetection = Detection(7_060_100);
+            control.SetSsbDetections([target, lowerDetection]);
+            var layeredMarkers = new PanoramaSsbMarkers().Layout(
+                [target, lowerDetection], range, control.Bounds.Width, 23, target.FrequencyHz, null);
+            var lowerMarker = layeredMarkers.Single(marker => marker.Detection == lowerDetection);
+            Assert(lowerMarker.Level > 0 && lowerMarker.Label is not null,
+                "The overlapping marker did not receive a lower label level.");
+            var layered = Capture(window, control);
+            var lowerLabel = lowerMarker.Label!.Value;
+            Assert(!HasOrangePixel(layered.Pixels, layered.RowBytes, lowerMarker.X, 23,
+                (int)Math.Floor(lowerLabel.Y)),
+                "The lower marker line extended above its label.");
+            control.SetSsbDetections([target]);
             var point = new Point(PanoramaSsbMarkers.Position(target.FrequencyHz, range, control.Bounds.Width), 30);
             Assert(control.HitTestSsb(point) is { Active: true }, "Confirmed VFO was not highlighted.");
             var previousLanguage = LanguageService.IsEnglish ? 1 : 0;
@@ -143,6 +156,20 @@ internal static class PanoramaSsbMarkerChecks
         var pixels = new byte[buffer.RowBytes * rendered.PixelSize.Height];
         Marshal.Copy(buffer.Address, pixels, 0, pixels.Length);
         return (pixels, buffer.RowBytes);
+    }
+
+    private static bool HasOrangePixel(byte[] pixels, int rowBytes, double centerX, int top, int bottom)
+    {
+        var left = Math.Max(0, (int)Math.Floor(centerX) - 2);
+        var right = Math.Min(rowBytes / 4 - 1, (int)Math.Ceiling(centerX) + 2);
+        for (var y = top; y < bottom; y++)
+        for (var x = left; x <= right; x++)
+        {
+            var offset = y * rowBytes + x * 4;
+            if (pixels[offset + 2] > 150 && pixels[offset + 1] > 80 && pixels[offset] < 160)
+                return true;
+        }
+        return false;
     }
 
     internal static void CheckExactTuning(MainViewModel model, CancellationTokenSource connection)
