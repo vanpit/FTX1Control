@@ -5122,11 +5122,16 @@ public partial class MainViewModel : ViewModelBase
         {
             if (!_isDisposed && IsConnected && connection is not null
                 && ReferenceEquals(connection, _catOperationsCancellation)
-                && _cat.GetCommunicationSnapshot().ConsecutiveTimeoutCount == 0
-                && _recoverableFrequencyCatError is not null
-                && _statusMessage == _recoverableFrequencyCatError)
-                SetStatusMessage(string.Empty, isError: false);
+                && _cat.GetCommunicationSnapshot().ConsecutiveTimeoutCount == 0)
+                ClearRecoverableFrequencyCatError();
         });
+    }
+
+    private void ClearRecoverableFrequencyCatError()
+    {
+        if (_recoverableFrequencyCatError is not null
+            && _statusMessage == _recoverableFrequencyCatError)
+            SetStatusMessage(string.Empty, isError: false);
     }
 
     private void StartConfirmationMonitor()
@@ -8332,7 +8337,21 @@ public partial class MainViewModel : ViewModelBase
             }
             if (modeConfirmation is not null)
             {
-                var confirmedMode = await modeConfirmation.Task.WaitAsync(TimeSpan.FromSeconds(2), connection!.Token);
+                char confirmedMode;
+                try
+                {
+                    confirmedMode = await modeConfirmation.Task.WaitAsync(TimeSpan.FromSeconds(2), connection!.Token);
+                }
+                catch (TimeoutException)
+                {
+                    _cat.Diagnostics.Record("frequency.mode_confirmation_timeout",
+                        source: change.Origin.ToString(),
+                        frame: $"VFO{change.Vfo} mode={change.ModeCode}",
+                        expectedResponse: $"MD{change.Vfo}{change.ModeCode};",
+                        reason: "No matching CAT Auto Information mode confirmation arrived within 2 seconds.",
+                        critical: true);
+                    throw;
+                }
                 if (!IsConnected || !ReferenceEquals(_catOperationsCancellation, connection))
                 {
                     RejectInterruptedReservation();
@@ -8345,6 +8364,7 @@ public partial class MainViewModel : ViewModelBase
             {
                 UpdateModeUnconfirmed(change.Vfo, modeCode, modeDisplay);
             }
+            ClearRecoverableFrequencyCatError();
             return true;
         }
         catch (OperationCanceledException exception)

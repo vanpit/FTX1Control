@@ -2331,6 +2331,9 @@ if (args.Contains("--frequency-recovery-ui-only"))
         var writes = 0;
         type.GetField("_setAndReadFrequency", PrivateInstance)!.SetValue(model,
             new Func<int, int, int>((_, frequency) => { Interlocked.Increment(ref writes); return frequency; }));
+        var error = "Nie udało się ustawić częstotliwości MAIN: timeout CAT";
+        type.GetMethod("SetStatusError", PrivateInstance)!.Invoke(model, new object[] { error });
+        type.GetField("_recoverableFrequencyCatError", PrivateInstance)!.SetValue(model, error);
         Assert((bool)type.GetMethod("TryTuneSsbDetectionFrequency", PrivateInstance)!
             .Invoke(model, new object[] { 3_736_000L, '2' })!, "The detector request was not accepted.");
         var clock = Stopwatch.StartNew();
@@ -2342,8 +2345,9 @@ if (args.Contains("--frequency-recovery-ui-only"))
         }
         Assert(writes == 0 && !(bool)type.GetField("_frequencyChangeRunning", PrivateInstance)!.GetValue(model)!,
             "The detector sent a redundant SET despite an AI-confirmed frequency.");
+        Assert(model.StatusMessage == string.Empty && !model.CanDismissStatusError,
+            "A successful frequency change did not clear the stale recoverable CAT timeout.");
 
-        var error = "Nie udało się ustawić częstotliwości MAIN: timeout CAT";
         type.GetMethod("SetStatusError", PrivateInstance)!.Invoke(model, new object[] { error });
         type.GetField("_recoverableFrequencyCatError", PrivateInstance)!.SetValue(model, error);
         type.GetMethod("OnCatResynchronized", PrivateInstance)!.Invoke(model, null);
