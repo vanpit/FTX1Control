@@ -27,6 +27,16 @@ Klasyfikacja nie zmienia wzmocnienia RF odbiornika.
 - **Śledzenie i podtrzymanie** rozdzielają nową detekcję, aktualizację śladu,
   podtrzymanie, stabilizację kierunkową i relokację krawędzi.
 
+## Zakresy detekcji
+
+Opcja **Ogranicz zakres detekcji do zakresu SSB IARU Region 1** jest domyślnie
+wyłączona. Po włączeniu filtruje publikowane detekcje podstawowe i czasowe,
+w tym znaczniki panoramy i SSB SEEK. Istniejące wyniki poza zakresem znikają
+natychmiast. Pełne widmo i wodospad SDR pozostają widoczne. Obecna lokalna
+lista segmentów obejmuje HF; detekcje poza nią są odrzucane. Ograniczenie
+stosuje się, gdy co najmniej połowa oszacowanego pasma emisji znajduje się
+w uwzględnianych segmentach; nie potwierdza krajowych uprawnień nadawczych.
+
 ## Lista detekcji OSD
 
 Dodatkowa lista detekcji zmienia wyłącznie prezentację. Korzysta z aktualnych,

@@ -153,6 +153,87 @@ internal static class IaruRegion1BandPlan
     internal static bool IsAmateurFrequency(long frequencyHz) =>
         AmateurBands.Any(band => frequencyHz >= band.StartHz && frequencyHz < band.EndHz);
 
+    internal static bool IsSsbEmissionFrequency(long frequencyHz)
+    {
+        var excludedAtFrequency = Segments.Any(segment =>
+            frequencyHz >= segment.StartHz && frequencyHz < segment.EndHz
+            && (segment.Categories & (IaruBandPlanCategory.SsbProhibited
+                | IaruBandPlanCategory.NarrowBandDigital
+                | IaruBandPlanCategory.DigitalPreferred)) != 0);
+        if (excludedAtFrequency)
+            return false;
+
+        var allowedSegments = Segments
+            .Where(segment =>
+                (segment.Categories & IaruBandPlanCategory.SsbPreferred) != 0
+                || segment.Categories == IaruBandPlanCategory.None
+                )
+            .ToArray();
+        return allowedSegments.Any(segment => frequencyHz >= segment.StartHz && frequencyHz < segment.EndHz);
+    }
+
+    internal static bool IsOutsideSsbEmissionRanges(SsbDetection detection)
+    {
+        if (!TryGetEmissionBand(detection, out var startHz, out var endHz))
+            return false;
+
+        var allowedSegments = Segments
+            .Where(segment =>
+                (segment.Categories & IaruBandPlanCategory.SsbPreferred) != 0
+                || segment.Categories == IaruBandPlanCategory.None)
+            .Select(segment => (Start: Math.Max(startHz, (double)segment.StartHz),
+                End: Math.Min(endHz, (double)segment.EndHz)))
+            .Where(segment => segment.End > segment.Start)
+            .OrderBy(segment => segment.Start)
+            .ThenBy(segment => segment.End)
+            .ToArray();
+        var excludedSegments = Segments
+            .Where(segment => (segment.Categories & (IaruBandPlanCategory.SsbProhibited
+                | IaruBandPlanCategory.NarrowBandDigital
+                | IaruBandPlanCategory.DigitalPreferred)) != 0)
+            .Select(segment => (Start: Math.Max(startHz, (double)segment.StartHz),
+                End: Math.Min(endHz, (double)segment.EndHz)))
+            .Where(segment => segment.End > segment.Start)
+            .OrderBy(segment => segment.Start)
+            .ThenBy(segment => segment.End)
+            .ToArray();
+        if (allowedSegments.Length == 0)
+            return true;
+
+        var coveredHz = 0d;
+        var coveredStart = allowedSegments[0].Start;
+        var coveredEnd = allowedSegments[0].End;
+        foreach (var segment in allowedSegments.Skip(1))
+        {
+            if (segment.Start <= coveredEnd)
+            {
+                coveredEnd = Math.Max(coveredEnd, segment.End);
+                continue;
+            }
+            coveredHz += coveredEnd - coveredStart;
+            coveredStart = segment.Start;
+            coveredEnd = segment.End;
+        }
+        coveredHz += coveredEnd - coveredStart;
+
+        if (excludedSegments.Length != 0)
+        {
+            var excludedFromAllowedHz = 0d;
+            foreach (var excluded in excludedSegments)
+            {
+                foreach (var allowed in allowedSegments)
+                {
+                    var overlapStart = Math.Max(excluded.Start, allowed.Start);
+                    var overlapEnd = Math.Min(excluded.End, allowed.End);
+                    if (overlapEnd > overlapStart)
+                        excludedFromAllowedHz += overlapEnd - overlapStart;
+                }
+            }
+            coveredHz = Math.Max(0, coveredHz - excludedFromAllowedHz);
+        }
+        return coveredHz / (endHz - startHz) < MinimumDominantOverlap;
+    }
+
     internal static (long StartHz, long EndHz)? FindAmateurBand(long frequencyHz)
     {
         foreach (var band in AmateurBands)

@@ -586,6 +586,9 @@ public partial class MainViewModel : ViewModelBase
     private bool _sdrSsbStationaryEmissionRejection;
 
     [ObservableProperty]
+    private bool _sdrSsbLimitToIaruRegion1SsbRanges;
+
+    [ObservableProperty]
     private string _sdrSsbNarrowbandStatisticsText = "—";
 
     [ObservableProperty]
@@ -2350,6 +2353,7 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbAdjacentEmissionDetectionEnabled = _sdrSpectrumSettings.SsbAdjacentEmissionDetectionEnabled;
             _sdrSsbContinuousNarrowbandRejection = _sdrSpectrumSettings.SsbContinuousNarrowbandRejection;
             _sdrSsbStationaryEmissionRejection = _sdrSpectrumSettings.SsbStationaryEmissionRejection;
+            _sdrSsbLimitToIaruRegion1SsbRanges = _sdrSpectrumSettings.SsbLimitToIaruRegion1SsbRanges;
             _sdrSsbExperimentalSensitivityEnabled = _sdrSpectrumSettings.SsbExperimentalSensitivityEnabled;
             _sdrSsbLevelExponent = _sdrSpectrumSettings.SsbLevelExponent;
             _sdrSsbMinimumMatchScore = _sdrSpectrumSettings.SsbMinimumMatchScore;
@@ -3043,6 +3047,7 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSdrSsbAdjacentEmissionDetectionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbContinuousNarrowbandRejectionChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbStationaryEmissionRejectionChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbLimitToIaruRegion1SsbRangesChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbDetectionSensitivityChanged(int value)
     {
         if (!_applyingSsbSensitivityPreset)
@@ -3416,6 +3421,7 @@ public partial class MainViewModel : ViewModelBase
         SdrSsbAdjacentEmissionDetectionEnabled = false;
         SdrSsbContinuousNarrowbandRejection = false;
         SdrSsbStationaryEmissionRejection = false;
+        SdrSsbLimitToIaruRegion1SsbRanges = false;
         SdrSsbDirectionalTrackingEnabled = true;
         SdrSsbDirectionalTrackingStrength = 50;
         SdrSsbMinimumSeparationHz = 0;
@@ -3473,6 +3479,7 @@ public partial class MainViewModel : ViewModelBase
             SsbAdjacentEmissionDetectionEnabled = SdrSsbAdjacentEmissionDetectionEnabled,
             SsbContinuousNarrowbandRejection = SdrSsbContinuousNarrowbandRejection,
             SsbStationaryEmissionRejection = SdrSsbStationaryEmissionRejection,
+            SsbLimitToIaruRegion1SsbRanges = SdrSsbLimitToIaruRegion1SsbRanges,
             SsbExperimentalSensitivityEnabled = SdrSsbExperimentalSensitivityEnabled,
             SsbLevelExponent = SdrSsbLevelExponent,
             SsbMinimumMatchScore = SdrSsbMinimumMatchScore,

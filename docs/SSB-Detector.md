@@ -7,6 +7,16 @@ optional contextual adjacent-emission classification, candidate NMS/separation,
 carrier stabilization, and optional time-frequency classification. Classification
 does not change radio RF gain.
 
+## Detection ranges
+
+**Limit detection range to IARU Region 1 SSB range** is off by default. When
+enabled, it filters published basic and temporal detections, including panorama
+markers and SSB SEEK. Existing out-of-range results disappear immediately; the
+full SDR spectrum and waterfall remain visible. The current local segment list
+covers HF; detections outside it are excluded. At least half the estimated
+emission bandwidth must lie in an included segment. This does not establish
+national transmit privileges.
+
 ## Detection list OSD
 
 The adjacent detection list is presentation-only. It uses the current accepted

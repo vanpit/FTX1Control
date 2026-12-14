@@ -12,5 +12,6 @@
     <Compile Include="..\..\Services\SsbAcquisitionService.cs" Link="SsbAcquisitionService.cs" />
     <Compile Include="..\..\Services\SsbSpectrumRecorder.cs" Link="SsbSpectrumRecorder.cs" />
     <Compile Include="..\..\Services\SsbTemporalAnalyzer.cs" Link="SsbTemporalAnalyzer.cs" />
+    <Compile Include="..\..\Services\IaruRegion1BandPlan.cs" Link="IaruRegion1BandPlan.cs" />
   </ItemGroup>
 </Project>

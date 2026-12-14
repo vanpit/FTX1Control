@@ -117,6 +117,40 @@ internal static class WorkerConcurrencyChecks
         Require(worker.GetSnapshot().Count > 0, "controlled signal produced no detections");
     }
 
+    internal static void RangeFilterConfiguration()
+    {
+        using var worker = new SsbDetectionWorker();
+        var type = typeof(SsbDetectionWorker);
+        var gate = type.GetField("_gate", PrivateInstance)!.GetValue(worker)!;
+        var now = DateTime.UtcNow;
+        var outside = new SsbDetection(3_525_000, SsbMode.Lsb, 1, 10, 2700, now, now)
+        {
+            EstimatedFrequencyHz = 3_525_000,
+            BandStartFrequencyHz = 3_522_300,
+            BandEndFrequencyHz = 3_525_000
+        };
+        var inside = outside with
+        {
+            FrequencyHz = 3_700_000,
+            EstimatedFrequencyHz = 3_700_000,
+            BandStartFrequencyHz = 3_697_300,
+            BandEndFrequencyHz = 3_700_000
+        };
+        lock (gate)
+        {
+            type.GetField("_snapshot", PrivateInstance)!.SetValue(worker, new[] { outside, inside });
+            type.GetField("_hasFreshAnalysis", PrivateInstance)!.SetValue(worker, true);
+            type.GetField("_lastFrameTimestamp", PrivateInstance)!.SetValue(worker, Stopwatch.GetTimestamp());
+        }
+        Require(worker.GetSnapshot().Count == 2, "Unrestricted snapshot omitted a detection.");
+        worker.ConfigureDetector(new SsbDetectorOptions { LimitToIaruRegion1SsbRanges = true }, false);
+        var filtered = worker.GetSnapshot();
+        Require(filtered.Count == 1 && filtered[0].FrequencyHz == inside.FrequencyHz,
+            "Enabling the IARU SSB range did not immediately remove the out-of-range detection.");
+        Require(worker.FindNearest(outside.FrequencyHz)?.FrequencyHz == inside.FrequencyHz,
+            "SEEK still exposed an out-of-range detection.");
+    }
+
     internal static void TemporalConfiguration()
     {
         var temporal = new SsbTemporalOptions(SsbTemporalMode.DiagnosticsOnly);

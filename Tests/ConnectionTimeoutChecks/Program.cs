@@ -5265,8 +5265,8 @@ if (args.Contains("--ssb-detections-only"))
         var detectorTabs = settings.FindControl<TabControl>("SsbDetectionSettingsTabs")!;
         var generalSettings = new GeneralSettingsView { DataContext = model };
         var alwaysOnTopCheckbox = generalSettings.FindControl<CheckBox>("AlwaysOnTopCheckBox")!;
-        Assert(detectorTabs.Items.Count == 4,
-            "The detection-list settings were not moved to a fourth tab.");
+        Assert(detectorTabs.Items.Count == 6,
+            "The detection settings tabs are missing.");
         Assert(checkbox.IsChecked == true && model.SsbDetectionOsdSortOrderIndex == 0
             && !model.SsbDetectionOsdLimitEnabled && model.SsbDetectionOsdMaximumItems == 10
             && model.SsbDetectionOsdBandPlanFilterIndex == 0
@@ -13901,6 +13901,23 @@ if (args.Contains("--ssb-narrowband-settings-only"))
         using var encoder = (IDisposable)Activator.CreateInstance(encoderType, new object[] { model })!;
         var worker = encoderType.GetField("_ssbDetector", PrivateInstance)!.GetValue(encoder)!;
         var recorder = encoderType.GetField("_ssbRecorder", PrivateInstance)!.GetValue(encoder)!;
+        var ranges = view.FindControl<CheckBox>("SsbLimitToIaruRegion1SsbRangesCheckBox")!;
+        foreach (var enabled in new[] { true, false })
+        {
+            ranges.IsChecked = enabled;
+            Dispatcher.UIThread.RunJobs();
+            Assert(model.SdrSsbLimitToIaruRegion1SsbRanges == enabled,
+                "The IARU SSB range checkbox binding failed.");
+            var stored = storeType.GetMethod("Load")!.Invoke(store, null)!;
+            Assert((bool)stored.GetType().GetProperty("SsbLimitToIaruRegion1SsbRanges")!.GetValue(stored)! == enabled,
+                "The IARU SSB range setting was not persisted.");
+            var options = worker.GetType().GetField("_options", PrivateInstance)!.GetValue(worker)!;
+            var radio = recorder.GetType().GetField("_radio", PrivateInstance)!.GetValue(recorder)!;
+            var recordedOptions = radio.GetType().GetProperty("Options")!.GetValue(radio)!;
+            foreach (var current in new[] { options, recordedOptions })
+                Assert((bool)current.GetType().GetProperty("LimitToIaruRegion1SsbRanges")!.GetValue(current)! == enabled,
+                    "The IARU SSB range setting was not applied live.");
+        }
         foreach (var enabled in new[] { true, false })
         {
             stationary.IsChecked = enabled;

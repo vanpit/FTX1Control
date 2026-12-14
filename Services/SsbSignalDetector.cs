@@ -137,7 +137,8 @@ internal sealed record SsbDetectorOptions(
     bool AdjacentEmissionDetectionEnabled = false,
     bool ExperimentalSensitivityEnabled = false,
     double LevelExponent = 1,
-    double MinimumMatchScore = 0.18)
+    double MinimumMatchScore = 0.18,
+    bool LimitToIaruRegion1SsbRanges = false)
 {
     public SsbTemporalOptions Temporal { get; init; } = new();
     public bool ContinuousNarrowbandRejection { get; init; }

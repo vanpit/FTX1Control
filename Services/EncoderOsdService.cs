@@ -1052,6 +1052,7 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbAdjacentEmissionDetectionEnabled)
             or nameof(MainViewModel.SdrSsbContinuousNarrowbandRejection)
             or nameof(MainViewModel.SdrSsbStationaryEmissionRejection)
+            or nameof(MainViewModel.SdrSsbLimitToIaruRegion1SsbRanges)
             or nameof(MainViewModel.SdrSsbDetectionSensitivity)
             or nameof(MainViewModel.SdrSsbExperimentalSensitivityEnabled)
             or nameof(MainViewModel.SdrSsbLevelExponent)
@@ -1131,6 +1132,7 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbAdjacentEmissionDetectionEnabled)
             or nameof(MainViewModel.SdrSsbContinuousNarrowbandRejection)
             or nameof(MainViewModel.SdrSsbStationaryEmissionRejection)
+            or nameof(MainViewModel.SdrSsbLimitToIaruRegion1SsbRanges)
             or nameof(MainViewModel.SdrSsbDetectionSensitivity)
             or nameof(MainViewModel.SdrSsbExperimentalSensitivityEnabled)
             or nameof(MainViewModel.SdrSsbLevelExponent)
@@ -1673,7 +1675,8 @@ internal sealed class EncoderOsdService : IDisposable
             _model.SdrSsbSuppressionEnabled, _model.SdrSsbMinimumSeparationHz,
             _model.SdrSsbDirectionalTrackingEnabled, _model.SdrSsbDirectionalTrackingStrength,
             _model.SdrSsbAdjacentEmissionDetectionEnabled, _model.SdrSsbExperimentalSensitivityEnabled,
-            _model.SdrSsbLevelExponent, _model.SdrSsbMinimumMatchScore)
+            _model.SdrSsbLevelExponent, _model.SdrSsbMinimumMatchScore,
+            _model.SdrSsbLimitToIaruRegion1SsbRanges)
         {
             ContinuousNarrowbandRejection = _model.SdrSsbContinuousNarrowbandRejection,
             StationaryEmissionRejection = _model.SdrSsbStationaryEmissionRejection,

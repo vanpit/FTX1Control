@@ -144,12 +144,16 @@ internal sealed class SsbDetectionWorker : IDisposable
                 _faulted = false;
                 _settingsRevision++;
                 _profile = null;
-                _snapshot = Array.AsReadOnly(_snapshot.Select(detection => detection with
+                var updatedSnapshot = _snapshot.Select(detection => detection with
                 {
                     FrequencyHz = SsbSignalDetector.RoundAbsoluteFrequency(
                         detection.EstimatedFrequencyHz + (detection.Mode == SsbMode.Usb
                             ? -options.CarrierOffsetHz : options.CarrierOffsetHz), options.FrequencyRasterHz)
-                }).ToArray());
+                });
+                if (options.LimitToIaruRegion1SsbRanges)
+                    updatedSnapshot = updatedSnapshot.Where(detection =>
+                        !IaruRegion1BandPlan.IsOutsideSsbEmissionRanges(detection));
+                _snapshot = Array.AsReadOnly(updatedSnapshot.ToArray());
             }
             if (_diagnostics != diagnostics)
             {
@@ -483,7 +487,9 @@ internal sealed class SsbDetectionWorker : IDisposable
             _firstProcessedUtc ??= receivedUtc;
             _lastProcessedUtc = receivedUtc;
         }
-        var baseDetections = _detector.GetSnapshot();
+        var baseDetections = options.LimitToIaruRegion1SsbRanges
+            ? _detector.GetSnapshot().Where(detection => !IaruRegion1BandPlan.IsOutsideSsbEmissionRanges(detection)).ToArray()
+            : _detector.GetSnapshot();
         _temporalAnalyzer.UpdateBaseDetections(baseDetections);
         _temporalAnalyzer.UpdateNarrowbandMasks(_detector.GetNarrowbandMasks());
         foreach (var item in temporalFrames)
@@ -497,7 +503,9 @@ internal sealed class SsbDetectionWorker : IDisposable
         }
         if (temporalFrames.Length == 0)
             _temporalAnalyzer.ProcessReadyWindows();
-        var temporalDetections = _temporalAnalyzer.GetDetections();
+        var temporalDetections = options.LimitToIaruRegion1SsbRanges
+            ? _temporalAnalyzer.GetDetections().Where(detection => !IaruRegion1BandPlan.IsOutsideSsbEmissionRanges(detection)).ToArray()
+            : _temporalAnalyzer.GetDetections();
         var snapshot = temporalDetections.Count == 0
             ? baseDetections
             : Array.AsReadOnly(baseDetections.Concat(temporalDetections).ToArray());

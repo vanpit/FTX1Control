@@ -104,6 +104,63 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
 static SsbDetectorOptions EdgeOptions(double offset = 300, SsbDiagnosticView view = SsbDiagnosticView.MatchScore) =>
     new(CarrierOffsetHz: offset, DiagnosticView: view);
 
+static void IaruRegion1SsbRangeFilter()
+{
+    Require(IaruRegion1BandPlan.IsSsbEmissionFrequency(7_100_000),
+        "40 m SSB range was not accepted.");
+    Require(IaruRegion1BandPlan.IsSsbEmissionFrequency(14_200_000),
+        "20 m SSB range was not accepted.");
+    Require(IaruRegion1BandPlan.IsSsbEmissionFrequency(28_500_000),
+        "10 m SSB range was not accepted.");
+    Require(!IaruRegion1BandPlan.IsSsbEmissionFrequency(7_050_000),
+        "40 m narrow/DIGI range was accepted as SSB.");
+    Require(!IaruRegion1BandPlan.IsSsbEmissionFrequency(10_140_000),
+        "30 m non-SSB range was accepted.");
+    Require(!IaruRegion1BandPlan.IsSsbEmissionFrequency(50_000_000),
+        "Unlisted 6 m frequency was accepted.");
+}
+
+static void LiveIaruRangeFiltering()
+{
+    using var worker = new SsbDetectionWorker();
+    var type = typeof(SsbDetectionWorker);
+    const BindingFlags privateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+    var gate = type.GetField("_gate", privateInstance)!.GetValue(worker)!;
+    var running = type.GetField("_running", privateInstance)!;
+    var options = new SsbDetectorOptions();
+    worker.ConfigureDetector(options, false);
+    worker.Configure(true, SsbMode.Lsb, 50, false, 5000);
+    var signals = new[] { new Signal(3_598_000, SsbMode.Lsb), new Signal(3_623_000, SsbMode.Lsb) };
+    void SubmitFrames(int start, int count)
+    {
+        for (var tick = start; tick < start + count; tick++)
+        {
+            worker.Submit(MakeFrame(tick, 3_610_500, 48_000, 512, 512, 1, signals));
+            Require(SpinWait.SpinUntil(() =>
+            {
+                lock (gate) return !(bool)running.GetValue(worker)!;
+            }, TimeSpan.FromSeconds(5)), "Range-filter worker did not finish processing.");
+            Thread.Sleep(125);
+        }
+    }
+
+    SubmitFrames(0, 24);
+    Require(worker.GetSnapshot().Any(d => Math.Abs(d.FrequencyHz - 3_598_000) < 500)
+        && worker.GetSnapshot().Any(d => Math.Abs(d.FrequencyHz - 3_623_000) < 500),
+        $"Unrestricted worker did not detect both test signals: {string.Join(", ", worker.GetSnapshot().Select(d => d.FrequencyHz))}; faulted={type.GetField("_faulted", privateInstance)!.GetValue(worker)}, analyses={type.GetField("_baseAnalyses", privateInstance)!.GetValue(worker)}.");
+    worker.ConfigureDetector(options with { LimitToIaruRegion1SsbRanges = true }, false);
+    Require(worker.GetSnapshot().All(d => d.FrequencyHz >= 3_620_000),
+        "Enabling the limit left out-of-range detections visible.");
+    SubmitFrames(24, 5);
+    Require(worker.GetSnapshot().Any(d => Math.Abs(d.FrequencyHz - 3_623_000) < 500)
+        && worker.GetSnapshot().All(d => d.FrequencyHz >= 3_620_000),
+        "Fresh worker results ignored the enabled range limit.");
+    worker.ConfigureDetector(options, false);
+    SubmitFrames(29, 5);
+    Require(worker.GetSnapshot().Any(d => Math.Abs(d.FrequencyHz - 3_598_000) < 500),
+        "Disabling the limit did not restore unrestricted detections.");
+}
+
 static void StationaryEmissionRejection()
 {
     foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
@@ -2349,6 +2406,8 @@ var tests = new (string Name, Action Run)[]
     ("threshold regulation and diagnostics", ThresholdRegulation),
     ("classification option independence", ClassificationOptionIndependence),
     ("worker nonblocking concurrency", WorkerConcurrencyChecks.Run),
+    ("worker live SSB range filtering", WorkerConcurrencyChecks.RangeFilterConfiguration),
+    ("worker live SSB range processing", LiveIaruRangeFiltering),
     ("worker controlled sequence", () => WorkerConcurrencyChecks.Sequence(i =>
         Frame(i, new Signal(14_200_000, SsbMode.Usb)))),
     ("worker dispose and configuration stress", WorkerConcurrencyChecks.DisposeAndConfigurationStress),
@@ -2357,6 +2416,7 @@ var tests = new (string Name, Action Run)[]
     ("temporal configuration independence", WorkerConcurrencyChecks.TemporalConfiguration),
     ("real SSB acquisition integration", () => SsbAcquisitionIntegrationChecks.RunAsync().GetAwaiter().GetResult()),
     ("continuous narrowband rejection", NarrowbandChecks.Run),
+    ("IARU Region 1 SSB ranges", IaruRegion1SsbRangeFilter),
     ("stationary emission rejection", StationaryEmissionRejection),
     ("low threshold interference", LowThresholdInterference),
     ("edge and shape algorithm", () => EdgeShapeAlgorithm()),
@@ -2390,7 +2450,7 @@ foreach (var (name, run) in tests)
         || (args[0] == "--acquisition-integration-only" && name != "real SSB acquisition integration")
         || (args[0] == "--narrowband-only" && name != "continuous narrowband rejection")
         || (args[0] == "--stationary-only" && name != "stationary emission rejection")
-        || (args[0] == "--worker-concurrency-only" && name is not ("worker nonblocking concurrency" or "worker controlled sequence" or "worker dispose and configuration stress" or "worker center change" or "worker fault recovery" or "temporal configuration independence"))
+        || (args[0] == "--worker-concurrency-only" && name is not ("worker nonblocking concurrency" or "worker live SSB range filtering" or "worker live SSB range processing" or "worker controlled sequence" or "worker dispose and configuration stress" or "worker center change" or "worker fault recovery" or "temporal configuration independence"))
         || (args[0] == "--symmetry-only" && name is not ("edge and shape algorithm" or "symmetric USB" or "symmetric LSB"))
         || (args[0] == "--leakage-only" && name != "SSB leakage strengths")
         || (args[0] == "--diagnostics-only" && !name.StartsWith("diagnostics", StringComparison.Ordinal))))

@@ -519,6 +519,24 @@
                     </StackPanel>
                 </TabItem>
 
+                <TabItem Header="{DynamicResource SsbDetectionRangesTab}"
+                         IsEnabled="{Binding SdrSsbDetectionEnabled}">
+                    <StackPanel Spacing="8" Margin="0,12,0,0">
+                        <Expander IsExpanded="True">
+                            <Expander.Header>
+                                <TextBlock Text="{DynamicResource SsbDetectionRangesSection}" FontWeight="SemiBold" />
+                            </Expander.Header>
+                            <StackPanel Spacing="6">
+                                <CheckBox x:Name="SsbLimitToIaruRegion1SsbRangesCheckBox"
+                                          Content="{DynamicResource SsbLimitToIaruRegion1SsbRanges}"
+                                          IsChecked="{Binding SdrSsbLimitToIaruRegion1SsbRanges, Mode=TwoWay}" />
+                                <TextBlock Text="{DynamicResource SsbLimitToIaruRegion1SsbRangesHint}"
+                                           Classes="settings-hint" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </TabItem>
+
                 <TabItem Header="{DynamicResource SsbCaptureTab}">
                     <StackPanel Spacing="8" Margin="0,12,0,0">
                         <Expander IsExpanded="True">

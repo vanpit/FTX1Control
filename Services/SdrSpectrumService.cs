@@ -66,6 +66,7 @@ internal sealed record SdrSpectrumSettings(
     public bool SsbExperimentalSensitivityEnabled { get; init; }
     public double SsbLevelExponent { get; init; } = 1;
     public double SsbMinimumMatchScore { get; init; } = 0.18;
+    public bool SsbLimitToIaruRegion1SsbRanges { get; init; }
     public SsbTemporalOptions SsbTemporal { get; init; } = new();
 }
 
