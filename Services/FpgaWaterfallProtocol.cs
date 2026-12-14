@@ -26,7 +26,9 @@ internal sealed record HdmiWaterfallConfiguration(
     bool ShowCenterLine,
     bool ShowBoundaryLines,
     int HighlightIntensityPercent,
-    int DataTimeoutMilliseconds);
+    int DataTimeoutMilliseconds,
+    int FrequencySmoothingPercent = 15,
+    int TemporalSmoothingPercent = 20);
 
 internal static class FpgaWaterfallProtocol
 {

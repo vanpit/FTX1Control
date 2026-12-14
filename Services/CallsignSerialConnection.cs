@@ -430,6 +430,7 @@ internal sealed class CallsignSerialConnection : IDisposable
         long lastStatusSentTimestamp = 0;
         byte[]? lastStatusFrameSent = null;
         var waterfallPresenter = new SdrWaterfallPresenter();
+        var waterfallSmoother = new SdrConnectWaterfallSmoother();
         var waterfallSamples = new byte[FpgaWaterfallProtocol.SampleCount];
         SdrWaterfallRange? lastWaterfallRange = null;
         SdrWaterfallRange? pendingWaterfallRange = null;
@@ -463,6 +464,7 @@ internal sealed class CallsignSerialConnection : IDisposable
         void ResetWaterfallState()
         {
             waterfallPresenter = new SdrWaterfallPresenter();
+            waterfallSmoother.Reset();
             lastWaterfallRange = null;
             pendingWaterfallRange = null;
             pendingWaterfallRangeTimestamp = 0;
@@ -855,7 +857,10 @@ internal sealed class CallsignSerialConnection : IDisposable
                         if (wantsWaterfall && candidateRange is null)
                         {
                             if (waterfallInvalidSince == 0)
+                            {
                                 waterfallInvalidSince = rangeTransition ? now : inputFrame?.Timestamp ?? now;
+                                waterfallSmoother.Reset();
+                            }
                             pendingWaterfallRange = null;
                             pendingWaterfallRangeTimestamp = 0;
                         }
@@ -1233,6 +1238,19 @@ internal sealed class CallsignSerialConnection : IDisposable
                         {
                             SdrWaterfallPresenter.Resample(lineToSend.Frame, lineRange,
                                 waterfallLevels, waterfallSamples, lineToSend.IntensitySnapshot);
+                            if (waterfallLevels.IsSdrConnect && waterfallConfiguration is not null)
+                            {
+                                var lineIdentity = unchecked((long)(
+                                    ((ulong)lineToSend.Frame.StreamId << 32) | lineToSend.Frame.SequenceNumber));
+                                waterfallSmoother.ProcessLine(
+                                    waterfallSamples, ReadOnlySpan<bool>.Empty,
+                                    lineRange.LowHz, lineRange.HighHz, lineToSend.Frame.StreamId, 0,
+                                    lineIdentity, lineToSend.Timestamp, waterfallConfiguration.FramesPerSecond,
+                                    waterfallConfiguration.FrequencySmoothingPercent,
+                                    waterfallConfiguration.TemporalSmoothingPercent, commitLine: true);
+                            }
+                            else
+                                waterfallSmoother.Reset();
                             var packet = FpgaWaterfallProtocol.CreateLineFrame(
                                 waterfallSequence, waterfallLineRangeId, waterfallSamples);
                             WriteDisplay(port, packet);

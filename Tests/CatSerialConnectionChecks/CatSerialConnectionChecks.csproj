@@ -39,6 +39,7 @@
     <Compile Include="..\..\Services\CallsignSerialSettingsStore.cs" Link="CallsignSerialSettingsStore.cs" />
     <Compile Include="..\..\Services\FpgaSpectrumProtocol.cs" Link="FpgaSpectrumProtocol.cs" />
     <Compile Include="..\..\Services\FpgaWaterfallProtocol.cs" Link="FpgaWaterfallProtocol.cs" />
+    <Compile Include="..\..\Services\SdrConnectWaterfallSmoother.cs" Link="SdrConnectWaterfallSmoother.cs" />
     <Compile Include="..\..\Services\HdmiStatusPanelProtocol.cs" Link="HdmiStatusPanelProtocol.cs" />
     <Compile Include="..\..\Services\FtxSpectrumProtocol.cs" Link="FtxSpectrumProtocol.cs" />
     <Compile Include="..\..\Services\SdrConnectSpectrumSource.cs" Link="SdrConnectSpectrumSource.cs" />

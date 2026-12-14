@@ -690,9 +690,24 @@ static void TestSdrConnectFftSettings()
             "Invalid saved SDRconnect audio volume was accepted.");
         Assert(store.Load().SdrConnectWaterfall == new SdrConnectWaterfallSettings(),
             "Old settings did not retain the default SDRconnect waterfall settings.");
+        File.WriteAllText(path,
+            "{\"SdrConnectWaterfall\":{\"Automatic\":false,\"BrightnessDb\":7,\"DynamicRangeDb\":45,"
+            + "\"Gamma\":1.5,\"PanoramaLinesPerSecond\":20,\"TuningLinesPerSecond\":40}}");
+        var oldWaterfallSettings = store.Load().SdrConnectWaterfall;
+        Assert(oldWaterfallSettings.FrequencySmoothingPercent == 15
+            && oldWaterfallSettings.TemporalSmoothingPercent == 20,
+            "Pre-smoothing settings did not retain the default smoothing values.");
         var waterfall = new SdrConnectWaterfallSettings(false, 7, 45, 1.5);
         store.Save(new SdrSpectrumSettings { SdrConnectWaterfall = waterfall });
         Assert(store.Load().SdrConnectWaterfall == waterfall, "SDRconnect waterfall settings were not persisted.");
+        Assert(!SdrSpectrumSettingsStore.IsValid(new SdrSpectrumSettings
+            {
+                SdrConnectWaterfall = waterfall with { FrequencySmoothingPercent = 31 }
+            }), "Out-of-range frequency smoothing was accepted.");
+        Assert(!SdrSpectrumSettingsStore.IsValid(new SdrSpectrumSettings
+            {
+                SdrConnectWaterfall = waterfall with { TemporalSmoothingPercent = 81 }
+            }), "Out-of-range temporal smoothing was accepted.");
         Assert(!SdrSpectrumSettingsStore.IsValid(new SdrSpectrumSettings
             { SdrConnect = new SdrConnectSettings(FftSize: 4096) }), "Unsupported FFT size was accepted.");
         Assert(!SdrSpectrumSettingsStore.IsValid(new SdrSpectrumSettings

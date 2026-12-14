@@ -4,15 +4,29 @@ using System.Diagnostics;
 
 namespace FTX1Control.Services;
 
-internal sealed record OsdWaterfallLine(IReadOnlyList<PanoramaSpectrumFrame> Frames);
+internal sealed record OsdWaterfallLine(
+    IReadOnlyList<PanoramaSpectrumFrame> Frames,
+    long Identity = 0,
+    uint StreamId = 0,
+    uint Generation = 0,
+    long Timestamp = 0,
+    bool IsPending = false)
+{
+    public OsdWaterfallLine(IReadOnlyList<PanoramaSpectrumFrame> frames)
+        : this(frames, 0, 0, 0, 0, false) { }
+}
 
 internal sealed class OsdWaterfallHistory
 {
     private const int MaximumLines = 512;
+    private static long _nextLineIdentity;
     private readonly object _gate = new();
     private readonly Queue<OsdWaterfallLine> _lines = new();
     private readonly List<PanoramaSpectrumFrame> _pending = [];
     private int _linesPerSecond;
+    private long _pendingIdentity;
+    private long _pendingTimestamp;
+    private uint _generation;
     private long _origin;
     private long _slot;
     private uint? _stream;
@@ -42,6 +56,9 @@ internal sealed class OsdWaterfallHistory
             _pending.Clear();
             _stream = null;
             _origin = 0;
+            _pendingIdentity = 0;
+            _pendingTimestamp = 0;
+            _generation++;
             _rateWindowStart = 0;
             _lastLineTimestamp = 0;
             _rateLines = 0;
@@ -77,6 +94,9 @@ internal sealed class OsdWaterfallHistory
                 _lines.Clear();
                 _pending.Clear();
                 _origin = 0;
+                _pendingIdentity = 0;
+                _pendingTimestamp = 0;
+                _generation++;
             }
             _stream = frame.StreamId;
             _normalized = intensities is not null;
@@ -84,6 +104,7 @@ internal sealed class OsdWaterfallHistory
             {
                 _origin = timestamp;
                 _slot = 0;
+                StartPendingLine(timestamp);
                 RecordLine(timestamp);
             }
             var slot = (long)((timestamp - _origin) / (double)Stopwatch.Frequency * _linesPerSecond);
@@ -91,6 +112,7 @@ internal sealed class OsdWaterfallHistory
             {
                 CommitPending();
                 _slot = slot;
+                StartPendingLine(timestamp);
                 RecordLine(timestamp);
             }
 
@@ -128,7 +150,8 @@ internal sealed class OsdWaterfallHistory
                 var frames = new PanoramaSpectrumFrame[_pending.Count];
                 for (var i = 0; i < frames.Length; i++)
                     frames[i] = _pending[i] with { SpectrumData = (byte[])_pending[i].SpectrumData.Clone() };
-                result.Add(new OsdWaterfallLine(frames));
+                result.Add(new OsdWaterfallLine(
+                    frames, _pendingIdentity, _stream ?? 0, _generation, _pendingTimestamp, true));
             }
             return result;
         }
@@ -152,12 +175,21 @@ internal sealed class OsdWaterfallHistory
         }
     }
 
+    private void StartPendingLine(long timestamp)
+    {
+        _pendingIdentity = System.Threading.Interlocked.Increment(ref _nextLineIdentity);
+        _pendingTimestamp = timestamp;
+    }
+
     private void CommitPending()
     {
         if (_pending.Count == 0)
             return;
-        _lines.Enqueue(new OsdWaterfallLine(_pending.ToArray()));
+        _lines.Enqueue(new OsdWaterfallLine(
+            _pending.ToArray(), _pendingIdentity, _stream ?? 0, _generation, _pendingTimestamp));
         _pending.Clear();
+        _pendingIdentity = 0;
+        _pendingTimestamp = 0;
         while (_lines.Count > MaximumLines - 1)
             _lines.Dequeue();
     }

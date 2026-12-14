@@ -1260,6 +1260,8 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrConnectGamma)
             or nameof(MainViewModel.SdrConnectPanoramaWaterfallSpeed)
             or nameof(MainViewModel.SdrConnectTuningWaterfallSpeed)
+            or nameof(MainViewModel.SdrConnectFrequencySmoothingPercent)
+            or nameof(MainViewModel.SdrConnectTemporalSmoothingPercent)
             or nameof(MainViewModel.SdrListenAddress)
             or nameof(MainViewModel.SdrUdpPort)
             or nameof(MainViewModel.SdrDataTimeoutMilliseconds)
@@ -1502,6 +1504,10 @@ internal sealed class EncoderOsdService : IDisposable
                 SdrConnectWaterfall = new SdrConnectWaterfallSettings(_model.SdrConnectAutoCalibration,
                     _model.SdrConnectBrightnessDb, _model.SdrConnectDynamicRangeDb, _model.SdrConnectGamma,
                     _model.SdrConnectPanoramaWaterfallSpeed, _model.SdrConnectTuningWaterfallSpeed)
+                {
+                    FrequencySmoothingPercent = _model.SdrConnectFrequencySmoothingPercent,
+                    TemporalSmoothingPercent = _model.SdrConnectTemporalSmoothingPercent
+                }
             });
             _sdrConnect.Configure(new SdrConnectSettings(
                 true,
@@ -2090,6 +2096,8 @@ internal sealed class EncoderOsdService : IDisposable
         EnqueueRfPresentation();
         var hasCurrentFrame = _sdr.TryGetCurrentPresentation(out var frame, out _, out var receivedTimestamp,
             out var levels, out var intensity);
+        if (!hasCurrentFrame && _model.SdrConnectEnabled && levels.IsSdrConnect)
+            levels.ResetVisualSmoothing();
         lock (_pendingHdmiWaterfallGate)
         {
             if (_disposed)

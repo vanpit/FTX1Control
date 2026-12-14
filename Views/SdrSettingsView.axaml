@@ -157,6 +157,28 @@
                     <NumericUpDown Grid.Column="1" Minimum="1" Maximum="60" Increment="1"
                                    Value="{Binding SdrConnectTuningWaterfallSpeed, Mode=TwoWay}" />
                 </Grid>
+                <StackPanel Spacing="3" IsEnabled="{Binding SdrConnectEnabled}"
+                            ToolTip.Tip="{DynamicResource SdrConnectFrequencySmoothingTip}">
+                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
+                        <TextBlock Text="{DynamicResource SdrConnectFrequencySmoothing}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="{Binding SdrConnectFrequencySmoothingPercent}" />
+                        <TextBlock Grid.Column="2" Text="%" />
+                    </Grid>
+                    <Slider x:Name="SdrConnectFrequencySmoothingSlider" Minimum="0" Maximum="30"
+                            TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="1"
+                            Value="{Binding SdrConnectFrequencySmoothingPercent, Mode=TwoWay}" />
+                </StackPanel>
+                <StackPanel Spacing="3" IsEnabled="{Binding SdrConnectEnabled}"
+                            ToolTip.Tip="{DynamicResource SdrConnectTemporalSmoothingTip}">
+                    <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="4">
+                        <TextBlock Text="{DynamicResource SdrConnectTemporalSmoothing}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="{Binding SdrConnectTemporalSmoothingPercent}" />
+                        <TextBlock Grid.Column="2" Text="%" />
+                    </Grid>
+                    <Slider x:Name="SdrConnectTemporalSmoothingSlider" Minimum="0" Maximum="80"
+                            TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="1"
+                            Value="{Binding SdrConnectTemporalSmoothingPercent, Mode=TwoWay}" />
+                </StackPanel>
                 <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                     <TextBlock Text="{DynamicResource SdrConnectBrightness}" VerticalAlignment="Center" />
                     <NumericUpDown x:Name="SdrConnectBrightnessInput" Grid.Column="1" Minimum="-40" Maximum="40" Increment="1"

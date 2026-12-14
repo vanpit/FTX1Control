@@ -800,7 +800,8 @@ internal sealed class HamBandPanoramaControl : Control
         var started = levels.IsSdrConnect ? Stopwatch.GetTimestamp() : 0;
         var rows = Math.Max(1, (int)Math.Ceiling(height));
         var data = levels.IsSdrConnect
-            ? _sdrConnectRaster.Render(history, range, pixels, rows, levels.GetWaterfallPalette())
+            ? _sdrConnectRaster.Render(history, range, pixels, rows, levels.GetWaterfallPalette(),
+                levels, levels.SdrConnectSettings.PanoramaLinesPerSecond)
             : HamBandPanorama.WaterfallPixels(history, range, pixels, rows, levels.GetWaterfallPalette());
         if (_bitmap is null || _bitmap.PixelSize.Width != pixels || _bitmap.PixelSize.Height != rows)
         {

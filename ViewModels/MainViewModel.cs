@@ -474,6 +474,10 @@ public partial class MainViewModel : ViewModelBase
     private int _sdrConnectPanoramaWaterfallSpeed = 20;
     [ObservableProperty]
     private int _sdrConnectTuningWaterfallSpeed = 40;
+    [ObservableProperty]
+    private int _sdrConnectFrequencySmoothingPercent = 15;
+    [ObservableProperty]
+    private int _sdrConnectTemporalSmoothingPercent = 20;
 
     [RelayCommand]
     private void ResetSdrConnectWaterfall()
@@ -484,6 +488,8 @@ public partial class MainViewModel : ViewModelBase
         SdrConnectGamma = 1;
         SdrConnectPanoramaWaterfallSpeed = 20;
         SdrConnectTuningWaterfallSpeed = 40;
+        SdrConnectFrequencySmoothingPercent = 15;
+        SdrConnectTemporalSmoothingPercent = 20;
     }
 
     public int SdrConnectFftSizeIndex
@@ -2349,6 +2355,8 @@ public partial class MainViewModel : ViewModelBase
             _sdrConnectGamma = _sdrSpectrumSettings.SdrConnectWaterfall.Gamma;
             _sdrConnectPanoramaWaterfallSpeed = _sdrSpectrumSettings.SdrConnectWaterfall.PanoramaLinesPerSecond;
             _sdrConnectTuningWaterfallSpeed = _sdrSpectrumSettings.SdrConnectWaterfall.TuningLinesPerSecond;
+            _sdrConnectFrequencySmoothingPercent = _sdrSpectrumSettings.SdrConnectWaterfall.FrequencySmoothingPercent;
+            _sdrConnectTemporalSmoothingPercent = _sdrSpectrumSettings.SdrConnectWaterfall.TemporalSmoothingPercent;
             _sdrSsbDetectionEnabled = _sdrSpectrumSettings.SsbDetectionEnabled;
             _sdrSsbAdjacentEmissionDetectionEnabled = _sdrSpectrumSettings.SsbAdjacentEmissionDetectionEnabled;
             _sdrSsbContinuousNarrowbandRejection = _sdrSpectrumSettings.SsbContinuousNarrowbandRejection;
@@ -3030,6 +3038,24 @@ public partial class MainViewModel : ViewModelBase
         if (value is < 1 or > 60) throw new ArgumentOutOfRangeException(nameof(value));
     }
     partial void OnSdrConnectTuningWaterfallSpeedChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrConnectFrequencySmoothingPercentChanging(int value)
+    {
+        if (value is < 0 or > 30) throw new ArgumentOutOfRangeException(nameof(value));
+    }
+    partial void OnSdrConnectFrequencySmoothingPercentChanged(int value)
+    {
+        SaveSdrSpectrumSettings();
+        UpdateCallsignSerial();
+    }
+    partial void OnSdrConnectTemporalSmoothingPercentChanging(int value)
+    {
+        if (value is < 0 or > 80) throw new ArgumentOutOfRangeException(nameof(value));
+    }
+    partial void OnSdrConnectTemporalSmoothingPercentChanged(int value)
+    {
+        SaveSdrSpectrumSettings();
+        UpdateCallsignSerial();
+    }
     partial void OnSdrListenAddressChanged(string value) => SaveSdrSpectrumSettings();
     partial void OnSdrUdpPortChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrDataTimeoutMillisecondsChanged(int value)
@@ -3474,7 +3500,11 @@ public partial class MainViewModel : ViewModelBase
                 VhfUhfAntenna: SdrConnectVhfUhfAntenna == NoSdrConnectAntennaPreset ? "" : SdrConnectVhfUhfAntenna),
             SdrConnectWaterfall = new SdrConnectWaterfallSettings(SdrConnectAutoCalibration,
                 SdrConnectBrightnessDb, SdrConnectDynamicRangeDb, SdrConnectGamma,
-                SdrConnectPanoramaWaterfallSpeed, SdrConnectTuningWaterfallSpeed),
+                SdrConnectPanoramaWaterfallSpeed, SdrConnectTuningWaterfallSpeed)
+            {
+                FrequencySmoothingPercent = SdrConnectFrequencySmoothingPercent,
+                TemporalSmoothingPercent = SdrConnectTemporalSmoothingPercent
+            },
             SsbDetectionEnabled = SdrSsbDetectionEnabled,
             SsbAdjacentEmissionDetectionEnabled = SdrSsbAdjacentEmissionDetectionEnabled,
             SsbContinuousNarrowbandRejection = SdrSsbContinuousNarrowbandRejection,

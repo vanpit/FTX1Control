@@ -1163,14 +1163,121 @@ if (args.Contains("--sdrconnect-ui-fft-only"))
     Assert(!model.SdrConnectAutoCalibration && model.SdrConnectBrightnessDb == 7
         && model.SdrConnectDynamicRangeDb == 45 && model.SdrConnectGamma == 1.5,
         "SDRconnect waterfall controls did not update settings.");
+    var frequencySmoothing = view.FindControl<Slider>("SdrConnectFrequencySmoothingSlider")!;
+    var temporalSmoothing = view.FindControl<Slider>("SdrConnectTemporalSmoothingSlider")!;
+    Assert(frequencySmoothing.Value == 15 && temporalSmoothing.Value == 20,
+        "Waterfall smoothing defaults or bindings are incorrect.");
+    model.SdrConnectEnabled = true;
+    Dispatcher.UIThread.RunJobs();
+    Assert(frequencySmoothing.IsEnabled && temporalSmoothing.IsEnabled,
+        "SDRconnect smoothing controls were disabled for the SDRconnect source.");
+    frequencySmoothing.Value = 23;
+    temporalSmoothing.Value = 67;
+    Dispatcher.UIThread.RunJobs();
+    var waterfallStore = (SdrSpectrumSettingsStore)typeof(MainViewModel)
+        .GetField("_sdrSpectrumSettingsStore", PrivateInstance)!.GetValue(model)!;
+    Assert(model.SdrConnectFrequencySmoothingPercent == 23
+        && model.SdrConnectTemporalSmoothingPercent == 67
+        && waterfallStore.Load().SdrConnectWaterfall.FrequencySmoothingPercent == 23
+        && waterfallStore.Load().SdrConnectWaterfall.TemporalSmoothingPercent == 67,
+        "Waterfall smoothing values were not applied and persisted.");
+    var restoredSmoothing = CreateIsolatedModel(waterfallStore);
+    try
+    {
+        Assert(restoredSmoothing.SdrConnectFrequencySmoothingPercent == 23
+            && restoredSmoothing.SdrConnectTemporalSmoothingPercent == 67,
+            "Waterfall smoothing values were not restored from persistent settings.");
+    }
+    finally { restoredSmoothing.Dispose(); }
+    model.SdrSpectrumEnabled = true;
+    Dispatcher.UIThread.RunJobs();
+    window.UpdateLayout();
+    Assert(!frequencySmoothing.IsEffectivelyEnabled && !temporalSmoothing.IsEffectivelyEnabled,
+        "Waterfall smoothing controls remained available for the SDRuno source.");
+    model.SdrSpectrumEnabled = false;
+    Dispatcher.UIThread.RunJobs();
     view.FindControl<Button>("SdrConnectWaterfallResetButton")!.Command!.Execute(null);
     Dispatcher.UIThread.RunJobs();
     Assert(model.SdrConnectAutoCalibration && model.SdrConnectBrightnessDb == 0
-        && model.SdrConnectDynamicRangeDb == 60 && model.SdrConnectGamma == 1,
+        && model.SdrConnectDynamicRangeDb == 60 && model.SdrConnectGamma == 1
+        && model.SdrConnectFrequencySmoothingPercent == 15
+        && model.SdrConnectTemporalSmoothingPercent == 20,
         "SDRconnect waterfall defaults were not restored.");
     window.Close();
     model.Dispose();
     Console.WriteLine("SDRconnect FFT size selector bindings passed.");
+    return;
+}
+
+if (args.Contains("--sdr-waterfall-presentation-smoothing-only"))
+{
+    var assembly = typeof(MainViewModel).Assembly;
+    var settingsType = assembly.GetType("FTX1Control.Services.SdrConnectWaterfallSettings")!;
+    var settings = Activator.CreateInstance(settingsType,
+        new object[] { false, 0d, 60, 1d, 20, 40 })!;
+    settingsType.GetProperty("FrequencySmoothingPercent")!.SetValue(settings, 0);
+    settingsType.GetProperty("TemporalSmoothingPercent")!.SetValue(settings, 80);
+    var levelsType = assembly.GetType("FTX1Control.Services.SdrWaterfallLevels")!;
+    object NewLevels(bool sdrConnect)
+    {
+        var result = Activator.CreateInstance(levelsType, new object[] { sdrConnect })!;
+        if (sdrConnect)
+            levelsType.GetMethod("ConfigureSdrConnect", PrivateInstance)!.Invoke(result, new[] { settings });
+        return result;
+    }
+    var frameType = assembly.GetType("FTX1Control.Services.PanoramaSpectrumFrame")!;
+    var lineType = assembly.GetType("FTX1Control.Services.OsdWaterfallLine")!;
+    var lineConstructor = lineType.GetConstructors(
+        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+        .Single(constructor => constructor.GetParameters().Length == 6);
+    var cacheType = assembly.GetType("FTX1Control.Services.SdrConnectWaterfallRasterCache")!;
+    var render = cacheType.GetMethods(PrivateInstance)
+        .Single(method => method.Name == "Render" && method.GetParameters().Length == 7);
+    var palette = Enumerable.Range(0, 256).Select(value => 0xff000000u | (uint)value).ToArray();
+    var rangeType = assembly.GetType("FTX1Control.Services.PanoramaRange")!;
+    var range = Activator.CreateInstance(rangeType, new object[] { 1000d, 1005d, "test" })!;
+    var origin = Stopwatch.Frequency;
+    object Line(byte value, long identity, long timestamp, bool pending = false)
+    {
+        var data = Enumerable.Repeat(value, 5).ToArray();
+        var frame = Activator.CreateInstance(frameType, new object[] { 1000d, 1d, data })!;
+        var frames = Array.CreateInstance(frameType, 1);
+        frames.SetValue(frame, 0);
+        return lineConstructor.Invoke(new object[] { frames, identity, 1u, 1u, timestamp, pending });
+    }
+    byte[] Render(object cache, Array history, object levels) =>
+        (byte[])render.Invoke(cache, new object[] { history, range, 5, 2, palette, levels, 20 })!;
+
+    var cache = Activator.CreateInstance(cacheType)!;
+    var levels = NewLevels(true);
+    var committedFirst = Line(100, 1, origin);
+    var pendingSecond = Line(200, 2, origin + Stopwatch.Frequency / 20, true);
+    var firstHistory = Array.CreateInstance(lineType, 1);
+    firstHistory.SetValue(committedFirst, 0);
+    Assert(Render(cache, firstHistory, levels)[0] == 100,
+        "The first rendered SDRconnect row did not initialize from real data.");
+    var pendingHistory = Array.CreateInstance(lineType, 2);
+    pendingHistory.SetValue(committedFirst, 0);
+    pendingHistory.SetValue(pendingSecond, 1);
+    var pendingPixels = Render(cache, pendingHistory, levels);
+    Assert(pendingPixels[0] == 200,
+        $"A pending waterfall row was temporally filtered before it was generated (got {pendingPixels[0]}).");
+    Assert(Render(cache, pendingHistory, levels)[0] == 200,
+        "Refreshing a pending row repeatedly applied temporal smoothing.");
+    var committedSecond = Line(200, 2, origin + Stopwatch.Frequency / 20);
+    pendingHistory.SetValue(committedSecond, 1);
+    var committedPixels = Render(cache, pendingHistory, levels);
+    Assert(committedPixels[0] == 120,
+        "A completed raster row did not receive exactly one temporal EMA step.");
+    Assert(Render(cache, pendingHistory, levels)[0] == 120,
+        "Refreshing rendered history filtered an already processed row again.");
+
+    var sdrUnoLevels = NewLevels(false);
+    var sdrUnoCache = Activator.CreateInstance(cacheType)!;
+    Assert(Render(sdrUnoCache, pendingHistory, sdrUnoLevels)[0] == 200,
+        "SDRuno waterfall rendering was changed by SDRconnect smoothing settings.");
+
+    Console.WriteLine("SDRconnect waterfall raster, line identity and SDRuno isolation checks passed.");
     return;
 }
 
@@ -1274,7 +1381,8 @@ if (args.Contains("--osd-waterfall-speed-only"))
     Assert(narrow[4 * 100] == noiseData[100], "Identical calibrated intensity mapped to a different color.");
     var cacheType = assembly.GetType("FTX1Control.Services.SdrConnectWaterfallRasterCache")!;
     var cache = Activator.CreateInstance(cacheType)!;
-    var renderCache = cacheType.GetMethod("Render", PrivateInstance)!;
+    var renderCache = cacheType.GetMethods(PrivateInstance)
+        .Single(method => method.Name == "Render" && method.GetParameters().Length == 5);
     var noiseRange = Activator.CreateInstance(rangeType, new object[] { 14_074_487.5d, 14_075_511.5d, "20 m" })!;
     var cached = (byte[])renderCache.Invoke(cache, new object[] { noiseRows, noiseRange, 16, 1, palette })!;
     Assert(cached.SequenceEqual(broad), "Cached SDRconnect raster differs from uncached rendering.");
@@ -17202,8 +17310,10 @@ static MainViewModel CreateModelWithStores(object? callsignStore, object? encode
     args[10] = stores.FirstOrDefault(store => alarmStoreType.IsInstanceOfType(store))
         ?? Activator.CreateInstance(alarmStoreType,
             Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "swr-alarm.txt"))!;
-    args[11] = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.SdrSpectrumSettingsStore")!,
-        Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "sdr.json"))!;
+    var sdrStoreType = assembly.GetType("FTX1Control.Services.SdrSpectrumSettingsStore")!;
+    args[11] = stores.FirstOrDefault(store => sdrStoreType.IsInstanceOfType(store))
+        ?? Activator.CreateInstance(sdrStoreType,
+            Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "sdr.json"))!;
     args[12] = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.ConnectionSettingsStore")!,
         Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "connection.json"))!;
     args[13] = false;

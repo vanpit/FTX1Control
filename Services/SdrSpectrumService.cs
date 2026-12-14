@@ -190,8 +190,11 @@ internal sealed class SdrSpectrumService : IDisposable
     {
         lock (_gate)
         {
-            if (isTransmitting && !_isTransmitting)
+            if (isTransmitting != _isTransmitting)
+            {
                 _sdrConnectLevels.PauseSdrConnect();
+                _sdrConnectLevels.ResetVisualSmoothing();
+            }
             _isTransmitting = isTransmitting;
         }
     }
@@ -229,6 +232,7 @@ internal sealed class SdrSpectrumService : IDisposable
                 _streamId = 0;
                 _history.Clear();
                 _historySnapshot = [];
+                _sdrConnectLevels.ResetVisualSmoothing();
             }
         }
         StopReceiver();

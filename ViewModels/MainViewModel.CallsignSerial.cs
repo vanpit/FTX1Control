@@ -559,7 +559,9 @@ public partial class MainViewModel
                 ShowCenterLine: true,
                 ShowBoundaryLines: RfPassbandBoundaryLinesEnabled,
                 HighlightIntensityPercent: RfPassbandHighlightIntensity,
-                DataTimeoutMilliseconds: SdrDataTimeoutMilliseconds),
+                DataTimeoutMilliseconds: SdrDataTimeoutMilliseconds,
+                FrequencySmoothingPercent: SdrConnectFrequencySmoothingPercent,
+                TemporalSmoothingPercent: SdrConnectTemporalSmoothingPercent),
             _statusPanelSettings,
             CreateStatusPanelSnapshot());
     }

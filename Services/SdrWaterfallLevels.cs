@@ -5,7 +5,11 @@ namespace FTX1Control.Services;
 
 internal sealed record SdrConnectWaterfallSettings(
     bool Automatic = true, double BrightnessDb = 0, int DynamicRangeDb = 60, double Gamma = 1,
-    int PanoramaLinesPerSecond = 20, int TuningLinesPerSecond = 40);
+    int PanoramaLinesPerSecond = 20, int TuningLinesPerSecond = 40)
+{
+    public int FrequencySmoothingPercent { get; init; } = 15;
+    public int TemporalSmoothingPercent { get; init; } = 20;
+}
 
 internal sealed class SdrWaterfallLevels
 {
@@ -19,10 +23,19 @@ internal sealed class SdrWaterfallLevels
     private double? _noiseDb;
     private readonly bool _sdrConnect;
     private SdrConnectWaterfallSettings _connectSettings = new();
+    private long _smoothingResetRevision;
     private long _lastObservation;
     private (string? Band, uint Rate, ushort Fft, int Bins)? _geometry;
     private byte[] _intensities = new byte[256];
     internal bool IsSdrConnect => _sdrConnect;
+    internal SdrConnectWaterfallSettings SdrConnectSettings
+    {
+        get { lock (_gate) return _connectSettings; }
+    }
+    internal long SmoothingResetRevision
+    {
+        get { lock (_gate) return _smoothingResetRevision; }
+    }
 
     public bool AutoLevels { get; private set; } = true;
     public int DynamicRangeDb
@@ -72,7 +85,15 @@ internal sealed class SdrWaterfallLevels
         && settings.DynamicRangeDb is >= 10 and <= 100
         && double.IsFinite(settings.Gamma) && settings.Gamma is >= 0.2 and <= 3
         && settings.PanoramaLinesPerSecond is >= 1 and <= 60
-        && settings.TuningLinesPerSecond is >= 1 and <= 60;
+        && settings.TuningLinesPerSecond is >= 1 and <= 60
+        && settings.FrequencySmoothingPercent is >= 0 and <= 30
+        && settings.TemporalSmoothingPercent is >= 0 and <= 80;
+
+    internal void ResetVisualSmoothing()
+    {
+        lock (_gate)
+            _smoothingResetRevision++;
+    }
 
     internal byte[] GetIntensitySnapshot()
     {

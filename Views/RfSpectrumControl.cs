@@ -362,7 +362,8 @@ internal sealed class RfSpectrumControl : Control
         var range = new PanoramaRange(_viewportCenterHz - _viewportWidthHz / 2,
             _viewportCenterHz + _viewportWidthHz / 2, string.Empty);
         _frontPixels = _levels?.IsSdrConnect == true
-            ? _sdrConnectRaster.Render(_waterfall, range, _pixelWidth, _pixelHeight, _palette)
+            ? _sdrConnectRaster.Render(_waterfall, range, _pixelWidth, _pixelHeight, _palette,
+                _levels, _levels.SdrConnectSettings.TuningLinesPerSecond)
             : HamBandPanorama.WaterfallPixels(_waterfall, range, _pixelWidth, _pixelHeight, _palette);
         var rasterFinished = rasterStarted != 0 ? Stopwatch.GetTimestamp() : 0;
         if (CopyPixelsToBitmap())
