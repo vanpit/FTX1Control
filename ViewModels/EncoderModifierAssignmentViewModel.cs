@@ -63,6 +63,11 @@ public sealed class EncoderModifierAssignmentViewModel : ViewModelBase
 
     internal void ResetDefault()
     {
+        if (_defaultModifiers == EncoderModifiers.None)
+        {
+            Clear();
+            return;
+        }
         _candidate = _defaultModifiers;
         Assign();
     }

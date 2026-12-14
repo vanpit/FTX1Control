@@ -13418,6 +13418,30 @@ if (args.Contains("--tune-color-ui-only"))
     return;
 }
 
+if (args.Contains("--encoder-modifiers-reload-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    LanguageService.SetLanguage(0, savePreference: false);
+    var settingsPath = args[Array.IndexOf(args, "--encoder-modifiers-reload-only") + 1];
+    var assembly = typeof(MainViewModel).Assembly;
+    var storeType = assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!;
+    var modifierType = assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
+    var model = CreateModelWithStores(null, Activator.CreateInstance(storeType, settingsPath)!);
+    try
+    {
+        var getAction = typeof(MainViewModel).GetMethod("GetEncoderAction", PrivateInstance)!;
+        Assert(!model.HasEncoderTuningSettingsError
+            && model.EncoderModifierAssignments[5].ModifierText == "Brak"
+            && model.CancelFramesShortcutAssignment.ModifierText == "Brak"
+            && getAction.Invoke(model, new[] { Enum.ToObject(modifierType, 8), (object)false })!.ToString() == "Disabled"
+            && Convert.ToInt32(typeof(MainViewModel).GetProperty("CancelFramesShortcut", PrivateInstance)!.GetValue(model)) == 0,
+            "Reset assignments were not restored in a fresh process.");
+    }
+    finally { model.Dispose(); }
+    Console.WriteLine("Encoder modifier restart checks passed.");
+    return;
+}
+
 if (args.Contains("--encoder-modifiers-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -13450,6 +13474,11 @@ if (args.Contains("--encoder-modifiers-only"))
         (int)step.Invoke(model, new object[] { alt, control, shift, windows })!;
     void Poll(params int[] pressed) =>
         refresh.Invoke(model, new object[] { new Func<int, bool>(pressed.Contains) });
+    int SavedModifier(string name)
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(settingsPath));
+        return document.RootElement.GetProperty(name).GetInt32();
+    }
     try
     {
         LanguageService.SetLanguage(0, savePreference: false);
@@ -13521,13 +13550,77 @@ if (args.Contains("--encoder-modifiers-only"))
             defaultButtons[index].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             Assert(model.EncoderModifierAssignments[index].ModifierText == defaultTexts[index],
                 $"The default button did not restore encoder modifier assignment {index}.");
+            var defaultReload = CreateModelWithStores(null, Activator.CreateInstance(storeType, settingsPath)!);
+            try { Assert(defaultReload.EncoderModifierAssignments[index].ModifierText == defaultTexts[index],
+                $"The default modifier assignment {index} was not persisted."); }
+            finally { defaultReload.Dispose(); }
         }
+        Candidate(0, 8); Assign(0);
+        Candidate(5, 4); Assign(5);
+        defaultButtons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert(model.HasEncoderModifiersError && fields[0].Text == "Win"
+            && Step(false, false, false, true) == 3000 && SavedModifier("FastModifiers") == 8,
+            "A conflicting default replaced the current fast-tuning assignment.");
+        clearButtons[5].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        defaultButtons[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Candidate(5, defaultFlags[5]);
         Assign(5);
         Assert(!model.HasEncoderModifiersError, "A custom SSB SEEK modifier could not be assigned.");
+        var getAction = typeof(MainViewModel).GetMethod("GetEncoderAction", PrivateInstance)!;
+        Assert(getAction.Invoke(model, new[] { Enum.ToObject(modifierType, 8), (object)false })!.ToString() == "SsbSeek",
+            "The custom SSB SEEK modifier was not active.");
         defaultButtons[5].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         var seekDefaultRestored = model.EncoderModifierAssignments[5].ModifierText == defaultTexts[5];
+        Assert(!model.HasEncoderModifiersError && fields[5].Text == "Brak"
+            && getAction.Invoke(model, new[] { Enum.ToObject(modifierType, 8), (object)false })!.ToString() == "Disabled"
+            && SavedModifier("SsbSeekModifiers") == 0,
+            "Resetting SSB SEEK did not update the field, active assignment, and saved settings.");
+        var seekReload = CreateModelWithStores(null, Activator.CreateInstance(storeType, settingsPath)!);
+        try
+        {
+            Assert(seekReload.EncoderModifierAssignments[5].ModifierText == "Brak"
+                && getAction.Invoke(seekReload, new[] { Enum.ToObject(modifierType, 8), (object)false })!.ToString() == "Disabled",
+                "The reset SSB SEEK assignment was not restored after restarting.");
+        }
+        finally { seekReload.Dispose(); }
         clearButtons[5].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var cancelAssignment = model.CancelFramesShortcutAssignment;
+        updateCandidate.Invoke(cancelAssignment, new[] { Enum.ToObject(modifierType, 2 | (0x58 << 8)) });
+        assign.Invoke(cancelAssignment, null);
+        Assert(!model.HasEncoderModifiersError && cancelAssignment.ModifierText == "Ctrl + X",
+            "A custom frame-cancel shortcut could not be assigned.");
+        var cancelActions = keyboardSettings.FindControl<Grid>("CancelFramesShortcutActions")!;
+        cancelActions.Children.OfType<Button>().Single(button => (string?)button.Content == "Domyślne")
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var cancelField = keyboardSettings.FindControl<TextBox>("CancelFramesShortcutField")!;
+        Assert(!model.HasEncoderModifiersError && cancelField.Text == "Brak"
+            && Convert.ToInt32(typeof(MainViewModel).GetProperty("CancelFramesShortcut", PrivateInstance)!.GetValue(model)) == 0
+            && SavedModifier("CancelFramesShortcut") == 0,
+            "Resetting the frame-cancel shortcut did not update the field, active shortcut, and saved settings.");
+        var cancelReload = CreateModelWithStores(null, Activator.CreateInstance(storeType, settingsPath)!);
+        try { Assert(cancelReload.CancelFramesShortcutAssignment.ModifierText == "Brak",
+            "The reset frame-cancel shortcut was not restored after restarting."); }
+        finally { cancelReload.Dispose(); }
+        var restart = new ProcessStartInfo("dotnet") { UseShellExecute = false };
+        restart.ArgumentList.Add(Assembly.GetExecutingAssembly().Location);
+        restart.ArgumentList.Add("--encoder-modifiers-reload-only");
+        restart.ArgumentList.Add(settingsPath);
+        using (var process = Process.Start(restart) ?? throw new InvalidOperationException("Could not start the restart check."))
+        {
+            process.WaitForExit();
+            Assert(process.ExitCode == 0, "Reset assignments did not survive a fresh process.");
+        }
+        var pinAssignment = model.PinOsdShortcutAssignment;
+        updateCandidate.Invoke(pinAssignment, new[] { Enum.ToObject(modifierType, 2 | (0x58 << 8)) });
+        assign.Invoke(pinAssignment, null);
+        Assert(!model.HasEncoderModifiersError && pinAssignment.ModifierText == "Ctrl + X",
+            "A custom pin shortcut could not be assigned.");
+        var pinActions = keyboardSettings.FindControl<Grid>("PinOsdShortcutActions")!;
+        pinActions.Children.OfType<Button>().Single(button => (string?)button.Content == "Domyślne")
+            .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert(!model.HasEncoderModifiersError && keyboardSettings.FindControl<TextBox>("PinOsdShortcutField")!.Text == "Ctrl + AltGr"
+            && SavedModifier("PinOsdShortcut") == 18,
+            "The default pin shortcut was not restored.");
         var shortcutAssignment = model.TuningOsdShortcutAssignment;
         updateCandidate.Invoke(shortcutAssignment, new[] { Enum.ToObject(modifierType, 10) });
         assign.Invoke(shortcutAssignment, null);
