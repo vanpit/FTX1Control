@@ -152,8 +152,16 @@ internal sealed class SystemTrayController : IDisposable
     {
         if (!enabled)
             return (TrayIndicatorColor.Gray, "Wyłączone");
+        if (status.Lifecycle == SdrLifecycleState.Faulted)
+            return (TrayIndicatorColor.Red, "Błąd SDR");
+        if (status.Lifecycle is SdrLifecycleState.Suspending or SdrLifecycleState.Suspended)
+            return (TrayIndicatorColor.Gray, "Akwizycja SDR wstrzymana");
         if (!string.IsNullOrEmpty(status.Error))
             return (TrayIndicatorColor.Red, "Błąd SDR");
+        if (status.Lifecycle == SdrLifecycleState.Rx2Only)
+            return (TrayIndicatorColor.Yellow, "Tylko RX2");
+        if (status.Lifecycle == SdrLifecycleState.Resuming)
+            return (TrayIndicatorColor.Yellow, "Wznawianie akwizycji SDR");
         if (status.IsInitializing)
             return (TrayIndicatorColor.Yellow, "Trwa inicjalizacja SDR");
         if (status.HasCurrentData)
@@ -294,7 +302,8 @@ internal sealed class SystemTrayController : IDisposable
         var sdrStatus = _osd.GetSdrDataStatus();
         var sdrPresentation = GetSdrPresentation(_model.IsAnySdrEnabled, sdrStatus,
             _model.SdrDataTimeoutMilliseconds);
-        SetStatus(4, "Dane SDR", sdrPresentation.Text, sdrPresentation.Indicator);
+        SetStatus(4, _model.SdrConnectEnabled ? "SDRconnect"
+            : _model.SdrSpectrumEnabled ? "SDRuno" : "Dane SDR", sdrPresentation.Text, sdrPresentation.Indicator);
         ScheduleSdrRefresh(sdrStatus);
 
         var omniRigStatus = GetOmniRigPresentation(_model.IsOmniRigServerEnabled,
@@ -370,6 +379,7 @@ internal sealed class SystemTrayController : IDisposable
     internal static string GetDisconnectedRadioDetails(string connectionStatus) =>
         connectionStatus == LanguageService.TranslateStatus("OCZEKIWANIE NA RADIO")
         || connectionStatus == LanguageService.TranslateStatus("UTRACONO POŁĄCZENIE — OCZEKIWANIE")
+        || connectionStatus == LanguageService.TranslateStatus("BŁĄD CAT")
             ? connectionStatus
             : LanguageService.TranslateStatus("Rozłączono");
 

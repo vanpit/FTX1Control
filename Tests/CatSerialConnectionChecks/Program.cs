@@ -28,6 +28,71 @@ static byte[][] NonAlertWrites(SerialPort port)
     return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
 }
 
+if (args.Contains("--display-suspend-only"))
+{
+    foreach (var baudRate in new[] { 115200, 3000000 })
+    {
+        SerialPort.AvailablePorts = new[] { "COM12" };
+        using var display = new CallsignSerialConnection();
+        display.SetAlert("CAT Error", new FrequencyColor(255, 0, 0), false);
+        display.Update("COM12", baudRate, "K1ABC", 7_100_000);
+        await WaitFor(() => SerialPort.Last is { IsOpen: true } port
+            && port.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateAlertFrame("CAT Error"))));
+        var firstPort = SerialPort.Last;
+        var clear = baudRate == 3000000
+            ? CallsignSerialConnection.CreateClearAllFrame()
+            : CallsignSerialConnection.CreateCommandFrame(0x03, Array.Empty<byte>());
+        display.SetSuspended(true);
+        await WaitFor(() => firstPort.ByteWrites.Any(frame => frame.SequenceEqual(clear)));
+        display.Update("COM12", baudRate, "K2XYZ", 14_200_000);
+        display.SetAlert("NEW ALERT", new FrequencyColor(255, 0, 0), false);
+        display.RequestResend();
+        await Task.Delay(250);
+        Assert(firstPort.ByteWrites.Last().SequenceEqual(clear)
+            && firstPort.ByteWrites.Count(frame => frame.SequenceEqual(clear)) == 1,
+            "A suspended display was repopulated or cleared repeatedly.");
+
+        SerialPort.AvailablePorts = Array.Empty<string>();
+        display.RequestResend();
+        await WaitFor(() => !firstPort.IsOpen);
+        SerialPort.AvailablePorts = new[] { "COM12" };
+        display.RequestResend();
+        await WaitFor(() => !ReferenceEquals(SerialPort.Last, firstPort)
+            && SerialPort.Last.IsOpen && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(clear)));
+        var reopened = SerialPort.Last;
+        Assert(reopened.ByteWrites.Last().SequenceEqual(clear),
+            "A reconnected display was repopulated while the radio was powered off.");
+        display.SetSuspended(false);
+        await WaitFor(() => reopened.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K2XYZ")))
+            && reopened.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateAlertFrame("NEW ALERT"))));
+        var clearCount = reopened.ByteWrites.Count(frame => frame.SequenceEqual(clear));
+        display.SetSuspended(true);
+        display.SetSuspended(false);
+        await WaitFor(() =>
+        {
+            var writes = reopened.ByteWrites;
+            var clearIndex = Array.FindLastIndex(writes, frame => frame.SequenceEqual(clear));
+            return writes.Count(frame => frame.SequenceEqual(clear)) > clearCount
+                && writes.Skip(clearIndex + 1).Any(frame =>
+                    frame.SequenceEqual(CallsignSerialConnection.CreateAlertFrame("NEW ALERT")));
+        });
+        var sync = typeof(CallsignSerialConnection).GetField("_sync",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(display)!;
+        var pendingWaterfall = typeof(CallsignSerialConnection).GetField("_pendingWaterfallFrame",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        lock (sync)
+        {
+            var oldFrame = new FtxSpectrumFrame(1, 1, 1, 1, 0, 7_100_000, 250_000, 512, new byte[512], true);
+            display.SubmitWaterfallFrame(oldFrame, new SdrWaterfallLevels(), receivedTimestamp: 1);
+            Assert(pendingWaterfall.GetValue(display) is null,
+                "A waterfall frame from before CAT reconnection was queued.");
+        }
+    }
+    SerialPort.AvailablePorts = Array.Empty<string>();
+    Console.WriteLine("Display suspension checks passed.");
+    return;
+}
+
 if (args.Contains("--tuner-ai-only"))
 {
     using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);

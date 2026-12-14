@@ -34,6 +34,21 @@ internal sealed class OsdWaterfallHistory
 
     internal OsdWaterfallHistory(int linesPerSecond) => SetSpeed(linesPerSecond);
 
+    internal void Clear()
+    {
+        lock (_gate)
+        {
+            _lines.Clear();
+            _pending.Clear();
+            _stream = null;
+            _origin = 0;
+            _rateWindowStart = 0;
+            _lastLineTimestamp = 0;
+            _rateLines = 0;
+            _recentLineRate = 0;
+        }
+    }
+
     internal void SetSpeed(int linesPerSecond)
     {
         if (linesPerSecond is < 1 or > 60)

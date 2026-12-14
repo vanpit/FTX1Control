@@ -14,6 +14,17 @@ using FTX1Control.Views;
 
 namespace FTX1Control.Services;
 
+internal enum SdrLifecycleState
+{
+    Active,
+    SuspensionPending,
+    Rx2Only,
+    Suspending,
+    Suspended,
+    Resuming,
+    Faulted
+}
+
 internal readonly record struct SdrDataStatus(
     bool IsEnabled,
     bool IsListening,
@@ -22,7 +33,8 @@ internal readonly record struct SdrDataStatus(
     long DataAgeMilliseconds,
     long TimeWithoutDataMilliseconds,
     string Error,
-    bool IsInitializing = false);
+    bool IsInitializing = false,
+    SdrLifecycleState Lifecycle = SdrLifecycleState.Active);
 
 internal sealed class EncoderOsdService : IDisposable
 {
@@ -40,6 +52,7 @@ internal sealed class EncoderOsdService : IDisposable
     private readonly DispatcherTimer _rfCoverageTimer = new() { Interval = RfCoverageDebounce };
     private readonly DispatcherTimer _sdrDataAlertTimer = new();
     private readonly DispatcherTimer _sdrConnectStatusTimer = new() { Interval = TimeSpan.FromSeconds(1) };
+    private readonly DispatcherTimer _sdrSuspensionTimer = new();
     private readonly DispatcherTimer _transmitTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     private readonly DispatcherTimer _transmitPeakTimer = new() { Interval = TimeSpan.FromMilliseconds(50) };
     private readonly DispatcherTimer _transmitPostTimer = new();
@@ -115,6 +128,12 @@ internal sealed class EncoderOsdService : IDisposable
     private bool _cursorPausedIdleTimer;
     private long _lastAppliedSsbAcquisitionRevision;
     private bool _disposed;
+    private SdrLifecycleState _sdrLifecycle;
+    private long _sdrDisconnectTimestamp;
+    private long _sdrLifecycleGeneration;
+    private bool _sdrHasConnectedRadio;
+    private bool SdrSuspended => _sdrLifecycle is SdrLifecycleState.Suspending
+        or SdrLifecycleState.Suspended or SdrLifecycleState.Faulted or SdrLifecycleState.Rx2Only;
 
     internal event Action? SdrStatusChanged;
 
@@ -122,6 +141,9 @@ internal sealed class EncoderOsdService : IDisposable
     {
         Dispatcher.UIThread.VerifyAccess();
         _model = model;
+        _sdrLifecycle = model.SdrSuspendOnCatDisconnect && !model.IsConnected
+            ? SdrLifecycleState.Suspended : SdrLifecycleState.Active;
+        _sdrHasConnectedRadio = model.IsConnected;
         _sdrConnect.InitializeAudioSettings(model.SavedSdrConnectAudioMuted,
             model.SavedSdrConnectAudioVolumePercent);
         _model.ObserveBandFrequency();
@@ -153,6 +175,7 @@ internal sealed class EncoderOsdService : IDisposable
         _sdrConnect.IqSamplesReceived += OnSdrConnectIqSamples;
         _rx2.StateChanged += OnSdrConnectRx2StateChanged;
         _sdrConnectStatusTimer.Tick += OnSdrConnectStatusTimer;
+        _sdrSuspensionTimer.Tick += OnSdrSuspensionTimer;
         _model.SsbCaptureRequested += OnSsbCaptureRequested;
         _model.SsbSnapshotExportRequested += OnSsbSnapshotExportRequested;
         _model.SsbDiagnosticFreezeRequested += OnSsbDiagnosticFreezeRequested;
@@ -874,6 +897,15 @@ internal sealed class EncoderOsdService : IDisposable
         }
         if (_disposed)
             return;
+        if (e.PropertyName is nameof(MainViewModel.IsConnected)
+            or nameof(MainViewModel.IsCatDisconnecting)
+            or nameof(MainViewModel.SdrSuspendOnCatDisconnect)
+            or nameof(MainViewModel.SdrSuspensionDelaySeconds)
+            or nameof(MainViewModel.SdrKeepRx2OnSuspend)
+            or nameof(MainViewModel.SdrConnectEnabled))
+            UpdateSdrLifecycle();
+        if (e.PropertyName == nameof(MainViewModel.SdrReleaseConnectOnSuspend) && SdrSuspended)
+            SuspendSdr();
         if (e.PropertyName == nameof(MainViewModel.ShowTunerOffOsdAlert))
             UpdateTunerOffOsd();
         if (e.PropertyName is nameof(MainViewModel.MainFrequencyHz) or nameof(MainViewModel.SubFrequencyHz)
@@ -883,7 +915,9 @@ internal sealed class EncoderOsdService : IDisposable
         if (e.PropertyName is nameof(MainViewModel.ActiveSdrBand) or nameof(MainViewModel.BandSelectionOsdVisible)
             or nameof(MainViewModel.IsTransmitting) or nameof(MainViewModel.IsConnected))
         {
-            if (e.PropertyName == nameof(MainViewModel.ActiveSdrBand)
+            if (e.PropertyName is nameof(MainViewModel.ActiveSdrBand) or nameof(MainViewModel.IsConnected)
+                && _model.IsConnected && !_model.IsCatDisconnecting
+                && !string.IsNullOrEmpty(_model.ActiveSdrBand)
                 && _rx2.Snapshot.Active && _rx2BandAtStart != _model.ActiveSdrBand)
                 _rx2.Stop();
             SyncBandSelectionWindow();
@@ -1319,13 +1353,129 @@ internal sealed class EncoderOsdService : IDisposable
             _model.ManualSpectrumGainDb,
             _model.AutoSpectrumMaxGainDb);
 
+    private void SetSdrLifecycle(SdrLifecycleState state)
+    {
+        if (_sdrLifecycle == state)
+            return;
+        _sdrLifecycle = state;
+        Trace.TraceInformation($"SDR lifecycle: {state}.");
+        SdrStatusChanged?.Invoke();
+    }
+
+    private void UpdateSdrLifecycle()
+    {
+        _sdrSuspensionTimer.Stop();
+        if (_model.IsConnected && !_model.IsCatDisconnecting || !_model.SdrSuspendOnCatDisconnect)
+        {
+            if (_model.IsConnected)
+                _sdrHasConnectedRadio = true;
+            _sdrDisconnectTimestamp = 0;
+            if (SdrSuspended)
+            {
+                _sdrLifecycleGeneration++;
+                SetSdrLifecycle(SdrLifecycleState.Resuming);
+                _sdrAvailabilityStartedTimestamp = Stopwatch.GetTimestamp();
+                UpdateSdrConfiguration();
+                UpdateSsbDetectionConfiguration();
+                UpdateSdrDataAlert();
+                EnqueueRfPresentation();
+            }
+            else if (_sdrLifecycle == SdrLifecycleState.SuspensionPending)
+                SetSdrLifecycle(SdrLifecycleState.Active);
+            return;
+        }
+
+        if (_sdrLifecycle == SdrLifecycleState.Rx2Only)
+        {
+            if (!_model.SdrConnectEnabled || !_model.SdrKeepRx2OnSuspend || !_rx2.Snapshot.Active)
+                SuspendSdr();
+            return;
+        }
+        if (SdrSuspended)
+            return;
+        if (!_sdrHasConnectedRadio)
+        {
+            SuspendSdr();
+            return;
+        }
+        if (_sdrDisconnectTimestamp == 0)
+            _sdrDisconnectTimestamp = Stopwatch.GetTimestamp();
+        var remaining = TimeSpan.FromSeconds(_model.SdrSuspensionDelaySeconds)
+            - Stopwatch.GetElapsedTime(_sdrDisconnectTimestamp);
+        if (remaining > TimeSpan.Zero)
+        {
+            SetSdrLifecycle(SdrLifecycleState.SuspensionPending);
+            _sdrSuspensionTimer.Interval = remaining;
+            _sdrSuspensionTimer.Start();
+            return;
+        }
+        if (_model.SdrConnectEnabled && _model.SdrKeepRx2OnSuspend && _rx2.Snapshot.Active)
+        {
+            EnterRx2Only();
+            return;
+        }
+        SuspendSdr();
+    }
+
+    private void OnSdrSuspensionTimer(object? sender, EventArgs e) => UpdateSdrLifecycle();
+
+    private void SuspendSdr()
+    {
+        var generation = ++_sdrLifecycleGeneration;
+        SetSdrLifecycle(SdrLifecycleState.Suspending);
+        if (!_model.SdrKeepRx2OnSuspend)
+            _rx2.Stop();
+        UpdateSdrConfiguration();
+        ClearSdrPresentation();
+        _ = CompleteSdrSuspensionAsync(generation, _sdrConnect.TransitionTask);
+    }
+
+    private void EnterRx2Only()
+    {
+        _sdrLifecycleGeneration++;
+        SetSdrLifecycle(SdrLifecycleState.Rx2Only);
+        UpdateSdrConfiguration();
+        ClearSdrPresentation();
+    }
+
+    private void ClearSdrPresentation()
+    {
+        _tuningWaterfall.Clear();
+        _panoramaWaterfall.Clear();
+        UpdateSsbDetectionConfiguration();
+        UpdateSdrDataAlert();
+        EnqueueRfPresentation();
+    }
+
+    private async Task CompleteSdrSuspensionAsync(long generation, Task? transition)
+    {
+        Exception? error = null;
+        try
+        {
+            if (transition is not null)
+                await transition.ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            error = exception;
+            Trace.TraceError($"Unable to suspend SDR: {exception}");
+        }
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed && generation == _sdrLifecycleGeneration
+                && _sdrLifecycle == SdrLifecycleState.Suspending)
+                SetSdrLifecycle(error is null ? SdrLifecycleState.Suspended : SdrLifecycleState.Faulted);
+        });
+    }
+
     private void UpdateSdrConfiguration()
     {
         _tuningWaterfall.SetSpeed(_model.SdrConnectEnabled
             ? _model.SdrConnectTuningWaterfallSpeed : _model.TuningOverlayWaterfallSpeed);
         _panoramaWaterfall.SetSpeed(_model.SdrConnectEnabled
             ? _model.SdrConnectPanoramaWaterfallSpeed : _model.BandPanoramaWaterfallSpeed);
-        if (_model.SdrConnectEnabled)
+        _sdrConnect.SetSpectrumProcessingEnabled(!SdrSuspended);
+        if (_model.SdrConnectEnabled && (!SdrSuspended || _sdrLifecycle == SdrLifecycleState.Rx2Only))
         {
             _sdrConnectStatusTimer.Start();
             _sdr.Configure(new SdrSpectrumSettings(
@@ -1346,7 +1496,7 @@ internal sealed class EncoderOsdService : IDisposable
                 true,
                 _model.SdrAbsoluteFrequencyScale)
             {
-                ActiveSource = SdrDataSource.SdrConnect,
+                ActiveSource = SdrSuspended ? SdrDataSource.None : SdrDataSource.SdrConnect,
                 SdrConnectWaterfall = new SdrConnectWaterfallSettings(_model.SdrConnectAutoCalibration,
                     _model.SdrConnectBrightnessDb, _model.SdrConnectDynamicRangeDb, _model.SdrConnectGamma,
                     _model.SdrConnectPanoramaWaterfallSpeed, _model.SdrConnectTuningWaterfallSpeed)
@@ -1379,9 +1529,9 @@ internal sealed class EncoderOsdService : IDisposable
                 _model.SdrConnectAutoReconnect,
                 _model.SdrDataTimeoutMilliseconds,
                 _model.SdrConnectFftSize,
-                _model.SdrConnectFftFramesPerSecond));
+                _model.SdrConnectFftFramesPerSecond), SdrSuspended ? _model.SdrReleaseConnectOnSuspend : null);
         _sdr.Configure(new SdrSpectrumSettings(
-            _model.SdrSpectrumEnabled,
+            _model.SdrSpectrumEnabled && !SdrSuspended,
             _model.SdrListenAddress,
             _model.SdrUdpPort,
             _model.SdrDataTimeoutMilliseconds,
@@ -1398,7 +1548,7 @@ internal sealed class EncoderOsdService : IDisposable
             true,
             _model.SdrAbsoluteFrequencyScale)
         {
-            ActiveSource = _model.SdrSpectrumEnabled ? SdrDataSource.SdRuno : SdrDataSource.None
+            ActiveSource = _model.SdrSpectrumEnabled && !SdrSuspended ? SdrDataSource.SdRuno : SdrDataSource.None
         });
         }
         UpdateRx2SourceState();
@@ -1409,7 +1559,8 @@ internal sealed class EncoderOsdService : IDisposable
         _rx2.SetAudioSettings(_model.SdrConnectRx2AudioDeviceId,
             _model.SdrConnectRx2VolumePercent / 100d);
         _rx2.UpdateSourceState(_model.SdrConnectEnabled,
-            _sdrConnect.IsConnected && _sdrConnect.HasCurrentData,
+            _sdrConnect.IsConnected && (_sdrLifecycle == SdrLifecycleState.Rx2Only
+                ? _sdrConnect.HasCurrentIqData : _sdrConnect.HasCurrentData),
             _sdrConnect.Started, _model.IsTransmitting,
             _sdrConnect.CenterFrequencyHz, _sdrConnect.SampleRateHz);
     }
@@ -1446,6 +1597,7 @@ internal sealed class EncoderOsdService : IDisposable
         {
             if (_disposed)
                 return;
+            UpdateSdrLifecycle();
             UpdateHamBandPanorama();
             OnSdrConnectStateChanged();
         });
@@ -1499,7 +1651,7 @@ internal sealed class EncoderOsdService : IDisposable
             '2' => SsbMode.Usb,
             _ => null
         };
-        _ssbDetector.Configure(_model.IsAnySdrEnabled && _model.SdrSsbDetectionEnabled,
+        _ssbDetector.Configure(!SdrSuspended && _model.IsAnySdrEnabled && _model.SdrSsbDetectionEnabled,
             sideband, _model.SdrSsbDetectionSensitivity, _model.IsTransmitting,
             _model.SdrDataTimeoutMilliseconds);
         _ssbDetector.ConfigureDetector(CreateSsbDetectorOptions(),
@@ -1838,6 +1990,16 @@ internal sealed class EncoderOsdService : IDisposable
         {
             if (_disposed)
                 return;
+            if (SdrSuspended)
+            {
+                if (_sdrLifecycle == SdrLifecycleState.Rx2Only)
+                    UpdateRx2SourceState();
+                _model.SdrConnectStatus = _sdrLifecycle == SdrLifecycleState.Rx2Only
+                    ? (LanguageService.IsEnglish ? "RX2 only" : "Tylko RX2")
+                    : (LanguageService.IsEnglish ? "SDR acquisition suspended" : "Akwizycja SDR wstrzymana");
+                SdrStatusChanged?.Invoke();
+                return;
+            }
             _model.UpdateSdrConnectAntennas(_sdrConnect.ValidAntennas);
             UpdateRx2SourceState();
             var english = LanguageService.IsEnglish;
@@ -1914,6 +2076,13 @@ internal sealed class EncoderOsdService : IDisposable
     private void OnSdrStateChanged()
     {
         if (_disposed) return;
+        if (_sdrLifecycle == SdrLifecycleState.Resuming && _sdr.HasCurrentValidData(out _))
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (!_disposed && _sdrLifecycle == SdrLifecycleState.Resuming
+                    && _sdr.HasCurrentValidData(out _))
+                    SetSdrLifecycle(SdrLifecycleState.Active);
+            });
         SdrStatusChanged?.Invoke();
         EnqueueRfPresentation();
         var hasCurrentFrame = _sdr.TryGetCurrentPresentation(out var frame, out _, out var receivedTimestamp,
@@ -1938,9 +2107,10 @@ internal sealed class EncoderOsdService : IDisposable
         var hasCurrentData = _sdr.HasCurrentValidData(out var dataAgeMilliseconds);
         return new(_model.IsAnySdrEnabled, _model.SdrConnectEnabled ? _sdrConnect.IsConnected : _sdr.IsListening, hasCurrentData,
             dataAgeMilliseconds != long.MaxValue, dataAgeMilliseconds,
-            (long)_sdr.GetTimeWithoutValidData().TotalMilliseconds, _sdr.LastError,
+            (long)_sdr.GetTimeWithoutValidData().TotalMilliseconds,
+            _model.SdrConnectEnabled ? _sdrConnect.LastError : _sdr.LastError,
             _model.SdrConnectEnabled && (_sdrConnect.StartingProcess
-                || (_sdrConnect.IsConnected && _sdrConnect.FrameCount == 0)));
+                || (_sdrConnect.IsConnected && _sdrConnect.FrameCount == 0)), _sdrLifecycle);
     }
 
     private void FlushPendingHdmiWaterfallFrame()
@@ -1972,7 +2142,7 @@ internal sealed class EncoderOsdService : IDisposable
     private void UpdateSdrDataAlert()
     {
         _sdrDataAlertTimer.Stop();
-        if (!_model.IsAnySdrEnabled)
+        if (!_model.IsAnySdrEnabled || SdrSuspended)
         {
             _model.SetSdrDataAlert(false);
             SyncSsbAcquisitionWindowVisibility();
@@ -2777,6 +2947,7 @@ internal sealed class EncoderOsdService : IDisposable
         _rfCoverageTimer.Stop();
         _sdrDataAlertTimer.Stop();
         _sdrConnectStatusTimer.Stop();
+        _sdrSuspensionTimer.Stop();
         _transmitTimer.Stop();
         _transmitPeakTimer.Stop();
         _transmitPostTimer.Stop();

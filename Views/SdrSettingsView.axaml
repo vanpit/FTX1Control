@@ -37,6 +37,22 @@
     <StackPanel Spacing="0">
         <Border Classes="settings-section" Margin="0,12,0,0">
             <StackPanel Spacing="12">
+                <TextBlock Text="{DynamicResource SdrPowerManagement}" Classes="section-title" />
+                <CheckBox x:Name="SdrSuspendOnCatDisconnectCheckBox" Content="{DynamicResource SdrSuspendOnCatDisconnect}"
+                          IsChecked="{Binding SdrSuspendOnCatDisconnect, Mode=TwoWay}" />
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock x:Name="SdrSuspensionDelayLabel" Text="{DynamicResource SdrSuspensionDelay}" VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="SdrSuspensionDelayInput" Grid.Column="1" Minimum="0" Maximum="300" Increment="1"
+                                   Value="{Binding SdrSuspensionDelaySeconds, Mode=TwoWay}" />
+                </Grid>
+                <CheckBox x:Name="SdrReleaseConnectOnSuspendCheckBox" Content="{DynamicResource SdrReleaseConnectOnSuspend}"
+                          IsChecked="{Binding SdrReleaseConnectOnSuspend, Mode=TwoWay}" />
+                <CheckBox x:Name="SdrKeepRx2OnSuspendCheckBox" Content="{DynamicResource SdrKeepRx2OnSuspend}"
+                          IsChecked="{Binding SdrKeepRx2OnSuspend, Mode=TwoWay}" />
+            </StackPanel>
+        </Border>
+        <Border Classes="settings-section" Margin="0,12,0,0">
+            <StackPanel Spacing="12">
                 <TextBlock Text="SDRconnect Headless" Classes="section-title" />
                 <CheckBox Content="Włącz integrację ze SDRconnect Headless"
                           IsChecked="{Binding SdrConnectEnabled, Mode=TwoWay}" />

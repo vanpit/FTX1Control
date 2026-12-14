@@ -423,6 +423,7 @@ public partial class MainViewModel
 
     private void InitializeCallsignSerial()
     {
+        _callsignSerial.SetSuspended(!IsConnected);
         _callsignSerial.ErrorChanged += OnCallsignSerialErrorChanged;
         _callsignSerial.ConnectionStateChanged += OnCallsignSerialConnectionStateChanged;
         MainPinnedFrequencies.CollectionChanged += OnMainPinnedFrequenciesChanged;

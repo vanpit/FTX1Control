@@ -281,6 +281,18 @@ public partial class MainViewModel : ViewModelBase
     public bool IsAnySdrEnabled => SdrSpectrumEnabled || SdrConnectEnabled;
 
     [ObservableProperty]
+    private bool _sdrSuspendOnCatDisconnect = true;
+
+    [ObservableProperty]
+    private int _sdrSuspensionDelaySeconds = 30;
+
+    [ObservableProperty]
+    private bool _sdrReleaseConnectOnSuspend = true;
+
+    [ObservableProperty]
+    private bool _sdrKeepRx2OnSuspend = true;
+
+    [ObservableProperty]
     private string _sdrConnectExecutablePath = @"C:\Program Files\SDRplay\SDRconnect\SDRconnect_headless.exe";
 
     [ObservableProperty]
@@ -1178,7 +1190,10 @@ public partial class MainViewModel : ViewModelBase
                 {
                     StopAutomaticConnection();
                     if (!IsConnected && !IsConnecting)
-                        ConnectionStatus = "NIEPOŁĄCZONY";
+                        ConnectionStatus = AvailableComPorts.Count == 0 ? "OCZEKIWANIE NA RADIO"
+                            : _catDisconnectAlertActive ? "BŁĄD CAT" : "NIEPOŁĄCZONY";
+                    if (_catDisconnectAlertActive)
+                        StartAutomaticConnection();
                 }
                 else if (_autoConnectStarted)
                 {
@@ -1228,6 +1243,8 @@ public partial class MainViewModel : ViewModelBase
             OnPropertyChanged();
         }
     }
+
+    internal bool IsCatDisconnecting => _isDisconnecting;
 
     [ObservableProperty]
     private bool _isAlwaysOnTop = true;
@@ -2298,6 +2315,10 @@ public partial class MainViewModel : ViewModelBase
             _sdrDataTimeoutMilliseconds = _sdrSpectrumSettings.DataTimeoutMilliseconds;
             _sdrViewWidthHz = _sdrSpectrumSettings.ViewWidthHz;
             _sdrAbsoluteFrequencyScale = _sdrSpectrumSettings.AbsoluteFrequencyScale;
+            _sdrSuspendOnCatDisconnect = _sdrSpectrumSettings.SuspendOnCatDisconnect;
+            _sdrSuspensionDelaySeconds = _sdrSpectrumSettings.SuspensionDelaySeconds;
+            _sdrReleaseConnectOnSuspend = _sdrSpectrumSettings.ReleaseSdrConnectOnSuspend;
+            _sdrKeepRx2OnSuspend = _sdrSpectrumSettings.KeepRx2OnSuspend;
             _sdrConnectEnabled = _sdrSpectrumSettings.ActiveSource == SdrDataSource.SdrConnect;
             _sdrConnectExecutablePath = _sdrSpectrumSettings.SdrConnect.ExecutablePath;
             _sdrConnectHost = _sdrSpectrumSettings.SdrConnect.Host;
@@ -2945,6 +2966,15 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSdrConnectAutoStartChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrConnectStopOnExitChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrConnectAutoReconnectChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSuspendOnCatDisconnectChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSuspensionDelaySecondsChanging(int value)
+    {
+        if (value is < 0 or > 300)
+            throw new ArgumentOutOfRangeException(nameof(value));
+    }
+    partial void OnSdrSuspensionDelaySecondsChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrReleaseConnectOnSuspendChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrKeepRx2OnSuspendChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrConnectFftSizeChanged(int value)
     {
         OnPropertyChanged(nameof(SdrConnectFftSizeIndex));
@@ -3413,6 +3443,10 @@ public partial class MainViewModel : ViewModelBase
             true,
             SdrAbsoluteFrequencyScale)
         {
+            SuspendOnCatDisconnect = SdrSuspendOnCatDisconnect,
+            SuspensionDelaySeconds = SdrSuspensionDelaySeconds,
+            ReleaseSdrConnectOnSuspend = SdrReleaseConnectOnSuspend,
+            KeepRx2OnSuspend = SdrKeepRx2OnSuspend,
             ActiveSource = SdrConnectEnabled ? SdrDataSource.SdrConnect
                 : SdrSpectrumEnabled ? SdrDataSource.SdRuno : SdrDataSource.None,
             SdrConnect = new SdrConnectSettings(
@@ -4345,7 +4379,6 @@ public partial class MainViewModel : ViewModelBase
             return;
         }
 
-        _radioSession.StopConfirmations();
         _powerOffRequested = true;
         if (await BeginDisconnectAsync(userInitiated: true) && CloseAfterPowerOff)
         {
@@ -4359,7 +4392,6 @@ public partial class MainViewModel : ViewModelBase
         if (!CanPowerOffRadio)
             return;
 
-        _radioSession.StopConfirmations();
         _powerOffRequested = true;
         if (await BeginDisconnectAsync(userInitiated: true))
         {
@@ -4377,6 +4409,7 @@ public partial class MainViewModel : ViewModelBase
 
     private Task<bool> BeginDisconnectAsync(bool userInitiated = false)
     {
+        _callsignSerial.SetSuspended(true);
         if (userInitiated)
         {
             _autoConnectSuspended = true;
@@ -4389,6 +4422,7 @@ public partial class MainViewModel : ViewModelBase
 
         _catDisconnectWasUserInitiated = userInitiated;
         _isDisconnecting = true;
+        OnPropertyChanged(nameof(IsCatDisconnecting));
         IsConnecting = true;
         _disconnectTask = DisconnectAsync();
         return _disconnectTask;
@@ -4435,6 +4469,7 @@ public partial class MainViewModel : ViewModelBase
                 {
                     await Task.Run(_cat.PowerOff);
                     powerOffSent = true;
+                    _callsignSerial.SetSuspended(true);
                 }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
                     or InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception)
@@ -4467,14 +4502,29 @@ public partial class MainViewModel : ViewModelBase
             _cat.CatFrameLogged -= OnCatFrameLogged;
             ClearRadioReadings();
             IsConnected = false;
-            if (_hadCatConnection && !_catDisconnectWasUserInitiated)
+            var portsScanned = await RefreshInitialComPortsAsync();
+            var radioAbsent = portsScanned && AvailableComPorts.Count == 0;
+            if (_hadCatConnection && !_catDisconnectWasUserInitiated && !radioAbsent)
             {
                 _catDisconnectAlertActive = true;
                 RefreshDisplayAlarm();
             }
-            if (_catTimeoutMessage is not null)
+            if (radioAbsent)
             {
-                ConnectionStatus = "BŁĄD POŁĄCZENIA";
+                _catDisconnectAlertActive = false;
+                if (_catErrorAlertActive)
+                    SetStatusMessage(string.Empty, isError: false);
+                RefreshDisplayAlarm();
+                SetCatTimeoutMessage(null);
+                ConnectionStatus = "OCZEKIWANIE NA RADIO";
+                if (disconnectErrors.Count > 0)
+                    SetStatusError((_powerOffRequested
+                        ? "Nie udało się wyłączyć FTX-1: "
+                        : "Nie udało się prawidłowo rozłączyć: ") + string.Join(" ", disconnectErrors));
+            }
+            else if (_catTimeoutMessage is not null)
+            {
+                ConnectionStatus = "BŁĄD CAT";
                 if (disconnectErrors.Count > 0)
                 {
                     SetCatTimeoutMessage($"{_catTimeoutMessage} Błąd zamykania portu: {string.Join(" ", disconnectErrors)}");
@@ -4482,7 +4532,8 @@ public partial class MainViewModel : ViewModelBase
             }
             else
             {
-                ConnectionStatus = "NIEPOŁĄCZONY";
+                ConnectionStatus = _hadCatConnection && !_catDisconnectWasUserInitiated
+                    ? "BŁĄD CAT" : "NIEPOŁĄCZONY";
                 SetStatusMessage(disconnectErrors.Count == 0
                     ? powerOffSent ? "Wysłano polecenie wyłączenia FTX-1." : string.Empty
                     : _powerOffRequested
@@ -4501,7 +4552,10 @@ public partial class MainViewModel : ViewModelBase
         {
             _powerOffRequested = false;
             _isDisconnecting = false;
+            OnPropertyChanged(nameof(IsCatDisconnecting));
             IsConnecting = false;
+            if (_catDisconnectAlertActive)
+                StartAutomaticConnection();
         }
     }
 
@@ -4588,7 +4642,11 @@ public partial class MainViewModel : ViewModelBase
             return;
         }
 
-        await RefreshInitialComPortsAsync();
+        if (!await RefreshInitialComPortsAsync())
+        {
+            StartAutomaticConnection();
+            return;
+        }
         if (!AutoConnectRadio || _autoConnectSuspended || _isDisposed || IsConnected || IsConnecting)
             return;
         if (SelectedComPort is not null)
@@ -4596,13 +4654,15 @@ public partial class MainViewModel : ViewModelBase
             await ConnectAsync(retryOnStartup: true);
         }
         if (!IsConnected && !_isDisposed && AutoConnectRadio && !_autoConnectSuspended)
-            ConnectionStatus = _hadCatConnection ? "UTRACONO POŁĄCZENIE — OCZEKIWANIE" : "OCZEKIWANIE NA RADIO";
+            ConnectionStatus = AvailableComPorts.Count == 0 ? "OCZEKIWANIE NA RADIO"
+                : _hadCatConnection ? "BŁĄD CAT" : ConnectionStatus;
         StartAutomaticConnection();
     }
 
     private void StartAutomaticConnection()
     {
-        if (!_autoConnectStarted || !AutoConnectRadio || _autoConnectSuspended || _isDisposed
+        var shouldRetry = AutoConnectRadio && !_autoConnectSuspended;
+        if (!_autoConnectStarted || (!shouldRetry && !_catDisconnectAlertActive) || _isDisposed
             || _autoConnectTask is { IsCompleted: false } && _autoConnectCancellation is { IsCancellationRequested: false })
             return;
 
@@ -4625,12 +4685,14 @@ public partial class MainViewModel : ViewModelBase
             while (true)
             {
                 await Task.Delay(TimeSpan.FromSeconds(3), cancellation.Token);
-                if (_isDisposed || !AutoConnectRadio || _autoConnectSuspended)
+                if (_isDisposed || ((!AutoConnectRadio || _autoConnectSuspended) && !_catDisconnectAlertActive))
                     break;
                 if (IsConnecting)
                     continue;
                 if (IsConnected)
                 {
+                    if (!AutoConnectRadio || _autoConnectSuspended)
+                        break;
                     var snapshot = _cat.GetCommunicationSnapshot();
                     if (!_cat.IsPortOpen)
                     {
@@ -4659,12 +4721,25 @@ public partial class MainViewModel : ViewModelBase
                     }
                     continue;
                 }
-                await RefreshInitialComPortsAsync();
+                if (!await RefreshInitialComPortsAsync())
+                    continue;
                 cancellation.Token.ThrowIfCancellationRequested();
-                if (SelectedComPort is not null)
+                if (SelectedComPort is not null && AutoConnectRadio && !_autoConnectSuspended)
                     await ConnectAsync(retryOnStartup: true);
                 if (!IsConnected && !IsConnecting)
-                    ConnectionStatus = _hadCatConnection ? "UTRACONO POŁĄCZENIE — OCZEKIWANIE" : "OCZEKIWANIE NA RADIO";
+                {
+                    if (AvailableComPorts.Count == 0)
+                    {
+                        _catDisconnectAlertActive = false;
+                        if (_catErrorAlertActive)
+                            SetStatusMessage(string.Empty, isError: false);
+                        RefreshDisplayAlarm();
+                        SetCatTimeoutMessage(null);
+                        ConnectionStatus = "OCZEKIWANIE NA RADIO";
+                    }
+                    else if (_hadCatConnection || SelectedComPort is not null)
+                        ConnectionStatus = "BŁĄD CAT";
+                }
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
@@ -4681,23 +4756,25 @@ public partial class MainViewModel : ViewModelBase
         RefreshComPorts(preferConfiguredPort: true);
     }
 
-    private async Task RefreshInitialComPortsAsync()
+    private async Task<bool> RefreshInitialComPortsAsync()
     {
         if (!OperatingSystem.IsWindows())
         {
             RefreshInitialComPorts();
-            return;
+            return false;
         }
         try
         {
             var ports = await Task.Run(_scanComPorts);
             if (!_isDisposed)
                 ApplyScannedComPorts(ports, preferConfiguredPort: true);
+            return !_isDisposed;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException
             or PlatformNotSupportedException or System.ComponentModel.Win32Exception)
         {
             ReportComPortScanError(exception);
+            return false;
         }
     }
 
@@ -4742,6 +4819,18 @@ public partial class MainViewModel : ViewModelBase
             SelectedComPort = previous;
         else
             SelectPreferredCatPort();
+        if (!IsConnected && !IsConnecting && AvailableComPorts.Count == 0)
+        {
+            var hadCatError = _catDisconnectAlertActive || _catErrorAlertActive || _catTimeoutMessage is not null;
+            _catDisconnectAlertActive = false;
+            if (_catErrorAlertActive)
+                SetStatusMessage(string.Empty, isError: false);
+            if (_catTimeoutMessage is not null)
+                SetCatTimeoutMessage(null);
+            if (hadCatError)
+                RefreshDisplayAlarm();
+            ConnectionStatus = "OCZEKIWANIE NA RADIO";
+        }
     }
 
     private void ReportComPortScanError(Exception exception)
@@ -4756,7 +4845,14 @@ public partial class MainViewModel : ViewModelBase
     {
         var candidates = AvailableComPorts.Where(port => port.IsStandard == (PreferredCatPortIndex == 1)).ToArray();
         SelectedComPort = candidates.Length == 1 ? candidates[0] : null;
-        if (SelectedComPort is null)
+        if (AvailableComPorts.Count == 0)
+        {
+            if (_statusMessage is "Nie wykryto preferowanego portu CAT Standard."
+                or "Nie wykryto preferowanego portu CAT Enhanced."
+                or "Wykryto kilka pasujących portów CAT. Wybierz port ręcznie.")
+                SetStatusMessage(string.Empty, isError: false);
+        }
+        else if (SelectedComPort is null)
             SetStatusError(candidates.Length > 1
                 ? "Wykryto kilka pasujących portów CAT. Wybierz port ręcznie."
                 : PreferredCatPortIndex == 1
@@ -4968,13 +5064,13 @@ public partial class MainViewModel : ViewModelBase
                     await WaitForAutoInformationActivationAsync(_catOperationsCancellation!.Token);
                     await RunCatAsync(_cat.RequestInitialSplitState);
                     cancellationToken.ThrowIfCancellationRequested();
+                    _catDisconnectAlertActive = false;
+                    _catErrorAlertActive = false;
+                    RefreshDisplayAlarm();
                     IsConnected = true;
                     _isInitializingSplit = false;
                     InitializeStartupTransmitVfoWarning();
                     _hadCatConnection = true;
-                    _catDisconnectAlertActive = false;
-                    _catErrorAlertActive = false;
-                    RefreshDisplayAlarm();
                     ConnectionStatus = "POŁĄCZONY";
                     var connectionErrors = new List<string>();
                     if (connectionReadings.meterDetectorError is not null)
@@ -11465,6 +11561,8 @@ public partial class MainViewModel : ViewModelBase
 
     private void OnIsConnectedChanged(bool value)
     {
+        if (!value)
+            _callsignSerial.SetSuspended(true);
         OnPropertyChanged(nameof(IsSplitActive));
         if (!value)
         {
@@ -11525,6 +11623,8 @@ public partial class MainViewModel : ViewModelBase
         PowerOffRadioAndWaitCommand.NotifyCanExecuteChanged();
         RefreshOutOfHamBandAlert();
         UpdateCallsignSerial();
+        if (value)
+            _callsignSerial.SetSuspended(false);
     }
 
     partial void OnIsPeakMeterDetectorChanged(bool? value)

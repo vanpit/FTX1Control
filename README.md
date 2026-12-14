@@ -359,6 +359,16 @@ Switching back from a parameter OSD restores the tuning frame height (244 DIP,
 or 384 DIP with RF waterfall); SDR updates keep the parameter frame at 116 DIP.
 SDR connection, waterfall and diagnostic options are available separately in
 **Settings → SDR integration → SDRUno FTX1SpectrumBridge**.
+SDR resource management suspends acquisition after CAT disconnect by default,
+with a configurable 0–300 second delay (30 seconds by default); startup without
+CAT waits without starting the SDR source. Reconnection resumes it automatically.
+By default the application's own SDRconnect connection and managed headless
+process are released; independently started or remote processes are not stopped.
+Headless processes without a closable window require forced termination. Turning
+off release keeps the managed process running while disconnecting this client.
+Independent RX2 can retain IQ reception during suspension while FFT and spectrum
+presentation are stopped. SDRuno itself is never stopped. The FPGA terminal
+remains connected but its display is cleared until CAT reconnects.
 **SDRconnect Headless** can be used as a mutually exclusive alternative SDR
 source in **Settings → SDR integration**. The default installation is
 `C:\Program Files\SDRplay\SDRconnect\SDRconnect_headless.exe`, and the default
@@ -737,6 +747,8 @@ amateur band (for example `40M` or `70CM`) and TRX frequency (for example
 frequency is shown as `-- MHz`. Band text and frequency colors are configured
 separately. The band labels use the original terminal protocol.
 On exit, the display is cleared while the logo and background remain visible.
+The same clearing occurs after the application sends the radio power-off
+command; display updates resume when the radio reconnects.
 At 3000000 baud, this also clears the status panel, audio spectrum, and RF
 waterfall with its scale and markers using `CLEAR_ALL`. Firmware version is not
 detected, so 3000000 baud requires firmware supporting `CLEAR_ALL`; 115200 baud

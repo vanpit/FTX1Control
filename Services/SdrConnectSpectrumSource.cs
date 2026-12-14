@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json;
@@ -38,6 +39,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     private readonly object _iqGate = new();
     private readonly CancellationTokenSource _dispose = new();
     private readonly SemaphoreSlim _sendGate = new(1, 1);
+    private readonly SemaphoreSlim _fftWake = new(0, 1);
     private readonly LatestValueCommandPump _propertyCommands;
     private SdrConnectIqSpectrum _iqSpectrum = new();
     private CancellationTokenSource? _run;
@@ -87,6 +89,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     private uint _sequence;
     private System.Diagnostics.Process? _ownedProcess;
     private bool _disposed;
+    private int _spectrumProcessingEnabled = 1;
 
     public SdrConnectSpectrumSource()
     {
@@ -104,6 +107,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     public string ApiVersion { get; private set; } = "";
     public string ActiveDevice { get; private set; } = "";
     public bool Started => _started;
+    internal Task? TransitionTask => _runTask;
     public bool DeviceSelected => _deviceSelected;
     public bool CanControl { get; private set; }
     public string[] ValidAntennas => Volatile.Read(ref _validAntennas);
@@ -111,6 +115,8 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     public bool? AudioMute => Volatile.Read(ref _audioMute) switch { 0 => false, 1 => true, _ => null };
     public int? AudioVolumePercent => Volatile.Read(ref _audioVolume) is var value && value >= 0 ? value : null;
     public bool HasCurrentData => Interlocked.Read(ref _lastFrameTimestamp) is var timestamp
+        && timestamp != 0 && Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds <= _settings.ReceiveTimeoutMilliseconds;
+    internal bool HasCurrentIqData => Interlocked.Read(ref _lastIqTimestamp) is var timestamp
         && timestamp != 0 && Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds <= _settings.ReceiveTimeoutMilliseconds;
     public int BinCount => _binCount;
     public long RejectedFrames => Interlocked.Read(ref _rejectedFrames);
@@ -133,7 +139,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     public long CenterFrequencyHz => Interlocked.Read(ref _centerFrequencyHz);
     public long VfoFrequencyHz => Interlocked.Read(ref _vfoFrequencyHz);
 
-    public void Configure(SdrConnectSettings settings)
+    public void Configure(SdrConnectSettings settings, bool? stopOwnedOnDisable = null)
     {
         if (_disposed)
             return;
@@ -143,11 +149,11 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
             throw new ArgumentOutOfRangeException(nameof(settings), "Unsupported SDRconnect FFT rate.");
         lock (_gate)
         {
-            if (_settings == settings)
+            if (_settings == settings && stopOwnedOnDisable != true)
                 return;
             _settings = settings;
         }
-        Restart();
+        Restart(stopOwnedOnDisable);
     }
 
     public void SetPanoramaCenter(long frequencyHz)
@@ -246,19 +252,37 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
 
     public void TestConnection() => Restart();
 
-    private void Restart()
+    internal void SetSpectrumProcessingEnabled(bool enabled)
+    {
+        lock (_iqGate)
+        {
+            if (Interlocked.Exchange(ref _spectrumProcessingEnabled, enabled ? 1 : 0) == (enabled ? 1 : 0))
+                return;
+            _iqSpectrum = new SdrConnectIqSpectrum(_settings.FftSize, _settings.FftFramesPerSecond);
+            _lastFineSpectrumTimestamp = 0;
+            _usingFineSpectrum = false;
+            Interlocked.Exchange(ref _lastFrameTimestamp, 0);
+            Interlocked.Exchange(ref _frameCount, 0);
+            _streamId = NextStreamId();
+        }
+        if (enabled && _fftWake.CurrentCount == 0)
+            _fftWake.Release();
+    }
+
+    private void Restart(bool? stopOwnedOnDisable = null)
     {
         var oldCancellation = _run;
         var oldTask = _runTask;
         oldCancellation?.Cancel();
         _run = CancellationTokenSource.CreateLinkedTokenSource(_dispose.Token);
         var enabled = _settings.Enabled;
+        var stopOwnedProcess = stopOwnedOnDisable ?? _settings.StopOnExit;
         var token = _run.Token;
-        _runTask = Task.Run(() => RestartAsync(oldTask, oldCancellation, enabled, token));
+        _runTask = Task.Run(() => RestartAsync(oldTask, oldCancellation, enabled, stopOwnedProcess, token));
     }
 
     private async Task RestartAsync(Task? oldTask, CancellationTokenSource? oldCancellation,
-        bool enabled, CancellationToken cancellation)
+        bool enabled, bool stopOwnedProcess, CancellationToken cancellation)
     {
         if (oldTask is not null)
         {
@@ -269,8 +293,10 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         oldCancellation?.Dispose();
         if (!enabled)
         {
+            _socket?.Dispose();
+            _socket = null;
             IsConnected = false;
-            if (_settings.StopOnExit)
+            if (stopOwnedProcess)
                 StopOwnedProcess();
             StateChanged?.Invoke();
             return;
@@ -286,7 +312,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         {
             try
             {
-                if (_settings.AutoStart)
+                if (_settings.AutoStart && IsLocalHost(_settings.Host))
                     await EnsureHeadlessAsync(cancellation).ConfigureAwait(false);
 
                 await ConnectAsync(cancellation).ConfigureAwait(false);
@@ -316,6 +342,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     {
         if (await TryProbeAsync(cancellation).ConfigureAwait(false))
             return;
+        cancellation.ThrowIfCancellationRequested();
         if (_ownedProcess is { HasExited: false })
             return;
         _ownedProcess?.Dispose();
@@ -342,12 +369,17 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
             if (process.HasExited)
                 throw new InvalidOperationException($"SDRconnect Headless zakończył działanie: {process.ExitCode}");
         }
+
         finally
         {
             StartingProcess = false;
             StateChanged?.Invoke();
         }
     }
+
+    private static bool IsLocalHost(string host) =>
+        string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)
+        || IPAddress.TryParse(host, out var address) && IPAddress.IsLoopback(address);
 
     private async Task<bool> TryProbeAsync(CancellationToken cancellation)
     {
@@ -684,6 +716,15 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         }
         var sampleRate = _sampleRateHz;
         var center = (ulong)Math.Max(0, Interlocked.Read(ref _centerFrequencyHz));
+        if (Volatile.Read(ref _spectrumProcessingEnabled) == 0)
+        {
+            if (streamType != 0x0002 || !_started || center == 0 || sampleRate == 0
+                || (_requestedCenterHz != 0 && (ulong)_requestedCenterHz != center)
+                || (_requestedSampleRateHz != 0 && _requestedSampleRateHz != sampleRate))
+                return false;
+            RecordIqInput(payload.Length - 2);
+            return true;
+        }
         if (!_started || center == 0 || sampleRate == 0
             || (_requestedCenterHz != 0 && (ulong)_requestedCenterHz != center)
             || (_requestedSampleRateHz != 0 && _requestedSampleRateHz != sampleRate)
@@ -759,6 +800,12 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         {
             while (!cancellation.IsCancellationRequested)
             {
+                if (Volatile.Read(ref _spectrumProcessingEnabled) == 0)
+                {
+                    await _fftWake.WaitAsync(cancellation).ConfigureAwait(false);
+                    next = Stopwatch.GetTimestamp();
+                    continue;
+                }
                 var now = Stopwatch.GetTimestamp();
                 if (now < next)
                 {
@@ -783,6 +830,8 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     {
         lock (_iqGate)
         {
+            if (Volatile.Read(ref _spectrumProcessingEnabled) == 0)
+                return;
             var sampleRate = _sampleRateHz;
             var center = Interlocked.Read(ref _centerFrequencyHz);
             if (!_started || center <= 0 || sampleRate == 0
@@ -873,10 +922,24 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        _dispose.Cancel();
         _run?.Cancel();
         _socket?.Dispose();
+        if (_runTask is not null)
+        {
+            try { _runTask.GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { }
+            catch (Exception exception) { Trace.TraceError($"SDRconnect shutdown failed: {exception}"); }
+        }
         if (_settings.StopOnExit)
-            StopOwnedProcess();
+        {
+            try { StopOwnedProcess(); }
+            catch (Exception exception) when (exception is InvalidOperationException
+                or System.ComponentModel.Win32Exception or TimeoutException)
+            {
+                Trace.TraceError($"Unable to stop owned SDRconnect process during shutdown: {exception}");
+            }
+        }
         else
         {
             _ownedProcess?.Dispose();
@@ -887,18 +950,28 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     private void StopOwnedProcess()
     {
         var process = _ownedProcess;
-        _ownedProcess = null;
         if (process is null)
             return;
         try
         {
             if (!process.HasExited)
-                process.Kill();
+            {
+                if (!process.CloseMainWindow() || !process.WaitForExit(2000))
+                {
+                    process.Kill();
+                    if (!process.WaitForExit(5000))
+                        throw new TimeoutException("The owned SDRconnect process did not exit.");
+                }
+            }
+            _ownedProcess = null;
+            process.Dispose();
         }
-        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
+        catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception
+            or TimeoutException)
         {
             Trace.TraceError($"Unable to stop owned SDRconnect process: {exception}");
+            SetError($"Unable to stop owned SDRconnect process: {exception.Message}");
+            throw;
         }
-        finally { process.Dispose(); }
     }
 }

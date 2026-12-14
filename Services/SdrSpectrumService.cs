@@ -36,6 +36,10 @@ internal sealed record SdrSpectrumSettings(
     public SdrDataSource ActiveSource { get; init; }
     public SdrConnectSettings SdrConnect { get; init; } = new();
     public SdrConnectWaterfallSettings SdrConnectWaterfall { get; init; } = new();
+    public bool SuspendOnCatDisconnect { get; init; } = true;
+    public int SuspensionDelaySeconds { get; init; } = 30;
+    public bool ReleaseSdrConnectOnSuspend { get; init; } = true;
+    public bool KeepRx2OnSuspend { get; init; } = true;
     public bool SsbDetectionEnabled { get; init; }
     public int SsbDetectionSensitivity { get; init; } = 50;
     public SsbAggregationMethod SsbAggregation { get; init; } = SsbAggregationMethod.Percentile75;
@@ -104,7 +108,8 @@ internal sealed class SdrSpectrumSettingsStore
     }
 
     public static bool IsValid(SdrSpectrumSettings settings) =>
-        settings.SdrConnect is not null
+        settings.SuspensionDelaySeconds is >= 0 and <= 300
+        && settings.SdrConnect is not null
         && settings.SdrConnect.Rx2AudioDeviceId is not null
         && settings.SdrConnect.HfAntenna is not null
         && settings.SdrConnect.SixMeterAntenna is not null

@@ -319,6 +319,16 @@ Jej intensywność można zmieniać w **Ustawienia → OSD** od 0% (wyłączona)
 Aktualizacje SDR nie zmieniają wysokości małej ramki regulacji (116 DIP).
 Opcje połączenia SDR, wodospadu i diagnostyki znajdują się na osobnej stronie
 **Ustawienia → Integracja z SDR → SDRUno FTX1SpectrumBridge**.
+Oszczędzanie zasobów SDR domyślnie wstrzymuje akwizycję po rozłączeniu CAT,
+po ustawianym opóźnieniu 0–300 sekund (domyślnie 30 sekund). Przy starcie bez
+CAT źródło SDR pozostaje wstrzymane; po połączeniu zostaje wznowione.
+Domyślnie aplikacja zwalnia własne połączenie SDRconnect oraz zarządzany proces
+headless, nie zamykając procesów obcych ani zdalnych. Proces bez okna
+pozwalającego na zamknięcie wymaga zakończenia wymuszonego. Wyłączenie tej
+opcji pozostawia zarządzany proces uruchomiony, ale rozłącza klienta aplikacji.
+Niezależny RX2 może zachować odbiór IQ przy zatrzymanym FFT i prezentacji widma.
+Proces SDRuno nie jest zamykany. Terminal FPGA pozostaje podłączony, ale jego
+ekran jest czyszczony do czasu ponownego połączenia CAT.
 Alternatywnym, wzajemnie wykluczającym się źródłem jest **SDRconnect Headless**
 w **Ustawienia → Integracja z SDR**. Domyślna ścieżka to
 `C:\Program Files\SDRplay\SDRconnect\SDRconnect_headless.exe`, a adres

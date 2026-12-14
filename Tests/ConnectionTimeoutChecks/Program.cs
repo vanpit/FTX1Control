@@ -111,6 +111,364 @@ if (args.Contains("--tray-power-off-only"))
     return;
 }
 
+if (args.Contains("--cat-display-lifecycle-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    try
+    {
+        var display = typeof(MainViewModel).GetField("_callsignSerial", PrivateInstance)!.GetValue(model)!;
+        var suspended = display.GetType().GetField("_suspended", PrivateInstance)!;
+        Assert((bool)suspended.GetValue(display)!, "Display was not suspended at startup without CAT.");
+        for (var cycle = 0; cycle < 5; cycle++)
+        {
+            model.IsConnected = true;
+            Assert(!(bool)suspended.GetValue(display)!, "Display did not resume on CAT connection.");
+            model.IsConnected = false;
+            Assert((bool)suspended.GetValue(display)!, "Display did not suspend on CAT disconnection.");
+        }
+    }
+    finally { model.Dispose(); }
+    Console.WriteLine("CAT display lifecycle checks passed.");
+    return;
+}
+
+if (args.Contains("--sdr-lifecycle-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    EncoderOsdService? service = null;
+    try
+    {
+        Assert(model.SdrSuspendOnCatDisconnect && model.SdrSuspensionDelaySeconds == 30
+            && model.SdrReleaseConnectOnSuspend && model.SdrKeepRx2OnSuspend,
+            "SDR power management defaults were not loaded.");
+        model.SdrConnectAutoStart = false;
+        model.SdrConnectAutoReconnect = false;
+        model.SdrConnectEnabled = true;
+        service = new EncoderOsdService(model);
+        Assert(service.GetSdrDataStatus().Lifecycle == SdrLifecycleState.Suspended,
+            "SDR was not suspended at startup without a CAT connection.");
+
+        model.IsConnected = true;
+        Assert(service.GetSdrDataStatus().Lifecycle == SdrLifecycleState.Resuming,
+            "SDR did not resume after the first CAT connection.");
+        model.IsConnected = false;
+        Assert(service.GetSdrDataStatus().Lifecycle == SdrLifecycleState.SuspensionPending,
+            "CAT loss did not start the configured suspension delay.");
+        model.IsConnected = true;
+        Assert(service.GetSdrDataStatus().Lifecycle == SdrLifecycleState.Active,
+            "Reconnection did not cancel the pending suspension.");
+        model.SdrSuspensionDelaySeconds = 0;
+        void WaitForSuspension()
+        {
+            var deadline = Stopwatch.StartNew();
+            while (service.GetSdrDataStatus().Lifecycle == SdrLifecycleState.Suspending
+                && deadline.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+        }
+        for (var cycle = 0; cycle < 5; cycle++)
+        {
+            model.IsConnected = false;
+            WaitForSuspension();
+            Assert(service.GetSdrDataStatus().Lifecycle == SdrLifecycleState.Suspended
+                && model.SdrConnectEnabled, "SDR did not suspend or changed the selected source.");
+            model.IsConnected = true;
+            Assert(service.GetSdrDataStatus().Lifecycle == SdrLifecycleState.Resuming,
+                "SDR did not resume after a disconnect cycle.");
+        }
+
+        var rx2 = (SdrConnectRx2Receiver)typeof(EncoderOsdService)
+            .GetField("_rx2", PrivateInstance)!.GetValue(service)!;
+        model.ActiveSdrBand = "40 m";
+        typeof(EncoderOsdService).GetField("_rx2BandAtStart", PrivateInstance)!.SetValue(service, "40 m");
+        rx2.Start(7_100_000, SdrConnectMode.Lsb, "", 0.5);
+        typeof(MainViewModel).GetField("_isDisconnecting", PrivateInstance)!.SetValue(model, true);
+        model.ActiveSdrBand = "";
+        Assert(rx2.Snapshot.Active, "Clearing radio band data stopped independent RX2 during CAT loss.");
+        model.IsConnected = false;
+        typeof(MainViewModel).GetField("_isDisconnecting", PrivateInstance)!.SetValue(model, false);
+        Assert(service.GetSdrDataStatus().Lifecycle == SdrLifecycleState.Rx2Only && rx2.Snapshot.Active,
+            "Independent RX2 did not retain the SDR source without panorama processing.");
+        rx2.Stop();
+        Dispatcher.UIThread.RunJobs();
+        WaitForSuspension();
+        Assert(service.GetSdrDataStatus().Lifecycle == SdrLifecycleState.Suspended,
+            $"SDR did not suspend when independent RX2 stopped: {service.GetSdrDataStatus().Lifecycle}.");
+
+        model.IsConnected = true;
+        model.ActiveSdrBand = "40 m";
+        rx2.Start(7_100_000, SdrConnectMode.Lsb, "", 0.5);
+        model.IsConnected = false;
+        Assert(service.GetSdrDataStatus().Lifecycle == SdrLifecycleState.Rx2Only,
+            "RX2-only mode did not reactivate.");
+        model.SdrKeepRx2OnSuspend = false;
+        WaitForSuspension();
+        Assert(!rx2.Snapshot.Active && service.GetSdrDataStatus().Lifecycle == SdrLifecycleState.Suspended,
+            "Disabling the RX2 exception did not stop RX2 and suspend SDR.");
+
+        using (var reserved = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
+            model.SdrUdpPort = ((IPEndPoint)reserved.Client.LocalEndPoint!).Port;
+        model.SdrSpectrumEnabled = true;
+        Assert(!model.SdrConnectEnabled && service.GetSdrDataStatus().Lifecycle == SdrLifecycleState.Suspended,
+            "Changing source while suspended started SDR or changed the selection.");
+        model.IsConnected = true;
+        var udpDeadline = Stopwatch.StartNew();
+        while (!service.GetSdrDataStatus().IsListening && udpDeadline.Elapsed < TimeSpan.FromSeconds(10))
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(5);
+        }
+        Assert(service.GetSdrDataStatus().IsListening, "SDRuno UDP source did not resume.");
+        model.IsConnected = false;
+        WaitForSuspension();
+        Assert(!service.GetSdrDataStatus().IsListening, "SDRuno UDP source remained active during suspension.");
+
+        var store = (SdrSpectrumSettingsStore)typeof(MainViewModel)
+            .GetField("_sdrSpectrumSettingsStore", PrivateInstance)!.GetValue(model)!;
+        var saved = store.Load();
+        Assert(saved.SuspendOnCatDisconnect && saved.SuspensionDelaySeconds == 0
+            && saved.ReleaseSdrConnectOnSuspend && !saved.KeepRx2OnSuspend,
+            "SDR power management settings were not persisted.");
+        Assert(SdrSpectrumSettingsStore.IsValid(saved with { SuspensionDelaySeconds = 300 })
+            && !SdrSpectrumSettingsStore.IsValid(saved with { SuspensionDelaySeconds = 301 })
+            && !SdrSpectrumSettingsStore.IsValid(saved with { SuspensionDelaySeconds = -1 }),
+            "SDR suspension delay accepted values outside 0–300 seconds.");
+    }
+    finally
+    {
+        service?.Dispose();
+        model.Dispose();
+    }
+    Console.WriteLine("SDR lifecycle checks passed.");
+    return;
+}
+
+if (args.Contains("--sdr-power-settings-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var view = new SdrSettingsView { DataContext = model };
+    var window = new Window { Content = view };
+    var previousLanguage = LanguageService.IsEnglish;
+    try
+    {
+        window.Show();
+        Dispatcher.UIThread.RunJobs();
+        var suspend = view.FindControl<CheckBox>("SdrSuspendOnCatDisconnectCheckBox")!;
+        var delay = view.FindControl<NumericUpDown>("SdrSuspensionDelayInput")!;
+        var delayLabel = view.FindControl<TextBlock>("SdrSuspensionDelayLabel")!;
+        var release = view.FindControl<CheckBox>("SdrReleaseConnectOnSuspendCheckBox")!;
+        var rx2 = view.FindControl<CheckBox>("SdrKeepRx2OnSuspendCheckBox")!;
+        Assert(suspend.IsChecked == true && delay.Value == 30 && delay.Minimum == 0 && delay.Maximum == 300
+            && release.IsChecked == true && rx2.IsChecked == true,
+            "SDR power management controls did not display their defaults and delay bounds.");
+        foreach (var language in new[] { 0, 1 })
+        {
+            LanguageService.SetLanguage(language, savePreference: false);
+            Dispatcher.UIThread.RunJobs();
+            Assert(Equals(suspend.Content, language == 0 ? "Wstrzymuj akwizycję SDR po utracie połączenia z radiem"
+                    : "Suspend SDR acquisition when radio connection is lost")
+                && delayLabel.Text == (language == 0 ? "Opóźnienie wstrzymania akwizycji (s)"
+                    : "Acquisition suspension delay (s)")
+                && Equals(release.Content, language == 0 ? "Zwalniaj SDRconnect podczas wstrzymania akwizycji"
+                    : "Release SDRconnect while acquisition is suspended")
+                && Equals(rx2.Content, language == 0 ? "Utrzymuj akwizycję podczas niezależnego odsłuchu RX2"
+                    : "Keep acquisition active for independent RX2 listening"),
+                "SDR power management controls were not localized.");
+        }
+        suspend.IsChecked = false;
+        delay.Value = 300;
+        release.IsChecked = false;
+        rx2.IsChecked = false;
+        Dispatcher.UIThread.RunJobs();
+        var store = (SdrSpectrumSettingsStore)typeof(MainViewModel)
+            .GetField("_sdrSpectrumSettingsStore", PrivateInstance)!.GetValue(model)!;
+        var saved = store.Load();
+        Assert(!model.SdrSuspendOnCatDisconnect && model.SdrSuspensionDelaySeconds == 300
+            && !model.SdrReleaseConnectOnSuspend && !model.SdrKeepRx2OnSuspend
+            && !saved.SuspendOnCatDisconnect && saved.SuspensionDelaySeconds == 300
+            && !saved.ReleaseSdrConnectOnSuspend && !saved.KeepRx2OnSuspend,
+            "SDR power management controls did not update and persist the settings.");
+    }
+    finally
+    {
+        window.Close();
+        LanguageService.SetLanguage(previousLanguage ? 1 : 0, savePreference: false);
+        model.Dispose();
+    }
+    Console.WriteLine("SDR power settings checks passed.");
+    return;
+}
+
+if (args.Contains("--cat-port-loss-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var type = typeof(MainViewModel);
+    var transportType = type.Assembly.GetType("FTX1Control.Services.IsolatedCatTransport")!;
+    foreach (var portsPresent in new[] { false, true })
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-cat-loss-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var transport = Activator.CreateInstance(transportType, new object[] { false })!;
+        var model = (MainViewModel)type.GetMethod("CreateIsolatedComProbe", PrivateStatic)!
+            .Invoke(null, new[] { directory, transport })!;
+        try
+        {
+            var portsAvailable = portsPresent;
+            type.GetField("_scanComPorts", PrivateInstance)!.SetValue(model,
+                (Func<IReadOnlyList<ComPortOption>>)(() => portsAvailable
+                    ? new[] { new ComPortOption("COM11", "Enhanced", false) }
+                    : Array.Empty<ComPortOption>()));
+            type.GetField("_autoConnectStarted", PrivateInstance)!.SetValue(model, true);
+            if (!portsPresent)
+            {
+                model.RefreshComPorts();
+                Assert(model.ConnectionStatus == LanguageService.TranslateStatus("OCZEKIWANIE NA RADIO"),
+                    "A scan without CAT ports did not enter the radio waiting state.");
+                model.AutoConnectRadio = false;
+                Assert(model.ConnectionStatus == LanguageService.TranslateStatus("OCZEKIWANIE NA RADIO"),
+                    "Disabling automatic CAT connection obscured the absent-radio state.");
+            }
+            else
+                model.AutoConnectRadio = false;
+            type.GetMethod("ConnectIsolatedCatProbe", PrivateInstance)!.Invoke(model, null);
+            transportType.GetMethod("Inject", PrivateInstance)!.Invoke(transport, new object[] { "TX0;" });
+            type.GetField("_hadCatConnection", PrivateInstance)!.SetValue(model, true);
+            type.GetMethod("SetCatTimeoutMessage", PrivateInstance)!.Invoke(model, new object?[] { "CAT lost" });
+            type.GetMethod("SetStatusError", PrivateInstance)!.Invoke(model, new object[] { "CAT fault" });
+            var operation = (Task<bool>)type.GetMethod("BeginDisconnectAsync", PrivateInstance)!
+                .Invoke(model, new object[] { false })!;
+            var deadline = Stopwatch.StartNew();
+            while (!operation.IsCompleted && deadline.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(operation.IsCompleted, "CAT disconnect did not finish.");
+            operation.GetAwaiter().GetResult();
+            var expected = portsPresent ? "BŁĄD CAT" : "OCZEKIWANIE NA RADIO";
+            var disconnectAlert = (bool)type.GetField("_catDisconnectAlertActive", PrivateInstance)!.GetValue(model)!;
+            var errorAlert = (bool)type.GetField("_catErrorAlertActive", PrivateInstance)!.GetValue(model)!;
+            Assert(model.ConnectionStatus == LanguageService.TranslateStatus(expected)
+                && disconnectAlert == portsPresent && errorAlert == portsPresent,
+                $"CAT loss classification failed: ports={portsPresent}, status={model.ConnectionStatus}, "
+                + $"disconnect alert={disconnectAlert}, error alert={errorAlert}.");
+            var display = type.GetField("_callsignSerial", PrivateInstance)!.GetValue(model)!;
+            Assert((bool)display.GetType().GetField("_suspended", PrivateInstance)!.GetValue(display)!,
+                "LCD remained active after CAT loss.");
+            if (portsPresent)
+            {
+                portsAvailable = false;
+                var wait = Stopwatch.StartNew();
+                while (model.ConnectionStatus != LanguageService.TranslateStatus("OCZEKIWANIE NA RADIO")
+                    && wait.Elapsed < TimeSpan.FromSeconds(10))
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    Thread.Sleep(10);
+                }
+                Assert(model.ConnectionStatus == LanguageService.TranslateStatus("OCZEKIWANIE NA RADIO")
+                    && !(bool)type.GetField("_catDisconnectAlertActive", PrivateInstance)!.GetValue(model)!
+                    && !model.IsConnected && !model.IsConnecting,
+                    "Disappearing CAT ports did not clear the error without automatic reconnect.");
+                var writes = (string[])transportType.GetMethod("GetWrites", PrivateInstance)!.Invoke(transport, null)!;
+                Assert(!writes.Contains("ID;"), "Port monitoring attempted an automatic CAT connection.");
+            }
+        }
+        finally
+        {
+            model.Dispose();
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+    Console.WriteLine("CAT port-loss classification checks passed.");
+    return;
+}
+
+if (args.Contains("--power-off-ptt-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var type = typeof(MainViewModel);
+    var transportType = type.Assembly.GetType("FTX1Control.Services.IsolatedCatTransport")!;
+    foreach (var tray in new[] { false, true })
+    foreach (var transmitFrame in new string?[] { "TX0;", "TX1;", "TX2;", null })
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-power-ptt-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var transport = Activator.CreateInstance(transportType, new object[] { false })!;
+        var model = (MainViewModel)type.GetMethod("CreateIsolatedComProbe", PrivateStatic)!
+            .Invoke(null, new[] { directory, transport })!;
+        try
+        {
+            model.AutoConnectRadio = false;
+            model.CloseAfterPowerOff = true;
+            var closeRequests = 0;
+            model.CloseRequested += () => closeRequests++;
+            type.GetMethod("ConnectIsolatedCatProbe", PrivateInstance)!.Invoke(model, null);
+            var inject = transportType.GetMethod("Inject", PrivateInstance)!;
+            if (transmitFrame == "TX1;")
+            {
+                inject.Invoke(transport, new object[] { "TX0;" });
+                var session = type.GetField("_radioSession", PrivateInstance)!.GetValue(model)!;
+                var ptt = session.GetType().GetField("_ptt", PrivateInstance)!.GetValue(session)!;
+                var acquisition = Task.Run(() => (bool)ptt.GetType().GetMethod("SetTransmit", PrivateInstance)!
+                    .Invoke(ptt, new object?[] { Guid.NewGuid(), "power-off test", true, CancellationToken.None, null, false })!);
+                var acquisitionDeadline = Stopwatch.StartNew();
+                while (!acquisition.IsCompleted && acquisitionDeadline.Elapsed < TimeSpan.FromSeconds(10))
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    Thread.Sleep(5);
+                }
+                Assert(acquisition.IsCompleted && acquisition.GetAwaiter().GetResult(),
+                    "CAT PTT could not be acquired for the power-off test.");
+            }
+            if (transmitFrame is not null)
+                inject.Invoke(transport, new object[] { transmitFrame });
+            var command = tray ? model.PowerOffRadioAndWaitCommand : model.PowerOffRadioCommand;
+            var operation = command.ExecuteAsync(null);
+            var deadline = Stopwatch.StartNew();
+            while (!operation.IsCompleted && deadline.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(operation.IsCompleted, "Power-off did not finish.");
+            operation.GetAwaiter().GetResult();
+            var writes = (string[])transportType.GetMethod("GetWrites", PrivateInstance)!.Invoke(transport, null)!;
+            var display = type.GetField("_callsignSerial", PrivateInstance)!.GetValue(model)!;
+            var suspended = display.GetType().GetField("_suspended", PrivateInstance)!;
+            if (transmitFrame is "TX0;" or "TX1;")
+            {
+                var expected = transmitFrame == "TX1;" ? new[] { "TX1;", "TX0;", "PS0;" } : new[] { "PS0;" };
+                Assert(writes.SequenceEqual(expected) && !model.IsConnected
+                    && closeRequests == (tray ? 0 : 1)
+                    && (!tray || model.ConnectionStatus == LanguageService.TranslateStatus("OCZEKIWANIE NA RADIO")),
+                    $"Confirmed RX did not power off correctly (tray={tray}): {string.Join(",", writes)}; {model.StatusMessage}");
+                Assert((bool)suspended.GetValue(display)!, "Successful power-off did not clear and suspend the display.");
+                model.IsConnected = true;
+                Assert(!(bool)suspended.GetValue(display)!, "Radio reconnection did not resume the display.");
+            }
+            else
+            {
+                Assert(!writes.Contains("PS0;") && !writes.Contains("TX0;") && closeRequests == 0
+                    && model.StatusMessage.Contains("PTT", StringComparison.Ordinal)
+                    && (bool)suspended.GetValue(display)! && !model.IsConnected,
+                    $"Unsafe or unknown TX state was not reported (tray={tray}, state={transmitFrame}).");
+            }
+        }
+        finally
+        {
+            model.Dispose();
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+    Console.WriteLine("Power-off PTT state checks passed.");
+    return;
+}
+
 if (args.Contains("--tuner-alert-osd-only"))
 {
     Assert(OperatingSystem.IsWindows(), "The tuner alert OSD check requires Windows.");
@@ -17410,6 +17768,8 @@ Console.WriteLine("Connection timeout UI checks passed.");
     try
     {
         var closeRequests = 0;
+        typeof(MainViewModel).GetField("_scanComPorts", PrivateInstance)!.SetValue(powerModel,
+            (Func<IReadOnlyList<ComPortOption>>)(() => Array.Empty<ComPortOption>()));
         powerModel.CloseRequested += () => closeRequests++;
         Assert(!powerModel.CanPowerOffRadio && !powerModel.PowerOffRadioCommand.CanExecute(null),
             "Power-off should be disabled while disconnected.");
@@ -17424,7 +17784,7 @@ Console.WriteLine("Connection timeout UI checks passed.");
             .SetValue(powerModel, new CancellationTokenSource());
         await powerModel.PowerOffRadioCommand.ExecuteAsync(null);
         Assert(!powerModel.IsConnected && !powerModel.CanPowerOffRadio
-            && powerModel.ConnectionStatus == "NIEPOŁĄCZONY"
+            && powerModel.ConnectionStatus == LanguageService.TranslateStatus("OCZEKIWANIE NA RADIO")
             && powerModel.StatusMessage.Contains("Nie udało się wyłączyć FTX-1:", StringComparison.Ordinal)
             && closeRequests == 0
             && ((ISolidColorBrush)powerModel.StatusMessageBrush).Color == Color.FromRgb(231, 76, 60),

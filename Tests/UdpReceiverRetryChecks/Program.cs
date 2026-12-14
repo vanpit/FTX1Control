@@ -14,6 +14,21 @@ using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Services;
 
+if (args.Length == 1 && args[0] == "--sdrconnect-owned-process-helper")
+{
+    await Task.Delay(Timeout.InfiniteTimeSpan);
+    return;
+}
+if (args.Length == 1 && args[0] == "--sdrconnect-ownership-only")
+{
+    await TestSdrConnectProcessOwnership();
+    return;
+}
+if (args.Length == 1 && args[0] == "--sdrconnect-sockets-only")
+{
+    await TestSdrConnectSuspensionSockets();
+    return;
+}
 if (args.Length == 1 && args[0] == "--sdruno-hardware")
 {
     await TestSdRunoHardware();
@@ -56,7 +71,148 @@ TestSdrConnectWaterfallCalibration();
 TestSdrConnectTuningWindows();
 await TestSdrConnectAudioProperties();
 await TestLatestValueCommandPump();
+await TestSdrConnectProcessOwnership();
+await TestSdrConnectSuspensionSockets();
 Console.WriteLine("UDP receiver retry checks passed.");
+
+static async Task TestSdrConnectSuspensionSockets()
+{
+    var reserved = new TcpListener(IPAddress.Loopback, 0);
+    reserved.Start();
+    var port = ((IPEndPoint)reserved.LocalEndpoint).Port;
+    reserved.Stop();
+    using var listener = new HttpListener();
+    listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+    listener.Start();
+    using var stopping = new CancellationTokenSource();
+    var handlers = new ConcurrentBag<Task>();
+    var accepted = 0;
+    var closed = 0;
+    var acceptLoop = Task.Run(async () =>
+    {
+        try
+        {
+            while (!stopping.IsCancellationRequested)
+            {
+                var context = await listener.GetContextAsync().WaitAsync(stopping.Token);
+                var websocket = await context.AcceptWebSocketAsync(null);
+                Interlocked.Increment(ref accepted);
+                handlers.Add(Task.Run(async () =>
+                {
+                    using var socket = websocket.WebSocket;
+                    try
+                    {
+                        var buffer = new byte[4096];
+                        while (socket.State == WebSocketState.Open)
+                        {
+                            var result = await socket.ReceiveAsync(buffer.AsMemory(), stopping.Token);
+                            if (result.MessageType == WebSocketMessageType.Close)
+                                break;
+                        }
+                    }
+                    catch (WebSocketException) { }
+                    catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
+                    finally { Interlocked.Increment(ref closed); }
+                }));
+            }
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
+        catch (HttpListenerException) when (stopping.IsCancellationRequested) { }
+    });
+    try
+    {
+        using var source = new SdrConnectSpectrumSource();
+        var settings = new SdrConnectSettings(Enabled: true, Host: "127.0.0.1",
+            Port: port, AutoStart: false, AutoReconnect: true);
+        for (var cycle = 1; cycle <= 5; cycle++)
+        {
+            source.Configure(settings);
+            await WaitUntil(() => source.IsConnected && Volatile.Read(ref accepted) >= cycle,
+                "SDRconnect did not reconnect to the test server.");
+            source.Configure(settings with { Enabled = false }, stopOwnedOnDisable: false);
+            await (source.TransitionTask ?? throw new InvalidOperationException("Missing SDR transition task."));
+            await WaitUntil(() => Volatile.Read(ref closed) >= cycle,
+                "Suspension left a WebSocket connection open.");
+            await Task.Delay(cycle == 1 ? 1300 : 100);
+            Assert(Volatile.Read(ref accepted) == cycle && !source.IsConnected,
+                "SDRconnect retried or retained a connection during suspension.");
+        }
+        for (var cycle = 0; cycle < 10; cycle++)
+        {
+            source.Configure(settings);
+            source.Configure(settings with { Enabled = false }, stopOwnedOnDisable: false);
+        }
+        await (source.TransitionTask ?? throw new InvalidOperationException("Missing SDR transition task."));
+        await WaitUntil(() => Volatile.Read(ref closed) == Volatile.Read(ref accepted),
+            "Rapid SDRconnect transitions left a WebSocket connection open.");
+        Assert(!source.IsConnected, "Rapid SDRconnect transitions left the source connected.");
+    }
+    finally
+    {
+        stopping.Cancel();
+        listener.Stop();
+        await acceptLoop;
+        await Task.WhenAll(handlers);
+    }
+    Console.WriteLine("SDRconnect repeated suspension and WebSocket cleanup checks passed.");
+}
+
+static async Task TestSdrConnectProcessOwnership()
+{
+    Process StartHelper()
+    {
+        var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Missing test executable path.");
+        var info = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
+        if (string.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase))
+            info.ArgumentList.Add(System.Reflection.Assembly.GetExecutingAssembly().Location);
+        info.ArgumentList.Add("--sdrconnect-owned-process-helper");
+        return Process.Start(info) ?? throw new InvalidOperationException("Unable to start test helper.");
+    }
+
+    using var owned = StartHelper();
+    using var independent = StartHelper();
+    try
+    {
+        using var source = new SdrConnectSpectrumSource();
+        typeof(SdrConnectSpectrumSource).GetField("_ownedProcess",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            .SetValue(source, Process.GetProcessById(owned.Id));
+        var settings = new SdrConnectSettings(Enabled: false, Port: 5455);
+        source.Configure(settings, stopOwnedOnDisable: false);
+        var runTask = typeof(SdrConnectSpectrumSource).GetField("_runTask",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        await (Task)runTask.GetValue(source)!;
+        Assert(!owned.HasExited && !independent.HasExited, "Suspension without release terminated a process.");
+        source.Configure(settings, stopOwnedOnDisable: true);
+        await (Task)runTask.GetValue(source)!;
+        Assert(owned.HasExited && !independent.HasExited,
+            "SDRconnect suspension failed to stop only the owned process.");
+        var local = typeof(SdrConnectSpectrumSource).GetMethod("IsLocalHost",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        Assert((bool)local.Invoke(null, new object[] { "127.0.0.1" })!
+            && !(bool)local.Invoke(null, new object[] { "192.0.2.1" })!,
+            "Remote SDRconnect was treated as a locally managed process.");
+
+        using var failingSource = new SdrConnectSpectrumSource();
+        using var invalidProcess = new Process();
+        var ownedField = typeof(SdrConnectSpectrumSource).GetField("_ownedProcess",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        ownedField.SetValue(failingSource, invalidProcess);
+        failingSource.Configure(settings, stopOwnedOnDisable: true);
+        var failed = false;
+        try { await (failingSource.TransitionTask ?? throw new InvalidOperationException("Missing transition task.")); }
+        catch (InvalidOperationException) { failed = true; }
+        Assert(failed && !string.IsNullOrWhiteSpace(failingSource.LastError),
+            "A failure to stop the owned process was not reported.");
+        ownedField.SetValue(failingSource, null);
+    }
+    finally
+    {
+        if (!owned.HasExited) { owned.Kill(); await owned.WaitForExitAsync(); }
+        if (!independent.HasExited) { independent.Kill(); await independent.WaitForExitAsync(); }
+    }
+    Console.WriteLine("SDRconnect owned-process suspension checks passed.");
+}
 
 static UdpClient ReservePort()
 {
@@ -420,6 +576,21 @@ static void TestSdrConnectSpectrumDecoding()
     publish.Invoke(source, null);
     Assert(received is { FftSize: SdrConnectIqSpectrum.DefaultFftSize } resumed
         && resumed.StreamId != fallbackStream, "IQ did not resume on a new stream.");
+    var iqPackets = 0;
+    source.IqSamplesReceived += (_, _, _, _, _) => iqPackets++;
+    source.SetSpectrumProcessingEnabled(false);
+    received = null;
+    decode.Invoke(source, new object[] { coarse });
+    decode.Invoke(source, new object[] { iq });
+    publish.Invoke(source, null);
+    Assert(received is null && iqPackets == 1 && source.HasCurrentIqData,
+        "RX2-only mode did not retain IQ while suppressing spectrum processing.");
+    source.SetSpectrumProcessingEnabled(true);
+    decode.Invoke(source, new object[] { coarse });
+    decode.Invoke(source, new object[] { iq });
+    publish.Invoke(source, null);
+    Assert(received is { FftSize: SdrConnectIqSpectrum.DefaultFftSize } fresh
+        && fresh.StreamId != fallbackStream, "Spectrum processing did not resume with fresh data.");
     Console.WriteLine("SDRconnect unsigned spectrum decoding passed.");
 }
 

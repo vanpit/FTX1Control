@@ -35,6 +35,10 @@ internal sealed class CallsignSerialConnection : IDisposable
     private bool _alertBlinking;
     private bool _clearAlertRequested;
     private bool _resendRequested;
+    private bool _suspended;
+    private bool _clearDisplayPending;
+    private long _displayGeneration;
+    private long _displayResumedTimestamp;
     private FpgaSpectrumConfiguration? _spectrumConfiguration;
     private bool _spectrumTransmitting;
     private int _spectrumConfigurationVersion;
@@ -111,7 +115,8 @@ internal sealed class CallsignSerialConnection : IDisposable
     {
         lock (_sync)
         {
-            if (_disposed || _spectrumConfiguration?.Enabled != true || _baudRate != 3000000
+            if (_disposed || _suspended || timestamp < _displayResumedTimestamp
+                || _spectrumConfiguration?.Enabled != true || _baudRate != 3000000
                 || _spectrumTransmitting || samples.Length == 0)
                 return;
             if (_pendingSpectrumFrame is not null)
@@ -135,7 +140,8 @@ internal sealed class CallsignSerialConnection : IDisposable
             return;
         lock (_sync)
         {
-            if (_disposed)
+            if (_disposed || _suspended
+                || receivedTimestamp != 0 && receivedTimestamp < _displayResumedTimestamp)
                 return;
             _waterfallLevels = levels;
             if (_pendingWaterfallFrame is { } previous
@@ -177,6 +183,31 @@ internal sealed class CallsignSerialConnection : IDisposable
         {
             if (_disposed) return;
             _resendRequested = true;
+            _changed.Set();
+        }
+    }
+
+    public void SetSuspended(bool suspended)
+    {
+        lock (_sync)
+        {
+            if (_disposed || _suspended == suspended) return;
+            _suspended = suspended;
+            _displayGeneration++;
+            _resendRequested = true;
+            if (suspended)
+            {
+                _clearDisplayPending = true;
+                DropPendingSpectrumFrame();
+                _pendingWaterfallFrame = null;
+            }
+            else
+            {
+                _displayResumedTimestamp = Stopwatch.GetTimestamp();
+                DropPendingSpectrumFrame();
+                _pendingWaterfallFrame = null;
+                _resendRequested = true;
+            }
             _changed.Set();
         }
     }
@@ -416,6 +447,18 @@ internal sealed class CallsignSerialConnection : IDisposable
         uint lastWaterfallSequence = 0;
         bool? lastWaterfallTransmitting = null;
         TxMatrixWaterfall? txWaterfall = null;
+        bool suspendedDisplayCleared = false;
+        long displayGeneration = 0;
+
+        void WriteDisplay(SerialPort target, byte[] frame)
+        {
+            lock (_sync)
+            {
+                if (_suspended || _displayGeneration != displayGeneration)
+                    throw new DisplayStateChangedException();
+            }
+            target.Write(frame, 0, frame.Length);
+        }
 
         void ResetWaterfallState()
         {
@@ -454,6 +497,8 @@ internal sealed class CallsignSerialConnection : IDisposable
                 bool alertBlinking;
                 bool clearAlertRequested;
                 bool shuttingDown;
+                bool suspended;
+                bool clearDisplayPending;
                 bool resendRequested;
                 bool spectrumTransmitting;
                 FpgaSpectrumConfiguration? spectrumConfiguration;
@@ -467,6 +512,9 @@ internal sealed class CallsignSerialConnection : IDisposable
                 lock (_sync)
                 {
                     shuttingDown = _disposed;
+                    suspended = _suspended;
+                    clearDisplayPending = _clearDisplayPending;
+                    displayGeneration = _displayGeneration;
                     portName = _portName;
                     baudRate = _baudRate;
                     callsign = shuttingDown ? null : _callsign;
@@ -518,6 +566,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                     {
                         port.Dispose();
                         port = null;
+                        suspendedDisplayCleared = false;
                         SetConnectionState(ref isConnected, false);
                         lastSent = null;
                         lastSentFrequencyText = null;
@@ -561,6 +610,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                                     exception);
                             }
                             VerifyDeviceIdentity(port);
+                            suspendedDisplayCleared = false;
                             if (alertText is null) clearAlertRequested = true;
                             SetConnectionState(ref isConnected, true);
                             lastSent = null;
@@ -578,6 +628,33 @@ internal sealed class CallsignSerialConnection : IDisposable
                             ResetWaterfallState();
                         }
                     }
+
+                    if (port is not null && (clearDisplayPending || suspended && !suspendedDisplayCleared) && !shuttingDown)
+                    {
+                        var frame = port.BaudRate == 3000000
+                            ? CreateClearAllFrame()
+                            : CreateFrame(0x03, string.Empty);
+                        port.Write(frame, 0, frame.Length);
+                        port.BaseStream.Flush();
+                        suspendedDisplayCleared = true;
+                        lock (_sync)
+                        {
+                            if (_displayGeneration == displayGeneration)
+                                _clearDisplayPending = false;
+                        }
+                        continue;
+                    }
+                    if (port is not null && suspended && !shuttingDown)
+                    {
+                        if (lastError.Length > 0)
+                        {
+                            lastError = string.Empty;
+                            ErrorChanged?.Invoke(lastError);
+                        }
+                        _changed.WaitOne(TimeSpan.FromSeconds(2));
+                        continue;
+                    }
+                    suspendedDisplayCleared = false;
 
                     if (port is not null && shuttingDown)
                     {
@@ -604,14 +681,14 @@ internal sealed class CallsignSerialConnection : IDisposable
                         }
                         if (frame is not null && lastSent != normalized)
                         {
-                            port.Write(frame, 0, frame.Length);
+                            WriteDisplay(port, frame);
                             lastSent = normalized;
                             lastSentColors = CallsignColors.White;
                         }
                         if (frame is not null && lastSentColors != colors)
                         {
                             var colorFrame = CreateColorFrame(normalized, colors);
-                            port.Write(colorFrame, 0, colorFrame.Length);
+                            WriteDisplay(port, colorFrame);
                             lastSentColors = colors;
                         }
                     }
@@ -627,7 +704,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                         && displayFrequency is not null && displayFrequency != lastSentFrequencyText)
                     {
                         var frame = CreateFrequencyTextFrame(displayFrequency);
-                        port.Write(frame, 0, frame.Length);
+                        WriteDisplay(port, frame);
                         lastSentFrequencyText = displayFrequency;
                     }
                     else if (port is null || displayFrequency is null)
@@ -639,7 +716,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                         && lastSentFrequencyColor != frequencyColor)
                     {
                         var frame = CreateFrequencyColorFrame(frequencyColor);
-                        port.Write(frame, 0, frame.Length);
+                        WriteDisplay(port, frame);
                         lastSentFrequencyColor = frequencyColor;
                     }
 
@@ -677,7 +754,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                                     var frame = HdmiStatusPanelProtocol.CreateFrame(
                                         statusSettings.Enabled ? layout.Objects : Array.Empty<HdmiStatusTextObject>(),
                                         statusSettings.Enabled, statusSequence);
-                                    port.Write(frame, 0, frame.Length);
+                                    WriteDisplay(port, frame);
                                     lastStatusFrameSent = comparisonFrame;
                                     lastStatusSentTimestamp = now;
                                     statusSequence = (ushort)((statusSequence + 1) & 0xFFFF);
@@ -695,13 +772,13 @@ internal sealed class CallsignSerialConnection : IDisposable
                         if (lastSentAlertText != alertText)
                         {
                             var frame = CreateAlertFrame(alertText);
-                            port.Write(frame, 0, frame.Length);
+                            WriteDisplay(port, frame);
                             lastSentAlertText = alertText;
                         }
                         if (lastSentAlertColor != alertColor || lastSentAlertBlinking != alertBlinking)
                         {
                             var frame = CreateAlertStyleFrame(alertColor, alertBlinking);
-                            port.Write(frame, 0, frame.Length);
+                            WriteDisplay(port, frame);
                             lastSentAlertColor = alertColor;
                             lastSentAlertBlinking = alertBlinking;
                         }
@@ -709,7 +786,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                     else if (port is not null && !shuttingDown && clearAlertRequested)
                     {
                         var frame = CreateClearAlertFrame();
-                        port.Write(frame, 0, frame.Length);
+                        WriteDisplay(port, frame);
                         lock (_sync)
                         {
                             if (_alertText is null) _clearAlertRequested = false;
@@ -733,7 +810,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                             if (lastWaterfallTransmitting is not null || spectrumTransmitting)
                             {
                                 var clearFrame = FpgaWaterfallProtocol.CreateClearFrame();
-                                port.Write(clearFrame, 0, clearFrame.Length);
+                                WriteDisplay(port, clearFrame);
                                 spectrumBytesSent += clearFrame.Length;
                                 ResetWaterfallState();
                             }
@@ -743,9 +820,9 @@ internal sealed class CallsignSerialConnection : IDisposable
                                 txWaterfall = new TxMatrixWaterfall();
                                 waterfallRangeId = NextWaterfallRangeId();
                                 var scaleFrame = FpgaWaterfallProtocol.CreateScaleFrame(waterfallRangeId, "", "", "");
-                                port.Write(scaleFrame, 0, scaleFrame.Length);
+                                WriteDisplay(port, scaleFrame);
                                 var disabledOverlay = FpgaWaterfallProtocol.CreateOverlayFrame(0, 0, 0, 0, 0);
-                                port.Write(disabledOverlay, 0, disabledOverlay.Length);
+                                WriteDisplay(port, disabledOverlay);
                                 spectrumBytesSent += scaleFrame.Length + disabledOverlay.Length;
                                 waterfallLinesReadyTimestamp = now + Stopwatch.Frequency / 10;
                             }
@@ -800,7 +877,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                                     waterfallRangeId = NextWaterfallRangeId();
                                     var scaleFrame = SdrWaterfallPresenter.CreateScaleFrame(
                                         waterfallRangeId, desiredRange);
-                                    port.Write(scaleFrame, 0, scaleFrame.Length);
+                                    WriteDisplay(port, scaleFrame);
                                     spectrumBytesSent += scaleFrame.Length;
                                     lastWaterfallRange = desiredRange;
                                     pendingWaterfallRange = null;
@@ -823,7 +900,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                                 if (lastWaterfallOverlay is null
                                     || !lastWaterfallOverlay.AsSpan().SequenceEqual(overlayFrame))
                                 {
-                                    port.Write(overlayFrame, 0, overlayFrame.Length);
+                                    WriteDisplay(port, overlayFrame);
                                     spectrumBytesSent += overlayFrame.Length;
                                     lastWaterfallOverlay = overlayFrame;
                                 }
@@ -839,7 +916,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                                     var disabledOverlay = FpgaWaterfallProtocol.CreateOverlayFrame(0, 0, 0, 0, 0);
                                     if (!lastWaterfallOverlay.AsSpan().SequenceEqual(disabledOverlay))
                                     {
-                                        port.Write(disabledOverlay, 0, disabledOverlay.Length);
+                                        WriteDisplay(port, disabledOverlay);
                                         spectrumBytesSent += disabledOverlay.Length;
                                         lastWaterfallOverlay = disabledOverlay;
                                     }
@@ -851,7 +928,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                             var disabledOverlay = FpgaWaterfallProtocol.CreateOverlayFrame(0, 0, 0, 0, 0);
                             if (!lastWaterfallOverlay.AsSpan().SequenceEqual(disabledOverlay))
                             {
-                                port.Write(disabledOverlay, 0, disabledOverlay.Length);
+                                WriteDisplay(port, disabledOverlay);
                                 spectrumBytesSent += disabledOverlay.Length;
                                 lastWaterfallOverlay = disabledOverlay;
                             }
@@ -882,7 +959,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                                 if (noNewWaterfallFrame)
                                 {
                                     var clearFrame = FpgaWaterfallProtocol.CreateClearFrame();
-                                    port.Write(clearFrame, 0, clearFrame.Length);
+                                    WriteDisplay(port, clearFrame);
                                     spectrumBytesSent += clearFrame.Length;
                                     waterfallLossCleared = true;
                                 }
@@ -912,7 +989,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                             if (modeChangeIsCurrent)
                             {
                                 var modeFrame = FpgaWaterfallProtocol.CreateDisplayModeFrame(effectivePanelMode);
-                                port.Write(modeFrame, 0, modeFrame.Length);
+                                WriteDisplay(port, modeFrame);
                                 spectrumBytesSent += modeFrame.Length;
                                 lastDisplayModeSent = effectivePanelMode;
                             }
@@ -938,7 +1015,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                                     txWaterfall.NextLine(waterfallSamples);
                                     var packet = FpgaWaterfallProtocol.CreateLineFrame(
                                         waterfallSequence++, waterfallRangeId, waterfallSamples);
-                                    port.Write(packet, 0, packet.Length);
+                                    WriteDisplay(port, packet);
                                     spectrumBytesSent += packet.Length;
                                     lastWaterfallSentTimestamp = Stopwatch.GetTimestamp();
                                 }
@@ -1029,7 +1106,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                             {
                                 foreach (var frame in FpgaSpectrumProtocol.CreateConfigurationFrames(activeSpectrumConfiguration))
                                 {
-                                    port.Write(frame, 0, frame.Length);
+                                    WriteDisplay(port, frame);
                                     spectrumBytesSent += frame.Length;
                                 }
                                 Trace.TraceInformation(
@@ -1042,7 +1119,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                         if (!activeSpectrumConfiguration.Enabled && lastSpectrumEnabledSent != false)
                         {
                             var frame = FpgaSpectrumProtocol.CreateAsciiFrame(0x0A, new byte[] { 0 });
-                            port.Write(frame, 0, frame.Length);
+                            WriteDisplay(port, frame);
                             spectrumBytesSent += frame.Length;
                             Trace.TraceInformation("FPGA spectrum visibility disabled.");
                         }
@@ -1098,7 +1175,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                                             activeSpectrumConfiguration.RangeLowHz, activeSpectrumConfiguration.RangeHighHz);
                                         var packet = FpgaSpectrumProtocol.CreateSpectrumPacket(amplitudes, spectrumSequence);
                                         spectrumFramesGenerated++;
-                                        port.Write(packet, 0, packet.Length);
+                                        WriteDisplay(port, packet);
                                         spectrumFramesSent++;
                                         spectrumBytesSent += packet.Length;
                                         spectrumSequence++;
@@ -1158,7 +1235,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                                 waterfallLevels, waterfallSamples, lineToSend.IntensitySnapshot);
                             var packet = FpgaWaterfallProtocol.CreateLineFrame(
                                 waterfallSequence, waterfallLineRangeId, waterfallSamples);
-                            port.Write(packet, 0, packet.Length);
+                            WriteDisplay(port, packet);
                             spectrumBytesSent += packet.Length;
                             waterfallSequence++;
                             lastWaterfallSentTimestamp = Stopwatch.GetTimestamp();
@@ -1168,6 +1245,10 @@ internal sealed class CallsignSerialConnection : IDisposable
                         }
                     }
                 }
+                catch (DisplayStateChangedException)
+                {
+                    continue;
+                }
                 catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
                     or InvalidOperationException or InvalidDataException or SecurityException or TimeoutException
                     or ArgumentException)
@@ -1175,6 +1256,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                     error = $"Błąd portu wyświetlacza: {exception.Message}";
                     port?.Dispose();
                     port = null;
+                    suspendedDisplayCleared = false;
                     SetConnectionState(ref isConnected, false);
                     lastSent = null;
                     lastSentFrequencyText = null;
@@ -1216,6 +1298,8 @@ internal sealed class CallsignSerialConnection : IDisposable
         isConnected = value;
         ConnectionStateChanged?.Invoke(value);
     }
+
+    private sealed class DisplayStateChangedException : Exception { }
 
     public void Dispose()
     {
