@@ -102,6 +102,7 @@ internal sealed class EncoderOsdService : IDisposable
     private long _panoramaRxStartedTimestamp;
     private EncoderOsdWindow? _window;
     private EncoderOsdWindow? _smallWindow;
+    private EncoderOsdWindow? _tunerAlertWindow;
     private HamBandPanoramaWindow? _panoramaWindow;
     private BandSelectionOsdWindow? _bandSelectionWindow;
     private SsbDetectionsOsdWindow? _ssbDetectionsWindow;
@@ -186,6 +187,7 @@ internal sealed class EncoderOsdService : IDisposable
         UpdateSsbDetectionConfiguration();
         UpdateSsbRecordingRadioState();
         ApplySsbAcquisitionSnapshot(_ssbAcquisition.GetStats());
+        UpdateTunerOffOsd();
     }
 
     private long _lastSequence;
@@ -841,6 +843,28 @@ internal sealed class EncoderOsdService : IDisposable
         _idleTimer.Start();
     }
 
+    private void UpdateTunerOffOsd()
+    {
+        if (!_model.ShowTunerOffOsdAlert)
+        {
+            _tunerAlertWindow?.Hide();
+            return;
+        }
+        if (_tunerAlertWindow?.IsVisible == true)
+            return;
+
+        try
+        {
+            _tunerAlertWindow ??= new EncoderOsdWindow();
+            _tunerAlertWindow.SetTunerOffAlert();
+            _tunerAlertWindow.ShowPrepared();
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
+        {
+            Trace.TraceError($"Unable to show tuner-off OSD: {exception}");
+        }
+    }
+
     private void OnPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (!Dispatcher.UIThread.CheckAccess())
@@ -850,6 +874,8 @@ internal sealed class EncoderOsdService : IDisposable
         }
         if (_disposed)
             return;
+        if (e.PropertyName == nameof(MainViewModel.ShowTunerOffOsdAlert))
+            UpdateTunerOffOsd();
         if (e.PropertyName is nameof(MainViewModel.MainFrequencyHz) or nameof(MainViewModel.SubFrequencyHz)
             or nameof(MainViewModel.TransmitVfo) or nameof(MainViewModel.IsSplitActive)
             or nameof(MainViewModel.IsConnected))
@@ -864,6 +890,7 @@ internal sealed class EncoderOsdService : IDisposable
             if (_ssbAcquisitionWindow?.IsVisible == true)
                 SyncSsbAcquisitionWindowGeometry();
         }
+
         if (e.PropertyName == nameof(MainViewModel.BandPanoramaWaterfallSpeed))
         {
             if (!_model.SdrConnectEnabled)
@@ -890,6 +917,13 @@ internal sealed class EncoderOsdService : IDisposable
         {
             _rx2.SetAudioSettings(_model.SdrConnectRx2AudioDeviceId,
                 _model.SdrConnectRx2VolumePercent / 100d);
+        }
+        if (e.PropertyName is nameof(MainViewModel.SdrConnectHfAntenna)
+            or nameof(MainViewModel.SdrConnectSixMeterAntenna)
+            or nameof(MainViewModel.SdrConnectVhfUhfAntenna))
+        {
+            SyncSdrConnectFrequency();
+            OnSdrConnectStateChanged();
         }
         if (e.PropertyName is nameof(MainViewModel.HamBandPanoramaEnabled)
             or nameof(MainViewModel.IsConnected)
@@ -1432,7 +1466,11 @@ internal sealed class EncoderOsdService : IDisposable
             Trace.TraceWarning($"SDRconnect VFO modulation cannot match unsupported FTX-1 MAIN mode '{mainMode}'.");
         }
         if (_model.GetReceiveFrequencyHz() is not long frequencyHz)
+        {
+            _sdrConnect.SetAntennaPreset("");
             return;
+        }
+        _sdrConnect.SetAntennaPreset(_model.GetSdrConnectAntenna(frequencyHz));
         var configuration = _sdrConnectTuningWindow.Update(frequencyHz, _model.SdrViewWidthHz);
         if (_sdrConnectRequestedCenter != configuration.CenterFrequencyHz
             || _sdrConnectRequestedRate != configuration.SampleRateHz)
@@ -1800,6 +1838,7 @@ internal sealed class EncoderOsdService : IDisposable
         {
             if (_disposed)
                 return;
+            _model.UpdateSdrConnectAntennas(_sdrConnect.ValidAntennas);
             UpdateRx2SourceState();
             var english = LanguageService.IsEnglish;
             var status = _sdrConnect.StartingProcess
@@ -1862,6 +1901,10 @@ internal sealed class EncoderOsdService : IDisposable
                 + (english ? " • IQ buffer/IQ-to-FFT/UI delay: " : " • opóźnienie bufora IQ/IQ-FFT/UI: ")
                 + $"{_sdrConnect.IqBufferLagMilliseconds:F1}/{_sdrConnect.IqToFftMilliseconds:F1}/{_rfDispatcherDelayMs:F1} ms";
             _model.SdrConnectStatus += rx2Diagnostic;
+            if (!string.IsNullOrEmpty(_sdrConnect.AntennaError))
+                _model.SdrConnectStatus += english
+                    ? $" • SDRconnect antenna '{_sdrConnect.AntennaError}' is unavailable"
+                    : $" • Antena SDRconnect „{_sdrConnect.AntennaError}” jest niedostępna";
             SdrStatusChanged?.Invoke();
         });
     }
@@ -2753,9 +2796,11 @@ internal sealed class EncoderOsdService : IDisposable
         _panoramaWindow = null;
         _window?.Close();
         _smallWindow?.Close();
+        _tunerAlertWindow?.Close();
         _pinWindow?.Close();
         _window = null;
         _smallWindow = null;
+        _tunerAlertWindow = null;
         _audio.Dispose();
         _sdr.Dispose();
         _sdrConnect.Dispose();

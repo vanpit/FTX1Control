@@ -310,6 +310,54 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private int? _sdrConnectAudioVolumePercent;
 
+    private const string NoSdrConnectAntennaPreset = "—";
+    private string _sdrConnectHfAntenna = NoSdrConnectAntennaPreset;
+    private string _sdrConnectSixMeterAntenna = NoSdrConnectAntennaPreset;
+    private string _sdrConnectVhfUhfAntenna = NoSdrConnectAntennaPreset;
+
+    [ObservableProperty]
+    private string[] _sdrConnectAntennaOptions = [NoSdrConnectAntennaPreset, "A", "B", "C"];
+
+    public string SdrConnectHfAntenna
+    {
+        get => _sdrConnectHfAntenna;
+        set { if (value is not null && SetProperty(ref _sdrConnectHfAntenna, value)) SaveSdrSpectrumSettings(); }
+    }
+
+    public string SdrConnectSixMeterAntenna
+    {
+        get => _sdrConnectSixMeterAntenna;
+        set { if (value is not null && SetProperty(ref _sdrConnectSixMeterAntenna, value)) SaveSdrSpectrumSettings(); }
+    }
+
+    public string SdrConnectVhfUhfAntenna
+    {
+        get => _sdrConnectVhfUhfAntenna;
+        set { if (value is not null && SetProperty(ref _sdrConnectVhfUhfAntenna, value)) SaveSdrSpectrumSettings(); }
+    }
+
+    internal void UpdateSdrConnectAntennas(string[] antennas)
+    {
+        var available = antennas.Length == 0 ? new[] { "A", "B", "C" } : antennas;
+        var options = new[] { NoSdrConnectAntennaPreset }.Concat(available)
+            .Concat(new[] { SdrConnectHfAntenna, SdrConnectSixMeterAntenna, SdrConnectVhfUhfAntenna })
+            .Distinct(StringComparer.Ordinal).ToArray();
+        if (!SdrConnectAntennaOptions.SequenceEqual(options))
+        {
+            SdrConnectAntennaOptions = options;
+            OnPropertyChanged(nameof(SdrConnectHfAntenna));
+            OnPropertyChanged(nameof(SdrConnectSixMeterAntenna));
+            OnPropertyChanged(nameof(SdrConnectVhfUhfAntenna));
+        }
+    }
+
+    internal string GetSdrConnectAntenna(long frequencyHz)
+    {
+        var preset = frequencyHz < 50_000_000 ? SdrConnectHfAntenna
+            : frequencyHz < 54_000_000 ? SdrConnectSixMeterAntenna : SdrConnectVhfUhfAntenna;
+        return preset == NoSdrConnectAntennaPreset ? "" : preset;
+    }
+
     public bool SdrConnectAudioMuteAvailable => SdrConnectAudioMuted.HasValue;
     public bool SdrConnectAudioVolumeAvailable => SdrConnectAudioVolumePercent.HasValue;
     public double SdrConnectAudioVolumeSlider
@@ -1064,6 +1112,12 @@ public partial class MainViewModel : ViewModelBase
     private double _subVolumeBeforeMute;
     private readonly Dictionary<int, int> _rfPowerLimits = new();
     private int? _rfPowerWatts;
+    private bool _spa1Detected;
+    private bool? _tunerEnabled;
+    private int? _tunerAntenna;
+    private readonly int?[] _tunerTypes = new int?[2];
+    private bool _tunerInitialReadRequested;
+    private bool _tunerInitializationCompleted;
     private CancellationTokenSource? _rfPowerChangeCancellation;
     private TaskCompletionSource<int>? _rfPowerReadCompletion;
     private (int Vfo, int Band, bool IsAm)? _rfPowerContext;
@@ -1770,6 +1824,10 @@ public partial class MainViewModel : ViewModelBase
     public bool IsSubPowerWarning => IsRfPowerWarning && TransmitVfo == 1 && _dismissedPowerWarning is null;
     public bool IsSubStartupWarning => IsConnected && TransmitVfo == 1 && _startupSubWarningPending;
     public AlertSettingsViewModel AlertSettings { get; }
+    public bool IsTunerOffAlert => IsConnected && _spa1Detected && _tunerEnabled == false
+        && _tunerAntenna is int antenna && _tunerTypes[antenna] is 0 or 1;
+    public bool ShowTunerOffTrxAlert => IsTunerOffAlert && AlertSettings.TunerOff.Trx;
+    public bool ShowTunerOffOsdAlert => IsTunerOffAlert && AlertSettings.TunerOff.Osd;
     public bool ShowMainNoiseWarning => AlertSettings.Noise.Trx && IsMainNoiseWarning;
     public bool ShowSubNoiseWarning => AlertSettings.Noise.Trx && IsSubNoiseWarning;
     public bool IsMainVfoWarning => ShowMainNoiseWarning || (AlertSettings.Power.Trx && IsMainPowerWarning);
@@ -2253,6 +2311,13 @@ public partial class MainViewModel : ViewModelBase
             SavedSdrConnectAudioVolumePercent = _sdrSpectrumSettings.SdrConnect.AudioVolumePercent;
             _sdrConnectRx2AudioDeviceId = _sdrSpectrumSettings.SdrConnect.Rx2AudioDeviceId;
             _sdrConnectRx2VolumePercent = _sdrSpectrumSettings.SdrConnect.Rx2VolumePercent;
+            _sdrConnectHfAntenna = string.IsNullOrEmpty(_sdrSpectrumSettings.SdrConnect.HfAntenna)
+                ? NoSdrConnectAntennaPreset : _sdrSpectrumSettings.SdrConnect.HfAntenna;
+            _sdrConnectSixMeterAntenna = string.IsNullOrEmpty(_sdrSpectrumSettings.SdrConnect.SixMeterAntenna)
+                ? NoSdrConnectAntennaPreset : _sdrSpectrumSettings.SdrConnect.SixMeterAntenna;
+            _sdrConnectVhfUhfAntenna = string.IsNullOrEmpty(_sdrSpectrumSettings.SdrConnect.VhfUhfAntenna)
+                ? NoSdrConnectAntennaPreset : _sdrSpectrumSettings.SdrConnect.VhfUhfAntenna;
+            UpdateSdrConnectAntennas([]);
             RefreshSdrConnectRx2AudioOutputs();
             _sdrConnectAutoCalibration = _sdrSpectrumSettings.SdrConnectWaterfall.Automatic;
             _sdrConnectBrightnessDb = _sdrSpectrumSettings.SdrConnectWaterfall.BrightnessDb;
@@ -3363,7 +3428,10 @@ public partial class MainViewModel : ViewModelBase
                 Rx2AudioDeviceId: SdrConnectRx2AudioDeviceId,
                 Rx2VolumePercent: SdrConnectRx2VolumePercent,
                 AudioMuted: SavedSdrConnectAudioMuted,
-                AudioVolumePercent: SavedSdrConnectAudioVolumePercent),
+                AudioVolumePercent: SavedSdrConnectAudioVolumePercent,
+                HfAntenna: SdrConnectHfAntenna == NoSdrConnectAntennaPreset ? "" : SdrConnectHfAntenna,
+                SixMeterAntenna: SdrConnectSixMeterAntenna == NoSdrConnectAntennaPreset ? "" : SdrConnectSixMeterAntenna,
+                VhfUhfAntenna: SdrConnectVhfUhfAntenna == NoSdrConnectAntennaPreset ? "" : SdrConnectVhfUhfAntenna),
             SdrConnectWaterfall = new SdrConnectWaterfallSettings(SdrConnectAutoCalibration,
                 SdrConnectBrightnessDb, SdrConnectDynamicRangeDb, SdrConnectGamma,
                 SdrConnectPanoramaWaterfallSpeed, SdrConnectTuningWaterfallSpeed),
@@ -4285,6 +4353,26 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
+    [RelayCommand(CanExecute = nameof(CanPowerOffRadio))]
+    private async Task PowerOffRadioAndWaitAsync()
+    {
+        if (!CanPowerOffRadio)
+            return;
+
+        _radioSession.StopConfirmations();
+        _powerOffRequested = true;
+        if (await BeginDisconnectAsync(userInitiated: true))
+        {
+            _autoConnectSuspended = false;
+            ConnectionStatus = "OCZEKIWANIE NA RADIO";
+            if (AutoConnectRadio)
+            {
+                _autoConnectStarted = true;
+                StartAutomaticConnection();
+            }
+        }
+    }
+
     public event Action? CloseRequested;
 
     private Task<bool> BeginDisconnectAsync(bool userInitiated = false)
@@ -4922,6 +5010,7 @@ public partial class MainViewModel : ViewModelBase
                     SetStatusMessage(string.Join(" ", connectionErrors), isError: hasConnectionErrors);
                     if (_rfPowerReadError is not null)
                         _ = RetryInitialRfPowerAsync(_catOperationsCancellation!);
+                    BeginInitialTunerStateRead();
                     StartConfirmationMonitor();
                     _ = RequestDLevelForCurrentFrequencyAsync();
                     _ = RequestNoiseControlLevelsForCurrentFrequencyAsync();
@@ -5065,6 +5154,48 @@ public partial class MainViewModel : ViewModelBase
             {
                 _cat.Diagnostics.Record("connection.rf_power_retry_failed", reason: exception.Message);
             }
+        }
+    }
+
+    private void BeginInitialTunerStateRead()
+    {
+        if (!IsConnected || !_spa1Detected || _tunerInitialReadRequested || _catOperationsCancellation is not { } connection)
+            return;
+        _tunerInitialReadRequested = true;
+        _ = RequestInitialTunerStateAsync(connection);
+    }
+
+    private async Task RequestInitialTunerStateAsync(CancellationTokenSource connection)
+    {
+        try
+        {
+            await RunCatAsync(_cat.RequestInitialTunerState, connection.Token);
+            if (ReferenceEquals(connection, _catOperationsCancellation))
+                _tunerInitializationCompleted = true;
+        }
+        catch (OperationCanceledException) when (connection.IsCancellationRequested || !IsConnected) { }
+        catch (Exception exception) when (exception is InvalidDataException or IOException or TimeoutException
+            or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            Trace.TraceError($"Unable to read the initial tuner state: {exception}");
+            if (ReferenceEquals(connection, _catOperationsCancellation) && IsConnected)
+                SetStatusError($"Nie udało się odczytać stanu tunera: {exception.Message}");
+        }
+    }
+
+    private async Task RefreshTunerStateAsync(CancellationTokenSource connection)
+    {
+        try
+        {
+            await RunCatAsync(_cat.RequestTunerState, connection.Token);
+        }
+        catch (OperationCanceledException) when (connection.IsCancellationRequested || !IsConnected) { }
+        catch (Exception exception) when (exception is InvalidDataException or IOException or TimeoutException
+            or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            Trace.TraceError($"Unable to refresh the tuner state: {exception}");
+            if (ReferenceEquals(connection, _catOperationsCancellation) && IsConnected)
+                SetStatusError($"Nie udało się odczytać stanu tunera: {exception.Message}");
         }
     }
 
@@ -6670,6 +6801,38 @@ public partial class MainViewModel : ViewModelBase
     {
         try
         {
+            if (message.StartsWith("AC", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!CatSerialConnection.TryParseTunerState(message, out var enabled))
+                    throw new InvalidDataException($"Nieoczekiwana ramka CAT tunera: {message};");
+                _tunerEnabled = enabled;
+                RefreshTunerAlert();
+                return;
+            }
+
+            if (message.StartsWith("EX030701", StringComparison.OrdinalIgnoreCase)
+                || message.StartsWith("EX030702", StringComparison.OrdinalIgnoreCase)
+                || message.StartsWith("EX030704", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!CatSerialConnection.TryParseTunerConfiguration(message, out var item, out var value))
+                    throw new InvalidDataException($"Nieoczekiwana ramka CAT ustawienia tunera: {message};");
+                var contextChanged = item == 4
+                    ? _tunerAntenna is int previousAntenna && previousAntenna != value
+                    : _tunerAntenna == item - 1 && _tunerTypes[item - 1] is int previousType && previousType != value;
+                if (item == 4)
+                    _tunerAntenna = value;
+                else
+                    _tunerTypes[item - 1] = value;
+                if (contextChanged)
+                {
+                    _tunerEnabled = null;
+                    if (_tunerInitializationCompleted && _catOperationsCancellation is { } connection)
+                        _ = RefreshTunerStateAsync(connection);
+                }
+                RefreshTunerAlert();
+                return;
+            }
+
             if (message.StartsWith("CF", StringComparison.OrdinalIgnoreCase))
             {
                 if (!CatSerialConnection.TryParseClarifier(message, out var clarVfo, out var clarKind, out var clarValue))
@@ -7259,6 +7422,7 @@ public partial class MainViewModel : ViewModelBase
         (string Text, FrequencyColor Color, bool Blinking)? alarm = null;
         var candidates = new (bool Active, AlertOptionViewModel Option, string Text, bool High, bool Blinking)[]
         {
+            (IsTunerOffAlert, AlertSettings.TunerOff, "TUNER OFF", AlertSettings.TunerOff.Priority == 1, false),
             (_catDisconnectAlertActive, AlertSettings.CatDisconnect, "CAT Disconnect", AlertSettings.CatDisconnect.Priority == 1, true),
             (_catErrorAlertActive, AlertSettings.CatError, "CAT Error", AlertSettings.CatError.Priority == 1, false),
             (_activeSwrAlarmLevel == SwrAlarmLevel.Red, AlertSettings.Swr, "HI-SWR", true, true),
@@ -7366,6 +7530,14 @@ public partial class MainViewModel : ViewModelBase
 
     private void ClearRadioReadings()
     {
+        _spa1Detected = false;
+        _tunerEnabled = null;
+        _tunerAntenna = null;
+        _tunerTypes[0] = null;
+        _tunerTypes[1] = null;
+        _tunerInitialReadRequested = false;
+        _tunerInitializationCompleted = false;
+        RefreshTunerAlert();
         _rfPowerReadError = null;
         _radioTuningState.ClearConfirmations();
         CancelFrequencyRefresh();
@@ -9705,6 +9877,9 @@ public partial class MainViewModel : ViewModelBase
 
     private void ApplyRfPowerFromRadio(int watts)
     {
+        _spa1Detected = true;
+        BeginInitialTunerStateRead();
+        RefreshTunerAlert();
         _rfPowerVersion++;
         if (_rfPowerReadError is { } powerError)
         {
@@ -11347,6 +11522,7 @@ public partial class MainViewModel : ViewModelBase
         PublishRadioApiStateChanged();
         ToggleConnectionCommand.NotifyCanExecuteChanged();
         PowerOffRadioCommand.NotifyCanExecuteChanged();
+        PowerOffRadioAndWaitCommand.NotifyCanExecuteChanged();
         RefreshOutOfHamBandAlert();
         UpdateCallsignSerial();
     }
@@ -11471,6 +11647,8 @@ public partial class MainViewModel : ViewModelBase
 
         OnPropertyChanged(nameof(IsMainVfoWarning));
         OnPropertyChanged(nameof(IsSubVfoWarning));
+        OnPropertyChanged(nameof(IsMainVfoAlertVisible));
+        OnPropertyChanged(nameof(IsSubVfoAlertVisible));
         OnPropertyChanged(nameof(IsSubStartupWarning));
         OnPropertyChanged(nameof(ShowMainNoiseWarning));
         OnPropertyChanged(nameof(ShowSubNoiseWarning));
@@ -11487,6 +11665,15 @@ public partial class MainViewModel : ViewModelBase
     {
         NotifyVfoWarnings(invalidateEncoder: false);
         OnPropertyChanged(nameof(ShowSwrOsdAlert));
+        RefreshOutOfHamBandAlert();
+        RefreshTunerAlert();
+    }
+
+    private void RefreshTunerAlert()
+    {
+        OnPropertyChanged(nameof(IsTunerOffAlert));
+        OnPropertyChanged(nameof(ShowTunerOffTrxAlert));
+        OnPropertyChanged(nameof(ShowTunerOffOsdAlert));
         RefreshDisplayAlarm();
     }
 
@@ -11548,6 +11735,7 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(CanPowerOffRadio));
         ToggleConnectionCommand.NotifyCanExecuteChanged();
         PowerOffRadioCommand.NotifyCanExecuteChanged();
+        PowerOffRadioAndWaitCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnSelectedComPortChanged(ComPortOption? value) =>

@@ -54,6 +54,23 @@
                                    ShowButtonSpinner="False" AllowSpin="False"
                                    Value="{Binding SdrConnectPort, Mode=TwoWay}" />
                 </Grid>
+                <TextBlock Text="{DynamicResource SdrConnectAntennaSection}" Classes="section-title" />
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectAntennaHf}" VerticalAlignment="Center" />
+                    <ComboBox x:Name="SdrConnectHfAntennaInput" Grid.Column="1" ItemsSource="{Binding SdrConnectAntennaOptions}"
+                              SelectedItem="{Binding SdrConnectHfAntenna, Mode=TwoWay}" />
+                </Grid>
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectAntennaSixMeters}" VerticalAlignment="Center" />
+                    <ComboBox x:Name="SdrConnectSixMeterAntennaInput" Grid.Column="1" ItemsSource="{Binding SdrConnectAntennaOptions}"
+                              SelectedItem="{Binding SdrConnectSixMeterAntenna, Mode=TwoWay}" />
+                </Grid>
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectAntennaVhfUhf}" VerticalAlignment="Center" />
+                    <ComboBox x:Name="SdrConnectVhfUhfAntennaInput" Grid.Column="1" ItemsSource="{Binding SdrConnectAntennaOptions}"
+                              SelectedItem="{Binding SdrConnectVhfUhfAntenna, Mode=TwoWay}" />
+                </Grid>
+                <TextBlock Text="{DynamicResource SdrConnectAntennaHint}" Classes="settings-hint" TextWrapping="Wrap" />
                 <TextBlock Text="{DynamicResource SdrConnectAudioSection}" Classes="section-title" />
                 <CheckBox x:Name="SdrConnectAudioMuteInput" Content="{DynamicResource SdrConnectAudioMute}"
                           IsEnabled="{Binding SdrConnectAudioMuteAvailable}"

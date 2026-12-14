@@ -159,6 +159,14 @@ metric and troubleshooting details.
 
 ## Features
 
+- The system tray menu provides “Power off FTX-1”: the application stays open
+  and waits for reconnection. Automatic retries follow the auto-connect setting.
+- The “TUNER OFF” alert for a confirmed SPA-1 initially reads `AC;` and antenna
+  settings `EX030701/02/04`, then uses Auto Information without polling. Tuning and
+  ATAS states are not treated as tuner OFF. An antenna or tuner-type change
+  triggers one `AC;` read rather than reusing the previous context. LCD, TRX and OSD channels and LCD
+  priority are configurable; all channels and high priority are enabled by default.
+
 - Connect to the radio over a detected Silicon Labs serial port, with selectable
   baud rate and a live CAT status log. File logging is optional; a new log file
   is created only when the first CAT frame is recorded, when write permissions
@@ -415,6 +423,11 @@ is read from SDRconnect; settings selected in FTX1Control are saved and restored
 when the receiver starts or reconnects. Changes may affect other
 SDRconnect clients and do not control RX2 audio. The volume slider maps 0–100%
 to SDRconnect values 0–50, in 2% increments.
+Separate antenna presets can be selected for HF below 50 MHz, 6 m (50–54 MHz),
+and VHF/UHF from 54 MHz, using the receive frequency. Antennas are read from
+SDRconnect when available; otherwise A, B and C are offered. The default “—”
+leaves the antenna unchanged. Unavailable saved selections are retained and
+reported rather than silently replaced.
 The SDRconnect VFO frequency and USB/LSB demodulator follow FTX-1 MAIN,
 independently of the receiving VFO used for the spectrum center. Other MAIN
 modulation modes are not mapped to SDRconnect and are reported in the trace log.

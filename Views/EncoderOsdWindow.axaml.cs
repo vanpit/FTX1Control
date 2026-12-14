@@ -321,6 +321,14 @@ internal sealed partial class EncoderOsdWindow : Window
         return handle.Handle;
     }
 
+    internal void SetTunerOffAlert()
+    {
+        SetContent(new EncoderOsdContent("TUNER", new EncoderOsdValue("OFF", string.Empty,
+            EncoderOsdValueKind.Level), 0), resizeToContent: true);
+        FunctionName.Foreground = Brushes.OrangeRed;
+        ValueText.Foreground = Brushes.OrangeRed;
+    }
+
     internal void SetContent(EncoderOsdContent content, bool resizeToContent)
     {
         if (TransmitContent.IsVisible)
@@ -329,6 +337,7 @@ internal sealed partial class EncoderOsdWindow : Window
                 SetTransmitOverride(content.FunctionName, content.Value.Text, content.Value.Unit);
             return;
         }
+
         if (content.IsTuning)
         {
             SetTuningContent(content);

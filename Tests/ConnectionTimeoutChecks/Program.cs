@@ -55,6 +55,94 @@ if (args.Contains("--test-watchdog-self-check"))
     throw new InvalidOperationException("The watchdog did not stop the blocked test.");
 }
 
+if (args.Contains("--tray-power-off-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    foreach (var autoConnect in new[] { false, true })
+    {
+        var model = CreateIsolatedModel();
+        try
+        {
+            model.AutoConnectRadio = autoConnect;
+            model.CloseAfterPowerOff = true;
+            var closeRequests = 0;
+            model.CloseRequested += () => closeRequests++;
+            Assert(!model.PowerOffRadioAndWaitCommand.CanExecute(null), "Disconnected power-off was enabled.");
+            model.IsConnected = true;
+            Assert(model.PowerOffRadioAndWaitCommand.CanExecute(null), "Connected power-off was disabled.");
+            model.IsConnecting = true;
+            Assert(!model.PowerOffRadioAndWaitCommand.CanExecute(null), "Power-off was enabled during a transition.");
+            model.IsConnecting = false;
+            var completion = new TaskCompletionSource<bool>();
+            typeof(MainViewModel).GetField("_disconnectTask", PrivateInstance)!.SetValue(model, completion.Task);
+            var operation = model.PowerOffRadioAndWaitCommand.ExecuteAsync(null);
+            model.IsConnected = false;
+            completion.SetResult(true);
+            await operation;
+            Assert(closeRequests == 0 && model.ConnectionStatus == LanguageService.TranslateStatus("OCZEKIWANIE NA RADIO"),
+                "Tray power-off did not remain open in the waiting state.");
+            Assert(!(bool)typeof(MainViewModel).GetField("_autoConnectSuspended", PrivateInstance)!.GetValue(model)!,
+                "Tray power-off left reconnection suspended.");
+            Assert(!autoConnect || (bool)typeof(MainViewModel).GetField("_autoConnectStarted", PrivateInstance)!.GetValue(model)!,
+                "Tray power-off did not resume automatic connection.");
+        }
+        finally { model.Dispose(); }
+    }
+
+    var failedModel = CreateIsolatedModel();
+    try
+    {
+        failedModel.IsConnected = true;
+        var closeRequests = 0;
+        failedModel.CloseRequested += () => closeRequests++;
+        var completion = new TaskCompletionSource<bool>();
+        typeof(MainViewModel).GetField("_disconnectTask", PrivateInstance)!.SetValue(failedModel, completion.Task);
+        var operation = failedModel.PowerOffRadioAndWaitCommand.ExecuteAsync(null);
+        failedModel.IsConnected = false;
+        completion.SetResult(false);
+        await operation;
+        Assert(closeRequests == 0
+            && (bool)typeof(MainViewModel).GetField("_autoConnectSuspended", PrivateInstance)!.GetValue(failedModel)!,
+            "A failed power-off closed the application or restarted automatic connection.");
+    }
+    finally { failedModel.Dispose(); }
+
+    Console.WriteLine("Tray power-off waiting checks passed.");
+    return;
+}
+
+if (args.Contains("--tuner-alert-osd-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The tuner alert OSD check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    using var service = new EncoderOsdService(model);
+    try
+    {
+        model.IsConnected = true;
+        var type = typeof(MainViewModel);
+        type.GetField("_spa1Detected", PrivateInstance)!.SetValue(model, true);
+        var apply = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
+        apply.Invoke(model, new object[] { "EX0307040" });
+        apply.Invoke(model, new object[] { "EX0307010" });
+        apply.Invoke(model, new object[] { "AC100" });
+        Dispatcher.UIThread.RunJobs();
+        var alert = (Window)typeof(EncoderOsdService).GetField("_tunerAlertWindow", PrivateInstance)!.GetValue(service)!;
+        Assert(alert.IsVisible && alert.FindControl<TextBlock>("FunctionName")!.Text == "TUNER"
+            && alert.FindControl<TextBlock>("ValueText")!.Text == "OFF",
+            "The tuner-off OSD was not displayed.");
+        model.AlertSettings.TunerOff.Osd = false;
+        Assert(!alert.IsVisible, "Disabling the tuner OSD did not hide it.");
+        model.AlertSettings.TunerOff.Osd = true;
+        Assert(alert.IsVisible, "Re-enabling the tuner OSD did not restore it.");
+        apply.Invoke(model, new object[] { "AC101" });
+        Assert(!alert.IsVisible, "Tuner ON did not hide the OSD.");
+    }
+    finally { service.Dispose(); model.Dispose(); }
+    Console.WriteLine("Tuner alert OSD checks passed.");
+    return;
+}
+
 if (args.Contains("--encoder-osd-dual-frame-only"))
 {
     Assert(OperatingSystem.IsWindows(), "The dual-frame OSD check requires Windows.");
@@ -265,17 +353,38 @@ if (args.Contains("--sdr-vfo-sync-checks"))
         var source = serviceType.GetField("_sdrConnect", PrivateInstance)!.GetValue(service)!;
         var requestedVfo = typeof(SdrConnectSpectrumSource).GetField("_requestedVfoHz", PrivateInstance)!;
         var requestedDemodulator = typeof(SdrConnectSpectrumSource).GetField("_requestedDemodulator", PrivateInstance)!;
+        var requestedAntenna = typeof(SdrConnectSpectrumSource).GetField("_requestedAntenna", PrivateInstance)!;
         var sync = serviceType.GetMethod("SyncSdrConnectFrequency", PrivateInstance)!;
+        model.SdrConnectHfAntenna = "A";
+        model.SdrConnectSixMeterAntenna = "B";
+        model.SdrConnectVhfUhfAntenna = "C";
         sync.Invoke(service, null);
         Assert((long)requestedVfo.GetValue(source)! == 7_100_000,
             "SDRconnect VFO did not follow FTX-1 MAIN when the receive VFO was SUB in SPLIT.");
         Assert((string?)requestedDemodulator.GetValue(source) == "LSB",
             "SDRconnect demodulator did not follow FTX-1 MAIN mode instead of SUB mode.");
+        Assert((string?)requestedAntenna.GetValue(source) == "A", "HF antenna preset was not selected.");
+
+        foreach (var (frequency, expected) in new[]
+        {
+            (49_999_999L, "A"), (50_000_000L, "B"),
+            (53_999_999L, "B"), (54_000_000L, "C")
+        })
+            Assert(model.GetSdrConnectAntenna(frequency) == expected, "Antenna band boundary was incorrect.");
+        var antennaStore = (SdrSpectrumSettingsStore)typeof(MainViewModel)
+            .GetField("_sdrSpectrumSettingsStore", PrivateInstance)!.GetValue(model)!;
+        var savedAntennas = antennaStore.Load().SdrConnect;
+        Assert(savedAntennas.HfAntenna == "A" && savedAntennas.SixMeterAntenna == "B"
+            && savedAntennas.VhfUhfAntenna == "C", "Antenna presets were not saved.");
 
         typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, 21_300_000);
         sync.Invoke(service, null);
         Assert((long)requestedVfo.GetValue(source)! == 7_100_000,
             "Changing the receive band moved SDRconnect VFO away from FTX-1 MAIN.");
+        typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, 50_200_000);
+        sync.Invoke(service, null);
+        Assert((string?)requestedAntenna.GetValue(source) == "B",
+            "Antenna preset did not follow the receive VFO in SPLIT.");
 
         typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 3_700_000);
         typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
@@ -616,6 +725,23 @@ if (args.Contains("--sdrconnect-ui-fft-only"))
     var window = new Window { Content = view, Width = 900, Height = 700 };
     window.Show();
     Dispatcher.UIThread.RunJobs();
+    var hfAntenna = view.FindControl<ComboBox>("SdrConnectHfAntennaInput")!;
+    var sixAntenna = view.FindControl<ComboBox>("SdrConnectSixMeterAntennaInput")!;
+    var vhfAntenna = view.FindControl<ComboBox>("SdrConnectVhfUhfAntennaInput")!;
+    Assert(model.SdrConnectAntennaOptions.SequenceEqual(new[] { "—", "A", "B", "C" })
+        && (string?)hfAntenna.SelectedItem == "—", "Antenna fallback or default was incorrect.");
+    hfAntenna.SelectedItem = "A";
+    sixAntenna.SelectedItem = "B";
+    vhfAntenna.SelectedItem = "C";
+    Dispatcher.UIThread.RunJobs();
+    model.UpdateSdrConnectAntennas(["Port 1", "Port 2"]);
+    Dispatcher.UIThread.RunJobs();
+    Assert(model.SdrConnectHfAntenna == "A" && (string?)hfAntenna.SelectedItem == "A"
+        && model.SdrConnectAntennaOptions.Contains("Port 1"),
+        "Reading antenna options lost an unavailable saved selection.");
+    sixAntenna.SelectedItem = "Port 2";
+    Dispatcher.UIThread.RunJobs();
+    Assert(model.SdrConnectSixMeterAntenna == "Port 2", "Reported antenna could not be selected.");
     var sdrMute = view.FindControl<CheckBox>("SdrConnectAudioMuteInput")!;
     var sdrVolume = view.FindControl<Slider>("SdrConnectAudioVolumeInput")!;
     Assert(!sdrMute.IsEnabled && !sdrVolume.IsEnabled,
@@ -15655,8 +15781,59 @@ if (args.Contains("--alert-settings-only"))
             && settings.OutOfHamBand.Lcd && settings.OutOfHamBand.Trx && !settings.OutOfHamBand.Osd
             && !settings.OutOfHamBand.PrioritySupported
             && settings.CatDisconnect.Priority == 1
-            && settings.Options.Skip(1).All(option => option.Priority == 0),
+            && settings.TunerOff.Lcd && settings.TunerOff.Trx && settings.TunerOff.Osd
+            && settings.TunerOff.Priority == 1
+            && settings.Options.Where(option => option != settings.TunerOff && option != settings.CatDisconnect)
+                .All(option => option.Priority == 0),
             "Alert presentation defaults are incorrect.");
+
+        model.IsConnected = true;
+        var applyAi = type.GetMethod("ApplyAutoInformation", PrivateInstance)!;
+        var receiveAi = type.GetMethod("OnAutoInformationReceived", PrivateInstance)!;
+        applyAi.Invoke(model, new object[] { "AC100" });
+        Assert(!model.IsTunerOffAlert, "A radio without confirmed SPA-1 raised the tuner alert.");
+        type.GetField("_spa1Detected", PrivateInstance)!.SetValue(model, true);
+        applyAi.Invoke(model, new object[] { "EX0307040" });
+        Assert(!model.IsTunerOffAlert, "An unknown antenna tuner type raised an alert.");
+        applyAi.Invoke(model, new object[] { "EX0307010" });
+        applyAi.Invoke(model, new object[] { "EX0307022" });
+        receiveAi.Invoke(model, new object[] { "AC100" });
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.IsTunerOffAlert && model.ShowTunerOffTrxAlert && model.ShowTunerOffOsdAlert
+            && window.FindControl<TextBlock>("TunerOffAlertLabel")!.IsVisible
+            && (string?)text.GetValue(serial) == "TUNER OFF",
+            "Confirmed tuner OFF did not reach all alert channels.");
+        catDisconnect.SetValue(model, true);
+        refresh.Invoke(model, null);
+        Assert((string?)text.GetValue(serial) == "TUNER OFF", "Tuner OFF did not have the highest default priority.");
+        settings.TunerOff.Lcd = false;
+        settings.TunerOff.Trx = false;
+        settings.TunerOff.Osd = false;
+        Assert((string?)text.GetValue(serial) == "CAT Disconnect" && !model.ShowTunerOffTrxAlert
+            && !window.FindControl<TextBlock>("TunerOffAlertLabel")!.IsVisible
+            && !model.ShowTunerOffOsdAlert && model.IsTunerOffAlert,
+            "Disabling tuner alert channels changed the underlying condition.");
+        settings.TunerOff.Lcd = true;
+        settings.TunerOff.Trx = true;
+        settings.TunerOff.Osd = true;
+        catDisconnect.SetValue(model, false);
+        applyAi.Invoke(model, new object[] { "EX0307041" });
+        Assert(!model.IsTunerOffAlert, "The external tuner was mistaken for the SPA-1 tuner.");
+        applyAi.Invoke(model, new object[] { "EX0307040" });
+        Assert(!model.IsTunerOffAlert, "A stale tuner state was reused after switching antennas.");
+        applyAi.Invoke(model, new object[] { "AC100" });
+        Assert(model.IsTunerOffAlert, "A fresh internal tuner OFF state did not restore the alert.");
+        applyAi.Invoke(model, new object[] { "AC103" });
+        Assert(!model.IsTunerOffAlert, "Tuning was reported as tuner OFF.");
+        applyAi.Invoke(model, new object[] { "AC101" });
+        Assert(!model.IsTunerOffAlert, "Tuner ON did not clear the alert.");
+        applyAi.Invoke(model, new object[] { "AC120" });
+        Assert(!model.IsTunerOffAlert, "ATAS stop was mistaken for SPA-1 tuner OFF.");
+        applyAi.Invoke(model, new object[] { "AC100" });
+        type.GetMethod("ClearRadioReadings", PrivateInstance)!.Invoke(model, null);
+        model.IsConnected = false;
+        Assert(!model.IsTunerOffAlert && !model.ShowTunerOffTrxAlert && !model.ShowTunerOffOsdAlert,
+            "Disconnect retained the tuner alert.");
 
         catError.SetValue(model, true);
         refresh.Invoke(model, null);
@@ -15696,15 +15873,17 @@ if (args.Contains("--alert-settings-only"))
         model.IsConnected = true;
         type.GetMethod("UpdateMode", PrivateInstance)!.Invoke(model, new object[] { 0, 'C', "DATA-U" });
         model.NoiseBlankerLevel = 1;
-        Assert(model.ShowMainNoiseWarning && (string?)text.GetValue(serial) == " Digi NB DNR",
+        var mainOverlay = window.FindControl<Grid>("MainNoiseWarning")!;
+        Assert(model.ShowMainNoiseWarning && mainOverlay.IsVisible && (string?)text.GetValue(serial) == " Digi NB DNR",
             "DATA-U noise alert was not presented.");
         settings.Noise.Trx = false;
-        Assert(!model.ShowMainNoiseWarning && (string?)text.GetValue(serial) == " Digi NB DNR",
+        Assert(!model.ShowMainNoiseWarning && !mainOverlay.IsVisible && (string?)text.GetValue(serial) == " Digi NB DNR",
             "Disabling the TRX overlay affected the LCD alert.");
         settings.Noise.Trx = true;
-        Assert(model.ShowMainNoiseWarning, "Re-enabling the TRX overlay did not restore the active warning.");
+        Assert(model.ShowMainNoiseWarning && mainOverlay.IsVisible,
+            "Re-enabling the TRX overlay did not restore the active warning.");
         model.DismissNoiseWarningCommand.Execute(null);
-        Assert(!model.ShowMainNoiseWarning && (string?)text.GetValue(serial) == " Digi NB DNR",
+        Assert(!model.ShowMainNoiseWarning && !mainOverlay.IsVisible && (string?)text.GetValue(serial) == " Digi NB DNR",
             "Dismissing the noise overlay cleared its LCD alert.");
         model.NoiseBlankerLevel = 0;
 
@@ -15728,9 +15907,12 @@ if (args.Contains("--alert-settings-only"))
                 + $"sub={model.ShowSubOutOfHamBandWarning}, receive={type.GetMethod("GetConfirmedReceiveFrequencyHz", PrivateInstance)!.Invoke(model, null)}, "
                 + $"lcd={text.GetValue(serial)}, enabled={settings.OutOfHamBand.Lcd}, blink={blinking.GetValue(serial)}).");
         settings.OutOfHamBand.Trx = false;
-        Assert(!model.ShowMainOutOfHamBandWarning && (string?)text.GetValue(serial) == "OUT OF HAM BAND",
+        Assert(!model.ShowMainOutOfHamBandWarning && !mainOverlay.IsVisible
+            && (string?)text.GetValue(serial) == "OUT OF HAM BAND",
             "Disabling the TRX presentation affected the independent LCD alert.");
         settings.OutOfHamBand.Trx = true;
+        Assert(mainOverlay.IsVisible && window.FindControl<TextBlock>("MainOutOfHamBandWarningLabel")!.IsVisible,
+            "Re-enabling the out-of-band TRX alert did not restore its overlay.");
         settings.OutOfHamBand.Lcd = false;
         Assert(model.ShowMainOutOfHamBandWarning && text.GetValue(serial) is null,
             "Disabling the LCD presentation affected the TRX warning.");
@@ -15784,6 +15966,8 @@ if (args.Contains("--alert-settings-only"))
             "Disabling TX OSD changed telemetry.");
         settings.OutOfHamBand.Lcd = false;
         settings.OutOfHamBand.Trx = false;
+        settings.TunerOff.Osd = false;
+        settings.TunerOff.Priority = 0;
         model.IsConnected = false;
         Assert(!model.IsOutOfHamBandAlert && !model.ShowSubOutOfHamBandWarning
             && text.GetValue(serial) is null,
@@ -15792,14 +15976,16 @@ if (args.Contains("--alert-settings-only"))
         try
         {
             Assert(!saved.AlertSettings.Sub.Trx && !saved.AlertSettings.Swr.Lcd && !saved.AlertSettings.Swr.Osd
-                && !saved.AlertSettings.OutOfHamBand.Lcd && !saved.AlertSettings.OutOfHamBand.Trx,
+                && !saved.AlertSettings.OutOfHamBand.Lcd && !saved.AlertSettings.OutOfHamBand.Trx
+                && !saved.AlertSettings.TunerOff.Osd && saved.AlertSettings.TunerOff.Priority == 0,
                 "Independent alert destinations were not persisted.");
             Assert(File.ReadAllText(path).Contains("\"OutOfHamBand\"", StringComparison.Ordinal),
                 "The new alert setting was not written to alerts.json.");
             saved.AlertSettings.RestoreDefaultsCommand.Execute(null);
             Assert(saved.AlertSettings.Sub.Trx && saved.AlertSettings.Swr.Lcd && saved.AlertSettings.Swr.Osd
                 && saved.AlertSettings.OutOfHamBand.Lcd && saved.AlertSettings.OutOfHamBand.Trx
-                && saved.AlertSettings.CatDisconnect.Priority == 1, "Restoring defaults failed.");
+                && saved.AlertSettings.CatDisconnect.Priority == 1 && saved.AlertSettings.TunerOff.Osd
+                && saved.AlertSettings.TunerOff.Priority == 1, "Restoring defaults failed.");
         }
         finally { saved.Dispose(); }
     }

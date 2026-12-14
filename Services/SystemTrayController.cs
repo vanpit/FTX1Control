@@ -102,6 +102,11 @@ internal sealed class SystemTrayController : IDisposable
         _menu.Items.Add(CreateCommand("Pokaż główne okno", _showMainClicked));
         _menu.Items.Add(CreateCommand("Pokaż OSD", _showOsdClicked));
         _menu.Items.Add(CreateCommand("Ustawienia", _settingsClicked));
+        _menu.Items.Add(new NativeMenuItem
+        {
+            Header = LanguageService.TranslateStatus("Wyłącz FTX-1"),
+            Command = _model.PowerOffRadioAndWaitCommand
+        });
         _menu.Items.Add(CreateCommand("Zamknij aplikację", _exitClicked));
 
         _icon = new TrayIcon
@@ -417,7 +422,8 @@ internal sealed class SystemTrayController : IDisposable
         SetCommandHeader(8, "Pokaż główne okno");
         SetCommandHeader(9, "Pokaż OSD");
         SetCommandHeader(10, "Ustawienia");
-        SetCommandHeader(11, "Zakończ");
+        SetCommandHeader(11, "Wyłącz FTX-1");
+        SetCommandHeader(12, "Zakończ");
     }
 
     private void SetCommandHeader(int index, string header)
@@ -511,12 +517,12 @@ internal sealed class SystemTrayController : IDisposable
         _osd.SdrStatusChanged -= OnSdrStatusChanged;
         _sdrFreshnessTimer.Tick -= OnSdrFreshnessTimer;
         _sdrFreshnessTimer.Stop();
-        if (_menu.Items.Count >= 12)
+        if (_menu.Items.Count >= 13)
         {
             if (_menu.Items[8] is NativeMenuItem showMain) showMain.Click -= _showMainClicked;
             if (_menu.Items[9] is NativeMenuItem showOsd) showOsd.Click -= _showOsdClicked;
             if (_menu.Items[10] is NativeMenuItem settingsItem) settingsItem.Click -= _settingsClicked;
-            if (_menu.Items[11] is NativeMenuItem exit) exit.Click -= _exitClicked;
+            if (_menu.Items[12] is NativeMenuItem exit) exit.Click -= _exitClicked;
         }
     }
 

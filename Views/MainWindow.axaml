@@ -683,6 +683,8 @@
                     <Border Width="1" Background="#788D9B" Margin="0,2" />
                     <TextBlock Text="{DynamicResource AmateurBand}" FontSize="13" FontWeight="Bold" Foreground="#D7E1EC" />
                     <TextBlock Text="{Binding TransmitAmateurBand}" FontSize="13" FontWeight="Bold" Foreground="#D7E1EC" />
+                    <TextBlock x:Name="TunerOffAlertLabel" Text="TUNER OFF" IsVisible="{Binding ShowTunerOffTrxAlert}"
+                               FontSize="13" FontWeight="Bold" Foreground="#FF4040" />
                 </StackPanel>
                 <Grid Grid.Row="1" ColumnDefinitions="Auto,*,Auto">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,0">

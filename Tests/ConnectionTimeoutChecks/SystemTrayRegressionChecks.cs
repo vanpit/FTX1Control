@@ -17,6 +17,8 @@ internal static class SystemTrayRegressionChecks
             LanguageService.SetLanguage(1, savePreference: false);
             Assert(LanguageService.TranslateStatus("Zamknij aplikację") == "Exit application",
                 "The English tray exit command was not localized.");
+            Assert(LanguageService.TranslateStatus("Wyłącz FTX-1") == "Power off FTX-1",
+                "The English tray power-off command was not localized.");
         }
         finally
         {

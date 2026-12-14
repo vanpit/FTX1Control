@@ -28,6 +28,46 @@ static byte[][] NonAlertWrites(SerialPort port)
     return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
 }
 
+if (args.Contains("--tuner-ai-only"))
+{
+    using var diagnostics = new CatDiagnosticsService(defaultLogsFolder: TestDiagnosticsRoot.Path);
+    using var cat = new CatSerialConnection(diagnostics);
+    cat.Connect("COM1", 4800);
+    var port = SerialPort.Last;
+    var frames = new ConcurrentQueue<string>();
+    cat.AutoInformationReceived += frames.Enqueue;
+    cat.EnableAutoInformation();
+    port.AfterWrite = frame =>
+    {
+        if (frame == "EX030704;") _ = port.Inject("EX0307040;");
+        if (frame == "EX030701;") _ = port.Inject("EX0307010;");
+        if (frame == "EX030702;") _ = port.Inject("EX0307022;");
+        if (frame == "AC;") _ = port.Inject("AC100;");
+    };
+    await Task.Run(cat.RequestInitialTunerState);
+    await port.Inject("AC101;AC103;AC100;EX0307041;");
+    await WaitFor(() => frames.Count == 8);
+    Assert(frames.SequenceEqual(new[] { "EX0307040", "EX0307010", "EX0307022",
+        "AC100", "AC101", "AC103", "AC100", "EX0307041" }),
+        "Initial tuner reading and AI changes were not delivered in wire order.");
+    Assert(port.Writes.SequenceEqual(new[] { "AI1;", "EX030704;", "EX030701;", "EX030702;", "AC;" }),
+        "Tuner state was polled or initialization did not read the active antenna and tuner types.");
+    Assert(CatSerialConnection.TryParseTunerState("AC100", out var off) && off == false
+        && CatSerialConnection.TryParseTunerState("AC101", out var on) && on == true
+        && CatSerialConnection.TryParseTunerState("AC103", out var tuning) && tuning is null
+        && CatSerialConnection.TryParseTunerState("AC120", out var atas) && atas is null
+        && !CatSerialConnection.TryParseTunerState("AC102", out _)
+        && !CatSerialConnection.TryParseTunerState("AC1000", out _),
+        "Tuner on/off, tuning, ATAS or malformed frames were misinterpreted.");
+    Assert(CatSerialConnection.TryParseTunerConfiguration("EX0307041", out var item, out var value)
+        && item == 4 && value == 1
+        && !CatSerialConnection.TryParseTunerConfiguration("EX0307042", out _, out _)
+        && !CatSerialConnection.TryParseTunerConfiguration("EX0307014", out _, out _),
+        "Invalid tuner configuration was accepted.");
+    Console.WriteLine("Tuner CAT and AI checks passed.");
+    return;
+}
+
 if (args.Contains("--sdrconnect-fpga-hardware"))
 {
     SerialPort.AvailablePorts = new[] { "COM12" };

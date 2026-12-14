@@ -102,6 +102,16 @@ opisuje [docs/SSB-Detector.pl.md](docs/SSB-Detector.pl.md).
 
 ## Funkcje
 
+- Menu ikony w zasobniku zawiera polecenie „Wyłącz FTX-1”: po wyłączeniu
+  radia aplikacja pozostaje uruchomiona i oczekuje na ponowne połączenie.
+  Automatyczne ponawianie zależy od ustawienia automatycznego łączenia.
+- Alert „TUNER OFF” dla potwierdzonego SPA-1 korzysta z początkowego odczytu
+  `AC;` i ustawień anten `EX030701/02/04`, a następnie z ramek Auto
+  Information, bez okresowego odpytywania. Zmiana anteny lub typu tunera
+  wyzwala pojedynczy odczyt `AC;`, aby nie użyć stanu poprzedniego kontekstu.
+  Strojenie i ATAS nie są interpretowane jako wyłączony tuner. Kanały LCD,
+  TRX i OSD oraz priorytet LCD można ustawić niezależnie; domyślnie wszystkie
+  kanały są włączone, a priorytet jest wysoki.
 - Połączenie z radiem przez wykryty port szeregowy Silicon Labs, z możliwością
   wyboru prędkości transmisji i podglądem stanu CAT na żywo. Zapisywanie
   dziennika do pliku jest opcjonalne; nowy plik powstaje dopiero przy zapisie
@@ -349,6 +359,11 @@ połączeniu; wartości wybrane w FTX1Control są zapisywane i przywracane po
 uruchomieniu odbiornika lub ponownym połączeniu. Zmiany mogą dotyczyć innych
 klientów SDRconnect i nie sterują dźwiękiem RX2. Suwak głośności mapuje
 0–100% na wartości SDRconnect 0–50, z krokiem 2%.
+Można wybrać osobne presety anten dla KF poniżej 50 MHz, 6 m (50–54 MHz)
+oraz VHF/UHF od 54 MHz, według częstotliwości odbioru. Lista anten jest
+odczytywana z SDRconnect, a gdy jest niedostępna, dostępne są A, B i C.
+Domyślne „—” nie zmienia anteny. Niedostępny zapisany wybór pozostaje
+zachowany i jest zgłaszany zamiast automatycznie zastępowany.
 Częstotliwość VFO SDRconnect oraz demodulator USB/LSB podążają za FTX-1 MAIN,
 niezależnie od odbiorczego VFO używanego do wyznaczania środka widma. Pozostałe
 tryby MAIN nie mają mapowania do SDRconnect i są zgłaszane w dzienniku Trace.

@@ -106,6 +106,9 @@ internal sealed class SdrSpectrumSettingsStore
     public static bool IsValid(SdrSpectrumSettings settings) =>
         settings.SdrConnect is not null
         && settings.SdrConnect.Rx2AudioDeviceId is not null
+        && settings.SdrConnect.HfAntenna is not null
+        && settings.SdrConnect.SixMeterAntenna is not null
+        && settings.SdrConnect.VhfUhfAntenna is not null
         && settings.SdrConnect.Rx2VolumePercent is >= 0 and <= 100
         && (settings.SdrConnect.AudioVolumePercent is null or (>= 0 and <= 100))
         && settings.SdrConnectWaterfall is not null

@@ -205,6 +205,7 @@ static async Task TestSdrConnectAudioProperties()
         using var source = new SdrConnectSpectrumSource();
         source.InitializeAudioSettings(true, 64);
         source.SetVfoFrequency(7_100_000);
+        source.SetAntennaPreset("B");
         source.Configure(new SdrConnectSettings(Enabled: true, Port: port, AutoStart: false));
 
         async Task<(TcpClient Client, WebSocket Socket)> Accept()
@@ -236,11 +237,11 @@ static async Task TestSdrConnectAudioProperties()
             await socket.SendAsync(Encoding.UTF8.GetBytes(json), WebSocketMessageType.Text, true, timeout.Token);
         }
 
-        async Task ReadRestore(WebSocket socket, string expectedMute, string expectedVolume)
+        async Task ReadRestore(WebSocket socket, string expectedMute, string expectedVolume, string? expectedAntenna = null)
         {
             var received = new Dictionary<string, string>();
             var buffer = new byte[4096];
-            while (received.Count < 2)
+            while (received.Count < (expectedAntenna is null ? 2 : 3))
             {
                 var message = await socket.ReceiveAsync(buffer, timeout.Token);
                 Assert(message.MessageType == WebSocketMessageType.Text && message.EndOfMessage,
@@ -250,11 +251,32 @@ static async Task TestSdrConnectAudioProperties()
                 if (root.GetProperty("event_type").GetString() != "set_property")
                     continue;
                 var property = root.GetProperty("property").GetString();
-                if (property is "audio_mute" or "audio_volume_percent")
+                if (property is "audio_mute" or "audio_volume_percent"
+                    || (property == "active_antenna" && expectedAntenna is not null))
                     received[property] = root.GetProperty("value").GetString()!;
             }
             Assert(received["audio_mute"] == expectedMute && received["audio_volume_percent"] == expectedVolume,
                 "SDRconnect audio settings were not restored with the expected values.");
+            if (expectedAntenna is not null)
+                Assert(received["active_antenna"] == expectedAntenna,
+                    "SDRconnect antenna preset was not restored.");
+        }
+
+        async Task ReadAntenna(WebSocket socket, string expected)
+        {
+            var buffer = new byte[4096];
+            while (true)
+            {
+                var message = await socket.ReceiveAsync(buffer, timeout.Token);
+                using var json = System.Text.Json.JsonDocument.Parse(buffer.AsMemory(0, message.Count));
+                var root = json.RootElement;
+                if (root.GetProperty("event_type").GetString() == "set_property"
+                    && root.GetProperty("property").GetString() == "active_antenna")
+                {
+                    Assert(root.GetProperty("value").GetString() == expected, "Unexpected antenna command.");
+                    return;
+                }
+            }
         }
 
         async Task ReadVfoCorrection(WebSocket socket)
@@ -280,8 +302,15 @@ static async Task TestSdrConnectAudioProperties()
         using (first.Client)
         using (first.Socket)
         {
+            await Send(first.Socket, "valid_antennas", "A, B, C");
+            await WaitUntil(() => source.ValidAntennas.SequenceEqual(new[] { "A", "B", "C" }),
+                "SDRconnect antenna list was not parsed.");
             await Send(first.Socket, "started", "true");
-            await ReadRestore(first.Socket, "true", "32");
+            await ReadRestore(first.Socket, "true", "32", "B");
+            source.SetAntennaPreset("missing");
+            Assert(source.AntennaError.Contains("missing"), "Unavailable antenna was not reported.");
+            source.SetAntennaPreset("C");
+            await ReadAntenna(first.Socket, "C");
             await Send(first.Socket, "device_vfo_frequency", "7200000");
             await ReadVfoCorrection(first.Socket);
             source.SetAudioMute(false);
@@ -293,7 +322,7 @@ static async Task TestSdrConnectAudioProperties()
         using (second.Socket)
         {
             await Send(second.Socket, "started", "true");
-            await ReadRestore(second.Socket, "false", "10");
+            await ReadRestore(second.Socket, "false", "10", "C");
         }
         Console.WriteLine("SDRconnect audio restore on start and reconnect passed.");
     }

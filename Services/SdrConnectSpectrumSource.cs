@@ -27,7 +27,10 @@ internal sealed record SdrConnectSettings(
     string Rx2AudioDeviceId = "",
     int Rx2VolumePercent = 75,
     bool? AudioMuted = null,
-    int? AudioVolumePercent = null);
+    int? AudioVolumePercent = null,
+    string HfAntenna = "",
+    string SixMeterAntenna = "",
+    string VhfUhfAntenna = "");
 
 internal sealed class SdrConnectSpectrumSource : IDisposable
 {
@@ -48,6 +51,9 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     private uint _requestedSampleRateHz;
     private uint _sampleRateHz;
     private string? _requestedDemodulator;
+    private string _requestedAntenna = "";
+    private string[] _validAntennas = [];
+    private string _antennaError = "";
     private double? _spectrumBase;
     private double? _spectrumReference;
     private bool _started;
@@ -100,6 +106,8 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     public bool Started => _started;
     public bool DeviceSelected => _deviceSelected;
     public bool CanControl { get; private set; }
+    public string[] ValidAntennas => Volatile.Read(ref _validAntennas);
+    public string AntennaError => Volatile.Read(ref _antennaError);
     public bool? AudioMute => Volatile.Read(ref _audioMute) switch { 0 => false, 1 => true, _ => null };
     public int? AudioVolumePercent => Volatile.Read(ref _audioVolume) is var value && value >= 0 ? value : null;
     public bool HasCurrentData => Interlocked.Read(ref _lastFrameTimestamp) is var timestamp
@@ -175,6 +183,28 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         if (Interlocked.Exchange(ref _requestedDemodulator, value) == value)
             return;
         _propertyCommands.Enqueue("demodulator", value);
+    }
+
+    public void SetAntennaPreset(string antenna)
+    {
+        lock (_gate)
+        {
+            if (_requestedAntenna == antenna)
+                return;
+            _requestedAntenna = antenna;
+            ApplyAntennaPreset();
+        }
+    }
+
+    private void ApplyAntennaPreset()
+    {
+        var antenna = _requestedAntenna;
+        var antennas = ValidAntennas;
+        var error = antenna.Length > 0 && antennas.Length > 0 && !antennas.Contains(antenna, StringComparer.Ordinal)
+            ? antenna : "";
+        Volatile.Write(ref _antennaError, error);
+        if (_started && antenna.Length > 0 && error.Length == 0)
+            _propertyCommands.Enqueue("active_antenna", antenna);
     }
 
     internal void InitializeAudioSettings(bool? muted, int? volume)
@@ -343,6 +373,8 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         await _socket.ConnectAsync(new Uri($"ws://{_settings.Host}:{_settings.Port}"), cancellation).ConfigureAwait(false);
         _started = false;
         _deviceSelected = false;
+        Volatile.Write(ref _validAntennas, []);
+        Volatile.Write(ref _antennaError, "");
         Volatile.Write(ref _audioMute, -1);
         Volatile.Write(ref _audioVolume, -1);
         AudioStateChanged?.Invoke();
@@ -387,6 +419,15 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
 
     private async Task SendPropertyAsync(string property, string value)
     {
+        if (property == "active_antenna")
+        {
+            lock (_gate)
+            {
+                if (!_started || value != _requestedAntenna
+                    || (ValidAntennas.Length > 0 && !ValidAntennas.Contains(value, StringComparer.Ordinal)))
+                    return;
+            }
+        }
         if (_socket?.State != WebSocketState.Open)
             return;
         var json = JsonSerializer.Serialize(new
@@ -452,6 +493,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         {
             ArrayPool<byte>.Shared.Return(buffer);
             IsConnected = false;
+            Volatile.Write(ref _validAntennas, []);
             Volatile.Write(ref _audioMute, -1);
             Volatile.Write(ref _audioVolume, -1);
             AudioStateChanged?.Invoke();
@@ -495,7 +537,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
                 await SendTextAsync("{\"event_type\":\"device_stream_enable\",\"value\":\"true\"}", cancellation).ConfigureAwait(false);
                 foreach (var name in new[] { "started", "can_control", "active_device", "device_center_frequency",
                     "device_vfo_frequency", "device_sample_rate", "spectrum_base", "spectrum_ref_level",
-                    "audio_mute", "audio_volume_percent" })
+                    "audio_mute", "audio_volume_percent", "valid_antennas", "active_antenna" })
                     await SendTextAsync(JsonSerializer.Serialize(new { event_type = "get_property", property = name, device = "primary" }), cancellation).ConfigureAwait(false);
                 await SendTextAsync("{\"event_type\":\"spectrum_enable\",\"value\":\"true\"}", cancellation).ConfigureAwait(false);
                 await SendTextAsync("{\"event_type\":\"iq_stream_enable\",\"value\":\"true\"}", cancellation).ConfigureAwait(false);
@@ -516,6 +558,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
                             if (_savedAudioVolumePercent is int savedVolume)
                                 _propertyCommands.Enqueue("audio_volume_percent",
                                     ToDeviceAudioVolume(savedVolume).ToString(CultureInfo.InvariantCulture));
+                            ApplyAntennaPreset();
                         }
                     }
                     await SendTextAsync("{\"event_type\":\"get_property\",\"property\":\"audio_mute\",\"device\":\"primary\"}", cancellation).ConfigureAwait(false);
@@ -528,6 +571,16 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
                         _propertyCommands.Enqueue("device_vfo_frequency", _requestedVfoHz.ToString(CultureInfo.InvariantCulture));
                     if (Volatile.Read(ref _requestedDemodulator) is string requestedDemodulator)
                         _propertyCommands.Enqueue("demodulator", requestedDemodulator);
+                }
+            }
+            else if (property == "valid_antennas")
+            {
+                var antennas = (value ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Distinct(StringComparer.Ordinal).ToArray();
+                lock (_gate)
+                {
+                    Volatile.Write(ref _validAntennas, antennas);
+                    ApplyAntennaPreset();
                 }
             }
             else if (property == "device_center_frequency" && long.TryParse(value, out var center))
@@ -590,7 +643,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
             if (property is "api_version" or "active_device" or "can_control" or "valid_devices"
                 or "started" or "device_center_frequency" or "device_vfo_frequency"
                 or "device_sample_rate" or "spectrum_base" or "spectrum_ref_level"
-                or "audio_mute" or "audio_volume_percent")
+                or "audio_mute" or "audio_volume_percent" or "valid_antennas" or "active_antenna")
                 StateChanged?.Invoke();
         }
         catch (JsonException exception)

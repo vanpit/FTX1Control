@@ -608,6 +608,61 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
+    public static bool TryParseTunerState(string response, out bool? enabled)
+    {
+        enabled = null;
+        if (response.Length != 5 || !response.StartsWith("AC", StringComparison.OrdinalIgnoreCase)
+            || response[2] is not ('0' or '1') || response[3] is not ('0' or '2'))
+            return false;
+        if (response[3] == '0')
+        {
+            if (response[4] is not ('0' or '1' or '3'))
+                return false;
+            enabled = response[4] switch { '0' => false, '1' => true, _ => null };
+        }
+        else if (response[4] is not ('0' or '1' or '2' or '3'))
+            return false;
+        return true;
+    }
+
+    public static bool TryParseTunerConfiguration(string response, out int item, out int value)
+    {
+        item = 0;
+        value = 0;
+        if (response.Length != 9 || !response.StartsWith("EX0307", StringComparison.OrdinalIgnoreCase)
+            || response[6] != '0' || response[7] is not ('1' or '2' or '4')
+            || response[8] is < '0' or > '3')
+            return false;
+        item = response[7] - '0';
+        value = response[8] - '0';
+        return item != 4 || value <= 1;
+    }
+
+    public void RequestInitialTunerState()
+    {
+        lock (_sync)
+        {
+            foreach (var item in new[] { 4, 1, 2 })
+            {
+                var response = Query($"EX0307{item:D2};",
+                    dispatchResponse: message => TryParseTunerConfiguration(message, out var actual, out _) && actual == item);
+                if (!TryParseTunerConfiguration(response, out var actual, out _) || actual != item)
+                    throw new InvalidDataException($"Nieoczekiwana odpowiedź CAT ustawienia tunera: {response};");
+            }
+            RequestTunerState();
+        }
+    }
+
+    public void RequestTunerState()
+    {
+        lock (_sync)
+        {
+            var response = Query("AC;", dispatchResponse: message => TryParseTunerState(message, out _));
+            if (!TryParseTunerState(response, out _))
+                throw new InvalidDataException($"Nieoczekiwana odpowiedź CAT tunera: {response};");
+        }
+    }
+
     public void RequestInitialSplitState()
     {
         lock (_sync)

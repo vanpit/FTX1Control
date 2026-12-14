@@ -77,6 +77,11 @@ public static class LanguageService
         ("HdmiWaterfallFullRange", "Pełny zakres SDR", "Full SDR range"),
         ("HdmiWaterfallRate", "Częstotliwość aktualizacji wodospadu (linie/s)", "Waterfall update rate (lines/s)"),
         ("SdrConnectFftSize", "Rozmiar FFT IQ (binów)", "IQ FFT size (bins)"),
+        ("SdrConnectAntennaSection", "Presety anten SDRconnect", "SDRconnect antenna presets"),
+        ("SdrConnectAntennaHf", "KF (poniżej 50 MHz)", "HF (below 50 MHz)"),
+        ("SdrConnectAntennaSixMeters", "6 m (50–54 MHz)", "6 m (50–54 MHz)"),
+        ("SdrConnectAntennaVhfUhf", "VHF/UHF (od 54 MHz)", "VHF/UHF (from 54 MHz)"),
+        ("SdrConnectAntennaHint", "— pozostawia antenę bez zmian. Lista pochodzi z SDRconnect; jeśli jest niedostępna, pokazano A, B i C.", "— leaves the antenna unchanged. The list comes from SDRconnect; A, B and C are shown when unavailable."),
         ("SdrConnectAudioSection", "Audio demodulatora SDRconnect", "SDRconnect demodulator audio"),
         ("SdrConnectAudioMute", "Wycisz audio SDRconnect", "Mute SDRconnect audio"),
         ("SdrConnectAudioVolume", "Głośność SDRconnect (%)", "SDRconnect volume (%)"),
@@ -592,6 +597,7 @@ public static class LanguageService
         ("Nie udało się odczytać szybkości strojenia: ", "Failed to read tuning speed: "),
         ("Nie udało się ustawić szybkości strojenia: ", "Failed to set tuning speed: "),
         ("Nie udało się odczytać mocy SPA-1: ", "Failed to read SPA-1 power: "),
+        ("Nie udało się odczytać stanu tunera: ", "Failed to read tuner state: "),
         ("Nie udało się odczytać niektórych limitów mocy: ", "Some power limits could not be read: "),
         ("Nie udało się połączyć: ", "Failed to connect: "),
         ("Nieprawidłowy identyfikator radia: ", "Incorrect radio identification: "),
@@ -664,6 +670,7 @@ public static class LanguageService
         ("Pokaż główne okno", "Show main window"),
         ("Pokaż OSD", "Show OSD"),
         ("Ustawienia", "Settings"),
+        ("Wyłącz FTX-1", "Power off FTX-1"),
         ("Zakończ", "Exit")
     };
 

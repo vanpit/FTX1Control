@@ -87,7 +87,8 @@ public sealed class AlertSettingsViewModel : ObservableObject
         Sdr = new("NO SDR DATA", false, false, false, settings.Sdr, Changed);
         OutOfHamBand = new("OUT OF HAM BAND", true, false, false,
             settings.OutOfHamBand, Changed, prioritySupported: false);
-        Options = new[] { CatDisconnect, CatError, Swr, Power, Noise, Sub, Sdr, OutOfHamBand };
+        TunerOff = new("TUNER OFF", true, true, false, settings.TunerOff, Changed);
+        Options = new[] { TunerOff, CatDisconnect, CatError, Swr, Power, Noise, Sub, Sdr, OutOfHamBand };
         RestoreDefaultsCommand = new RelayCommand(RestoreDefaults);
     }
 
@@ -99,6 +100,7 @@ public sealed class AlertSettingsViewModel : ObservableObject
     public AlertOptionViewModel Sub { get; }
     public AlertOptionViewModel Sdr { get; }
     public AlertOptionViewModel OutOfHamBand { get; }
+    public AlertOptionViewModel TunerOff { get; }
     public IReadOnlyList<AlertOptionViewModel> Options { get; }
     public IRelayCommand RestoreDefaultsCommand { get; }
     public string Error => _error;
@@ -114,7 +116,8 @@ public sealed class AlertSettingsViewModel : ObservableObject
             _store.Save(new AlertSettings(CatDisconnect.Value, CatError.Value, Swr.Value,
                 Power.Value, Noise.Value, Sub.Value, Sdr.Value)
             {
-                OutOfHamBand = OutOfHamBand.Value
+                OutOfHamBand = OutOfHamBand.Value,
+                TunerOff = TunerOff.Value
             });
             _error = string.Empty;
         }
@@ -141,6 +144,7 @@ public sealed class AlertSettingsViewModel : ObservableObject
             Sub.Reset(defaults.Sub);
             Sdr.Reset(defaults.Sdr);
             OutOfHamBand.Reset(defaults.OutOfHamBand);
+            TunerOff.Reset(defaults.TunerOff);
         }
         finally { _restoring = false; }
         Changed();
