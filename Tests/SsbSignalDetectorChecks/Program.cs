@@ -9,11 +9,21 @@ using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Services;
 
-if (args.Length > 0 && args[0] == "--narrowband-replay")
+if (args.Length > 0 && args[0] == "--stationary-replay")
 {
     if (args.Length != 3 || args[2] is not ("USB" or "LSB"))
         return 2;
-    NarrowbandChecks.ReplaySession(args[1], args[2] == "USB" ? SsbMode.Usb : SsbMode.Lsb);
+    NarrowbandChecks.ReplayStationarySession(args[1], args[2] == "USB" ? SsbMode.Usb : SsbMode.Lsb);
+    return 0;
+}
+
+if (args.Length > 0 && args[0] == "--narrowband-replay")
+{
+    if (args.Length is not (3 or 4) || args[2] is not ("USB" or "LSB")
+        || (args.Length == 4 && args[3] != "--recorded-base-frames"))
+        return 2;
+    NarrowbandChecks.ReplaySession(args[1], args[2] == "USB" ? SsbMode.Usb : SsbMode.Lsb,
+        args.Length == 4);
     return 0;
 }
 
@@ -85,7 +95,7 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
         or "--temporal-only" or "--temporal-corrections-only" or "--temporal-resolution-only"
         or "--temporal-worker-benchmark" or "--temporal-scenarios-only" or "--thresholds-only"
         or "--presets-only" or "--worker-concurrency-only" or "--acquisition-integration-only"
-        or "--narrowband-only")))
+        or "--narrowband-only" or "--stationary-only")))
 {
     Console.Error.WriteLine("Usage: --replay <recording.json>");
     return 2;
@@ -93,6 +103,43 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
 
 static SsbDetectorOptions EdgeOptions(double offset = 300, SsbDiagnosticView view = SsbDiagnosticView.MatchScore) =>
     new(CarrierOffsetHz: offset, DiagnosticView: view);
+
+static void StationaryEmissionRejection()
+{
+    foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+    {
+        var signal = new Signal(14_200_000, mode, Level: 22);
+        var enabled = new SsbDetectorOptions(HistorySeconds: 0.5) { StationaryEmissionRejection = true };
+        var disabled = enabled with { StationaryEmissionRejection = false };
+        var detector = new SsbSignalDetector();
+        Feed(detector, mode, 0, 13, t => Frame(t, signal), options: enabled);
+        Require(detector.GetSnapshot().Count > 0, $"{mode}: insufficient history rejected a signal");
+        Feed(detector, mode, 14, 28, t => Frame(t, signal), options: enabled, diagnostics: true);
+        Require(detector.GetSnapshot().Count == 0, $"{mode}: continuous emission was retained");
+        var snapshot = detector.GetProfile()?.Snapshot;
+        Require(snapshot is not null && snapshot.Candidates.Any(candidate => candidate.Reason == "StationaryEmission"),
+            $"{mode}: stationary rejection was not recorded in diagnostics");
+        VerifyDiagnosticReplay(snapshot!);
+        Feed(detector, mode, 29, 36, t => Frame(t, signal with { Level = t % 4 < 2 ? 14 : 25 }),
+            options: enabled);
+        Require(detector.GetSnapshot().Count > 0, $"{mode}: varying emission did not recover");
+
+        var reference = new SsbSignalDetector();
+        Feed(reference, mode, 0, 28, t => Frame(t, signal), options: disabled);
+        Require(reference.GetSnapshot().Count > 0, $"{mode}: disabled rejection altered detection");
+
+        var speech = new SsbSignalDetector();
+        Feed(speech, mode, 0, 28, t => Frame(t, signal with { Level = t % 4 < 2 ? 14 : 25 }),
+            options: enabled);
+        Require(speech.GetSnapshot().Count > 0, $"{mode}: varying speech-like emission was rejected");
+
+        var gap = new SsbSignalDetector();
+        gap.Process(Frame(0, signal), mode, 50, Epoch(), enabled);
+        for (var t = 1; t <= 14; t++)
+            gap.Process(Frame(t, signal), mode, 50, Epoch().AddMilliseconds(1000 + t * 250), enabled);
+        Require(gap.GetSnapshot().Count > 0, $"{mode}: sparse history rejected a signal");
+    }
+}
 
 static void SsbPresetCatalogChecks()
 {
@@ -1881,6 +1928,29 @@ static void StabilizationTrackingRecovery()
             && resumed.EdgeUntrustedSinceUtc is null,
             $"{mode} short speech-spectrum changes destabilized a credible track");
 
+        var uncertain = new SsbSignalDetector();
+        var holdOptions = options with { HoldSeconds = 5 };
+        Feed(uncertain, mode, 0, 20, t => Frame(t, original), options: holdOptions);
+        var originalTrack = Near(uncertain, original.Carrier, 1000);
+        Feed(uncertain, mode, 21, 29, t => Frame(t, original with { Level = 5 }),
+            options: holdOptions);
+        var heldTrack = Near(uncertain, original.Carrier, 1000);
+        Require(heldTrack.FirstDetectedUtc == originalTrack.FirstDetectedUtc
+            && heldTrack.EdgeUntrustedSinceUtc is not null,
+            $"{mode} active signal lost its track during temporary edge uncertainty: before={originalTrack}, after={heldTrack}");
+        Feed(uncertain, mode, 30, 40, t => Frame(t, original), options: holdOptions);
+        Require(Near(uncertain, original.Carrier, 1000).FirstDetectedUtc == originalTrack.FirstDetectedUtc,
+            $"{mode} recovered signal did not retain its track");
+
+        var expired = new SsbSignalDetector();
+        Feed(expired, mode, 0, 20, t => Frame(t, original), options: holdOptions);
+        Feed(expired, mode, 21, 29, t => Frame(t, original with { Level = 5 }), options: holdOptions);
+        Feed(expired, mode, 30, 34, t => Frame(t), options: holdOptions);
+        Require(expired.GetSnapshot().Count > 0, $"{mode} a short activity gap removed the untrusted track");
+        Feed(expired, mode, 35, 48, t => Frame(t), options: holdOptions);
+        Require(expired.GetSnapshot().Count == 0,
+            $"{mode} inactive, untrusted edge was retained");
+
         var close = new SsbSignalDetector();
         var closeNeighbor = original with { Carrier = original.Carrier + direction * 4000, Level = 20 };
         Feed(close, mode, 0, 28, t => Frame(t, original, closeNeighbor),
@@ -2287,6 +2357,7 @@ var tests = new (string Name, Action Run)[]
     ("temporal configuration independence", WorkerConcurrencyChecks.TemporalConfiguration),
     ("real SSB acquisition integration", () => SsbAcquisitionIntegrationChecks.RunAsync().GetAwaiter().GetResult()),
     ("continuous narrowband rejection", NarrowbandChecks.Run),
+    ("stationary emission rejection", StationaryEmissionRejection),
     ("low threshold interference", LowThresholdInterference),
     ("edge and shape algorithm", () => EdgeShapeAlgorithm()),
     ("time-frequency temporal evidence", () => EdgeShapeAlgorithm(temporalOnly: true)),
@@ -2318,6 +2389,7 @@ foreach (var (name, run) in tests)
         || (args[0] == "--presets-only" && name != "SSB preset catalog")
         || (args[0] == "--acquisition-integration-only" && name != "real SSB acquisition integration")
         || (args[0] == "--narrowband-only" && name != "continuous narrowband rejection")
+        || (args[0] == "--stationary-only" && name != "stationary emission rejection")
         || (args[0] == "--worker-concurrency-only" && name is not ("worker nonblocking concurrency" or "worker controlled sequence" or "worker dispose and configuration stress" or "worker center change" or "worker fault recovery" or "temporal configuration independence"))
         || (args[0] == "--symmetry-only" && name is not ("edge and shape algorithm" or "symmetric USB" or "symmetric LSB"))
         || (args[0] == "--leakage-only" && name != "SSB leakage strengths")

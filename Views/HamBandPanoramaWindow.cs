@@ -22,6 +22,9 @@ internal sealed class HamBandPanoramaWindow : Window
     private bool _rx2Enabled;
     private bool _swallowRightButton;
     private bool _swallowCloseButton;
+    private (long FrequencyHz, SsbMode Mode)? _pressedMarker;
+    private bool _markerCursor;
+    private int _passThroughButtons;
     private double _screenScaling = 1;
     internal double LastRenderMilliseconds => _panorama.LastRenderMilliseconds;
     internal PixelRect PixelBounds => new(Position,
@@ -29,12 +32,14 @@ internal sealed class HamBandPanoramaWindow : Window
             (int)Math.Ceiling(Height * _screenScaling)));
     internal event Action<long>? Rx2TuneRequested;
     internal event Action? Rx2StopRequested;
+    internal event Action<long, SsbMode>? SsbTuneRequested;
 
     internal HamBandPanoramaWindow()
     {
         _mouseHookProc = OnMouseHook;
         Win32Properties.AddWindowStylesCallback(this,
-            (style, exStyle) => (style, (uint)EncoderOsdWindow.GetOsdExtendedStyle(exStyle)));
+            (style, exStyle) => (style, (uint)GetPanoramaExtendedStyle(exStyle, _markerCursor)));
+        Win32Properties.AddWndProcHookCallback(this, OnWindowMessage);
         CanResize = false;
         WindowDecorations = Avalonia.Controls.WindowDecorations.None;
         ShowInTaskbar = false;
@@ -47,6 +52,7 @@ internal sealed class HamBandPanoramaWindow : Window
         WindowStartupLocation = WindowStartupLocation.Manual;
         _panorama.Rx2TuneRequested += frequency => Rx2TuneRequested?.Invoke(frequency);
         _panorama.Rx2StopRequested += () => Rx2StopRequested?.Invoke();
+        _panorama.SsbTuneRequested += (frequency, mode) => SsbTuneRequested?.Invoke(frequency, mode);
         PropertyChanged += (_, e) =>
         {
             if (e.Property == IsVisibleProperty)
@@ -84,10 +90,38 @@ internal sealed class HamBandPanoramaWindow : Window
         RefreshMouseHook();
     }
 
+    internal void SetSsbDetections(IReadOnlyList<SsbDetection> detections) =>
+        _panorama.SetSsbDetections(detections);
+
+    internal void SetSsbActiveFrequency(long? frequency) => _panorama.SetSsbActiveFrequency(frequency);
+
+    internal static long GetPanoramaExtendedStyle(long style, bool markerCursor)
+    {
+        var result = EncoderOsdWindow.GetOsdExtendedStyle(style);
+        return markerCursor ? result & ~EncoderOsdWindow.WsExTransparentStyle : result;
+    }
+
     private void RefreshMouseHook()
     {
-        if (!_rx2Enabled || !IsVisible)
+        if (_markerCursor)
         {
+            if (!GetCursorPos(out var cursor))
+            {
+                Trace.TraceWarning($"Unable to read the panorama cursor position: Win32 error {Marshal.GetLastWin32Error()}.");
+                SetMarkerCursor(false);
+            }
+            else if (cursor.X < Position.X || cursor.X >= Position.X + Width * _screenScaling
+                || cursor.Y < Position.Y || cursor.Y >= Position.Y + Height * _screenScaling
+                || _panorama.HitTestSsb(new Point((cursor.X - Position.X) / _screenScaling - 13,
+                    (cursor.Y - Position.Y) / _screenScaling - 9)) is null)
+                SetMarkerCursor(false);
+        }
+        if ((!_rx2Enabled && !_panorama.HasSsbMarkers && _pressedMarker is null && _passThroughButtons == 0)
+            || !IsVisible)
+        {
+            _panorama.ClearHover();
+            SetMarkerCursor(false);
+            _passThroughButtons = 0;
             RemoveMouseHook();
             return;
         }
@@ -103,19 +137,40 @@ internal sealed class HamBandPanoramaWindow : Window
 
     private IntPtr OnMouseHook(int code, IntPtr message, IntPtr data)
     {
-        if (code >= 0 && _rx2Enabled && IsVisible)
+        if (code >= 0 && IsVisible)
         {
             var mouse = Marshal.PtrToStructure<MouseHookData>(data);
             var screenWidth = Width * _screenScaling;
             var screenHeight = Height * _screenScaling;
-            if (mouse.X < Position.X || mouse.X >= Position.X + screenWidth
-                || mouse.Y < Position.Y || mouse.Y >= Position.Y + screenHeight)
+            var inside = mouse.X >= Position.X && mouse.X < Position.X + screenWidth
+                && mouse.Y >= Position.Y && mouse.Y < Position.Y + screenHeight;
+            var eventType = message.ToInt32();
+            if (!inside && eventType == WmMouseMove)
+            {
+                _panorama.ClearHover();
+                SetMarkerCursor(false);
+            }
+            if (IsPassThroughButtonUp(eventType))
+            {
+                _passThroughButtons &= ~ButtonMask(eventType, mouse.MouseData);
+                if (!inside)
+                    RefreshMouseHook();
+            }
+            if (!inside && eventType == WmLeftButtonUp && _pressedMarker is not null)
+            {
+                _pressedMarker = null;
+                RefreshMouseHook();
+                return new IntPtr(1);
+            }
+            if (!inside)
                 return CallNextHookEx(_mouseHook, code, message, data);
             var point = new Point((mouse.X - Position.X) / _screenScaling - 13,
                 (mouse.Y - Position.Y) / _screenScaling - 9);
-            var eventType = message.ToInt32();
             if (eventType == WmMouseMove)
+            {
                 _panorama.UpdateTooltip(point);
+                SetMarkerCursor(_passThroughButtons == 0 && _panorama.HitTestSsb(point) is not null);
+            }
             else if (eventType == WmRightButtonDown)
             {
                 _swallowRightButton = _panorama.CanHandleRx2Tune(point);
@@ -133,6 +188,11 @@ internal sealed class HamBandPanoramaWindow : Window
                 _swallowCloseButton = _panorama.CanHandleRx2Stop(point);
                 if (_swallowCloseButton)
                     return new IntPtr(1);
+                if (_panorama.HitTestSsb(point) is { } marker)
+                {
+                    _pressedMarker = (marker.Detection.FrequencyHz, marker.Detection.Mode);
+                    return new IntPtr(1);
+                }
             }
             else if (eventType == WmLeftButtonUp && _swallowCloseButton)
             {
@@ -140,9 +200,84 @@ internal sealed class HamBandPanoramaWindow : Window
                 _panorama.TryHandleRx2Stop(point);
                 return new IntPtr(1);
             }
+            else if (eventType == WmLeftButtonUp && _pressedMarker is { } pressed)
+            {
+                _pressedMarker = null;
+                if (_panorama.HitTestSsb(point) is { } marker
+                    && (marker.Detection.FrequencyHz, marker.Detection.Mode) == pressed)
+                    _panorama.TryHandleSsbTune(point);
+                RefreshMouseHook();
+                return new IntPtr(1);
+            }
+            if (_markerCursor && IsPassThroughButtonDown(eventType))
+            {
+                _passThroughButtons |= ButtonMask(eventType, mouse.MouseData);
+                SetMarkerCursor(false);
+            }
         }
         return CallNextHookEx(_mouseHook, code, message, data);
     }
+
+    private IntPtr OnWindowMessage(IntPtr hwnd, uint message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        if (message == WmSetCursor && _markerCursor)
+        {
+            var hand = LoadCursor(IntPtr.Zero, new IntPtr(IdcHand));
+            if (hand == IntPtr.Zero)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Unable to load the marker hand cursor.");
+            SetCursor(hand);
+            handled = true;
+            return new IntPtr(1);
+        }
+        return IntPtr.Zero;
+    }
+
+    private void SetMarkerCursor(bool enabled)
+    {
+        if (_markerCursor == enabled)
+            return;
+        var handle = TryGetPlatformHandle();
+        if (handle is null || handle.HandleDescriptor != "HWND")
+        {
+            _markerCursor = false;
+            return;
+        }
+        Marshal.SetLastPInvokeError(0);
+        var current = GetWindowLongPtr(handle.Handle, GwlExStyle);
+        if (current == IntPtr.Zero && Marshal.GetLastPInvokeError() != 0)
+            throw new Win32Exception(Marshal.GetLastPInvokeError());
+        var updated = GetPanoramaExtendedStyle(current.ToInt64(), enabled);
+        if (updated != current.ToInt64())
+        {
+            Marshal.SetLastPInvokeError(0);
+            if (SetWindowLongPtr(handle.Handle, GwlExStyle, new IntPtr(updated)) == IntPtr.Zero
+                && Marshal.GetLastPInvokeError() != 0)
+                throw new Win32Exception(Marshal.GetLastPInvokeError());
+        }
+        _markerCursor = enabled;
+        if (enabled)
+        {
+            var hand = LoadCursor(IntPtr.Zero, new IntPtr(IdcHand));
+            if (hand == IntPtr.Zero)
+                throw new Win32Exception(Marshal.GetLastWin32Error(), "Unable to load the marker hand cursor.");
+            SetCursor(hand);
+        }
+    }
+
+    private static bool IsPassThroughButtonDown(int message) =>
+        message is WmLeftButtonDown or WmRightButtonDown or WmMiddleButtonDown or WmXButtonDown;
+
+    private static bool IsPassThroughButtonUp(int message) =>
+        message is WmLeftButtonUp or WmRightButtonUp or WmMiddleButtonUp or WmXButtonUp;
+
+    private static int ButtonMask(int message, uint mouseData) => message switch
+    {
+        WmLeftButtonDown or WmLeftButtonUp => 1,
+        WmRightButtonDown or WmRightButtonUp => 2,
+        WmMiddleButtonDown or WmMiddleButtonUp => 4,
+        WmXButtonDown or WmXButtonUp => (mouseData >> 16) == 1 ? 8 : 16,
+        _ => 0
+    };
 
     private void RemoveMouseHook()
     {
@@ -154,11 +289,18 @@ internal sealed class HamBandPanoramaWindow : Window
     }
 
     private const int WhMouseLl = 14;
+    private const int GwlExStyle = -20;
+    private const int IdcHand = 32649;
+    private const uint WmSetCursor = 0x0020;
     private const int WmMouseMove = 0x0200;
     private const int WmLeftButtonDown = 0x0201;
     private const int WmLeftButtonUp = 0x0202;
     private const int WmRightButtonDown = 0x0204;
     private const int WmRightButtonUp = 0x0205;
+    private const int WmMiddleButtonDown = 0x0207;
+    private const int WmMiddleButtonUp = 0x0208;
+    private const int WmXButtonDown = 0x020B;
+    private const int WmXButtonUp = 0x020C;
     private delegate IntPtr LowLevelMouseProc(int code, IntPtr message, IntPtr data);
     [StructLayout(LayoutKind.Sequential)]
     private struct MouseHookData
@@ -170,6 +312,12 @@ internal sealed class HamBandPanoramaWindow : Window
         internal uint Time;
         internal IntPtr ExtraInfo;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        internal int X;
+        internal int Y;
+    }
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SetWindowsHookEx(int hookId, LowLevelMouseProc callback,
@@ -179,6 +327,26 @@ internal sealed class HamBandPanoramaWindow : Window
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool UnhookWindowsHookEx(IntPtr hook);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr LoadCursor(IntPtr instance, IntPtr cursorName);
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetCursor(IntPtr cursor);
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out NativePoint point);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr GetWindowLongPtr64(IntPtr window, int index);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
+    private static extern IntPtr GetWindowLong32(IntPtr window, int index);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW", SetLastError = true)]
+    private static extern IntPtr SetWindowLongPtr64(IntPtr window, int index, IntPtr value);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW", SetLastError = true)]
+    private static extern IntPtr SetWindowLong32(IntPtr window, int index, IntPtr value);
+
+    private static IntPtr GetWindowLongPtr(IntPtr window, int index) =>
+        IntPtr.Size == 8 ? GetWindowLongPtr64(window, index) : GetWindowLong32(window, index);
+    private static IntPtr SetWindowLongPtr(IntPtr window, int index, IntPtr value) =>
+        IntPtr.Size == 8 ? SetWindowLongPtr64(window, index, value) : SetWindowLong32(window, index, value);
 
     protected override void OnClosed(EventArgs e)
     {
@@ -210,9 +378,31 @@ internal sealed class HamBandPanoramaControl : Control
     private bool _rx2Enabled;
     private SdrConnectRx2Snapshot _rx2;
     private bool _tooltipOpen;
+    private readonly PanoramaSsbMarkers _markerLayout = new();
+    private IReadOnlyList<SsbDetection> _detections = [];
+    private long? _ssbActiveFrequency;
+    private PanoramaSsbMarker[] _markers = [];
+    private FormattedText?[] _markerTexts = [];
+    private (long, SsbMode)? _hoveredMarker;
+    private bool _markersDirty = true;
+    private double _markerWidth;
+    private PanoramaRange? _markerRange;
+    private static readonly IBrush MarkerBrush = new SolidColorBrush(Color.Parse("#F5A442"));
+    private static readonly IBrush HighlightedMarkerBrush = new SolidColorBrush(Color.Parse("#FFD18A"));
+    private static readonly IBrush MarkerBackground = new SolidColorBrush(Color.Parse("#DC151C24"));
+    private static readonly Pen MarkerLine = new(MarkerBrush, 1, dashStyle: DashStyle.Dash);
+    private static readonly Pen HighlightedMarkerLine = new(HighlightedMarkerBrush, 1.3, dashStyle: DashStyle.Dash);
+    private static readonly Pen MarkerBorder = new(MarkerBrush, 1);
+    private static readonly Pen HighlightedMarkerBorder = new(HighlightedMarkerBrush, 1.5);
+    private static readonly StreamGeometry MarkerTriangle = CreateMarkerTriangle();
 
     internal event Action<long>? Rx2TuneRequested;
     internal event Action? Rx2StopRequested;
+    internal event Action<long, SsbMode>? SsbTuneRequested;
+    internal bool HasSsbMarkers
+    {
+        get { EnsureMarkers(); return _markers.Length > 0; }
+    }
 
     internal void ReleaseBitmap()
     {
@@ -224,20 +414,38 @@ internal sealed class HamBandPanoramaControl : Control
         IReadOnlyList<OsdWaterfallLine> history, SdrWaterfallLevels levels,
         bool rx2Enabled, SdrConnectRx2Snapshot rx2)
     {
+        if (_frequency != frequency)
+            _markersDirty = true;
         _frequency = frequency;
         _frame = frame;
+        if (frame is null)
+            SetSsbDetections([]);
         _history = history;
         _levels = levels;
         _rx2Enabled = rx2Enabled;
         _rx2 = rx2;
-        if (rx2Enabled && rx2.Active)
-            ToolTip.SetTip(this, $"{rx2.FrequencyHz.ToString("N0", CultureInfo.InvariantCulture)} Hz • "
-                + $"{ModeLabel(rx2.Mode)} • {MuteReasonLabel(rx2.MuteReason)}");
-        else
-        {
-            ToolTip.SetTip(this, null);
-            SetTooltipOpen(false);
-        }
+        if (_detections.Count == 0 && !_rx2Enabled)
+            ClearHover();
+        InvalidateVisual();
+    }
+
+    internal void SetSsbDetections(IReadOnlyList<SsbDetection> detections)
+    {
+        if (ReferenceEquals(_detections, detections))
+            return;
+        _detections = detections;
+        _markersDirty = true;
+        if (detections.Count == 0)
+            ClearHover();
+        InvalidateVisual();
+    }
+
+    internal void SetSsbActiveFrequency(long? frequency)
+    {
+        if (_ssbActiveFrequency == frequency)
+            return;
+        _ssbActiveFrequency = frequency;
+        _markersDirty = true;
         InvalidateVisual();
     }
 
@@ -247,6 +455,11 @@ internal sealed class HamBandPanoramaControl : Control
             && IsInsideRx2CloseButton(e.GetPosition(this), Bounds.Width))
         {
             Rx2StopRequested?.Invoke();
+            e.Handled = true;
+            return;
+        }
+        if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed && TryHandleSsbTune(e.GetPosition(this)))
+        {
             e.Handled = true;
             return;
         }
@@ -303,8 +516,81 @@ internal sealed class HamBandPanoramaControl : Control
     internal bool CanHandleRx2Stop(Point position) => _rx2Enabled && _rx2.Active
         && IsInsideRx2CloseButton(position, Bounds.Width);
 
+    private void EnsureMarkers()
+    {
+        var range = _frequency is long frequency && _frame is { } frame
+            ? HamBandPanorama.GetRange(frequency, frame.LowerEdgeHz, frame.UpperEdgeHz) : null;
+        if (!_markersDirty && _markerWidth == Bounds.Width && _markerRange == range)
+            return;
+        _markerWidth = Bounds.Width;
+        _markerRange = range;
+        _markers = range is { } visible
+            ? _markerLayout.Layout(_detections, visible, Bounds.Width, SpectrumTop, _ssbActiveFrequency, _hoveredMarker)
+            : [];
+        _markerTexts = new FormattedText?[_markers.Length];
+        for (var i = 0; i < _markers.Length; i++)
+        {
+            var marker = _markers[i];
+            if (marker.Label is null)
+                continue;
+            var highlighted = marker.Active || _hoveredMarker == (marker.Detection.FrequencyHz, marker.Detection.Mode);
+            _markerTexts[i] = new FormattedText(PanoramaSsbMarkers.Label(marker.Detection.FrequencyHz),
+                CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+                new Typeface(FontFamily.Default, weight: marker.Active ? FontWeight.Bold : FontWeight.Normal),
+                11, highlighted ? HighlightedMarkerBrush : MarkerBrush);
+        }
+        _markersDirty = false;
+    }
+
+    internal PanoramaSsbMarker? HitTestSsb(Point point)
+    {
+        EnsureMarkers();
+        return PanoramaSsbMarkers.HitTest(_markers, point, SpectrumTop,
+            SpectrumTop + (Bounds.Height - 43) * 0.45);
+    }
+
+    internal bool TryHandleSsbTune(Point point)
+    {
+        if (HitTestSsb(point) is not { } marker)
+            return false;
+        SsbTuneRequested?.Invoke(marker.Detection.FrequencyHz, marker.Detection.Mode);
+        return true;
+    }
+
+    internal void ClearHover()
+    {
+        if (_hoveredMarker is not null)
+        {
+            _hoveredMarker = null;
+            _markersDirty = true;
+            InvalidateVisual();
+        }
+        SetTooltipOpen(false);
+    }
+
     internal void UpdateTooltip(Point position)
     {
+        if (HitTestSsb(position) is { } marker)
+        {
+            var key = (marker.Detection.FrequencyHz, marker.Detection.Mode);
+            if (_hoveredMarker != key)
+            {
+                _hoveredMarker = key;
+                _markersDirty = true;
+                InvalidateVisual();
+            }
+            ToolTip.SetTip(this, $"{marker.Detection.FrequencyHz.ToString("N0", CultureInfo.InvariantCulture)} Hz • "
+                + $"{marker.Detection.Mode.ToString().ToUpperInvariant()} • "
+                + (LanguageService.IsEnglish ? "Click to tune" : "Kliknij, aby dostroić"));
+            SetTooltipOpen(true);
+            return;
+        }
+        if (_hoveredMarker is not null)
+        {
+            _hoveredMarker = null;
+            _markersDirty = true;
+            InvalidateVisual();
+        }
         if (!_rx2Enabled || !_rx2.Active || _frame is not { } currentFrame
             || _frequency is not long center || Bounds.Width <= 0)
         {
@@ -317,6 +603,9 @@ internal sealed class HamBandPanoramaControl : Control
             : double.NaN;
         var overMarker = double.IsFinite(markerX) && Math.Abs(position.X - markerX) <= 8
             && position.Y >= SpectrumTop && position.Y <= Bounds.Height - 15;
+        if (overMarker)
+            ToolTip.SetTip(this, $"{_rx2.FrequencyHz.ToString("N0", CultureInfo.InvariantCulture)} Hz • "
+                + $"{ModeLabel(_rx2.Mode)} • {MuteReasonLabel(_rx2.MuteReason)}");
         SetTooltipOpen(overMarker);
     }
 
@@ -380,6 +669,7 @@ internal sealed class HamBandPanoramaControl : Control
             context.DrawLine(CursorPen, new Point(x, top), new Point(x, waterfallTop + waterfallHeight));
         }
         DrawRx2Marker(context, current, width, top, waterfallTop + waterfallHeight);
+        DrawSsbMarkers(context, width, top, waterfallTop);
         for (var i = 0; i <= 4; i++)
         {
             var text = ((current.StartHz + (current.EndHz - current.StartHz) * i / 4) / 1_000_000d)
@@ -388,6 +678,41 @@ internal sealed class HamBandPanoramaControl : Control
             var x = Math.Clamp(width * i / 4 - formatted.Width / 2, 0, Math.Max(0, width - formatted.Width));
             context.DrawText(formatted, new Point(x, height - 15));
         }
+    }
+
+    private void DrawSsbMarkers(DrawingContext context, double width, double top, double bottom)
+    {
+        EnsureMarkers();
+        using var clip = context.PushClip(new Rect(0, top, width, bottom - top));
+        for (var i = 0; i < _markers.Length; i++)
+        {
+        var marker = _markers[i];
+        var highlighted = marker.Active || _hoveredMarker == (marker.Detection.FrequencyHz, marker.Detection.Mode);
+        var brush = highlighted ? HighlightedMarkerBrush : MarkerBrush;
+        context.DrawLine(highlighted ? HighlightedMarkerLine : MarkerLine,
+            new Point(marker.X, top), new Point(marker.X, bottom));
+        var triangleTop = marker.Label?.Bottom ?? top;
+        if (marker.Label is { } label)
+            {
+            context.DrawRectangle(MarkerBackground, highlighted ? HighlightedMarkerBorder : MarkerBorder,
+                label, 3, 3);
+            var text = _markerTexts[i]!;
+            context.DrawText(text, new Point(label.X + (label.Width - text.Width) / 2, label.Y));
+        }
+        using (context.PushTransform(Matrix.CreateTranslation(marker.X, triangleTop)))
+            context.DrawGeometry(brush, null, MarkerTriangle);
+        }
+    }
+
+    private static StreamGeometry CreateMarkerTriangle()
+    {
+        var triangle = new StreamGeometry();
+        using var shape = triangle.Open();
+        shape.BeginFigure(new Point(-4, 0), true);
+        shape.LineTo(new Point(4, 0));
+        shape.LineTo(new Point(0, 6));
+        shape.EndFigure(true);
+        return triangle;
     }
 
     private void DrawRx2Marker(DrawingContext context, PanoramaRange range, double width,

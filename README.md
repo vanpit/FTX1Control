@@ -332,6 +332,10 @@ follows the radio-confirmed active receive VFO and is omitted outside that inter
 The panorama hides when SDR data is unavailable or stale; after TX it
 waits for a fresh RX frame. Band limits are reference ranges, not confirmation
 of local transmitting privileges.
+When SSB detection is enabled, accepted detections in the panorama appear as
+orange, clickable frequency markers. Clicking a marker tunes the controlled VFO
+to the detection frequency without changing mode or rounding to the encoder step.
+Right-click remains available for SDRconnect RX2.
 For SDRuno, the two waterfall speeds are independent in **Settings → OSD** (1–40 lines/s,
 defaults 20 for the panorama and 40 for tuning). Each line uses maximum
 aggregation of received FFT frames. The actual speed cannot exceed the SDR
@@ -466,6 +470,12 @@ These heuristic scores are not probabilities, and adjacent/overlapping signals
 or unusually broad leakage can still be ambiguous. A symmetric spectrum may
 still be misclassified as SSB; this is a known, accepted limitation.
 
+An independent, disabled-by-default experimental setting rejects basic detections
+with nearly constant band energy: at least 15 samples spanning 4 seconds are
+required, and their range over the last 5 seconds must be less than 2 dB.
+Insufficient history does not block a detection. Steady speech or overlapping
+interference may also be rejected; additional temporal detections are not filtered.
+
 **Directional SSB carrier stabilization** is enabled by default. It limits
 inward movement of an existing marker unless the old edge loses credibility or
 the new fit is clearly better, confirmed by consecutive analyses spread over
@@ -493,8 +503,10 @@ confirm relocation. Thus, with a persistent eligible candidate, relocation
 takes at most 2.5 seconds after the first available analysis marks the old
 edge invalid (plus up to the configured spectrum-history settling time after a
 change in the RF signal). If no related candidate exists, the invalid track
-expires after the same 1.5-second interval and a new detection proceeds through
-normal candidate confirmation and NMS. Relocation bypasses the normal 0.15
+is retained until both the 1.5-second loss confirmation and the configured hold
+time since its last credible activity have elapsed. Activity at an invalid edge
+does not extend this hold. New detections use normal confirmation and NMS.
+Relocation bypasses the normal 0.15
 frequency smoothing once; ordinary tracking retains it. Missing RF coverage is
 reported as unavailable data, not evidence that the old edge is invalid.
 
@@ -526,8 +538,12 @@ criteria.
 and can be toggled live. It identifies locally prominent narrow peaks present in
 at least 90% of a roughly three-second FFT history, allows one-bin frequency
 jitter, and interpolates across their masks for both SSB analysis paths only.
-Masks persist briefly through dropouts and reset on tuning or FFT geometry
-changes. The filter requires FFT spacing no greater than 50 Hz; coarser data
+The history window extends to 3.25 seconds to tolerate irregular analysis timing;
+confirmation requires at least 10 samples spanning at least 2.75 seconds.
+Masks persist for up to one second after their last confirmation through dropouts
+or temporarily insufficient history, and reset on tuning or FFT geometry
+changes. This does not reject entire broadband continuous emissions.
+The filter requires FFT spacing no greater than 50 Hz; coarser data
 is left unchanged. Frequency, estimated width, presence and mask limits are
 shown in settings and diagnostic records. Width is limited by FFT resolution;
 strong stationary components of speech or closely spaced signals can be

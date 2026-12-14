@@ -523,6 +523,9 @@ public partial class MainViewModel : ViewModelBase
     private bool _sdrSsbContinuousNarrowbandRejection;
 
     [ObservableProperty]
+    private bool _sdrSsbStationaryEmissionRejection;
+
+    [ObservableProperty]
     private string _sdrSsbNarrowbandStatisticsText = "—";
 
     [ObservableProperty]
@@ -2260,6 +2263,7 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbDetectionEnabled = _sdrSpectrumSettings.SsbDetectionEnabled;
             _sdrSsbAdjacentEmissionDetectionEnabled = _sdrSpectrumSettings.SsbAdjacentEmissionDetectionEnabled;
             _sdrSsbContinuousNarrowbandRejection = _sdrSpectrumSettings.SsbContinuousNarrowbandRejection;
+            _sdrSsbStationaryEmissionRejection = _sdrSpectrumSettings.SsbStationaryEmissionRejection;
             _sdrSsbExperimentalSensitivityEnabled = _sdrSpectrumSettings.SsbExperimentalSensitivityEnabled;
             _sdrSsbLevelExponent = _sdrSpectrumSettings.SsbLevelExponent;
             _sdrSsbMinimumMatchScore = _sdrSpectrumSettings.SsbMinimumMatchScore;
@@ -2943,6 +2947,7 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSdrSsbDetectionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbAdjacentEmissionDetectionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbContinuousNarrowbandRejectionChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbStationaryEmissionRejectionChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbDetectionSensitivityChanged(int value)
     {
         if (!_applyingSsbSensitivityPreset)
@@ -3315,6 +3320,7 @@ public partial class MainViewModel : ViewModelBase
         SdrSsbSuppressionEnabled = true;
         SdrSsbAdjacentEmissionDetectionEnabled = false;
         SdrSsbContinuousNarrowbandRejection = false;
+        SdrSsbStationaryEmissionRejection = false;
         SdrSsbDirectionalTrackingEnabled = true;
         SdrSsbDirectionalTrackingStrength = 50;
         SdrSsbMinimumSeparationHz = 0;
@@ -3364,6 +3370,7 @@ public partial class MainViewModel : ViewModelBase
             SsbDetectionEnabled = SdrSsbDetectionEnabled,
             SsbAdjacentEmissionDetectionEnabled = SdrSsbAdjacentEmissionDetectionEnabled,
             SsbContinuousNarrowbandRejection = SdrSsbContinuousNarrowbandRejection,
+            SsbStationaryEmissionRejection = SdrSsbStationaryEmissionRejection,
             SsbExperimentalSensitivityEnabled = SdrSsbExperimentalSensitivityEnabled,
             SsbLevelExponent = SdrSsbLevelExponent,
             SsbMinimumMatchScore = SdrSsbMinimumMatchScore,
@@ -7487,7 +7494,7 @@ public partial class MainViewModel : ViewModelBase
         return _radioTuningState.Snapshot.ConfirmedTransmitVfo;
     }
 
-    private long? GetConfirmedTransmitFrequencyHz()
+    internal long? GetConfirmedTransmitFrequencyHz()
     {
         if (!IsConnected)
             return null;

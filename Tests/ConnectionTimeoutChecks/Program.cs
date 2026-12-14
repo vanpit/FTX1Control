@@ -221,6 +221,19 @@ if (args.Contains("--encoder-osd-dual-frame-only"))
     return;
 }
 
+if (args.Contains("--panorama-ssb-markers-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseSkia()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+    PanoramaSsbMarkerChecks.Run();
+    var markerModel = CreateIsolatedModel();
+    using var markerConnection = new CancellationTokenSource();
+    try { PanoramaSsbMarkerChecks.CheckExactTuning(markerModel, markerConnection); }
+    finally { markerModel.Dispose(); }
+    Console.WriteLine("Panorama SSB marker checks passed.");
+    return;
+}
+
 if (args.Contains("--rx2-checks"))
 {
     SdrConnectRx2Checks.Run();
@@ -13368,9 +13381,16 @@ if (args.Contains("--ssb-narrowband-settings-only"))
         Dispatcher.UIThread.RunJobs();
         var view = (SdrSettingsView)window.FindControl<ContentPresenter>("SettingsCategoryContent")!.Content!;
         var control = view.FindControl<CheckBox>("SdrSsbContinuousNarrowbandRejectionCheckBox")!;
+        var stationary = view.FindControl<CheckBox>("SdrSsbStationaryEmissionRejectionCheckBox")!;
+        var stationaryExpander = view.FindControl<Expander>("SsbStationaryEmissionRejectionExpander")!;
         var expander = view.FindControl<Expander>("SsbContinuousNarrowbandRejectionExpander")!;
         var scroll = view.FindControl<ScrollViewer>("SsbContinuousNarrowbandListScrollViewer")!;
         Assert(control.IsChecked == false, "Narrowband rejection is not disabled by default.");
+        Assert(stationary.IsChecked == false, "Stationary emission rejection is not disabled by default.");
+        Assert(!stationaryExpander.IsExpanded
+            && stationaryExpander.Content is StackPanel stationaryContent
+            && stationaryContent.Children.Contains(stationary),
+            "Stationary emission rejection is not inside a collapsed expander.");
         foreach (var languageIndex in new[] { 0, 1 })
         {
             LanguageService.SetLanguage(languageIndex, savePreference: false);
@@ -13382,7 +13402,14 @@ if (args.Contains("--ssb-narrowband-settings-only"))
                     ? "Włącz eliminację ciągłych emisji wąskopasmowych"
                     : "Enable continuous narrowband signal rejection"),
                 "Narrowband section or checkbox label is not localized.");
+            Assert(Equals(((TextBlock)stationaryExpander.Header!).Text, languageIndex == 0
+                    ? "Filtrowane emisji o stałej energii (eksperymentalne)"
+                    : "Constant-energy emission filtering (experimental)"),
+                "Stationary emission rejection section is not localized.");
         }
+        stationaryExpander.IsExpanded = true;
+        Dispatcher.UIThread.RunJobs();
+        Assert(stationaryExpander.IsExpanded, "Stationary emission rejection section did not expand.");
         Assert(scroll.MaxHeight == 200
             && scroll.VerticalScrollBarVisibility == Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
             "Narrowband diagnostics list has incorrect scrolling bounds.");
@@ -13390,6 +13417,22 @@ if (args.Contains("--ssb-narrowband-settings-only"))
         using var encoder = (IDisposable)Activator.CreateInstance(encoderType, new object[] { model })!;
         var worker = encoderType.GetField("_ssbDetector", PrivateInstance)!.GetValue(encoder)!;
         var recorder = encoderType.GetField("_ssbRecorder", PrivateInstance)!.GetValue(encoder)!;
+        foreach (var enabled in new[] { true, false })
+        {
+            stationary.IsChecked = enabled;
+            Dispatcher.UIThread.RunJobs();
+            Assert(model.SdrSsbStationaryEmissionRejection == enabled,
+                "Stationary rejection checkbox binding failed.");
+            var stored = storeType.GetMethod("Load")!.Invoke(store, null)!;
+            Assert((bool)stored.GetType().GetProperty("SsbStationaryEmissionRejection")!.GetValue(stored)! == enabled,
+                "Stationary rejection was not persisted.");
+            var options = worker.GetType().GetField("_options", PrivateInstance)!.GetValue(worker)!;
+            var radio = recorder.GetType().GetField("_radio", PrivateInstance)!.GetValue(recorder)!;
+            var recordedOptions = radio.GetType().GetProperty("Options")!.GetValue(radio)!;
+            foreach (var current in new[] { options, recordedOptions })
+                Assert((bool)current.GetType().GetProperty("StationaryEmissionRejection")!.GetValue(current)! == enabled,
+                    "Stationary rejection was not applied live.");
+        }
         foreach (var enabled in new[] { true, false, true })
         {
             control.IsChecked = enabled;

@@ -317,6 +317,17 @@
                             </StackPanel>
                         </Expander>
 
+                        <Expander x:Name="SsbStationaryEmissionRejectionExpander">
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbStationaryEmissionRejectionSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="6">
+                                <CheckBox x:Name="SdrSsbStationaryEmissionRejectionCheckBox"
+                                          Content="{DynamicResource SsbStationaryEmissionRejectionEnabled}"
+                                          IsChecked="{Binding SdrSsbStationaryEmissionRejection, Mode=TwoWay}" />
+                                <TextBlock Text="{DynamicResource SsbStationaryEmissionRejectionHint}"
+                                           Classes="settings-hint" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Expander>
+
                         <Expander>
                             <Expander.Header><TextBlock Text="{DynamicResource SsbExperimentalSensitivitySection}" FontWeight="SemiBold" /></Expander.Header>
                             <StackPanel Spacing="6">

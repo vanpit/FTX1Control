@@ -33,5 +33,17 @@ For an experimental comparison of continuous narrowband rejection, run
 (or `LSB`). The supplied mode is used only when a recorded frame has no mode.
 This comparison uses default detector settings and starts with an empty history;
 it does not reproduce the original worker schedule or any pre-session state.
+Append `--recorded-base-frames` to select only spectrum frames referenced by
+`baseFrameId` in the analysis journal. This approximates the recorded base-analysis
+cadence, reports resolved frame references, and still starts with empty history
+and default detector settings. Replay reports analyses without masks after the
+3.25-second warmup and mean/maximum detection counts for before/after comparison.
 Detailed snapshots retain raw frames, masks, and the detector state needed for
 the existing `--replay-snapshot` check.
+
+To compare the experimental constant-energy filter at operator annotations, use
+`dotnet run --project Tests\SsbSignalDetectorChecks -- --stationary-replay <session-directory> USB`
+(or `LSB`). It replays recorded base-frame references with an empty history,
+sensitivity 100, a 500 Hz output grid, level exponent 0.4 and narrowband
+rejection enabled. These approximate settings and the recorded cadence do not
+reproduce the original detector state or independently verify annotations.

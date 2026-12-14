@@ -291,6 +291,10 @@ FFT. Znacznik śledzi potwierdzone przez radio aktywne VFO odbiorcze i znika poz
 braku aktualnych danych ramka jest ukrywana; po TX panorama czeka na
 nową ramkę RX. Granice pasm są orientacyjne i nie potwierdzają lokalnych
 uprawnień do nadawania.
+Przy włączonej detekcji SSB zaakceptowane detekcje w panoramie są oznaczone
+pomarańczowymi, klikalnymi znacznikami częstotliwości. Kliknięcie przestraja
+sterowane VFO dokładnie na częstotliwość detekcji, bez zmiany trybu i zaokrąglania
+do kroku enkodera. Prawy przycisk pozostaje dostępny dla RX2 w SDRconnect.
 Dla SDRuno szybkości obu wodospadów można niezależnie ustawić w **Ustawienia → OSD**
 (1–40 linii/s, domyślnie 20 dla panoramy i 40 dla strojenia). Linia agreguje
 maksimum odebranych ramek FFT. Rzeczywista szybkość nie przekroczy częstotliwości
@@ -436,8 +440,10 @@ wygładzania. Relokację potwierdza pięć kolejnych analiz obejmujących co naj
 1 s. Przy stale dostępnym kandydacie relokacja następuje najpóźniej 2,5 s od
 pierwszej analizy wskazującej nieprawidłowość starej krawędzi (dodatkowo może
 upłynąć czas wygaszania historii widma po zmianie sygnału RF). Bez powiązanego
-kandydata błędny ślad wygasa po tym samym okresie, a nowa detekcja przechodzi
-zwykłe potwierdzanie i NMS. Relokacja jednorazowo pomija zwykłe wygładzanie
+kandydata błędny ślad pozostaje do upływu zarówno 1,5 s potwierdzania utraty,
+jak i ustawionego czasu podtrzymania od ostatniej wiarygodnej aktywności.
+Aktywność przy niewiarygodnej krawędzi nie przedłuża tego czasu. Nowe detekcje przechodzą zwykłe potwierdzanie
+i NMS. Relokacja jednorazowo pomija zwykłe wygładzanie
 częstotliwości 0,15; zwykłe śledzenie nadal je zachowuje. Brak danych RF dla
 starej pozycji jest raportowany jako niedostępność danych, a nie dowód błędu
 krawędzi.
@@ -469,13 +475,24 @@ przecieku, NMS ani stabilizacji.
 wyłączona i działa bez restartu. Wyszukuje lokalnie wyraźne wąskie maksima
 obecne w co najmniej 90% około trzysekundowej historii FFT, dopuszcza zmianę
 położenia o jeden bin i interpoluje obszar maski wyłącznie na wejściu obu analiz
-SSB. Maska utrzymuje się krótko przy zaniku i jest zerowana po przestrojeniu
-lub zmianie geometrii FFT. Przy odstępie binów powyżej 50 Hz filtr nie działa.
+SSB. Okno historii obejmuje do 3,25 s, aby tolerować nieregularne odstępy analiz;
+potwierdzenie wymaga co najmniej 10 próbek obejmujących co najmniej 2,75 s.
+Maska utrzymuje się do sekundy od ostatniego potwierdzenia przy zaniku lub
+chwilowo niewystarczającej historii i jest zerowana po przestrojeniu
+lub zmianie geometrii FFT. Filtr nie usuwa całych ciągłych emisji szerokopasmowych.
+Przy odstępie binów powyżej 50 Hz filtr nie działa.
 Częstotliwość, szacowana szerokość, obecność i granice maski są widoczne w
 ustawieniach i diagnostyce. Dokładność szerokości ogranicza rozdzielczość FFT;
 silne stacjonarne składowe mowy lub bliskie sygnały mogą zostać błędnie
 rozpoznane, a interpolacja nie odtworzy zasłoniętej mowy. Oryginalne FFT,
 wodospad, audio, dane FPGA i zapisywane klatki pozostają bez zmian.
+
+Osobna, domyślnie wyłączona eksperymentalna opcja odrzuca podstawowe detekcje
+o prawie stałej energii: po zebraniu co najmniej 15 próbek obejmujących 4 s
+zakres energii w paśmie detekcji musi być mniejszy niż 2 dB w ostatnich 5 s.
+Początkowo brak wystarczających danych nie blokuje detekcji. Opcja może odrzucić
+jednostajną mowę lub emisję nakładającą się na zakłócenie i nie filtruje
+dodatkowych detekcji analizy czasowej.
 
 **Eksperymentalna analiza czasowo-częstotliwościowa** jest osobnym,
 domyślnie wyłączonym trybem z opcjami samej diagnostyki lub dodatkowych

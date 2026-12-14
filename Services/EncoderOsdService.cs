@@ -983,6 +983,7 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbDetectionEnabled)
             or nameof(MainViewModel.SdrSsbAdjacentEmissionDetectionEnabled)
             or nameof(MainViewModel.SdrSsbContinuousNarrowbandRejection)
+            or nameof(MainViewModel.SdrSsbStationaryEmissionRejection)
             or nameof(MainViewModel.SdrSsbDetectionSensitivity)
             or nameof(MainViewModel.SdrSsbExperimentalSensitivityEnabled)
             or nameof(MainViewModel.SdrSsbLevelExponent)
@@ -1061,6 +1062,7 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbDetectionEnabled)
             or nameof(MainViewModel.SdrSsbAdjacentEmissionDetectionEnabled)
             or nameof(MainViewModel.SdrSsbContinuousNarrowbandRejection)
+            or nameof(MainViewModel.SdrSsbStationaryEmissionRejection)
             or nameof(MainViewModel.SdrSsbDetectionSensitivity)
             or nameof(MainViewModel.SdrSsbExperimentalSensitivityEnabled)
             or nameof(MainViewModel.SdrSsbLevelExponent)
@@ -1484,6 +1486,7 @@ internal sealed class EncoderOsdService : IDisposable
             _model.SdrSsbLevelExponent, _model.SdrSsbMinimumMatchScore)
         {
             ContinuousNarrowbandRejection = _model.SdrSsbContinuousNarrowbandRejection,
+            StationaryEmissionRejection = _model.SdrSsbStationaryEmissionRejection,
             Temporal = new SsbTemporalOptions(
                 (SsbTemporalMode)_model.SdrSsbTemporalModeIndex,
                 _model.SdrSsbTemporalHistorySeconds,
@@ -1719,6 +1722,7 @@ internal sealed class EncoderOsdService : IDisposable
     private void OnSsbAnalysisCompleted(SsbDetectionAnalysisSnapshot snapshot)
     {
         _ssbAcquisition.TryRecordAnalysis(snapshot);
+        EnqueueRfPresentation();
     }
 
     private void UpdateSsbRecordingRadioState()
@@ -2492,7 +2496,12 @@ internal sealed class EncoderOsdService : IDisposable
             _panoramaWindow = new HamBandPanoramaWindow();
             _panoramaWindow.Rx2TuneRequested += OnRx2TuneRequested;
             _panoramaWindow.Rx2StopRequested += OnRx2StopRequested;
+            _panoramaWindow.SsbTuneRequested += OnPanoramaSsbTuneRequested;
         }
+        var detections = _model.SdrSsbDetectionEnabled && receivedFrame.FrequencyTrusted
+            ? GetSsbDetections() : [];
+        _panoramaWindow.SetSsbDetections(detections);
+        _panoramaWindow.SetSsbActiveFrequency(_model.GetConfirmedTransmitFrequencyHz());
         _panoramaWindow.Update(_window, _model.GetConfirmedReceiveFrequencyHz(),
             ToPanoramaFrame(receivedFrame), _panoramaWaterfall.GetSnapshot(), _sdr.Levels,
             _model.SdrConnectEnabled, _rx2.Snapshot);
@@ -2515,6 +2524,25 @@ internal sealed class EncoderOsdService : IDisposable
             _ssbDetectionsWindow.Hide();
         _window?.SetAdjacentWindowBounds(null);
         _window?.SetAdjacentWindowWidth(0);
+    }
+
+    private void OnPanoramaSsbTuneRequested(long frequencyHz, SsbMode mode)
+    {
+        if (_disposed || _panoramaWindow?.IsVisible != true
+            || !_model.EncoderOsdEnabled || _transmitFrameVisible
+            || _window?.IsVisible != true || _lastContent?.IsTuning != true
+            || _model.IsTransmitting || !_model.IsAnySdrEnabled || !_model.SdrSsbDetectionEnabled
+            || !_ssbDetector.TryGetCurrentSnapshot(out var snapshot)
+            || !_sdr.TryGetCurrentPresentation(out var currentFrame, out _)
+            || currentFrame is not { FrequencyTrusted: true } frame
+            || _model.GetConfirmedReceiveFrequencyHz() is not long center
+            || HamBandPanorama.GetRange(center, frame.LowerEdgeHz, frame.UpperEdgeHz) is not { } range
+            || frequencyHz < range.StartHz || frequencyHz > range.EndHz
+            || !snapshot.Any(detection => detection.FrequencyHz == frequencyHz && detection.Mode == mode))
+            return;
+        var modeCode = mode == SsbMode.Usb ? '2' : '1';
+        if (_model.TryTuneSsbDetectionFrequency(frequencyHz, modeCode))
+            ExtendVisibility(TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds));
     }
 
     private void OnSsbDetectionSelected(long frequencyHz, SsbMode mode)

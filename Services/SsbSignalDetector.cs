@@ -141,6 +141,7 @@ internal sealed record SsbDetectorOptions(
 {
     public SsbTemporalOptions Temporal { get; init; } = new();
     public bool ContinuousNarrowbandRejection { get; init; }
+    public bool StationaryEmissionRejection { get; init; }
 }
 
 internal sealed record SsbNarrowbandMask(
@@ -373,6 +374,8 @@ internal sealed class SsbSignalDetector
             var historySeconds = options.ContinuousNarrowbandRejection
                 ? Math.Max(options.HistorySeconds, NarrowbandSettings.WindowSeconds + Settings.SampleInterval.TotalSeconds)
                 : options.HistorySeconds;
+            if (options.StationaryEmissionRejection)
+                historySeconds = Math.Max(historySeconds, 5 + Settings.SampleInterval.TotalSeconds);
             _history.RemoveAll(s => now - s.Time > TimeSpan.FromSeconds(historySeconds));
             if (options.ContinuousNarrowbandRejection)
                 UpdateNarrowbandMasks(frame, now);
@@ -393,18 +396,18 @@ internal sealed class SsbSignalDetector
             var aggregated = new double[count];
             var valid = new bool[count];
             var alignedHistory = RemapHistoryForFrame(frame);
-            if (options.ContinuousNarrowbandRejection)
-                alignedHistory.RemoveAll(sample => now - sample.Time > TimeSpan.FromSeconds(options.HistorySeconds));
-            var temporal = new byte[alignedHistory.Count];
-            var temporalValid = new bool[alignedHistory.Count];
+            var classificationHistory = alignedHistory.Where(sample =>
+                now - sample.Time <= TimeSpan.FromSeconds(options.HistorySeconds)).ToList();
+            var temporal = new byte[classificationHistory.Count];
+            var temporalValid = new bool[classificationHistory.Count];
             var requiredEdgeDuration = TimeSpan.FromSeconds(Math.Min(0.75, options.HistorySeconds / 2));
             for (int i = 0; i < count; i++)
             {
                 var samples = 0;
                 var firstTime = now;
-                for (int j = 0; j < alignedHistory.Count; j++)
+                for (int j = 0; j < classificationHistory.Count; j++)
                 {
-                    var sample = alignedHistory[j];
+                    var sample = classificationHistory[j];
                     temporal[j] = sample.Data[i];
                     temporalValid[j] = sample.Valid is null || sample.Valid[i];
                     if (!temporalValid[j])
@@ -966,6 +969,25 @@ internal sealed class SsbSignalDetector
                 }
             }
 
+            if (options.StationaryEmissionRejection)
+            {
+                selected.RemoveAll(index =>
+                {
+                    var candidate = candidates[index];
+                    if (!IsStationaryEmission(alignedHistory, now, firstCenter, spacing,
+                        candidate.BandStart, candidate.BandEnd))
+                        return false;
+                    if (diagnostics)
+                        candidates[index] = candidate with { Diagnostics = candidate.Diagnostics! with
+                        {
+                            Status = SsbCandidateStatus.ClassificationRejected, Reason = "StationaryEmission"
+                        }};
+                    return true;
+                });
+                _detections.RemoveAll(detection => IsStationaryEmission(alignedHistory, now, firstCenter,
+                    spacing, detection.BandStartFrequencyHz, detection.BandEndFrequencyHz));
+            }
+
             var suppressed = new HashSet<int>();
             if (options.SuppressionEnabled)
             {
@@ -1012,7 +1034,8 @@ internal sealed class SsbSignalDetector
                     var detection = _detections[i];
                     if (detection.EdgeUntrustedSinceUtc is { } untrustedSince
                         && now - untrustedSince >= Settings.EdgeRecoveryDelay
-                        && !relocationCandidates.Contains(i))
+                        && !relocationCandidates.Contains(i)
+                        && now - detection.LastActivityUtc > TimeSpan.FromSeconds(options.HoldSeconds))
                     {
                         trackingDiagnostics.Add(new SsbTrackDiagnostic(
                             detection.EstimatedFrequencyHz, SsbTrackingReason.EdgeNotCredible));
@@ -1601,6 +1624,44 @@ internal sealed class SsbSignalDetector
             return occupied >= 0.12;
         }
 
+        private static bool IsStationaryEmission(List<Sample> history, DateTime now, double firstCenter,
+            double spacing, double bandStart, double bandEnd)
+        {
+            var first = (int)Math.Ceiling((bandStart - firstCenter) / spacing);
+            var last = (int)Math.Floor((bandEnd - firstCenter) / spacing);
+            if (first < 0 || last < first)
+                return false;
+            var minimum = double.PositiveInfinity;
+            var maximum = double.NegativeInfinity;
+            var firstTime = now;
+            var previousTime = now;
+            var count = 0;
+            foreach (var sample in history)
+            {
+                if (now - sample.Time > TimeSpan.FromSeconds(5))
+                    continue;
+                if (count > 0 && sample.Time - previousTime > TimeSpan.FromMilliseconds(750))
+                    return false;
+                if (last >= sample.Data.Length)
+                    return false;
+                double power = 0;
+                for (var i = first; i <= last; i++)
+                {
+                    if (sample.Valid is not null && !sample.Valid[i])
+                        return false;
+                    power += LinearPowers[sample.Data[i]];
+                }
+                var level = 10 * Math.Log10(power / (last - first + 1));
+                minimum = Math.Min(minimum, level);
+                maximum = Math.Max(maximum, level);
+                if (count++ == 0)
+                    firstTime = sample.Time;
+                previousTime = sample.Time;
+            }
+            return count >= 15 && now - firstTime >= TimeSpan.FromSeconds(4)
+                && maximum - minimum < 2;
+        }
+
         private static double[] SmoothSpectrum(double[] spectrum, double spacing, double widthHz)
         {
             var powers = new double[spectrum.Length + 1];
@@ -2093,7 +2154,8 @@ internal sealed class SsbSignalDetector
             _narrowbandMasks = Array.Empty<SsbNarrowbandMask>();
             return;
         }
-        var cutoff = now - TimeSpan.FromSeconds(NarrowbandSettings.WindowSeconds);
+        var cutoff = now - TimeSpan.FromSeconds(
+            NarrowbandSettings.WindowSeconds + Settings.SampleInterval.TotalSeconds);
         if (_narrowbandSinceUtc is { } since && since > cutoff)
             cutoff = since;
         var sampleCount = 0;
@@ -2107,7 +2169,8 @@ internal sealed class SsbSignalDetector
         if (sampleCount < NarrowbandSettings.MinimumFrames
             || now - firstTime < TimeSpan.FromSeconds(NarrowbandSettings.MinimumCoverageSeconds))
         {
-            _narrowbandMasks = Array.Empty<SsbNarrowbandMask>();
+            _narrowbandMasks = _narrowbandMasks.Where(mask =>
+                now - mask.LastConfirmedUtc <= TimeSpan.FromSeconds(NarrowbandSettings.ReleaseSeconds)).ToArray();
             return;
         }
         var count = frame.SpectrumData.Length;

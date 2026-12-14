@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text.Json;
 using FTX1Control.Services;
@@ -13,6 +15,7 @@ internal static class NarrowbandChecks
 
     internal static void Run()
     {
+        IrregularTiming();
         var single = RunScene(t => Frame(t, [Center + 5000]));
         Check(single.GetNarrowbandMasks().Count == 1, "continuous tone not detected");
         var mask = single.GetNarrowbandMasks()[0];
@@ -116,12 +119,77 @@ internal static class NarrowbandChecks
             "temporal analysis did not filter before resolution reduction");
     }
 
-    internal static void ReplaySession(string directory, SsbMode missingMode)
+    private static void IrregularTiming()
+    {
+        foreach (var interval in new[] { 293, 300 })
+        {
+            var detector = new SsbSignalDetector();
+            for (var t = 0; t <= 40; t++)
+            {
+                var milliseconds = t * interval + (t % 2 == 0 ? 0 : 20);
+                detector.Process(Frame(t, [Center + 5000]), SsbMode.Usb, 50,
+                    Start.AddMilliseconds(milliseconds), Enabled);
+                if (milliseconds >= 3250)
+                    Check(detector.GetNarrowbandMasks().Count == 1,
+                        $"continuous tone mask dropped at {milliseconds} ms with {interval} ms cadence");
+            }
+        }
+
+        var shortHistory = new SsbSignalDetector();
+        for (var t = 0; t < 10; t++)
+            shortHistory.Process(Frame(t, [Center + 5000]), SsbMode.Usb, 50,
+                Start.AddSeconds(t * 2.720 / 9), Enabled);
+        Check(shortHistory.GetNarrowbandMasks().Count == 0, "2.720 s history activated a mask");
+        shortHistory.Process(Frame(10, [Center + 5000]), SsbMode.Usb, 50,
+            Start.AddSeconds(3.02), Enabled);
+        Check(shortHistory.GetNarrowbandMasks().Count == 1,
+            "older boundary sample did not complete the required coverage");
+
+        var sparse = RunScene(t => Frame(t, [Center + 5000]));
+        sparse.Process(Frame(21, [Center + 5000]), SsbMode.Usb, 50, Start.AddSeconds(5.9), Enabled);
+        var confirmed = sparse.GetNarrowbandMasks().Single().LastConfirmedUtc;
+        sparse.Process(Frame(22, []), SsbMode.Usb, 50, Start.AddSeconds(6.8), Enabled);
+        Check(sparse.GetNarrowbandMasks().Count == 1
+            && sparse.GetNarrowbandMasks()[0].LastConfirmedUtc == confirmed,
+            "short insufficient history discarded or renewed the mask");
+        sparse.Process(Frame(23, []), SsbMode.Usb, 50, Start.AddSeconds(7.1), Enabled);
+        Check(sparse.GetNarrowbandMasks().Count == 0, "insufficient history kept an expired mask");
+
+        var longGap = RunScene(t => Frame(t, [Center + 5000]));
+        longGap.Process(Frame(21, [Center + 5000]), SsbMode.Usb, 50, Start.AddSeconds(10), Enabled);
+        Check(longGap.GetNarrowbandMasks().Count == 0, "long data gap retained a stale mask");
+
+        var discontinuity = RunScene(t => Frame(t, [Center + 5000]));
+        discontinuity.Process(Frame(21, [Center + 5000]) with { Flags = 2 },
+            SsbMode.Usb, 50, Start.AddSeconds(5.3), Enabled);
+        Check(discontinuity.GetNarrowbandMasks().Count == 0, "discontinuity retained a mask");
+    }
+
+    internal static void ReplaySession(string directory, SsbMode missingMode, bool recordedBaseFrames = false)
     {
         var reader = new SsbAcquisitionSessionReader(directory);
         var input = reader.ReadSpectrumFrames().Concat(reader.ReadSpectrumFrames(false)).ToArray();
         if (input.Length == 0)
             throw new InvalidOperationException("No recorded spectrum frames.");
+        if (recordedBaseFrames)
+        {
+            var compressed = Path.Combine(directory, "analysis.jsonl.gz");
+            var path = File.Exists(compressed) ? compressed : Path.Combine(directory, "analysis.jsonl");
+            using var stream = File.OpenRead(path);
+            using var journal = new StreamReader(path == compressed
+                ? new GZipStream(stream, CompressionMode.Decompress) : stream);
+            var ids = new HashSet<string>();
+            while (journal.ReadLine() is { } line)
+            {
+                using var record = JsonDocument.Parse(line);
+                if (record.RootElement.GetProperty("baseFrameId").GetString() is { } id)
+                    ids.Add(id);
+            }
+            input = input.Where(frame => ids.Contains(frame.FrameId)).ToArray();
+            if (input.Length == 0)
+                throw new InvalidOperationException("No recorded base analysis frames could be resolved.");
+            Console.WriteLine($"Resolved {input.Length} of {ids.Count} recorded base frame references.");
+        }
         foreach (var enabled in new[] { false, true })
         {
             var detector = new SsbSignalDetector();
@@ -129,6 +197,9 @@ internal static class NarrowbandChecks
             var seen = new HashSet<long>();
             var elapsed = Stopwatch.StartNew();
             var analyzed = 0;
+            var unmaskedAnalyses = 0;
+            var detectionCount = 0;
+            var maximumDetections = 0;
             foreach (var item in input)
             {
                 if (item.IsTransmitting || !item.FrequencyTrusted)
@@ -146,14 +217,94 @@ internal static class NarrowbandChecks
                     item.StreamId, item.SourceTimestampUs, item.CenterFrequencyHz, item.SampleRateHz,
                     item.FftSize, item.SpectrumData, item.FrequencyTrusted);
                 if (detector.Process(frame, mode.Value, 50, item.ReceivedUtc, options))
+                {
                     analyzed++;
+                    var count = detector.GetSnapshot().Count;
+                    detectionCount += count;
+                    maximumDetections = Math.Max(maximumDetections, count);
+                    if (item.ReceivedUtc - input[0].ReceivedUtc >= TimeSpan.FromSeconds(3.25)
+                        && detector.GetNarrowbandMasks().Count == 0)
+                        unmaskedAnalyses++;
+                }
                 foreach (var detection in detector.GetSnapshot())
                     seen.Add(detection.FrequencyHz);
             }
             elapsed.Stop();
             Console.WriteLine($"Rejection={enabled}; frames={input.Length}; analyses={analyzed}; "
+                + $"unmaskedAfterWarmup={unmaskedAnalyses}; "
+                + $"meanDetections={(analyzed == 0 ? 0 : detectionCount / (double)analyzed):F2}; "
+                + $"maxDetections={maximumDetections}; "
                 + $"seconds={elapsed.Elapsed.TotalSeconds:F2}; detections={string.Join(",", seen.OrderBy(x => x))}; "
                 + $"masks={string.Join(", ", detector.GetNarrowbandMasks().Select(m => $"{m.FrequencyHz:F0}Hz/{m.WidthHz:F0}Hz/{m.Presence:P0}"))}");
+        }
+    }
+
+    internal static void ReplayStationarySession(string directory, SsbMode mode)
+    {
+        var annotations = File.ReadLines(Path.Combine(directory, "annotations.jsonl"))
+            .Select(line => JsonDocument.Parse(line)).ToArray();
+        try
+        {
+            var targets = annotations.Select(document => document.RootElement)
+                .Where(record => record.GetProperty("analysisId").ValueKind == JsonValueKind.String
+                    && record.GetProperty("frequencyHz").ValueKind == JsonValueKind.Number)
+                .GroupBy(record => record.GetProperty("analysisId").GetString()!)
+                .ToDictionary(group => group.Key, group => group.Select(record =>
+                    (Kind: record.GetProperty("kind").GetString(),
+                     Frequency: record.GetProperty("frequencyHz").GetInt64())).ToArray());
+            var compressed = Path.Combine(directory, "analysis.jsonl.gz");
+            var path = File.Exists(compressed) ? compressed : Path.Combine(directory, "analysis.jsonl");
+            using var stream = File.OpenRead(path);
+            using var journal = new StreamReader(path == compressed
+                ? new GZipStream(stream, CompressionMode.Decompress) : stream);
+            var analyses = new Dictionary<string, string>();
+            while (journal.ReadLine() is { } line)
+            {
+                using var record = JsonDocument.Parse(line);
+                var root = record.RootElement;
+                if (root.GetProperty("baseFrameId").GetString() is { } id)
+                    analyses[id] = root.GetProperty("analysisId").GetString()!;
+            }
+            var reader = new SsbAcquisitionSessionReader(directory);
+            var frames = reader.ReadSpectrumFrames().Where(frame => analyses.ContainsKey(frame.FrameId)).ToArray();
+            if (frames.Length == 0)
+                throw new InvalidOperationException("No recorded base analysis frames could be resolved.");
+            Console.WriteLine($"Resolved {frames.Length} of {analyses.Count} recorded base frames and "
+                + $"{targets.Sum(target => target.Value.Length)} of {annotations.Length} annotations; "
+                + "replay uses approximate settings and empty history.");
+            foreach (var enabled in new[] { false, true })
+            {
+                var detector = new SsbSignalDetector();
+                var options = new SsbDetectorOptions(FrequencyRasterHz: 500,
+                    ExperimentalSensitivityEnabled: true, LevelExponent: 0.4)
+                {
+                    ContinuousNarrowbandRejection = true,
+                    StationaryEmissionRejection = enabled
+                };
+                foreach (var item in frames)
+                {
+                    if (item.IsTransmitting || !item.FrequencyTrusted)
+                        continue;
+                    var frame = new FtxSpectrumFrame(item.ProtocolVersion, item.Flags, item.SequenceNumber,
+                        item.StreamId, item.SourceTimestampUs, item.CenterFrequencyHz, item.SampleRateHz,
+                        item.FftSize, item.SpectrumData, item.FrequencyTrusted);
+                    detector.Process(frame, mode, 100, item.ReceivedUtc, options);
+                    if (!targets.TryGetValue(analyses[item.FrameId], out var markers))
+                        continue;
+                    foreach (var marker in markers)
+                    {
+                        var nearby = detector.GetSnapshot().Where(d =>
+                            Math.Abs(d.FrequencyHz - marker.Frequency) <= 1000)
+                            .Select(d => d.FrequencyHz);
+                        Console.WriteLine($"stationary={enabled} {marker.Kind} {marker.Frequency}: {string.Join(",", nearby)}");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            foreach (var document in annotations)
+                document.Dispose();
         }
     }
 
