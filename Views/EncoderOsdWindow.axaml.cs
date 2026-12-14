@@ -627,6 +627,9 @@ internal sealed partial class EncoderOsdWindow : Window
         RfSpectrum.UpdateWaterfall(history, lines, viewportCenterHz, viewportWidthHz, absoluteScale, levels);
     }
 
+    internal void UpdateRfSpectrumWaiting(long viewportCenterHz, int viewportWidthHz) =>
+        RfSpectrum.UpdateWaitingForData(viewportCenterHz, viewportWidthHz);
+
     internal void SetRfSsbDetections(IReadOnlyList<SsbDetection> detections) =>
         RfSpectrum.SetSsbDetections(detections);
 

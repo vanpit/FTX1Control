@@ -1092,8 +1092,8 @@
                     </StackPanel>
                 </StackPanel>
             </Button>
-            <Grid x:Name="SubNoiseWarning" Height="{Binding #SubVfoFrame.Bounds.Height}" RowDefinitions="*,*,*" IsVisible="{Binding IsSubVfoWarning}">
-                <Viewbox x:Name="SubNoiseWarningIcon" Grid.Row="1" Stretch="Uniform">
+            <Grid x:Name="SubNoiseWarning" Height="{Binding #SubVfoFrame.Bounds.Height}" RowDefinitions="*,*,*" IsVisible="{Binding IsSubVfoAlertVisible}">
+                <Viewbox x:Name="SubNoiseWarningIcon" Grid.Row="1" Stretch="Uniform" IsVisible="{Binding IsSubVfoWarning}">
                     <Canvas Width="120" Height="104">
                         <Path Data="M60,2 L118,102 L2,102 Z" Stroke="#FFDC00" StrokeThickness="4" StrokeJoin="Round" />
                         <Path Data="M60,35 L60,69" Stroke="#FFDC00" StrokeThickness="7" StrokeLineCap="Round" />
@@ -1104,13 +1104,14 @@
                     <TextBlock x:Name="SubNoiseWarningLabel" Text="{DynamicResource NoiseWarningLabel}" IsVisible="{Binding ShowSubNoiseWarning}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
                     <TextBlock x:Name="SubPowerWarningLabel" Text="{DynamicResource HfPowerWarningLabel}" IsVisible="{Binding ShowSubPowerWarning}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
                     <TextBlock x:Name="SubStartupWarningLabel" Text="TRX ON SUB" IsVisible="{Binding ShowSubStartupWarning}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
+                    <TextBlock x:Name="SubOutOfHamBandWarningLabel" Text="OUT OF HAM BAND" IsVisible="{Binding ShowSubOutOfHamBandWarning}" IsHitTestVisible="False" FontSize="16" FontWeight="Bold" Foreground="#FFA500" HorizontalAlignment="Center" />
                     <Button x:Name="SubNoiseWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissNoiseWarningCommand}" IsVisible="{Binding ShowSubNoiseWarning}" HorizontalAlignment="Center" />
                     <Button x:Name="SubPowerWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissPowerWarningCommand}" IsVisible="{Binding ShowSubPowerWarning}" HorizontalAlignment="Center" />
                     <Button x:Name="SubStartupWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissSubStartupWarningCommand}" IsVisible="{Binding ShowSubStartupWarning}" HorizontalAlignment="Center" />
                 </StackPanel>
             </Grid>
-            <Grid x:Name="MainNoiseWarning" Grid.Column="1" Height="{Binding #MainVfoFrame.Bounds.Height}" RowDefinitions="*,*,*" IsVisible="{Binding IsMainVfoWarning}">
-                <Viewbox x:Name="MainNoiseWarningIcon" Grid.Row="1" Stretch="Uniform">
+            <Grid x:Name="MainNoiseWarning" Grid.Column="1" Height="{Binding #MainVfoFrame.Bounds.Height}" RowDefinitions="*,*,*" IsVisible="{Binding IsMainVfoAlertVisible}">
+                <Viewbox x:Name="MainNoiseWarningIcon" Grid.Row="1" Stretch="Uniform" IsVisible="{Binding IsMainVfoWarning}">
                     <Canvas Width="120" Height="104">
                         <Path Data="M60,2 L118,102 L2,102 Z" Stroke="#FFDC00" StrokeThickness="4" StrokeJoin="Round" />
                         <Path Data="M60,35 L60,69" Stroke="#FFDC00" StrokeThickness="7" StrokeLineCap="Round" />
@@ -1120,6 +1121,7 @@
                 <StackPanel Grid.Row="2" HorizontalAlignment="Center" VerticalAlignment="Top" Spacing="4" Margin="0,4,0,0">
                     <TextBlock x:Name="MainNoiseWarningLabel" Text="{DynamicResource NoiseWarningLabel}" IsVisible="{Binding ShowMainNoiseWarning}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
                     <TextBlock x:Name="MainPowerWarningLabel" Text="{DynamicResource HfPowerWarningLabel}" IsVisible="{Binding ShowMainPowerWarning}" FontSize="16" FontWeight="Bold" Foreground="#FFDC00" HorizontalAlignment="Center" />
+                    <TextBlock x:Name="MainOutOfHamBandWarningLabel" Text="OUT OF HAM BAND" IsVisible="{Binding ShowMainOutOfHamBandWarning}" IsHitTestVisible="False" FontSize="16" FontWeight="Bold" Foreground="#FFA500" HorizontalAlignment="Center" />
                     <Button x:Name="MainNoiseWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissNoiseWarningCommand}" IsVisible="{Binding ShowMainNoiseWarning}" HorizontalAlignment="Center" />
                     <Button x:Name="MainPowerWarningClose" Classes="detector" Content="{DynamicResource CloseNoiseWarning}" Command="{Binding DismissPowerWarningCommand}" IsVisible="{Binding ShowMainPowerWarning}" HorizontalAlignment="Center" />
                 </StackPanel>

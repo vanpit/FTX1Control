@@ -657,12 +657,19 @@ SDR pojawia się pomarańczowy `NO SDR DATA`, również jeśli od uruchomienia n
 otrzymano jeszcze danych. Alert znika po wznowieniu odbioru lub wyłączeniu
 integracji.
 
+Gdy radio jest połączone przez CAT, potwierdzona częstotliwość VFO TRX poza
+pasami IARU Regionu 1 wyświetla pomarańczowy alert `OUT OF HAM BAND` na stronie
+TRX i LCD. Alert automatycznie znika po powrocie do pasma; nie blokuje strojenia
+ani nadawania. Oba miejsca można niezależnie wyłączyć w **Ustawienia → Alerty**.
+
 W **Ustawienia → Alerty** można niezależnie wybrać obsługiwane miejsca
 prezentacji i priorytety LCD. Czerwone alerty wyprzedzają pomarańczowe, a przy
 tym samym priorytecie zachowana jest dotychczasowa kolejność. Priorytet HI-SWR
 pozostaje dynamiczny. Wyłączenie alertu w OSD TX ukrywa ostrzeżenie i opcjonalne
 czerwone obramowanie, ale nie telemetrię SWR. Przy prezentacji TRX ON SUB tylko
 na LCD ostrzeżenie można potwierdzić przyciskiem w głównym oknie.
+Dodanie ustawień alertu `OUT OF HAM BAND` zachowuje pozostałe preferencje ze
+starszych plików `alerts.json`.
 
 ## Integracja z Log4OM 2
 

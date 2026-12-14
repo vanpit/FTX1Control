@@ -11,6 +11,8 @@
     <Compile Include="..\..\Services\SdrConnectIqSpectrum.cs" Link="SdrConnectIqSpectrum.cs" />
     <Compile Include="..\..\Services\ComplexFft.cs" Link="ComplexFft.cs" />
     <Compile Include="..\..\Services\SdrConnectBandPlan.cs" Link="SdrConnectBandPlan.cs" />
+    <Compile Include="..\..\Services\SdrConnectTuningWindow.cs" Link="SdrConnectTuningWindow.cs" />
+    <Compile Include="..\..\Services\LatestValueCommandPump.cs" Link="LatestValueCommandPump.cs" />
     <Compile Include="..\..\Services\FtxSpectrumProtocol.cs" Link="FtxSpectrumProtocol.cs" />
     <Compile Include="..\..\Services\SdrWaterfallLevels.cs" Link="SdrWaterfallLevels.cs" />
     <Compile Include="..\..\Services\SdrTimingDiagnostics.cs" Link="SdrTimingDiagnostics.cs" />

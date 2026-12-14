@@ -27,6 +27,7 @@ internal sealed class RfSpectrumControl : Control
     private double _renderedWidthHz = 10_000;
     private bool _renderedAbsoluteScale;
     private bool _hasRenderedBitmap;
+    private bool _waitingForData;
     private char? _modeCode;
     private ReceiverFilterOsdState? _filters;
     private int _passbandHighlightIntensity = 15;
@@ -137,6 +138,7 @@ internal sealed class RfSpectrumControl : Control
     internal void UpdateWaterfall(IReadOnlyList<FtxSpectrumFrame> history, IReadOnlyList<OsdWaterfallLine> lines,
         double viewportCenterHz, double viewportWidthHz, bool absoluteScale, SdrWaterfallLevels levels)
     {
+        _waitingForData = false;
         _history = history;
         _waterfall = lines;
         if (SdrTimingDiagnostics.Enabled)
@@ -154,6 +156,19 @@ internal sealed class RfSpectrumControl : Control
         }
         else
             _renderTimer.Start();
+        InvalidateVisual();
+    }
+
+    internal void UpdateWaitingForData(double viewportCenterHz, double viewportWidthHz)
+    {
+        _waitingForData = true;
+        _history = [];
+        _waterfall = [];
+        _ssbDetections = [];
+        _viewportCenterHz = viewportCenterHz;
+        _viewportWidthHz = Math.Max(1, viewportWidthHz);
+        _hasRenderedBitmap = false;
+        _dirty = false;
         InvalidateVisual();
     }
 
@@ -198,7 +213,7 @@ internal sealed class RfSpectrumControl : Control
             new Rect(0, 0, bounds.Width, bounds.Height));
 
         EnsureBitmap();
-        if (_bitmap is not null && _hasRenderedBitmap)
+        if (!_waitingForData && _bitmap is not null && _hasRenderedBitmap)
         {
             context.DrawImage(_bitmap,
                 new Rect(0, 0, _bitmap.PixelSize.Width, _bitmap.PixelSize.Height),
@@ -207,7 +222,7 @@ internal sealed class RfSpectrumControl : Control
                 SdrTimingDiagnostics.Draw(raster, left, top, width, height, left + width * 0.5);
         }
 
-        if (_hasRenderedBitmap && _renderedCenterHz == _viewportCenterHz
+        if (!_waitingForData && _hasRenderedBitmap && _renderedCenterHz == _viewportCenterHz
             && _renderedWidthHz == _viewportWidthHz)
         {
             using var clip = context.PushClip(new Rect(left, top, width, height));
@@ -233,7 +248,7 @@ internal sealed class RfSpectrumControl : Control
             }
         }
 
-        if (SpectrumFilterMapping.GetRfPassbandOffsets(_filters, _modeCode) is { } passband)
+        if (!_waitingForData && SpectrumFilterMapping.GetRfPassbandOffsets(_filters, _modeCode) is { } passband)
         {
             var widthHz = _hasRenderedBitmap ? _renderedWidthHz : _viewportWidthHz;
             var lowHz = passband.LeftHz;
@@ -267,6 +282,16 @@ internal sealed class RfSpectrumControl : Control
         context.DrawLine(_tuningPen, new Point(tuningX, top), new Point(tuningX, bottom));
 
         var textBrush = Brushes.White;
+        if (_waitingForData)
+        {
+            var waiting = new FormattedText(
+                LanguageService.IsEnglish ? "Waiting for SDR data" : "Oczekiwanie na dane SDR",
+                System.Globalization.CultureInfo.CurrentCulture,
+                FlowDirection.LeftToRight, Typeface.Default, 12, textBrush);
+            context.DrawText(waiting, new Point(
+                left + (width - waiting.Width) / 2,
+                top + (height - waiting.Height) / 2));
+        }
         for (var i = 0; i <= 4; i++)
         {
             var ratio = i / 4d;

@@ -31,6 +31,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     private readonly object _iqGate = new();
     private readonly CancellationTokenSource _dispose = new();
     private readonly SemaphoreSlim _sendGate = new(1, 1);
+    private readonly LatestValueCommandPump _propertyCommands;
     private SdrConnectIqSpectrum _iqSpectrum = new();
     private CancellationTokenSource? _run;
     private Task? _runTask;
@@ -71,6 +72,11 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     private uint _sequence;
     private System.Diagnostics.Process? _ownedProcess;
     private bool _disposed;
+
+    public SdrConnectSpectrumSource()
+    {
+        _propertyCommands = new LatestValueCommandPump(SendPropertyAsync);
+    }
 
     public event Action<FtxSpectrumFrame>? FrameReceived;
     public event Action? StateChanged;
@@ -129,7 +135,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
             return;
         if (Interlocked.Exchange(ref _requestedCenterHz, frequencyHz) == frequencyHz)
             return;
-        _ = SendPropertyAsync("device_center_frequency", frequencyHz.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        _propertyCommands.Enqueue("device_center_frequency", frequencyHz.ToString(CultureInfo.InvariantCulture));
     }
 
     public void SetVfoFrequency(long frequencyHz)
@@ -138,7 +144,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
             return;
         if (Interlocked.Exchange(ref _requestedVfoHz, frequencyHz) == frequencyHz)
             return;
-        _ = SendPropertyAsync("device_vfo_frequency", frequencyHz.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        _propertyCommands.Enqueue("device_vfo_frequency", frequencyHz.ToString(CultureInfo.InvariantCulture));
     }
 
     public void SetSampleRate(uint sampleRateHz)
@@ -147,12 +153,12 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
             return;
         if (Interlocked.Exchange(ref _requestedSampleRateHz, sampleRateHz) == sampleRateHz)
             return;
-        _ = SendPropertyAsync("device_sample_rate", sampleRateHz.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        _propertyCommands.Enqueue("device_sample_rate", sampleRateHz.ToString(CultureInfo.InvariantCulture));
     }
 
     public void SetDemodulator(SdrConnectMode mode)
     {
-        _ = SendPropertyAsync("demodulator", mode == SdrConnectMode.Lsb ? "LSB" : "USB");
+        _propertyCommands.Enqueue("demodulator", mode == SdrConnectMode.Lsb ? "LSB" : "USB");
     }
 
     public void TestConnection() => Restart();
@@ -441,11 +447,11 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
                 if (_started)
                 {
                     if (_requestedSampleRateHz != 0)
-                        await SendTextAsync(JsonSerializer.Serialize(new { event_type = "set_property", property = "device_sample_rate", value = _requestedSampleRateHz.ToString(CultureInfo.InvariantCulture), device = "primary" }), cancellation).ConfigureAwait(false);
+                        _propertyCommands.Enqueue("device_sample_rate", _requestedSampleRateHz.ToString(CultureInfo.InvariantCulture));
                     if (_requestedCenterHz > 0)
-                        await SendTextAsync(JsonSerializer.Serialize(new { event_type = "set_property", property = "device_center_frequency", value = _requestedCenterHz.ToString(CultureInfo.InvariantCulture), device = "primary" }), cancellation).ConfigureAwait(false);
+                        _propertyCommands.Enqueue("device_center_frequency", _requestedCenterHz.ToString(CultureInfo.InvariantCulture));
                     if (_requestedVfoHz > 0)
-                        await SendTextAsync(JsonSerializer.Serialize(new { event_type = "set_property", property = "device_vfo_frequency", value = _requestedVfoHz.ToString(CultureInfo.InvariantCulture), device = "primary" }), cancellation).ConfigureAwait(false);
+                        _propertyCommands.Enqueue("device_vfo_frequency", _requestedVfoHz.ToString(CultureInfo.InvariantCulture));
                 }
             }
             else if (property == "device_center_frequency" && long.TryParse(value, out var center))

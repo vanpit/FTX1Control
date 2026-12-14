@@ -1681,6 +1681,14 @@ public partial class MainViewModel : ViewModelBase
     public bool ShowSubStartupWarning => AlertSettings.Sub.Trx && IsSubStartupWarning && !ShowSubNoiseWarning
         && !(AlertSettings.Power.Trx && IsSubPowerWarning);
     public bool ShowSubStartupLcdAcknowledgement => IsSubStartupWarning && AlertSettings.Sub.Lcd && !AlertSettings.Sub.Trx;
+    public bool IsOutOfHamBandAlert => GetConfirmedTransmitFrequencyHz() is long frequencyHz
+        && !IaruRegion1BandPlan.IsAmateurFrequency(frequencyHz);
+    public bool ShowMainOutOfHamBandWarning => AlertSettings.OutOfHamBand.Trx
+        && IsOutOfHamBandAlert && GetConfirmedTransmitVfo() == 0;
+    public bool ShowSubOutOfHamBandWarning => AlertSettings.OutOfHamBand.Trx
+        && IsOutOfHamBandAlert && GetConfirmedTransmitVfo() == 1;
+    public bool IsMainVfoAlertVisible => IsMainVfoWarning || ShowMainOutOfHamBandWarning;
+    public bool IsSubVfoAlertVisible => IsSubVfoWarning || ShowSubOutOfHamBandWarning;
     public bool ShowSwrOsdAlert => AlertSettings.Swr.Osd;
     public bool IsRfPower5Selected => _rfPowerWatts == 5;
     public bool IsRfPower10Selected => _rfPowerWatts == 10;
@@ -6909,6 +6917,7 @@ public partial class MainViewModel : ViewModelBase
                 }
 
                 TransmitVfo = transmitVfo;
+                RefreshOutOfHamBandAlert();
                 return;
             }
 
@@ -7113,7 +7122,8 @@ public partial class MainViewModel : ViewModelBase
             (IsDataUNoiseAlarmActive, AlertSettings.Noise, " Digi NB DNR", AlertSettings.Noise.Priority == 1, false),
             (_activeSwrAlarmLevel == SwrAlarmLevel.Orange && !_isSwrAlarmConditionActive, AlertSettings.Swr, "HI-SWR", false, false),
             (IsSubStartupWarning, AlertSettings.Sub, "TRX ON SUB", AlertSettings.Sub.Priority == 1, false),
-            (_sdrDataAlertActive, AlertSettings.Sdr, "NO SDR DATA", AlertSettings.Sdr.Priority == 1, false)
+            (_sdrDataAlertActive, AlertSettings.Sdr, "NO SDR DATA", AlertSettings.Sdr.Priority == 1, false),
+            (IsOutOfHamBandAlert, AlertSettings.OutOfHamBand, "OUT OF HAM BAND", false, false)
         };
         foreach (var high in new[] { true, false })
         {
@@ -7332,6 +7342,36 @@ public partial class MainViewModel : ViewModelBase
         };
     }
 
+    private int? GetConfirmedTransmitVfo()
+    {
+        if (!IsConnected)
+            return null;
+        return _radioTuningState.Snapshot.ConfirmedTransmitVfo;
+    }
+
+    private long? GetConfirmedTransmitFrequencyHz()
+    {
+        if (!IsConnected)
+            return null;
+        var snapshot = _radioTuningState.Snapshot;
+        return snapshot.ConfirmedTransmitVfo switch
+        {
+            0 => snapshot.ConfirmedMainFrequencyHz,
+            1 => snapshot.ConfirmedSubFrequencyHz,
+            _ => null
+        };
+    }
+
+    private void RefreshOutOfHamBandAlert()
+    {
+        OnPropertyChanged(nameof(IsOutOfHamBandAlert));
+        OnPropertyChanged(nameof(ShowMainOutOfHamBandWarning));
+        OnPropertyChanged(nameof(ShowSubOutOfHamBandWarning));
+        OnPropertyChanged(nameof(IsMainVfoAlertVisible));
+        OnPropertyChanged(nameof(IsSubVfoAlertVisible));
+        RefreshDisplayAlarm();
+    }
+
     internal int? GetReceiveVfo()
     {
         return _radioTuningState.Snapshot.ReceiveVfo;
@@ -7385,6 +7425,7 @@ public partial class MainViewModel : ViewModelBase
             OnPropertyChanged(nameof(CanPinSubFrequency));
         }
 
+        RefreshOutOfHamBandAlert();
         if (frequencyChanged && IsConnected)
         {
             Interlocked.Increment(ref _dspContextVersions[vfo]);
@@ -10370,11 +10411,13 @@ public partial class MainViewModel : ViewModelBase
     {
         if (_isSplit == split)
         {
+            RefreshOutOfHamBandAlert();
             return;
         }
 
         _isSplit = split;
         OnPropertyChanged(nameof(IsSplitActive));
+        RefreshOutOfHamBandAlert();
         UpdateCallsignSerial();
         PublishRadioApiStateChanged();
     }
@@ -11128,6 +11171,7 @@ public partial class MainViewModel : ViewModelBase
         PublishRadioApiStateChanged();
         ToggleConnectionCommand.NotifyCanExecuteChanged();
         PowerOffRadioCommand.NotifyCanExecuteChanged();
+        RefreshOutOfHamBandAlert();
         UpdateCallsignSerial();
     }
 
@@ -11414,6 +11458,7 @@ public partial class MainViewModel : ViewModelBase
         InvalidateEncoderMotion();
         CancelPendingReceiverFilterAdjustment();
         RefreshNoiseWarnings();
+        RefreshOutOfHamBandAlert();
         OnPropertyChanged(nameof(MainVfoStateText));
         OnPropertyChanged(nameof(SubVfoStateText));
         OnPropertyChanged(nameof(MainVfoStateBrush));

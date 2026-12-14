@@ -17,6 +17,8 @@ public sealed record AlertSettings(
     AlertPresentation Sub,
     AlertPresentation Sdr)
 {
+    public AlertPresentation OutOfHamBand { get; init; } = new(Osd: false);
+
     public static AlertSettings Default => new(
         new(High: true), new(), new(), new(), new(), new(), new());
 }
@@ -35,7 +37,7 @@ internal sealed class AlertSettingsStore(string path)
         var settings = JsonSerializer.Deserialize<AlertSettings>(json);
         if (settings is null || settings.CatDisconnect is null || settings.CatError is null
             || settings.Swr is null || settings.Power is null || settings.Noise is null
-            || settings.Sub is null || settings.Sdr is null)
+            || settings.Sub is null || settings.Sdr is null || settings.OutOfHamBand is null)
             throw new InvalidDataException("Invalid alert settings.");
         return settings;
     }

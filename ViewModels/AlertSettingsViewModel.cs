@@ -16,12 +16,13 @@ public sealed class AlertOptionViewModel : ObservableObject
     private readonly Action _changed;
 
     internal AlertOptionViewModel(string name, bool trxSupported, bool osdSupported, bool dynamicPriority,
-        AlertPresentation value, Action changed)
+        AlertPresentation value, Action changed, bool prioritySupported = true)
     {
         Name = name;
         TrxSupported = trxSupported;
         OsdSupported = osdSupported;
         DynamicPriority = dynamicPriority;
+        PrioritySupported = prioritySupported;
         _value = value;
         _changed = changed;
     }
@@ -30,7 +31,8 @@ public sealed class AlertOptionViewModel : ObservableObject
     public bool TrxSupported { get; }
     public bool OsdSupported { get; }
     public bool DynamicPriority { get; }
-    public bool FixedPriority => !DynamicPriority;
+    public bool PrioritySupported { get; }
+    public bool FixedPriority => !DynamicPriority && PrioritySupported;
     internal AlertPresentation Value => _value;
     public bool Lcd { get => _value.Lcd; set => Change(_value with { Lcd = value }); }
     public bool Trx { get => _value.Trx; set => Change(_value with { Trx = value }); }
@@ -83,7 +85,9 @@ public sealed class AlertSettingsViewModel : ObservableObject
         Noise = new("Digi NB DNR", true, false, false, settings.Noise, Changed);
         Sub = new("TRX ON SUB", true, false, false, settings.Sub, Changed);
         Sdr = new("NO SDR DATA", false, false, false, settings.Sdr, Changed);
-        Options = new[] { CatDisconnect, CatError, Swr, Power, Noise, Sub, Sdr };
+        OutOfHamBand = new("OUT OF HAM BAND", true, false, false,
+            settings.OutOfHamBand, Changed, prioritySupported: false);
+        Options = new[] { CatDisconnect, CatError, Swr, Power, Noise, Sub, Sdr, OutOfHamBand };
         RestoreDefaultsCommand = new RelayCommand(RestoreDefaults);
     }
 
@@ -94,6 +98,7 @@ public sealed class AlertSettingsViewModel : ObservableObject
     public AlertOptionViewModel Noise { get; }
     public AlertOptionViewModel Sub { get; }
     public AlertOptionViewModel Sdr { get; }
+    public AlertOptionViewModel OutOfHamBand { get; }
     public IReadOnlyList<AlertOptionViewModel> Options { get; }
     public IRelayCommand RestoreDefaultsCommand { get; }
     public string Error => _error;
@@ -106,7 +111,11 @@ public sealed class AlertSettingsViewModel : ObservableObject
         PresentationChanged?.Invoke();
         try
         {
-            _store.Save(new(CatDisconnect.Value, CatError.Value, Swr.Value, Power.Value, Noise.Value, Sub.Value, Sdr.Value));
+            _store.Save(new AlertSettings(CatDisconnect.Value, CatError.Value, Swr.Value,
+                Power.Value, Noise.Value, Sub.Value, Sdr.Value)
+            {
+                OutOfHamBand = OutOfHamBand.Value
+            });
             _error = string.Empty;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
@@ -131,6 +140,7 @@ public sealed class AlertSettingsViewModel : ObservableObject
             Noise.Reset(defaults.Noise);
             Sub.Reset(defaults.Sub);
             Sdr.Reset(defaults.Sdr);
+            OutOfHamBand.Reset(defaults.OutOfHamBand);
         }
         finally { _restoring = false; }
         Changed();

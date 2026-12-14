@@ -47,6 +47,8 @@ TestSdrConnectSpectrumDecoding();
 TestSdrConnectIqSpectrum();
 TestSdrConnectFftSettings();
 TestSdrConnectWaterfallCalibration();
+TestSdrConnectTuningWindows();
+await TestLatestValueCommandPump();
 Console.WriteLine("UDP receiver retry checks passed.");
 
 static UdpClient ReservePort()
@@ -74,6 +76,96 @@ static void Assert(bool condition, string message)
     if (!condition) throw new Exception(message);
 }
 
+static void TestSdrConnectTuningWindows()
+{
+    const int viewportWidthHz = 24_000;
+    var expectedPresets = new Dictionary<string, (long Center, uint Rate)>
+    {
+        ["80 m"] = (3_650_000, 500_000),
+        ["40 m"] = (7_100_000, 250_000),
+        ["20 m"] = (14_175_000, 500_000),
+        ["15 m"] = (21_225_000, 500_000),
+        ["10 m"] = (28_850_000, 2_000_000)
+    };
+    foreach (var band in SdrConnectBandPlan.Bands)
+    {
+        var config = new SdrConnectTuningWindow().Update(band.DefaultFrequencyHz, viewportWidthHz);
+        Assert(config.CenterFrequencyHz == expectedPresets[band.Name].Center
+            && config.SampleRateHz == expectedPresets[band.Name].Rate,
+            $"{band.Name} preset center or sample rate changed.");
+    }
+
+    foreach (var (name, lower, upper, center, rate) in new[]
+    {
+        ("80 m", 3_500_000L, 3_800_000L, 3_650_000L, 500_000u),
+        ("40 m", 7_000_000L, 7_200_000L, 7_100_000L, 250_000u),
+        ("20 m", 14_000_000L, 14_350_000L, 14_175_000L, 500_000u)
+    })
+    {
+        var window = new SdrConnectTuningWindow();
+        var initial = window.Update(center, viewportWidthHz);
+        Assert(initial == new SdrConnectTuningConfiguration(center, rate),
+            $"{name} did not retain its predefined center and sample rate.");
+        foreach (var frequency in new[] { lower - 1, upper, lower, upper + 1, lower - 1 })
+        {
+            var crossed = window.Update(frequency, viewportWidthHz);
+            Assert(crossed == initial,
+                $"{name} reconfigured at a HAM boundary while the visible viewport still fit.");
+        }
+    }
+
+    var presetWindow = new SdrConnectTuningWindow();
+    presetWindow.Update(14_200_000, viewportWidthHz);
+    Assert(presetWindow.Update(7_100_000, viewportWidthHz)
+        == new SdrConnectTuningConfiguration(7_100_000, 250_000),
+        "Switching to the 40 m preset did not apply its panorama.");
+    Assert(presetWindow.Update(7_200_001, viewportWidthHz)
+        == new SdrConnectTuningConfiguration(7_100_000, 250_000),
+        "Leaving a preset caused an unnecessary center-frequency change.");
+
+    var outside = new SdrConnectTuningWindow();
+    var stable = outside.Update(6_000_000, viewportWidthHz);
+    Assert(stable == new SdrConnectTuningConfiguration(6_000_000, 250_000)
+        && outside.Update(6_050_000, viewportWidthHz) == stable
+        && outside.Update(5_950_000, viewportWidthHz) == stable,
+        "Out-of-preset tuning did not retain a stable receive window.");
+    var shifted = outside.Update(6_104_000, viewportWidthHz);
+    Assert(shifted.CenterFrequencyHz == 6_104_000 && shifted.SampleRateHz == stable.SampleRateHz
+        && outside.Update(6_105_000, viewportWidthHz) == shifted
+        && outside.Update(6_103_000, viewportWidthHz) == shifted,
+        "The spectrum-edge shift or its hysteresis was incorrect.");
+    Console.WriteLine("SDRconnect preset edges, out-of-band windows and spectrum hysteresis passed.");
+}
+
+static async Task TestLatestValueCommandPump()
+{
+    var sent = new ConcurrentQueue<(string Property, string Value)>();
+    var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var pump = new LatestValueCommandPump(async (property, value) =>
+    {
+        sent.Enqueue((property, value));
+        if (property == "vfo" && value == "1")
+        {
+            firstStarted.TrySetResult();
+            await releaseFirst.Task;
+        }
+    });
+
+    pump.Enqueue("vfo", "1");
+    await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+    pump.Enqueue("vfo", "2");
+    pump.Enqueue("vfo", "3");
+    pump.Enqueue("center", "7100000");
+    pump.Enqueue("center", "7200000");
+    releaseFirst.TrySetResult();
+    await WaitUntil(() => sent.Count == 3, "Latest-wins property commands did not drain.");
+    Assert(sent.ToArray().SequenceEqual(new[]
+        { ("vfo", "1"), ("vfo", "3"), ("center", "7200000") }),
+        "The control queue sent stale frequency values instead of coalescing pending commands.");
+    Console.WriteLine("SDRconnect pending property commands coalesce to the latest values.");
+}
+
 static void TestExternalSdrFrames()
 {
     using var service = new SdrSpectrumService();
@@ -89,9 +181,16 @@ static void TestExternalSdrFrames()
     Assert(service.TryGetCurrentPresentation(out var current, out var history) && current == frame
         && history.Count == 1 && detections == 1 && recordings == 1,
         "SDRconnect frame did not reach all common SDR consumers.");
+    service.InvalidateExternalFrames();
+    Assert(service.IsExternalReconfigurationPending && !service.HasCurrentValidData(out _),
+        "External SDR reconfiguration retained old presentation data or did not enter its waiting state.");
+    service.AcceptFrame(frame with { SequenceNumber = 2 }, SdrDataSource.SdrConnect);
+    Assert(!service.IsExternalReconfigurationPending
+        && service.TryGetCurrentPresentation(out current, out history) && history.Count == 1,
+        "A fresh external SDR frame did not restore normal presentation.");
     service.Configure(new SdrSpectrumSettings());
     service.AcceptFrame(frame, SdrDataSource.SdrConnect);
-    Assert(!service.HasCurrentValidData(out _) && detections == 1,
+    Assert(!service.HasCurrentValidData(out _) && detections == 2,
         "Stopped source left stale data or accepted a late frame.");
     Console.WriteLine("External SDR common pipeline and source isolation passed.");
 }

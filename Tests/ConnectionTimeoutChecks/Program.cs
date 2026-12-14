@@ -9938,6 +9938,20 @@ if (args.Contains("--encoder-osd-geometry-only"))
 {
     Assert(OperatingSystem.IsWindows(), "The OSD geometry check requires Windows.");
     AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var bandWindow = new BandSelectionOsdWindow();
+    var selectedBands = new List<string>();
+    bandWindow.BandSelected += selectedBands.Add;
+    bandWindow.UpdateState("40 m", canTune: true);
+    var bandButtons = ((StackPanel)((Border)bandWindow.Content!).Child!).Children.OfType<Button>().ToArray();
+    foreach (var button in bandButtons)
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    Assert(selectedBands.SequenceEqual(new[] { "80 m", "40 m", "20 m", "15 m", "10 m" })
+        && bandButtons.All(button => button.IsEnabled),
+        "The OSD band buttons did not publish the selected presets while tuning was enabled.");
+    bandWindow.UpdateState("20 m", canTune: false);
+    Assert(bandButtons.All(button => !button.IsEnabled),
+        "The OSD band buttons remained enabled while tuning was unavailable.");
+    bandWindow.Close();
     var windowType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!;
     var window = (Window)Activator.CreateInstance(windowType, nonPublic: true)!;
     var setContent = windowType.GetMethod("SetContent", PrivateInstance)!;
@@ -10037,6 +10051,54 @@ if (args.Contains("--encoder-osd-geometry-only"))
             LanguageService.SetLanguage(language, savePreference: false);
         }
         SetRfVisible(true);
+        var rfControlForWaiting = window.FindControl<Control>("RfSpectrum")!;
+        var assembly = typeof(MainViewModel).Assembly;
+        var frameType = assembly.GetType("FTX1Control.Services.FtxSpectrumFrame")!;
+        var previousFrame = Activator.CreateInstance(frameType, new object?[]
+        {
+            (ushort)1, (ushort)1, 1u, 1u, 0UL, 7_100_000UL, 250_000u, (ushort)512,
+            new byte[512], true
+        })!;
+        var history = Array.CreateInstance(frameType, 1);
+        history.SetValue(previousFrame, 0);
+        var waterfallLineType = assembly.GetType("FTX1Control.Services.OsdWaterfallLine")!;
+        var emptyWaterfall = Array.CreateInstance(waterfallLineType, 0);
+        rfControlForWaiting.GetType().GetField("_history", PrivateInstance)!.SetValue(rfControlForWaiting, history);
+        rfControlForWaiting.GetType().GetField("_waterfall", PrivateInstance)!.SetValue(rfControlForWaiting, emptyWaterfall);
+        rfControlForWaiting.GetType().GetField("_hasRenderedBitmap", PrivateInstance)!.SetValue(rfControlForWaiting, true);
+        var updateWaiting = windowType.GetMethod("UpdateRfSpectrumWaiting", PrivateInstance)!;
+        var spectrumGeometry = (rf.Bounds, window.Height);
+        updateWaiting.Invoke(window, new object[] { 14_175_000L, 24_000 });
+        CheckGeometry(true, true);
+        Assert((bool)rfControlForWaiting.GetType().GetField("_waitingForData", PrivateInstance)!
+                .GetValue(rfControlForWaiting)!
+            && !(bool)rfControlForWaiting.GetType().GetField("_hasRenderedBitmap", PrivateInstance)!
+                .GetValue(rfControlForWaiting)!
+            && ((Array)rfControlForWaiting.GetType().GetField("_history", PrivateInstance)!
+                .GetValue(rfControlForWaiting)!).Length == 0
+            && (double)rfControlForWaiting.GetType().GetField("_viewportCenterHz", PrivateInstance)!
+                .GetValue(rfControlForWaiting)! == 14_175_000
+            && rf.Bounds == spectrumGeometry.Bounds && window.Height == spectrumGeometry.Height,
+            "The temporary waiting state retained old RF data or changed tuning OSD geometry.");
+
+        var panoramaType = assembly.GetType("FTX1Control.Views.HamBandPanoramaWindow")!;
+        var panorama = (Window)Activator.CreateInstance(panoramaType, nonPublic: true)!;
+        var panoramaFrameType = assembly.GetType("FTX1Control.Services.PanoramaSpectrumFrame")!;
+        var panoramaFrame = Activator.CreateInstance(panoramaFrameType,
+            new object[] { 6_975_000d, 488d, new byte[512] });
+        var levelsType = assembly.GetType("FTX1Control.Services.SdrWaterfallLevels")!;
+        var levels = Activator.CreateInstance(levelsType, new object[] { true })!;
+        var updatePanorama = panoramaType.GetMethod("Update", PrivateInstance)!;
+        updatePanorama.Invoke(panorama, new object?[] { window, 7_100_000L, panoramaFrame, emptyWaterfall, levels });
+        var panoramaGeometry = (panorama.Position, panorama.Width, panorama.Height);
+        updatePanorama.Invoke(panorama, new object?[] { window, 7_100_000L, null, emptyWaterfall, levels });
+        Assert(panorama.IsVisible && panorama.Position == panoramaGeometry.Position
+            && panorama.Width == panoramaGeometry.Width && panorama.Height == panoramaGeometry.Height
+            && panoramaType.GetField("_panorama", PrivateInstance)!.GetValue(panorama)!
+                .GetType().GetField("_frame", PrivateInstance)!.GetValue(
+                    panoramaType.GetField("_panorama", PrivateInstance)!.GetValue(panorama)) is null,
+            "The panorama waiting state hid/resized the window or retained stale spectrum data.");
+        panorama.Close();
         windowType.GetMethod("SetSsbDiagnosticsEnabled", PrivateInstance)!.Invoke(window, new object[] { true });
         window.UpdateLayout();
         var ssbGraph = window.FindControl<Control>("SsbDiagnostics")!;
@@ -14935,6 +14997,18 @@ if (args.Contains("--alert-settings-only"))
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
     var path = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"), "alerts.json");
     var storeType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.AlertSettingsStore")!;
+    var legacySettings = new
+    {
+        CatDisconnect = new AlertPresentation(High: true),
+        CatError = new AlertPresentation(),
+        Swr = new AlertPresentation(),
+        Power = new AlertPresentation(),
+        Noise = new AlertPresentation(),
+        Sub = new AlertPresentation(),
+        Sdr = new AlertPresentation()
+    };
+    Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+    File.WriteAllText(path, JsonSerializer.Serialize(legacySettings));
     var store = Activator.CreateInstance(storeType, path)!;
     var model = CreateIsolatedModel(store);
     var type = typeof(MainViewModel);
@@ -14959,6 +15033,8 @@ if (args.Contains("--alert-settings-only"))
         settingsWindow.Close();
         Assert(settings.Options.All(option => option.Lcd)
             && settings.Power.Trx && settings.Noise.Trx && settings.Sub.Trx && settings.Swr.Osd
+            && settings.OutOfHamBand.Lcd && settings.OutOfHamBand.Trx && !settings.OutOfHamBand.Osd
+            && !settings.OutOfHamBand.PrioritySupported
             && settings.CatDisconnect.Priority == 1
             && settings.Options.Skip(1).All(option => option.Priority == 0),
             "Alert presentation defaults are incorrect.");
@@ -15012,6 +15088,59 @@ if (args.Contains("--alert-settings-only"))
         Assert(!model.ShowMainNoiseWarning && (string?)text.GetValue(serial) == " Digi NB DNR",
             "Dismissing the noise overlay cleared its LCD alert.");
         model.NoiseBlankerLevel = 0;
+
+        var radioState = type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
+        var connection = new object();
+        radioState.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!.Invoke(radioState,
+            new object?[] { connection, false, 0, 14_400_000, 7_100_000, '2', '1' });
+        radioState.GetType().GetMethod("ConfirmSplitForConnection", PrivateInstance)!
+            .Invoke(radioState, new object[] { connection, true });
+        model.IsConnected = true;
+        model.TransmitVfo = 1;
+        model.TransmitVfo = 0;
+        Assert(model.IsOutOfHamBandAlert && model.ShowMainOutOfHamBandWarning
+            && !model.ShowSubOutOfHamBandWarning
+            && (long?)type.GetMethod("GetConfirmedReceiveFrequencyHz", PrivateInstance)!.Invoke(model, null) == 7_100_000
+            && (string?)text.GetValue(serial) == "OUT OF HAM BAND"
+            && !(bool)blinking.GetValue(serial)!
+            && (byte)color.GetValue(serial)!.GetType().GetProperty("Green")!.GetValue(color.GetValue(serial))! == 0xA5,
+            $"The confirmed MAIN transmit frequency was not reported as an ordinary orange alert during SPLIT "
+                + $"(active={model.IsOutOfHamBandAlert}, main={model.ShowMainOutOfHamBandWarning}, "
+                + $"sub={model.ShowSubOutOfHamBandWarning}, receive={type.GetMethod("GetConfirmedReceiveFrequencyHz", PrivateInstance)!.Invoke(model, null)}, "
+                + $"lcd={text.GetValue(serial)}, enabled={settings.OutOfHamBand.Lcd}, blink={blinking.GetValue(serial)}).");
+        settings.OutOfHamBand.Trx = false;
+        Assert(!model.ShowMainOutOfHamBandWarning && (string?)text.GetValue(serial) == "OUT OF HAM BAND",
+            "Disabling the TRX presentation affected the independent LCD alert.");
+        settings.OutOfHamBand.Trx = true;
+        settings.OutOfHamBand.Lcd = false;
+        Assert(model.ShowMainOutOfHamBandWarning && text.GetValue(serial) is null,
+            "Disabling the LCD presentation affected the TRX warning.");
+        settings.OutOfHamBand.Lcd = true;
+
+        var updateFrequency = type.GetMethod("UpdateFrequency", PrivateInstance)!;
+        var confirmFrequency = radioState.GetType().GetMethod("ConfirmTuningForConnection", PrivateInstance)!;
+        confirmFrequency.Invoke(radioState, new object?[] { connection, 0, 50_100_000, null });
+        updateFrequency.Invoke(model, new object[] { 0, 50_100_000 });
+        Assert(!model.IsOutOfHamBandAlert && text.GetValue(serial) is null,
+            "An amateur allocation outside SDRconnect's five presets was incorrectly flagged.");
+        confirmFrequency.Invoke(radioState, new object?[] { connection, 0, 55_000_000, null });
+        updateFrequency.Invoke(model, new object[] { 0, 55_000_000 });
+        Assert(model.IsOutOfHamBandAlert && model.ShowMainOutOfHamBandWarning,
+            "Returning outside the amateur allocation did not reactivate the alert.");
+
+        radioState.GetType().GetMethod("ConfirmTransmitVfo", PrivateInstance)!
+            .Invoke(radioState, new object?[] { connection, 1 });
+        model.TransmitVfo = 1;
+        confirmFrequency.Invoke(radioState, new object?[] { connection, 1, 25_000_000, null });
+        updateFrequency.Invoke(model, new object[] { 1, 25_000_000 });
+        Assert(model.IsOutOfHamBandAlert && !model.ShowMainOutOfHamBandWarning
+            && model.ShowSubOutOfHamBandWarning && (string?)text.GetValue(serial) == "OUT OF HAM BAND",
+            "The confirmed SUB transmit frequency was not reflected on the SUB panel and LCD.");
+
+        confirmFrequency.Invoke(radioState, new object?[] { connection, 1, 7_100_000, null });
+        updateFrequency.Invoke(model, new object[] { 1, 7_100_000 });
+        Assert(!model.IsOutOfHamBandAlert && text.GetValue(serial) is null,
+            "The alert did not clear automatically after the confirmed SUB frequency returned to an amateur band.");
         model.TransmitVfo = 1;
         type.GetMethod("InitializeStartupTransmitVfoWarning", PrivateInstance)!.Invoke(model, null);
         settings.Sub.Trx = false;
@@ -15034,13 +15163,23 @@ if (args.Contains("--alert-settings-only"))
         settings.Swr.Osd = false;
         Assert(!model.ShowSwrOsdAlert && model.SwrMeterValue is not null,
             "Disabling TX OSD changed telemetry.");
+        settings.OutOfHamBand.Lcd = false;
+        settings.OutOfHamBand.Trx = false;
+        model.IsConnected = false;
+        Assert(!model.IsOutOfHamBandAlert && !model.ShowSubOutOfHamBandWarning
+            && text.GetValue(serial) is null,
+            "The alert remained active after CAT disconnected.");
         var saved = CreateIsolatedModel(store);
         try
         {
-            Assert(!saved.AlertSettings.Sub.Trx && !saved.AlertSettings.Swr.Lcd && !saved.AlertSettings.Swr.Osd,
+            Assert(!saved.AlertSettings.Sub.Trx && !saved.AlertSettings.Swr.Lcd && !saved.AlertSettings.Swr.Osd
+                && !saved.AlertSettings.OutOfHamBand.Lcd && !saved.AlertSettings.OutOfHamBand.Trx,
                 "Independent alert destinations were not persisted.");
+            Assert(File.ReadAllText(path).Contains("\"OutOfHamBand\"", StringComparison.Ordinal),
+                "The new alert setting was not written to alerts.json.");
             saved.AlertSettings.RestoreDefaultsCommand.Execute(null);
             Assert(saved.AlertSettings.Sub.Trx && saved.AlertSettings.Swr.Lcd && saved.AlertSettings.Swr.Osd
+                && saved.AlertSettings.OutOfHamBand.Lcd && saved.AlertSettings.OutOfHamBand.Trx
                 && saved.AlertSettings.CatDisconnect.Priority == 1, "Restoring defaults failed.");
         }
         finally { saved.Dispose(); }

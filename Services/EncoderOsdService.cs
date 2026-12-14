@@ -27,6 +27,7 @@ internal sealed class EncoderOsdService : IDisposable
 {
     private static readonly TimeSpan RfCoverageDebounce = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan SdrDataAlertTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan SdrReconfigurationPresentationGrace = TimeSpan.FromSeconds(2);
     private const double SsbDetectionWindowWidth = 176;
     private readonly MainViewModel _model;
     private readonly DispatcherTimer _idleTimer = new() { Interval = TimeSpan.FromSeconds(2) };
@@ -44,6 +45,7 @@ internal sealed class EncoderOsdService : IDisposable
     private readonly AudioSpectrumService _audio = new();
     private readonly SdrSpectrumService _sdr = new();
     private readonly SdrConnectSpectrumSource _sdrConnect = new();
+    private readonly SdrConnectTuningWindow _sdrConnectTuningWindow = new();
     private long _sdrConnectRequestedCenter;
     private uint _sdrConnectRequestedRate;
     private readonly OsdWaterfallHistory _tuningWaterfall = new(40);
@@ -1250,23 +1252,16 @@ internal sealed class EncoderOsdService : IDisposable
     {
         if (_model.GetReceiveFrequencyHz() is not long frequencyHz)
             return;
-        var band = SdrConnectBandPlan.Find(frequencyHz);
-        var sampleRate = band?.Name switch
+        var configuration = _sdrConnectTuningWindow.Update(frequencyHz, _model.SdrViewWidthHz);
+        if (_sdrConnectRequestedCenter != configuration.CenterFrequencyHz
+            || _sdrConnectRequestedRate != configuration.SampleRateHz)
         {
-            "40 m" => 250_000u,
-            "80 m" or "20 m" or "15 m" => 500_000u,
-            "10 m" => 2_000_000u,
-            _ => 250_000u
-        };
-        var center = band?.PanoramaCenterHz ?? frequencyHz;
-        if (_sdrConnectRequestedCenter != center || _sdrConnectRequestedRate != sampleRate)
-        {
-            _sdrConnectRequestedCenter = center;
-            _sdrConnectRequestedRate = sampleRate;
+            _sdrConnectRequestedCenter = configuration.CenterFrequencyHz;
+            _sdrConnectRequestedRate = configuration.SampleRateHz;
             _sdr.InvalidateExternalFrames();
         }
-        _sdrConnect.SetSampleRate(sampleRate);
-        _sdrConnect.SetPanoramaCenter(center);
+        _sdrConnect.SetSampleRate(configuration.SampleRateHz);
+        _sdrConnect.SetPanoramaCenter(configuration.CenterFrequencyHz);
         _sdrConnect.SetVfoFrequency(frequencyHz);
     }
 
@@ -1962,6 +1957,26 @@ internal sealed class EncoderOsdService : IDisposable
             return;
         }
 
+        if (_rfSpectrumVisible && radioFrequencyHz is int waitingCenterHz
+            && _sdr.IsExternalReconfigurationPending
+            && _sdr.GetTimeWithoutValidData() < SdrReconfigurationPresentationGrace)
+        {
+            _window.UpdateRfSpectrumWaiting(waitingCenterHz, _model.SdrViewWidthHz);
+            _window.SetRfSsbDetections([]);
+            HideSsbDetectionsWindow();
+            _window.UpdateSsbDiagnostics(null, waitingCenterHz, _model.SdrViewWidthHz);
+            UpdateHamBandPanorama();
+            var remaining = SdrReconfigurationPresentationGrace - _sdr.GetTimeWithoutValidData();
+            if (remaining > TimeSpan.Zero)
+            {
+                _rfCoverageChangeTimestamp = Stopwatch.GetTimestamp() - (long)(RfCoverageDebounce.TotalSeconds * Stopwatch.Frequency);
+                _rfCoverageTimer.Interval = remaining;
+                _rfCoverageTimer.Start();
+            }
+            UpdateSdrDiagnostics();
+            return;
+        }
+
         _rfCoverageTimer.Stop();
         _window.SetRfSsbDetections([]);
         HideSsbDetectionsWindow();
@@ -2237,9 +2252,25 @@ internal sealed class EncoderOsdService : IDisposable
         if (_disposed || !_model.HamBandPanoramaEnabled || !_model.EncoderOsdEnabled
             || _window?.IsVisible != true || _lastContent?.IsTuning != true || _transmitFrameVisible
             || !_model.IsAnySdrEnabled || _model.IsTransmitting
-            || !_sdr.TryGetCurrentPresentation(out var current, out _, out var received)
-            || current is not { } receivedFrame
-            || received < _sdrAvailabilityStartedTimestamp || received < _panoramaRxStartedTimestamp)
+            )
+        {
+            if (_panoramaWindow?.IsVisible == true)
+                _panoramaWindow.Hide();
+            return;
+        }
+
+        if (!_sdr.TryGetCurrentPresentation(out var current, out _, out var received)
+            || current is not { } receivedFrame)
+        {
+            if (_panoramaWindow?.IsVisible == true && _sdr.IsExternalReconfigurationPending
+                && _sdr.GetTimeWithoutValidData() < SdrReconfigurationPresentationGrace)
+                _panoramaWindow.Update(_window, _model.GetConfirmedReceiveFrequencyHz(),
+                    null, [], _sdr.Levels);
+            else if (_panoramaWindow?.IsVisible == true)
+                _panoramaWindow.Hide();
+            return;
+        }
+        if (received < _sdrAvailabilityStartedTimestamp || received < _panoramaRxStartedTimestamp)
         {
             if (_panoramaWindow?.IsVisible == true)
                 _panoramaWindow.Hide();

@@ -155,6 +155,7 @@ internal sealed class SdrSpectrumService : IDisposable
     private byte[]? _lastValidIntensitySnapshot;
     private long _dataAvailabilityTimestamp;
     private uint _streamId;
+    private bool _externalReconfigurationPending;
     private bool _isTransmitting;
     private bool _disposed;
 
@@ -165,6 +166,10 @@ internal sealed class SdrSpectrumService : IDisposable
     public bool IsListening { get; private set; }
     public string LastError { get; private set; } = string.Empty;
     public FtxSpectrumFrame? LastValidFrame { get; private set; }
+    internal bool IsExternalReconfigurationPending
+    {
+        get { lock (_gate) return _externalReconfigurationPending; }
+    }
     public SdrWaterfallLevels Levels => _settings.ActiveSource == SdrDataSource.SdrConnect
         ? _sdrConnectLevels : _levels;
 
@@ -204,6 +209,7 @@ internal sealed class SdrSpectrumService : IDisposable
             _settings = settings;
             if (resetDataAvailability || (!settings.Enabled && settings.ActiveSource != SdrDataSource.SdrConnect))
             {
+                _externalReconfigurationPending = false;
                 LastValidFrame = null;
                 _lastValidIntensitySnapshot = null;
                 _lastValidTimestamp = 0;
@@ -363,6 +369,7 @@ internal sealed class SdrSpectrumService : IDisposable
             _history.Clear();
             _historySnapshot = [];
             _dataAvailabilityTimestamp = Stopwatch.GetTimestamp();
+            _externalReconfigurationPending = true;
         }
         StateChanged?.Invoke();
     }
@@ -386,6 +393,8 @@ internal sealed class SdrSpectrumService : IDisposable
                 return;
             }
             _dataAvailabilityTimestamp = Stopwatch.GetTimestamp();
+            if (source == SdrDataSource.SdrConnect)
+                _externalReconfigurationPending = false;
             if (_streamId != 0 && _streamId != frame.StreamId)
             {
                 _history.Clear();

@@ -697,12 +697,19 @@ same session.
 When SDR integration is enabled, `NO SDR DATA` appears in orange after three
 seconds without valid SDR data, including at startup. It clears when data
 resumes or SDR integration is disabled.
+While CAT is connected, a confirmed transmit-VFO frequency outside the IARU
+Region 1 amateur allocations displays the orange `OUT OF HAM BAND` alert on
+the TRX page and LCD. It clears automatically when the frequency returns to an
+amateur band and never blocks tuning or transmission. The two destinations can
+be disabled independently in **Settings → Alerts**.
 
 **Settings → Alerts** controls each supported destination independently and
 sets LCD priority. Red alerts precede orange alerts; equal priorities retain
 their original order. HI-SWR priority remains dynamic. The TX OSD switch hides
 its warning and optional red border without disabling SWR telemetry. When
 TRX ON SUB is LCD-only, acknowledge it using the button in the main window.
+Adding the `OUT OF HAM BAND` setting preserves existing preferences in older
+`alerts.json` files.
 
 ## Log4OM 2 integration
 
