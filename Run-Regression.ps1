@@ -22,6 +22,15 @@ foreach ($project in $projects) {
         $global:LASTEXITCODE = 0
         & dotnet run --project (Join-Path $PSScriptRoot $project)
         $exitCode = $LASTEXITCODE
+        if ($exitCode -eq 0 -and $name -eq 'ConnectionTimeoutChecks') {
+            Write-Host "`n=== Radio readiness checks ==="
+            $branch = & git -C $PSScriptRoot branch --show-current
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($branch)) {
+                throw 'Cannot determine the current Git branch.'
+            }
+            & dotnet run --project (Join-Path $PSScriptRoot $project) --no-build -- --radio-readiness-only
+            $exitCode = $LASTEXITCODE
+        }
     }
     catch {
         Write-Host "Unable to run ${name}: $_"

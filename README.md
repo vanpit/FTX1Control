@@ -164,6 +164,14 @@ metric and troubleshooting details.
   is created only when the first CAT frame is recorded, when write permissions
   are also checked. CAT operations are serialized; after a query timeout, an ID
   synchronization query precedes the next query or state-changing command.
+  An open CAT port is not treated as a ready radio: initialization waits for
+  FTX-1 identification and nonzero MAIN and SUB frequencies, retrying at
+  intervals without closing a responsive port. The wait can be cancelled.
+  An invalid initial SPA-1 power response is not interpreted as watts; the
+  application makes up to three subsequent attempts and clears its power-read
+  error when valid power data arrives. In particular, `PC19.6;` is not a
+  `PC2` SPA-1 reading; the [Hamlib FTX-1 implementation](https://github.com/Hamlib/Hamlib/blob/f7a5c8783f6048ab698cf0daf797538cda42ec43/rigs/yaesu/ftx1/ftx1_audio.c)
+  identifies `PC1` as the field-head format.
   Frequency writes use a matching Auto Information confirmation when available;
   otherwise a delayed frequency query verifies the result. Confirmed duplicate
   frequency requests are suppressed only while the cached state remains valid.

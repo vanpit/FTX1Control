@@ -113,6 +113,14 @@ opisuje [docs/SSB-Detector.pl.md](docs/SSB-Detector.pl.md).
   są pomijane tylko przy ważnym, potwierdzonym stanie radia.
   OmniRig dodatkowo tłumi echo ostatnio opublikowanej wartości, gdy nowszy
   zapis częstotliwości oczekuje na potwierdzenie.
+  Samo otwarcie portu CAT nie oznacza gotowości radia: przed inicjalizacją
+  aplikacja oczekuje na identyfikację FTX-1 oraz niezerowe częstotliwości MAIN
+  i SUB, ponawiając odczyt w odstępach bez zamykania odpowiadającego portu.
+  Oczekiwanie można anulować. Nieprawidłowa początkowa odpowiedź mocy SPA-1
+  nie jest interpretowana jako moc; aplikacja ponawia odczyt najwyżej trzy razy
+  i usuwa błąd odczytu po otrzymaniu prawidłowych danych mocy. W szczególności
+  `PC19.6;` nie jest odczytem SPA-1 `PC2`; [implementacja FTX-1 w Hamlib](https://github.com/Hamlib/Hamlib/blob/f7a5c8783f6048ab698cf0daf797538cda42ec43/rigs/yaesu/ftx1/ftx1_audio.c)
+  opisuje `PC1` jako format głowicy Field.
   Po włączeniu Auto Information inicjalizacja odczekuje
   co najmniej 5 ms przed pierwszym zapytaniem: testy fizycznego FTX-1 wykazały,
   że bezpośrednio następujące polecenia mogą zaginąć na obu portach. Podczas TX ALC, PO i SWR są odpytywane kolejno

@@ -1138,6 +1138,8 @@ public partial class MainViewModel : ViewModelBase
     private string _statusMessage = string.Empty;
     private bool _isStatusMessageError;
     private string? _recoverableFrequencyCatError;
+    private string? _rfPowerReadError;
+    private int _rfPowerVersion;
     private string _catLogFileError = string.Empty;
 
     [ObservableProperty]
@@ -1458,7 +1460,7 @@ public partial class MainViewModel : ViewModelBase
     }
 
     public string ConnectButtonText => IsConnecting
-        ? LanguageService.TranslateStatus(_isDisconnecting ? "Rozłączanie..." : "Łączenie...")
+        ? LanguageService.TranslateStatus(_isDisconnecting ? "Rozłączanie..." : "Rozłącz")
         : IsConnected
             ? LanguageService.TranslateStatus("Rozłącz")
             : LanguageService.TranslateStatus("Połącz");
@@ -4089,9 +4091,18 @@ public partial class MainViewModel : ViewModelBase
         SendAudioGain(vfo, normalizedLevel);
     }
 
-    [RelayCommand(CanExecute = nameof(CanToggleConnection))]
+    [RelayCommand(CanExecute = nameof(CanToggleConnection), AllowConcurrentExecutions = true)]
     private async Task ToggleConnectionAsync()
     {
+        if (IsConnecting && !_isDisconnecting)
+        {
+            _autoConnectSuspended = true;
+            StopAutomaticConnection();
+            _connectCancellation?.Cancel();
+            if (_connectCompletion is { } completion)
+                await completion.Task;
+            return;
+        }
         if (IsConnected)
         {
             _autoConnectSuspended = true;
@@ -4580,16 +4591,17 @@ public partial class MainViewModel : ViewModelBase
                     var baudRate = int.Parse(SelectedBaudRate);
                     using var diagnosticOperation = _cat.Diagnostics.BeginOperation(
                         "ConnectAsync", 0, DateTimeOffset.UtcNow, 0);
+                    await Task.Run(() => _cat.Connect(portName, baudRate), cancellationToken);
+                    await WaitForRadioReadinessAsync(cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
                     _radioSession.Begin();
                     var connectionReadings = await Task.Run(() =>
                     {
-                        _cat.Connect(portName, baudRate);
-                        cancellationToken.ThrowIfCancellationRequested();
-                        _cat.VerifyRadioIdentification();
-                        cancellationToken.ThrowIfCancellationRequested();
                         var meters = _cat.ReadMeters();
                         cancellationToken.ThrowIfCancellationRequested();
                         var readings = _cat.ReadRadioState();
+                        if (readings.MainFrequencyHz <= 0 || readings.SubFrequencyHz <= 0)
+                            throw new InvalidDataException("Częstotliwości VFO radia nie są zainicjalizowane.");
                         cancellationToken.ThrowIfCancellationRequested();
                         var transmitVfo = _cat.ReadTransmitVfo();
                         cancellationToken.ThrowIfCancellationRequested();
@@ -4735,7 +4747,8 @@ public partial class MainViewModel : ViewModelBase
                     }
                     if (connectionReadings.rfPowerError is not null)
                     {
-                        connectionErrors.Add($"Nie udało się odczytać mocy SPA-1: {connectionReadings.rfPowerError}");
+                        _rfPowerReadError = $"Nie udało się odczytać mocy SPA-1: {connectionReadings.rfPowerError}";
+                        connectionErrors.Add(_rfPowerReadError);
                     }
                     if (connectionReadings.funcKnobError is not null)
                     {
@@ -4759,6 +4772,8 @@ public partial class MainViewModel : ViewModelBase
                         connectionErrors.Add("Radio odrzuciło odczyt CAT SF0; bieżąca funkcja FUNC jest nieznana.");
                     }
                     SetStatusMessage(string.Join(" ", connectionErrors), isError: hasConnectionErrors);
+                    if (_rfPowerReadError is not null)
+                        _ = RetryInitialRfPowerAsync(_catOperationsCancellation!);
                     StartConfirmationMonitor();
                     _ = RequestDLevelForCurrentFrequencyAsync();
                     _ = RequestNoiseControlLevelsForCurrentFrequencyAsync();
@@ -4800,7 +4815,7 @@ public partial class MainViewModel : ViewModelBase
                     }
 
                     _cat.CatFrameLogged -= OnCatFrameLogged;
-                    _radioTuningState.ClearConfirmations();
+                    ClearRadioReadings();
                     IsConnected = false;
                     if (_preferredCatPortPending)
                     {
@@ -4843,8 +4858,67 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    private bool CanToggleConnection() => !IsConnecting
-        && (IsConnected || SelectedComPort is not null || AutoConnectRadio && _autoConnectSuspended);
+    private bool CanToggleConnection() => IsConnecting ? !_isDisconnecting
+        : IsConnected || SelectedComPort is not null || AutoConnectRadio && _autoConnectSuspended;
+
+    private async Task WaitForRadioReadinessAsync(CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!_cat.IsPortOpen)
+                throw new IOException("Port CAT jest niedostępny.");
+            try
+            {
+                var ready = await Task.Run(() =>
+                {
+                    _cat.VerifyRadioIdentification();
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return _cat.HasInitializedVfoFrequencies();
+                }, cancellationToken);
+                if (ready) return;
+            }
+            catch (Exception exception) when (exception is TimeoutException or InvalidDataException)
+            {
+                if (!_cat.IsPortOpen) throw;
+                _cat.Diagnostics.Record("connection.radio_not_ready", reason: exception.Message);
+            }
+            ConnectionStatus = "Oczekiwanie na gotowość radia…";
+            await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+        }
+    }
+
+    private async Task RetryInitialRfPowerAsync(CancellationTokenSource connection)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(2), connection.Token);
+                if (!ReferenceEquals(connection, _catOperationsCancellation) || !IsConnected)
+                    return;
+                var version = _rfPowerVersion;
+                var settings = await RunCatAsync(_cat.ReadRfPowerSettings, connection.Token);
+                if (!ReferenceEquals(connection, _catOperationsCancellation) || !IsConnected)
+                    return;
+                foreach (var (item, limit) in settings.Limits)
+                    _rfPowerLimits[item] = limit;
+                if (version == _rfPowerVersion)
+                    ApplyRfPowerFromRadio(settings.Watts);
+                else
+                    RefreshRfPowerControls();
+                if (settings.Warning is not null)
+                    SetStatusError($"Nie udało się odczytać niektórych limitów mocy: {settings.Warning}");
+                return;
+            }
+            catch (OperationCanceledException) when (connection.IsCancellationRequested) { return; }
+            catch (Exception exception) when (exception is InvalidDataException or IOException or TimeoutException
+                or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+            {
+                _cat.Diagnostics.Record("connection.rf_power_retry_failed", reason: exception.Message);
+            }
+        }
+    }
 
     private Task RunCatAsync(Action action, CancellationToken cancellationToken = default,
         [CallerMemberName] string source = "") =>
@@ -6796,7 +6870,8 @@ public partial class MainViewModel : ViewModelBase
             if (message.StartsWith("IF", StringComparison.OrdinalIgnoreCase)
                 || message.StartsWith("OI", StringComparison.OrdinalIgnoreCase))
             {
-                if (!TryParseVfoInformation(message, out var vfo, out var frequency, out var modeCode, out var isMemory))
+                if (!TryParseVfoInformation(message, out var vfo, out var frequency, out var modeCode, out var isMemory)
+                    || frequency <= 0)
                 {
                     throw new InvalidDataException($"Nieoczekiwana ramka CAT informacji VFO: {message};");
                 }
@@ -6854,7 +6929,8 @@ public partial class MainViewModel : ViewModelBase
                 || message.StartsWith("FB", StringComparison.OrdinalIgnoreCase))
             {
                 if (message.Length != 11
-                    || !int.TryParse(message.AsSpan(2, 9), NumberStyles.None, CultureInfo.InvariantCulture, out var frequency))
+                    || !int.TryParse(message.AsSpan(2, 9), NumberStyles.None, CultureInfo.InvariantCulture, out var frequency)
+                    || frequency <= 0)
                 {
                     throw new InvalidDataException($"Nieoczekiwana ramka CAT częstotliwości: {message};");
                 }
@@ -6963,7 +7039,10 @@ public partial class MainViewModel : ViewModelBase
         }
         catch (InvalidDataException exception)
         {
-            SetStatusError($"Błąd danych Auto Information CAT: {exception.Message}");
+            var error = $"Błąd danych Auto Information CAT: {exception.Message}";
+            if (message.StartsWith("PC", StringComparison.OrdinalIgnoreCase))
+                _rfPowerReadError = error;
+            SetStatusError(error);
         }
     }
 
@@ -7132,6 +7211,7 @@ public partial class MainViewModel : ViewModelBase
 
     private void ClearRadioReadings()
     {
+        _rfPowerReadError = null;
         _radioTuningState.ClearConfirmations();
         CancelFrequencyRefresh();
         CancelPendingReceiverFilterAdjustment();
@@ -9408,6 +9488,16 @@ public partial class MainViewModel : ViewModelBase
 
     private void ApplyRfPowerFromRadio(int watts)
     {
+        _rfPowerVersion++;
+        if (_rfPowerReadError is { } powerError)
+        {
+            _rfPowerReadError = null;
+            if (_statusMessage.Contains(powerError, StringComparison.Ordinal))
+            {
+                var remaining = _statusMessage.Replace(powerError, string.Empty, StringComparison.Ordinal).Trim();
+                SetStatusMessage(remaining, isError: remaining.Length > 0 && _isStatusMessageError);
+            }
+        }
         _rfPowerWatts = watts;
         RefreshRfPowerControls();
         UpdateCallsignSerial();
@@ -10313,7 +10403,8 @@ public partial class MainViewModel : ViewModelBase
         }
         catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException or UnauthorizedAccessException or InvalidDataException)
         {
-            SetStatusError($"Nie udało się odczytać mocy RF: {exception.Message}");
+            _rfPowerReadError = $"Nie udało się odczytać mocy RF: {exception.Message}";
+            SetStatusError(_rfPowerReadError);
         }
         finally
         {

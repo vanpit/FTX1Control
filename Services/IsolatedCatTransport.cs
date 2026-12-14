@@ -17,6 +17,7 @@ internal sealed class IsolatedCatTransport(bool scriptedConnection = false) : IC
     public int ReadTimeout => 1000;
     public event Action? DataReceived;
     internal string? SuppressedResponseFor { get; set; }
+    internal Func<string, string?>? ResponseOverride { get; set; }
 
     public void Open() => _isOpen = true;
     public void Dispose() => _isOpen = false;
@@ -28,7 +29,7 @@ internal sealed class IsolatedCatTransport(bool scriptedConnection = false) : IC
             _writes.Add(frame);
             if (!scriptedConnection) return;
             if (frame == SuppressedResponseFor) return;
-            response = frame switch
+            response = ResponseOverride?.Invoke(frame) ?? frame switch
             {
                 "ID;" => "ID0840;",
                 "MS;" => "MS00;",

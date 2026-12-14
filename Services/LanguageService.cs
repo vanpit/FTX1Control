@@ -494,6 +494,7 @@ public static class LanguageService
         ("Zapisano ramki widma: ", "Spectrum frames saved: "),
         ("NIEPOŁĄCZONY", "NOT CONNECTED"),
         ("OCZEKIWANIE NA RADIO", "WAITING FOR RADIO"),
+        ("Oczekiwanie na gotowość radia…", "Waiting for radio readiness…"),
         ("UTRACONO POŁĄCZENIE — OCZEKIWANIE", "CONNECTION LOST — WAITING"),
         ("ŁĄCZENIE", "CONNECTING"),
         ("POŁĄCZONY", "CONNECTED"),

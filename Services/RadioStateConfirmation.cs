@@ -58,6 +58,7 @@ internal sealed class RadioStateConfirmation(RadioTuningState state, CatSerialCo
         }
         else if (RadioCatParser.TryParseVfoInformation(message, out var vfo, out var frequency, out var mode, out _))
         {
+            if (frequency <= 0) return;
             state.ConfirmTuningForConnection(connection, vfo, frequency, mode);
             commands?.ConfirmParameter(connection, $"frequency:{vfo}", frequency);
             if (mode is char code) commands?.ConfirmParameter(connection, $"mode:{vfo}", code);
@@ -72,6 +73,7 @@ internal sealed class RadioStateConfirmation(RadioTuningState state, CatSerialCo
                 || message.StartsWith("FB", StringComparison.OrdinalIgnoreCase))
             && int.TryParse(message.AsSpan(2, 9), NumberStyles.None, CultureInfo.InvariantCulture, out frequency))
         {
+            if (frequency <= 0) return;
             vfo = char.ToUpperInvariant(message[1]) == 'A' ? 0 : 1;
             state.ConfirmTuningForConnection(connection, vfo, frequency, null);
             commands?.ConfirmParameter(connection, $"frequency:{vfo}", frequency);

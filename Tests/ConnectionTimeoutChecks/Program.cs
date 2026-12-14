@@ -635,6 +635,158 @@ if (args.Contains("--radio-silent-loss-only"))
     return;
 }
 
+if (args.Contains("--radio-readiness-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-readiness-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(directory);
+    var type = typeof(MainViewModel);
+    var transportType = type.Assembly.GetType("FTX1Control.Services.IsolatedCatTransport")!;
+    var transport = Activator.CreateInstance(transportType, new object[] { true })!;
+    var model = (MainViewModel)type.GetMethod("CreateIsolatedComProbe", PrivateStatic)!
+        .Invoke(null, new[] { directory, transport })!;
+    var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+    var radio = type.GetField("_radioSession", PrivateInstance)!.GetValue(model)!;
+    var bridge = (IOmniRigRadioBridge)radio.GetType().GetMethod("CreateOmniRigBridge", PrivateInstance)!.Invoke(radio, null)!;
+    var writes = transportType.GetMethod("GetWrites", PrivateInstance)!;
+    var responseOverride = transportType.GetProperty("ResponseOverride", PrivateInstance)!;
+    ComPortOption[] ports = Array.Empty<ComPortOption>();
+    var initialized = false;
+    var validPower = false;
+    var powerLimit = 5;
+    type.GetField("_scanComPorts", PrivateInstance)!.SetValue(model,
+        (Func<IReadOnlyList<ComPortOption>>)(() => ports));
+    responseOverride.SetValue(transport, (Func<string, string?>)(frame => frame switch
+    {
+        "FA;" => Volatile.Read(ref initialized) ? "FA014074000;" : "FA000000000;",
+        "FB;" => Volatile.Read(ref initialized) ? "FB007100000;" : "FB000000000;",
+        "PC;" => Volatile.Read(ref validPower) ? "PC2100;" : "PC19.6;",
+        _ when frame.StartsWith("EX0307", StringComparison.Ordinal) => frame[..^1] + Volatile.Read(ref powerLimit).ToString("D3") + ";",
+        _ => null
+    }));
+    string[] Writes() => (string[])writes.Invoke(transport, null)!;
+    void WaitUntil(Func<bool> condition, string message, int seconds = 20)
+    {
+        var timer = Stopwatch.StartNew();
+        while (!condition() && timer.Elapsed < TimeSpan.FromSeconds(seconds))
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(condition(), message + $" Status={model.ConnectionStatus}; detail={model.StatusMessage}; writes={string.Join(",", Writes().TakeLast(20))}");
+    }
+    void Pump(Task task, string message)
+    {
+        WaitUntil(() => task.IsCompleted, message);
+        task.GetAwaiter().GetResult();
+    }
+    try
+    {
+        Pump(model.TryConnectOnStartupAsync(), "Startup without radio blocked.");
+        Assert(!model.IsConnected && !cat.IsPortOpen, "Startup without radio reported a connection.");
+        ports = new[] { new ComPortOption("COM11", "Enhanced", false) };
+        WaitUntil(() => model.ConnectionStatus == "Oczekiwanie na gotowość radia…", "Zero VFOs were not detected.");
+        Assert(cat.IsPortOpen && !model.IsConnected && model.MainFrequencyHz is null && model.SubFrequencyHz is null,
+            "Uninitialized VFOs were published as a connected radio.");
+        var snapshot = bridge.GetSnapshot();
+        Assert(!snapshot.IsConnected && !snapshot.IsMainFrequencyKnown && !snapshot.IsSubFrequencyKnown,
+            "OmniRig saw uninitialized VFOs as confirmed.");
+        Assert(!Writes().Any(frame => frame == "MS;" || frame.StartsWith("EX", StringComparison.Ordinal)),
+            "Full initialization began before the radio was ready.");
+        Assert(model.ToggleConnectionCommand.CanExecute(null), "Waiting could not be cancelled.");
+        var probes = Writes().Count(frame => frame == "ID;");
+        Pump(Task.Delay(2300), "Readiness interval did not finish.");
+        Assert(Writes().Count(frame => frame == "ID;") - probes <= 2, "Readiness queries flooded CAT.");
+        LanguageService.SetLanguage(1, savePreference: false);
+        Assert(model.ConnectionStatus == "Waiting for radio readiness…", "Readiness status was not translated.");
+        LanguageService.SetLanguage(0, savePreference: false);
+
+        ((IDisposable)transport).Dispose();
+        ports = Array.Empty<ComPortOption>();
+        WaitUntil(() => !model.IsConnecting && !cat.IsPortOpen, "Port loss did not end the attempt.");
+        ports = new[] { new ComPortOption("COM12", "Enhanced", false) };
+        WaitUntil(() => model.ConnectionStatus == "Oczekiwanie na gotowość radia…" && cat.IsPortOpen,
+            "The reappearing port was not reopened.");
+        Volatile.Write(ref initialized, true);
+        WaitUntil(() => model.IsConnected, $"The ready radio did not connect. Last status: {model.StatusMessage}");
+        Assert(model.MainFrequencyHz == 14_074_000 && model.SubFrequencyHz == 7_100_000,
+            "Ready frequencies were not published.");
+        var powerError = (string?)type.GetField("_rfPowerReadError", PrivateInstance)!.GetValue(model);
+        Assert(model.RfPowerWatts is null && powerError?.Contains("PC19.6", StringComparison.Ordinal) == true,
+            "Malformed PC response was interpreted as power or not recorded.");
+        Pump(Task.Delay(500), "Initial requests did not settle.");
+        type.GetMethod("SetStatusMessage", PrivateInstance)!.Invoke(model, new object[] { powerError + " Other error.", true });
+        Volatile.Write(ref validPower, true);
+        WaitUntil(() => model.RfPowerWatts == 100, "The failed power reading was not retried.");
+        Assert(!model.StatusMessage.Contains("PC19.6", StringComparison.Ordinal)
+            && model.StatusMessage.Contains("Other error.", StringComparison.Ordinal),
+            "Power recovery did not remove only its own error.");
+        var inject = transportType.GetMethod("Inject", PrivateInstance)!;
+        inject.Invoke(transport, new object[] { "PC19.6;" });
+        WaitUntil(() => model.StatusMessage.Contains("PC19.6", StringComparison.Ordinal), "Invalid AI power was not reported.");
+        inject.Invoke(transport, new object[] { "PC2099;" });
+        WaitUntil(() => model.RfPowerWatts == 99 && !model.StatusMessage.Contains("PC19.6", StringComparison.Ordinal),
+            "Valid AI power did not clear the stale error.");
+        inject.Invoke(transport, new object[] { "FA000000000;" });
+        WaitUntil(() => model.StatusMessage.Contains("FA000000000", StringComparison.Ordinal), "Invalid AI frequency was not reported.");
+        Assert(model.MainFrequencyHz == 14_074_000 && bridge.GetSnapshot().MainFrequencyHz == 14_074_000,
+            "Zero AI frequency replaced a confirmed radio frequency.");
+
+        var unavailable = (int?[,])type.GetField("_dspUnavailableContexts", PrivateInstance)!.GetValue(model)!;
+        var retryAfter = (long[,])type.GetField("_dspRetryAfter", PrivateInstance)!.GetValue(model)!;
+        unavailable[0, 0] = 123;
+        retryAfter[0, 0] = long.MaxValue;
+        Pump((Task<bool>)type.GetMethod("BeginDisconnectAsync", PrivateInstance)!.Invoke(model, new object[] { true })!,
+            "Disconnect failed.");
+        var limits = (IDictionary)type.GetField("_rfPowerLimits", PrivateInstance)!.GetValue(model)!;
+        Assert(model.RfPowerWatts is null && model.MainFrequencyHz is null && limits.Count == 0
+            && unavailable[0, 0] is null && retryAfter[0, 0] == 0,
+            "Disconnect retained radio or SPA-1 data.");
+        Volatile.Write(ref powerLimit, 6);
+        var stopwatch = Stopwatch.StartNew();
+        Pump((Task)type.GetMethod("ConnectAsync", PrivateInstance)!.Invoke(model, new object[] { false })!,
+            "Ready radio connection failed.");
+        Assert(model.IsConnected && model.RfPowerWatts == 100 && stopwatch.Elapsed < TimeSpan.FromSeconds(5),
+            "A ready radio did not connect immediately.");
+        Assert(limits.Count == 7 && (int)limits[5]! == 6, "Reconnect retained stale SPA-1 capabilities.");
+        Pump((Task<bool>)type.GetMethod("BeginDisconnectAsync", PrivateInstance)!.Invoke(model, new object[] { true })!,
+            "Second disconnect failed.");
+        Volatile.Write(ref initialized, false);
+        var pending = model.ToggleConnectionCommand.ExecuteAsync(null);
+        WaitUntil(() => model.ConnectionStatus == "Oczekiwanie na gotowość radia…", "Manual connection did not wait.");
+        Assert(model.ToggleConnectionCommand.CanExecute(null), "The active connect command cannot be cancelled.");
+        Pump(model.ToggleConnectionCommand.ExecuteAsync(null), "Cancelling readiness wait failed.");
+        Pump(pending, "Cancelled connection did not finish.");
+        Assert(!cat.IsPortOpen && !model.IsConnected, "Cancelled connection retained its port.");
+        Volatile.Write(ref initialized, true);
+        Volatile.Write(ref validPower, false);
+        var pcQueries = Writes().Count(frame => frame == "PC;");
+        Pump((Task)type.GetMethod("ConnectAsync", PrivateInstance)!.Invoke(model, new object[] { false })!,
+            "Connection with invalid power failed.");
+        WaitUntil(() => Writes().Count(frame => frame == "PC;") >= pcQueries + 4,
+            "The bounded power retries did not run.");
+        Pump(Task.Delay(2300), "Power retry limit delay did not finish.");
+        Assert(Writes().Count(frame => frame == "PC;") == pcQueries + 4,
+            "Power reading was retried more than three times.");
+        Pump((Task<bool>)type.GetMethod("BeginDisconnectAsync", PrivateInstance)!.Invoke(model, new object[] { true })!,
+            "Disconnect after power retries failed.");
+        Volatile.Write(ref initialized, false);
+        pending = (Task)type.GetMethod("ConnectAsync", PrivateInstance)!.Invoke(model, new object[] { false })!;
+        WaitUntil(() => model.ConnectionStatus == "Oczekiwanie na gotowość radia…", "Shutdown test did not wait.");
+        Pump(model.DisposeAsync(), "Shutdown failed.");
+        Pump(pending, "Shutdown did not complete the pending connection.");
+        Assert(!cat.IsPortOpen, "Shutdown left the waiting CAT port open.");
+    }
+    finally
+    {
+        LanguageService.SetLanguage(0, savePreference: false);
+        model.Dispose();
+        Directory.Delete(directory, recursive: true);
+    }
+    Console.WriteLine("Radio readiness checks passed.");
+    return;
+}
+
 if (args.Contains("--radio-reconnect-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -679,7 +831,8 @@ if (args.Contains("--radio-reconnect-only"))
         suppress.SetValue(transport, "ID;");
         ports = new[] { new ComPortOption("COM11", "Enhanced", false) };
         WaitUntil(() => Writes().Contains("ID;"), "The newly appearing port was not probed.");
-        WaitUntil(() => !model.IsConnecting && !model.IsConnected, "An unresponsive radio was not released.");
+        WaitUntil(() => model.ConnectionStatus == "Oczekiwanie na gotowość radia…",
+            "An unresponsive radio did not enter the readiness wait.");
         suppress.SetValue(transport, null);
         WaitUntil(() => model.IsConnected, "The radio did not reconnect after it began responding.");
 

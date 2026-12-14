@@ -271,6 +271,16 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
+    internal bool HasInitializedVfoFrequencies()
+    {
+        lock (_sync)
+        {
+            var main = ReadFrequency("FA");
+            var sub = ReadFrequency("FB");
+            return main > 0 && sub > 0;
+        }
+    }
+
     public (int MainFrequencyHz, int SubFrequencyHz, bool IsTransmitting) ReadRadioState()
     {
         lock (_sync)
