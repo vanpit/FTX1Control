@@ -537,37 +537,7 @@
                     </StackPanel>
                 </TabItem>
 
-                <TabItem Header="{DynamicResource SsbCaptureTab}">
-                    <StackPanel Spacing="8" Margin="0,12,0,0">
-                        <Expander IsExpanded="True">
-                            <Expander.Header><TextBlock Text="{DynamicResource SsbCaptureSection}" FontWeight="SemiBold" /></Expander.Header>
-                            <StackPanel Spacing="8">
-                                <WrapPanel><Button Content="{DynamicResource SsbRecord}" Click="OnRecordSsbSpectrum" Margin="0,0,8,4" /><Button Content="{DynamicResource SsbFreeze}" Click="OnFreezeSsbDiagnostics" IsVisible="{Binding !SdrSsbDiagnosticFrozen}" Margin="0,0,8,4" /><Button Content="{DynamicResource SsbResume}" Click="OnFreezeSsbDiagnostics" IsVisible="{Binding SdrSsbDiagnosticFrozen}" Margin="0,0,8,4" /><Button Content="{DynamicResource SsbExport}" Click="OnExportSsbSnapshot" /></WrapPanel>
-                                <TextBlock Text="{Binding SdrSsbCaptureStatus}" TextWrapping="Wrap" Classes="settings-hint" />
-                            </StackPanel>
-                        </Expander>
-                        <Expander>
-                            <Expander.Header><TextBlock Text="{DynamicResource SsbTemporalInputStatistics}" FontWeight="SemiBold" /></Expander.Header>
-                            <TextBlock Text="{Binding SdrSsbTemporalStatisticsText}" TextWrapping="Wrap" />
-                        </Expander>
-                        <Expander>
-                            <Expander.Header><TextBlock Text="{DynamicResource SsbWaterfallStatsSection}" FontWeight="SemiBold" /></Expander.Header>
-                            <StackPanel Spacing="4">
-                                <TextBlock Text="{Binding SdrWaterfallVisible, StringFormat='Widoczność: {0}'}" />
-                                <TextBlock Text="{Binding SdrLastValidFrameAgeText, StringFormat='Czas od ostatniej prawidłowej ramki: {0}'}" />
-                                <TextBlock Text="{Binding SdrViewportCoverageText, StringFormat='Pokrycie viewportu: {0}'}" />
-                                <TextBlock Text="{Binding SdrNoiseDbText, StringFormat='Szacowany poziom szumu: {0}'}" />
-                                <TextBlock Text="{Binding SdrPaletteMinimumText, StringFormat='Minimum palety: {0}'}" />
-                                <TextBlock Text="{Binding SdrPaletteMaximumText, StringFormat='Maksimum palety: {0}'}" />
-                                <TextBlock Text="{Binding SdrDynamicRangeText, StringFormat='Zakres dynamiczny: {0}'}" />
-                                <TextBlock Text="{Binding SdrVisibilityChanges, StringFormat='Zmiany widoczności: {0}'}" />
-                                <TextBlock Text="{Binding SdrLastHideReason, StringFormat='Ostatnia przyczyna ukrycia: {0}'}" />
-                            </StackPanel>
-                        </Expander>
-                    </StackPanel>
-                </TabItem>
-
-                <TabItem Header="{DynamicResource SsbDetectionListTab}"
+                <TabItem x:Name="SsbDetectionListTab" Header="{DynamicResource SsbDetectionListTab}"
                          IsEnabled="{Binding SdrSsbDetectionEnabled}">
                     <StackPanel Spacing="8" Margin="0,12,0,0">
                         <CheckBox x:Name="SsbDetectionListEnabledCheckBox"
@@ -624,6 +594,37 @@
                         </Expander>
                     </StackPanel>
                 </TabItem>
+
+                <TabItem x:Name="SsbCaptureTab" Header="{DynamicResource SsbCaptureTab}">
+                    <StackPanel Spacing="8" Margin="0,12,0,0">
+                        <Expander IsExpanded="True">
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbCaptureSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="8">
+                                <WrapPanel><Button Content="{DynamicResource SsbRecord}" Click="OnRecordSsbSpectrum" Margin="0,0,8,4" /><Button Content="{DynamicResource SsbFreeze}" Click="OnFreezeSsbDiagnostics" IsVisible="{Binding !SdrSsbDiagnosticFrozen}" Margin="0,0,8,4" /><Button Content="{DynamicResource SsbResume}" Click="OnFreezeSsbDiagnostics" IsVisible="{Binding SdrSsbDiagnosticFrozen}" Margin="0,0,8,4" /><Button Content="{DynamicResource SsbExport}" Click="OnExportSsbSnapshot" /></WrapPanel>
+                                <TextBlock Text="{Binding SdrSsbCaptureStatus}" TextWrapping="Wrap" Classes="settings-hint" />
+                            </StackPanel>
+                        </Expander>
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbTemporalInputStatistics}" FontWeight="SemiBold" /></Expander.Header>
+                            <TextBlock Text="{Binding SdrSsbTemporalStatisticsText}" TextWrapping="Wrap" />
+                        </Expander>
+                        <Expander>
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbWaterfallStatsSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="4">
+                                <TextBlock Text="{Binding SdrWaterfallVisible, StringFormat='Widoczność: {0}'}" />
+                                <TextBlock Text="{Binding SdrLastValidFrameAgeText, StringFormat='Czas od ostatniej prawidłowej ramki: {0}'}" />
+                                <TextBlock Text="{Binding SdrViewportCoverageText, StringFormat='Pokrycie viewportu: {0}'}" />
+                                <TextBlock Text="{Binding SdrNoiseDbText, StringFormat='Szacowany poziom szumu: {0}'}" />
+                                <TextBlock Text="{Binding SdrPaletteMinimumText, StringFormat='Minimum palety: {0}'}" />
+                                <TextBlock Text="{Binding SdrPaletteMaximumText, StringFormat='Maksimum palety: {0}'}" />
+                                <TextBlock Text="{Binding SdrDynamicRangeText, StringFormat='Zakres dynamiczny: {0}'}" />
+                                <TextBlock Text="{Binding SdrVisibilityChanges, StringFormat='Zmiany widoczności: {0}'}" />
+                                <TextBlock Text="{Binding SdrLastHideReason, StringFormat='Ostatnia przyczyna ukrycia: {0}'}" />
+                            </StackPanel>
+                        </Expander>
+                    </StackPanel>
+                </TabItem>
+
                 <TabItem Header="{DynamicResource SsbAcquisitionTab}">
                     <views:SsbAcquisitionSettingsView Margin="0,12,0,0" />
                 </TabItem>

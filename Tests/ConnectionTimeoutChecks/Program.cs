@@ -5267,6 +5267,10 @@ if (args.Contains("--ssb-detections-only"))
         var alwaysOnTopCheckbox = generalSettings.FindControl<CheckBox>("AlwaysOnTopCheckBox")!;
         Assert(detectorTabs.Items.Count == 6,
             "The detection settings tabs are missing.");
+        var listTab = detectorTabs.Items.IndexOf(settings.FindControl<TabItem>("SsbDetectionListTab"));
+        var captureTab = detectorTabs.Items.IndexOf(settings.FindControl<TabItem>("SsbCaptureTab"));
+        Assert(listTab >= 0 && captureTab == listTab + 1,
+            "The detection list tab does not immediately precede capture and analysis.");
         Assert(checkbox.IsChecked == true && model.SsbDetectionOsdSortOrderIndex == 0
             && !model.SsbDetectionOsdLimitEnabled && model.SsbDetectionOsdMaximumItems == 10
             && model.SsbDetectionOsdBandPlanFilterIndex == 0
