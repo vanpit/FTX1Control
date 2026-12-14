@@ -161,6 +161,19 @@ internal static class IaruRegion1BandPlan
         return null;
     }
 
+    internal static IEnumerable<double> GetVisibleAmateurBandBoundaries(double startHz, double endHz)
+    {
+        if (!double.IsFinite(startHz) || !double.IsFinite(endHz) || endHz < startHz)
+            yield break;
+        foreach (var band in AmateurBands)
+        {
+            if (band.StartHz >= startHz && band.StartHz <= endHz)
+                yield return band.StartHz;
+            if (band.EndHz >= startHz && band.EndHz <= endHz)
+                yield return band.EndHz;
+        }
+    }
+
     internal static bool IsFiltered(SsbDetection detection, SsbDetectionBandPlanFilter filter)
     {
         if (filter == SsbDetectionBandPlanFilter.None

@@ -66,9 +66,11 @@ internal static class HamBandPanorama
 {
     internal static PanoramaRange? GetRange(long frequencyHz, double dataStartHz, double dataEndHz)
     {
-        var band = IaruRegion1BandPlan.FindAmateurBand(frequencyHz);
-        if (band is not { } found || !double.IsFinite(dataStartHz) || !double.IsFinite(dataEndHz))
+        if (!double.IsFinite(dataStartHz) || !double.IsFinite(dataEndHz) || dataEndHz <= dataStartHz)
             return null;
+        var band = IaruRegion1BandPlan.FindAmateurBand(frequencyHz);
+        if (band is not { } found)
+            return new PanoramaRange(dataStartHz, dataEndHz, string.Empty);
         var start = Math.Max(found.StartHz, dataStartHz);
         var end = Math.Min(found.EndHz, dataEndHz);
         if (end <= start)

@@ -47,6 +47,7 @@ internal sealed partial class EncoderOsdWindow : Window
     private bool _interactionRegionHovered;
     private PixelRect? _adjacentWindowBounds;
     private PixelRect? _leftAdjacentWindowBounds;
+    private PixelRect? _panoramaInteractionBounds;
     private double _adjacentWindowWidth;
     private double _tuningFrameWidth = DefaultTuningFrameWidth;
     private readonly DispatcherTimer _diagnosticPointerTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
@@ -144,6 +145,13 @@ internal sealed partial class EncoderOsdWindow : Window
             UpdateDiagnosticPointer();
     }
 
+    internal void SetPanoramaInteractionBounds(PixelRect? bounds)
+    {
+        _panoramaInteractionBounds = bounds;
+        if (IsPointerMonitoringEnabled)
+            UpdateDiagnosticPointer();
+    }
+
     internal void SetAdjacentWindowWidth(double width)
     {
         var previousWidth = _adjacentWindowWidth;
@@ -196,7 +204,8 @@ internal sealed partial class EncoderOsdWindow : Window
             bottom = Math.Max(bottom, rightAdjacent.Bottom);
         }
         var groupBounds = new PixelRect(left, top, right - left, bottom - top);
-        return groupBounds.Contains(point);
+        return groupBounds.Contains(point)
+            || _panoramaInteractionBounds is PixelRect panoramaBounds && panoramaBounds.Contains(point);
     }
 
     private bool IsPointerMonitoringEnabled => IsVisible && TuningContent.IsVisible;

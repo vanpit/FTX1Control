@@ -23,7 +23,11 @@ internal sealed record SdrConnectSettings(
     bool AutoReconnect = true,
     int ReceiveTimeoutMilliseconds = 3000,
     int FftSize = SdrConnectIqSpectrum.DefaultFftSize,
-    int FftFramesPerSecond = SdrConnectIqSpectrum.DefaultFramesPerSecond);
+    int FftFramesPerSecond = SdrConnectIqSpectrum.DefaultFramesPerSecond,
+    string Rx2AudioDeviceId = "",
+    int Rx2VolumePercent = 75,
+    bool? AudioMuted = null,
+    int? AudioVolumePercent = null);
 
 internal sealed class SdrConnectSpectrumSource : IDisposable
 {
@@ -43,10 +47,15 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     private long _requestedVfoHz;
     private uint _requestedSampleRateHz;
     private uint _sampleRateHz;
+    private string? _requestedDemodulator;
     private double? _spectrumBase;
     private double? _spectrumReference;
     private bool _started;
     private bool _deviceSelected;
+    private int _audioMute = -1;
+    private int _audioVolume = -1;
+    private bool? _savedAudioMute;
+    private int? _savedAudioVolumePercent;
     private long _lastFrameTimestamp;
     private long _rateWindowTimestamp;
     private int _rateWindowFrames;
@@ -80,6 +89,8 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
 
     public event Action<FtxSpectrumFrame>? FrameReceived;
     public event Action? StateChanged;
+    public event Action? AudioStateChanged;
+    public event Action<byte[], int, int, long, uint>? IqSamplesReceived;
 
     public bool IsConnected { get; private set; }
     public bool StartingProcess { get; private set; }
@@ -89,6 +100,8 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     public bool Started => _started;
     public bool DeviceSelected => _deviceSelected;
     public bool CanControl { get; private set; }
+    public bool? AudioMute => Volatile.Read(ref _audioMute) switch { 0 => false, 1 => true, _ => null };
+    public int? AudioVolumePercent => Volatile.Read(ref _audioVolume) is var value && value >= 0 ? value : null;
     public bool HasCurrentData => Interlocked.Read(ref _lastFrameTimestamp) is var timestamp
         && timestamp != 0 && Stopwatch.GetElapsedTime(timestamp).TotalMilliseconds <= _settings.ReceiveTimeoutMilliseconds;
     public int BinCount => _binCount;
@@ -158,7 +171,47 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
 
     public void SetDemodulator(SdrConnectMode mode)
     {
-        _propertyCommands.Enqueue("demodulator", mode == SdrConnectMode.Lsb ? "LSB" : "USB");
+        var value = mode == SdrConnectMode.Lsb ? "LSB" : "USB";
+        if (Interlocked.Exchange(ref _requestedDemodulator, value) == value)
+            return;
+        _propertyCommands.Enqueue("demodulator", value);
+    }
+
+    internal void InitializeAudioSettings(bool? muted, int? volume)
+    {
+        if (volume is int value)
+            _ = ToDeviceAudioVolume(value);
+        lock (_gate)
+        {
+            _savedAudioMute = muted;
+            _savedAudioVolumePercent = volume;
+        }
+    }
+
+    public void SetAudioMute(bool muted)
+    {
+        lock (_gate)
+        {
+            _savedAudioMute = muted;
+            _propertyCommands.Enqueue("audio_mute", muted ? "true" : "false");
+        }
+    }
+
+    public void SetAudioVolumePercent(int volume)
+    {
+        var deviceVolume = ToDeviceAudioVolume(volume);
+        lock (_gate)
+        {
+            _savedAudioVolumePercent = volume;
+            _propertyCommands.Enqueue("audio_volume_percent", deviceVolume.ToString(CultureInfo.InvariantCulture));
+        }
+    }
+
+    internal static int ToDeviceAudioVolume(int volume)
+    {
+        if (volume is < 0 or > 100)
+            throw new ArgumentOutOfRangeException(nameof(volume));
+        return (int)Math.Round(volume / 2d, MidpointRounding.AwayFromZero);
     }
 
     public void TestConnection() => Restart();
@@ -290,6 +343,9 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         await _socket.ConnectAsync(new Uri($"ws://{_settings.Host}:{_settings.Port}"), cancellation).ConfigureAwait(false);
         _started = false;
         _deviceSelected = false;
+        Volatile.Write(ref _audioMute, -1);
+        Volatile.Write(ref _audioVolume, -1);
+        AudioStateChanged?.Invoke();
         ActiveDevice = "";
         CanControl = false;
         _streamId = NextStreamId();
@@ -396,6 +452,9 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         {
             ArrayPool<byte>.Shared.Return(buffer);
             IsConnected = false;
+            Volatile.Write(ref _audioMute, -1);
+            Volatile.Write(ref _audioVolume, -1);
+            AudioStateChanged?.Invoke();
             StateChanged?.Invoke();
         }
     }
@@ -435,23 +494,40 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
                 await SendTextAsync(JsonSerializer.Serialize(new { event_type = "selected_device_name", value = devices[0] }), cancellation).ConfigureAwait(false);
                 await SendTextAsync("{\"event_type\":\"device_stream_enable\",\"value\":\"true\"}", cancellation).ConfigureAwait(false);
                 foreach (var name in new[] { "started", "can_control", "active_device", "device_center_frequency",
-                    "device_vfo_frequency", "device_sample_rate", "spectrum_base", "spectrum_ref_level" })
+                    "device_vfo_frequency", "device_sample_rate", "spectrum_base", "spectrum_ref_level",
+                    "audio_mute", "audio_volume_percent" })
                     await SendTextAsync(JsonSerializer.Serialize(new { event_type = "get_property", property = name, device = "primary" }), cancellation).ConfigureAwait(false);
                 await SendTextAsync("{\"event_type\":\"spectrum_enable\",\"value\":\"true\"}", cancellation).ConfigureAwait(false);
                 await SendTextAsync("{\"event_type\":\"iq_stream_enable\",\"value\":\"true\"}", cancellation).ConfigureAwait(false);
             }
             else if (property == "started")
             {
+                var wasStarted = _started;
                 lock (_iqGate)
                     _started = string.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
                 if (_started)
                 {
+                    if (!wasStarted)
+                    {
+                        lock (_gate)
+                        {
+                            if (_savedAudioMute is bool savedMute)
+                                _propertyCommands.Enqueue("audio_mute", savedMute ? "true" : "false");
+                            if (_savedAudioVolumePercent is int savedVolume)
+                                _propertyCommands.Enqueue("audio_volume_percent",
+                                    ToDeviceAudioVolume(savedVolume).ToString(CultureInfo.InvariantCulture));
+                        }
+                    }
+                    await SendTextAsync("{\"event_type\":\"get_property\",\"property\":\"audio_mute\",\"device\":\"primary\"}", cancellation).ConfigureAwait(false);
+                    await SendTextAsync("{\"event_type\":\"get_property\",\"property\":\"audio_volume_percent\",\"device\":\"primary\"}", cancellation).ConfigureAwait(false);
                     if (_requestedSampleRateHz != 0)
                         _propertyCommands.Enqueue("device_sample_rate", _requestedSampleRateHz.ToString(CultureInfo.InvariantCulture));
                     if (_requestedCenterHz > 0)
                         _propertyCommands.Enqueue("device_center_frequency", _requestedCenterHz.ToString(CultureInfo.InvariantCulture));
                     if (_requestedVfoHz > 0)
                         _propertyCommands.Enqueue("device_vfo_frequency", _requestedVfoHz.ToString(CultureInfo.InvariantCulture));
+                    if (Volatile.Read(ref _requestedDemodulator) is string requestedDemodulator)
+                        _propertyCommands.Enqueue("demodulator", requestedDemodulator);
                 }
             }
             else if (property == "device_center_frequency" && long.TryParse(value, out var center))
@@ -467,7 +543,34 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
                 }
             }
             else if (property == "device_vfo_frequency" && long.TryParse(value, out var vfo))
+            {
                 Interlocked.Exchange(ref _vfoFrequencyHz, vfo);
+                var requestedVfo = Interlocked.Read(ref _requestedVfoHz);
+                if (requestedVfo > 0 && requestedVfo != vfo)
+                    _propertyCommands.Enqueue("device_vfo_frequency",
+                        requestedVfo.ToString(CultureInfo.InvariantCulture));
+            }
+            else if (property == "audio_mute")
+            {
+                if (bool.TryParse(value, out var muted))
+                {
+                    Volatile.Write(ref _audioMute, muted ? 1 : 0);
+                    AudioStateChanged?.Invoke();
+                }
+                else
+                    SetError($"SDRconnect: invalid audio_mute value '{value}'.");
+            }
+            else if (property == "audio_volume_percent")
+            {
+                if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var volume)
+                    && volume is >= 0 and <= 50)
+                {
+                    Volatile.Write(ref _audioVolume, volume * 2);
+                    AudioStateChanged?.Invoke();
+                }
+                else
+                    SetError($"SDRconnect: invalid audio_volume_percent value '{value}'.");
+            }
             else if (property == "device_sample_rate" && uint.TryParse(value, out var rate))
             {
                 lock (_iqGate)
@@ -486,7 +589,8 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
                 _spectrumReference = top;
             if (property is "api_version" or "active_device" or "can_control" or "valid_devices"
                 or "started" or "device_center_frequency" or "device_vfo_frequency"
-                or "device_sample_rate" or "spectrum_base" or "spectrum_ref_level")
+                or "device_sample_rate" or "spectrum_base" or "spectrum_ref_level"
+                or "audio_mute" or "audio_volume_percent")
                 StateChanged?.Invoke();
         }
         catch (JsonException exception)
@@ -497,21 +601,33 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
 
     private void ProcessBinary(byte[] payload)
     {
+        var isIq = false;
+        long center = 0;
+        uint sampleRate = 0;
         lock (_iqGate)
-            ProcessBinaryCore(payload);
+        {
+            isIq = ProcessBinaryCore(payload);
+            if (isIq)
+            {
+                center = _centerFrequencyHz;
+                sampleRate = _sampleRateHz;
+            }
+        }
+        if (isIq)
+            IqSamplesReceived?.Invoke(payload, 2, payload.Length - 2, center, sampleRate);
     }
 
-    private void ProcessBinaryCore(byte[] payload)
+    private bool ProcessBinaryCore(byte[] payload)
     {
         if (payload.Length < 2)
-            return;
+            return false;
         var streamType = BinaryPrimitives.ReadUInt16LittleEndian(payload);
         if (streamType is not (0x0002 or 0x0003))
-            return;
+            return false;
         if (payload.Length == 2 || (streamType == 0x0002 && (payload.Length - 2) % 4 != 0))
         {
             Interlocked.Increment(ref _rejectedFrames);
-            return;
+            return false;
         }
         var sampleRate = _sampleRateHz;
         var center = (ulong)Math.Max(0, Interlocked.Read(ref _centerFrequencyHz));
@@ -524,13 +640,13 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         {
             ResetIqSpectrum();
             Interlocked.Increment(ref _rejectedFrames);
-            return;
+            return false;
         }
         if (streamType == 0x0002)
         {
             _iqSpectrum.AppendIq(payload.AsSpan(2), sampleRate);
             RecordIqInput(payload.Length - 2);
-            return;
+            return true;
         }
         var bins = payload.Length - 2;
         var spectrum = new byte[bins];
@@ -547,6 +663,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         _iqSpectrum.SetReference(spectrum);
         if (!_usingFineSpectrum)
             PublishSpectrum(spectrum, center, sampleRate);
+        return false;
     }
 
     private void ResetIqSpectrum()

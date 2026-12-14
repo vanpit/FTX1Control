@@ -26,7 +26,8 @@ internal enum TrayIndicatorColor
     Gray,
     Green,
     Red,
-    Orange
+    Orange,
+    Yellow
 }
 
 internal enum TrayRadioState
@@ -47,7 +48,8 @@ internal sealed class SystemTrayController : IDisposable
             [TrayIndicatorColor.Gray] = CreateStatusIcon(TrayIndicatorColor.Gray),
             [TrayIndicatorColor.Green] = CreateStatusIcon(TrayIndicatorColor.Green),
             [TrayIndicatorColor.Red] = CreateStatusIcon(TrayIndicatorColor.Red),
-            [TrayIndicatorColor.Orange] = CreateStatusIcon(TrayIndicatorColor.Orange)
+            [TrayIndicatorColor.Orange] = CreateStatusIcon(TrayIndicatorColor.Orange),
+            [TrayIndicatorColor.Yellow] = CreateStatusIcon(TrayIndicatorColor.Yellow)
         };
     private readonly Application _application;
     private readonly MainWindow _window;
@@ -147,6 +149,8 @@ internal sealed class SystemTrayController : IDisposable
             return (TrayIndicatorColor.Gray, "Wyłączone");
         if (!string.IsNullOrEmpty(status.Error))
             return (TrayIndicatorColor.Red, "Błąd SDR");
+        if (status.IsInitializing)
+            return (TrayIndicatorColor.Yellow, "Trwa inicjalizacja SDR");
         if (status.HasCurrentData)
             return (TrayIndicatorColor.Green, "Odbieranie danych");
         if (!status.IsListening)
@@ -234,6 +238,7 @@ internal sealed class SystemTrayController : IDisposable
         TrayIndicatorColor.Green => Color.Parse("#41C76B"),
         TrayIndicatorColor.Red => Color.Parse("#E34B4B"),
         TrayIndicatorColor.Orange => Color.Parse("#F2A640"),
+        TrayIndicatorColor.Yellow => Color.Parse("#F2D640"),
         _ => Color.Parse("#858B96")
     };
 

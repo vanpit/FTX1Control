@@ -54,6 +54,43 @@
                                    ShowButtonSpinner="False" AllowSpin="False"
                                    Value="{Binding SdrConnectPort, Mode=TwoWay}" />
                 </Grid>
+                <TextBlock Text="{DynamicResource SdrConnectAudioSection}" Classes="section-title" />
+                <CheckBox x:Name="SdrConnectAudioMuteInput" Content="{DynamicResource SdrConnectAudioMute}"
+                          IsEnabled="{Binding SdrConnectAudioMuteAvailable}"
+                          IsChecked="{Binding SdrConnectAudioMuted, Mode=TwoWay}" />
+                <StackPanel Spacing="3">
+                    <Grid ColumnDefinitions="*,Auto" ColumnSpacing="12">
+                        <TextBlock Text="{DynamicResource SdrConnectAudioVolume}" VerticalAlignment="Center" />
+                        <TextBlock Grid.Column="1" Text="{Binding SdrConnectAudioVolumeLabel}" />
+                    </Grid>
+                    <Slider x:Name="SdrConnectAudioVolumeInput" Minimum="0" Maximum="100"
+                            TickFrequency="2" IsSnapToTickEnabled="True" SmallChange="2" LargeChange="2"
+                            IsEnabled="{Binding SdrConnectAudioVolumeAvailable}"
+                            Value="{Binding SdrConnectAudioVolumeSlider, Mode=TwoWay}" />
+                </StackPanel>
+                <TextBlock Text="{DynamicResource SdrConnectAudioHint}" Classes="settings-hint" TextWrapping="Wrap" />
+                <TextBlock Text="{DynamicResource SdrConnectRx2Section}" Classes="section-title" />
+                <Grid ColumnDefinitions="*,180,Auto" ColumnSpacing="8">
+                    <TextBlock Text="{DynamicResource SdrConnectRx2Output}" VerticalAlignment="Center" />
+                    <ComboBox x:Name="SdrConnectRx2AudioOutputInput" Grid.Column="1"
+                              ItemsSource="{Binding SdrConnectRx2AudioOutputs}"
+                              SelectedItem="{Binding SelectedSdrConnectRx2AudioOutput, Mode=TwoWay}">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate>
+                                <TextBlock Text="{Binding Name}" />
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <Button Grid.Column="2" Content="{DynamicResource SdrConnectRx2Refresh}"
+                            Command="{Binding RefreshSdrConnectRx2AudioOutputsCommand}" />
+                </Grid>
+                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
+                    <TextBlock Text="{DynamicResource SdrConnectRx2Volume}" VerticalAlignment="Center" />
+                    <NumericUpDown x:Name="SdrConnectRx2VolumeInput" Grid.Column="1"
+                                   Minimum="0" Maximum="100" Increment="1" FormatString="0"
+                                   Value="{Binding SdrConnectRx2VolumePercent, Mode=TwoWay}" />
+                </Grid>
+                <TextBlock Text="{DynamicResource SdrConnectRx2UnavailableHint}" Classes="settings-hint" />
                 <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                     <TextBlock Text="{DynamicResource SdrConnectFftSize}" VerticalAlignment="Center" />
                     <ComboBox x:Name="SdrConnectFftSizeInput" Grid.Column="1" HorizontalAlignment="Stretch"

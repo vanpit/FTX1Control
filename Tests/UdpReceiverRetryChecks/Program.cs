@@ -9,6 +9,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Text;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Services;
@@ -26,6 +27,11 @@ if (args.Length == 1 && args[0] == "--sdrconnect-benchmark-hardware")
 if (args.Length == 1 && args[0] == "--sdrconnect-hardware")
 {
     await TestSdrConnectHardware();
+    return;
+}
+if (args.Length == 1 && args[0] == "--sdrconnect-band-rates-hardware")
+{
+    await TestSdrConnectBandRatesHardware();
     return;
 }
 if (args.Length == 1 && args[0] == "--sdrconnect-reconnect-hardware")
@@ -48,6 +54,7 @@ TestSdrConnectIqSpectrum();
 TestSdrConnectFftSettings();
 TestSdrConnectWaterfallCalibration();
 TestSdrConnectTuningWindows();
+await TestSdrConnectAudioProperties();
 await TestLatestValueCommandPump();
 Console.WriteLine("UDP receiver retry checks passed.");
 
@@ -81,10 +88,10 @@ static void TestSdrConnectTuningWindows()
     const int viewportWidthHz = 24_000;
     var expectedPresets = new Dictionary<string, (long Center, uint Rate)>
     {
-        ["80 m"] = (3_650_000, 500_000),
-        ["40 m"] = (7_100_000, 250_000),
-        ["20 m"] = (14_175_000, 500_000),
-        ["15 m"] = (21_225_000, 500_000),
+        ["80 m"] = (3_650_000, 1_000_000),
+        ["40 m"] = (7_100_000, 500_000),
+        ["20 m"] = (14_175_000, 1_000_000),
+        ["15 m"] = (21_225_000, 1_000_000),
         ["10 m"] = (28_850_000, 2_000_000)
     };
     foreach (var band in SdrConnectBandPlan.Bands)
@@ -97,9 +104,10 @@ static void TestSdrConnectTuningWindows()
 
     foreach (var (name, lower, upper, center, rate) in new[]
     {
-        ("80 m", 3_500_000L, 3_800_000L, 3_650_000L, 500_000u),
-        ("40 m", 7_000_000L, 7_200_000L, 7_100_000L, 250_000u),
-        ("20 m", 14_000_000L, 14_350_000L, 14_175_000L, 500_000u)
+        ("80 m", 3_500_000L, 3_800_000L, 3_650_000L, 1_000_000u),
+        ("40 m", 7_000_000L, 7_200_000L, 7_100_000L, 500_000u),
+        ("20 m", 14_000_000L, 14_350_000L, 14_175_000L, 1_000_000u),
+        ("15 m", 21_000_000L, 21_450_000L, 21_225_000L, 1_000_000u)
     })
     {
         var window = new SdrConnectTuningWindow();
@@ -117,11 +125,17 @@ static void TestSdrConnectTuningWindows()
     var presetWindow = new SdrConnectTuningWindow();
     presetWindow.Update(14_200_000, viewportWidthHz);
     Assert(presetWindow.Update(7_100_000, viewportWidthHz)
-        == new SdrConnectTuningConfiguration(7_100_000, 250_000),
+        == new SdrConnectTuningConfiguration(7_100_000, 500_000),
         "Switching to the 40 m preset did not apply its panorama.");
     Assert(presetWindow.Update(7_200_001, viewportWidthHz)
-        == new SdrConnectTuningConfiguration(7_100_000, 250_000),
+        == new SdrConnectTuningConfiguration(7_100_000, 500_000),
         "Leaving a preset caused an unnecessary center-frequency change.");
+    var tenMeterWindow = new SdrConnectTuningWindow();
+    Assert(tenMeterWindow.Update(28_850_000, viewportWidthHz)
+            == new SdrConnectTuningConfiguration(28_850_000, 2_000_000)
+        && tenMeterWindow.Update(29_700_001, viewportWidthHz).CenterFrequencyHz == 29_700_001
+        && tenMeterWindow.Update(29_701_000, viewportWidthHz).CenterFrequencyHz == 29_700_001,
+        "The confirmed 10 m rate did not preserve the safety margin beyond its supported range.");
 
     var outside = new SdrConnectTuningWindow();
     var stable = outside.Update(6_000_000, viewportWidthHz);
@@ -129,10 +143,12 @@ static void TestSdrConnectTuningWindows()
         && outside.Update(6_050_000, viewportWidthHz) == stable
         && outside.Update(5_950_000, viewportWidthHz) == stable,
         "Out-of-preset tuning did not retain a stable receive window.");
-    var shifted = outside.Update(6_104_000, viewportWidthHz);
-    Assert(shifted.CenterFrequencyHz == 6_104_000 && shifted.SampleRateHz == stable.SampleRateHz
-        && outside.Update(6_105_000, viewportWidthHz) == shifted
-        && outside.Update(6_103_000, viewportWidthHz) == shifted,
+    Assert(outside.Update(6_088_000, viewportWidthHz) == stable,
+        "The 10% nominal sample-edge margin was not included in the coverage limit.");
+    var shifted = outside.Update(6_088_001, viewportWidthHz);
+    Assert(shifted.CenterFrequencyHz == 6_088_001 && shifted.SampleRateHz == stable.SampleRateHz
+        && outside.Update(6_089_000, viewportWidthHz).CenterFrequencyHz == 6_088_001
+        && outside.Update(6_087_000, viewportWidthHz).CenterFrequencyHz == 6_088_001,
         "The spectrum-edge shift or its hysteresis was incorrect.");
     Console.WriteLine("SDRconnect preset edges, out-of-band windows and spectrum hysteresis passed.");
 }
@@ -164,6 +180,145 @@ static async Task TestLatestValueCommandPump()
         { ("vfo", "1"), ("vfo", "3"), ("center", "7200000") }),
         "The control queue sent stale frequency values instead of coalescing pending commands.");
     Console.WriteLine("SDRconnect pending property commands coalesce to the latest values.");
+}
+
+static async Task TestSdrConnectAudioProperties()
+{
+    using var source = new SdrConnectSpectrumSource();
+    var process = typeof(SdrConnectSpectrumSource).GetMethod("ProcessTextAsync",
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+    async Task Receive(string property, string value)
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            event_type = "get_property_response", property, value
+        });
+        await (Task)process.Invoke(source, new object[] { Encoding.UTF8.GetBytes(json), CancellationToken.None })!;
+    }
+
+    static async Task TestSdrConnectAudioRestore()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var source = new SdrConnectSpectrumSource();
+        source.InitializeAudioSettings(true, 64);
+        source.SetVfoFrequency(7_100_000);
+        source.Configure(new SdrConnectSettings(Enabled: true, Port: port, AutoStart: false));
+
+        async Task<(TcpClient Client, WebSocket Socket)> Accept()
+        {
+            var client = await listener.AcceptTcpClientAsync(timeout.Token);
+            var stream = client.GetStream();
+            var header = new StringBuilder();
+            var one = new byte[1];
+            while (!header.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal))
+            {
+                if (await stream.ReadAsync(one, timeout.Token) != 1)
+                    throw new IOException("Incomplete WebSocket handshake.");
+                header.Append((char)one[0]);
+            }
+            var key = header.ToString().Split("\r\n")
+                .Single(line => line.StartsWith("Sec-WebSocket-Key:", StringComparison.OrdinalIgnoreCase))
+                .Substring("Sec-WebSocket-Key:".Length).Trim();
+            var accept = Convert.ToBase64String(SHA1.HashData(Encoding.ASCII.GetBytes(
+                key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11")));
+            var response = Encoding.ASCII.GetBytes("HTTP/1.1 101 Switching Protocols\r\n"
+                + "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n");
+            await stream.WriteAsync(response, timeout.Token);
+            return (client, WebSocket.CreateFromStream(stream, true, null, TimeSpan.FromSeconds(30)));
+        }
+
+        async Task Send(WebSocket socket, string property, string value)
+        {
+            var json = System.Text.Json.JsonSerializer.Serialize(new { event_type = "property_changed", property, value });
+            await socket.SendAsync(Encoding.UTF8.GetBytes(json), WebSocketMessageType.Text, true, timeout.Token);
+        }
+
+        async Task ReadRestore(WebSocket socket, string expectedMute, string expectedVolume)
+        {
+            var received = new Dictionary<string, string>();
+            var buffer = new byte[4096];
+            while (received.Count < 2)
+            {
+                var message = await socket.ReceiveAsync(buffer, timeout.Token);
+                Assert(message.MessageType == WebSocketMessageType.Text && message.EndOfMessage,
+                    "Unexpected SDRconnect test message.");
+                using var json = System.Text.Json.JsonDocument.Parse(buffer.AsMemory(0, message.Count));
+                var root = json.RootElement;
+                if (root.GetProperty("event_type").GetString() != "set_property")
+                    continue;
+                var property = root.GetProperty("property").GetString();
+                if (property is "audio_mute" or "audio_volume_percent")
+                    received[property] = root.GetProperty("value").GetString()!;
+            }
+            Assert(received["audio_mute"] == expectedMute && received["audio_volume_percent"] == expectedVolume,
+                "SDRconnect audio settings were not restored with the expected values.");
+        }
+
+        async Task ReadVfoCorrection(WebSocket socket)
+        {
+            var buffer = new byte[4096];
+            while (true)
+            {
+                var message = await socket.ReceiveAsync(buffer, timeout.Token);
+                Assert(message.MessageType == WebSocketMessageType.Text && message.EndOfMessage,
+                    "Unexpected SDRconnect VFO correction message.");
+                using var json = System.Text.Json.JsonDocument.Parse(buffer.AsMemory(0, message.Count));
+                var root = json.RootElement;
+                if (root.GetProperty("event_type").GetString() != "set_property"
+                    || root.GetProperty("property").GetString() != "device_vfo_frequency")
+                    continue;
+                Assert(root.GetProperty("value").GetString() == "7100000",
+                    "SDRconnect did not correct a VFO change back to FTX-1 MAIN.");
+                return;
+            }
+        }
+
+        var first = await Accept();
+        using (first.Client)
+        using (first.Socket)
+        {
+            await Send(first.Socket, "started", "true");
+            await ReadRestore(first.Socket, "true", "32");
+            await Send(first.Socket, "device_vfo_frequency", "7200000");
+            await ReadVfoCorrection(first.Socket);
+            source.SetAudioMute(false);
+            source.SetAudioVolumePercent(20);
+            await ReadRestore(first.Socket, "false", "10");
+        }
+        var second = await Accept();
+        using (second.Client)
+        using (second.Socket)
+        {
+            await Send(second.Socket, "started", "true");
+            await ReadRestore(second.Socket, "false", "10");
+        }
+        Console.WriteLine("SDRconnect audio restore on start and reconnect passed.");
+    }
+
+    Assert(source.AudioMute is null && source.AudioVolumePercent is null,
+        "Unknown SDRconnect audio state was reported as a default value.");
+    Assert(SdrConnectSpectrumSource.ToDeviceAudioVolume(0) == 0
+        && SdrConnectSpectrumSource.ToDeviceAudioVolume(50) == 25
+        && SdrConnectSpectrumSource.ToDeviceAudioVolume(100) == 50,
+        "SDRconnect volume commands did not map 0–100% to 0–50.");
+    await Receive("audio_mute", "true");
+    await Receive("audio_volume_percent", "32");
+    Assert(source.AudioMute == true && source.AudioVolumePercent == 64,
+        "SDRconnect audio properties were not read.");
+    await Receive("audio_mute", "false");
+    await Receive("audio_volume_percent", "0");
+    Assert(source.AudioMute == false && source.AudioVolumePercent == 0,
+        "SDRconnect audio property updates were not applied.");
+    await Receive("audio_volume_percent", "50");
+    Assert(source.AudioVolumePercent == 100, "SDRconnect volume 50 did not map to 100%.");
+    await Receive("audio_volume_percent", "51");
+    Assert(source.AudioVolumePercent == 100 && source.LastError.Contains("audio_volume_percent"),
+        "Invalid SDRconnect audio volume was not rejected and reported.");
+    Console.WriteLine("SDRconnect audio property state checks passed.");
+    await TestSdrConnectAudioRestore();
 }
 
 static void TestExternalSdrFrames()
@@ -325,6 +480,14 @@ static void TestSdrConnectFftSettings()
         File.WriteAllText(path, "{\"SdrConnect\":{}}");
         Assert(store.Load().SdrConnect.FftSize == 32768, "Old settings did not retain the default FFT size.");
         Assert(store.Load().SdrConnect.FftFramesPerSecond == 50, "Old settings did not receive the default FFT rate.");
+        Assert(store.Load().SdrConnect.AudioMuted is null && store.Load().SdrConnect.AudioVolumePercent is null,
+            "Old settings unexpectedly override SDRconnect audio.");
+        store.Save(new SdrSpectrumSettings { SdrConnect = new SdrConnectSettings(AudioMuted: true, AudioVolumePercent: 64) });
+        Assert(store.Load().SdrConnect.AudioMuted == true && store.Load().SdrConnect.AudioVolumePercent == 64,
+            "SDRconnect audio settings were not persisted.");
+        Assert(!SdrSpectrumSettingsStore.IsValid(new SdrSpectrumSettings
+            { SdrConnect = new SdrConnectSettings(AudioVolumePercent: 101) }),
+            "Invalid saved SDRconnect audio volume was accepted.");
         Assert(store.Load().SdrConnectWaterfall == new SdrConnectWaterfallSettings(),
             "Old settings did not retain the default SDRconnect waterfall settings.");
         var waterfall = new SdrConnectWaterfallSettings(false, 7, 45, 1.5);
@@ -542,7 +705,8 @@ static async Task TestSdrConnectHardware()
     {
         var sampleRate = band.Name switch
         {
-            "40 m" => 250_000u,
+            "80 m" or "20 m" or "15 m" => 1_000_000u,
+            "40 m" => 500_000u,
             "10 m" => 2_000_000u,
             _ => 500_000u
         };
@@ -578,6 +742,157 @@ static async Task TestSdrConnectHardware()
     Console.WriteLine($"High-rate IQ: target=60 fps, published={highRateFps:F1} fps, "
         + $"packets={source.IqPacketsPerSecond:F1}/s, samples={source.IqSamplesPerSecond:F0}/s, "
         + $"fft={source.FftCalculationsPerSecond:F1}/s, bins={source.BinCount}, skipped={source.SkippedFftWindows}.");
+}
+
+static async Task TestSdrConnectBandRatesHardware()
+{
+    using var source = new SdrConnectSpectrumSource();
+    var observedFrames = new List<FtxSpectrumFrame>();
+    var observedGate = new object();
+    source.FrameReceived += frame =>
+    {
+        lock (observedGate)
+        {
+            if (observedFrames.Count == 256)
+                observedFrames.RemoveAt(0);
+            observedFrames.Add(frame);
+        }
+    };
+    source.Configure(new SdrConnectSettings(Enabled: true, FftSize: 32768, FftFramesPerSecond: 50));
+    await WaitUntil(() => source.IsConnected && source.HasCurrentData,
+        "SDRconnect Headless did not provide initial data: " + source.LastError, 30000);
+    Assert(source.Started && source.ActiveDevice.StartsWith("RSP", StringComparison.OrdinalIgnoreCase),
+        "A physical RSP was not started for the sample-rate comparison.");
+    Console.WriteLine($"SDRconnect Headless API={source.ApiVersion}, device={source.ActiveDevice}, "
+        + $"initial rate={source.SampleRateHz} S/s.");
+
+    var app = Process.GetCurrentProcess();
+    var server = (Process?)typeof(SdrConnectSpectrumSource)
+        .GetField("_ownedProcess", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+        .GetValue(source) ?? throw new InvalidOperationException(
+            "The benchmark requires the SDRconnect Headless process started by this source.");
+    foreach (var band in SdrConnectBandPlan.Bands)
+    {
+        var oldRate = band.Name switch
+        {
+            "40 m" => 250_000u,
+            "10 m" => 2_000_000u,
+            _ => 500_000u
+        };
+        var requestedRate = band.Name switch
+        {
+            "80 m" or "20 m" or "15 m" => 1_000_000u,
+            "40 m" => 500_000u,
+            "10 m" => 4_000_000u,
+            _ => 500_000u
+        };
+        var oldEdgeDelta = double.NaN;
+        var newEdgeDelta = double.NaN;
+        foreach (var rate in new[] { oldRate, requestedRate }.Distinct())
+        {
+            source.SetSampleRate(rate);
+            source.SetPanoramaCenter(band.PanoramaCenterHz);
+            source.SetVfoFrequency(band.DefaultFrequencyHz);
+            var applicationWatch = Stopwatch.StartNew();
+            var applied = false;
+            while (applicationWatch.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                if (source.SampleRateHz == rate && source.CenterFrequencyHz == band.PanoramaCenterHz
+                    && source.VfoFrequencyHz == band.DefaultFrequencyHz)
+                {
+                    lock (observedGate)
+                        applied = observedFrames.Any(frame => frame.SampleRateHz == rate
+                            && frame.CenterFrequencyHz == (ulong)band.PanoramaCenterHz);
+                }
+                if (applied)
+                    break;
+                await Task.Delay(20);
+            }
+            if (!applied)
+            {
+                if (rate == oldRate)
+                    throw new InvalidOperationException($"Headless did not apply baseline {rate} S/s on {band.Name}: "
+                        + $"device={source.ActiveDevice}, reported rate={source.SampleRateHz}, "
+                        + $"center={source.CenterFrequencyHz}, VFO={source.VfoFrequencyHz}, "
+                        + $"frames={source.FrameCount}, IQ={source.IqSamplesPerSecond:F0} samples/s, "
+                        + $"error={source.LastError}.");
+                Console.WriteLine($"UNSUPPORTED {band.Name} {rate / 1000} kS/s: Headless "
+                    + $"reported {source.SampleRateHz} S/s and continued at {source.IqSamplesPerSecond:F0} IQ samples/s.");
+                continue;
+            }
+
+            await Task.Delay(500);
+            lock (observedGate)
+                observedFrames.Clear();
+            var frameCount = source.FrameCount;
+            app.Refresh();
+            var appCpuStart = app.TotalProcessorTime;
+            server.Refresh();
+            var serverCpuStart = server.TotalProcessorTime;
+            var timer = Stopwatch.StartNew();
+            await Task.Delay(2000);
+            timer.Stop();
+            app.Refresh();
+            server.Refresh();
+            var elapsed = timer.Elapsed.TotalSeconds;
+            var frameRate = (source.FrameCount - frameCount) / elapsed;
+            var appCpu = (app.TotalProcessorTime - appCpuStart).TotalMilliseconds / (elapsed * 1000) * 100;
+            var serverCpu = (server.TotalProcessorTime - serverCpuStart).TotalMilliseconds / (elapsed * 1000) * 100;
+            FtxSpectrumFrame[] frames;
+            lock (observedGate)
+                frames = observedFrames.Where(frame => frame.SampleRateHz == rate
+                    && frame.CenterFrequencyHz == (ulong)band.PanoramaCenterHz).ToArray();
+            Assert(frameRate > 0 && frames.Length > 0 && source.SampleRateHz == rate
+                && frames.All(frame => frame.SampleRateHz == rate),
+                $"Headless did not sustain FFT frames at the applied {rate} S/s on {band.Name}.");
+            var lowerEdgeDb = MedianSpectrumLevelDb(frames, band.LowerHz, band.LowerHz + 10_000);
+            var upperEdgeDb = MedianSpectrumLevelDb(frames, band.UpperHz - 10_000, band.UpperHz);
+            var centerDb = MedianSpectrumLevelDb(frames, band.PanoramaCenterHz - 10_000,
+                band.PanoramaCenterHz + 10_000);
+            var worstEdgeDelta = Math.Min(lowerEdgeDb, upperEdgeDb) - centerDb;
+            if (rate == oldRate)
+                oldEdgeDelta = worstEdgeDelta;
+            else
+                newEdgeDelta = worstEdgeDelta;
+            Console.WriteLine($"{band.Name} {rate / 1000} kS/s: applied={source.SampleRateHz}, "
+                + $"FFT={frameRate:F1} fps ({source.FftCalculationsPerSecond:F1}/s), "
+                + $"IQ={source.IqSamplesPerSecond:F0} samples/s, buffer-lag={source.IqBufferLagMilliseconds:F1} ms, "
+                + $"IQ-to-FFT={source.IqToFftMilliseconds:F1} ms, CPU app/Headless={appCpu:F1}/{serverCpu:F1}%, "
+                + $"edge/center median={lowerEdgeDb:F1}/{upperEdgeDb:F1}/{centerDb:F1} dB, "
+                + $"worst-edge delta={worstEdgeDelta:+0.0;-0.0;0.0} dB.");
+            Assert(source.IqSamplesPerSecond >= rate * 0.75 && source.IqSamplesPerSecond <= rate * 1.25,
+                $"IQ throughput did not match the confirmed {rate} S/s setting on {band.Name}: "
+                + $"{source.IqSamplesPerSecond:F0} samples/s.");
+        }
+        if (double.IsFinite(newEdgeDelta))
+            Console.WriteLine($"{band.Name} edge change (new-old): "
+                + $"{newEdgeDelta - oldEdgeDelta:+0.0;-0.0;0.0} dB.");
+        else
+            Console.WriteLine($"{band.Name} edge comparison unavailable: requested rate was not applied.");
+    }
+
+    static double MedianSpectrumLevelDb(IReadOnlyList<FtxSpectrumFrame> frames, double startHz, double endHz)
+    {
+        var values = new List<byte>();
+        foreach (var frame in frames)
+        {
+            if (frame.FftSize == 0 || frame.SampleRateHz == 0 || frame.SpectrumData.Length == 0)
+                continue;
+            var binWidth = frame.SampleRateHz / (double)frame.FftSize;
+            var first = Math.Clamp((int)Math.Floor((startHz - frame.LowerEdgeHz) / binWidth),
+                0, frame.SpectrumData.Length);
+            var last = Math.Clamp((int)Math.Ceiling((endHz - frame.LowerEdgeHz) / binWidth),
+                0, frame.SpectrumData.Length);
+            for (var i = first; i < last; i++)
+                values.Add(frame.SpectrumData[i]);
+        }
+        if (values.Count == 0)
+            throw new InvalidOperationException($"No FFT bins covered {startHz:F0}–{endHz:F0} Hz.");
+        values.Sort();
+        var middle = values.Count / 2;
+        var median = values.Count % 2 == 0 ? (values[middle - 1] + values[middle]) / 2d : values[middle];
+        return -160 + median * 128d / 255;
+    }
 }
 
 static async Task TestSdrConnectBenchmarkHardware()

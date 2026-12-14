@@ -55,9 +55,270 @@ if (args.Contains("--test-watchdog-self-check"))
     throw new InvalidOperationException("The watchdog did not stop the blocked test.");
 }
 
+if (args.Contains("--rx2-checks"))
+{
+    SdrConnectRx2Checks.Run();
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var rx2Model = CreateIsolatedModel();
+    try { SdrConnectRx2Checks.CheckBandModeSelection(rx2Model); }
+    finally { rx2Model.Dispose(); }
+    Console.WriteLine("SDRconnect RX2 DSP and lifecycle checks passed.");
+    return;
+}
+
+if (args.Contains("--sdr-vfo-sync-checks"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    EncoderOsdService? service = null;
+    try
+    {
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+        typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, 14_200_000);
+        typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '1');
+        typeof(MainViewModel).GetProperty("_subModeCode", PrivateInstance)!.SetValue(model, '2');
+        typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!.SetValue(model, true);
+        service = new EncoderOsdService(model);
+
+        var serviceType = typeof(EncoderOsdService);
+        var source = serviceType.GetField("_sdrConnect", PrivateInstance)!.GetValue(service)!;
+        var requestedVfo = typeof(SdrConnectSpectrumSource).GetField("_requestedVfoHz", PrivateInstance)!;
+        var requestedDemodulator = typeof(SdrConnectSpectrumSource).GetField("_requestedDemodulator", PrivateInstance)!;
+        var sync = serviceType.GetMethod("SyncSdrConnectFrequency", PrivateInstance)!;
+        sync.Invoke(service, null);
+        Assert((long)requestedVfo.GetValue(source)! == 7_100_000,
+            "SDRconnect VFO did not follow FTX-1 MAIN when the receive VFO was SUB in SPLIT.");
+        Assert((string?)requestedDemodulator.GetValue(source) == "LSB",
+            "SDRconnect demodulator did not follow FTX-1 MAIN mode instead of SUB mode.");
+
+        typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, 21_300_000);
+        sync.Invoke(service, null);
+        Assert((long)requestedVfo.GetValue(source)! == 7_100_000,
+            "Changing the receive band moved SDRconnect VFO away from FTX-1 MAIN.");
+
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 3_700_000);
+        typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        sync.Invoke(service, null);
+        Assert((long)requestedVfo.GetValue(source)! == 3_700_000,
+            "SDRconnect VFO did not follow a change to FTX-1 MAIN.");
+        Assert((string?)requestedDemodulator.GetValue(source) == "USB",
+            "SDRconnect demodulator did not follow a FTX-1 MAIN USB mode change.");
+
+    }
+    finally
+    {
+        if (service is not null) service.Dispose();
+        model.Dispose();
+    }
+    Console.WriteLine("SDRconnect VFO follows FTX-1 MAIN independently of receive VFO and band.");
+    return;
+}
+
+if (args.Contains("--encoder-osd-mode-refresh-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The encoder OSD mode refresh check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    EncoderOsdService? service = null;
+    Window? window = null;
+    try
+    {
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 3_700_000);
+        typeof(MainViewModel).GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '1');
+        service = new EncoderOsdService(model);
+
+        var serviceType = typeof(EncoderOsdService);
+        var windowType = serviceType.Assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!;
+        var tuningWindow = (Window)Activator.CreateInstance(windowType, nonPublic: true)!;
+        window = tuningWindow;
+        var tuningContent = CreateOsdContent(typeof(MainViewModel), "Tuning", "3.700 000", "MHz", 1,
+            isTuning: true, frequencyHz: 3_700_000, modeCode: '1');
+        windowType.GetMethod("SetContent", PrivateInstance)!.Invoke(tuningWindow,
+            new object[] { tuningContent, false });
+        tuningWindow.Show();
+        serviceType.GetField("_window", PrivateInstance)!.SetValue(service, tuningWindow);
+        serviceType.GetField("_lastContent", PrivateInstance)!.SetValue(service, tuningContent);
+        serviceType.GetField("_lastTuningContent", PrivateInstance)!.SetValue(service, tuningContent);
+        serviceType.GetField("_lastSequence", PrivateInstance)!.SetValue(service, 1L);
+        serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!.SetValue(service, 42L);
+
+        var updateMode = typeof(MainViewModel).GetMethod("UpdateMode", PrivateInstance)!;
+        var spectrumType = serviceType.Assembly.GetType("FTX1Control.Views.SpectrumControl")!;
+        var rfSpectrumType = serviceType.Assembly.GetType("FTX1Control.Views.RfSpectrumControl")!;
+        var modeText = tuningWindow.FindControl<TextBlock>("TuningModeText")!;
+        var frequencyText = tuningWindow.FindControl<TextBlock>("TuningFrequencyText")!;
+        var spectrum = tuningWindow.FindControl<Control>("Spectrum")!;
+        var rfSpectrum = tuningWindow.FindControl<Control>("RfSpectrum")!;
+        void ChangeMode(char mode, string label, int frequency)
+        {
+            typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, frequency);
+            updateMode.Invoke(model, new object[] { 0, mode, label });
+            Dispatcher.UIThread.RunJobs();
+            Assert(tuningWindow.IsVisible && modeText.Text == label
+                && frequencyText.Text == (frequency / 1_000_000m).ToString("0.000 000",
+                    System.Globalization.CultureInfo.InvariantCulture)
+                && (char?)spectrumType.GetField("_modeCode", PrivateInstance)!.GetValue(spectrum) == mode
+                && (char?)rfSpectrumType.GetField("_modeCode", PrivateInstance)!.GetValue(rfSpectrum) == mode
+                && (long)serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!.GetValue(service)! == 42L,
+                $"The visible tuning frame did not refresh its {label} modulation without restarting.");
+        }
+
+        ChangeMode('2', "USB", 14_074_000);
+        ChangeMode('1', "LSB", 14_075_000);
+    }
+    finally
+    {
+        if (service is not null)
+            service.Dispose();
+        else
+            window?.Close();
+        model.Dispose();
+    }
+    Console.WriteLine("Tuning OSD modulation refresh and indicator checks passed.");
+    return;
+}
+
 static void Assert(bool condition, string message)
 {
     if (!condition) throw new InvalidOperationException(message);
+}
+
+if (args.Contains("--band-selection-mode-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var type = typeof(MainViewModel);
+    using var connection = new CancellationTokenSource();
+    var writes = new ConcurrentQueue<string>();
+    var frequencyMatches = true;
+    type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(model, connection);
+    type.GetField("_setAndReadFrequency", PrivateInstance)!.SetValue(model,
+        new Func<int, int, int>((vfo, frequency) =>
+        {
+            writes.Enqueue($"frequency:{vfo}:{frequency}");
+            writes.Enqueue($"confirmed:{vfo}:{frequency}");
+            return frequencyMatches ? frequency : frequency - 1000;
+        }));
+    type.GetField("_setBandSelectionMode", PrivateInstance)!.SetValue(model,
+        new Action<int, char>((vfo, mode) => writes.Enqueue($"mode:{vfo}:{mode}")));
+    model.IsConnected = true;
+    model.TransmitVfo = 0;
+    type.GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+    type.GetProperty("_subFrequencyHz", PrivateInstance)!.SetValue(model, 7_100_000);
+    try
+    {
+        void Select(string band, int vfo, int frequency, char mode)
+        {
+            while (writes.TryDequeue(out _)) { }
+            var task = model.SelectSdrBandAsync(band);
+            var watch = Stopwatch.StartNew();
+            while (!task.IsCompleted && watch.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(task.IsCompletedSuccessfully
+                && writes.ToArray().SequenceEqual(new[]
+                {
+                    $"frequency:{vfo}:{frequency}", $"confirmed:{vfo}:{frequency}", $"mode:{vfo}:{mode}"
+                }), $"Band selection {band} did not confirm frequency before selecting mode {mode} on VFO {vfo}.");
+        }
+
+        Select("20 m", 0, 14_200_000, '2');
+        Select("15 m", 0, 21_300_000, '2');
+        Select("10 m", 0, 28_500_000, '2');
+        Select("80 m", 0, 3_700_000, '1');
+        type.GetProperty("_isSplit", PrivateInstance)!.SetValue(model, true);
+        Select("40 m", 1, 7_100_000, '1');
+        Select("20 m", 1, 14_200_000, '2');
+
+        while (writes.TryDequeue(out _)) { }
+        frequencyMatches = false;
+        var failed = model.SelectSdrBandAsync("15 m");
+        var timeout = Stopwatch.StartNew();
+        while (!failed.IsCompleted && timeout.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(5);
+        }
+        Assert(failed.IsCompleted && !writes.Any(write => write.StartsWith("mode:", StringComparison.Ordinal)),
+            "Band selection changed modulation despite a mismatched frequency confirmation.");
+        if (failed.IsFaulted) _ = failed.Exception;
+
+        while (writes.TryDequeue(out _)) { }
+        type.GetField("_setAndReadFrequency", PrivateInstance)!.SetValue(model,
+            new Func<int, int, int>((_, frequency) =>
+            {
+                connection.Cancel();
+                return frequency;
+            }));
+        var interrupted = model.SelectSdrBandAsync("15 m");
+        timeout.Restart();
+        while (!interrupted.IsCompleted && timeout.Elapsed < TimeSpan.FromSeconds(5))
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(5);
+        }
+        Assert(interrupted.IsCompleted && writes.IsEmpty,
+            "Band selection changed modulation after the CAT connection was cancelled.");
+        if (interrupted.IsFaulted) _ = interrupted.Exception;
+    }
+    finally
+    {
+        connection.Cancel();
+        model.Dispose();
+    }
+    foreach (var confirmedMode in new[] { '2', '1' })
+    {
+        var guarded = CreateIsolatedModel();
+        using var guardedConnection = new CancellationTokenSource();
+        var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(guarded)!;
+        var state = type.GetField("_radioTuningState", PrivateInstance)!.GetValue(guarded)!;
+        type.GetProperty("_catOperationsCancellation", PrivateInstance)!.SetValue(guarded, guardedConnection);
+        state.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!
+            .Invoke(state, new object?[] { guardedConnection, false, 0, 7_100_000, 7_100_000, '1', '1' });
+        guarded.IsConnected = true;
+        guarded.TransmitVfo = 0;
+        var arbiter = (RadioCommandArbiter)type.GetField("_radioCommandArbiter", PrivateInstance)!.GetValue(guarded)!;
+        arbiter.ArbitrationEnabled = true;
+        type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(guarded, true);
+        void RadioFrame(string frame) =>
+            ((Action<string>?)typeof(CatSerialConnection).GetField("RadioStateFrameReceived", PrivateInstance)!
+                .GetValue(cat))?.Invoke(frame);
+        type.GetField("_setAndReadFrequency", PrivateInstance)!.SetValue(guarded,
+            new Func<int, int, int>((_, frequency) =>
+            {
+                RadioFrame("MD01");
+                return frequency;
+            }));
+        type.GetField("_setBandSelectionMode", PrivateInstance)!.SetValue(guarded,
+            new Action<int, char>((_, _) => RadioFrame($"MD0{confirmedMode}")));
+        try
+        {
+            var task = guarded.SelectSdrBandAsync("20 m");
+            var watch = Stopwatch.StartNew();
+            while (!task.IsCompleted && watch.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(task.IsCompleted && task.IsCompletedSuccessfully == (confirmedMode == '2'),
+                $"Band mode confirmation accepted an old or incorrect mode frame: mode={confirmedMode}, "
+                + $"status={task.Status}, error={task.Exception}.");
+            if (task.IsFaulted) _ = task.Exception;
+        }
+        finally
+        {
+            guardedConnection.Cancel();
+            guarded.Dispose();
+        }
+    }
+    Console.WriteLine("Band selection frequency confirmation, USB/LSB and SPLIT checks passed.");
+    return;
 }
 
 if (args.Contains("--sdrconnect-ui-hardware"))
@@ -176,6 +437,34 @@ if (args.Contains("--sdrconnect-ui-fft-only"))
     var window = new Window { Content = view, Width = 900, Height = 700 };
     window.Show();
     Dispatcher.UIThread.RunJobs();
+    var sdrMute = view.FindControl<CheckBox>("SdrConnectAudioMuteInput")!;
+    var sdrVolume = view.FindControl<Slider>("SdrConnectAudioVolumeInput")!;
+    Assert(!sdrMute.IsEnabled && !sdrVolume.IsEnabled,
+        "SDRconnect audio controls were enabled before state was read.");
+    var muteRequests = new List<bool>();
+    var volumeRequests = new List<int>();
+    model.SdrConnectAudioMuteRequested += muteRequests.Add;
+    model.SdrConnectAudioVolumeRequested += volumeRequests.Add;
+    model.UpdateSdrConnectAudioState(true, 64);
+    Dispatcher.UIThread.RunJobs();
+    Assert(sdrMute.IsEnabled && sdrMute.IsChecked == true && sdrVolume.IsEnabled
+        && sdrVolume.Value == 64 && model.SdrConnectAudioVolumeLabel == "64%"
+        && muteRequests.Count == 0 && volumeRequests.Count == 0,
+        "Reading SDRconnect audio state did not update controls without sending commands.");
+    sdrMute.IsChecked = false;
+    sdrVolume.Value = 32;
+    Dispatcher.UIThread.RunJobs();
+    Assert(muteRequests.SequenceEqual(new[] { false }) && volumeRequests.SequenceEqual(new[] { 64, 32 }),
+        "SDRconnect audio controls did not issue independent commands.");
+    var audioStore = (SdrSpectrumSettingsStore)typeof(MainViewModel)
+        .GetField("_sdrSpectrumSettingsStore", PrivateInstance)!.GetValue(model)!;
+    Assert(audioStore.Load().SdrConnect.AudioMuted == false
+        && audioStore.Load().SdrConnect.AudioVolumePercent == 32,
+        "Changed SDRconnect audio settings were not saved.");
+    model.UpdateSdrConnectAudioState(null, null);
+    Dispatcher.UIThread.RunJobs();
+    Assert(!sdrMute.IsEnabled && !sdrVolume.IsEnabled,
+        "SDRconnect audio controls remained enabled after disconnect.");
     var selector = view.FindControl<ComboBox>("SdrConnectFftSizeInput")!;
     Assert(selector.SelectedIndex == 2 && model.SdrConnectFftSize == 32768,
         "Default SDRconnect FFT size was not selected.");
@@ -195,6 +484,14 @@ if (args.Contains("--sdrconnect-ui-fft-only"))
         Assert(model.SdrConnectFftFramesPerSecond == rate && model.SdrConnectFftSize == 32768,
             $"FFT rate selector did not independently choose {rate}.");
     }
+    var rx2Output = view.FindControl<ComboBox>("SdrConnectRx2AudioOutputInput")!;
+    Assert(rx2Output.SelectedItem is SdrConnectAudioOutputOption { Id: "" }
+        && model.SelectedSdrConnectRx2AudioOutput?.Id == "",
+        "RX2 did not default to the Windows system output.");
+    view.FindControl<NumericUpDown>("SdrConnectRx2VolumeInput")!.Value = 42;
+    Dispatcher.UIThread.RunJobs();
+    Assert(model.SdrConnectRx2VolumePercent == 42,
+        "RX2 volume binding did not update independently.");
     view.FindControl<CheckBox>("SdrConnectAutoCalibrationInput")!.IsChecked = false;
     view.FindControl<NumericUpDown>("SdrConnectBrightnessInput")!.Value = 7;
     view.FindControl<NumericUpDown>("SdrConnectRangeInput")!.Value = 45;
@@ -388,6 +685,8 @@ if (args.Contains("--osd-waterfall-settings-only"))
 
 if (args.Contains("--ham-panorama-only"))
 {
+    AppBuilder.Configure<FTX1Control.App>().UseSkia()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
     var assembly = typeof(MainViewModel).Assembly;
     var logic = assembly.GetType("FTX1Control.Services.HamBandPanorama")!;
     var getRange = logic.GetMethod("GetRange", PrivateStatic)!;
@@ -406,12 +705,24 @@ if (args.Contains("--ham-panorama-only"))
     Assert(cursor.Invoke(null, new object[] { partial, 14_101_000d }) is null,
         "Out-of-range cursor should not be displayed.");
     Assert(Range(7_100_000, 14_000_000, 14_350_000) is null
-        && Range(12_000_000, 11_000_000, 15_000_000) is null
+        && Range(12_000_000, 11_000_000, 15_000_000) is not null
         && Range(14_074_000, double.NaN, 15_000_000) is null,
-        "Band changes, absent coverage or invalid data should not retain a range.");
+        "Missing HAM-band coverage or invalid SDR metadata was not distinguished from out-of-band data.");
     var nextBand = Range(7_100_000, 6_000_000, 8_000_000)!;
     Assert(Value(nextBand, "StartHz") == 7_000_000 && Value(nextBand, "EndHz") == 7_200_000,
         "Panorama did not update for the new band.");
+    var outOfBandRange = Range(13_999_999, 13_950_000, 14_100_000)!;
+    Assert(Value(outOfBandRange, "StartHz") == 13_950_000
+        && Value(outOfBandRange, "EndHz") == 14_100_000,
+        "Out-of-band panorama did not use the full SDR spectrum range.");
+    var bandBoundaries = (IEnumerable<double>)assembly.GetType("FTX1Control.Services.IaruRegion1BandPlan")!
+        .GetMethod("GetVisibleAmateurBandBoundaries", PrivateStatic)!
+        .Invoke(null, new object[] { outOfBandRange.GetType().GetProperty("StartHz")!.GetValue(outOfBandRange)!,
+            outOfBandRange.GetType().GetProperty("EndHz")!.GetValue(outOfBandRange)! })!;
+    Assert(bandBoundaries.SequenceEqual(new[] { 14_000_000d }),
+        "Visible amateur-band edges were not exposed for panorama markers.");
+    Assert(Range(13_999_999, 14_100_000, 13_950_000) is null,
+        "Invalid SDR coverage produced an out-of-band panorama range.");
     var frameType = assembly.GetType("FTX1Control.Services.PanoramaSpectrumFrame")!;
     var samples = new byte[100];
     samples[23] = 220;
@@ -432,7 +743,71 @@ if (args.Contains("--ham-panorama-only"))
         .Invoke(null, new object[] { history, actualRange, 10, 1, palette })!;
     Assert(waterfall[2 * 4] == reduced[2],
         "Spectrum and waterfall did not preserve the same frame's narrow peak.");
-    Console.WriteLine("HAM panorama range, cursor, band change and shared-frame checks passed.");
+    var outOfBandWaterfall = (byte[])logic.GetMethod("WaterfallPixels", PrivateStatic)!
+        .Invoke(null, new object[] { history, outOfBandRange, 150, 1, palette })!;
+    Assert(outOfBandWaterfall[111 * 4] == 220 && outOfBandWaterfall[34 * 4] != 220,
+        "Changing to the full SDR range stretched historical waterfall data instead of preserving absolute frequencies.");
+
+    var controlType = assembly.GetType("FTX1Control.Views.HamBandPanoramaControl")!;
+    var control = (Control)Activator.CreateInstance(controlType, nonPublic: true)!;
+    var window = new Window
+    {
+        Width = 640,
+        Height = 172,
+        WindowDecorations = WindowDecorations.None,
+        Content = control
+    };
+    try
+    {
+        window.Show();
+        window.UpdateLayout();
+        var visualFrame = Activator.CreateInstance(frameType,
+            new object[] { 13_900_000d, 1_000d, new byte[200] })!;
+        var emptyHistory = Array.CreateInstance(lineType, 0);
+        var levels = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.SdrWaterfallLevels")!,
+            new object[] { true })!;
+        controlType.GetMethod("Update", PrivateInstance)!.Invoke(control,
+            new object[] { 13_999_999L, visualFrame, emptyHistory, levels, false, default(SdrConnectRx2Snapshot) });
+        window.UpdateLayout();
+        control.InvalidateVisual();
+        Dispatcher.UIThread.RunJobs();
+        using var rendered = window.CaptureRenderedFrame()
+            ?? throw new InvalidOperationException("The panorama rendering check did not present a frame.");
+        using var bitmap = new WriteableBitmap(rendered.PixelSize, new Vector(96, 96),
+            PixelFormat.Bgra8888, AlphaFormat.Premul);
+        using var framebuffer = bitmap.Lock();
+        rendered.CopyPixels(framebuffer);
+        var renderedPixels = new byte[framebuffer.RowBytes * rendered.PixelSize.Height];
+        Marshal.Copy(framebuffer.Address, renderedPixels, 0, renderedPixels.Length);
+        var scale = rendered.PixelSize.Width / window.Bounds.Width;
+        var orangeHeadingVisible = false;
+        for (var y = 0; y < Math.Min(rendered.PixelSize.Height, (int)Math.Ceiling(22 * scale)); y++)
+        for (var x = 0; x < rendered.PixelSize.Width; x++)
+        {
+            var offset = y * framebuffer.RowBytes + x * 4;
+            if (renderedPixels[offset + 2] > 180 && renderedPixels[offset + 1] > 70
+                && renderedPixels[offset + 1] < 210 && renderedPixels[offset] < 80)
+            {
+                orangeHeadingVisible = true;
+                break;
+            }
+        }
+        var controlOrigin = control.TranslatePoint(new Point(0, 0), window)!.Value;
+        var boundaryX = (int)Math.Round((controlOrigin.X + control.Bounds.Width / 2) * scale);
+        var boundaryY = (int)Math.Round((controlOrigin.Y + 100) * scale);
+        var boundaryVisible = Enumerable.Range(Math.Max(0, boundaryX - 2), 5)
+            .Where(x => x < rendered.PixelSize.Width)
+            .Any(x =>
+            {
+                var offset = boundaryY * framebuffer.RowBytes + x * 4;
+                return renderedPixels[offset + 2] > 70 && renderedPixels[offset + 1] > 80
+                    && renderedPixels[offset] > 80;
+            });
+        Assert(orangeHeadingVisible && boundaryVisible,
+            "The out-of-band heading was not orange or the visible HAM boundary was not drawn.");
+    }
+    finally { window.Close(); }
+    Console.WriteLine("HAM panorama range, rendering, boundaries, cursor and absolute history checks passed.");
     return;
 }
 
@@ -3543,6 +3918,18 @@ if (args.Contains("--encoder-osd-interaction-native-only"))
             && (bool)isInInteractionRegion.Invoke(window, new object[] { adjacentPoint })!
             && (bool)isInInteractionRegion.Invoke(window, new object[] { gapPoint })!,
             "The two OSD windows or the gap between them were excluded from the interaction region.");
+
+        var setPanoramaBounds = osdType.GetMethod("SetPanoramaInteractionBounds", PrivateInstance)!;
+        var panoramaBounds = new PixelRect(mainBounds.X + mainBounds.Width / 4,
+            mainBounds.Y - 180, mainBounds.Width / 2, 160);
+        setPanoramaBounds.Invoke(window, new object?[] { panoramaBounds });
+        var panoramaPoint = new PixelPoint(panoramaBounds.X + panoramaBounds.Width / 2,
+            panoramaBounds.Y + panoramaBounds.Height / 2);
+        Assert((bool)isInInteractionRegion.Invoke(window, new object[] { panoramaPoint })!,
+            "The panorama above the tuning OSD was excluded from its interaction region.");
+        setPanoramaBounds.Invoke(window, new object?[] { null });
+        Assert(!(bool)isInInteractionRegion.Invoke(window, new object[] { panoramaPoint })!,
+            "A hidden panorama continued to hold the tuning OSD visible.");
 
         var idleTimer = (DispatcherTimer)timerField.GetValue(service)!;
         var timeoutTicks = (long)(model.TuningOsdDurationSeconds * Stopwatch.Frequency);
@@ -10089,9 +10476,11 @@ if (args.Contains("--encoder-osd-geometry-only"))
         var levelsType = assembly.GetType("FTX1Control.Services.SdrWaterfallLevels")!;
         var levels = Activator.CreateInstance(levelsType, new object[] { true })!;
         var updatePanorama = panoramaType.GetMethod("Update", PrivateInstance)!;
-        updatePanorama.Invoke(panorama, new object?[] { window, 7_100_000L, panoramaFrame, emptyWaterfall, levels });
+        updatePanorama.Invoke(panorama, new object?[]
+            { window, 7_100_000L, panoramaFrame, emptyWaterfall, levels, false, default(SdrConnectRx2Snapshot) });
         var panoramaGeometry = (panorama.Position, panorama.Width, panorama.Height);
-        updatePanorama.Invoke(panorama, new object?[] { window, 7_100_000L, null, emptyWaterfall, levels });
+        updatePanorama.Invoke(panorama, new object?[]
+            { window, 7_100_000L, null, emptyWaterfall, levels, false, default(SdrConnectRx2Snapshot) });
         Assert(panorama.IsVisible && panorama.Position == panoramaGeometry.Position
             && panorama.Width == panoramaGeometry.Width && panorama.Height == panoramaGeometry.Height
             && panoramaType.GetField("_panorama", PrivateInstance)!.GetValue(panorama)!

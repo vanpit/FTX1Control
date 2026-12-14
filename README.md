@@ -392,8 +392,34 @@ about 7.6 Hz/bin. With the 512-bin fallback those figures are approximately
 3906 and 488 Hz/bin respectively. IQ and the API spectrum were compared on the
 RSPdx-R2 at 250 kS/s; absolute level calibration and live SSB classification
 still require independent verification.
+An independent RX2 audio receiver is available only with SDRconnect. Right-click
+the upper HAM-band panorama spectrum or waterfall to tune RX2; subsequent
+right-clicks retune it without changing either FTX-1 VFO, CAT, OmniRig or the
+SDR's center frequency. RX2 shares the existing IQ stream, uses the active
+HAM band's default LSB/USB mode and a 2.7 kHz SSB filter, and does not create another
+SDRconnect session. Its output endpoint (including Windows system default) and
+volume are stored separately. A saved endpoint that is unavailable remains
+selected and is not silently replaced. RX2 is muted outside usable IQ coverage,
+during TX and when SDRconnect data is unavailable; its selected frequency is
+kept until the session is stopped or the HAM band/source changes.
+The SDRconnect integration settings also show and control its demodulator's
+`audio_mute` and `audio_volume_percent` properties after connection. Their state
+is read from SDRconnect; settings selected in FTX1Control are saved and restored
+when the receiver starts or reconnects. Changes may affect other
+SDRconnect clients and do not control RX2 audio. The volume slider maps 0–100%
+to SDRconnect values 0–50, in 2% increments.
+The SDRconnect VFO frequency and USB/LSB demodulator follow FTX-1 MAIN,
+independently of the receiving VFO used for the spectrum center. Other MAIN
+modulation modes are not mapped to SDRconnect and are reported in the trace log.
 The optional band-selection OSD is configured under **Settings → OSD** and
-offers 80, 40, 20, 15 and 10 m presets.
+offers 80, 40, 20, 15 and 10 m presets. After the selected frequency is
+confirmed, it sets LSB for 80/40 m and USB for 20/15/10 m on the receiving VFO.
+The presets use 1 MS/s on 80, 20 and 15 m, 500 kS/s on 40 m, and 2 MS/s on
+10 m. These are nominal IQ sample rates: the automatic tuning window reserves
+the outer 10% of the nominal span at each edge, using the central 80% as
+coverage for recentering decisions. This does not alter waterfall brightness.
+SDRconnect Headless 1.0.4 on the tested RSPdxR2 reported 2 MS/s when 4 MS/s
+was requested, so the 10 m preset remains at the confirmed 2 MS/s rate.
 Optional SSB detection, disabled by default, adds dashed amber markers for
 hypothetical carriers to the waterfall. The same section offers sensitivity,
 temporal aggregation (median, P70/P75/P80/P90 or linear-power mean), history

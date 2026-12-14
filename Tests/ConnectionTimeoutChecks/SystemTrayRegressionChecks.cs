@@ -118,6 +118,11 @@ internal static class SystemTrayRegressionChecks
                 new(true, true, false, false, long.MaxValue, 1000, string.Empty), 2000).Indicator
             == TrayIndicatorColor.Orange,
             "An SDR receiver awaiting its first frame was not shown as transitional.");
+        var initializingSdr = SystemTrayController.GetSdrPresentation(true,
+            new(true, true, false, false, long.MaxValue, 2000, string.Empty, true), 2000);
+        Assert(initializingSdr.Indicator == TrayIndicatorColor.Yellow
+            && initializingSdr.Text == "Trwa inicjalizacja SDR",
+            "SDRconnect initialization was shown as missing SDR data instead of a yellow initialization state.");
         Assert(SystemTrayController.GetSdrPresentation(true,
                 new(true, true, false, true, 2100, 2100, string.Empty), 2000).Indicator
             == TrayIndicatorColor.Red,

@@ -6,7 +6,7 @@ internal readonly record struct SdrConnectTuningConfiguration(long CenterFrequen
 
 internal sealed class SdrConnectTuningWindow
 {
-    private const double SafetyMarginHz = 10_000;
+    private const double SampleEdgeMarginFraction = 0.10;
     private long _centerFrequencyHz;
     private uint _sampleRateHz;
 
@@ -31,16 +31,18 @@ internal sealed class SdrConnectTuningWindow
 
     private bool CoversViewport(long frequencyHz, int viewportWidthHz)
     {
-        var halfSampleRate = _sampleRateHz / 2d;
-        var requiredHalfWidth = Math.Max(0, viewportWidthHz) / 2d + SafetyMarginHz;
-        return Math.Abs(frequencyHz - _centerFrequencyHz) + requiredHalfWidth <= halfSampleRate;
+        var nominalHalfRate = _sampleRateHz / 2d;
+        var edgeMarginHz = _sampleRateHz * SampleEdgeMarginFraction;
+        var usableHalfRate = nominalHalfRate - edgeMarginHz;
+        var requiredHalfWidth = Math.Max(0, viewportWidthHz) / 2d;
+        return Math.Abs(frequencyHz - _centerFrequencyHz) + requiredHalfWidth <= usableHalfRate;
     }
 
     private static uint GetSampleRate(SdrConnectBand band) => band.Name switch
     {
-        "40 m" => 250_000,
-        "80 m" or "20 m" or "15 m" => 500_000,
+        "80 m" or "20 m" or "15 m" => 1_000_000,
+        "40 m" => 500_000,
         "10 m" => 2_000_000,
-        _ => 250_000
+        _ => 500_000
     };
 }

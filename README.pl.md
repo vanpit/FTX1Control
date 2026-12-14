@@ -320,6 +320,32 @@ Przy 32768 binach rozdzielczość wynosi nominalnie około 7,6 Hz/bin dla
 250 kS/s i 61 Hz/bin dla 2 MS/s. Metadane częstotliwości i próbkowania
 pochodzą z właściwości SDRconnect, a kalibracja bezwzględnego poziomu i
 klasyfikacja rzeczywistych emisji SSB wymagają niezależnej weryfikacji.
+Presety używają 1 MS/s dla 80, 20 i 15 m, 500 kS/s dla 40 m oraz 2 MS/s dla
+10 m. Są to nominalne szybkości próbkowania IQ. Automatyczne okno strojenia
+rezerwuje po 10% nominalnego zakresu na każdej krawędzi i wykorzystuje środkowe
+80% do decyzji o przesunięciu odbiornika. Nie zmienia to jasności wodospadu.
+SDRconnect Headless 1.0.4 na testowanym RSPdxR2 po żądaniu 4 MS/s nadal
+raportował 2 MS/s, dlatego preset 10 m pozostaje przy potwierdzonych 2 MS/s.
+
+Niezależny odsłuch RX2 jest dostępny wyłącznie w trybie SDRconnect. Kliknięcie
+prawym przyciskiem widma lub wodospadu górnej panoramy stroi RX2; kolejne
+kliknięcia przestrajają ten sam odbiornik i nie zmieniają VFO FTX-1, CAT,
+OmniRig ani częstotliwości centralnej SDR. RX2 współdzieli istniejący strumień
+IQ, korzysta z domyślnego trybu LSB/USB aktywnego pasma HAM i filtra SSB 2,7 kHz — nie
+tworzy drugiej sesji SDRconnect. Wyjście audio (w tym domyślne urządzenie
+systemowe) oraz głośność są zapisywane niezależnie. Niedostępne zapisane
+urządzenie pozostaje wybrane i dźwięk nie jest przekierowywany. RX2 wycisza się
+poza użytecznym zakresem IQ, podczas TX i przy braku danych SDRconnect; wybrana
+częstotliwość pozostaje zachowana do zatrzymania sesji lub zmiany pasma/źródła.
+Ustawienia integracji pokazują i sterują również właściwościami demodulatora
+SDRconnect `audio_mute` i `audio_volume_percent`. Stan jest odczytywany po
+połączeniu; wartości wybrane w FTX1Control są zapisywane i przywracane po
+uruchomieniu odbiornika lub ponownym połączeniu. Zmiany mogą dotyczyć innych
+klientów SDRconnect i nie sterują dźwiękiem RX2. Suwak głośności mapuje
+0–100% na wartości SDRconnect 0–50, z krokiem 2%.
+Częstotliwość VFO SDRconnect oraz demodulator USB/LSB podążają za FTX-1 MAIN,
+niezależnie od odbiorczego VFO używanego do wyznaczania środka widma. Pozostałe
+tryby MAIN nie mają mapowania do SDRconnect i są zgłaszane w dzienniku Trace.
 
 SDRconnect ma osobne prędkości obu wodospadów 1–60 linii/s oraz automatyczną
 kalibrację opartą na 20. percentylu szumu, wygładzaną przez około 7 sekund.
@@ -336,7 +362,8 @@ ramki, szum i poziom czerni, tempo IQ, FFT, publikacji i obu wodospadów, czas
 FFT i renderowania, pominięte okna oraz szacowane opóźnienia bufora i UI.
 Szacowane opóźnienie IQ–FFT nie obejmuje opóźnień odbiornika i serwera.
 Opcjonalna ramka wyboru pasma w **Ustawienia → OSD** oferuje 80, 40, 20, 15
-i 10 m.
+i 10 m. Po potwierdzeniu częstotliwości ustawia LSB dla 80/40 m oraz USB dla
+20/15/10 m na odbiorczym VFO.
 Opcjonalne, domyślnie wyłączone wykrywanie transmisji SSB dodaje na wodospadzie
 przerywane bursztynowe znaczniki hipotetycznych nośnych. W tej samej sekcji można
 ustawić czułość, agregację czasową (medianę, P70/P75/P80/P90 lub średnią mocy

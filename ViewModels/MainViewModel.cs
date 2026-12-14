@@ -28,6 +28,12 @@ namespace FTX1Control.ViewModels;
 public partial class MainViewModel : ViewModelBase
 {
     internal event Action<bool>? OmniRigServerActivationRequested;
+    internal event Action? SdrConnectRx2AudioOutputsRefreshed;
+    internal event Action<bool>? SdrConnectAudioMuteRequested;
+    internal event Action<int>? SdrConnectAudioVolumeRequested;
+    private bool _updatingSdrConnectAudio;
+    internal bool? SavedSdrConnectAudioMuted { get; private set; }
+    internal int? SavedSdrConnectAudioVolumePercent { get; private set; }
 
     private const int MaximumCatLogLines = 300;
     private const int MaximumPinnedFrequencies = 5;
@@ -297,6 +303,94 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private int _sdrConnectFftFramesPerSecond = SdrConnectIqSpectrum.DefaultFramesPerSecond;
+
+    [ObservableProperty]
+    private bool? _sdrConnectAudioMuted;
+
+    [ObservableProperty]
+    private int? _sdrConnectAudioVolumePercent;
+
+    public bool SdrConnectAudioMuteAvailable => SdrConnectAudioMuted.HasValue;
+    public bool SdrConnectAudioVolumeAvailable => SdrConnectAudioVolumePercent.HasValue;
+    public double SdrConnectAudioVolumeSlider
+    {
+        get => SdrConnectAudioVolumePercent ?? 0;
+        set
+        {
+            if (SdrConnectAudioVolumeAvailable)
+                SdrConnectAudioVolumePercent = (int)Math.Round(value / 2d, MidpointRounding.AwayFromZero) * 2;
+        }
+    }
+    public string SdrConnectAudioVolumeLabel => SdrConnectAudioVolumePercent is int volume ? $"{volume}%" : "—";
+
+    internal void UpdateSdrConnectAudioState(bool? muted, int? volume)
+    {
+        _updatingSdrConnectAudio = true;
+        try
+        {
+            SdrConnectAudioMuted = muted;
+            SdrConnectAudioVolumePercent = volume;
+        }
+        finally { _updatingSdrConnectAudio = false; }
+    }
+
+    partial void OnSdrConnectAudioMutedChanged(bool? value)
+    {
+        OnPropertyChanged(nameof(SdrConnectAudioMuteAvailable));
+        if (!_updatingSdrConnectAudio && value is bool muted)
+        {
+            var captureVolume = SavedSdrConnectAudioVolumePercent is null && SdrConnectAudioVolumePercent is not null;
+            if (captureVolume)
+                SavedSdrConnectAudioVolumePercent = SdrConnectAudioVolumePercent;
+            SavedSdrConnectAudioMuted = muted;
+            SaveSdrSpectrumSettings();
+            SdrConnectAudioMuteRequested?.Invoke(muted);
+            if (captureVolume && SavedSdrConnectAudioVolumePercent is int volume)
+                SdrConnectAudioVolumeRequested?.Invoke(volume);
+        }
+    }
+
+    partial void OnSdrConnectAudioVolumePercentChanging(int? value)
+    {
+        if (value is < 0 or > 100)
+            throw new ArgumentOutOfRangeException(nameof(value));
+    }
+
+    partial void OnSdrConnectAudioVolumePercentChanged(int? value)
+    {
+        OnPropertyChanged(nameof(SdrConnectAudioVolumeAvailable));
+        OnPropertyChanged(nameof(SdrConnectAudioVolumeSlider));
+        OnPropertyChanged(nameof(SdrConnectAudioVolumeLabel));
+        if (!_updatingSdrConnectAudio && value is int volume)
+        {
+            var captureMute = SavedSdrConnectAudioMuted is null && SdrConnectAudioMuted is not null;
+            if (captureMute)
+                SavedSdrConnectAudioMuted = SdrConnectAudioMuted;
+            SavedSdrConnectAudioVolumePercent = volume;
+            SaveSdrSpectrumSettings();
+            if (captureMute && SavedSdrConnectAudioMuted is bool muted)
+                SdrConnectAudioMuteRequested?.Invoke(muted);
+            SdrConnectAudioVolumeRequested?.Invoke(volume);
+        }
+    }
+
+    public ObservableCollection<SdrConnectAudioOutputOption> SdrConnectRx2AudioOutputs { get; } = [];
+
+    [ObservableProperty]
+    private string _sdrConnectRx2AudioDeviceId = "";
+
+    [ObservableProperty]
+    private int _sdrConnectRx2VolumePercent = 75;
+
+    public SdrConnectAudioOutputOption? SelectedSdrConnectRx2AudioOutput
+    {
+        get => SdrConnectRx2AudioOutputs.FirstOrDefault(device => device.Id == SdrConnectRx2AudioDeviceId);
+        set
+        {
+            if (value is not null && SdrConnectRx2AudioDeviceId != value.Id)
+                SdrConnectRx2AudioDeviceId = value.Id;
+        }
+    }
 
     public int SdrConnectFftFramesPerSecondIndex
     {
@@ -783,6 +877,7 @@ public partial class MainViewModel : ViewModelBase
     private readonly CatSerialConnection _cat;
     private readonly Func<int, int, int> _setAndReadFrequency;
     private readonly Func<int, int, char, int> _setAndReadFrequencyAndMode;
+    private readonly Action<int, char> _setBandSelectionMode;
     private readonly Action<int, int> _setEncoderFrequency;
     private readonly Func<bool> _readApiSplit;
     private readonly Func<bool, bool> _setApiSplit;
@@ -1005,6 +1100,7 @@ public partial class MainViewModel : ViewModelBase
         RadioCommandArbiter.FrequencyReservation? Reservation, RadioTuningSnapshot? SafetySnapshot)
     {
         public TaskCompletionSource<bool> Completion { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool IsBandSelection { get; init; }
     }
 
     [ObservableProperty]
@@ -2027,6 +2123,7 @@ public partial class MainViewModel : ViewModelBase
         _requestTransmitMeterReading = _cat.RequestTransmitMeterReading;
         _setAndReadFrequency = setAndReadFrequency ?? _cat.SetAndReadFrequency;
         _setAndReadFrequencyAndMode = _cat.SetAndReadFrequencyAndMode;
+        _setBandSelectionMode = _cat.SetModeNoReadback;
         _setEncoderFrequency = _cat.SetFrequencyNoReadback;
         _readApiSplit = _cat.ReadSplitState;
         _setApiSplit = _cat.SetSplitState;
@@ -2149,6 +2246,11 @@ public partial class MainViewModel : ViewModelBase
             _sdrConnectAutoReconnect = _sdrSpectrumSettings.SdrConnect.AutoReconnect;
             _sdrConnectFftSize = _sdrSpectrumSettings.SdrConnect.FftSize;
             _sdrConnectFftFramesPerSecond = _sdrSpectrumSettings.SdrConnect.FftFramesPerSecond;
+            SavedSdrConnectAudioMuted = _sdrSpectrumSettings.SdrConnect.AudioMuted;
+            SavedSdrConnectAudioVolumePercent = _sdrSpectrumSettings.SdrConnect.AudioVolumePercent;
+            _sdrConnectRx2AudioDeviceId = _sdrSpectrumSettings.SdrConnect.Rx2AudioDeviceId;
+            _sdrConnectRx2VolumePercent = _sdrSpectrumSettings.SdrConnect.Rx2VolumePercent;
+            RefreshSdrConnectRx2AudioOutputs();
             _sdrConnectAutoCalibration = _sdrSpectrumSettings.SdrConnectWaterfall.Automatic;
             _sdrConnectBrightnessDb = _sdrSpectrumSettings.SdrConnectWaterfall.BrightnessDb;
             _sdrConnectDynamicRangeDb = _sdrSpectrumSettings.SdrConnectWaterfall.DynamicRangeDb;
@@ -2784,6 +2886,33 @@ public partial class MainViewModel : ViewModelBase
         OnPropertyChanged(nameof(SdrConnectFftFramesPerSecondIndex));
         SaveSdrSpectrumSettings();
     }
+    partial void OnSdrConnectRx2AudioDeviceIdChanged(string value)
+    {
+        OnPropertyChanged(nameof(SelectedSdrConnectRx2AudioOutput));
+        SaveSdrSpectrumSettings();
+    }
+    partial void OnSdrConnectRx2VolumePercentChanging(int value)
+    {
+        if (value is < 0 or > 100)
+            throw new ArgumentOutOfRangeException(nameof(value));
+    }
+    partial void OnSdrConnectRx2VolumePercentChanged(int value) => SaveSdrSpectrumSettings();
+
+    [RelayCommand]
+    private void RefreshSdrConnectRx2AudioOutputs()
+    {
+        var savedId = SdrConnectRx2AudioDeviceId;
+        var devices = SdrConnectRx2Receiver.EnumerateAudioOutputs();
+        SdrConnectRx2AudioOutputs.Clear();
+        foreach (var device in devices)
+            SdrConnectRx2AudioOutputs.Add(device);
+        if (!string.IsNullOrEmpty(savedId)
+            && !SdrConnectRx2AudioOutputs.Any(device => device.Id == savedId))
+            SdrConnectRx2AudioOutputs.Add(new SdrConnectAudioOutputOption(savedId,
+                $"{(LanguageService.IsEnglish ? "Unavailable saved device" : "Zapisane urządzenie niedostępne")} ({savedId})"));
+        OnPropertyChanged(nameof(SelectedSdrConnectRx2AudioOutput));
+        SdrConnectRx2AudioOutputsRefreshed?.Invoke();
+    }
     partial void OnSdrConnectAutoCalibrationChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrConnectBrightnessDbChanged(double value) => SaveSdrSpectrumSettings();
     partial void OnSdrConnectDynamicRangeDbChanged(int value) => SaveSdrSpectrumSettings();
@@ -3224,7 +3353,11 @@ public partial class MainViewModel : ViewModelBase
                 SdrConnectStopOnExit,
                 SdrConnectAutoReconnect,
                 FftSize: SdrConnectFftSize,
-                FftFramesPerSecond: SdrConnectFftFramesPerSecond),
+                FftFramesPerSecond: SdrConnectFftFramesPerSecond,
+                Rx2AudioDeviceId: SdrConnectRx2AudioDeviceId,
+                Rx2VolumePercent: SdrConnectRx2VolumePercent,
+                AudioMuted: SavedSdrConnectAudioMuted,
+                AudioVolumePercent: SavedSdrConnectAudioVolumePercent),
             SdrConnectWaterfall = new SdrConnectWaterfallSettings(SdrConnectAutoCalibration,
                 SdrConnectBrightnessDb, SdrConnectDynamicRangeDb, SdrConnectGamma,
                 SdrConnectPanoramaWaterfallSpeed, SdrConnectTuningWaterfallSpeed),
@@ -7921,7 +8054,7 @@ public partial class MainViewModel : ViewModelBase
         ObserveBandFrequency();
         var frequency = _bandLastFrequencies.GetValueOrDefault(selected.Name, (int)selected.DefaultFrequencyHz);
         var mode = selected.DefaultMode == SdrConnectMode.Lsb ? '1' : '2';
-        return QueueFrequencyChange(vfo, frequency, modeCode: mode);
+        return QueueFrequencyChange(vfo, frequency, modeCode: mode, isBandSelection: true);
     }
 
     internal void ObserveBandFrequency()
@@ -7959,7 +8092,8 @@ public partial class MainViewModel : ViewModelBase
     }
 
     private Task QueueFrequencyChange(int vfo, int frequencyHz, char? modeCode = null, bool isEncoder = false,
-        PinnedFrequencyViewModel? pinnedFrequency = null, RadioCommandOrigin origin = RadioCommandOrigin.Gui)
+        PinnedFrequencyViewModel? pinnedFrequency = null, RadioCommandOrigin origin = RadioCommandOrigin.Gui,
+        bool isBandSelection = false)
     {
         if (IsTransmitting && (TransmitVfo is null || TransmitVfo == vfo))
         {
@@ -7990,7 +8124,10 @@ public partial class MainViewModel : ViewModelBase
             safetySnapshot = snapshot;
         }
         var change = new FrequencyChange(vfo, frequencyHz, modeCode, isEncoder,
-            commandOrigin, _encoderAdjustmentGeneration, connection, pinnedFrequency, ticket, safetySnapshot);
+            commandOrigin, _encoderAdjustmentGeneration, connection, pinnedFrequency, ticket, safetySnapshot)
+        {
+            IsBandSelection = isBandSelection
+        };
         _radioCommandService.TrackFrequencyRequest(vfo, change);
         if (_pendingFrequencyChanges.TryGetValue(vfo, out var replaced))
         {
@@ -8112,14 +8249,14 @@ public partial class MainViewModel : ViewModelBase
             _cat.Diagnostics.Record("arbitration.rejected", source: change.Origin.ToString(), reason: reason);
             change.Completion.TrySetException(new InvalidOperationException(reason));
         }
-        bool CanExecute() => !_isDisposed && IsConnected && ReferenceEquals(_catOperationsCancellation, connection)
-            && _radioCommandService.IsFrequencyCurrent(change.Reservation)
+        bool CanContinue() => !_isDisposed && IsConnected && ReferenceEquals(_catOperationsCancellation, connection)
             && IsSafe()
             && !(IsTransmitting && (TransmitVfo is null || TransmitVfo == change.Vfo))
             && (change.PinnedFrequency is null
                 || (change.EncoderGeneration == _encoderAdjustmentGeneration && CanTuneEncoderVfo(change.Vfo)
                     && GetPinnedFrequencies(change.Vfo).Contains(change.PinnedFrequency)))
             && (!change.IsEncoder || (change.EncoderGeneration == _encoderAdjustmentGeneration && CanTuneEncoderVfo(change.Vfo)));
+        bool CanExecute() => CanContinue() && _radioCommandService.IsFrequencyCurrent(change.Reservation);
         try
         {
             int actualFrequency;
@@ -8139,12 +8276,23 @@ public partial class MainViewModel : ViewModelBase
                         result = change.FrequencyHz;
                         return true;
                     }
-                    if (modeConfirmation is not null) Volatile.Write(ref modeArmed, 1);
+                    if (modeConfirmation is not null && !change.IsBandSelection) Volatile.Write(ref modeArmed, 1);
                     if (change.IsEncoder)
                     {
                         _setEncoderFrequency(change.Vfo, change.FrequencyHz);
                         _lastEncoderCatSendTimestamp = Stopwatch.GetTimestamp();
                         result = change.FrequencyHz;
+                    }
+                    else if (change.IsBandSelection && change.ModeCode is char bandMode)
+                    {
+                        result = _setAndReadFrequency(change.Vfo, change.FrequencyHz);
+                        if (result == change.FrequencyHz)
+                        {
+                            if (connection is null || connection.IsCancellationRequested || !CanContinue())
+                                throw new OperationCanceledException("Band selection became inapplicable before mode change.");
+                            if (modeConfirmation is not null) Volatile.Write(ref modeArmed, 1);
+                            _setBandSelectionMode(change.Vfo, bandMode);
+                        }
                     }
                     else
                         result = change.ModeCode is char mode

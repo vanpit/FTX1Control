@@ -21,7 +21,8 @@ internal readonly record struct SdrDataStatus(
     bool HasReceivedData,
     long DataAgeMilliseconds,
     long TimeWithoutDataMilliseconds,
-    string Error);
+    string Error,
+    bool IsInitializing = false);
 
 internal sealed class EncoderOsdService : IDisposable
 {
@@ -45,9 +46,12 @@ internal sealed class EncoderOsdService : IDisposable
     private readonly AudioSpectrumService _audio = new();
     private readonly SdrSpectrumService _sdr = new();
     private readonly SdrConnectSpectrumSource _sdrConnect = new();
+    private readonly SdrConnectRx2Receiver _rx2 = new();
     private readonly SdrConnectTuningWindow _sdrConnectTuningWindow = new();
     private long _sdrConnectRequestedCenter;
     private uint _sdrConnectRequestedRate;
+    private char? _lastUnsupportedSdrMainMode;
+    private string _rx2BandAtStart = "";
     private readonly OsdWaterfallHistory _tuningWaterfall = new(40);
     private readonly OsdWaterfallHistory _panoramaWaterfall = new(20);
     private readonly SsbDetectionWorker _ssbDetector = new();
@@ -112,6 +116,8 @@ internal sealed class EncoderOsdService : IDisposable
     {
         Dispatcher.UIThread.VerifyAccess();
         _model = model;
+        _sdrConnect.InitializeAudioSettings(model.SavedSdrConnectAudioMuted,
+            model.SavedSdrConnectAudioVolumePercent);
         _model.ObserveBandFrequency();
         _tuningWaterfall.SetSpeed(model.SdrConnectEnabled
             ? model.SdrConnectTuningWaterfallSpeed : model.TuningOverlayWaterfallSpeed);
@@ -126,6 +132,9 @@ internal sealed class EncoderOsdService : IDisposable
         _model.EncoderFunctionUsed += OnEncoderFunctionUsed;
         _model.EncoderFunctionChanged += OnEncoderFunctionChanged;
         _model.PropertyChanged += OnPropertyChanged;
+        _model.SdrConnectRx2AudioOutputsRefreshed += OnSdrConnectRx2AudioOutputsRefreshed;
+        _model.SdrConnectAudioMuteRequested += _sdrConnect.SetAudioMute;
+        _model.SdrConnectAudioVolumeRequested += _sdrConnect.SetAudioVolumePercent;
         _audio.SpectrumUpdated += OnSpectrumUpdated;
         _audio.StateChanged += OnAudioStateChanged;
         _audio.AvailableChannelsChanged += OnAvailableChannelsChanged;
@@ -134,6 +143,9 @@ internal sealed class EncoderOsdService : IDisposable
         _sdr.RecordingFrameReceived += _ssbRecorder.Observe;
         _sdrConnect.FrameReceived += OnSdrConnectFrame;
         _sdrConnect.StateChanged += OnSdrConnectStateChanged;
+        _sdrConnect.AudioStateChanged += OnSdrConnectAudioStateChanged;
+        _sdrConnect.IqSamplesReceived += OnSdrConnectIqSamples;
+        _rx2.StateChanged += OnSdrConnectRx2StateChanged;
         _sdrConnectStatusTimer.Tick += OnSdrConnectStatusTimer;
         _model.SsbCaptureRequested += OnSsbCaptureRequested;
         _model.SsbSnapshotExportRequested += OnSsbSnapshotExportRequested;
@@ -765,6 +777,9 @@ internal sealed class EncoderOsdService : IDisposable
         if (e.PropertyName is nameof(MainViewModel.ActiveSdrBand) or nameof(MainViewModel.BandSelectionOsdVisible)
             or nameof(MainViewModel.IsTransmitting) or nameof(MainViewModel.IsConnected))
         {
+            if (e.PropertyName == nameof(MainViewModel.ActiveSdrBand)
+                && _rx2.Snapshot.Active && _rx2BandAtStart != _model.ActiveSdrBand)
+                _rx2.Stop();
             SyncBandSelectionWindow();
             if (_ssbAcquisitionWindow?.IsVisible == true)
                 SyncSsbAcquisitionWindowGeometry();
@@ -781,16 +796,26 @@ internal sealed class EncoderOsdService : IDisposable
                 _tuningWaterfall.SetSpeed(_model.TuningOverlayWaterfallSpeed);
             EnqueueRfPresentation();
         }
+        if (e.PropertyName is nameof(MainViewModel.IsTransmitting) or nameof(MainViewModel.IsConnected))
+            UpdateRx2SourceState();
         if (e.PropertyName == nameof(MainViewModel.IsTransmitting))
             _panoramaRxStartedTimestamp = Stopwatch.GetTimestamp();
         if (_model.SdrConnectEnabled
             && e.PropertyName is nameof(MainViewModel.MainFrequencyHz) or nameof(MainViewModel.SubFrequencyHz)
-                or nameof(MainViewModel.TransmitVfo) or nameof(MainViewModel.IsSplitActive)
+                or nameof(MainViewModel.MainModeCode) or nameof(MainViewModel.TransmitVfo) or nameof(MainViewModel.IsSplitActive)
                 or nameof(MainViewModel.IsConnected))
             SyncSdrConnectFrequency();
+        if (e.PropertyName is nameof(MainViewModel.SdrConnectRx2AudioDeviceId)
+            or nameof(MainViewModel.SdrConnectRx2VolumePercent))
+        {
+            _rx2.SetAudioSettings(_model.SdrConnectRx2AudioDeviceId,
+                _model.SdrConnectRx2VolumePercent / 100d);
+        }
         if (e.PropertyName is nameof(MainViewModel.HamBandPanoramaEnabled)
             or nameof(MainViewModel.IsConnected)
             or nameof(MainViewModel.IsTransmitting)
+            or nameof(MainViewModel.SdrConnectEnabled)
+            or nameof(MainViewModel.SdrSpectrumEnabled)
             or nameof(MainViewModel.MainFrequencyHz)
             or nameof(MainViewModel.SubFrequencyHz)
             or nameof(MainViewModel.TransmitVfo)
@@ -818,6 +843,16 @@ internal sealed class EncoderOsdService : IDisposable
                 or nameof(MainViewModel.IsConnected)
                 or nameof(MainViewModel.IsTransmitting))
             _window.UpdateTuningSMeter(_model);
+
+        if (_window?.IsVisible == true && !_transmitFrameVisible
+            && _lastContent is { IsTuning: true } previousTuningContent
+            && e.PropertyName is nameof(MainViewModel.MainModeCode) or nameof(MainViewModel.SubModeCode))
+        {
+            var refreshedContent = _model.RefreshEncoderOsdContent(previousTuningContent, _lastSequence);
+            _window.SetContent(refreshedContent, resizeToContent: false);
+            _lastContent = refreshedContent;
+            _lastTuningContent = refreshedContent.IsTuning ? refreshedContent : null;
+        }
 
         if (e.PropertyName == nameof(MainViewModel.RfPassbandHighlightIntensity))
             _window?.SetRfPassbandHighlightIntensity(_model.RfPassbandHighlightIntensity);
@@ -1208,7 +1243,9 @@ internal sealed class EncoderOsdService : IDisposable
                 _model.SdrConnectAutoReconnect,
                 _model.SdrDataTimeoutMilliseconds,
                 _model.SdrConnectFftSize,
-                _model.SdrConnectFftFramesPerSecond));
+                _model.SdrConnectFftFramesPerSecond,
+                _model.SdrConnectRx2AudioDeviceId,
+                _model.SdrConnectRx2VolumePercent));
             SyncSdrConnectFrequency();
         }
 
@@ -1246,10 +1283,70 @@ internal sealed class EncoderOsdService : IDisposable
             ActiveSource = _model.SdrSpectrumEnabled ? SdrDataSource.SdRuno : SdrDataSource.None
         });
         }
+        UpdateRx2SourceState();
+    }
+
+    private void UpdateRx2SourceState()
+    {
+        _rx2.SetAudioSettings(_model.SdrConnectRx2AudioDeviceId,
+            _model.SdrConnectRx2VolumePercent / 100d);
+        _rx2.UpdateSourceState(_model.SdrConnectEnabled,
+            _sdrConnect.IsConnected && _sdrConnect.HasCurrentData,
+            _sdrConnect.Started, _model.IsTransmitting,
+            _sdrConnect.CenterFrequencyHz, _sdrConnect.SampleRateHz);
+    }
+
+    private void OnSdrConnectIqSamples(byte[] payload, int offset, int count,
+        long centerFrequencyHz, uint sampleRateHz) =>
+        _rx2.SubmitIq(payload.AsSpan(offset, count), centerFrequencyHz, sampleRateHz);
+
+    private void OnRx2TuneRequested(long frequencyHz)
+    {
+        if (_disposed || !_model.SdrConnectEnabled || _model.IsTransmitting
+            || SdrConnectBandPlan.Find(_model.ActiveSdrBand) is not { } band)
+            return;
+        _rx2BandAtStart = _model.ActiveSdrBand;
+        _rx2.Start(frequencyHz, band.DefaultMode, _model.SdrConnectRx2AudioDeviceId,
+            _model.SdrConnectRx2VolumePercent / 100d);
+    }
+
+    private void OnRx2StopRequested() => _rx2.Stop();
+
+    private void OnSdrConnectRx2AudioOutputsRefreshed() => _rx2.RefreshAudioOutput();
+
+    private void OnSdrConnectAudioStateChanged() => Dispatcher.UIThread.Post(() =>
+    {
+        if (!_disposed)
+            _model.UpdateSdrConnectAudioState(_sdrConnect.AudioMute, _sdrConnect.AudioVolumePercent);
+    });
+
+    private void OnSdrConnectRx2StateChanged()
+    {
+        if (_disposed)
+            return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed)
+                return;
+            UpdateHamBandPanorama();
+            OnSdrConnectStateChanged();
+        });
     }
 
     private void SyncSdrConnectFrequency()
     {
+        if (_model.MainFrequencyHz is int mainFrequencyHz && mainFrequencyHz > 0)
+            _sdrConnect.SetVfoFrequency(mainFrequencyHz);
+        if (GetSdrConnectDemodulator(_model.MainModeCode) is SdrConnectMode demodulator)
+        {
+            _lastUnsupportedSdrMainMode = null;
+            _sdrConnect.SetDemodulator(demodulator);
+        }
+        else if (_model.MainModeCode is char mainMode && _lastUnsupportedSdrMainMode != mainMode)
+        {
+            _lastUnsupportedSdrMainMode = mainMode;
+            Trace.TraceWarning($"SDRconnect VFO modulation cannot match unsupported FTX-1 MAIN mode '{mainMode}'.");
+        }
         if (_model.GetReceiveFrequencyHz() is not long frequencyHz)
             return;
         var configuration = _sdrConnectTuningWindow.Update(frequencyHz, _model.SdrViewWidthHz);
@@ -1262,8 +1359,14 @@ internal sealed class EncoderOsdService : IDisposable
         }
         _sdrConnect.SetSampleRate(configuration.SampleRateHz);
         _sdrConnect.SetPanoramaCenter(configuration.CenterFrequencyHz);
-        _sdrConnect.SetVfoFrequency(frequencyHz);
     }
+
+    private static SdrConnectMode? GetSdrConnectDemodulator(char? modeCode) => modeCode switch
+    {
+        '1' => SdrConnectMode.Lsb,
+        '2' => SdrConnectMode.Usb,
+        _ => null
+    };
 
     private void UpdateSsbDetectionConfiguration()
     {
@@ -1611,6 +1714,7 @@ internal sealed class EncoderOsdService : IDisposable
         {
             if (_disposed)
                 return;
+            UpdateRx2SourceState();
             var english = LanguageService.IsEnglish;
             var status = _sdrConnect.StartingProcess
                 ? (english ? "Starting SDRconnect" : "Uruchamianie SDRconnect")
@@ -1631,6 +1735,25 @@ internal sealed class EncoderOsdService : IDisposable
                 ? FormattableString.Invariant(
                     $" • {_sdrConnect.BinCount} bins • {_sdrConnect.CenterFrequencyHz - _sdrConnect.SampleRateHz / 2d:F0}–{_sdrConnect.CenterFrequencyHz + _sdrConnect.SampleRateHz / 2d:F0} Hz • {_sdrConnect.SampleRateHz / (double)_sdrConnect.BinCount:F1} Hz/bin • {_sdrConnect.FrameRate:F1} FPS • {_sdrConnect.FrameAgeSeconds:F1} s")
                 : "";
+            var rx2 = _rx2.Snapshot;
+            var rx2Mode = rx2.Mode == SdrConnectMode.Lsb ? "LSB" : "USB";
+            var rx2State = !rx2.Active ? (english ? "off" : "wyłączony")
+                : rx2.MuteReason switch
+                {
+                    SdrConnectRx2MuteReason.None => (english ? "active" : "aktywny"),
+                    SdrConnectRx2MuteReason.OutsideIqRange => (english ? "outside IQ range" : "poza zakresem IQ"),
+                    SdrConnectRx2MuteReason.Transmitting => (english ? "muted on TX" : "wyciszony podczas TX"),
+                    SdrConnectRx2MuteReason.Disconnected => (english ? "disconnected" : "brak połączenia"),
+                    SdrConnectRx2MuteReason.AudioDeviceUnavailable => (english ? "audio device unavailable" : "urządzenie audio niedostępne"),
+                    _ => (english ? "waiting for IQ" : "oczekiwanie na IQ")
+                };
+            var rx2Diagnostic = string.Format(CultureInfo.InvariantCulture,
+                " • RX2 {0}: {1} Hz {2}; offset {3} Hz; IQ {4} Hz to audio {5} Hz; device '{6}'; "
+                + "buffer {7:F1} ms; underruns/overruns {8}/{9}",
+                rx2State, rx2.FrequencyHz, rx2Mode, rx2.FrequencyHz - rx2.CenterFrequencyHz,
+                rx2.InputSampleRateHz, rx2.OutputSampleRateHz, rx2.DeviceName,
+                rx2.BufferedSamples * 1000d / SdrConnectRx2Receiver.OutputSampleRateHz,
+                rx2.Underruns, rx2.Overruns);
             _model.SdrConnectStatus = $"{status} • {_sdrConnect.ActiveDevice} • API {_sdrConnect.ApiVersion}{details} • "
                 + (english ? "rejected: " : "odrzucone: ") + _sdrConnect.RejectedFrames
                 + (english ? " • noise: " : " • szum: ")
@@ -1652,6 +1775,7 @@ internal sealed class EncoderOsdService : IDisposable
                 + $"{_sdrConnect.SkippedFftWindows}/{Interlocked.Read(ref _coalescedRfUpdates)}"
                 + (english ? " • IQ buffer/IQ-to-FFT/UI delay: " : " • opóźnienie bufora IQ/IQ-FFT/UI: ")
                 + $"{_sdrConnect.IqBufferLagMilliseconds:F1}/{_sdrConnect.IqToFftMilliseconds:F1}/{_rfDispatcherDelayMs:F1} ms";
+            _model.SdrConnectStatus += rx2Diagnostic;
             SdrStatusChanged?.Invoke();
         });
     }
@@ -1685,7 +1809,9 @@ internal sealed class EncoderOsdService : IDisposable
         var hasCurrentData = _sdr.HasCurrentValidData(out var dataAgeMilliseconds);
         return new(_model.IsAnySdrEnabled, _model.SdrConnectEnabled ? _sdrConnect.IsConnected : _sdr.IsListening, hasCurrentData,
             dataAgeMilliseconds != long.MaxValue, dataAgeMilliseconds,
-            (long)_sdr.GetTimeWithoutValidData().TotalMilliseconds, _sdr.LastError);
+            (long)_sdr.GetTimeWithoutValidData().TotalMilliseconds, _sdr.LastError,
+            _model.SdrConnectEnabled && (_sdrConnect.StartingProcess
+                || (_sdrConnect.IsConnected && _sdrConnect.FrameCount == 0)));
     }
 
     private void FlushPendingHdmiWaterfallFrame()
@@ -2200,8 +2326,7 @@ internal sealed class EncoderOsdService : IDisposable
     {
         if (_bandSelectionWindow?.IsVisible == true)
             _bandSelectionWindow.Hide();
-        if (_panoramaWindow?.IsVisible == true)
-            _panoramaWindow.Hide();
+        HideHamBandPanorama();
         HideSsbAcquisitionWindow();
         HideSsbDetectionsWindow();
     }
@@ -2254,8 +2379,7 @@ internal sealed class EncoderOsdService : IDisposable
             || !_model.IsAnySdrEnabled || _model.IsTransmitting
             )
         {
-            if (_panoramaWindow?.IsVisible == true)
-                _panoramaWindow.Hide();
+            HideHamBandPanorama();
             return;
         }
 
@@ -2264,22 +2388,39 @@ internal sealed class EncoderOsdService : IDisposable
         {
             if (_panoramaWindow?.IsVisible == true && _sdr.IsExternalReconfigurationPending
                 && _sdr.GetTimeWithoutValidData() < SdrReconfigurationPresentationGrace)
+            {
                 _panoramaWindow.Update(_window, _model.GetConfirmedReceiveFrequencyHz(),
-                    null, [], _sdr.Levels);
+                    null, [], _sdr.Levels, _model.SdrConnectEnabled, _rx2.Snapshot);
+                _window.SetPanoramaInteractionBounds(_panoramaWindow.PixelBounds);
+            }
             else if (_panoramaWindow?.IsVisible == true)
-                _panoramaWindow.Hide();
+                HideHamBandPanorama();
             return;
         }
         if (received < _sdrAvailabilityStartedTimestamp || received < _panoramaRxStartedTimestamp)
         {
             if (_panoramaWindow?.IsVisible == true)
-                _panoramaWindow.Hide();
+                HideHamBandPanorama();
             return;
         }
 
-        _panoramaWindow ??= new HamBandPanoramaWindow();
+        if (_panoramaWindow is null)
+        {
+            _panoramaWindow = new HamBandPanoramaWindow();
+            _panoramaWindow.Rx2TuneRequested += OnRx2TuneRequested;
+            _panoramaWindow.Rx2StopRequested += OnRx2StopRequested;
+        }
         _panoramaWindow.Update(_window, _model.GetConfirmedReceiveFrequencyHz(),
-            ToPanoramaFrame(receivedFrame), _panoramaWaterfall.GetSnapshot(), _sdr.Levels);
+            ToPanoramaFrame(receivedFrame), _panoramaWaterfall.GetSnapshot(), _sdr.Levels,
+            _model.SdrConnectEnabled, _rx2.Snapshot);
+        _window.SetPanoramaInteractionBounds(_panoramaWindow.PixelBounds);
+    }
+
+    private void HideHamBandPanorama()
+    {
+        if (_panoramaWindow?.IsVisible == true)
+            _panoramaWindow.Hide();
+        _window?.SetPanoramaInteractionBounds(null);
     }
 
     private static PanoramaSpectrumFrame ToPanoramaFrame(FtxSpectrumFrame frame) =>
@@ -2446,6 +2587,9 @@ internal sealed class EncoderOsdService : IDisposable
         _model.EncoderFunctionUsed -= OnEncoderFunctionUsed;
         _model.EncoderFunctionChanged -= OnEncoderFunctionChanged;
         _model.PropertyChanged -= OnPropertyChanged;
+        _model.SdrConnectRx2AudioOutputsRefreshed -= OnSdrConnectRx2AudioOutputsRefreshed;
+        _model.SdrConnectAudioMuteRequested -= _sdrConnect.SetAudioMute;
+        _model.SdrConnectAudioVolumeRequested -= _sdrConnect.SetAudioVolumePercent;
         _audio.AvailableChannelsChanged -= OnAvailableChannelsChanged;
         EncoderKeyboardStateTracker.EscapePressed -= OnEscapePressed;
         EncoderKeyboardStateTracker.TuningOsdShortcutPressed -= OnTuningOsdShortcutPressed;
@@ -2459,7 +2603,10 @@ internal sealed class EncoderOsdService : IDisposable
         _audio.SpectrumUpdated -= OnSpectrumUpdated;
         _sdr.StateChanged -= OnSdrStateChanged;
         _sdrConnect.StateChanged -= OnSdrConnectStateChanged;
+        _sdrConnect.AudioStateChanged -= OnSdrConnectAudioStateChanged;
         _sdrConnect.FrameReceived -= OnSdrConnectFrame;
+        _sdrConnect.IqSamplesReceived -= OnSdrConnectIqSamples;
+        _rx2.StateChanged -= OnSdrConnectRx2StateChanged;
         _sdr.FrameReceived -= OnSdrDetectionFrame;
         _sdr.RecordingFrameReceived -= _ssbRecorder.Observe;
         _model.SsbCaptureRequested -= OnSsbCaptureRequested;
@@ -2498,6 +2645,7 @@ internal sealed class EncoderOsdService : IDisposable
         _audio.Dispose();
         _sdr.Dispose();
         _sdrConnect.Dispose();
+        _rx2.Dispose();
         _ssbDetector.Dispose();
         _ssbRecorder.Dispose();
         _ssbAcquisition.StatsChanged -= OnSsbAcquisitionStatsChanged;
