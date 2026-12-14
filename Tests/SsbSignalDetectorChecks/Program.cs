@@ -1250,6 +1250,17 @@ static void StabilizationParameters()
         Require(independent.EstimatedFrequencyHz == original.EstimatedFrequencyHz
             && independent.MatchScore == original.MatchScore && independent.BandwidthHz == original.BandwidthHz,
             "offset or grid changed the DSP classification");
+
+        var negativeOffset = new SsbSignalDetector();
+        Feed(negativeOffset, mode, 0, 16, t => Frame(t, signal),
+            options: options with { CarrierOffsetHz = -525, FrequencyRasterHz = 50 });
+        var negative = negativeOffset.GetSnapshot().Single();
+        var expectedNegative = SsbSignalDetector.RoundAbsoluteFrequency(original.EstimatedFrequencyHz
+            + (mode == SsbMode.Usb ? 525 : -525), 50);
+        Require(negative.FrequencyHz == expectedNegative
+            && negative.EstimatedFrequencyHz == original.EstimatedFrequencyHz
+            && negative.MatchScore == original.MatchScore && negative.BandwidthHz == original.BandwidthHz,
+            $"negative offset changed DSP classification or did not update carrier: {mode}");
     }
 
     var weak = new Signal(14_200_000, SsbMode.Usb, Level: 5);

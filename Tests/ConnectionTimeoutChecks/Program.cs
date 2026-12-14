@@ -14430,7 +14430,10 @@ if (args.Contains("--sdr-settings-only"))
         Labeled<NumericUpDown>("SsbEdgeProminence").Value = 4.5m;
         Labeled<NumericUpDown>("SsbRequiredAsymmetry").Value = 3m;
         Labeled<NumericUpDown>("SsbLeakageTolerance").Value = 75m;
-        Labeled<NumericUpDown>("SsbCarrierOffset").Value = 425m;
+        var carrierOffsetInput = Labeled<NumericUpDown>("SsbCarrierOffset");
+        Assert(carrierOffsetInput.Minimum == -1000 && carrierOffsetInput.Maximum == 1000,
+            "The carrier offset control does not allow signed offsets.");
+        carrierOffsetInput.Value = -425m;
         var sensitivityEnabled = Check("SsbExperimentalSensitivityEnabled");
         var levelExponent = Labeled<Slider>("SsbLevelExponent");
         var minimumMatchScore = Labeled<Slider>("SsbMinimumMatchScore");
@@ -14510,7 +14513,7 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrSsbMinimumBandwidthHz == 3000
             && model.SdrSsbMaximumBandwidthHz == 3200 && model.SdrSsbSmoothingHz == 400
             && model.SdrSsbMinimumEdgeProminenceDb == 4.5 && model.SdrSsbRequiredAsymmetryDb == 3
-            && model.SdrSsbLeakageTolerancePercent == 75 && model.SdrSsbCarrierOffsetHz == 425
+            && model.SdrSsbLeakageTolerancePercent == 75 && model.SdrSsbCarrierOffsetHz == -425
             && !model.SdrSsbSuppressionEnabled && !model.SdrSsbDirectionalTrackingEnabled
             && model.SdrSsbDirectionalTrackingStrength == 75
             && model.SdrSsbMinimumSeparationHz == 2000
@@ -14556,7 +14559,7 @@ if (args.Contains("--sdr-settings-only"))
                 && saved.RootElement.GetProperty("SsbMinimumEdgeProminenceDb").GetDouble() == 4.5
                 && saved.RootElement.GetProperty("SsbRequiredAsymmetryDb").GetDouble() == 3
                 && saved.RootElement.GetProperty("SsbLeakageTolerancePercent").GetDouble() == 75
-                && saved.RootElement.GetProperty("SsbCarrierOffsetHz").GetDouble() == 425
+                && saved.RootElement.GetProperty("SsbCarrierOffsetHz").GetDouble() == -425
                 && !saved.RootElement.GetProperty("SsbSuppressionEnabled").GetBoolean()
                 && !saved.RootElement.GetProperty("SsbDirectionalTrackingEnabled").GetBoolean()
                 && saved.RootElement.GetProperty("SsbDirectionalTrackingStrength").GetInt32() == 75
@@ -14569,6 +14572,13 @@ if (args.Contains("--sdr-settings-only"))
         {
             var worker = encoderServiceType.GetField("_ssbDetector", PrivateInstance)!.GetValue(encoderService)!;
             var recorder = encoderServiceType.GetField("_ssbRecorder", PrivateInstance)!.GetValue(encoderService)!;
+            var initialOptions = worker.GetType().GetField("_options", PrivateInstance)!.GetValue(worker)!;
+            var initialRadio = recorder.GetType().GetField("_radio", PrivateInstance)!.GetValue(recorder)!;
+            var initialRecordedOptions = initialRadio.GetType().GetProperty("Options")!.GetValue(initialRadio)!;
+            Assert((double)initialOptions.GetType().GetProperty("CarrierOffsetHz")!.GetValue(initialOptions)! == -425
+                && (double)initialRecordedOptions.GetType().GetProperty("CarrierOffsetHz")!
+                    .GetValue(initialRecordedOptions)! == -425,
+                "The negative carrier offset was not propagated to the detector and recorder.");
             foreach (var rejectionEnabled in new[] { false, true })
             {
                 model.SdrSsbContinuousNarrowbandRejection = rejectionEnabled;
@@ -14637,7 +14647,7 @@ if (args.Contains("--sdr-settings-only"))
             && (double)loadedSettings.GetType().GetProperty("SsbMinimumEdgeProminenceDb")!.GetValue(loadedSettings)! == 4.5
             && (double)loadedSettings.GetType().GetProperty("SsbRequiredAsymmetryDb")!.GetValue(loadedSettings)! == 3
             && (double)loadedSettings.GetType().GetProperty("SsbLeakageTolerancePercent")!.GetValue(loadedSettings)! == 75
-            && (double)loadedSettings.GetType().GetProperty("SsbCarrierOffsetHz")!.GetValue(loadedSettings)! == 425
+            && (double)loadedSettings.GetType().GetProperty("SsbCarrierOffsetHz")!.GetValue(loadedSettings)! == -425
             && !(bool)loadedSettings.GetType().GetProperty("SsbSuppressionEnabled")!.GetValue(loadedSettings)!
             && !(bool)loadedSettings.GetType().GetProperty("SsbDirectionalTrackingEnabled")!.GetValue(loadedSettings)!
             && (int)loadedSettings.GetType().GetProperty("SsbDirectionalTrackingStrength")!.GetValue(loadedSettings)! == 75

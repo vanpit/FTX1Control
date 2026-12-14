@@ -313,7 +313,7 @@ internal sealed class SsbSignalDetector
                 || !double.IsFinite(options.MinimumEdgeProminenceDb) || options.MinimumEdgeProminenceDb is < 0.5 or > 12
                 || !double.IsFinite(options.RequiredAsymmetryDb) || options.RequiredAsymmetryDb is < 0 or > 12
                 || !double.IsFinite(options.LeakageTolerancePercent) || options.LeakageTolerancePercent is < 0 or > 100
-                || !double.IsFinite(options.CarrierOffsetHz) || options.CarrierOffsetHz is < 0 or > 1000
+                || !double.IsFinite(options.CarrierOffsetHz) || options.CarrierOffsetHz is < -1000 or > 1000
                 || options.FrequencyRasterHz is not (50 or 100 or 200 or 500 or 1000)
                 || options.MinimumSeparationHz is not (0 or 1000 or 1500 or 2000 or 2500 or 3000)
                 || options.DirectionalTrackingStrength is < 0 or > 100

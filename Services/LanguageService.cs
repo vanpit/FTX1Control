@@ -228,7 +228,7 @@ public static class LanguageService
         ("SsbLeakageTolerance", "Tolerancja przecieku (%)", "Leakage tolerance (%)"),
         ("SsbLeakageToleranceHint", "Większa tolerancja łagodzi karę za przeciek względem pasma głównego: 0% jest najbardziej restrykcyjne, 100% nie karze ilorazu do 1. Przeciek większy od pasma głównego nadal może być karany; próg zależy od czułości, a energia przed krawędzią jest oceniana osobno.", "Higher tolerance reduces the leakage penalty relative to the main band: 0% is most restrictive, 100% does not penalize ratios up to 1. Greater leakage can still be penalized; the threshold depends on sensitivity, and pre-edge energy is assessed separately."),
         ("SsbCarrierOffset", "Offset krawędź–nośna (Hz)", "Edge-to-carrier offset (Hz)"),
-        ("SsbCarrierOffsetHint", "Odstęp krawędzi pasma od hipotetycznej wytłumionej nośnej; zmieniaj zgodnie z filtrem audio nadajnika.", "Offset from band edge to the hypothetical suppressed carrier; tune to the transmitter audio filter."),
+        ("SsbCarrierOffsetHint", "Odstęp krawędzi pasma od hipotetycznej wytłumionej nośnej; ujemna wartość odwraca kierunek offsetu.", "Offset from band edge to the hypothetical suppressed carrier; a negative value reverses the offset direction."),
         ("SsbFrequencyRaster", "Raster częstotliwości SSB", "SSB Frequency Grid"),
         ("SsbFrequencyRasterHint", "Zaokrągla wyświetlaną i strojoną częstotliwość nośnej; nie zmienia kroku wyszukiwania DSP 100 Hz.", "Rounds the displayed and tuning carrier frequency; it does not change the 100 Hz DSP search step."),
         ("SsbSuppressionEnabled", "Eliminacja blisko położonych detekcji", "Suppress nearby detections"),

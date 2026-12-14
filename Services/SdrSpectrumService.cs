@@ -142,7 +142,7 @@ internal sealed class SdrSpectrumSettingsStore
         && double.IsFinite(settings.SsbMinimumEdgeProminenceDb) && settings.SsbMinimumEdgeProminenceDb is >= 0.5 and <= 12
         && double.IsFinite(settings.SsbRequiredAsymmetryDb) && settings.SsbRequiredAsymmetryDb is >= 0 and <= 12
         && double.IsFinite(settings.SsbLeakageTolerancePercent) && settings.SsbLeakageTolerancePercent is >= 0 and <= 100
-        && double.IsFinite(settings.SsbCarrierOffsetHz) && settings.SsbCarrierOffsetHz is >= 0 and <= 1000
+        && double.IsFinite(settings.SsbCarrierOffsetHz) && settings.SsbCarrierOffsetHz is >= -1000 and <= 1000
         && settings.SsbFrequencyRasterHz is 50 or 100 or 200 or 500 or 1000
         && settings.SsbDirectionalTrackingStrength is >= 0 and <= 100
         && settings.SsbMinimumSeparationHz is 0 or 1000 or 1500 or 2000 or 2500 or 3000
