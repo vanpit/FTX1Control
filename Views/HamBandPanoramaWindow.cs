@@ -666,7 +666,17 @@ internal sealed class HamBandPanoramaControl : Control
         if (HamBandPanorama.CursorPosition(current, _frequency!.Value) is double cursor)
         {
             var x = cursor * width;
-            context.DrawLine(CursorPen, new Point(x, top), new Point(x, waterfallTop + waterfallHeight));
+            var cursorTop = top;
+            EnsureMarkers();
+            foreach (var marker in _markers)
+            {
+                if (marker.Detection.FrequencyHz == _frequency && marker.Label is { } label)
+                {
+                    cursorTop = label.Y;
+                    break;
+                }
+            }
+            context.DrawLine(CursorPen, new Point(x, cursorTop), new Point(x, waterfallTop + waterfallHeight));
         }
         DrawRx2Marker(context, current, width, top, waterfallTop + waterfallHeight);
         DrawSsbMarkers(context, width, top, waterfallTop);

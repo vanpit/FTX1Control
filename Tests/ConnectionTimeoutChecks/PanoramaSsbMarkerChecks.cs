@@ -95,6 +95,24 @@ internal static class PanoramaSsbMarkerChecks
             Assert(!HasOrangePixel(layered.Pixels, layered.RowBytes, lowerMarker.X, 23,
                 (int)Math.Floor(lowerLabel.Y)),
                 "The lower marker line extended above its label.");
+            control.Update(lowerDetection.FrequencyHz, frame, [], levels, true, default);
+            var selected = Capture(window, control);
+            Assert(!HasCursorPixel(selected.Pixels, selected.RowBytes, lowerMarker.X, 23,
+                (int)Math.Floor(lowerLabel.Y)),
+                "The selected frequency cursor extended above its lower label.");
+            Assert(HasCursorPixel(selected.Pixels, selected.RowBytes, lowerMarker.X, spectrumBottom + 2, spectrumBottom + 15),
+                "The selected frequency cursor disappeared from the waterfall.");
+            control.SetSsbActiveFrequency(lowerDetection.FrequencyHz);
+            var activeSelected = Capture(window, control);
+            Assert(!HasCursorPixel(activeSelected.Pixels, activeSelected.RowBytes, lowerMarker.X, 23,
+                (int)Math.Floor(lowerLabel.Y)),
+                "The active selected frequency cursor extended above its lower label.");
+            control.SetSsbDetections([]);
+            var withoutMarkers = Capture(window, control);
+            Assert(HasCursorPixel(withoutMarkers.Pixels, withoutMarkers.RowBytes, lowerMarker.X, 23, 35),
+                "The selected frequency cursor was shortened without a matching label.");
+            control.Update(7_100_000, frame, [], levels, true, default);
+            control.SetSsbActiveFrequency(target.FrequencyHz);
             control.SetSsbDetections([target]);
             var point = new Point(PanoramaSsbMarkers.Position(target.FrequencyHz, range, control.Bounds.Width), 30);
             Assert(control.HitTestSsb(point) is { Active: true }, "Confirmed VFO was not highlighted.");
@@ -167,6 +185,20 @@ internal static class PanoramaSsbMarkerChecks
         {
             var offset = y * rowBytes + x * 4;
             if (pixels[offset + 2] > 150 && pixels[offset + 1] > 80 && pixels[offset] < 160)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool HasCursorPixel(byte[] pixels, int rowBytes, double centerX, int top, int bottom)
+    {
+        var left = Math.Max(0, (int)Math.Floor(centerX) - 1);
+        var right = Math.Min(rowBytes / 4 - 1, (int)Math.Ceiling(centerX) + 1);
+        for (var y = top; y < bottom; y++)
+        for (var x = left; x <= right; x++)
+        {
+            var offset = y * rowBytes + x * 4;
+            if (pixels[offset + 2] > 200 && pixels[offset + 1] > 180 && pixels[offset] < 130)
                 return true;
         }
         return false;
