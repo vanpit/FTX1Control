@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
@@ -40,6 +41,55 @@ internal static class SdrTimingDiagnostics
     private static SdrDrawDiagnostic? _firstDraw;
     private static bool _snapshotWritten;
     private static int _flushing;
+    private static readonly Dictionary<string, string> RendererMeasurements = [];
+    private static readonly Dictionary<string, double> UiMeasurements = [];
+    private static long _mouseHookMaxTicks;
+    private static double _mouseUiDelayMs;
+
+    internal static void RendererPresented(string name, long started, long finished, long copied,
+        long uiStarted, long uiFinished, long allocatedBytes)
+    {
+        if (!Enabled)
+            return;
+        var measurement = $"{name}: RasterMs={Elapsed(started, finished):F3} "
+            + $"BitmapCopyMs={Elapsed(finished, copied):F3} "
+            + $"PresentationDelayMs={Elapsed(copied, uiStarted):F3} "
+            + $"UiPresentMs={Elapsed(uiStarted, uiFinished):F3} AllocatedBytes={allocatedBytes}";
+        lock (Gate)
+            RendererMeasurements[name] = measurement;
+    }
+
+    internal readonly struct UiRenderScope(string name) : IDisposable
+    {
+        private readonly long _started = Enabled ? Stopwatch.GetTimestamp() : 0;
+        public void Dispose()
+        {
+            if (_started == 0)
+                return;
+            var elapsed = Stopwatch.GetElapsedTime(_started).TotalMilliseconds;
+            lock (Gate)
+                UiMeasurements[name] = elapsed;
+        }
+    }
+
+    internal static void MouseHookCompleted(long started)
+    {
+        var elapsed = Stopwatch.GetTimestamp() - started;
+        long previous;
+        do
+        {
+            previous = Interlocked.Read(ref _mouseHookMaxTicks);
+            if (previous >= elapsed)
+                return;
+        } while (Interlocked.CompareExchange(ref _mouseHookMaxTicks, elapsed, previous) != previous);
+    }
+
+    internal static void MouseUiDispatched(double delayMs)
+    {
+        if (Enabled)
+            lock (Gate)
+                _mouseUiDelayMs = delayMs;
+    }
     private static readonly Timer? FlushTimer = Enabled ? new Timer(Flush, null, 1000, 1000) : null;
 
     internal static bool Enabled => !string.IsNullOrWhiteSpace(DirectoryPath);
@@ -93,6 +143,7 @@ internal static class SdrTimingDiagnostics
             SdrRasterDiagnostic? rasterized;
             SdrDrawDiagnostic? drawn;
             SdrDrawDiagnostic? firstDraw;
+            string rendering;
             lock (Gate)
             {
                 receivedSequence = _receivedSequence;
@@ -102,7 +153,12 @@ internal static class SdrTimingDiagnostics
                 rasterized = _rasterized;
                 drawn = _drawn;
                 firstDraw = _firstDraw;
+                rendering = string.Join(" | ", RendererMeasurements.Values);
+                foreach (var (name, milliseconds) in UiMeasurements)
+                    rendering += $" {name}.UiDrawMs={milliseconds:F3}";
+                rendering += $" MouseUiDelayMs={_mouseUiDelayMs:F3}";
             }
+            rendering += $" MouseHookMaxMs={Interlocked.Exchange(ref _mouseHookMaxTicks, 0) * 1000d / Stopwatch.Frequency:F3}";
 
             Directory.CreateDirectory(DirectoryPath!);
             if (!_snapshotWritten && firstDraw is not null)
@@ -136,7 +192,7 @@ internal static class SdrTimingDiagnostics
                     + $"RenderIntervalMs={raster.RenderIntervalMs:F2}";
             }
             File.AppendAllText(Path.Combine(DirectoryPath!, "timing.log"),
-                DateTimeOffset.UtcNow.ToString("O") + " " + line + Environment.NewLine);
+                DateTimeOffset.UtcNow.ToString("O") + " " + line + " " + rendering + Environment.NewLine);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
             or ArgumentException or NotSupportedException)

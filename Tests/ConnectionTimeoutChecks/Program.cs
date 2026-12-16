@@ -55,6 +55,14 @@ if (args.Contains("--test-watchdog-self-check"))
     throw new InvalidOperationException("The watchdog did not stop the blocked test.");
 }
 
+if (args.Contains("--waterfall-rendering-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseSkia()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+    WaterfallRenderingChecks.Run();
+    return;
+}
+
 if (args.Contains("--tray-power-off-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -7169,7 +7177,7 @@ if (args.Contains("--sdr-dpi-only"))
             var pixelHeight = (int)controlType.GetField("_pixelHeight", PrivateInstance)!.GetValue(control)!;
             Assert(pixelWidth == 200 * scale && pixelHeight == 100 * scale,
                 $"RF bitmap dimensions are incorrect at {scale:P0}.");
-            var pixels = (byte[])controlType.GetField("_frontPixels", PrivateInstance)!.GetValue(control)!;
+            var pixels = new byte[pixelWidth * pixelHeight * 4];
             var center = pixelWidth / 2;
             var radius = (int)(4 * scale);
             for (var y = 0; y < pixelHeight; y++)
@@ -7180,9 +7188,7 @@ if (args.Contains("--sdr-dpi-only"))
                 pixels[offset + 2] = y == pixelHeight - 1 ? (byte)255 : (byte)0;
                 pixels[offset + 3] = 255;
             }
-            Assert((bool)controlType.GetMethod("CopyPixelsToBitmap", PrivateInstance)!.Invoke(control, null)!,
-                "Could not copy the synthetic RF test bitmap.");
-            controlType.GetField("_hasRenderedBitmap", PrivateInstance)!.SetValue(control, true);
+            WaterfallRenderingChecks.InstallRfBitmap(control, pixels, pixelWidth, pixelHeight);
             var size = new PixelSize((int)(216 * scale), (int)(124 * scale));
             control.InvalidateVisual();
             using var displayed = window.CaptureRenderedFrame()
@@ -7281,7 +7287,9 @@ if (args.Contains("--sdr-passband-only"))
             window.SetRenderScaling(scale);
             window.UpdateLayout();
             controlType.GetMethod("EnsureBitmap", PrivateInstance)!.Invoke(control, null);
-            var pixels = (byte[])controlType.GetField("_frontPixels", PrivateInstance)!.GetValue(control)!;
+            var pixelWidth = (int)controlType.GetField("_pixelWidth", PrivateInstance)!.GetValue(control)!;
+            var pixelHeight = (int)controlType.GetField("_pixelHeight", PrivateInstance)!.GetValue(control)!;
+            var pixels = new byte[pixelWidth * pixelHeight * 4];
             for (var offset = 0; offset < pixels.Length; offset += 4)
             {
                 pixels[offset] = 80;
@@ -7289,9 +7297,7 @@ if (args.Contains("--sdr-passband-only"))
                 pixels[offset + 2] = 40;
                 pixels[offset + 3] = 255;
             }
-            Assert((bool)controlType.GetMethod("CopyPixelsToBitmap", PrivateInstance)!.Invoke(control, null)!,
-                "Could not copy the RF passband test bitmap.");
-            controlType.GetField("_hasRenderedBitmap", PrivateInstance)!.SetValue(control, true);
+            WaterfallRenderingChecks.InstallRfBitmap(control, pixels, pixelWidth, pixelHeight);
 
             (byte[] Pixels, int Stride) Capture()
             {
@@ -7397,7 +7403,7 @@ if (args.Contains("--sdr-passband-only"))
                         Assert(Math.Abs(frame.Pixels[offset + channel] - expected[channel]) <= 2,
                             $"Incorrect RF passband color at {intensity}%, mode {mode} and DPI {scale}: channel {channel}.");
                     Assert(ReferenceEquals(bitmap, controlType.GetField("_bitmap", PrivateInstance)!.GetValue(control))
-                        && pixels.SequenceEqual(originalPixels)
+                        && WaterfallRenderingChecks.ReadRfPixels(control).SequenceEqual(originalPixels)
                         && !(bool)controlType.GetField("_dirty", PrivateInstance)!.GetValue(control)!,
                         "Changing RF passband intensity changed or invalidated the waterfall raster.");
                 }
@@ -7451,7 +7457,7 @@ if (args.Contains("--sdr-passband-only"))
             Assert(withMarkers.Pixels[markerCenter + 2] > withMarkers.Pixels[markerCenter + 1] + 40,
                 "The SSB marker obscured the central tuning line.");
             Assert(ReferenceEquals(bitmap, controlType.GetField("_bitmap", PrivateInstance)!.GetValue(control))
-                && pixels.SequenceEqual(originalPixels)
+                && WaterfallRenderingChecks.ReadRfPixels(control).SequenceEqual(originalPixels)
                 && !(bool)controlType.GetField("_dirty", PrivateInstance)!.GetValue(control)!,
                 "SSB markers changed or invalidated the waterfall bitmap.");
             control.IsVisible = false;
@@ -7529,6 +7535,7 @@ if (args.Contains("--sdr-timing-only"))
             history, 14_151_500d, 10_000d, false, serviceType.GetProperty("Levels")!.GetValue(service)!
         });
         controlType.GetMethod("OnRenderTimerTick", PrivateInstance)!.Invoke(control, new object?[] { null, EventArgs.Empty });
+        WaterfallRenderingChecks.WaitForRf(control);
         using var image = new RenderTargetBitmap(new PixelSize(1016, 200));
         image.Render(control);
         for (var i = 0; i < 300 && !File.Exists(Path.Combine(directory, "timing.log")); i++)
@@ -7553,7 +7560,6 @@ if (args.Contains("--sdr-timing-only"))
             && log.Contains("DispatcherDelayMs=") && log.Contains("PendingRfUpdates="),
             "Diagnostic timing log lacks matching sequence or timing fields.");
         var rasterField = controlType.GetField("_diagnosticRaster", PrivateInstance)!;
-        var pixelsField = controlType.GetField("_frontPixels", PrivateInstance)!;
         var levels = serviceType.GetProperty("Levels")!.GetValue(service)!;
         var colorFor = levels.GetType().GetMethod("ColorFor")!;
         using var loopCancellation = new CancellationTokenSource();
@@ -7613,7 +7619,7 @@ if (args.Contains("--sdr-timing-only"))
                         Console.WriteLine($"Synthetic UDP receive-to-raster latency at {width} Hz: "
                             + $"{Stopwatch.GetElapsedTime(received, finished).TotalMilliseconds:F2} ms.");
                         var pixelWidth = (int)finalRaster.GetType().GetProperty("PixelWidth")!.GetValue(finalRaster)!;
-                        var pixels = (byte[])pixelsField.GetValue(control)!;
+                        var pixels = WaterfallRenderingChecks.ReadRfPixels(control);
                         var peakHz = 14_151_500 + 42 * 388888d / 16384;
                         var expectedX = (int)((peakHz - (center - width / 2d)) / width * pixelWidth);
                         var peakColor = (uint)colorFor.Invoke(levels, new object[] { (byte)255 })!;
@@ -7637,6 +7643,7 @@ if (args.Contains("--sdr-timing-only"))
             && watchdogLog.Contains("LatestDisplayedSequence=42"),
             "The diagnostic watchdog did not distinguish a new raster from a stalled DrawImage.");
         Console.WriteLine("SDR UDP-to-DrawImage diagnostic snapshot check passed.");
+        WaterfallRenderingChecks.ReleaseRf(control);
     }
     finally
     {
@@ -7978,7 +7985,7 @@ if (args.Contains("--sdr-only"))
     Assert(!rfSource.Contains("DrawRectangle(new SolidColorBrush(color)", StringComparison.Ordinal),
         "RF waterfall still creates per-bin brushes or rectangles.");
     Assert(rfSource.Contains("GeneratePixels", StringComparison.Ordinal)
-        && rfSource.Contains("GetWaterfallPalette(", StringComparison.Ordinal),
+        && rfSource.Contains("CaptureRenderSnapshot(", StringComparison.Ordinal),
         "RF raster generation or its waterfall palette is missing.");
 
     var frameType = assembly.GetType("FTX1Control.Services.FtxSpectrumFrame")!;
@@ -8156,7 +8163,11 @@ if (args.Contains("--sdr-only"))
     var renderedWidthField = rasterType.GetField("_renderedWidthHz", PrivateInstance)!;
     void UpdateViewport(double center, double width) =>
         updateRf.Invoke(control, new object[] { signals, center, width, true, levels });
-    void TickViewport() => tickRf.Invoke(control, new object?[] { null, EventArgs.Empty });
+    void TickViewport()
+    {
+        tickRf.Invoke(control, new object?[] { null, EventArgs.Empty });
+        WaterfallRenderingChecks.WaitForRf(control);
+    }
     UpdateViewport(14_000_000, 10_000);
     TickViewport();
     Assert((double)renderedCenterField.GetValue(control)! == 14_000_000, "Initial raster viewport was not published.");
@@ -8172,6 +8183,7 @@ if (args.Contains("--sdr-only"))
     TickViewport();
     Assert((double)renderedCenterField.GetValue(control)! == 13_999_800,
         "Viewport was not updated when tuning in the opposite direction.");
+    WaterfallRenderingChecks.ReleaseRf(control);
 
     static (double NewMs, double OldMs) BenchmarkRaster(
         Array history, Type frameType, double centerHz, int widthHz, uint[] palette,

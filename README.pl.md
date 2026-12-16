@@ -69,6 +69,29 @@ na sekundę, także podczas zatrzymania renderowania. Ustaw częstotliwość rad
 przed otwarciem OSD strojenia, aby zapisać właściwą ramkę. Pliki zawierają
 odebrane widmo i częstotliwości.
 
+Rasteryzacja wodospadów i kopiowanie do bitmap działają na dwóch niezależnych,
+stałych workerach CPU: panoramy pasma i OSD strojenia. Każdy ma pojedynczy slot
+zlecenia oraz gotowej prezentacji. Nowsze prezentacje zastępują starsze, ale
+zatwierdzone linie historii pozostają wejściem wygładzania czasowego. UI przejmuje
+własność bitmapy; wraca ona do ponownego użycia dopiero po zastąpieniu. Worker
+panoramy przygotowuje też resampling i normalizację spektrum. UI tworzy jedną
+geometrię Avalonia, która wymaga tego wątku, i rysuje gotowe obrazy oraz nakładki.
+Zmiany samej myszy, VFO lub znaczników korzystają z cache rastra. Hook myszy
+Windows ma osobny wątek z pętlą komunikatów, niezmienne snapshoty hit-testów
+i scalane powiadomienia hover; nigdy nie czeka na UI.
+
+Ten sam `timing.log` zawiera teraz `RasterMs`, `BitmapCopyMs`, `AllocatedBytes`
+(zarządzane alokacje workera), `PresentationDelayMs` i `UiPresentMs` każdego
+renderera, a także `UiDrawMs` panoramy/strojenia, `MouseUiDelayMs` oraz maksimum
+`MouseHookMaxMs` z danej sekundy. Są to czasy etapów programowych, nie fizyczne
+opóźnienie kursora lub monitora; sama diagnostyka ma dodatkowy narzut.
+Na monitorze 7680 x 2160 należy sprawdzić rzeczywiste DPI (górna panorama zajmuje
+połowę szerokości obszaru roboczego). Porównuj tę samą historię, źródło SDR,
+ustawienia i geometrię okien, również przy ruchu nad znacznikami SSB/RX2.
+Rzeczywiste opóźnienie wejścia i obciążenie SDR wymagają sesji pulpitu oraz
+danych radia/SDR. Test `--waterfall-rendering-only` udostępnia jawnie syntetyczne
+pomiary CPU dla szerokości 3840/7680 pikseli, a nie wyniki sprzętowe.
+
 Sekwencja wyświetlona oznacza ramkę przekazaną do `DrawImage`, a nie moment
 fizycznego wyświetlenia na ekranie. Plugin tworzy `TimestampUs` na podstawie
 zegara systemowego i okna FFT; nie jest to czas wysłania datagramu i nie można

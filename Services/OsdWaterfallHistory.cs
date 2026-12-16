@@ -35,6 +35,7 @@ internal sealed class OsdWaterfallHistory
     private long _lastLineTimestamp;
     private int _rateLines;
     private double _recentLineRate;
+    private OsdWaterfallLine[]? _snapshot;
 
     internal double RecentLinesPerSecond
     {
@@ -52,6 +53,7 @@ internal sealed class OsdWaterfallHistory
     {
         lock (_gate)
         {
+            _snapshot = null;
             _lines.Clear();
             _pending.Clear();
             _stream = null;
@@ -74,6 +76,7 @@ internal sealed class OsdWaterfallHistory
         {
             if (_linesPerSecond == linesPerSecond)
                 return;
+            _snapshot = null;
             CommitPending();
             _linesPerSecond = linesPerSecond;
             _origin = 0;
@@ -88,6 +91,7 @@ internal sealed class OsdWaterfallHistory
             return;
         lock (_gate)
         {
+            _snapshot = null;
             if (_stream is uint stream
                 && (stream != frame.StreamId || _normalized != (intensities is not null)))
             {
@@ -144,16 +148,19 @@ internal sealed class OsdWaterfallHistory
     {
         lock (_gate)
         {
-            var result = new List<OsdWaterfallLine>(_lines);
+            if (_snapshot is not null)
+                return _snapshot;
+            var result = new OsdWaterfallLine[_lines.Count + (_pending.Count > 0 ? 1 : 0)];
+            _lines.CopyTo(result, 0);
             if (_pending.Count > 0)
             {
                 var frames = new PanoramaSpectrumFrame[_pending.Count];
                 for (var i = 0; i < frames.Length; i++)
                     frames[i] = _pending[i] with { SpectrumData = (byte[])_pending[i].SpectrumData.Clone() };
-                result.Add(new OsdWaterfallLine(
-                    frames, _pendingIdentity, _stream ?? 0, _generation, _pendingTimestamp, true));
+                result[^1] = new OsdWaterfallLine(
+                    frames, _pendingIdentity, _stream ?? 0, _generation, _pendingTimestamp, true);
             }
-            return result;
+            return _snapshot = result;
         }
     }
 

@@ -43,13 +43,12 @@ internal sealed class RfSpectrumControl : Control
     private IReadOnlyList<SsbDetection> _ssbDetections = [];
     private SdrWaterfallLevels? _levels;
     private WriteableBitmap? _bitmap;
-    private byte[] _frontPixels = [];
-    private readonly SdrConnectWaterfallRasterCache _sdrConnectRaster = new();
-    private byte[] _rgbaRow = [];
+    private WaterfallRenderer? _renderer;
+    private long _viewportVersion;
+    private SdrWaterfallLevels.RenderSnapshot? _updatedLevels;
     private int _pixelWidth;
     private int _pixelHeight;
     private bool _dirty;
-    private uint[] _palette = [];
     private SdrOsdDiagnosticContext? _diagnosticContext;
     private SdrRasterDiagnostic? _diagnosticRaster;
     private long _diagnosticSnapshot;
@@ -73,6 +72,8 @@ internal sealed class RfSpectrumControl : Control
 
     internal void UpdateOverlay(char? modeCode, ReceiverFilterOsdState? filters)
     {
+        if (_modeCode == modeCode && Equals(_filters, filters))
+            return;
         _modeCode = modeCode;
         _filters = filters;
         InvalidateVisual();
@@ -80,6 +81,8 @@ internal sealed class RfSpectrumControl : Control
 
     internal void SetSsbDetections(IReadOnlyList<SsbDetection> detections)
     {
+        if (ReferenceEquals(_ssbDetections, detections))
+            return;
         _ssbDetections = detections;
         InvalidateVisual();
     }
@@ -92,6 +95,8 @@ internal sealed class RfSpectrumControl : Control
 
     internal void SetPassbandHighlightIntensity(int intensity)
     {
+        if (_passbandHighlightIntensity == intensity)
+            return;
         _passbandHighlightIntensity = intensity;
         RefreshPassbandPalette();
         InvalidateVisual();
@@ -99,12 +104,16 @@ internal sealed class RfSpectrumControl : Control
 
     internal void SetPassbandBoundaryLinesEnabled(bool enabled)
     {
+        if (_passbandBoundaryLinesEnabled == enabled)
+            return;
         _passbandBoundaryLinesEnabled = enabled;
         InvalidateVisual();
     }
 
     internal void SetPassbandColorScheme(RfPassbandColorScheme scheme)
     {
+        if (_passbandColorScheme == scheme)
+            return;
         _passbandColorScheme = scheme;
         RefreshPassbandPalette();
         InvalidateVisual();
@@ -138,6 +147,17 @@ internal sealed class RfSpectrumControl : Control
     internal void UpdateWaterfall(IReadOnlyList<FtxSpectrumFrame> history, IReadOnlyList<OsdWaterfallLine> lines,
         double viewportCenterHz, double viewportWidthHz, bool absoluteScale, SdrWaterfallLevels levels)
     {
+        var snapshot = levels.CaptureRenderSnapshot();
+        if (!_waitingForData && ReferenceEquals(_waterfall, lines) && _viewportCenterHz == viewportCenterHz
+            && _viewportWidthHz == Math.Max(1, viewportWidthHz) && _absoluteScale == absoluteScale
+            && ReferenceEquals(_levels, levels) && _updatedLevels == snapshot)
+            return;
+        _updatedLevels = snapshot;
+        if (!ReferenceEquals(_levels, levels))
+        {
+            _viewportVersion++;
+            _hasRenderedBitmap = false;
+        }
         _waitingForData = false;
         _history = history;
         _waterfall = lines;
@@ -147,7 +167,6 @@ internal sealed class RfSpectrumControl : Control
         _viewportWidthHz = Math.Max(1, viewportWidthHz);
         _absoluteScale = absoluteScale;
         _levels = levels;
-        _palette = levels.GetWaterfallPalette();
         _dirty = true;
         if (levels.IsSdrConnect)
         {
@@ -161,6 +180,7 @@ internal sealed class RfSpectrumControl : Control
 
     internal void UpdateWaitingForData(double viewportCenterHz, double viewportWidthHz)
     {
+        _viewportVersion++;
         _waitingForData = true;
         _history = [];
         _waterfall = [];
@@ -197,6 +217,7 @@ internal sealed class RfSpectrumControl : Control
 
     public override void Render(DrawingContext context)
     {
+        using var measurement = new SdrTimingDiagnostics.UiRenderScope("Tuning");
         var bounds = Bounds;
         if (bounds.Width <= 0 || bounds.Height <= 0)
             return;
@@ -213,6 +234,8 @@ internal sealed class RfSpectrumControl : Control
             new Rect(0, 0, bounds.Width, bounds.Height));
 
         EnsureBitmap();
+        if (_dirty && !_waitingForData && (!_hasRenderedBitmap || _levels?.IsSdrConnect == true))
+            OnRenderTimerTick(null, EventArgs.Empty);
         if (!_waitingForData && _bitmap is not null && _hasRenderedBitmap)
         {
             context.DrawImage(_bitmap,
@@ -329,24 +352,18 @@ internal sealed class RfSpectrumControl : Control
         var scaling = Math.Max(1, TopLevel.GetTopLevel(this)?.RenderScaling ?? 1);
         var pixelWidth = Math.Max(1, (int)Math.Ceiling((Bounds.Width - 16) * scaling));
         var pixelHeight = Math.Max(1, (int)Math.Ceiling((Bounds.Height - 24) * scaling));
-        if (_bitmap is not null && _pixelWidth == pixelWidth && _pixelHeight == pixelHeight)
+        if (_pixelWidth == pixelWidth && _pixelHeight == pixelHeight)
             return;
-        _bitmap?.Dispose();
         _hasRenderedBitmap = false;
         _pixelWidth = pixelWidth;
         _pixelHeight = pixelHeight;
-        _frontPixels = new byte[pixelWidth * pixelHeight * 4];
-        _bitmap = new WriteableBitmap(
-            new PixelSize(pixelWidth, pixelHeight),
-            new Vector(96 * scaling, 96 * scaling),
-            PixelFormat.Bgra8888,
-            AlphaFormat.Opaque);
+        _viewportVersion++;
         _dirty = true;
     }
 
     private void OnRenderTimerTick(object? sender, EventArgs e)
     {
-        if (!IsVisible)
+        if (!IsEffectivelyVisible)
         {
             _renderTimer.Stop();
             return;
@@ -355,93 +372,65 @@ internal sealed class RfSpectrumControl : Control
             return;
 
         EnsureBitmap();
-        if (_levels is not null)
-            _palette = _levels.GetWaterfallPalette();
-        var rasterStarted = SdrTimingDiagnostics.Enabled || _levels?.IsSdrConnect == true
-            ? Stopwatch.GetTimestamp() : 0;
+        if (_levels is null)
+            return;
         var range = new PanoramaRange(_viewportCenterHz - _viewportWidthHz / 2,
             _viewportCenterHz + _viewportWidthHz / 2, string.Empty);
-        _frontPixels = _levels?.IsSdrConnect == true
-            ? _sdrConnectRaster.Render(_waterfall, range, _pixelWidth, _pixelHeight, _palette,
-                _levels, _levels.SdrConnectSettings.TuningLinesPerSecond)
-            : HamBandPanorama.WaterfallPixels(_waterfall, range, _pixelWidth, _pixelHeight, _palette);
-        var rasterFinished = rasterStarted != 0 ? Stopwatch.GetTimestamp() : 0;
-        if (CopyPixelsToBitmap())
+        var snapshot = _levels.CaptureRenderSnapshot();
+        SdrRasterDiagnostic? diagnostic = SdrTimingDiagnostics.Enabled && _history.Count > 0
+            && _history[^1].DiagnosticTiming is not null
+            ? new SdrRasterDiagnostic(_history[^1], _diagnosticContext,
+                _viewportCenterHz, _viewportCenterHz, _viewportWidthHz, _pixelWidth, _pixelHeight,
+                _history.Count, Math.Max(0, _history.Count - _pixelHeight),
+                _diagnosticSnapshot, _diagnosticUpdated, 0, 0, 0, _diagnosticDispatchDelayMs, 0)
+            : null;
+        _renderer ??= new WaterfallRenderer("Tuning waterfall raster", PresentFrame);
+        _renderer.Submit(new WaterfallRenderRequest(_waterfall, range, _pixelWidth, _pixelHeight,
+            snapshot, snapshot.Settings?.TuningLinesPerSecond ?? 40, _viewportVersion,
+            AbsoluteScale: _absoluteScale, Diagnostic: diagnostic));
+        _dirty = false;
+    }
+
+    private void PresentFrame(WaterfallRenderedFrame frame)
+    {
+        var request = frame.Request;
+        if (_waitingForData || request.Version != _viewportVersion
+            || request.Range.StartHz != _viewportCenterHz - _viewportWidthHz / 2
+            || request.Range.EndHz != _viewportCenterHz + _viewportWidthHz / 2)
         {
-            if (SdrTimingDiagnostics.Enabled && _history.Count > 0
-                && _history[^1].DiagnosticTiming is not null)
-            {
-                var copied = Stopwatch.GetTimestamp();
-                var interval = _lastRasterStarted == 0 ? double.NaN
-                    : Stopwatch.GetElapsedTime(_lastRasterStarted, rasterStarted).TotalMilliseconds;
-                _diagnosticRaster = new SdrRasterDiagnostic(_history[^1], _diagnosticContext,
-                    _viewportCenterHz, _viewportCenterHz, _viewportWidthHz, _pixelWidth, _pixelHeight,
-                    _history.Count, Math.Max(0, _history.Count - _pixelHeight),
-                    _diagnosticSnapshot, _diagnosticUpdated, rasterStarted, rasterFinished, copied,
-                    _diagnosticDispatchDelayMs, interval);
-                SdrTimingDiagnostics.Rasterized(_diagnosticRaster);
-                _lastRasterStarted = rasterStarted;
-            }
-            else
-                _diagnosticRaster = null;
-            _renderedCenterHz = _viewportCenterHz;
-            _renderedWidthHz = _viewportWidthHz;
-            _renderedAbsoluteScale = _absoluteScale;
-            _hasRenderedBitmap = true;
-            _dirty = false;
-            if (rasterStarted != 0)
-                LastRenderMilliseconds = Stopwatch.GetElapsedTime(rasterStarted).TotalMilliseconds;
+            _renderer?.Recycle(frame.Bitmap);
+            return;
         }
+        var old = _bitmap;
+        _bitmap = frame.Bitmap;
+        if (old is not null)
+            _renderer?.Recycle(old);
+        _renderedCenterHz = (request.Range.StartHz + request.Range.EndHz) / 2;
+        _renderedWidthHz = request.Range.EndHz - request.Range.StartHz;
+        _renderedAbsoluteScale = request.AbsoluteScale;
+        _hasRenderedBitmap = true;
+        LastRenderMilliseconds = Stopwatch.GetElapsedTime(frame.Started, frame.Copied).TotalMilliseconds;
+        _diagnosticRaster = request.Diagnostic is { } diagnostic ? diagnostic with
+        {
+            Started = frame.Started, Finished = frame.Finished, Copied = frame.Copied,
+            RenderIntervalMs = _lastRasterStarted == 0 ? double.NaN
+                : Stopwatch.GetElapsedTime(_lastRasterStarted, frame.Started).TotalMilliseconds
+        } : null;
+        if (_diagnosticRaster is { } raster)
+            SdrTimingDiagnostics.Rasterized(raster);
+        _lastRasterStarted = frame.Started;
         InvalidateVisual();
     }
 
-    private bool CopyPixelsToBitmap()
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
-        if (_bitmap is null || _frontPixels.Length == 0)
-            return false;
-        using var framebuffer = _bitmap.Lock();
-
-        var bytesPerPixel = _pixelWidth * 4;
-        if (framebuffer.Size != new PixelSize(_pixelWidth, _pixelHeight)
-            || framebuffer.RowBytes < bytesPerPixel
-            || (framebuffer.AlphaFormat != AlphaFormat.Opaque
-                && framebuffer.AlphaFormat != AlphaFormat.Premul)
-            || (framebuffer.Format != PixelFormat.Bgra8888
-                && framebuffer.Format != PixelFormat.Rgba8888))
-        {
-            Trace.TraceWarning(
-                $"RF raster framebuffer mismatch: requested={_pixelWidth}x{_pixelHeight}, "
-                + $"size={framebuffer.Size}, rowBytes={framebuffer.RowBytes}, "
-                + $"expectedRowBytes={bytesPerPixel}, format={framebuffer.Format}, "
-                + $"alpha={framebuffer.AlphaFormat}");
-            return false;
-        }
-
-        var rgbaSource = framebuffer.Format == PixelFormat.Rgba8888;
-        if (rgbaSource && _rgbaRow.Length != bytesPerPixel)
-            _rgbaRow = new byte[bytesPerPixel];
-        for (var y = 0; y < _pixelHeight; y++)
-        {
-            var source = y * _pixelWidth * 4;
-            var destination = framebuffer.Address + y * framebuffer.RowBytes;
-            if (!rgbaSource)
-            {
-                Marshal.Copy(_frontPixels, source, destination, bytesPerPixel);
-            }
-            else
-            {
-                for (var i = 0; i < bytesPerPixel; i += 4)
-                {
-                    var sourceOffset = source + i;
-                    _rgbaRow[i] = _frontPixels[sourceOffset + 2];
-                    _rgbaRow[i + 1] = _frontPixels[sourceOffset + 1];
-                    _rgbaRow[i + 2] = _frontPixels[sourceOffset];
-                    _rgbaRow[i + 3] = _frontPixels[sourceOffset + 3];
-                }
-                Marshal.Copy(_rgbaRow, 0, destination, bytesPerPixel);
-            }
-        }
-        return true;
+        _renderTimer.Stop();
+        _renderer?.Dispose();
+        _renderer = null;
+        _bitmap?.Dispose();
+        _bitmap = null;
+        _pixelWidth = _pixelHeight = 0;
+        _hasRenderedBitmap = false;
+        base.OnDetachedFromVisualTree(e);
     }
-
 }

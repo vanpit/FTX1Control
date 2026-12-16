@@ -34,19 +34,28 @@ internal sealed class SdrConnectWaterfallRasterCache
     private int _smoothingLinesPerSecond;
     private long _smoothingResetRevision;
     private long _lastProcessedIdentity;
+    private uint[]? _palette;
+    private bool _noisePreserving;
 
     private sealed record SmoothedRow(byte[] Values, bool[] Coverage, bool IsPending);
 
     internal byte[] Render(IReadOnlyList<OsdWaterfallLine> history, PanoramaRange range,
-        int width, int height, uint[] palette)
+        int width, int height, uint[] palette) => Render(history, range, width, height, palette, true);
+
+    internal byte[] Render(IReadOnlyList<OsdWaterfallLine> history, PanoramaRange range,
+        int width, int height, uint[] palette, bool noisePreserving)
     {
-        if (_width != width || _height != height || _range != range)
+        if (_width != width || _height != height || _range != range || !ReferenceEquals(_palette, palette)
+            || _noisePreserving != noisePreserving)
         {
             _rows.Clear();
+            _palette = palette;
+            _noisePreserving = noisePreserving;
             _width = width;
             _height = height;
             _range = range;
-            _pixels = new byte[width * height * 4];
+            if (_pixels.Length != width * height * 4)
+                _pixels = new byte[width * height * 4];
         }
         for (var i = 0; i < _pixels.Length; i += 4)
         {
@@ -64,7 +73,9 @@ internal sealed class SdrConnectWaterfallRasterCache
             if (!_rows.TryGetValue(line, out var pixels))
             {
                 _singleRow[0] = line;
-                pixels = HamBandPanorama.SdrConnectWaterfallPixels(_singleRow, range, width, 1, palette);
+                pixels = noisePreserving
+                    ? HamBandPanorama.SdrConnectWaterfallPixels(_singleRow, range, width, 1, palette)
+                    : HamBandPanorama.WaterfallPixels(_singleRow, range, width, 1, palette);
                 _rows.Add(line, pixels);
             }
             Buffer.BlockCopy(pixels, 0, _pixels, row * width * 4, width * 4);
@@ -80,11 +91,16 @@ internal sealed class SdrConnectWaterfallRasterCache
 
     internal byte[] Render(IReadOnlyList<OsdWaterfallLine> history, PanoramaRange range,
         int width, int height, uint[] palette, SdrWaterfallLevels levels, int linesPerSecond)
+        => Render(history, range, width, height, palette,
+            levels.IsSdrConnect ? levels.SdrConnectSettings : null, levels.SmoothingResetRevision, linesPerSecond);
+
+    internal byte[] Render(IReadOnlyList<OsdWaterfallLine> history, PanoramaRange range,
+        int width, int height, uint[] palette, SdrConnectWaterfallSettings? settings,
+        long resetRevision, int linesPerSecond)
     {
-        if (!levels.IsSdrConnect)
+        if (settings is null)
             return Render(history, range, width, height, palette);
 
-        var settings = levels.SdrConnectSettings;
         if (settings.FrequencySmoothingPercent == 0 && settings.TemporalSmoothingPercent == 0)
         {
             if (_smoothingSettings is { } previousSettings
@@ -97,7 +113,7 @@ internal sealed class SdrConnectWaterfallRasterCache
             _hasSmoothedGeometry = false;
             _smoothingSettings = settings;
             _smoothingLinesPerSecond = linesPerSecond;
-            _smoothingResetRevision = levels.SmoothingResetRevision;
+            _smoothingResetRevision = resetRevision;
             return Render(history, range, width, height, palette);
         }
 
@@ -120,14 +136,14 @@ internal sealed class SdrConnectWaterfallRasterCache
             _smoothingLinesPerSecond = linesPerSecond;
             _hasSmoothedGeometry = true;
         }
-        else if (_smoothingResetRevision != levels.SmoothingResetRevision)
+        else if (_smoothingResetRevision != resetRevision)
         {
             _smoother.Reset();
             _lastProcessedIdentity = 0;
             foreach (var line in history)
                 _lastProcessedIdentity = Math.Max(_lastProcessedIdentity, line.Identity);
         }
-        _smoothingResetRevision = levels.SmoothingResetRevision;
+        _smoothingResetRevision = resetRevision;
 
         EnsureSmoothedBuffers(width, height);
         FillBackground(_pixels);

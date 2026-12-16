@@ -14,6 +14,35 @@ internal sealed record SdrConnectWaterfallSettings(
 internal sealed class SdrWaterfallLevels
 {
     internal readonly record struct PaletteSnapshot(long Revision, uint[] Colors);
+    internal sealed record RenderSnapshot(uint[] Palette, byte[] Intensities,
+        SdrConnectWaterfallSettings? Settings, long ResetRevision);
+    private RenderSnapshot? _renderSnapshot;
+    private long _renderSnapshotRevision = -1;
+
+    internal RenderSnapshot CaptureRenderSnapshot()
+    {
+        lock (_gate)
+        {
+            if (_renderSnapshot is { } cached && _renderSnapshotRevision == _revision
+                && cached.Settings == (_sdrConnect ? _connectSettings : null)
+                && cached.ResetRevision == _smoothingResetRevision)
+                return cached;
+            var intensities = _intensities;
+            if (!_sdrConnect)
+            {
+                intensities = new byte[256];
+                for (var i = 0; i < intensities.Length; i++)
+                {
+                    var normalized = Math.Clamp(
+                        (ToDb((byte)i) - MinimumDbCore) / (MaximumDbCore - MinimumDbCore), 0d, 1d);
+                    intensities[i] = (byte)Math.Round(normalized * 255, MidpointRounding.AwayFromZero);
+                }
+            }
+            _renderSnapshotRevision = _revision;
+            return _renderSnapshot = new RenderSnapshot(_sdrConnect ? _palette : _colors, intensities,
+                _sdrConnect ? _connectSettings : null, _smoothingResetRevision);
+        }
+    }
 
     private readonly object _gate = new();
     private readonly int[] _histogram = new int[256];

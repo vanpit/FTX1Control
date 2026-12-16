@@ -131,6 +131,29 @@ callback time and the FFT window, not a packet-send timestamp; it is not
 directly comparable with Stopwatch ticks. Unset the variable to disable this
 temporary diagnostic on the next launch.
 
+Waterfall rasterization and bitmap uploads run on two independent, persistent
+CPU workers (band panorama and tuning OSD). Each has one pending request and one
+completed presentation slot: newer presentations replace older ones, while
+committed history rows are retained for temporal smoothing. Bitmap ownership
+is transferred to UI and recycled only after replacement. Spectrum resampling
+and normalization also run on the panorama worker; UI constructs one
+thread-affine Avalonia geometry and draws the cached images and overlays.
+Mouse/VFO/marker-only changes reuse the raster. The Windows low-level mouse
+hook has its own message-loop thread, immutable hit-test snapshots and
+coalesced hover notifications; it never waits for UI.
+
+The same `timing.log` now includes each worker's `RasterMs`, `BitmapCopyMs`,
+`AllocatedBytes` (managed worker allocations), `PresentationDelayMs` and
+`UiPresentMs`, plus panorama/tuning `UiDrawMs`, `MouseUiDelayMs` and the
+per-second maximum `MouseHookMaxMs`. These are software-stage timings, not
+physical cursor/display latency; diagnostic logging itself adds overhead.
+For a 7680 x 2160 display, test the actual DPI setting (the upper panorama
+occupies half the working-area width). Compare identical SDR source, history,
+settings and window geometry, both with and without moving over SSB/RX2
+markers. Real input latency and live SDR load require a desktop session and
+radio/SDR data. The targeted `--waterfall-rendering-only` checks provide
+explicitly synthetic 3840/7680-pixel CPU measurements, not hardware results.
+
 ## SSB detector settings and diagnostics
 
 The SDR settings page now separates SSB tuning into **Classification**,
