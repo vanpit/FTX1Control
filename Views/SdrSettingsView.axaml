@@ -273,11 +273,20 @@
                 <TabItem Header="{DynamicResource SsbClassificationTab}"
                          IsEnabled="{Binding SdrSsbDetectionEnabled}">
                     <StackPanel Spacing="8" Margin="0,12,0,0">
-                        <Expander IsExpanded="True">
+                        <Expander x:Name="SsbGeneralSettingsExpander" IsExpanded="True">
                             <Expander.Header>
                                 <TextBlock Text="{DynamicResource SsbGeneralSection}" FontWeight="SemiBold" />
                             </Expander.Header>
                             <StackPanel Spacing="6">
+                                <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                    <StackPanel>
+                                        <TextBlock Text="{DynamicResource SsbDetectionStartupDelay}" />
+                                        <TextBlock Text="{DynamicResource SsbDetectionStartupDelayHint}" Classes="settings-hint" TextWrapping="Wrap" />
+                                    </StackPanel>
+                                    <NumericUpDown x:Name="SdrSsbDetectionStartupDelayInput" Classes="ssb-input" Grid.Column="1"
+                                                   Minimum="0" Maximum="10" Increment="1" FormatString="0"
+                                                   Value="{Binding SsbDetectionStartupDelaySeconds, Mode=TwoWay}" />
+                                </Grid>
                                 <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
                                     <StackPanel>
                                         <TextBlock Text="{DynamicResource SsbSensitivityPreset}" />
@@ -351,7 +360,19 @@
                                 <CheckBox x:Name="SdrSsbContinuousNarrowbandRejectionCheckBox"
                                           Content="{DynamicResource SsbContinuousNarrowbandRejectionEnabled}"
                                           IsChecked="{Binding SdrSsbContinuousNarrowbandRejection, Mode=TwoWay}" />
-                                <StackPanel Spacing="3" IsVisible="{Binding SdrSsbContinuousNarrowbandRejection}">
+                                <StackPanel Spacing="6" IsVisible="{Binding SdrSsbContinuousNarrowbandRejection}">
+                                    <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                        <StackPanel><TextBlock Text="{DynamicResource SsbContinuousNarrowbandProminence}" /><TextBlock Text="{DynamicResource SsbContinuousNarrowbandProminenceHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel>
+                                        <NumericUpDown x:Name="SdrSsbNarrowbandMinimumProminenceInput" Classes="ssb-input" Grid.Column="1" Minimum="1" Maximum="12" Increment="0.5" FormatString="0.0" Value="{Binding SdrSsbNarrowbandMinimumProminenceDb, Mode=TwoWay}" />
+                                    </Grid>
+                                    <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                        <StackPanel><TextBlock Text="{DynamicResource SsbContinuousNarrowbandPresence}" /><TextBlock Text="{DynamicResource SsbContinuousNarrowbandPresenceHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel>
+                                        <NumericUpDown x:Name="SdrSsbNarrowbandMinimumPresenceInput" Classes="ssb-input" Grid.Column="1" Minimum="50" Maximum="100" Increment="5" FormatString="0" Value="{Binding SdrSsbNarrowbandMinimumPresencePercent, Mode=TwoWay}" />
+                                    </Grid>
+                                    <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                        <StackPanel><TextBlock Text="{DynamicResource SsbContinuousNarrowbandRelease}" /><TextBlock Text="{DynamicResource SsbContinuousNarrowbandReleaseHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel>
+                                        <NumericUpDown x:Name="SdrSsbNarrowbandReleaseInput" Classes="ssb-input" Grid.Column="1" Minimum="0" Maximum="5" Increment="0.25" FormatString="0.##" Value="{Binding SdrSsbNarrowbandReleaseSeconds, Mode=TwoWay}" />
+                                    </Grid>
                                     <TextBlock>
                                         <Run Text="{DynamicResource SsbContinuousNarrowbandCount}" />
                                         <Run Text=" " />
@@ -378,6 +399,24 @@
                                 <CheckBox x:Name="SdrSsbStationaryEmissionRejectionCheckBox"
                                           Content="{DynamicResource SsbStationaryEmissionRejectionEnabled}"
                                           IsChecked="{Binding SdrSsbStationaryEmissionRejection, Mode=TwoWay}" />
+                                <StackPanel Spacing="6" IsVisible="{Binding SdrSsbStationaryEmissionRejection}">
+                                    <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                        <StackPanel><TextBlock Text="{DynamicResource SsbStationaryEmissionAlgorithm}" /><TextBlock Text="{DynamicResource SsbStationaryEmissionAlgorithmHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel>
+                                        <ComboBox x:Name="SdrSsbStationaryEmissionAlgorithmInput" Classes="ssb-input" Grid.Column="1" SelectedIndex="{Binding SdrSsbStationaryEmissionAlgorithmIndex, Mode=TwoWay}">
+                                            <ComboBoxItem Content="{DynamicResource SsbStationaryEmissionMinimumMaximum}" />
+                                            <ComboBoxItem Content="{DynamicResource SsbStationaryEmissionPercentileRange}" />
+                                            <ComboBoxItem Content="{DynamicResource SsbStationaryEmissionMedianAbsoluteDeviation}" />
+                                        </ComboBox>
+                                    </Grid>
+                                    <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                        <StackPanel><TextBlock Text="{DynamicResource SsbStationaryEmissionSpread}" /><TextBlock Text="{DynamicResource SsbStationaryEmissionSpreadHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel>
+                                        <NumericUpDown x:Name="SdrSsbStationaryEmissionSpreadInput" Classes="ssb-input" Grid.Column="1" Minimum="0.5" Maximum="6" Increment="0.5" FormatString="0.0" Value="{Binding SdrSsbStationaryEmissionMaximumSpreadDb, Mode=TwoWay}" />
+                                    </Grid>
+                                    <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                        <StackPanel><TextBlock Text="{DynamicResource SsbStationaryEmissionDuration}" /><TextBlock Text="{DynamicResource SsbStationaryEmissionDurationHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel>
+                                        <NumericUpDown x:Name="SdrSsbStationaryEmissionDurationInput" Classes="ssb-input" Grid.Column="1" Minimum="2" Maximum="5" Increment="0.5" FormatString="0.0" Value="{Binding SdrSsbStationaryEmissionMinimumDurationSeconds, Mode=TwoWay}" />
+                                    </Grid>
+                                </StackPanel>
                                 <TextBlock Text="{DynamicResource SsbStationaryEmissionRejectionHint}"
                                            Classes="settings-hint" TextWrapping="Wrap" />
                             </StackPanel>
@@ -576,7 +615,17 @@
                                               SelectedIndex="{Binding SsbDetectionOsdSortOrderIndex, Mode=TwoWay}">
                                         <ComboBoxItem Content="{DynamicResource SsbDetectionListSortFrequency}" />
                                         <ComboBoxItem Content="{DynamicResource SsbDetectionListSortSignal}" />
+                                        <ComboBoxItem Content="{DynamicResource SsbDetectionListSortConfidence}" />
                                     </ComboBox>
+                                </Grid>
+                                <CheckBox Content="{DynamicResource SsbDetectionConfidenceFilterEnabled}"
+                                          IsChecked="{Binding SsbDetectionConfidenceFilterEnabled, Mode=TwoWay}" />
+                                <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12"
+                                      IsEnabled="{Binding SsbDetectionConfidenceFilterEnabled}">
+                                    <TextBlock Text="{DynamicResource SsbDetectionMinimumConfidence}" />
+                                    <Slider Grid.Column="1" Minimum="0" Maximum="100" TickFrequency="1"
+                                            IsSnapToTickEnabled="True"
+                                            Value="{Binding SsbDetectionMinimumConfidencePercent, Mode=TwoWay}" />
                                 </Grid>
                                 <CheckBox Content="{DynamicResource SsbDetectionListLimitEnabled}"
                                           IsChecked="{Binding SsbDetectionOsdLimitEnabled, Mode=TwoWay}" />

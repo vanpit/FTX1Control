@@ -85,6 +85,47 @@ internal static class WorkerConcurrencyChecks
         }, TimeSpan.FromSeconds(5)), "worker did not stop");
     }
 
+    internal static void StartupResultsDelay()
+    {
+        using var worker = new SsbDetectionWorker();
+        var type = typeof(SsbDetectionWorker);
+        var gate = type.GetField("_gate", PrivateInstance)!.GetValue(worker)!;
+        var running = type.GetField("_running", PrivateInstance)!;
+        var workerSnapshot = type.GetField("_snapshot", PrivateInstance)!;
+        var hasFreshAnalysis = type.GetField("_hasFreshAnalysis", PrivateInstance)!;
+        var lastFrameTimestamp = type.GetField("_lastFrameTimestamp", PrivateInstance)!;
+        worker.Configure(true, SsbMode.Usb, 50, false, 5000, resultsDelaySeconds: 1);
+        worker.Submit(Frame(new byte[512], 0));
+        Require(SpinWait.SpinUntil(() =>
+        {
+            lock (gate) return !(bool)running.GetValue(worker)!;
+        }, TimeSpan.FromSeconds(5)), "worker did not process its startup frame");
+        lock (gate)
+        {
+            hasFreshAnalysis.SetValue(worker, true);
+            lastFrameTimestamp.SetValue(worker, Stopwatch.GetTimestamp());
+            workerSnapshot.SetValue(worker, new[]
+            {
+                new SsbDetection(14_200_000, SsbMode.Usb, 0.9, 20, 3000, DateTime.UtcNow, DateTime.UtcNow)
+            });
+        }
+
+        Require(!worker.TryGetCurrentSnapshot(out var early) && early.Count == 0
+            && worker.GetSnapshot().Count == 0,
+            "worker exposed detections before the configured startup delay elapsed");
+        Thread.Sleep(1100);
+        Require(worker.TryGetCurrentSnapshot(out var ready) && ready.Count == 1
+            && worker.GetSnapshot().Count == 1,
+            "worker did not expose detections after the startup delay elapsed");
+
+        worker.Configure(true, SsbMode.Usb, 50, false, 5000, resultsDelaySeconds: 2);
+        Require(!worker.TryGetCurrentSnapshot(out var reconfigured) && reconfigured.Count == 0,
+            "changing the startup delay exposed a stale snapshot");
+        worker.Submit(Frame(new byte[512], 1));
+        Require(!worker.TryGetCurrentSnapshot(out var restarted) && restarted.Count == 0,
+            "changing the startup delay did not restart the warm-up interval");
+    }
+
     internal static void Sequence(Func<int, FtxSpectrumFrame> frames)
     {
         using var worker = new SsbDetectionWorker();

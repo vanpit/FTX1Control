@@ -833,6 +833,126 @@ static void Assert(bool condition, string message)
     if (!condition) throw new InvalidOperationException(message);
 }
 
+if (args.Contains("--mode-confirmation-readback-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var type = typeof(MainViewModel);
+    var transportType = type.Assembly.GetType("FTX1Control.Services.IsolatedCatTransport")!;
+    foreach (var scenario in new[] { "main", "sub", "band", "wrong", "rejected", "timeout",
+        "ai", "cancel", "queued-cancel", "invalidated" })
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-mode-confirmation-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        var transport = Activator.CreateInstance(transportType, new object[] { true })!;
+        var model = (MainViewModel)type.GetMethod("CreateIsolatedComProbe", PrivateStatic)!
+            .Invoke(null, new[] { directory, transport })!;
+        var cat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+        var arbiter = (RadioCommandArbiter)type.GetField("_radioCommandArbiter", PrivateInstance)!.GetValue(model)!;
+        var inject = transportType.GetMethod("Inject", PrivateInstance)!;
+        var writes = transportType.GetMethod("GetWrites", PrivateInstance)!;
+        var setCount = 0;
+        var vfo = scenario == "sub" ? 1 : 0;
+        transportType.GetProperty("ResponseOverride", PrivateInstance)!.SetValue(transport,
+            (Func<string, string?>)(frame => frame == $"MD{vfo};"
+                ? scenario == "rejected" ? "?;" : $"MD{vfo}{(scenario == "wrong" ? '1' : '2')};"
+                : null));
+        if (scenario == "timeout")
+            transportType.GetProperty("SuppressedResponseFor", PrivateInstance)!.SetValue(transport, $"MD{vfo};");
+        try
+        {
+            type.GetMethod("ConnectIsolatedCatProbe", PrivateInstance)!.Invoke(model, null);
+            type.GetMethod("AttachIsolatedAutoInformationProbe", PrivateInstance)!.Invoke(model, null);
+            inject.Invoke(transport, new object[] { "RI00000000;FT0;ST0;FA014074000;FB007100000;MD01;MD11;" });
+            Dispatcher.UIThread.RunJobs();
+            arbiter.ArbitrationEnabled = true;
+            type.GetField("_isOmniRigServerEnabled", PrivateInstance)!.SetValue(model, true);
+            type.GetField("_setAndReadFrequencyAndMode", PrivateInstance)!.SetValue(model,
+                new Func<int, int, char, int>((_, frequency, _) =>
+                {
+                    Interlocked.Increment(ref setCount);
+                    if (scenario == "ai") inject.Invoke(transport, new object[] { "MD02;" });
+                    return frequency;
+                }));
+            type.GetField("_setAndReadFrequency", PrivateInstance)!.SetValue(model,
+                new Func<int, int, int>((_, frequency) => frequency));
+            type.GetField("_setBandSelectionMode", PrivateInstance)!.SetValue(model,
+                new Action<int, char>((_, _) => Interlocked.Increment(ref setCount)));
+            var originType = type.Assembly.GetType("FTX1Control.Services.RadioCommandOrigin")
+                ?? type.Assembly.GetType("FTX1Control.Models.RadioCommandOrigin")!;
+            var task = scenario == "band" ? model.SelectSdrBandAsync("20 m")
+                : (Task)type.GetMethod("SelectPinnedFrequency", PrivateInstance)!
+                    .Invoke(model, new object?[] { vfo, 14_200_000, '2', null, Enum.Parse(originType, "Gui") })!;
+            var watch = Stopwatch.StartNew();
+            while (setCount == 0 && watch.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(setCount == 1, $"Mode setup did not execute for {scenario}.");
+            if (scenario == "cancel")
+                type.GetMethod("DisconnectIsolatedCatProbe", PrivateInstance)!.Invoke(model, null);
+            else if (scenario == "queued-cancel")
+            {
+                var gate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+                var acquired = false;
+                var gateWait = Stopwatch.StartNew();
+                while (!(acquired = gate.Wait(0)) && gateWait.Elapsed < TimeSpan.FromSeconds(1))
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    Thread.Sleep(5);
+                }
+                Assert(acquired, "Could not hold the CAT queue before the mode readback.");
+                var deadline = Stopwatch.StartNew();
+                while (deadline.Elapsed < TimeSpan.FromMilliseconds(2300))
+                {
+                    Dispatcher.UIThread.RunJobs();
+                    Thread.Sleep(5);
+                }
+                type.GetMethod("DisconnectIsolatedCatProbe", PrivateInstance)!.Invoke(model, null);
+                gate.Release();
+            }
+            else if (scenario == "invalidated")
+                arbiter.ArbitrationEnabled = false;
+            watch.Restart();
+            while (!task.IsCompleted && watch.Elapsed < TimeSpan.FromSeconds(6))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(task.IsCompleted, $"Mode confirmation did not finish for {scenario}.");
+            var sent = (string[])writes.Invoke(transport, null)!;
+            var modeReads = sent.Where(frame => frame is "MD0;" or "MD1;").ToArray();
+            var shouldRead = scenario is "main" or "sub" or "band" or "wrong" or "rejected" or "timeout";
+            Assert(shouldRead ? modeReads.SequenceEqual(new[] { $"MD{vfo};" }) : modeReads.Length == 0,
+                $"Unexpected direct mode reads for {scenario}: {string.Join(",", modeReads)}.");
+            Assert(setCount == 1, $"Mode was set again for {scenario}.");
+            Assert(task.IsCompletedSuccessfully == (scenario is "main" or "sub" or "band" or "ai"),
+                $"Unexpected mode confirmation result for {scenario}: {task.Status}.");
+            if (scenario is "main" or "sub" or "band")
+            {
+                var tuningState = type.GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
+                var snapshot = tuningState.GetType().GetProperty("Snapshot", PrivateInstance)!.GetValue(tuningState)!;
+                var confirmed = snapshot.GetType().GetProperty(vfo == 0 ? "ConfirmedMainModeCode" : "ConfirmedSubModeCode")!
+                    .GetValue(snapshot);
+                Assert(confirmed is char mode && mode == '2',
+                    $"The direct mode read did not update the confirmed VFO{vfo} state.");
+            }
+            if (scenario is "wrong" or "rejected" or "timeout")
+                Assert(model.StatusMessage.Contains("modulacji", StringComparison.OrdinalIgnoreCase)
+                    && !model.StatusMessage.Contains("częstotliwości", StringComparison.OrdinalIgnoreCase),
+                    $"Incorrect user-facing mode error for {scenario}: {model.StatusMessage}");
+            if (task.IsFaulted) _ = task.Exception;
+        }
+        finally
+        {
+            model.Dispose();
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+    Console.WriteLine("Mode confirmation direct readback checks passed.");
+    return;
+}
+
 if (args.Contains("--band-selection-mode-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
@@ -1937,6 +2057,192 @@ if (args.Contains("--radio-readiness-only"))
         Directory.Delete(directory, recursive: true);
     }
     Console.WriteLine("Radio readiness checks passed.");
+    return;
+}
+
+if (args.Contains("--cat-initial-read-retry-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-initial-cat-retry-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(directory);
+    var type = typeof(MainViewModel);
+    var transportType = type.Assembly.GetType("FTX1Control.Services.IsolatedCatTransport")!;
+    var transport = Activator.CreateInstance(transportType, new object[] { true })!;
+    var model = (MainViewModel)type.GetMethod("CreateIsolatedComProbe", PrivateStatic)!
+        .Invoke(null, new[] { directory, transport })!;
+    var responseOverride = transportType.GetProperty("ResponseOverride", PrivateInstance)!;
+    var writes = transportType.GetMethod("GetWrites", PrivateInstance)!;
+    var funcQueries = 0;
+    var tuningSpeedQueries = 0;
+    var meterDetectorQueries = 0;
+    var powerQueries = 0;
+    var rejectNextFuncQuery = 1;
+    var rejectAllFuncQueries = 0;
+    var rejectMeterQueries = 1;
+    var rejectNextTuningSpeedQuery = 1;
+    var rejectNextPowerQuery = 1;
+    long firstRejectedReadAt = 0;
+    responseOverride.SetValue(transport, (Func<string, string?>)(frame =>
+    {
+        if (frame == "SF0;")
+        {
+            Interlocked.Increment(ref funcQueries);
+            if (Volatile.Read(ref rejectAllFuncQueries) == 1)
+            {
+                Interlocked.CompareExchange(ref firstRejectedReadAt, Stopwatch.GetTimestamp(), 0);
+                return "?;";
+            }
+            if (Interlocked.Exchange(ref rejectNextFuncQuery, 0) == 1)
+            {
+                Interlocked.CompareExchange(ref firstRejectedReadAt, Stopwatch.GetTimestamp(), 0);
+                return "?;";
+            }
+            return "SF01;";
+        }
+        if (frame == "FN;")
+        {
+            Interlocked.Increment(ref tuningSpeedQueries);
+            if (Interlocked.Exchange(ref rejectNextTuningSpeedQuery, 0) == 1)
+            {
+                Interlocked.CompareExchange(ref firstRejectedReadAt, Stopwatch.GetTimestamp(), 0);
+                return "?;";
+            }
+            return "FN0;";
+        }
+        if (frame == "EX030513;")
+        {
+            Interlocked.Increment(ref meterDetectorQueries);
+            if (Volatile.Read(ref rejectMeterQueries) == 1)
+            {
+                Interlocked.CompareExchange(ref firstRejectedReadAt, Stopwatch.GetTimestamp(), 0);
+                return "?;";
+            }
+            return "EX0305131;";
+        }
+        if (frame == "PC;")
+        {
+            Interlocked.Increment(ref powerQueries);
+            if (Interlocked.Exchange(ref rejectNextPowerQuery, 0) == 1)
+            {
+                Interlocked.CompareExchange(ref firstRejectedReadAt, Stopwatch.GetTimestamp(), 0);
+                return "?;";
+            }
+            return "PC2100;";
+        }
+        if (frame == "EX030704;") return "EX0307040;";
+        if (frame == "EX030701;") return "EX0307010;";
+        if (frame == "EX030702;") return "EX0307020;";
+        if (frame == "AC;") return "AC100;";
+        if (frame.StartsWith("EX0307", StringComparison.Ordinal)
+            && int.TryParse(frame.AsSpan(6, 2), out var item) && item is >= 5 and <= 11)
+            return frame[..^1] + "050;";
+        return null;
+    }));
+    model.AutoConnectRadio = false;
+    model.SelectedComPort = new ComPortOption("COM37", "Enhanced", false);
+    model.SelectedBaudRate = "115200";
+
+    void WaitUntil(Func<bool> condition, string message, int seconds = 12)
+    {
+        var timer = Stopwatch.StartNew();
+        while (!condition() && timer.Elapsed < TimeSpan.FromSeconds(seconds))
+        {
+            Dispatcher.UIThread.RunJobs();
+            Thread.Sleep(10);
+        }
+        Assert(condition(), message + $" Status={model.ConnectionStatus}; detail={model.StatusMessage}; "
+            + $"queries={string.Join(",", ((string[])writes.Invoke(transport, null)!).TakeLast(16))}");
+    }
+
+    void Pump(Task task, string message)
+    {
+        WaitUntil(() => task.IsCompleted, message);
+        task.GetAwaiter().GetResult();
+    }
+
+    try
+    {
+        var connect = type.GetMethod("ConnectAsync", PrivateInstance)!;
+        var disconnect = type.GetMethod("BeginDisconnectAsync", PrivateInstance)!;
+        Pump((Task)connect.Invoke(model, new object[] { false })!, "Initial CAT read retry connection failed.");
+        Assert(model.IsConnected && funcQueries == 1 && tuningSpeedQueries == 1 && meterDetectorQueries == 1
+            && powerQueries == 1,
+            "A rejected optional read blocked connection initialization or was not attempted once.");
+        Assert(!model.StatusMessage.Contains("SF0", StringComparison.OrdinalIgnoreCase)
+            && !model.StatusMessage.Contains("AVG/PEAK", StringComparison.OrdinalIgnoreCase)
+            && !model.StatusMessage.Contains("PC;", StringComparison.OrdinalIgnoreCase),
+            "The first rejected reads were reported as user-facing errors.");
+
+        var retryCheckDelay = TimeSpan.FromSeconds(4.8) - Stopwatch.GetElapsedTime(firstRejectedReadAt);
+        if (retryCheckDelay > TimeSpan.Zero)
+            Pump(Task.Delay(retryCheckDelay), "The initial retry delay did not elapse.");
+        Assert(funcQueries == 1 && tuningSpeedQueries == 1 && meterDetectorQueries == 1 && powerQueries == 1,
+            "An initial CAT read retry ran before its five-second delay.");
+
+        var inject = transportType.GetMethod("Inject", PrivateInstance)!;
+        inject.Invoke(transport, new object[] { "SF0D;" });
+        WaitUntil(() => model.SelectedFuncKnobOption == "RF POWER",
+            "A newer FUNC state was not applied from CAT Auto Information.", 2);
+        model.SelectedTuningSpeed = 2;
+
+        WaitUntil(() => meterDetectorQueries == 2 && powerQueries == 2
+            && model.RfPowerWatts == 100
+            && model.StatusMessage.Contains("AVG/PEAK", StringComparison.OrdinalIgnoreCase),
+            "Deferred read success/failure results were not applied.", 10);
+        Assert(funcQueries == 1 && model.SelectedFuncKnobOption == "RF POWER"
+            && tuningSpeedQueries == 1 && model.SelectedTuningSpeed == 2,
+            "A deferred retry overwrote newer CAT or user state.");
+        Assert(powerQueries == 2, "The existing SPA-1 retry mechanism duplicated a rejected-read retry.");
+
+        Pump((Task<bool>)disconnect.Invoke(model, new object[] { true })!, "Disconnect after deferred retry failed.");
+        model.SelectedComPort = new ComPortOption("COM37", "Enhanced", false);
+        Interlocked.Exchange(ref rejectNextFuncQuery, 1);
+        Pump((Task)connect.Invoke(model, new object[] { false })!, "Second CAT retry connection failed.");
+        Assert(funcQueries == 2 && model.IsConnected,
+            $"Second session did not schedule its rejected FUNC read. FUNC queries={funcQueries}; "
+            + $"connected={model.IsConnected}; status={model.StatusMessage}; "
+            + $"writes={string.Join(",", ((string[])writes.Invoke(transport, null)!).TakeLast(16))}");
+        Pump((Task<bool>)disconnect.Invoke(model, new object[] { true })!, "Disconnect did not cancel pending CAT retries.");
+        Pump(Task.Delay(5300), "Session cancellation wait did not complete.");
+        Assert(funcQueries == 2, "A pending CAT retry ran after its connection session was cancelled.");
+
+        model.SelectedComPort = new ComPortOption("COM37", "Enhanced", false);
+        Volatile.Write(ref rejectAllFuncQueries, 1);
+        Volatile.Write(ref rejectMeterQueries, 0);
+        Interlocked.Exchange(ref firstRejectedReadAt, 0);
+        Pump((Task)connect.Invoke(model, new object[] { false })!, "Third CAT retry connection failed.");
+        Assert(model.SelectedFuncKnobOption is null, "Rejected FUNC did not remain unknown after connection.");
+        var catAlertBeforeFuncRetry = (bool)type.GetField("_catErrorAlertActive", PrivateInstance)!.GetValue(model)!;
+        Assert(funcQueries == 3, "The repeated FUNC rejection was not isolated to its initial request.");
+        var funcRetryCheckDelay = TimeSpan.FromSeconds(4.8) - Stopwatch.GetElapsedTime(firstRejectedReadAt);
+        if (funcRetryCheckDelay > TimeSpan.Zero)
+            Pump(Task.Delay(funcRetryCheckDelay), "The FUNC retry delay did not elapse.");
+        Assert(funcQueries == 3, "The repeated FUNC rejection was retried before five seconds.");
+        WaitUntil(() => funcQueries == 4, "The single FUNC read retry was not attempted.", 10);
+        Assert(model.SelectedFuncKnobOption is null
+            && !model.StatusMessage.Contains("FUNC", StringComparison.OrdinalIgnoreCase)
+            && !model.StatusMessage.Contains("SF0", StringComparison.OrdinalIgnoreCase),
+            $"The rejected FUNC retry changed state or reported a user-facing error: {model.StatusMessage}");
+        var funcRejectionCat = (CatSerialConnection)type.GetField("_cat", PrivateInstance)!.GetValue(model)!;
+        var funcRejections = funcRejectionCat.Diagnostics.GetRecentEvents();
+        Assert(funcRejections.Count(item => item.Event == "query.response.rejected"
+                && item.ExpectedResponse == "SF0") >= 4,
+            "The repeated FUNC rejection was not retained in CAT diagnostics: "
+            + string.Join(" | ", funcRejections.Select(item => $"{item.Event}:{item.ExpectedResponse}:{item.Reason}")));
+        var catAlertActive = (bool)type.GetField("_catErrorAlertActive", PrivateInstance)!.GetValue(model)!;
+        Assert(catAlertActive == catAlertBeforeFuncRetry,
+            $"An allowed FUNC read rejection changed the CAT alert state: {model.StatusMessage}");
+        inject.Invoke(transport, new object[] { "SF0D;" });
+        WaitUntil(() => model.SelectedFuncKnobOption == "RF POWER",
+            "A later FUNC Auto Information update did not restore the state.", 2);
+    }
+    finally
+    {
+        model.Dispose();
+        Directory.Delete(directory, recursive: true);
+    }
+
+    Console.WriteLine("Deferred CAT initialization read retry checks passed.");
     return;
 }
 
@@ -5391,6 +5697,7 @@ if (args.Contains("--ssb-detections-only"))
         var detectorTabs = settings.FindControl<TabControl>("SsbDetectionSettingsTabs")!;
         var generalSettings = new GeneralSettingsView { DataContext = model };
         var alwaysOnTopCheckbox = generalSettings.FindControl<CheckBox>("AlwaysOnTopCheckBox")!;
+        var startupDelayInput = settings.FindControl<NumericUpDown>("SdrSsbDetectionStartupDelayInput")!;
         Assert(detectorTabs.Items.Count == 6,
             "The detection settings tabs are missing.");
         var listTab = detectorTabs.Items.IndexOf(settings.FindControl<TabItem>("SsbDetectionListTab"));
@@ -5400,8 +5707,13 @@ if (args.Contains("--ssb-detections-only"))
         Assert(checkbox.IsChecked == true && model.SsbDetectionOsdSortOrderIndex == 0
             && !model.SsbDetectionOsdLimitEnabled && model.SsbDetectionOsdMaximumItems == 10
             && model.SsbDetectionOsdBandPlanFilterIndex == 0
-            && hamCheckbox.IsChecked == true && alwaysOnTopCheckbox.IsChecked == true,
-            "The detection-list settings did not use their required defaults and bindings.");
+            && hamCheckbox.IsChecked == true && alwaysOnTopCheckbox.IsChecked == true
+            && generalSettings.FindControl<NumericUpDown>("SdrSsbDetectionStartupDelayInput") is null
+            && model.SsbDetectionStartupDelaySeconds == 4 && startupDelayInput.Value == 4,
+            "The SSB startup delay was not placed in SDR detection settings or did not use its default.");
+        model.SsbDetectionStartupDelaySeconds = 0;
+        Assert(startupDelayInput.Value == 0,
+            "The zero-second SSB startup delay did not update its bound control.");
         model.IsAlwaysOnTop = false;
         Assert(alwaysOnTopCheckbox.IsChecked == false,
             "The Always on top setting did not update its bound control immediately.");
@@ -5411,6 +5723,7 @@ if (args.Contains("--ssb-detections-only"))
         model.SsbDetectionOsdMaximumItems = 12;
         model.SsbDetectionOsdBandPlanFilterIndex = 2;
         model.SsbDetectionOsdHamBandsOnly = false;
+        model.SsbDetectionStartupDelaySeconds = 10;
         var reloadedStore = Activator.CreateInstance(tuningStoreType, BindingFlags.Instance
             | BindingFlags.Public | BindingFlags.NonPublic, null, new object[] { settingsPath }, null)!;
         var restored = CreateModelWithStores(null, reloadedStore);
@@ -5419,6 +5732,7 @@ if (args.Contains("--ssb-detections-only"))
             Assert(!restored.SsbDetectionListEnabled && restored.SsbDetectionOsdSortOrderIndex == 1
                 && restored.SsbDetectionOsdLimitEnabled && restored.SsbDetectionOsdMaximumItems == 12
                 && restored.SsbDetectionOsdBandPlanFilterIndex == 2
+                && restored.SsbDetectionStartupDelaySeconds == 10
                 && !restored.SsbDetectionOsdHamBandsOnly && !restored.IsAlwaysOnTop,
                 "The detection-list preferences were not persisted.");
             restored.IsAlwaysOnTop = true;
@@ -14151,6 +14465,22 @@ if (args.Contains("--ssb-narrowband-settings-only"))
         using var encoder = (IDisposable)Activator.CreateInstance(encoderType, new object[] { model })!;
         var worker = encoderType.GetField("_ssbDetector", PrivateInstance)!.GetValue(encoder)!;
         var recorder = encoderType.GetField("_ssbRecorder", PrivateInstance)!.GetValue(encoder)!;
+        var generalExpander = view.FindControl<Expander>("SsbGeneralSettingsExpander")!;
+        var startupDelayInput = view.FindControl<NumericUpDown>("SdrSsbDetectionStartupDelayInput")!;
+        var resultsDelaySeconds = worker.GetType().GetField("_resultsDelaySeconds", PrivateInstance)!;
+        Assert(model.SsbDetectionStartupDelaySeconds == 4 && startupDelayInput.Value == 4
+            && generalExpander.Content is StackPanel generalSection
+            && generalSection.Children.Any(child => ReferenceEquals(child, startupDelayInput.Parent))
+            && (int)resultsDelaySeconds.GetValue(worker)! == 4,
+            "The default SSB startup delay was misplaced or not applied to the live worker.");
+        model.SsbDetectionStartupDelaySeconds = 0;
+        Dispatcher.UIThread.RunJobs();
+        Assert(startupDelayInput.Value == 0 && (int)resultsDelaySeconds.GetValue(worker)! == 0,
+            "The zero SSB startup delay was not applied live.");
+        model.SsbDetectionStartupDelaySeconds = 10;
+        Dispatcher.UIThread.RunJobs();
+        Assert(startupDelayInput.Value == 10 && (int)resultsDelaySeconds.GetValue(worker)! == 10,
+            "The maximum SSB startup delay was not applied live.");
         var ranges = view.FindControl<CheckBox>("SsbLimitToIaruRegion1SsbRangesCheckBox")!;
         foreach (var enabled in new[] { true, false })
         {

@@ -41,7 +41,7 @@ internal sealed class EncoderOsdService : IDisposable
     private static readonly TimeSpan RfCoverageDebounce = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan SdrDataAlertTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan SdrReconfigurationPresentationGrace = TimeSpan.FromSeconds(2);
-    private const double SsbDetectionWindowWidth = 176;
+    private const double SsbDetectionWindowWidth = 220;
     private readonly MainViewModel _model;
     private readonly DispatcherTimer _idleTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer _smallIdleTimer = new() { Interval = TimeSpan.FromSeconds(2) };
@@ -1049,9 +1049,16 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrConnectFftFramesPerSecond)
             or nameof(MainViewModel.SdrDataTimeoutMilliseconds)
             or nameof(MainViewModel.SdrSsbDetectionEnabled)
+            or nameof(MainViewModel.SsbDetectionStartupDelaySeconds)
             or nameof(MainViewModel.SdrSsbAdjacentEmissionDetectionEnabled)
             or nameof(MainViewModel.SdrSsbContinuousNarrowbandRejection)
+            or nameof(MainViewModel.SdrSsbNarrowbandMinimumProminenceDb)
+            or nameof(MainViewModel.SdrSsbNarrowbandMinimumPresencePercent)
+            or nameof(MainViewModel.SdrSsbNarrowbandReleaseSeconds)
             or nameof(MainViewModel.SdrSsbStationaryEmissionRejection)
+            or nameof(MainViewModel.SdrSsbStationaryEmissionAlgorithmIndex)
+            or nameof(MainViewModel.SdrSsbStationaryEmissionMaximumSpreadDb)
+            or nameof(MainViewModel.SdrSsbStationaryEmissionMinimumDurationSeconds)
             or nameof(MainViewModel.SdrSsbLimitToIaruRegion1SsbRanges)
             or nameof(MainViewModel.SdrSsbDetectionSensitivity)
             or nameof(MainViewModel.SdrSsbExperimentalSensitivityEnabled)
@@ -1131,7 +1138,13 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbDetectionEnabled)
             or nameof(MainViewModel.SdrSsbAdjacentEmissionDetectionEnabled)
             or nameof(MainViewModel.SdrSsbContinuousNarrowbandRejection)
+            or nameof(MainViewModel.SdrSsbNarrowbandMinimumProminenceDb)
+            or nameof(MainViewModel.SdrSsbNarrowbandMinimumPresencePercent)
+            or nameof(MainViewModel.SdrSsbNarrowbandReleaseSeconds)
             or nameof(MainViewModel.SdrSsbStationaryEmissionRejection)
+            or nameof(MainViewModel.SdrSsbStationaryEmissionAlgorithmIndex)
+            or nameof(MainViewModel.SdrSsbStationaryEmissionMaximumSpreadDb)
+            or nameof(MainViewModel.SdrSsbStationaryEmissionMinimumDurationSeconds)
             or nameof(MainViewModel.SdrSsbLimitToIaruRegion1SsbRanges)
             or nameof(MainViewModel.SdrSsbDetectionSensitivity)
             or nameof(MainViewModel.SdrSsbExperimentalSensitivityEnabled)
@@ -1661,7 +1674,7 @@ internal sealed class EncoderOsdService : IDisposable
         };
         _ssbDetector.Configure(!SdrSuspended && _model.IsAnySdrEnabled && _model.SdrSsbDetectionEnabled,
             sideband, _model.SdrSsbDetectionSensitivity, _model.IsTransmitting,
-            _model.SdrDataTimeoutMilliseconds);
+            _model.SdrDataTimeoutMilliseconds, _model.SsbDetectionStartupDelaySeconds);
         _ssbDetector.ConfigureDetector(CreateSsbDetectorOptions(),
             _model.SdrSsbDiagnosticsEnabled);
         _window?.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
@@ -1685,7 +1698,13 @@ internal sealed class EncoderOsdService : IDisposable
             _model.SdrSsbLimitToIaruRegion1SsbRanges)
         {
             ContinuousNarrowbandRejection = _model.SdrSsbContinuousNarrowbandRejection,
+            ContinuousNarrowbandMinimumProminenceDb = _model.SdrSsbNarrowbandMinimumProminenceDb,
+            ContinuousNarrowbandMinimumPresencePercent = _model.SdrSsbNarrowbandMinimumPresencePercent,
+            ContinuousNarrowbandReleaseSeconds = _model.SdrSsbNarrowbandReleaseSeconds,
             StationaryEmissionRejection = _model.SdrSsbStationaryEmissionRejection,
+            StationaryEmissionAlgorithm = (SsbStationaryEmissionAlgorithm)_model.SdrSsbStationaryEmissionAlgorithmIndex,
+            StationaryEmissionMaximumSpreadDb = _model.SdrSsbStationaryEmissionMaximumSpreadDb,
+            StationaryEmissionMinimumDurationSeconds = _model.SdrSsbStationaryEmissionMinimumDurationSeconds,
             Temporal = new SsbTemporalOptions(
                 (SsbTemporalMode)_model.SdrSsbTemporalModeIndex,
                 _model.SdrSsbTemporalHistorySeconds,
@@ -2565,7 +2584,9 @@ internal sealed class EncoderOsdService : IDisposable
             frame.LowerEdgeHz, frame.UpperEdgeHz, viewportMinimumHz, viewportMaximumHz, activeMode,
             (SsbDetectionBandPlanFilter)_model.SsbDetectionOsdBandPlanFilterIndex,
             _model.SsbDetectionOsdLimitEnabled, _model.SsbDetectionOsdMaximumItems, sortOrder,
-            _model.SsbDetectionOsdHamBandsOnly);
+            _model.SsbDetectionOsdHamBandsOnly,
+            _model.SsbDetectionConfidenceFilterEnabled,
+            _model.SsbDetectionMinimumConfidencePercent);
         var currentFrequency = _model.TransmitVfo switch
         {
             0 => _model.MainFrequencyHz,
@@ -2791,7 +2812,9 @@ internal sealed class EncoderOsdService : IDisposable
             (SsbDetectionBandPlanFilter)_model.SsbDetectionOsdBandPlanFilterIndex,
             _model.SsbDetectionOsdLimitEnabled, _model.SsbDetectionOsdMaximumItems,
             (SsbDetectionOsdSortOrder)_model.SsbDetectionOsdSortOrderIndex,
-            _model.SsbDetectionOsdHamBandsOnly);
+            _model.SsbDetectionOsdHamBandsOnly,
+            _model.SsbDetectionConfidenceFilterEnabled,
+            _model.SsbDetectionMinimumConfidencePercent);
         var stillAvailable = currentSelection.Items.Any(item => item.FrequencyHz == frequencyHz);
         if (!stillAvailable || !_model.TryTuneSsbDetectionFrequency(frequencyHz, modeCode))
             return;

@@ -29,6 +29,7 @@ internal sealed partial class SsbDetectionsOsdWindow : Window
     private static readonly IBrush OutOfRangeInactiveBarBrush = new SolidColorBrush(Color.Parse("#344253"));
     private readonly Dictionary<(long FrequencyHz, SsbMode Mode), DetectionRow> _rows = new();
     private IReadOnlyList<(long FrequencyHz, SsbMode Mode)> _previousSignalOrder = [];
+    private IReadOnlyList<(long FrequencyHz, SsbMode Mode)> _previousConfidenceOrder = [];
     private SsbDetectionOsdSortOrder? _lastSortOrder;
     private SsbDetectionOsdSelection? _pendingSelection;
     private long? _pendingCurrentFrequencyHz;
@@ -112,10 +113,19 @@ internal sealed partial class SsbDetectionsOsdWindow : Window
         }
         var items = sortOrder == SsbDetectionOsdSortOrder.SignalStrength
             ? SsbDetectionOsdLogic.StabilizeSignalStrengthOrder(selection.Items, _previousSignalOrder)
-            : selection.Items;
-        _previousSignalOrder = sortOrder == SsbDetectionOsdSortOrder.SignalStrength
-            ? items.Select(item => (item.FrequencyHz, item.Mode)).ToArray()
-            : [];
+            : sortOrder == SsbDetectionOsdSortOrder.Confidence
+                ? SsbDetectionOsdLogic.StabilizeConfidenceOrder(selection.Items, _previousConfidenceOrder)
+                : selection.Items;
+        if (sortOrder == SsbDetectionOsdSortOrder.SignalStrength)
+        {
+            _previousSignalOrder = items.Select(item => (item.FrequencyHz, item.Mode)).ToArray();
+            _previousConfidenceOrder = [];
+        }
+        else if (sortOrder == SsbDetectionOsdSortOrder.Confidence)
+        {
+            _previousConfidenceOrder = items.Select(item => (item.FrequencyHz, item.Mode)).ToArray();
+            _previousSignalOrder = [];
+        }
         var emptyKey = (long.MinValue, SsbMode.Usb);
         if (items.Count > 0 && _rows.Remove(emptyKey, out var previousEmpty))
             RowsPanel.Children.Remove(previousEmpty.Button);
@@ -301,7 +311,8 @@ internal sealed partial class SsbDetectionsOsdWindow : Window
             {
                 frequency.Text = string.Format(CultureInfo.InvariantCulture, "{0}.{1:000} {2:000}",
                     item.FrequencyHz / 1_000_000, item.FrequencyHz % 1_000_000 / 1000,
-                    item.FrequencyHz % 1000);
+                    item.FrequencyHz % 1000)
+                    + $"  ({item.ConfidencePercent}%)";
                 frequency.Foreground = new SolidColorBrush(Color.Parse(
                     item.IsInWaterfallRange ? "#F5F8FC" : "#AAB5C0"));
                 for (var index = 0; index < bars.Length; index++)

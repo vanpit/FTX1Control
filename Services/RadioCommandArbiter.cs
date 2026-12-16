@@ -238,6 +238,15 @@ public class RadioCommandArbiter
         lock (_sync) return IsQueuedLocked(ticket, out reason);
     }
 
+    internal bool IsRunning(FrequencyReservation ticket)
+    {
+        lock (_sync)
+            return _arbitrationEnabled && ticket.Running && !ticket.Completed
+                && ticket.Client?.Lifetime.IsCancellationRequested != true
+                && ticket.Targets.All(target => _frequencies.TryGetValue(target.Resource, out var current)
+                    && ReferenceEquals(current, ticket));
+    }
+
     internal bool TryStart(FrequencyReservation ticket, out string reason)
     {
         lock (_sync)

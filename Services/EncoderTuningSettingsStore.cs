@@ -53,6 +53,8 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     int SsbDetectionOsdMaximumItems = 10,
     SsbDetectionBandPlanFilter SsbDetectionOsdBandPlanFilter = SsbDetectionBandPlanFilter.None,
     bool SsbDetectionOsdHamBandsOnly = true,
+    bool SsbDetectionConfidenceFilterEnabled = false,
+    int SsbDetectionMinimumConfidencePercent = 70,
     bool SsbAcquisitionShowOsd = false,
     string? SsbAcquisitionOutputFolder = null,
     bool SsbAcquisitionStartAutomatically = false,
@@ -81,6 +83,7 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
 {
     public bool BandSelectionOsdVisible { get; init; } = true;
     public Dictionary<string, int>? BandLastFrequencies { get; init; }
+    public int SsbDetectionStartupDelaySeconds { get; init; } = 4;
 }
 
 internal sealed class EncoderTuningSettingsStore
@@ -113,10 +116,12 @@ internal sealed class EncoderTuningSettingsStore
         && settings.RfPassbandHighlightIntensity % 5 == 0
         && settings.BandPanoramaWaterfallSpeed is >= 1 and <= 40
         && settings.TuningOverlayWaterfallSpeed is >= 1 and <= 40
+        && settings.SsbDetectionStartupDelaySeconds is >= 0 and <= 10
         && settings.TransmitOsdPostTxMilliseconds is >= 0 and <= 5000
         && settings.TransmitPeakHoldMilliseconds is >= 0 and <= 5000
         && Enum.IsDefined(settings.SsbDetectionOsdSortOrder)
         && settings.SsbDetectionOsdMaximumItems is >= 1 and <= 100
+        && settings.SsbDetectionMinimumConfidencePercent is >= 0 and <= 100
         && Enum.IsDefined(settings.SsbDetectionOsdBandPlanFilter)
         && settings.SsbAcquisitionMaximumSessionMinutes is 0 or 15 or 30 or 60 or 120
         && settings.SsbAcquisitionMaximumSessionGigabytes is 1 or 2 or 5 or 10 or 20 or 50
@@ -173,6 +178,10 @@ internal sealed class EncoderTuningSettingsStore
                 settings = settings with { SsbDetectionOsdBandPlanFilter = SsbDetectionBandPlanFilter.None };
             if (!document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.SsbDetectionOsdHamBandsOnly), out _))
                 settings = settings with { SsbDetectionOsdHamBandsOnly = true };
+            if (!document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.SsbDetectionConfidenceFilterEnabled), out _))
+                settings = settings with { SsbDetectionConfidenceFilterEnabled = false };
+            if (!document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.SsbDetectionMinimumConfidencePercent), out _))
+                settings = settings with { SsbDetectionMinimumConfidencePercent = 70 };
             if (!document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.SsbAcquisitionShowOsd), out _))
                 settings = settings with
                 {

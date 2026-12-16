@@ -346,6 +346,12 @@ When SSB detection is enabled, accepted detections in the panorama appear as
 orange, clickable frequency markers. Clicking a marker tunes the controlled VFO
 to the detection frequency without changing mode or rounding to the encoder step.
 Right-click remains available for SDRconnect RX2.
+**Settings → SDR integration → SSB detection and analysis → Classification →
+General settings** offers a configurable SSB result publication delay of
+0–10 seconds (4 seconds by default). Detection, filters and data acquisition
+continue immediately, while results remain unavailable to tuning, markers and
+the detection list during warm-up. The timer starts with the first FFT frame
+and restarts when analysis resumes.
 For SDRuno, the two waterfall speeds are independent in **Settings → OSD** (1–40 lines/s,
 defaults 20 for the panorama and 40 for tuning). Each line uses maximum
 aggregation of received FFT frames. The actual speed cannot exceed the SDR
@@ -563,17 +569,28 @@ criteria.
 and can be toggled live. It identifies locally prominent narrow peaks present in
 at least 90% of a roughly three-second FFT history, allows one-bin frequency
 jitter, and interpolates across their masks for both SSB analysis paths only.
+Settings expose minimum peak prominence (6 dB by default), required presence
+(90%) and mask hold time after disappearance (1 second).
 The history window extends to 3.25 seconds to tolerate irregular analysis timing;
 confirmation requires at least 10 samples spanning at least 2.75 seconds.
-Masks persist for up to one second after their last confirmation through dropouts
-or temporarily insufficient history, and reset on tuning or FFT geometry
-changes. This does not reject entire broadband continuous emissions.
+Masks reset on tuning or FFT geometry changes. This does not reject entire
+broadband continuous emissions.
 The filter requires FFT spacing no greater than 50 Hz; coarser data
 is left unchanged. Frequency, estimated width, presence and mask limits are
 shown in settings and diagnostic records. Width is limited by FFT resolution;
 strong stationary components of speech or closely spaced signals can be
 misidentified, and interpolation cannot reconstruct hidden speech. Raw FFT,
 waterfall, audio, FPGA output and recorded frames remain unchanged.
+
+**Constant-energy emission rejection (experimental)** is a separate, disabled-by-default
+option for basic detections; it does not filter additional time-frequency detections.
+The default min-max method preserves the existing behavior: at least 15 samples
+spanning 4 seconds are required, and energy spread across the detection band must
+be below 2 dB in the last 5 seconds. Settings also offer a P10–P90 percentile
+range and a robust scaled median absolute deviation (1.4826 × MAD), plus controls
+for maximum spread and minimum observation duration (defaults 2 dB and 4 seconds).
+Insufficient initial data does not block detections. Any method may still reject
+steady speech or an emission overlapping interference.
 
 **Experimental time-frequency analysis** is a separate, disabled-by-default
 mode with diagnostics-only and additional-detection options. It retains up to

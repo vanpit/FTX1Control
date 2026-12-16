@@ -305,6 +305,12 @@ Przy włączonej detekcji SSB zaakceptowane detekcje w panoramie są oznaczone
 pomarańczowymi, klikalnymi znacznikami częstotliwości. Kliknięcie przestraja
 sterowane VFO dokładnie na częstotliwość detekcji, bez zmiany trybu i zaokrąglania
 do kroku enkodera. Prawy przycisk pozostaje dostępny dla RX2 w SDRconnect.
+W **Ustawienia → Integracja z SDR → Detekcja i analiza emisji SSB → Klasyfikacja
+→ Ustawienia ogólne** można ustawić opóźnienie publikacji wyników detekcji SSB
+od 0 do 10 s (domyślnie 4 s). Detektor, filtry i akwizycja danych pracują od
+razu; w okresie przygotowania wyniki nie są udostępniane do strojenia, znaczników
+ani listy detekcji. Odliczanie rozpoczyna się od pierwszej ramki FFT i jest
+ponawiane po wznowieniu analizy.
 Dla SDRuno szybkości obu wodospadów można niezależnie ustawić w **Ustawienia → OSD**
 (1–40 linii/s, domyślnie 20 dla panoramy i 40 dla strojenia). Linia agreguje
 maksimum odebranych ramek FFT. Rzeczywista szybkość nie przekroczy częstotliwości
@@ -500,11 +506,12 @@ przecieku, NMS ani stabilizacji.
 wyłączona i działa bez restartu. Wyszukuje lokalnie wyraźne wąskie maksima
 obecne w co najmniej 90% około trzysekundowej historii FFT, dopuszcza zmianę
 położenia o jeden bin i interpoluje obszar maski wyłącznie na wejściu obu analiz
-SSB. Okno historii obejmuje do 3,25 s, aby tolerować nieregularne odstępy analiz;
+SSB. W ustawieniach można regulować minimalną wyrazistość piku (domyślnie 6 dB),
+wymaganą obecność (90%) i czas podtrzymania maski po zaniku (1 s). Okno historii
+obejmuje do 3,25 s, aby tolerować nieregularne odstępy analiz;
 potwierdzenie wymaga co najmniej 10 próbek obejmujących co najmniej 2,75 s.
-Maska utrzymuje się do sekundy od ostatniego potwierdzenia przy zaniku lub
-chwilowo niewystarczającej historii i jest zerowana po przestrojeniu
-lub zmianie geometrii FFT. Filtr nie usuwa całych ciągłych emisji szerokopasmowych.
+Maska jest zerowana po przestrojeniu lub zmianie geometrii FFT. Filtr nie usuwa
+całych ciągłych emisji szerokopasmowych.
 Przy odstępie binów powyżej 50 Hz filtr nie działa.
 Częstotliwość, szacowana szerokość, obecność i granice maski są widoczne w
 ustawieniach i diagnostyce. Dokładność szerokości ogranicza rozdzielczość FFT;
@@ -515,9 +522,12 @@ wodospad, audio, dane FPGA i zapisywane klatki pozostają bez zmian.
 Osobna, domyślnie wyłączona eksperymentalna opcja odrzuca podstawowe detekcje
 o prawie stałej energii: po zebraniu co najmniej 15 próbek obejmujących 4 s
 zakres energii w paśmie detekcji musi być mniejszy niż 2 dB w ostatnich 5 s.
-Początkowo brak wystarczających danych nie blokuje detekcji. Opcja może odrzucić
-jednostajną mowę lub emisję nakładającą się na zakłócenie i nie filtruje
-dodatkowych detekcji analizy czasowej.
+Domyślny algorytm min–maks zachowuje dotychczasowe kryterium; można też wybrać
+zakres percentylowy P10–P90 albo odporne odchylenie medianowe (1,4826 × MAD).
+Próg rozrzutu i minimalny czas obserwacji są regulowane, odpowiednio domyślnie
+2 dB i 4 s. Początkowo brak wystarczających danych nie blokuje detekcji. Opcja
+może odrzucić jednostajną mowę lub emisję nakładającą się na zakłócenie i nie
+filtruje dodatkowych detekcji analizy czasowej.
 
 **Eksperymentalna analiza czasowo-częstotliwościowa** jest osobnym,
 domyślnie wyłączonym trybem z opcjami samej diagnostyki lub dodatkowych

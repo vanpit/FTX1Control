@@ -31,6 +31,7 @@ internal sealed class SsbDetectionWorker : IDisposable
     private readonly SsbFrameIdentityTracker _identityTracker = new();
     private readonly SsbSignalDetector _detector = new();
     private readonly SsbTemporalAnalyzer _temporalAnalyzer = new();
+    private readonly SsbConfidenceEstimator _confidenceEstimator = new();
     private const int TemporalQueueCapacity = 128;
     private readonly Queue<(FtxSpectrumFrame Frame, DateTime ReceivedUtc, SsbFrameIdentity Identity)> _temporalQueue = new();
     private FtxSpectrumFrame? _pending;
@@ -51,6 +52,8 @@ internal sealed class SsbDetectionWorker : IDisposable
     private bool _faulted;
     private int _sensitivity = 50;
     private int _timeoutMilliseconds = 2000;
+    private int _resultsDelaySeconds;
+    private long _resultsDelayStartedTimestamp;
     private long _lastFrameTimestamp;
     private long _generation;
     private long _workerGeneration = -1;
@@ -81,22 +84,37 @@ internal sealed class SsbDetectionWorker : IDisposable
     internal event Action<SsbDetectionAnalysisSnapshot>? AnalysisCompleted;
 
     public void Configure(bool enabled, SsbMode? mode, int sensitivity, bool transmitting,
-        int timeoutMilliseconds)
+        int timeoutMilliseconds, int resultsDelaySeconds = 0)
     {
+        if (resultsDelaySeconds is < 0 or > 10)
+            throw new ArgumentOutOfRangeException(nameof(resultsDelaySeconds));
         lock (_gate)
         {
             if (_disposed || (_enabled == enabled && _mode == mode
                 && _sensitivity == sensitivity && _transmitting == transmitting
-                && _timeoutMilliseconds == timeoutMilliseconds))
+                && _timeoutMilliseconds == timeoutMilliseconds
+                && _resultsDelaySeconds == resultsDelaySeconds))
                 return;
             var detectorConfigurationChanged = _enabled != enabled || _mode != mode;
             var transmitChanged = _transmitting != transmitting;
+            var resultsDelayChanged = _resultsDelaySeconds != resultsDelaySeconds;
             _enabled = enabled;
             _mode = mode;
             _sensitivity = sensitivity;
             _transmitting = transmitting;
             _timeoutMilliseconds = timeoutMilliseconds;
+            _resultsDelaySeconds = resultsDelaySeconds;
             _settingsRevision++;
+            if (detectorConfigurationChanged || resultsDelayChanged)
+            {
+                _resultsDelayStartedTimestamp = 0;
+                if (resultsDelayChanged && !detectorConfigurationChanged)
+                {
+                    _snapshot = [];
+                    _profile = null;
+                    _hasFreshAnalysis = false;
+                }
+            }
             if (transmitChanged)
             {
                 _temporalGeneration++;
@@ -105,6 +123,8 @@ internal sealed class SsbDetectionWorker : IDisposable
                 _hasFreshAnalysis = false;
                 _profile = null;
                 _temporalStatistics = null;
+                if (!_transmitting)
+                    _resultsDelayStartedTimestamp = 0;
             }
 
             if (detectorConfigurationChanged)
@@ -201,6 +221,7 @@ internal sealed class SsbDetectionWorker : IDisposable
                 _profile = null;
                 _temporalStatistics = null;
                 _hasFreshAnalysis = false;
+                _resultsDelayStartedTimestamp = now;
             }
             else if (frame.CenterFrequencyHz != 0 && _centerFrequencyHz != 0
                 && _centerFrequencyHz != frame.CenterFrequencyHz)
@@ -212,7 +233,10 @@ internal sealed class SsbDetectionWorker : IDisposable
                 _profile = null;
                 _temporalStatistics = null;
                 _hasFreshAnalysis = false;
+                _resultsDelayStartedTimestamp = now;
             }
+            if (_resultsDelayStartedTimestamp == 0)
+                _resultsDelayStartedTimestamp = now;
             if (frame.CenterFrequencyHz != 0)
                 _centerFrequencyHz = frame.CenterFrequencyHz;
             _lastFrameTimestamp = now;
@@ -238,6 +262,7 @@ internal sealed class SsbDetectionWorker : IDisposable
     {
         lock (_gate)
             return !_transmitting && _hasFreshAnalysis && _diagnostics && _lastFrameTimestamp != 0
+                && ResultsDelayElapsed()
                 && Stopwatch.GetElapsedTime(_lastFrameTimestamp).TotalMilliseconds <= _timeoutMilliseconds
                 ? _profile : null;
     }
@@ -258,6 +283,7 @@ internal sealed class SsbDetectionWorker : IDisposable
     {
         lock (_gate)
             return !_transmitting && _hasFreshAnalysis && _lastFrameTimestamp != 0
+                && ResultsDelayElapsed()
                 && Stopwatch.GetElapsedTime(_lastFrameTimestamp).TotalMilliseconds <= _timeoutMilliseconds
                 ? _snapshot : Array.Empty<SsbDetection>();
     }
@@ -267,11 +293,17 @@ internal sealed class SsbDetectionWorker : IDisposable
         lock (_gate)
         {
             var current = !_transmitting && _enabled && _hasFreshAnalysis && _lastFrameTimestamp != 0
+                && ResultsDelayElapsed()
                 && Stopwatch.GetElapsedTime(_lastFrameTimestamp).TotalMilliseconds <= _timeoutMilliseconds;
             snapshot = current ? _snapshot : Array.Empty<SsbDetection>();
             return current;
         }
     }
+
+    private bool ResultsDelayElapsed() =>
+        _resultsDelaySeconds == 0
+        || _resultsDelayStartedTimestamp != 0
+            && Stopwatch.GetElapsedTime(_resultsDelayStartedTimestamp).TotalSeconds >= _resultsDelaySeconds;
 
     public long? FindNext(long frequencyHz, bool seekRight, char? mode)
     {
@@ -544,7 +576,8 @@ internal sealed class SsbDetectionWorker : IDisposable
             }
             else
             {
-                _snapshot = snapshot;
+                _snapshot = Array.AsReadOnly(_confidenceEstimator.Update(
+                    snapshot, stats, profile, receivedUtc).ToArray());
                 _profile = profile;
                 _temporalStatistics = stats;
                 _appliedSettingsRevision = settingsRevision;

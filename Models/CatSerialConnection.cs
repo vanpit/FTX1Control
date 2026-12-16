@@ -26,6 +26,15 @@ public sealed class CatSettingUnavailableException : Exception
     public string Command { get; }
 }
 
+internal sealed class CatCommandRejectedException : IOException
+{
+    public CatCommandRejectedException(string command)
+        : base($"Radio odrzuciło polecenie CAT {command}") =>
+        Command = command;
+
+    public string Command { get; }
+}
+
 public readonly record struct CatCommunicationSnapshot(
     DateTimeOffset LastValidMessageUtc,
     DateTimeOffset LastValidQueryResponseUtc,
@@ -91,6 +100,7 @@ public sealed class CatSerialConnection : IDisposable
         public required string Command { get; init; }
         public required string ExpectedPrefix { get; init; }
         public bool AllowRejected { get; init; }
+        public bool ClassifyRejected { get; init; }
         public Func<string, bool>? DispatchResponse { get; init; }
         public string? Response { get; set; }
         public Exception? Error { get; set; }
@@ -423,6 +433,15 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
+    internal char ReadVfoMode(int vfo)
+    {
+        if (vfo is not (0 or 1))
+            throw new ArgumentOutOfRangeException(nameof(vfo));
+
+        lock (_sync)
+            return ReadVfoMode($"MD{vfo}", dispatchResponse: true);
+    }
+
     public (bool Main, bool Sub) ReadVfoMemoryModes()
     {
         lock (_sync)
@@ -467,11 +486,14 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
-    public (int Watts, Dictionary<int, int> Limits, string? Warning) ReadRfPowerSettings()
+    public (int Watts, Dictionary<int, int> Limits, string? Warning) ReadRfPowerSettings() =>
+        ReadRfPowerSettings(classifyRejected: false);
+
+    internal (int Watts, Dictionary<int, int> Limits, string? Warning) ReadRfPowerSettings(bool classifyRejected)
     {
         lock (_sync)
         {
-            var response = Query("PC;");
+            var response = Query("PC;", classifyRejected: classifyRejected);
             if (!TryParseRfPower(response, out var watts))
             {
                 throw new InvalidDataException($"Nieobsługiwana odpowiedź CAT mocy SPA-1: {response};");
@@ -484,13 +506,17 @@ public sealed class CatSerialConnection : IDisposable
                 var command = $"EX0307{item:D2}";
                 try
                 {
-                    response = Query($"{command};");
+                    response = Query($"{command};", classifyRejected: classifyRejected);
                     if (!TryParseRfPowerLimit(response, out var responseItem, out var limit) || responseItem != item)
                     {
                         throw new InvalidDataException($"Nieoczekiwana odpowiedź: {response};");
                     }
 
                     limits.Add(item, limit);
+                }
+                catch (CatCommandRejectedException)
+                {
+                    throw;
                 }
                 catch (InvalidDataException exception)
                 {
@@ -737,11 +763,14 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
-    public int ReadMicrophoneGain()
+    public int ReadMicrophoneGain() => ReadMicrophoneGain(classifyRejected: false);
+
+    internal int ReadMicrophoneGain(bool classifyRejected)
     {
         lock (_sync)
         {
-            var response = Query("MG;", dispatchResponse: message => TryParseMicrophoneGain(message, out _));
+            var response = Query("MG;", dispatchResponse: message => TryParseMicrophoneGain(message, out _),
+                classifyRejected: classifyRejected);
             if (!TryParseMicrophoneGain(response, out var level))
                 throw new InvalidDataException($"Nieoczekiwana odpowiedź CAT wzmocnienia mikrofonu: {response};");
             return level;
@@ -873,11 +902,13 @@ public sealed class CatSerialConnection : IDisposable
 
     public void SetNoiseBlankerLevel(int level) => SetNoiseControlLevel("NL", level);
 
-    public int? ReadFuncKnobFunction()
+    public int? ReadFuncKnobFunction() => ReadFuncKnobFunction(classifyRejected: false);
+
+    internal int? ReadFuncKnobFunction(bool classifyRejected)
     {
         lock (_sync)
         {
-            var response = Query("SF0;", allowRejected: true);
+            var response = Query("SF0;", allowRejected: !classifyRejected, classifyRejected: classifyRejected);
             if (response == "?")
             {
                 return null;
@@ -935,11 +966,13 @@ public sealed class CatSerialConnection : IDisposable
         return false;
     }
 
-    public int ReadTuningSpeed()
+    public int ReadTuningSpeed() => ReadTuningSpeed(classifyRejected: false);
+
+    internal int ReadTuningSpeed(bool classifyRejected)
     {
         lock (_sync)
         {
-            var response = Query("FN;");
+            var response = Query("FN;", classifyRejected: classifyRejected);
             if (!TryParseTuningSpeed(response, out var speedCode))
             {
                 throw new InvalidDataException($"Nieoczekiwana odpowiedź CAT szybkości strojenia: {response};");
@@ -1119,37 +1152,40 @@ public sealed class CatSerialConnection : IDisposable
         return true;
     }
 
-    public ReceiverFilterCatState ReadReceiverFilterState(int vfo)
+    public ReceiverFilterCatState ReadReceiverFilterState(int vfo) =>
+        ReadReceiverFilterState(vfo, classifyRejected: false);
+
+    internal ReceiverFilterCatState ReadReceiverFilterState(int vfo, bool classifyRejected)
     {
         if (vfo is not (0 or 1))
             throw new ArgumentOutOfRangeException(nameof(vfo));
 
         lock (_sync)
         {
-            var widthResponse = Query($"SH{vfo};");
+            var widthResponse = Query($"SH{vfo};", classifyRejected: classifyRejected);
             if (!TryParseWidth(widthResponse, vfo, out var widthCode))
                 throw new InvalidDataException($"Unexpected CAT WIDTH response: {widthResponse};");
 
-            var shiftResponse = Query($"IS{vfo};");
+            var shiftResponse = Query($"IS{vfo};", classifyRejected: classifyRejected);
             if (!TryParseIfShift(shiftResponse, vfo, out var shiftHz))
                 throw new InvalidDataException($"Unexpected CAT IF SHIFT response: {shiftResponse};");
 
-            var notchResponse = Query($"BP{vfo}0;");
+            var notchResponse = Query($"BP{vfo}0;", classifyRejected: classifyRejected);
             if (!TryParseManualNotch(notchResponse, vfo, out var notchEnabled, out var notchHz))
                 throw new InvalidDataException($"Unexpected CAT NOTCH response: {notchResponse};");
 
             if (notchEnabled)
             {
-                notchResponse = Query($"BP{vfo}1;");
+                notchResponse = Query($"BP{vfo}1;", classifyRejected: classifyRejected);
                 TryParseManualNotchFrequency(notchResponse, vfo, out notchHz);
             }
 
-            var contourResponse = Query($"CO{vfo}0;");
+            var contourResponse = Query($"CO{vfo}0;", classifyRejected: classifyRejected);
             if (!TryParseContour(contourResponse, vfo, out var contourEnabled, out var contourHz))
                 throw new InvalidDataException($"Unexpected CAT CONTOUR response: {contourResponse};");
             if (contourEnabled)
             {
-                contourResponse = Query($"CO{vfo}1;");
+                contourResponse = Query($"CO{vfo}1;", classifyRejected: classifyRejected);
                 TryParseContourFrequency(contourResponse, vfo, out contourHz);
             }
 
@@ -1419,11 +1455,13 @@ public sealed class CatSerialConnection : IDisposable
         return true;
     }
 
-    public bool ReadPeakMeterDetector()
+    public bool ReadPeakMeterDetector() => ReadPeakMeterDetector(classifyRejected: false);
+
+    internal bool ReadPeakMeterDetector(bool classifyRejected)
     {
         lock (_sync)
         {
-            var response = Query("EX030513;");
+            var response = Query("EX030513;", classifyRejected: classifyRejected);
             if (!TryParseMeterDetector(response, out var isPeak))
             {
                 throw new InvalidDataException($"Unexpected CAT meter detector response: {response};");
@@ -1725,9 +1763,11 @@ public sealed class CatSerialConnection : IDisposable
         return frequency;
     }
 
-    private char ReadVfoMode(string command)
+    private char ReadVfoMode(string command, bool dispatchResponse = false)
     {
-        var response = Query($"{command};");
+        var response = Query($"{command};", dispatchResponse: dispatchResponse
+            ? message => RadioCatParser.TryParseVfoMode(message, out _, out _)
+            : null);
         if (response.Length != 4 || !response.StartsWith(command, StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException($"Unexpected CAT {command} mode response: {response};");
@@ -1836,7 +1876,7 @@ public sealed class CatSerialConnection : IDisposable
     }
 
     private string Query(string command, bool allowRejected = false, Func<string, bool>? dispatchResponse = null,
-        bool isResynchronizationQuery = false, bool timeoutMeansUnavailable = false)
+        bool isResynchronizationQuery = false, bool timeoutMeansUnavailable = false, bool classifyRejected = false)
     {
         lock (_sync)
         {
@@ -1856,6 +1896,7 @@ public sealed class CatSerialConnection : IDisposable
                 Command = command,
                 ExpectedPrefix = command.TrimEnd(';'),
                 AllowRejected = allowRejected,
+                ClassifyRejected = classifyRejected,
                 DispatchResponse = dispatchResponse
             };
             _activeQuery = pending;
@@ -2039,16 +2080,15 @@ public sealed class CatSerialConnection : IDisposable
                     direction: "RX", sentUtc: pending.SentUtc, responseUtc: responseUtc,
                     responseWaitMilliseconds: responseWaitMilliseconds,
                     durationMilliseconds: responseWaitMilliseconds, matchResult: "rejected",
-                    reason: "Radio returned the CAT rejection marker.", critical: true,
+                    reason: "Radio returned the CAT rejection marker.",
+                    critical: !(pending.ClassifyRejected && pending.Command == "SF0;"),
                     source: "radio", inheritOperationContext: false);
                 if (pending.AllowRejected)
-                {
                     pending.Response = message;
-                }
+                else if (pending.ClassifyRejected)
+                    pending.Error = new CatCommandRejectedException(pending.Command);
                 else
-                {
                     pending.Error = new InvalidDataException($"Radio odrzuciło polecenie CAT {pending.Command}");
-                }
                 _activeQuery = null;
                 return;
             }

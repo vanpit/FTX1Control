@@ -62,7 +62,13 @@ internal sealed record SdrSpectrumSettings(
     public SsbDiagnosticView SsbDiagnosticView { get; init; } = SsbDiagnosticView.MatchScore;
     public bool SsbAdjacentEmissionDetectionEnabled { get; init; }
     public bool SsbContinuousNarrowbandRejection { get; init; }
+    public double SsbContinuousNarrowbandMinimumProminenceDb { get; init; } = 6;
+    public double SsbContinuousNarrowbandMinimumPresencePercent { get; init; } = 90;
+    public double SsbContinuousNarrowbandReleaseSeconds { get; init; } = 1;
     public bool SsbStationaryEmissionRejection { get; init; }
+    public SsbStationaryEmissionAlgorithm SsbStationaryEmissionAlgorithm { get; init; }
+    public double SsbStationaryEmissionMaximumSpreadDb { get; init; } = 2;
+    public double SsbStationaryEmissionMinimumDurationSeconds { get; init; } = 4;
     public bool SsbExperimentalSensitivityEnabled { get; init; }
     public double SsbLevelExponent { get; init; } = 1;
     public double SsbMinimumMatchScore { get; init; } = 0.18;
@@ -136,6 +142,7 @@ internal sealed class SdrSpectrumSettingsStore
         && settings.SsbDetectionSensitivity is >= 0 and <= 100
         && Enum.IsDefined(settings.SsbAggregation)
         && Enum.IsDefined(settings.SsbDiagnosticView)
+        && Enum.IsDefined(settings.SsbStationaryEmissionAlgorithm)
         && settings.SsbDiagnosticLayers is not null
         && double.IsFinite(settings.SsbHistorySeconds) && settings.SsbHistorySeconds is >= 0.5 and <= 5
         && double.IsFinite(settings.SsbHoldSeconds) && settings.SsbHoldSeconds is >= 1 and <= 15
@@ -154,6 +161,25 @@ internal sealed class SdrSpectrumSettingsStore
         && Math.Abs(settings.SsbLevelExponent * 20 - Math.Round(settings.SsbLevelExponent * 20)) <= 1e-8
         && double.IsFinite(settings.SsbMinimumMatchScore) && settings.SsbMinimumMatchScore is >= 0.05 and <= 0.22
         && Math.Abs(settings.SsbMinimumMatchScore * 100 - Math.Round(settings.SsbMinimumMatchScore * 100)) <= 1e-8
+        && double.IsFinite(settings.SsbContinuousNarrowbandMinimumProminenceDb)
+        && settings.SsbContinuousNarrowbandMinimumProminenceDb is >= 1 and <= 12
+        && Math.Abs(settings.SsbContinuousNarrowbandMinimumProminenceDb * 2
+            - Math.Round(settings.SsbContinuousNarrowbandMinimumProminenceDb * 2)) <= 1e-8
+        && double.IsFinite(settings.SsbContinuousNarrowbandMinimumPresencePercent)
+        && settings.SsbContinuousNarrowbandMinimumPresencePercent is >= 50 and <= 100
+        && settings.SsbContinuousNarrowbandMinimumPresencePercent % 5 == 0
+        && double.IsFinite(settings.SsbContinuousNarrowbandReleaseSeconds)
+        && settings.SsbContinuousNarrowbandReleaseSeconds is >= 0 and <= 5
+        && Math.Abs(settings.SsbContinuousNarrowbandReleaseSeconds * 4
+            - Math.Round(settings.SsbContinuousNarrowbandReleaseSeconds * 4)) <= 1e-8
+        && double.IsFinite(settings.SsbStationaryEmissionMaximumSpreadDb)
+        && settings.SsbStationaryEmissionMaximumSpreadDb is >= 0.5 and <= 6
+        && Math.Abs(settings.SsbStationaryEmissionMaximumSpreadDb * 2
+            - Math.Round(settings.SsbStationaryEmissionMaximumSpreadDb * 2)) <= 1e-8
+        && double.IsFinite(settings.SsbStationaryEmissionMinimumDurationSeconds)
+        && settings.SsbStationaryEmissionMinimumDurationSeconds is >= 2 and <= 5
+        && Math.Abs(settings.SsbStationaryEmissionMinimumDurationSeconds * 2
+            - Math.Round(settings.SsbStationaryEmissionMinimumDurationSeconds * 2)) <= 1e-8
         && SsbSignalDetector.IsValidTemporalOptions(settings.SsbTemporal);
 }
 

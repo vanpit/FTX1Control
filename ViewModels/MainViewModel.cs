@@ -243,6 +243,9 @@ public partial class MainViewModel : ViewModelBase
     private int _tuningOsdDurationSeconds = 10;
 
     [ObservableProperty]
+    private int _ssbDetectionStartupDelaySeconds = 4;
+
+    [ObservableProperty]
     private int _rfPassbandHighlightIntensity = 15;
 
     [ObservableProperty]
@@ -549,6 +552,12 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private bool _ssbDetectionOsdHamBandsOnly = true;
 
+    [ObservableProperty]
+    private bool _ssbDetectionConfidenceFilterEnabled;
+
+    [ObservableProperty]
+    private int _ssbDetectionMinimumConfidencePercent = 70;
+
     [ObservableProperty] private bool _ssbAcquisitionShowOsd;
     [ObservableProperty] private string? _ssbAcquisitionOutputFolder;
     [ObservableProperty] private bool _ssbAcquisitionStartAutomatically;
@@ -589,7 +598,25 @@ public partial class MainViewModel : ViewModelBase
     private bool _sdrSsbContinuousNarrowbandRejection;
 
     [ObservableProperty]
+    private double _sdrSsbNarrowbandMinimumProminenceDb = 6;
+
+    [ObservableProperty]
+    private double _sdrSsbNarrowbandMinimumPresencePercent = 90;
+
+    [ObservableProperty]
+    private double _sdrSsbNarrowbandReleaseSeconds = 1;
+
+    [ObservableProperty]
     private bool _sdrSsbStationaryEmissionRejection;
+
+    [ObservableProperty]
+    private int _sdrSsbStationaryEmissionAlgorithmIndex;
+
+    [ObservableProperty]
+    private double _sdrSsbStationaryEmissionMaximumSpreadDb = 2;
+
+    [ObservableProperty]
+    private double _sdrSsbStationaryEmissionMinimumDurationSeconds = 4;
 
     [ObservableProperty]
     private bool _sdrSsbLimitToIaruRegion1SsbRanges;
@@ -2293,6 +2320,8 @@ public partial class MainViewModel : ViewModelBase
             _ssbDetectionOsdMaximumItems = _encoderTuningSettings.SsbDetectionOsdMaximumItems;
             _ssbDetectionOsdBandPlanFilterIndex = (int)_encoderTuningSettings.SsbDetectionOsdBandPlanFilter;
             _ssbDetectionOsdHamBandsOnly = _encoderTuningSettings.SsbDetectionOsdHamBandsOnly;
+            _ssbDetectionConfidenceFilterEnabled = _encoderTuningSettings.SsbDetectionConfidenceFilterEnabled;
+            _ssbDetectionMinimumConfidencePercent = _encoderTuningSettings.SsbDetectionMinimumConfidencePercent;
             _ssbAcquisitionShowOsd = _encoderTuningSettings.SsbAcquisitionShowOsd;
             _ssbAcquisitionOutputFolder = _encoderTuningSettings.SsbAcquisitionOutputFolder;
             _ssbAcquisitionStartAutomatically = _encoderTuningSettings.SsbAcquisitionStartAutomatically;
@@ -2360,7 +2389,13 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbDetectionEnabled = _sdrSpectrumSettings.SsbDetectionEnabled;
             _sdrSsbAdjacentEmissionDetectionEnabled = _sdrSpectrumSettings.SsbAdjacentEmissionDetectionEnabled;
             _sdrSsbContinuousNarrowbandRejection = _sdrSpectrumSettings.SsbContinuousNarrowbandRejection;
+            _sdrSsbNarrowbandMinimumProminenceDb = _sdrSpectrumSettings.SsbContinuousNarrowbandMinimumProminenceDb;
+            _sdrSsbNarrowbandMinimumPresencePercent = _sdrSpectrumSettings.SsbContinuousNarrowbandMinimumPresencePercent;
+            _sdrSsbNarrowbandReleaseSeconds = _sdrSpectrumSettings.SsbContinuousNarrowbandReleaseSeconds;
             _sdrSsbStationaryEmissionRejection = _sdrSpectrumSettings.SsbStationaryEmissionRejection;
+            _sdrSsbStationaryEmissionAlgorithmIndex = (int)_sdrSpectrumSettings.SsbStationaryEmissionAlgorithm;
+            _sdrSsbStationaryEmissionMaximumSpreadDb = _sdrSpectrumSettings.SsbStationaryEmissionMaximumSpreadDb;
+            _sdrSsbStationaryEmissionMinimumDurationSeconds = _sdrSpectrumSettings.SsbStationaryEmissionMinimumDurationSeconds;
             _sdrSsbLimitToIaruRegion1SsbRanges = _sdrSpectrumSettings.SsbLimitToIaruRegion1SsbRanges;
             _sdrSsbExperimentalSensitivityEnabled = _sdrSpectrumSettings.SsbExperimentalSensitivityEnabled;
             _sdrSsbLevelExponent = _sdrSpectrumSettings.SsbLevelExponent;
@@ -2403,6 +2438,7 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbMinimumSeparationHz = _sdrSpectrumSettings.SsbMinimumSeparationHz;
             _sdrSsbDiagnosticViewIndex = (int)_sdrSpectrumSettings.SsbDiagnosticView;
             _tuningOsdDurationSeconds = _encoderTuningSettings.TuningOsdDurationSeconds;
+            _ssbDetectionStartupDelaySeconds = _encoderTuningSettings.SsbDetectionStartupDelaySeconds;
             _rfPassbandHighlightIntensity = _encoderTuningSettings.RfPassbandHighlightIntensity;
             _bandPanoramaWaterfallSpeed = _encoderTuningSettings.BandPanoramaWaterfallSpeed;
             _tuningOverlayWaterfallSpeed = _encoderTuningSettings.TuningOverlayWaterfallSpeed;
@@ -2810,7 +2846,7 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnSsbDetectionOsdSortOrderIndexChanged(int value)
     {
-        if (value is < 0 or > 1)
+        if (value is < 0 or > 2)
         {
             _ssbDetectionOsdSortOrderIndex = (int)_encoderTuningSettings.SsbDetectionOsdSortOrder;
             OnPropertyChanged(nameof(SsbDetectionOsdSortOrderIndex));
@@ -2848,6 +2884,19 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSsbDetectionOsdHamBandsOnlyChanged(bool value) =>
         SaveSsbDetectionOsdSettings();
 
+    partial void OnSsbDetectionConfidenceFilterEnabledChanged(bool value) =>
+        SaveSsbDetectionOsdSettings();
+
+    partial void OnSsbDetectionMinimumConfidencePercentChanged(int value)
+    {
+        if (value is < 0 or > 100)
+        {
+            SsbDetectionMinimumConfidencePercent = Math.Clamp(value, 0, 100);
+            return;
+        }
+        SaveSsbDetectionOsdSettings();
+    }
+
     private void SaveSsbDetectionOsdSettings()
     {
         var settings = _encoderTuningSettings with
@@ -2856,7 +2905,9 @@ public partial class MainViewModel : ViewModelBase
             SsbDetectionOsdLimitEnabled = SsbDetectionOsdLimitEnabled,
             SsbDetectionOsdMaximumItems = SsbDetectionOsdMaximumItems,
             SsbDetectionOsdBandPlanFilter = (SsbDetectionBandPlanFilter)SsbDetectionOsdBandPlanFilterIndex,
-            SsbDetectionOsdHamBandsOnly = SsbDetectionOsdHamBandsOnly
+            SsbDetectionOsdHamBandsOnly = SsbDetectionOsdHamBandsOnly,
+            SsbDetectionConfidenceFilterEnabled = SsbDetectionConfidenceFilterEnabled,
+            SsbDetectionMinimumConfidencePercent = SsbDetectionMinimumConfidencePercent
         };
         _encoderTuningSettings = settings;
         try
@@ -3072,7 +3123,13 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSdrSsbDetectionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbAdjacentEmissionDetectionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbContinuousNarrowbandRejectionChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbNarrowbandMinimumProminenceDbChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbNarrowbandMinimumPresencePercentChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbNarrowbandReleaseSecondsChanged(double value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbStationaryEmissionRejectionChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbStationaryEmissionAlgorithmIndexChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbStationaryEmissionMaximumSpreadDbChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbStationaryEmissionMinimumDurationSecondsChanged(double value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbLimitToIaruRegion1SsbRangesChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbDetectionSensitivityChanged(int value)
     {
@@ -3454,7 +3511,13 @@ public partial class MainViewModel : ViewModelBase
         SdrSsbSuppressionEnabled = true;
         SdrSsbAdjacentEmissionDetectionEnabled = false;
         SdrSsbContinuousNarrowbandRejection = false;
+        SdrSsbNarrowbandMinimumProminenceDb = 6;
+        SdrSsbNarrowbandMinimumPresencePercent = 90;
+        SdrSsbNarrowbandReleaseSeconds = 1;
         SdrSsbStationaryEmissionRejection = false;
+        SdrSsbStationaryEmissionAlgorithmIndex = (int)SsbStationaryEmissionAlgorithm.MinimumMaximum;
+        SdrSsbStationaryEmissionMaximumSpreadDb = 2;
+        SdrSsbStationaryEmissionMinimumDurationSeconds = 4;
         SdrSsbLimitToIaruRegion1SsbRanges = false;
         SdrSsbDirectionalTrackingEnabled = true;
         SdrSsbDirectionalTrackingStrength = 50;
@@ -3516,7 +3579,13 @@ public partial class MainViewModel : ViewModelBase
             SsbDetectionEnabled = SdrSsbDetectionEnabled,
             SsbAdjacentEmissionDetectionEnabled = SdrSsbAdjacentEmissionDetectionEnabled,
             SsbContinuousNarrowbandRejection = SdrSsbContinuousNarrowbandRejection,
+            SsbContinuousNarrowbandMinimumProminenceDb = SdrSsbNarrowbandMinimumProminenceDb,
+            SsbContinuousNarrowbandMinimumPresencePercent = SdrSsbNarrowbandMinimumPresencePercent,
+            SsbContinuousNarrowbandReleaseSeconds = SdrSsbNarrowbandReleaseSeconds,
             SsbStationaryEmissionRejection = SdrSsbStationaryEmissionRejection,
+            SsbStationaryEmissionAlgorithm = (SsbStationaryEmissionAlgorithm)SdrSsbStationaryEmissionAlgorithmIndex,
+            SsbStationaryEmissionMaximumSpreadDb = SdrSsbStationaryEmissionMaximumSpreadDb,
+            SsbStationaryEmissionMinimumDurationSeconds = SdrSsbStationaryEmissionMinimumDurationSeconds,
             SsbLimitToIaruRegion1SsbRanges = SdrSsbLimitToIaruRegion1SsbRanges,
             SsbExperimentalSensitivityEnabled = SdrSsbExperimentalSensitivityEnabled,
             SsbLevelExponent = SdrSsbLevelExponent,
@@ -3634,6 +3703,19 @@ public partial class MainViewModel : ViewModelBase
         if (value is < 1 or > 60)
             throw new ArgumentOutOfRangeException(nameof(value));
         var settings = _encoderTuningSettings with { TuningOsdDurationSeconds = value };
+        _encoderTuningSettings = settings;
+        SaveTuningSpectrumSettings(settings);
+    }
+
+    partial void OnSsbDetectionStartupDelaySecondsChanging(int value)
+    {
+        if (value is < 0 or > 10)
+            throw new ArgumentOutOfRangeException(nameof(value));
+    }
+
+    partial void OnSsbDetectionStartupDelaySecondsChanged(int value)
+    {
+        var settings = _encoderTuningSettings with { SsbDetectionStartupDelaySeconds = value };
         _encoderTuningSettings = settings;
         SaveTuningSpectrumSettings(settings);
     }
@@ -4974,6 +5056,14 @@ public partial class MainViewModel : ViewModelBase
                     _radioSession.Begin();
                     var connectionReadings = await Task.Run(() =>
                     {
+                        var rejectedReadRetries = new List<Action<CancellationTokenSource>>();
+                        void DeferRejectedRead<T>(string parameter, long rejectedAt, Func<T> read,
+                            Func<bool> isUnknown, Action<T> apply, Action<Exception> reportFailure)
+                        {
+                            rejectedReadRetries.Add(connection => ScheduleInitialCatReadRetry(
+                                connection, rejectedAt, parameter, read, isUnknown, apply, reportFailure));
+                        }
+
                         var meters = _cat.ReadMeters();
                         cancellationToken.ThrowIfCancellationRequested();
                         var readings = _cat.ReadRadioState();
@@ -4990,19 +5080,30 @@ public partial class MainViewModel : ViewModelBase
                         cancellationToken.ThrowIfCancellationRequested();
                         bool? isPeakMeterDetector = null;
                         string? meterDetectorError = null;
+                        var meterDetectorRejectedAt = (long?)null;
                         (int Watts, Dictionary<int, int> Limits, string? Warning)? rfPowerSettings = null;
                         string? rfPowerError = null;
+                        var rfPowerRejectedAt = (long?)null;
                         int? funcKnobCode = null;
                         string? funcKnobError = null;
+                        var funcKnobRejectedAt = (long?)null;
                         int? tuningSpeedCode = null;
                         string? tuningSpeedError = null;
+                        var tuningSpeedRejectedAt = (long?)null;
                         ReceiverFilterCatState? mainFilterState = null;
                         ReceiverFilterCatState? subFilterState = null;
+                        var mainFilterRejectedAt = (long?)null;
+                        var subFilterRejectedAt = (long?)null;
                         int? microphoneGainLevel = null;
                         string? microphoneGainError = null;
+                        var microphoneGainRejectedAt = (long?)null;
                         try
                         {
-                            isPeakMeterDetector = _cat.ReadPeakMeterDetector();
+                            isPeakMeterDetector = _cat.ReadPeakMeterDetector(classifyRejected: true);
+                        }
+                        catch (CatCommandRejectedException)
+                        {
+                            meterDetectorRejectedAt = Stopwatch.GetTimestamp();
                         }
                         catch (Exception exception) when (exception is InvalidDataException)
                         {
@@ -5012,7 +5113,11 @@ public partial class MainViewModel : ViewModelBase
 
                         try
                         {
-                            rfPowerSettings = _cat.ReadRfPowerSettings();
+                            rfPowerSettings = _cat.ReadRfPowerSettings(classifyRejected: true);
+                        }
+                        catch (CatCommandRejectedException)
+                        {
+                            rfPowerRejectedAt = Stopwatch.GetTimestamp();
                         }
                         catch (Exception exception) when (exception is InvalidDataException)
                         {
@@ -5022,7 +5127,11 @@ public partial class MainViewModel : ViewModelBase
 
                         try
                         {
-                            funcKnobCode = _cat.ReadFuncKnobFunction();
+                            funcKnobCode = _cat.ReadFuncKnobFunction(classifyRejected: true);
+                        }
+                        catch (CatCommandRejectedException)
+                        {
+                            funcKnobRejectedAt = Stopwatch.GetTimestamp();
                         }
                         catch (Exception exception) when (exception is InvalidDataException)
                         {
@@ -5032,7 +5141,11 @@ public partial class MainViewModel : ViewModelBase
 
                         try
                         {
-                            tuningSpeedCode = _cat.ReadTuningSpeed();
+                            tuningSpeedCode = _cat.ReadTuningSpeed(classifyRejected: true);
+                        }
+                        catch (CatCommandRejectedException)
+                        {
+                            tuningSpeedRejectedAt = Stopwatch.GetTimestamp();
                         }
                         catch (Exception exception) when (exception is InvalidDataException)
                         {
@@ -5040,22 +5153,119 @@ public partial class MainViewModel : ViewModelBase
                         }
                         cancellationToken.ThrowIfCancellationRequested();
 
-                        try { mainFilterState = _cat.ReadReceiverFilterState(0); }
+                        try { mainFilterState = _cat.ReadReceiverFilterState(0, classifyRejected: true); }
+                        catch (CatCommandRejectedException)
+                        {
+                            mainFilterRejectedAt = Stopwatch.GetTimestamp();
+                        }
                         catch (Exception exception) when (exception is InvalidDataException or IOException or TimeoutException)
                         { }
                         cancellationToken.ThrowIfCancellationRequested();
-                        try { subFilterState = _cat.ReadReceiverFilterState(1); }
+                        try { subFilterState = _cat.ReadReceiverFilterState(1, classifyRejected: true); }
+                        catch (CatCommandRejectedException)
+                        {
+                            subFilterRejectedAt = Stopwatch.GetTimestamp();
+                        }
                         catch (Exception exception) when (exception is InvalidDataException or IOException or TimeoutException)
                         { }
                         cancellationToken.ThrowIfCancellationRequested();
-                        try { microphoneGainLevel = _cat.ReadMicrophoneGain(); }
+                        try { microphoneGainLevel = _cat.ReadMicrophoneGain(classifyRejected: true); }
+                        catch (CatCommandRejectedException)
+                        {
+                            microphoneGainRejectedAt = Stopwatch.GetTimestamp();
+                        }
                         catch (Exception exception) when (exception is InvalidDataException or IOException or TimeoutException
                             or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
                         {
                             microphoneGainError = exception.Message;
                         }
 
-                        return (meters, readings, transmitVfo, vfoModes, vfoMemoryModes, audioGains, isPeakMeterDetector, meterDetectorError, rfPowerSettings, rfPowerError, funcKnobCode, funcKnobError, tuningSpeedCode, tuningSpeedError, mainFilterState, subFilterState, microphoneGainLevel, microphoneGainError);
+                        if (meterDetectorRejectedAt is long meterRejectedAt)
+                        {
+                            DeferRejectedRead("AVG/PEAK", meterRejectedAt,
+                                () => _cat.ReadPeakMeterDetector(classifyRejected: true),
+                                () => IsPeakMeterDetector is null && !IsMeterDetectorUpdating,
+                                value => IsPeakMeterDetector = value,
+                                exception => SetInitialCatReadError($"Nie udało się odczytać AVG/PEAK: {exception.Message}"));
+                        }
+                        if (rfPowerRejectedAt is long powerRejectedAt)
+                        {
+                            var powerVersion = _rfPowerVersion;
+                            DeferRejectedRead<(int Watts, Dictionary<int, int> Limits, string? Warning)>(
+                                "SPA-1 power", powerRejectedAt,
+                                () => _cat.ReadRfPowerSettings(classifyRejected: true),
+                                () => _rfPowerWatts is null && powerVersion == _rfPowerVersion,
+                                settings =>
+                                {
+                                    foreach (var (item, limit) in settings.Limits)
+                                        _rfPowerLimits[item] = limit;
+                                    if (powerVersion == _rfPowerVersion)
+                                        ApplyRfPowerFromRadio(settings.Watts);
+                                    else
+                                        RefreshRfPowerControls();
+                                    if (settings.Warning is not null)
+                                        SetInitialCatReadError($"Nie udało się odczytać niektórych limitów mocy: {settings.Warning}");
+                                },
+                                exception =>
+                                {
+                                    _rfPowerReadError = $"Nie udało się odczytać mocy SPA-1: {exception.Message}";
+                                    SetInitialCatReadError(_rfPowerReadError);
+                                });
+                        }
+                        if (funcKnobRejectedAt is long funcRejectedAt)
+                        {
+                            DeferRejectedRead("FUNC", funcRejectedAt,
+                                () => _cat.ReadFuncKnobFunction(classifyRejected: true),
+                                () => SelectedFuncKnobOption is null,
+                                value =>
+                                {
+                                    if (value is int functionCode)
+                                        ApplyFuncKnobFromRadio(functionCode);
+                                },
+                                exception => SetInitialCatReadError($"Nie udało się odczytać funkcji pokrętła FUNC: {exception.Message}"));
+                        }
+                        if (tuningSpeedRejectedAt is long tuningRejectedAt)
+                        {
+                            DeferRejectedRead("tuning speed", tuningRejectedAt,
+                                () => _cat.ReadTuningSpeed(classifyRejected: true),
+                                () => SelectedTuningSpeed == -1,
+                                ApplyTuningSpeedFromRadio,
+                                exception => SetInitialCatReadError($"Nie udało się odczytać szybkości strojenia: {exception.Message}"));
+                        }
+                        if (mainFilterRejectedAt is long mainFilterTime)
+                        {
+                            DeferRejectedRead("MAIN filter", mainFilterTime,
+                                () => _cat.ReadReceiverFilterState(0, classifyRejected: true),
+                                () => _mainFilterState is null,
+                                value => SetReceiverFilterState(0, value),
+                                exception => SetInitialCatReadError($"Nie udało się odczytać filtra MAIN: {exception.Message}"));
+                        }
+                        if (subFilterRejectedAt is long subFilterTime)
+                        {
+                            DeferRejectedRead("SUB filter", subFilterTime,
+                                () => _cat.ReadReceiverFilterState(1, classifyRejected: true),
+                                () => _subFilterState is null,
+                                value => SetReceiverFilterState(1, value),
+                                exception => SetInitialCatReadError($"Nie udało się odczytać filtra SUB: {exception.Message}"));
+                        }
+                        if (microphoneGainRejectedAt is long microphoneGainTime)
+                        {
+                            var microphoneGainVersion = _microphoneGainVersion;
+                            DeferRejectedRead("MIC GAIN", microphoneGainTime,
+                                () => _cat.ReadMicrophoneGain(classifyRejected: true),
+                                () => MicrophoneGainLevel is null && microphoneGainVersion == _microphoneGainVersion,
+                                value =>
+                                {
+                                    _microphoneGainVersion++;
+                                    MicrophoneGainLevel = value;
+                                },
+                                exception => SetInitialCatReadError($"Nie udało się odczytać MIC GAIN: {exception.Message}"));
+                        }
+
+                        return (meters, readings, transmitVfo, vfoModes, vfoMemoryModes, audioGains,
+                            isPeakMeterDetector, meterDetectorError, rfPowerSettings, rfPowerError, funcKnobCode,
+                            funcKnobError, tuningSpeedCode, tuningSpeedError, mainFilterState, subFilterState,
+                            microphoneGainLevel, microphoneGainError, rejectedReadRetries);
                     });
                     cancellationToken.ThrowIfCancellationRequested();
                     _mainMeterCode = connectionReadings.meters.Main;
@@ -5144,11 +5354,9 @@ public partial class MainViewModel : ViewModelBase
                         connectionErrors.Add($"Nie udało się odczytać niektórych limitów mocy: {powerWarning}");
                     }
                     var hasConnectionErrors = connectionErrors.Count > 0;
-                    if (connectionReadings.funcKnobCode is null && connectionReadings.funcKnobError is null)
-                    {
-                        connectionErrors.Add("Radio odrzuciło odczyt CAT SF0; bieżąca funkcja FUNC jest nieznana.");
-                    }
                     SetStatusMessage(string.Join(" ", connectionErrors), isError: hasConnectionErrors);
+                    foreach (var scheduleRetry in connectionReadings.rejectedReadRetries)
+                        scheduleRetry(_catOperationsCancellation!);
                     if (_rfPowerReadError is not null)
                         _ = RetryInitialRfPowerAsync(_catOperationsCancellation!);
                     BeginInitialTunerStateRead();
@@ -5295,6 +5503,61 @@ public partial class MainViewModel : ViewModelBase
             {
                 _cat.Diagnostics.Record("connection.rf_power_retry_failed", reason: exception.Message);
             }
+        }
+    }
+
+    private void ScheduleInitialCatReadRetry<T>(CancellationTokenSource connection, long rejectedAt,
+        string parameter, Func<T> read, Func<bool> isUnknown, Action<T> apply, Action<Exception> reportFailure)
+    {
+        var cancellationToken = connection.Token;
+        _ = RetryInitialCatReadAsync(connection, cancellationToken, rejectedAt, parameter,
+            read, isUnknown, apply, reportFailure);
+    }
+
+    private void SetInitialCatReadError(string message)
+    {
+        var combinedMessage = string.IsNullOrWhiteSpace(_statusMessage)
+            ? message
+            : _statusMessage.Contains(message, StringComparison.Ordinal)
+                ? _statusMessage
+                : $"{_statusMessage} {message}";
+        SetStatusError(combinedMessage);
+    }
+
+    private async Task RetryInitialCatReadAsync<T>(CancellationTokenSource connection,
+        CancellationToken cancellationToken, long rejectedAt, string parameter, Func<T> read,
+        Func<bool> isUnknown, Action<T> apply, Action<Exception> reportFailure)
+    {
+        bool CanRetry() => !_isDisposed && IsConnected && !cancellationToken.IsCancellationRequested
+            && ReferenceEquals(connection, _catOperationsCancellation) && isUnknown();
+
+        try
+        {
+            var remainingDelay = TimeSpan.FromSeconds(5) - Stopwatch.GetElapsedTime(rejectedAt);
+            if (remainingDelay > TimeSpan.Zero)
+                await Task.Delay(remainingDelay, cancellationToken);
+            if (!CanRetry())
+                return;
+
+            var value = await RunCatAsync(read, cancellationToken, CanRetry,
+                source: $"InitialReadRetry:{parameter}");
+            if (!CanRetry())
+                return;
+
+            apply(value);
+            _cat.Diagnostics.Record("connection.initial_read_retry_succeeded", reason: parameter);
+        }
+        catch (OperationCanceledException) when (!CanRetry()) { }
+        catch (CatCommandRejectedException) when (parameter == "FUNC") { }
+        catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            if (!CanRetry())
+                return;
+
+            _cat.Diagnostics.Record("connection.initial_read_retry_failed",
+                reason: $"{parameter}: {exception.Message}", critical: true);
+            reportFailure(exception);
         }
     }
 
@@ -8582,6 +8845,9 @@ public partial class MainViewModel : ViewModelBase
                     && GetPinnedFrequencies(change.Vfo).Contains(change.PinnedFrequency)))
             && (!change.IsEncoder || (change.EncoderGeneration == _encoderAdjustmentGeneration && CanTuneEncoderVfo(change.Vfo)));
         bool CanExecute() => CanContinue() && _radioCommandService.IsFrequencyCurrent(change.Reservation);
+        bool CanConfirmMode() => CanContinue() && change.Reservation is not null
+            && _radioCommandService.IsFrequencyRunning(change.Reservation);
+        var confirmingMode = false;
         try
         {
             int actualFrequency;
@@ -8657,6 +8923,7 @@ public partial class MainViewModel : ViewModelBase
             }
             if (modeConfirmation is not null)
             {
+                confirmingMode = true;
                 char confirmedMode;
                 try
                 {
@@ -8668,9 +8935,30 @@ public partial class MainViewModel : ViewModelBase
                         source: change.Origin.ToString(),
                         frame: $"VFO{change.Vfo} mode={change.ModeCode}",
                         expectedResponse: $"MD{change.Vfo}{change.ModeCode};",
-                        reason: "No matching CAT Auto Information mode confirmation arrived within 2 seconds.",
-                        critical: true);
-                    throw;
+                        reason: "No CAT Auto Information mode confirmation arrived within 2 seconds; reading the current mode.");
+                    try
+                    {
+                        confirmedMode = await RunCatAsync(() => _cat.ReadVfoMode(change.Vfo),
+                            connection!.Token, CanConfirmMode, source: change.Origin.ToString());
+                    }
+                    catch (Exception exception) when (exception is IOException or InvalidDataException
+                        or TimeoutException or InvalidOperationException or UnauthorizedAccessException)
+                    {
+                        _cat.Diagnostics.Record("frequency.mode_confirmation_read_failed",
+                            source: change.Origin.ToString(), frame: $"MD{change.Vfo};",
+                            reason: exception.Message, critical: true);
+                        throw;
+                    }
+                    if (!CanConfirmMode())
+                        throw new OperationCanceledException("Mode confirmation became inapplicable.");
+                    confirmedMode = char.ToUpperInvariant(confirmedMode);
+                    _cat.Diagnostics.Record("frequency.mode_confirmation_read",
+                        source: change.Origin.ToString(), frame: $"MD{change.Vfo}{confirmedMode};",
+                        expectedResponse: $"MD{change.Vfo}{change.ModeCode};",
+                        reason: confirmedMode == char.ToUpperInvariant(change.ModeCode!.Value)
+                            ? "Direct mode read matched the requested mode."
+                            : "Direct mode read did not match the requested mode.",
+                        critical: confirmedMode != char.ToUpperInvariant(change.ModeCode.Value));
                 }
                 if (!IsConnected || !ReferenceEquals(_catOperationsCancellation, connection))
                 {
@@ -8679,6 +8967,8 @@ public partial class MainViewModel : ViewModelBase
                 }
                 if (confirmedMode != char.ToUpperInvariant(change.ModeCode!.Value))
                     throw new InvalidDataException("The radio confirmed a different VFO mode.");
+                if (!CanConfirmMode())
+                    throw new OperationCanceledException("Mode confirmation became inapplicable.");
             }
             if (change.ModeCode is char modeCode && GetModeDisplay(modeCode) is string modeDisplay)
             {
@@ -8702,9 +8992,11 @@ public partial class MainViewModel : ViewModelBase
                 RejectInterruptedReservation();
                 return true;
             }
-            var message = $"Nie udało się ustawić częstotliwości {(change.Vfo == 0 ? "MAIN" : "SUB")}: {exception.Message}";
+            var message = confirmingMode
+                ? $"Nie udało się potwierdzić modulacji {(change.Vfo == 0 ? "MAIN" : "SUB")}: {exception.Message}"
+                : $"Nie udało się ustawić częstotliwości {(change.Vfo == 0 ? "MAIN" : "SUB")}: {exception.Message}";
             var communication = _cat.GetCommunicationSnapshot();
-            if (exception is not TimeoutException || communication.ConsecutiveTimeoutCount != 0
+            if (confirmingMode || exception is not TimeoutException || communication.ConsecutiveTimeoutCount != 0
                 || communication.Resynchronizations == resynchronizationsAtStart)
             {
                 SetStatusError(message);

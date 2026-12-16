@@ -3,7 +3,8 @@ namespace FTX1Control.Services;
 internal enum SsbDetectionOsdSortOrder
 {
     Frequency,
-    SignalStrength
+    SignalStrength,
+    Confidence
 }
 
 internal enum SsbDetectionBandPlanFilter

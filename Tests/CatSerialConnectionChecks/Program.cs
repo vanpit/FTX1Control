@@ -5355,8 +5355,18 @@ foreach (var isPeak in new[] { false, true })
         lock (frames) Assert(frames.Contains("[RX] ?;"), "The rejected FUNC query was not logged.");
         Assert(port.Writes.Length == initialWriteCount + 1, "The rejected FUNC query changed the radio setting.");
 
-        var malformed = Task.Run(connection.ReadFuncKnobFunction);
+        var deferredRejected = Task.Run(() => connection.ReadFuncKnobFunction(classifyRejected: true));
         await WaitFor(() => port.Writes.Length == initialWriteCount + 2);
+        _ = port.Inject("?;");
+        try
+        {
+            await deferredRejected;
+            throw new InvalidOperationException("A classified FUNC rejection did not expose its retry disposition.");
+        }
+        catch (CatCommandRejectedException) { }
+
+        var malformed = Task.Run(connection.ReadFuncKnobFunction);
+        await WaitFor(() => port.Writes.Length == initialWriteCount + 3);
         _ = port.Inject("SF0Z;");
         try
         {

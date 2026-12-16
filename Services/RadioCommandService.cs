@@ -388,6 +388,9 @@ internal sealed class RadioCommandService(CatOperationScheduler scheduler,
         return false;
     }
 
+    internal bool IsFrequencyRunning(RadioCommandArbiter.FrequencyReservation ticket) =>
+        ArbitrationActive && arbiter!.IsRunning(ticket);
+
     internal bool TryStartFrequency(RadioCommandArbiter.FrequencyReservation? ticket)
     {
         if (ticket is null) return true;
