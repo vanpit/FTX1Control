@@ -130,6 +130,7 @@ internal sealed partial class SsbDetectionsOsdWindow : Window
         if (items.Count > 0 && _rows.Remove(emptyKey, out var previousEmpty))
             RowsPanel.Children.Remove(previousEmpty.Button);
         var targetKeys = new HashSet<(long FrequencyHz, SsbMode Mode)>();
+        DetectionRow? currentRow = null;
         foreach (var item in items)
         {
             var key = (item.FrequencyHz, item.Mode);
@@ -140,9 +141,12 @@ internal sealed partial class SsbDetectionsOsdWindow : Window
                 _rows.Add(key, row);
                 RowsPanel.Children.Add(row.Button);
             }
+            var isCurrent = currentFrequencyHz is long current
+                && Math.Abs((double)item.FrequencyHz - current) <= rasterHz / 2d;
             row.Update(item, SsbDetectionOsdLogic.GetSignalStrengthLevel(item.SignalToNoiseDb),
-                currentFrequencyHz is long current
-                    && Math.Abs((double)item.FrequencyHz - current) <= rasterHz / 2d);
+                isCurrent);
+            if (isCurrent)
+                currentRow = row;
         }
 
         foreach (var key in _rows.Keys.Where(key => key != emptyKey && !targetKeys.Contains(key)).ToArray())
@@ -178,6 +182,14 @@ internal sealed partial class SsbDetectionsOsdWindow : Window
                     RowsPanel.Children.Insert(index, button);
                 }
             }
+        }
+        if (currentRow is { } rowToScroll)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (rowToScroll.IsCurrent && ReferenceEquals(rowToScroll.Button.Parent, RowsPanel))
+                    rowToScroll.Button.BringIntoView();
+            }, DispatcherPriority.Render);
         }
     }
 
@@ -217,19 +229,34 @@ internal sealed partial class SsbDetectionsOsdWindow : Window
             Foreground = new SolidColorBrush(Color.Parse("#F5F8FC")),
             VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
         };
+        var confidence = new TextBlock
+        {
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 13,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+        };
+        var details = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 4,
+            VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
+        };
+        details.Children.Add(frequency);
+        details.Children.Add(confidence);
         var selected = new Border
         {
             BorderBrush = Brushes.Transparent,
             BorderThickness = new Thickness(0, 0, 0, 1),
             VerticalAlignment = Avalonia.Layout.VerticalAlignment.Bottom
         };
-        Grid.SetColumn(frequency, 1);
+        Grid.SetColumn(details, 1);
         Grid.SetColumn(selected, 1);
         content.Children.Add(bars);
-        content.Children.Add(frequency);
+        content.Children.Add(details);
         content.Children.Add(selected);
         button.Content = content;
-        var row = new DetectionRow(button, frequency, barShapes, selected, item.FrequencyHz, item.Mode);
+        var row = new DetectionRow(button, frequency, confidence, barShapes, selected, item.FrequencyHz, item.Mode);
         button.PointerEntered += (_, _) => _hoveredTarget = (row.FrequencyHz, row.Mode);
         button.PointerExited += (_, _) =>
         {
@@ -264,7 +291,8 @@ internal sealed partial class SsbDetectionsOsdWindow : Window
                 VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center
             }
         };
-        return new DetectionRow(button, null, Array.Empty<Rectangle>(), null, long.MinValue, SsbMode.Usb);
+        return new DetectionRow(button, null, null, Array.Empty<Rectangle>(), null,
+            long.MinValue, SsbMode.Usb);
     }
 
     private void FlushPendingItems()
@@ -294,27 +322,42 @@ internal sealed partial class SsbDetectionsOsdWindow : Window
         _styledHandle = handle.Handle;
     }
 
-    private sealed class DetectionRow(Button button, TextBlock? frequency,
+    private static Color GetConfidenceColor(int confidencePercent)
+    {
+        var confidence = Math.Clamp(confidencePercent, 0, 100);
+        return Color.FromRgb(
+            (byte)Math.Round(255 * (100 - confidence) / 100d),
+            (byte)Math.Round(255 * confidence / 100d),
+            0);
+    }
+
+    private sealed class DetectionRow(Button button, TextBlock? frequency, TextBlock? confidence,
         Rectangle[] bars, Border? selected, long frequencyHz, SsbMode mode)
     {
         internal Button Button { get; } = button;
         internal long FrequencyHz { get; private set; } = frequencyHz;
         internal SsbMode Mode { get; private set; } = mode;
         internal bool IsAvailable { get; private set; } = frequency is not null;
+        internal bool IsCurrent { get; private set; }
 
         internal void Update(SsbDetectionOsdItem item, int strength, bool isCurrent)
         {
             FrequencyHz = item.FrequencyHz;
             Mode = item.Mode;
             IsAvailable = true;
+            IsCurrent = isCurrent;
             if (frequency is not null)
             {
                 frequency.Text = string.Format(CultureInfo.InvariantCulture, "{0}.{1:000} {2:000}",
                     item.FrequencyHz / 1_000_000, item.FrequencyHz % 1_000_000 / 1000,
-                    item.FrequencyHz % 1000)
-                    + $"  ({item.ConfidencePercent}%)";
+                    item.FrequencyHz % 1000);
                 frequency.Foreground = new SolidColorBrush(Color.Parse(
                     item.IsInWaterfallRange ? "#F5F8FC" : "#AAB5C0"));
+                if (confidence is not null)
+                {
+                    confidence.Text = $"({item.ConfidencePercent}%)";
+                    confidence.Foreground = new SolidColorBrush(GetConfidenceColor(item.ConfidencePercent));
+                }
                 for (var index = 0; index < bars.Length; index++)
                     bars[index].Fill = item.IsInWaterfallRange
                         ? index < strength ? ActiveBarBrush : InactiveBarBrush
@@ -331,8 +374,11 @@ internal sealed partial class SsbDetectionsOsdWindow : Window
         internal void SetUnavailable()
         {
             IsAvailable = false;
+            IsCurrent = false;
             if (frequency is not null)
                 frequency.Foreground = new SolidColorBrush(Color.Parse("#758391"));
+            if (confidence is not null)
+                confidence.Foreground = new SolidColorBrush(Color.Parse("#758391"));
             foreach (var bar in bars)
                 bar.Fill = InactiveBarBrush;
             if (selected is not null)
