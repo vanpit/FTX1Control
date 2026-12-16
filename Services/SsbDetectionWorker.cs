@@ -577,7 +577,7 @@ internal sealed class SsbDetectionWorker : IDisposable
             else
             {
                 _snapshot = Array.AsReadOnly(_confidenceEstimator.Update(
-                    snapshot, stats, profile, receivedUtc).ToArray());
+                    snapshot, stats, receivedUtc).ToArray());
                 _profile = profile;
                 _temporalStatistics = stats;
                 _appliedSettingsRevision = settingsRevision;

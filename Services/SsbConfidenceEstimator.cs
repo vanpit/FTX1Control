@@ -5,7 +5,7 @@ using System.Linq;
 namespace FTX1Control.Services;
 
 internal sealed record SsbConfidenceDiagnostics(
-    double Shape, double FrequencyStability, double Temporal, double Repeatability,
+    double Shape, double FrequencyStability, double? Temporal, double Repeatability,
     double ObservationTime, double Width, double Snr,
     double NarrowLinePenalty, double StationaryPenalty, double PeriodicPenalty,
     double ImpulsivePenalty, double CarrierPenalty, double EdgePenalty,
@@ -30,6 +30,7 @@ internal sealed class SsbConfidenceEstimator
         internal double Confidence = 35;
         internal DateTime FirstSeenUtc;
         internal DateTime LastSeenUtc;
+        internal DateTime LastActivityUtc;
         internal DateTime LastConfirmationUtc;
         internal DateTime LastConfirmedObservationUtc;
         internal int Confirmations;
@@ -44,7 +45,6 @@ internal sealed class SsbConfidenceEstimator
     internal IReadOnlyList<SsbDetection> Update(
         IReadOnlyList<SsbDetection> detections,
         SsbTemporalDiagnosticsSnapshot? temporalDiagnostics,
-        SsbDiagnosticProfile? profile,
         DateTime now)
     {
         updated.Clear();
@@ -59,6 +59,8 @@ internal sealed class SsbConfidenceEstimator
                 {
                     FirstSeenUtc = now,
                     LastSeenUtc = now,
+                    LastActivityUtc = detection.LastActivityUtc != default && detection.LastActivityUtc <= now
+                        ? detection.LastActivityUtc : now,
                     LastConfirmationUtc = now,
                     LastConfirmedObservationUtc = now
                 };
@@ -66,7 +68,10 @@ internal sealed class SsbConfidenceEstimator
             }
 
             var realActivity = detection.LastActivityUtc != default
+                && detection.LastActivityUtc <= now
                 && now - detection.LastActivityUtc <= TimeSpan.FromSeconds(2);
+            if (detection.LastActivityUtc <= now && detection.LastActivityUtc > track.LastActivityUtc)
+                track.LastActivityUtc = detection.LastActivityUtc;
             if (now - track.LastSeenUtc > TimeSpan.FromSeconds(2))
             {
                 if (now - track.LastSeenUtc > TimeSpan.FromSeconds(5) && track.LastSeenUtc != default)
@@ -105,17 +110,22 @@ internal sealed class SsbConfidenceEstimator
                 : 0;
 
             var shape = Clamp01(detection.MatchScore);
-            var temporalCandidate = profile?.Candidates?.FirstOrDefault(candidate =>
-                candidate.Mode == detection.Mode
-                && Math.Abs(candidate.EdgeHz - (detection.EstimatedFrequencyHz != 0
-                    ? detection.EstimatedFrequencyHz : detection.FrequencyHz)) < 2500);
-            var temporalConfidence = temporalCandidate is not null
-                ? temporalCandidate.Components.TryGetValue("TemporalConfidence", out var tc)
-                    ? Clamp01(tc)
-                    : temporalCandidate.Components.TryGetValue("TemporalMatchScore", out var tm)
-                        ? Clamp01(tm)
-                        : 0
-                : 0;
+            var carrierHz = detection.EstimatedFrequencyHz != 0
+                ? detection.EstimatedFrequencyHz : detection.FrequencyHz;
+            var temporalCandidate = temporalDiagnostics?.Candidates
+                .Where(candidate => candidate.Mode == detection.Mode
+                    && double.IsFinite(candidate.EdgeHz)
+                    && Math.Abs(candidate.EdgeHz - carrierHz) <= temporalDiagnostics.Options.FrequencyToleranceHz)
+                .OrderBy(candidate => Math.Abs(candidate.EdgeHz - carrierHz))
+                .FirstOrDefault();
+            double? temporalConfidence = null;
+            if (temporalCandidate is not null)
+            {
+                if (temporalCandidate.Components.TryGetValue("TemporalConfidence", out var tc) && double.IsFinite(tc))
+                    temporalConfidence = Clamp01(tc);
+                else if (temporalCandidate.Components.TryGetValue("TemporalMatchScore", out var tm) && double.IsFinite(tm))
+                    temporalConfidence = Clamp01(tm);
+            }
             var frequencyStability = Clamp01(1 - frequencySpread / 500);
             if (detection.EdgeConfirmation is { Count: > 0 } edge)
                 frequencyStability = Math.Max(frequencyStability, Clamp01(edge.Count / 4d));
@@ -156,14 +166,16 @@ internal sealed class SsbConfidenceEstimator
                 ? Clamp01(track.ActiveSeconds / track.TotalTrackedSeconds)
                 : realActivity ? 1 : 0;
 
-            var positive = 25 * shape + 15 * frequencyStability + 20 * temporalConfidence
+            var positive = 25 * shape + 15 * frequencyStability + 20 * temporalConfidence.GetValueOrDefault()
                 + 15 * repeatability + 10 * observationTime + 10 * width + 5 * snr;
+            if (!temporalConfidence.HasValue)
+                positive *= 100d / 80d;
             var penalties = narrowPenalty + stationaryPenalty + carrierPenalty + edgePenalty;
             var target = Clamp01((positive - penalties) / 100d) * 100;
             if (track.Samples.Count < 3)
                 target = Math.Min(target, 55);
 
-            var inactive = now - track.LastSeenUtc;
+            var inactive = now - track.LastActivityUtc;
             if (inactive > TimeSpan.FromSeconds(5) || !realActivity)
                 target = Math.Max(0, target - 1.5 * inactive.TotalSeconds);
 
