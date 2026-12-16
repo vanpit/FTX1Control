@@ -41,7 +41,7 @@ internal sealed class EncoderOsdService : IDisposable
     private static readonly TimeSpan RfCoverageDebounce = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan SdrDataAlertTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan SdrReconfigurationPresentationGrace = TimeSpan.FromSeconds(2);
-    private const double SsbDetectionWindowWidth = 220;
+    private const double SsbDetectionWindowWidth = 205.7;
     private readonly MainViewModel _model;
     private readonly DispatcherTimer _idleTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly DispatcherTimer _smallIdleTimer = new() { Interval = TimeSpan.FromSeconds(2) };

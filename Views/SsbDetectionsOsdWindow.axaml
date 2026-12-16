@@ -1,7 +1,7 @@
 <Window xmlns="https://github.com/avaloniaui"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         x:Class="FTX1Control.Views.SsbDetectionsOsdWindow"
-        Width="220" Height="244"
+        Width="205.7" Height="244"
         CanResize="False" WindowDecorations="None"
         ShowInTaskbar="False" ShowActivated="False" Topmost="True"
         Background="Transparent" TransparencyLevelHint="Transparent"
