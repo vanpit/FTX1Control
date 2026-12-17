@@ -14,6 +14,7 @@ public enum SsbDiagnosticView { Spectrum, Gradient, MatchScore }
 internal enum SsbMode { Usb, Lsb }
 
 internal enum SsbTemporalMode { Disabled, DiagnosticsOnly, AdditionalDetections }
+internal enum SsbDirectionalTrackingMode { Disabled, EdgeShape, Temporal, Both }
 internal enum SsbTemporalResolution { Native, Hz50, Hz100 }
 internal enum SsbDetectionCombination { Or, And }
 internal enum SsbCombinedCarrier { EdgeShape, Temporal, Average }
@@ -147,6 +148,7 @@ internal sealed record SsbDetectorOptions(
     bool LimitToIaruRegion1SsbRanges = false)
 {
     public SsbTemporalOptions Temporal { get; init; } = new();
+    public SsbDirectionalTrackingMode? DirectionalTrackingMode { get; init; }
     public int DirectionalTrackingEnergyAdaptation { get; init; }
     public double DirectionalTrackingEnergyThresholdDb { get; init; } = 10;
     public bool ContinuousNarrowbandRejection { get; init; }
@@ -323,6 +325,7 @@ internal sealed class SsbSignalDetector
     private int[] _invalidPrefix = Array.Empty<int>();
     private readonly SmoothingWorkspace _temporalSmoothing = new();
     private readonly SmoothingWorkspace _temporalLiveSmoothing = new();
+    private FtxSpectrumFrame? _temporalTrackingFrame;
     internal long ParallelAllocatedBytes { get; private set; }
     private (uint Stream, uint Rate, ushort Fft, int Bins)? _configuration;
     private SsbMode? _mode;
@@ -383,6 +386,7 @@ internal sealed class SsbSignalDetector
                 || !double.IsFinite(options.CarrierOffsetHz) || options.CarrierOffsetHz is < -1000 or > 1000
                 || options.FrequencyRasterHz is not (50 or 100 or 200 or 500 or 1000)
                 || options.MinimumSeparationHz is not (0 or 1000 or 1500 or 2000 or 2500 or 3000)
+                || (options.DirectionalTrackingMode is { } trackingMode && !Enum.IsDefined(trackingMode))
                 || options.DirectionalTrackingStrength is < 0 or > 100
                 || options.DirectionalTrackingEnergyAdaptation is < 0 or > 100
                 || !double.IsFinite(options.DirectionalTrackingEnergyThresholdDb)
@@ -714,6 +718,7 @@ internal sealed class SsbSignalDetector
             return new TemporalWindowResult(Array.Empty<SsbCandidateDiagnostics>(), 0, Array.Empty<double>());
         lock (_gate)
         {
+            _temporalTrackingFrame = null;
             Clear();
             var reducedFrames = frames.Select(item => item with
             {
@@ -795,6 +800,7 @@ internal sealed class SsbSignalDetector
             ProcessEdgeShape(aggregated, valid, frame.SpectrumData, frame.FirstBinCenterHz,
                 frame.BinSpacingHz, mode, sensitivity, latest.ReceivedUtc, null, analysisOptions, true,
                 null, frame, aligned, captureSnapshot: false, compactDiagnostics: true);
+            _temporalTrackingFrame = frame;
             var candidates = _profile?.Candidates.Select(candidate =>
             {
                 if (candidate.Components.ContainsKey("BinSpacingHz"))
@@ -808,6 +814,55 @@ internal sealed class SsbSignalDetector
             return new TemporalWindowResult(candidates, _profile?.TemporalNonMaxima ?? 0,
                 _profile?.TemporalNonMaximumFrequencies ?? Array.Empty<double>());
         }
+    }
+
+    internal (SsbDetection Track, SsbCandidateDiagnostics Diagnostics) StabilizeTemporal(
+        SsbDetection previous, SsbDetection proposed, SsbCandidateDiagnostics diagnostics,
+        DateTime? previousAnalysis, DateTime now, SsbDetectorOptions options)
+    {
+        if (_temporalTrackingFrame is not { } frame || _edgeCandidates.Count == 0)
+            return (previous, diagnostics with { TrackBefore = previous, TrackAfter = previous, Reason = "NoData" });
+
+        var closest = _edgeCandidates.MinBy(candidate => Math.Abs(candidate.EdgeFrequency - proposed.EstimatedFrequencyHz));
+        if (Math.Abs(closest.EdgeFrequency - proposed.EstimatedFrequencyHz) > Settings.RasterHz)
+            return (previous, diagnostics with { TrackBefore = previous, TrackAfter = previous, Reason = "NoData" });
+        var candidate = closest with
+        {
+            EdgeFrequency = proposed.EstimatedFrequencyHz,
+            BandStart = proposed.BandStartFrequencyHz,
+            BandEnd = proposed.BandEndFrequencyHz,
+            Diagnostics = diagnostics
+        };
+        var firstCenter = frame.FirstBinCenterHz;
+        var spacing = frame.BinSpacingHz;
+        var fullExtent = Settings.LocalNoiseRadiusHz + options.MaximumBandwidthHz + options.SmoothingHz;
+        var firstCarrier = Math.Ceiling((firstCenter + fullExtent) / Settings.RasterHz) * Settings.RasterHz;
+        var lastCarrier = Math.Floor((firstCenter + (frame.SpectrumData.Length - 1) * spacing - fullExtent)
+            / Settings.RasterHz) * Settings.RasterHz;
+        var events = new List<SsbTrackDiagnostic>();
+        ApplyDirectionalStabilization(true, options, previous, ref candidate,
+            proposed.EstimatedFrequencyHz, previous.EstimatedFrequencyHz, previousAnalysis, now,
+            _temporalSmoothing.Result, _temporalValid, _invalidPrefix, firstCenter, spacing,
+            fullExtent, firstCarrier, lastCarrier, proposed.Mode == SsbMode.Usb ? 1 : -1,
+            true, _edgeCandidates, events, out var confirmation, out var energy, out var accept, out var reason);
+        var estimated = accept
+            ? previous.EstimatedFrequencyHz * 0.85 + proposed.EstimatedFrequencyHz * 0.15
+            : previous.EstimatedFrequencyHz;
+        var track = proposed with
+        {
+            FrequencyHz = RoundAbsoluteFrequency(estimated + (proposed.Mode == SsbMode.Usb
+                ? -options.CarrierOffsetHz : options.CarrierOffsetHz), options.FrequencyRasterHz),
+            EstimatedFrequencyHz = estimated,
+            EdgeFrequencyHz = estimated,
+            FirstDetectedUtc = previous.FirstDetectedUtc,
+            EdgeConfirmation = confirmation,
+            DirectionalEnergy = energy
+        };
+        return (track, candidate.Diagnostics! with
+        {
+            TrackBefore = previous, TrackAfter = track, Confirmation = confirmation,
+            Reason = accept ? "SameTransmission" : reason
+        });
     }
 
     internal static FtxSpectrumFrame ReduceTemporalResolution(FtxSpectrumFrame frame,
@@ -1620,130 +1675,11 @@ internal sealed class SsbSignalDetector
                     SsbDirectionalEnergyDiagnostics? directionalEnergy = null;
                     var accept = true;
                     var blockedReason = "";
-                    if (directionalTracking
-                        && Math.Abs(estimatedCarrier - previousEstimated) > Settings.DirectionalDeadbandHz)
-                    {
-                        var energyAvailable = TryDirectionalEnergy(smoothed, valid, firstCenter, spacing,
-                            previousEstimated, estimatedCarrier, direction, out var outerEnergy, out var innerEnergy);
-                        var deltaEnergy = innerEnergy - outerEnergy;
-                        var movement = (estimatedCarrier - previousEstimated) * direction > 0
-                            ? SsbDirectionalMovement.Inward : SsbDirectionalMovement.Outward;
-                        var (inwardStrength, outwardStrength) = DirectionalStrengths(
-                            options.DirectionalTrackingStrength, options.DirectionalTrackingEnergyAdaptation,
-                            energyAvailable ? deltaEnergy : null, options.DirectionalTrackingEnergyThresholdDb);
-                        var effectiveStrength = movement == SsbDirectionalMovement.Inward
-                            ? inwardStrength : outwardStrength;
-                        directionalEnergy = new SsbDirectionalEnergyDiagnostics(
-                            energyAvailable ? outerEnergy : null, energyAvailable ? innerEnergy : null,
-                            energyAvailable ? deltaEnergy : null, options.DirectionalTrackingStrength, effectiveStrength)
-                        {
-                            InwardStrength = inwardStrength,
-                            OutwardStrength = outwardStrength,
-                            Direction = movement,
-                            ThresholdDb = options.DirectionalTrackingEnergyThresholdDb
-                        };
-                        if (diagnostics && energyAvailable)
-                            candidate = candidate with { Diagnostics = candidate.Diagnostics! with
-                            {
-                                StabilizationMeasurements = Array.AsReadOnly(new[]
-                                {
-                                    new SsbDiagnosticMeasurement("OuterEnergyDb", outerEnergy, "=", outerEnergy, energyAvailable),
-                                    new SsbDiagnosticMeasurement("InnerEnergyDb", innerEnergy, "=", innerEnergy, energyAvailable),
-                                    new SsbDiagnosticMeasurement("DeltaEnergyDb", deltaEnergy, "=", deltaEnergy, energyAvailable),
-                                    new SsbDiagnosticMeasurement("DirectionalEnergyThresholdDb", options.DirectionalTrackingEnergyThresholdDb, "=", options.DirectionalTrackingEnergyThresholdDb, true),
-                                    new SsbDiagnosticMeasurement("NominalDirectionalStrength", options.DirectionalTrackingStrength, "=", options.DirectionalTrackingStrength, true),
-                                    new SsbDiagnosticMeasurement("EffectiveDirectionalStrength", effectiveStrength, "=", effectiveStrength, true),
-                                    new SsbDiagnosticMeasurement("InwardDirectionalStrength", inwardStrength, "=", inwardStrength, true),
-                                    new SsbDiagnosticMeasurement("OutwardDirectionalStrength", outwardStrength, "=", outwardStrength, true),
-                                    new SsbDiagnosticMeasurement("DirectionalMovement", movement == SsbDirectionalMovement.Inward ? 1 : -1, "=", 0, true)
-                                })
-                            }};
-                        else if (diagnostics)
-                            candidate = candidate with { Diagnostics = candidate.Diagnostics! with
-                            {
-                                StabilizationMeasurements = Array.AsReadOnly(new[]
-                                {
-                                    new SsbDiagnosticMeasurement("DirectionalEnergyUnavailable", 0, "=", 0, false),
-                                    new SsbDiagnosticMeasurement("DirectionalEnergyThresholdDb", options.DirectionalTrackingEnergyThresholdDb, "=", options.DirectionalTrackingEnergyThresholdDb, true),
-                                    new SsbDiagnosticMeasurement("NominalDirectionalStrength", options.DirectionalTrackingStrength, "=", options.DirectionalTrackingStrength, true),
-                                    new SsbDiagnosticMeasurement("EffectiveDirectionalStrength", effectiveStrength, "=", effectiveStrength, true),
-                                    new SsbDiagnosticMeasurement("InwardDirectionalStrength", inwardStrength, "=", inwardStrength, true),
-                                    new SsbDiagnosticMeasurement("OutwardDirectionalStrength", outwardStrength, "=", outwardStrength, true),
-                                    new SsbDiagnosticMeasurement("DirectionalMovement", movement == SsbDirectionalMovement.Inward ? 1 : -1, "=", 0, true)
-                                })
-                            }};
-                        if (effectiveStrength > 0)
-                        {
-                            var oldCandidate = candidates.Count == 0
-                                ? (EdgeCandidate?)null
-                                : candidates.MinBy(c => Math.Abs(c.EdgeFrequency - previousEstimated));
-                            var oldAvailable = IsEdgeEvaluationAvailable(previousEstimated, valid, invalidPrefix,
-                                    firstCenter, spacing, fullExtent, firstCarrier, lastCarrier)
-                                && oldCandidate.HasValue
-                                && Math.Abs(oldCandidate.Value.EdgeFrequency - previousEstimated) <= Settings.RasterHz;
-                            if (diagnostics && oldAvailable)
-                                candidate = candidate with { Diagnostics = candidate.Diagnostics! with
-                                {
-                                    PreviousEdgeEligible = oldCandidate!.Value.Eligible,
-                                    PreviousEdgeScore = oldCandidate.Value.Shape,
-                                    StabilizationMeasurements = Array.AsReadOnly(candidate.Diagnostics!.StabilizationMeasurements!.Concat(new[]
-                                    {
-                                        new SsbDiagnosticMeasurement("QualityAdvantage", candidate.Shape, oldCandidate.Value.Eligible ? ">=" : "bypassed (old edge ineligible)",
-                                            oldCandidate.Value.Shape + DirectionalScoreImprovement(effectiveStrength),
-                                            !oldCandidate.Value.Eligible || candidate.Shape >= oldCandidate.Value.Shape + DirectionalScoreImprovement(effectiveStrength))
-                                    }).ToArray())
-                                }};
-                            if (!oldAvailable)
-                            {
-                                accept = false;
-                                blockedReason = "NoData";
-                                trackingDiagnostics.Add(new SsbTrackDiagnostic(previousEstimated, SsbTrackingReason.NoData));
-                            }
-                            else if (HasDirectionalEvidence(true, oldCandidate!.Value.Eligible,
-                                oldCandidate.Value.Shape, candidate.Shape, effectiveStrength))
-                            {
-                                var pending = previous.EdgeConfirmation;
-                                confirmation = UpdateDirectionalConfirmation(
-                                    pending, movement, previousAnalysis, estimatedCarrier, now);
-                                // Successive analyses reuse spectrum history and are not independent samples.
-                                var requiredConfirmations = DirectionalConfirmations(effectiveStrength);
-                                var requiredDuration = options.HistorySeconds * Settings.DirectionalHistoryFraction
-                                    * (effectiveStrength / options.DirectionalTrackingStrength);
-                                accept = confirmation.Count >= requiredConfirmations
-                                    && now - confirmation.FirstUtc >= TimeSpan.FromSeconds(requiredDuration);
-                                if (diagnostics)
-                                    candidate = candidate with { Diagnostics = candidate.Diagnostics! with
-                                    {
-                                        StabilizationMeasurements = Array.AsReadOnly(candidate.Diagnostics!.StabilizationMeasurements!.Concat(new[]
-                                        {
-                                            new SsbDiagnosticMeasurement("DirectionalConfirmations", confirmation.Count, ">=",
-                                                requiredConfirmations,
-                                                confirmation.Count >= requiredConfirmations),
-                                            new SsbDiagnosticMeasurement("DirectionalDurationSeconds", (now - confirmation.FirstUtc).TotalSeconds, ">=",
-                                                requiredDuration,
-                                                now - confirmation.FirstUtc >= TimeSpan.FromSeconds(requiredDuration))
-                                        }).ToArray())
-                                    }};
-                                if (!accept)
-                                {
-                                    blockedReason = "DirectionalHysteresisAwaitingConfirmations";
-                                    trackingDiagnostics.Add(new SsbTrackDiagnostic(previousEstimated,
-                                        SsbTrackingReason.DirectionalHysteresis));
-                                    trackingDiagnostics.Add(new SsbTrackDiagnostic(previousEstimated,
-                                        SsbTrackingReason.AwaitingConfirmations));
-                                }
-                            }
-                            else
-                            {
-                                accept = false;
-                                blockedReason = "InsufficientQualityAdvantage";
-                                trackingDiagnostics.Add(new SsbTrackDiagnostic(previousEstimated,
-                                    SsbTrackingReason.DirectionalHysteresis));
-                                trackingDiagnostics.Add(new SsbTrackDiagnostic(previousEstimated,
-                                    SsbTrackingReason.InsufficientQualityAdvantage));
-                            }
-                        }
-                    }
+                    ApplyDirectionalStabilization(directionalTracking, options, previous, ref candidate,
+                        estimatedCarrier, previousEstimated, previousAnalysis, now, smoothed, valid,
+                        invalidPrefix, firstCenter, spacing, fullExtent, firstCarrier, lastCarrier,
+                        direction, diagnostics, candidates, trackingDiagnostics,
+                        out confirmation, out directionalEnergy, out accept, out blockedReason);
                     if (!accept)
                     {
                         _detections[bestTrack] = previous with
@@ -1854,6 +1790,144 @@ internal sealed class SsbSignalDetector
                 };
             }
             return candidates.Count > 0;
+        }
+
+        private static void ApplyDirectionalStabilization(bool directionalTracking, SsbDetectorOptions options,
+            SsbDetection previous, ref EdgeCandidate candidate, double estimatedCarrier, double previousEstimated,
+            DateTime? previousAnalysis, DateTime now, double[] smoothed, bool[] valid, int[] invalidPrefix,
+            double firstCenter, double spacing, double fullExtent, double firstCarrier, double lastCarrier,
+            double direction, bool diagnostics, List<EdgeCandidate> candidates,
+            List<SsbTrackDiagnostic> trackingDiagnostics, out SsbEdgeConfirmation? confirmation,
+            out SsbDirectionalEnergyDiagnostics? directionalEnergy, out bool accept, out string blockedReason)
+        {
+            confirmation = null;
+            directionalEnergy = null;
+            accept = true;
+            blockedReason = "";
+            if (directionalTracking
+                && Math.Abs(estimatedCarrier - previousEstimated) > Settings.DirectionalDeadbandHz)
+            {
+                var energyAvailable = TryDirectionalEnergy(smoothed, valid, firstCenter, spacing,
+                    previousEstimated, estimatedCarrier, direction, out var outerEnergy, out var innerEnergy);
+                var deltaEnergy = innerEnergy - outerEnergy;
+                var movement = (estimatedCarrier - previousEstimated) * direction > 0
+                    ? SsbDirectionalMovement.Inward : SsbDirectionalMovement.Outward;
+                var (inwardStrength, outwardStrength) = DirectionalStrengths(
+                    options.DirectionalTrackingStrength, options.DirectionalTrackingEnergyAdaptation,
+                    energyAvailable ? deltaEnergy : null, options.DirectionalTrackingEnergyThresholdDb);
+                var effectiveStrength = movement == SsbDirectionalMovement.Inward
+                    ? inwardStrength : outwardStrength;
+                directionalEnergy = new SsbDirectionalEnergyDiagnostics(
+                    energyAvailable ? outerEnergy : null, energyAvailable ? innerEnergy : null,
+                    energyAvailable ? deltaEnergy : null, options.DirectionalTrackingStrength, effectiveStrength)
+                {
+                    InwardStrength = inwardStrength,
+                    OutwardStrength = outwardStrength,
+                    Direction = movement,
+                    ThresholdDb = options.DirectionalTrackingEnergyThresholdDb
+                };
+                if (diagnostics && energyAvailable)
+                    candidate = candidate with { Diagnostics = candidate.Diagnostics! with
+                    {
+                        StabilizationMeasurements = Array.AsReadOnly(new[]
+                        {
+                            new SsbDiagnosticMeasurement("OuterEnergyDb", outerEnergy, "=", outerEnergy, energyAvailable),
+                            new SsbDiagnosticMeasurement("InnerEnergyDb", innerEnergy, "=", innerEnergy, energyAvailable),
+                            new SsbDiagnosticMeasurement("DeltaEnergyDb", deltaEnergy, "=", deltaEnergy, energyAvailable),
+                            new SsbDiagnosticMeasurement("DirectionalEnergyThresholdDb", options.DirectionalTrackingEnergyThresholdDb, "=", options.DirectionalTrackingEnergyThresholdDb, true),
+                            new SsbDiagnosticMeasurement("NominalDirectionalStrength", options.DirectionalTrackingStrength, "=", options.DirectionalTrackingStrength, true),
+                            new SsbDiagnosticMeasurement("EffectiveDirectionalStrength", effectiveStrength, "=", effectiveStrength, true),
+                            new SsbDiagnosticMeasurement("InwardDirectionalStrength", inwardStrength, "=", inwardStrength, true),
+                            new SsbDiagnosticMeasurement("OutwardDirectionalStrength", outwardStrength, "=", outwardStrength, true),
+                            new SsbDiagnosticMeasurement("DirectionalMovement", movement == SsbDirectionalMovement.Inward ? 1 : -1, "=", 0, true)
+                        })
+                    }};
+                else if (diagnostics)
+                    candidate = candidate with { Diagnostics = candidate.Diagnostics! with
+                    {
+                        StabilizationMeasurements = Array.AsReadOnly(new[]
+                        {
+                            new SsbDiagnosticMeasurement("DirectionalEnergyUnavailable", 0, "=", 0, false),
+                            new SsbDiagnosticMeasurement("DirectionalEnergyThresholdDb", options.DirectionalTrackingEnergyThresholdDb, "=", options.DirectionalTrackingEnergyThresholdDb, true),
+                            new SsbDiagnosticMeasurement("NominalDirectionalStrength", options.DirectionalTrackingStrength, "=", options.DirectionalTrackingStrength, true),
+                            new SsbDiagnosticMeasurement("EffectiveDirectionalStrength", effectiveStrength, "=", effectiveStrength, true),
+                            new SsbDiagnosticMeasurement("InwardDirectionalStrength", inwardStrength, "=", inwardStrength, true),
+                            new SsbDiagnosticMeasurement("OutwardDirectionalStrength", outwardStrength, "=", outwardStrength, true),
+                            new SsbDiagnosticMeasurement("DirectionalMovement", movement == SsbDirectionalMovement.Inward ? 1 : -1, "=", 0, true)
+                        })
+                    }};
+                if (effectiveStrength > 0)
+                {
+                    var oldCandidate = candidates.Count == 0
+                        ? (EdgeCandidate?)null
+                        : candidates.MinBy(c => Math.Abs(c.EdgeFrequency - previousEstimated));
+                    var oldAvailable = IsEdgeEvaluationAvailable(previousEstimated, valid, invalidPrefix,
+                            firstCenter, spacing, fullExtent, firstCarrier, lastCarrier)
+                        && oldCandidate.HasValue
+                        && Math.Abs(oldCandidate.Value.EdgeFrequency - previousEstimated) <= Settings.RasterHz;
+                    if (diagnostics && oldAvailable)
+                        candidate = candidate with { Diagnostics = candidate.Diagnostics! with
+                        {
+                            PreviousEdgeEligible = oldCandidate!.Value.Eligible,
+                            PreviousEdgeScore = oldCandidate.Value.Shape,
+                            StabilizationMeasurements = Array.AsReadOnly(candidate.Diagnostics!.StabilizationMeasurements!.Concat(new[]
+                            {
+                                new SsbDiagnosticMeasurement("QualityAdvantage", candidate.Shape, oldCandidate.Value.Eligible ? ">=" : "bypassed (old edge ineligible)",
+                                    oldCandidate.Value.Shape + DirectionalScoreImprovement(effectiveStrength),
+                                    !oldCandidate.Value.Eligible || candidate.Shape >= oldCandidate.Value.Shape + DirectionalScoreImprovement(effectiveStrength))
+                            }).ToArray())
+                        }};
+                    if (!oldAvailable)
+                    {
+                        accept = false;
+                        blockedReason = "NoData";
+                        trackingDiagnostics.Add(new SsbTrackDiagnostic(previousEstimated, SsbTrackingReason.NoData));
+                    }
+                    else if (HasDirectionalEvidence(true, oldCandidate!.Value.Eligible,
+                        oldCandidate.Value.Shape, candidate.Shape, effectiveStrength))
+                    {
+                        var pending = previous.EdgeConfirmation;
+                        confirmation = UpdateDirectionalConfirmation(
+                            pending, movement, previousAnalysis, estimatedCarrier, now);
+                        // Successive analyses reuse spectrum history and are not independent samples.
+                        var requiredConfirmations = DirectionalConfirmations(effectiveStrength);
+                        var requiredDuration = options.HistorySeconds * Settings.DirectionalHistoryFraction
+                            * (effectiveStrength / options.DirectionalTrackingStrength);
+                        accept = confirmation.Count >= requiredConfirmations
+                            && now - confirmation.FirstUtc >= TimeSpan.FromSeconds(requiredDuration);
+                        if (diagnostics)
+                            candidate = candidate with { Diagnostics = candidate.Diagnostics! with
+                            {
+                                StabilizationMeasurements = Array.AsReadOnly(candidate.Diagnostics!.StabilizationMeasurements!.Concat(new[]
+                                {
+                                    new SsbDiagnosticMeasurement("DirectionalConfirmations", confirmation.Count, ">=",
+                                        requiredConfirmations,
+                                        confirmation.Count >= requiredConfirmations),
+                                    new SsbDiagnosticMeasurement("DirectionalDurationSeconds", (now - confirmation.FirstUtc).TotalSeconds, ">=",
+                                        requiredDuration,
+                                        now - confirmation.FirstUtc >= TimeSpan.FromSeconds(requiredDuration))
+                                }).ToArray())
+                            }};
+                        if (!accept)
+                        {
+                            blockedReason = "DirectionalHysteresisAwaitingConfirmations";
+                            trackingDiagnostics.Add(new SsbTrackDiagnostic(previousEstimated,
+                                SsbTrackingReason.DirectionalHysteresis));
+                            trackingDiagnostics.Add(new SsbTrackDiagnostic(previousEstimated,
+                                SsbTrackingReason.AwaitingConfirmations));
+                        }
+                    }
+                    else
+                    {
+                        accept = false;
+                        blockedReason = "InsufficientQualityAdvantage";
+                        trackingDiagnostics.Add(new SsbTrackDiagnostic(previousEstimated,
+                            SsbTrackingReason.DirectionalHysteresis));
+                        trackingDiagnostics.Add(new SsbTrackDiagnostic(previousEstimated,
+                            SsbTrackingReason.InsufficientQualityAdvantage));
+                    }
+                }
+            }
         }
 
         internal static int DirectionalConfirmations(double strength) =>
@@ -2002,6 +2076,7 @@ internal sealed class SsbSignalDetector
             HoldSeconds = 0, CarrierOffsetHz = 0, FrequencyRasterHz = 100,
             DiagnosticView = SsbDiagnosticView.MatchScore, SuppressionEnabled = false, MinimumSeparationHz = 0,
             DirectionalTrackingEnabled = true, DirectionalTrackingStrength = 50,
+            DirectionalTrackingMode = null,
             DirectionalTrackingEnergyAdaptation = 0,
             DirectionalTrackingEnergyThresholdDb = 10,
             Temporal = new SsbTemporalOptions(),

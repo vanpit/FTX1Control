@@ -95,6 +95,9 @@ internal sealed class SsbTemporalAnalyzer
         internal int Sequence;
         internal double MedianFrequency;
         internal double MedianWidth;
+        internal SsbDetection? DirectionalTrack;
+        internal DateTime? DirectionalAnalysisUtc;
+        internal SsbCandidateDiagnostics? DirectionalDiagnostics;
     }
 
     private readonly record struct GroupPosition(EvidenceGroup Group, double FrequencyHz);
@@ -162,7 +165,10 @@ internal sealed class SsbTemporalAnalyzer
             {
                 Sequence = group.Sequence,
                 MedianFrequency = group.MedianFrequency,
-                MedianWidth = group.MedianWidth
+                MedianWidth = group.MedianWidth,
+                DirectionalTrack = group.DirectionalTrack,
+                DirectionalAnalysisUtc = group.DirectionalAnalysisUtc,
+                DirectionalDiagnostics = group.DirectionalDiagnostics
             };
             copy.Observations.AddRange(group.Observations);
             _groups.Add(copy);
@@ -247,6 +253,18 @@ internal sealed class SsbTemporalAnalyzer
             || TemporalClassificationOptions(_detectorOptions) != TemporalClassificationOptions(detectorOptions)
             || _sensitivity != sensitivity)
             Reset();
+        else if (_detectorOptions.DirectionalTrackingMode != detectorOptions.DirectionalTrackingMode
+            || _detectorOptions.DirectionalTrackingStrength != detectorOptions.DirectionalTrackingStrength
+            || _detectorOptions.DirectionalTrackingEnergyAdaptation != detectorOptions.DirectionalTrackingEnergyAdaptation
+            || _detectorOptions.DirectionalTrackingEnergyThresholdDb != detectorOptions.DirectionalTrackingEnergyThresholdDb)
+        {
+            foreach (var group in _groups)
+            {
+                group.DirectionalTrack = null;
+                group.DirectionalAnalysisUtc = null;
+                group.DirectionalDiagnostics = null;
+            }
+        }
         _options = options;
         _enabled = active;
         _mode = mode;
@@ -272,7 +290,9 @@ internal sealed class SsbTemporalAnalyzer
             SuppressionEnabled = false,
             MinimumSeparationHz = 0,
             DirectionalTrackingEnabled = false,
+            DirectionalTrackingMode = null,
             DirectionalTrackingStrength = 0,
+            DirectionalTrackingEnergyAdaptation = 0,
             DirectionalTrackingEnergyThresholdDb = 10,
             ExperimentalSensitivityEnabled = options.ExperimentalSensitivityEnabled
                 && (options.LevelExponent != 1 || options.MinimumMatchScore != 0.18),
@@ -547,7 +567,7 @@ internal sealed class SsbTemporalAnalyzer
             || _options.Combination != SsbDetectionCombination.Or)
             return _detections;
         var suppressed = _candidates.Where(candidate => candidate.Reason == "ConflictWithExistingDetection")
-            .Select(candidate => new SsbDetection(
+            .Select(candidate => candidate.TrackAfter ?? new SsbDetection(
                 SsbSignalDetector.RoundAbsoluteFrequency(candidate.EdgeHz
                     + (candidate.Mode == SsbMode.Usb ? -_detectorOptions.CarrierOffsetHz : _detectorOptions.CarrierOffsetHz),
                     _detectorOptions.FrequencyRasterHz),
@@ -957,6 +977,10 @@ internal sealed class SsbTemporalAnalyzer
         var refreshStarted = Stopwatch.GetTimestamp();
         var temporalCandidates = new List<SsbCandidateDiagnostics>();
         var detections = new List<SsbDetection>();
+        var stabilizationEnabled = _detectorOptions.DirectionalTrackingMode is
+            SsbDirectionalTrackingMode.Temporal or SsbDirectionalTrackingMode.Both
+            && _detectorOptions.DirectionalTrackingStrength > 0;
+        var selectionDetections = stabilizationEnabled ? new List<SsbDetection>() : detections;
         var mode = _mode!.Value;
         var minimumSeparation = _detectorOptions.MinimumSeparationHz == 0
             ? _detectorOptions.MinimumBandwidthHz
@@ -1004,7 +1028,7 @@ internal sealed class SsbTemporalAnalyzer
                     || IntersectsBand(detection, medianFrequency, medianWidth, mode))
                 : null;
             var temporalConflict = ready && _options.Mode == SsbTemporalMode.AdditionalDetections
-                ? detections.FirstOrDefault(detection =>
+                ? selectionDetections.FirstOrDefault(detection =>
                     (_detectorOptions.SuppressionEnabled
                         && Math.Abs(detection.EstimatedFrequencyHz - medianFrequency) < minimumSeparation)
                     || IntersectsBand(detection, medianFrequency, medianWidth, mode))
@@ -1046,7 +1070,7 @@ internal sealed class SsbTemporalAnalyzer
                 ["ObservedInputRateHz"] = ObservedInputRateHz(),
                 ["SimultaneousCandidateCount"] = simultaneousCount
             };
-            temporalCandidates.Add(new SsbCandidateDiagnostics(medianFrequency, mode,
+            var candidateDiagnostics = new SsbCandidateDiagnostics(medianFrequency, mode,
                 temporalMatchScore, components, Array.Empty<SsbDiagnosticMeasurement>(),
                 Array.Empty<SsbAnalysisRegion>())
             {
@@ -1059,12 +1083,12 @@ internal sealed class SsbTemporalAnalyzer
                         ? "CollectingIndependentEvidence" : "TemporalConfidenceBelowThreshold",
                 ConflictHz = conflictHz,
                 IsTemporal = true
-            });
+            };
 
-            if (status == SsbCandidateStatus.TemporalAccepted
-                && _options.Mode == SsbTemporalMode.AdditionalDetections)
+            if (ready && (stabilizationEnabled || (status == SsbCandidateStatus.TemporalAccepted
+                && _options.Mode == SsbTemporalMode.AdditionalDetections)))
             {
-                detections.Add(new SsbDetection(outputFrequency, mode, temporalMatchScore, snr,
+                var detection = new SsbDetection(outputFrequency, mode, temporalMatchScore, snr,
                     medianWidth, ordered[0].WindowStartUtc, ordered[^1].WindowEndUtc)
                 {
                     EdgeFrequencyHz = medianFrequency,
@@ -1072,8 +1096,47 @@ internal sealed class SsbTemporalAnalyzer
                     BandStartFrequencyHz = mode == SsbMode.Usb ? medianFrequency : medianFrequency - medianWidth,
                     BandEndFrequencyHz = mode == SsbMode.Usb ? medianFrequency + medianWidth : medianFrequency,
                     LastActivityUtc = ordered[^1].WindowEndUtc
-                });
+                };
+                var selectionDetection = detection;
+                if (stabilizationEnabled)
+                {
+                    if (group.DirectionalTrack is null)
+                    {
+                        group.DirectionalTrack = detection;
+                        group.DirectionalAnalysisUtc = _latestWindowEndUtc;
+                    }
+                    else if (_latestWindowEndUtc is { } analysisUtc && analysisUtc != group.DirectionalAnalysisUtc)
+                    {
+                        var stabilized = _windowDetector.StabilizeTemporal(group.DirectionalTrack, detection,
+                            candidateDiagnostics, group.DirectionalAnalysisUtc, analysisUtc, _detectorOptions);
+                        group.DirectionalTrack = stabilized.Track;
+                        group.DirectionalDiagnostics = stabilized.Diagnostics;
+                        group.DirectionalAnalysisUtc = analysisUtc;
+                    }
+                    detection = group.DirectionalTrack;
+                    if (group.DirectionalDiagnostics is { } tracking)
+                        candidateDiagnostics = candidateDiagnostics with
+                        {
+                            TrackBefore = tracking.TrackBefore,
+                            TrackAfter = detection,
+                            Confirmation = tracking.Confirmation,
+                            StabilizationReason = tracking.Reason,
+                            StabilizationMeasurements = tracking.StabilizationMeasurements,
+                            PreviousEdgeEligible = tracking.PreviousEdgeEligible,
+                            PreviousEdgeScore = tracking.PreviousEdgeScore
+                        };
+                    else
+                        candidateDiagnostics = candidateDiagnostics with { TrackAfter = detection };
+                }
+                if (status == SsbCandidateStatus.TemporalAccepted
+                    && _options.Mode == SsbTemporalMode.AdditionalDetections)
+                {
+                    detections.Add(detection);
+                    if (stabilizationEnabled)
+                        selectionDetections.Add(selectionDetection);
+                }
             }
+            temporalCandidates.Add(candidateDiagnostics);
         }
 
         _candidates = temporalCandidates;

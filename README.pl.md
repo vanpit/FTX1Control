@@ -473,11 +473,20 @@ prawdopodobieństwem, a sąsiednie/nakładające się stacje oraz szerokie przec
 mogą pozostać niejednoznaczne. Symetryczne widmo może mimo to zostać błędnie
 zaklasyfikowane jako SSB; jest to znane i zaakceptowane ograniczenie.
 
-Domyślnie włączona **Kierunkowa stabilizacja nośnej SSB** ogranicza przesuwanie
+**Stabilizacja nośnej SSB** oferuje cztery tryby: **Wyłączona**, **Edge & Shape**
+(domyślny), **Temporalny** i **Oba algorytmy**. Stare ustawienie jest migrowane
+do Edge & Shape, jeśli było włączone, albo do trybu Wyłączona, jeśli było wyłączone.
+Dla zgodności stary przełącznik jest zapisywany jako włączony tylko dla Edge & Shape
+i Oba algorytmy. Kontrolki stabilizacji są nieaktywne w trybie Wyłączona.
+
+Kierunkowa stabilizacja **Edge & Shape** (aktywna także w trybie Oba algorytmy) ogranicza przesuwanie
 istniejącego znacznika w głąb pasma: w tym kierunku wymaga wyraźnie lepszego
 dopasowania lub utraty wiarygodności starej krawędzi oraz kolejnych zgodnych
 analiz rozłożonych w czasie względem długości historii. Nie zmienia wykrywania
-nowych transmisji. Wyłączenie przywraca wcześniejsze śledzenie.
+nowych transmisji.
+Taka sama logika kierunkowa i adaptacja energetyczna działa niezależnie dla nośnych
+temporalnych w trybach Temporalny i Oba algorytmy, przed fuzją AND/OR. Siła,
+adaptacja energetyczna i jej próg są wspólne dla obu algorytmów.
 **Siła stabilizacji kierunkowej** (0–100, krok 5, domyślnie 50) określa
 minimalną liczbę zgodnych analiz: 0 wyłącza histerezę kierunkową, 5–35
 wymaga 2 analiz, 40–60: 3, 65–85: 4, a 90–100: 5. Przy wiarygodnej starej

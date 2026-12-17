@@ -130,7 +130,8 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
         or "--worker-mask-concurrency-only" or "--acquisition-integration-only"
         or "--narrowband-only" or "--stationary-only" or "--worker-startup-delay-only"
         or "--confidence-only" or "--combination-only" or "--energy-adaptation-only"
-        or "--temporal-validation-only" or "--iaru-filters-only" or "--performance-only")))
+        or "--temporal-validation-only" or "--iaru-filters-only" or "--performance-only"
+        or "--directional-modes-only" or "--directional-perf-only")))
 {
     Console.Error.WriteLine("Usage: --replay <recording.json>");
     return 2;
@@ -1842,6 +1843,81 @@ static void StabilizationSuppressionAndSeek()
         Near(separate, signal.Carrier, 400);
 }
 
+static void StabilizationDirectionalModes()
+{
+    foreach (var sideband in new[] { SsbMode.Usb, SsbMode.Lsb })
+    {
+        var direction = sideband == SsbMode.Usb ? 1 : -1;
+        var signal = new Signal(14_200_000, sideband, Level: 22);
+        var shifted = signal with { Carrier = signal.Carrier + direction * 300 };
+        var temporal = new SsbTemporalOptions(SsbTemporalMode.AdditionalDetections, 3, 500, 50, 20,
+            SsbAggregationMethod.Percentile75, 500, 2, 0.4);
+        var results = new Dictionary<SsbDirectionalTrackingMode, (SsbDetection Edge, SsbDetection Temporal, bool Energy)>();
+        foreach (var mode in Enum.GetValues<SsbDirectionalTrackingMode>())
+        {
+            var options = new SsbDetectorOptions(HistorySeconds: 0.5, HoldSeconds: 2,
+                DirectionalTrackingEnabled: mode is SsbDirectionalTrackingMode.EdgeShape or SsbDirectionalTrackingMode.Both,
+                DirectionalTrackingStrength: 100)
+            {
+                DirectionalTrackingMode = mode,
+                DirectionalTrackingEnergyAdaptation = 50,
+                Temporal = temporal
+            };
+            var edge = new SsbSignalDetector();
+            var analyzer = new SsbTemporalAnalyzer();
+            analyzer.Configure(temporal, true, sideband, options, 50, 2000);
+            var energy = false;
+            for (var i = 0; i <= 160; i++)
+            {
+                var now = Epoch().AddMilliseconds(i * 50);
+                var frame = Frame(i, i < 100 ? signal : shifted);
+                edge.Process(frame, sideband, 50, now, options, true);
+                analyzer.Observe(frame, now, false);
+                analyzer.ProcessReadyWindows();
+                foreach (var candidate in analyzer.GetDiagnosticsSnapshot().Candidates)
+                {
+                    if (candidate.TrackAfter?.DirectionalEnergy is not { } measurement)
+                        continue;
+                    var expected = SsbSignalDetector.DirectionalStrengths(100, 50, measurement.DeltaEnergyDb);
+                    Require(Math.Abs(measurement.InwardStrength - expected.Inward) < 1e-8
+                        && Math.Abs(measurement.OutwardStrength - expected.Outward) < 1e-8
+                        && measurement.ThresholdDb == 10
+                        && candidate.StabilizationReason is not null,
+                        $"{sideband}/{mode}: temporal energy diagnostics or adaptation are incorrect");
+                    energy = true;
+                }
+            }
+            var edgeDetection = edge.GetSnapshot().Single();
+            var temporalDetection = analyzer.GetDetections().Single();
+            foreach (var combination in new[] { SsbDetectionCombination.And, SsbDetectionCombination.Or })
+            {
+                var combined = SsbDetectionCombiner.Combine([edgeDetection], [temporalDetection], [],
+                    options with { Temporal = temporal with { Combination = combination, MatchToleranceHz = 1000 } },
+                    Epoch().AddMilliseconds(160 * 50));
+                Require(combined.Matches.Any(match => match.Matched
+                    && match.EdgeShapeHz == edgeDetection.EstimatedFrequencyHz
+                    && match.TemporalHz == temporalDetection.EstimatedFrequencyHz),
+                    $"{sideband}/{mode}/{combination}: fusion did not receive both independent carriers");
+            }
+            results.Add(mode, (edgeDetection, temporalDetection, energy));
+        }
+        var off = results[SsbDirectionalTrackingMode.Disabled];
+        var edgeOnly = results[SsbDirectionalTrackingMode.EdgeShape];
+        var temporalOnly = results[SsbDirectionalTrackingMode.Temporal];
+        var both = results[SsbDirectionalTrackingMode.Both];
+        Require(off.Edge.EstimatedFrequencyHz == temporalOnly.Edge.EstimatedFrequencyHz
+            && edgeOnly.Edge.EstimatedFrequencyHz == both.Edge.EstimatedFrequencyHz,
+            $"{sideband}: temporal stabilization altered Edge & Shape");
+        Require(off.Temporal.EstimatedFrequencyHz == edgeOnly.Temporal.EstimatedFrequencyHz
+            && temporalOnly.Temporal.EstimatedFrequencyHz == both.Temporal.EstimatedFrequencyHz,
+            $"{sideband}: Edge & Shape stabilization altered temporal tracking");
+        Require(!off.Energy && !edgeOnly.Energy && temporalOnly.Energy && both.Energy,
+            $"{sideband}: temporal energy diagnostics do not follow the four selected modes");
+        Require(Math.Abs(off.Temporal.EstimatedFrequencyHz - temporalOnly.Temporal.EstimatedFrequencyHz) > 1,
+            $"{sideband}: temporal stabilization did not affect the temporal carrier");
+    }
+}
+
 static void StabilizationDirectionalTracking()
 {
     foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
@@ -2782,7 +2858,7 @@ static void TemporalResolutionComparison()
     }
 }
 
-static void TemporalWorkerBenchmark()
+static void TemporalWorkerBenchmark(bool directional = false)
 {
     const int frameRate = 50;
     const int durationSeconds = 8;
@@ -2793,7 +2869,11 @@ static void TemporalWorkerBenchmark()
         Combination = SsbDetectionCombination.And,
         Resolution = SsbTemporalResolution.Hz100
     };
-    var options = EdgeOptions() with { HoldSeconds = 5, Temporal = temporal };
+    var options = EdgeOptions() with
+    {
+        HoldSeconds = 5, Temporal = temporal,
+        DirectionalTrackingMode = directional ? SsbDirectionalTrackingMode.Both : SsbDirectionalTrackingMode.EdgeShape
+    };
     using var worker = new SsbDetectionWorker();
     worker.ConfigureDetector(options, diagnostics: false);
     worker.Configure(true, SsbMode.Usb, 50, false, 2000);
@@ -3109,6 +3189,7 @@ var tests = new (string Name, Action Run)[]
     ("stabilization history and activity", StabilizationHistoryAndActivity),
     ("stabilization suppression and SEEK", StabilizationSuppressionAndSeek),
     ("stabilization directional tracking", StabilizationDirectionalTracking),
+    ("stabilization directional modes", StabilizationDirectionalModes),
     ("stabilization directional strength", StabilizationDirectionalStrength),
     ("stabilization energy adaptation", StabilizationEnergyAdaptation),
     ("stabilization tracking recovery", StabilizationTrackingRecovery),
@@ -3143,7 +3224,8 @@ var tests = new (string Name, Action Run)[]
     ("time-frequency temporal evidence", () => EdgeShapeAlgorithm(temporalOnly: true)),
     ("time-frequency corrections", TemporalCorrections),
     ("time-frequency resolution comparison", TemporalResolutionComparison),
-    ("time-frequency worker benchmark", TemporalWorkerBenchmark),
+    ("time-frequency worker benchmark", () => TemporalWorkerBenchmark()),
+    ("time-frequency directional benchmark", () => TemporalWorkerBenchmark(directional: true)),
     ("time-frequency ring overload recovery", TemporalRingRecovery),
     ("time-frequency resolution scenarios", TemporalResolutionScenarios),
     ("symmetric USB", SymmetricUsb),
@@ -3184,6 +3266,9 @@ foreach (var (name, run) in tests)
         || (args[0] == "--stationary-only" && name is not ("stationary emission rejection" or "temporal stationary emission rejection"))
         || (args[0] == "--confidence-only" && name != "confidence estimator")
         || (args[0] == "--energy-adaptation-only" && name != "stabilization energy adaptation")
+        || (args[0] == "--directional-modes-only" && name != "stabilization directional modes")
+        || (args[0] == "--directional-perf-only" && name is not
+            ("time-frequency worker benchmark" or "time-frequency directional benchmark"))
         || (args[0] == "--combination-only" && name != "detection combination")
         || (args[0] == "--worker-concurrency-only" && name is not ("worker nonblocking concurrency" or "worker mask concurrency" or "worker live SSB range filtering" or "worker live SSB range processing" or "worker controlled sequence" or "worker dispose and configuration stress" or "worker center change" or "worker fault recovery" or "temporal configuration independence"))
         || (args[0] == "--worker-mask-concurrency-only" && name != "worker mask concurrency")

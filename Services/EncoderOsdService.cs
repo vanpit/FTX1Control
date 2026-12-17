@@ -1113,7 +1113,7 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbCarrierOffsetHz)
             or nameof(MainViewModel.SdrSsbFrequencyRasterHz)
             or nameof(MainViewModel.SdrSsbSuppressionEnabled)
-            or nameof(MainViewModel.SdrSsbDirectionalTrackingEnabled)
+            or nameof(MainViewModel.SdrSsbDirectionalTrackingModeIndex)
             or nameof(MainViewModel.SdrSsbDirectionalTrackingStrength)
             or nameof(MainViewModel.SdrSsbDirectionalTrackingEnergyAdaptation)
             or nameof(MainViewModel.SdrSsbDirectionalTrackingEnergyThresholdDb)
@@ -1206,7 +1206,7 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbCarrierOffsetHz)
             or nameof(MainViewModel.SdrSsbFrequencyRasterHz)
             or nameof(MainViewModel.SdrSsbSuppressionEnabled)
-            or nameof(MainViewModel.SdrSsbDirectionalTrackingEnabled)
+            or nameof(MainViewModel.SdrSsbDirectionalTrackingModeIndex)
             or nameof(MainViewModel.SdrSsbDirectionalTrackingStrength)
             or nameof(MainViewModel.SdrSsbDirectionalTrackingEnergyAdaptation)
             or nameof(MainViewModel.SdrSsbDirectionalTrackingEnergyThresholdDb)
@@ -1729,11 +1729,14 @@ internal sealed class EncoderOsdService : IDisposable
             _model.SdrSsbCarrierOffsetHz, _model.SdrSsbFrequencyRasterHz,
             (SsbDiagnosticView)_model.SdrSsbDiagnosticViewIndex,
             _model.SdrSsbSuppressionEnabled, _model.SdrSsbMinimumSeparationHz,
-            _model.SdrSsbDirectionalTrackingEnabled, _model.SdrSsbDirectionalTrackingStrength,
+            (SsbDirectionalTrackingMode)_model.SdrSsbDirectionalTrackingModeIndex
+                is SsbDirectionalTrackingMode.EdgeShape or SsbDirectionalTrackingMode.Both,
+            _model.SdrSsbDirectionalTrackingStrength,
             _model.SdrSsbAdjacentEmissionDetectionEnabled, _model.SdrSsbExperimentalSensitivityEnabled,
             _model.SdrSsbLevelExponent, _model.SdrSsbMinimumMatchScore,
             _model.SdrSsbLimitToIaruRegion1SsbRanges)
         {
+            DirectionalTrackingMode = (SsbDirectionalTrackingMode)_model.SdrSsbDirectionalTrackingModeIndex,
             DirectionalTrackingEnergyAdaptation = _model.SdrSsbDirectionalTrackingEnergyAdaptation,
             DirectionalTrackingEnergyThresholdDb = _model.SdrSsbDirectionalTrackingEnergyThresholdDb,
             ContinuousNarrowbandRejection = _model.SdrSsbContinuousNarrowbandRejection,

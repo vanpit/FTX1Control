@@ -14747,11 +14747,47 @@ if (args.Contains("--sdr-settings-only"))
         && (double)oldSettings.GetType().GetProperty("SsbCarrierOffsetHz")!.GetValue(oldSettings)! == 0
         && (bool)oldSettings.GetType().GetProperty("SsbSuppressionEnabled")!.GetValue(oldSettings)!
         && (bool)oldSettings.GetType().GetProperty("SsbDirectionalTrackingEnabled")!.GetValue(oldSettings)!
+        && oldSettings.GetType().GetProperty("SsbDirectionalTrackingMode")!.GetValue(oldSettings) is null
         && (int)oldSettings.GetType().GetProperty("SsbDirectionalTrackingStrength")!.GetValue(oldSettings)! == 50
         && (int)oldSettings.GetType().GetProperty("SsbDirectionalTrackingEnergyAdaptation")!.GetValue(oldSettings)! == 0
         && (int)oldSettings.GetType().GetProperty("SsbMinimumSeparationHz")!.GetValue(oldSettings)! == 0
         && oldSettings.GetType().GetProperty("SsbDiagnosticView")!.GetValue(oldSettings)!.ToString() == "MatchScore",
         "Existing SDR settings did not retain the default SSB detection settings.");
+    foreach (var (legacySetting, expectedMode) in new[]
+    {
+        ("", 1),
+        (",\"SsbDirectionalTrackingEnabled\":true", 1),
+        (",\"SsbDirectionalTrackingEnabled\":false", 0),
+        (",\"SsbDirectionalTrackingEnabled\":true,\"SsbDirectionalTrackingMode\":0", 0),
+        (",\"SsbDirectionalTrackingEnabled\":false,\"SsbDirectionalTrackingMode\":1", 1),
+        (",\"SsbDirectionalTrackingEnabled\":true,\"SsbDirectionalTrackingMode\":2", 2),
+        (",\"SsbDirectionalTrackingEnabled\":false,\"SsbDirectionalTrackingMode\":3", 3)
+    })
+    {
+        File.WriteAllText(settingsPath, $"{{\"SsbDetectionSensitivity\":72{legacySetting}}}");
+        var migrated = CreateIsolatedModel(store);
+        try
+        {
+            Assert(migrated.SdrSsbDirectionalTrackingModeIndex == expectedMode
+                && migrated.SdrSsbDetectionSensitivity == 72,
+                $"Incorrect directional tracking migration for {legacySetting}.");
+            migrated.SdrSsbDirectionalTrackingStrength = 55;
+            using var savedMigration = JsonDocument.Parse(File.ReadAllText(settingsPath));
+            Assert(savedMigration.RootElement.GetProperty("SsbDirectionalTrackingMode").GetInt32() == expectedMode
+                && savedMigration.RootElement.GetProperty("SsbDirectionalTrackingEnabled").GetBoolean()
+                    == (expectedMode is 1 or 3)
+                && savedMigration.RootElement.GetProperty("SsbDetectionSensitivity").GetInt32() == 72,
+                $"Migrated directional tracking settings were not saved correctly for {legacySetting}.");
+            var reloaded = CreateIsolatedModel(store);
+            try
+            {
+                Assert(reloaded.SdrSsbDirectionalTrackingModeIndex == expectedMode,
+                    $"Migrated directional tracking mode did not survive reload for {legacySetting}.");
+            }
+            finally { reloaded.Dispose(); }
+        }
+        finally { migrated.Dispose(); }
+    }
     File.WriteAllText(settingsPath, "{\"Enabled\":true,\"SsbDetectionSensitivity\":72,"
         + "\"SsbTemporal\":{\"Mode\":2,\"HistorySeconds\":1,\"WindowMilliseconds\":500,"
         + "\"OverlapPercent\":50,\"SampleRateHz\":20,\"MinimumIndependentConfirmations\":10}}");
@@ -14878,9 +14914,16 @@ if (args.Contains("--sdr-settings-only"))
             Assert(Equals(Check("SsbDiagnosticsEnabled", 1).Content,
                 languageIndex == 0 ? "Wykres diagnostyczny SSB" : "SSB diagnostic graph"),
                 "The SSB diagnostic setting is not localized.");
-            Assert(Equals(Check("SsbDirectionalTrackingEnabled").Content,
-                languageIndex == 0 ? "Kierunkowa stabilizacja nośnej SSB" : "Directional SSB carrier stabilization"),
-                "The directional tracking setting is not localized.");
+            var trackingMode = Labeled<ComboBox>("SsbDirectionalTrackingMode");
+            var trackingLabels = languageIndex == 0
+                ? new[] { "Wyłączona", "Edge & Shape", "Temporalny", "Oba algorytmy" }
+                : new[] { "Disabled", "Edge & Shape", "Temporal", "Both algorithms" };
+            Assert(Resource("SsbDirectionalTrackingMode") == (languageIndex == 0
+                    ? "Stabilizacja nośnej SSB" : "SSB carrier stabilization")
+                && trackingMode.Items.Count == trackingLabels.Length
+                && trackingLabels.Select((label, index) =>
+                    Equals(((ComboBoxItem)trackingMode.Items[index]!).Content, label)).All(matches => matches),
+                "The directional tracking mode or its four choices are not localized.");
             Assert(Equals(Check("SsbExperimentalSensitivityEnabled").Content,
                 languageIndex == 0 ? "Włącz eksperymentalną regulację czułości" : "Enable experimental sensitivity tuning"),
                 "The experimental sensitivity setting is not localized.");
@@ -15056,10 +15099,27 @@ if (args.Contains("--sdr-settings-only"))
             && energyInput.Value == 0 && energyInput.IsEffectivelyEnabled,
             "The energy adaptation control has incorrect bounds, step, default or enabled state.");
         energyInput.Value = 63;
-        Check("SsbDirectionalTrackingEnabled").IsChecked = false;
+        var energyThresholdInput = Labeled<Slider>("SsbDirectionalTrackingEnergyThreshold");
+        var trackingModeInput = Labeled<ComboBox>("SsbDirectionalTrackingMode");
+        Assert(trackingModeInput.SelectedIndex == 1, "The default stabilization mode is not Edge & Shape.");
+        foreach (var trackingIndex in new[] { 0, 1, 2, 3 })
+        {
+            trackingModeInput.SelectedIndex = trackingIndex;
+            Dispatcher.UIThread.RunJobs();
+            Assert(model.SdrSsbDirectionalTrackingModeIndex == trackingIndex
+                && model.SdrSsbDirectionalTrackingEnabled == (trackingIndex != 0)
+                && strengthInput.IsEffectivelyEnabled == (trackingIndex != 0)
+                && energyInput.IsEffectivelyEnabled == (trackingIndex != 0)
+                && energyThresholdInput.IsEffectivelyEnabled == (trackingIndex != 0),
+                $"Stabilization mode {trackingIndex} did not update its binding or dependent controls.");
+            using var savedMode = JsonDocument.Parse(File.ReadAllText(settingsPath));
+            Assert(savedMode.RootElement.GetProperty("SsbDirectionalTrackingMode").GetInt32() == trackingIndex
+                && savedMode.RootElement.GetProperty("SsbDirectionalTrackingEnabled").GetBoolean()
+                    == (trackingIndex is 1 or 3),
+                $"Stabilization mode {trackingIndex} or its compatibility flag was not saved.");
+        }
+        trackingModeInput.SelectedIndex = 0;
         Dispatcher.UIThread.RunJobs();
-        Assert(!strengthInput.IsEffectivelyEnabled && !energyInput.IsEffectivelyEnabled,
-            "Directional stabilization controls remained enabled when tracking was disabled.");
         Assert(levelExponent.IsEffectivelyEnabled && minimumMatchScore.IsEffectivelyEnabled,
             "Experimental sensitivity controls did not enable with their opt-in checkbox.");
         Check("SsbDiagnosticsEnabled", 1).IsChecked = true;
@@ -15095,6 +15155,7 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrSsbMinimumEdgeProminenceDb == 4.5 && model.SdrSsbRequiredAsymmetryDb == 3
             && model.SdrSsbLeakageTolerancePercent == 75 && model.SdrSsbCarrierOffsetHz == -425
             && !model.SdrSsbSuppressionEnabled && !model.SdrSsbDirectionalTrackingEnabled
+            && model.SdrSsbDirectionalTrackingModeIndex == 0
             && model.SdrSsbDirectionalTrackingStrength == 75
             && model.SdrSsbDirectionalTrackingEnergyAdaptation == 63
             && model.SdrSsbMinimumSeparationHz == 2000
@@ -15143,6 +15204,7 @@ if (args.Contains("--sdr-settings-only"))
                 && saved.RootElement.GetProperty("SsbCarrierOffsetHz").GetDouble() == -425
                 && !saved.RootElement.GetProperty("SsbSuppressionEnabled").GetBoolean()
                 && !saved.RootElement.GetProperty("SsbDirectionalTrackingEnabled").GetBoolean()
+                && saved.RootElement.GetProperty("SsbDirectionalTrackingMode").GetInt32() == 0
                 && saved.RootElement.GetProperty("SsbDirectionalTrackingStrength").GetInt32() == 75
                 && saved.RootElement.GetProperty("SsbDirectionalTrackingEnergyAdaptation").GetInt32() == 63
                 && saved.RootElement.GetProperty("SsbMinimumSeparationHz").GetInt32() == 2000
@@ -15163,6 +15225,19 @@ if (args.Contains("--sdr-settings-only"))
                 && (int)initialOptions.GetType().GetProperty("DirectionalTrackingEnergyAdaptation")!.GetValue(initialOptions)! == 63
                 && (int)initialRecordedOptions.GetType().GetProperty("DirectionalTrackingEnergyAdaptation")!.GetValue(initialRecordedOptions)! == 63,
                 "The carrier offset was not propagated to the detector and recorder after resetting an invalid value.");
+            foreach (var trackingIndex in new[] { 1, 2, 3, 0 })
+            {
+                model.SdrSsbDirectionalTrackingModeIndex = trackingIndex;
+                var options = worker.GetType().GetField("_options", PrivateInstance)!.GetValue(worker)!;
+                var radio = recorder.GetType().GetField("_radio", PrivateInstance)!.GetValue(recorder)!;
+                var recordedOptions = radio.GetType().GetProperty("Options")!.GetValue(radio)!;
+                foreach (var runtimeOptions in new[] { options, recordedOptions })
+                    Assert(runtimeOptions.GetType().GetProperty("DirectionalTrackingMode")!
+                            .GetValue(runtimeOptions) is { } currentMode && Convert.ToInt32(currentMode) == trackingIndex
+                        && (bool)runtimeOptions.GetType().GetProperty("DirectionalTrackingEnabled")!
+                            .GetValue(runtimeOptions)! == (trackingIndex is 1 or 3),
+                        $"Stabilization mode {trackingIndex} was not propagated to the worker and recorder.");
+            }
             foreach (var rejectionEnabled in new[] { false, true })
             {
                 model.SdrSsbContinuousNarrowbandRejection = rejectionEnabled;
@@ -15234,6 +15309,7 @@ if (args.Contains("--sdr-settings-only"))
             && (double)loadedSettings.GetType().GetProperty("SsbCarrierOffsetHz")!.GetValue(loadedSettings)! == -425
             && !(bool)loadedSettings.GetType().GetProperty("SsbSuppressionEnabled")!.GetValue(loadedSettings)!
             && !(bool)loadedSettings.GetType().GetProperty("SsbDirectionalTrackingEnabled")!.GetValue(loadedSettings)!
+            && loadedSettings.GetType().GetProperty("SsbDirectionalTrackingMode")!.GetValue(loadedSettings)!.ToString() == "Disabled"
             && (int)loadedSettings.GetType().GetProperty("SsbDirectionalTrackingStrength")!.GetValue(loadedSettings)! == 75
             && (int)loadedSettings.GetType().GetProperty("SsbDirectionalTrackingEnergyAdaptation")!.GetValue(loadedSettings)! == 63
             && (int)loadedSettings.GetType().GetProperty("SsbMinimumSeparationHz")!.GetValue(loadedSettings)! == 2000
@@ -15261,6 +15337,7 @@ if (args.Contains("--sdr-settings-only"))
             && model.SdrSsbMinimumEdgeProminenceDb == 3 && model.SdrSsbRequiredAsymmetryDb == 2
             && model.SdrSsbLeakageTolerancePercent == 60 && model.SdrSsbCarrierOffsetHz == 0
             && model.SdrSsbSuppressionEnabled && model.SdrSsbDirectionalTrackingEnabled
+            && model.SdrSsbDirectionalTrackingModeIndex == 1 && trackingModeInput.SelectedIndex == 1
             && model.SdrSsbDirectionalTrackingStrength == 50 && strengthInput.IsEffectivelyEnabled
             && model.SdrSsbDirectionalTrackingEnergyAdaptation == 0 && energyInput.IsEffectivelyEnabled
             && model.SdrSsbMinimumSeparationHz == 0

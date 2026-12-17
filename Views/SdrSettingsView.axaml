@@ -457,7 +457,15 @@
                         <Expander>
                             <Expander.Header><TextBlock Text="{DynamicResource SsbTrackingSection}" FontWeight="SemiBold" /></Expander.Header>
                             <StackPanel Spacing="6">
-                                <CheckBox Content="{DynamicResource SsbDirectionalTrackingEnabled}" IsChecked="{Binding SdrSsbDirectionalTrackingEnabled, Mode=TwoWay}" />
+                                <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                    <TextBlock Text="{DynamicResource SsbDirectionalTrackingMode}" />
+                                    <ComboBox Classes="ssb-input" Grid.Column="1" SelectedIndex="{Binding SdrSsbDirectionalTrackingModeIndex, Mode=TwoWay}">
+                                        <ComboBoxItem Content="{DynamicResource SsbDirectionalTrackingDisabled}" />
+                                        <ComboBoxItem Content="{DynamicResource SsbDirectionalTrackingEdgeShape}" />
+                                        <ComboBoxItem Content="{DynamicResource SsbDirectionalTrackingTemporal}" />
+                                        <ComboBoxItem Content="{DynamicResource SsbDirectionalTrackingBoth}" />
+                                    </ComboBox>
+                                </Grid>
                                 <Grid ColumnDefinitions="*,60" ColumnSpacing="8" IsEnabled="{Binding SdrSsbDirectionalTrackingEnabled}">
                                     <StackPanel><TextBlock Text="{DynamicResource SsbDirectionalTrackingStrength}" /><TextBlock Text="{DynamicResource SsbDirectionalTrackingStrengthHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel>
                                     <TextBlock Grid.Column="1" Text="{Binding SdrSsbDirectionalTrackingStrength}" TextAlignment="Right" />

@@ -729,8 +729,22 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private bool _sdrSsbSuppressionEnabled = true;
 
-    [ObservableProperty]
-    private bool _sdrSsbDirectionalTrackingEnabled = true;
+    private int _sdrSsbDirectionalTrackingModeIndex = (int)SsbDirectionalTrackingMode.EdgeShape;
+
+    public int SdrSsbDirectionalTrackingModeIndex
+    {
+        get => _sdrSsbDirectionalTrackingModeIndex;
+        set
+        {
+            if (value is < 0 or > 3 || !SetProperty(ref _sdrSsbDirectionalTrackingModeIndex, value))
+                return;
+            OnPropertyChanged(nameof(SdrSsbDirectionalTrackingEnabled));
+            SaveSdrSpectrumSettings();
+        }
+    }
+
+    public bool SdrSsbDirectionalTrackingEnabled =>
+        SdrSsbDirectionalTrackingModeIndex != (int)SsbDirectionalTrackingMode.Disabled;
 
     [ObservableProperty]
     private int _sdrSsbDirectionalTrackingStrength = 50;
@@ -2457,7 +2471,9 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbFrequencyRasterHz = _sdrSpectrumSettings.SsbFrequencyRasterHz;
             _sdrSsbFrequencyRasterIndex = Array.IndexOf(new[] { 50, 100, 200, 500, 1000 }, _sdrSsbFrequencyRasterHz);
             _sdrSsbSuppressionEnabled = _sdrSpectrumSettings.SsbSuppressionEnabled;
-            _sdrSsbDirectionalTrackingEnabled = _sdrSpectrumSettings.SsbDirectionalTrackingEnabled;
+            _sdrSsbDirectionalTrackingModeIndex = (int)(_sdrSpectrumSettings.SsbDirectionalTrackingMode
+                ?? (_sdrSpectrumSettings.SsbDirectionalTrackingEnabled
+                    ? SsbDirectionalTrackingMode.EdgeShape : SsbDirectionalTrackingMode.Disabled));
             _sdrSsbDirectionalTrackingStrength = _sdrSpectrumSettings.SsbDirectionalTrackingStrength;
             _sdrSsbDirectionalTrackingEnergyAdaptation = _sdrSpectrumSettings.SsbDirectionalTrackingEnergyAdaptation;
             _sdrSsbDirectionalTrackingEnergyThresholdDb = _sdrSpectrumSettings.SsbDirectionalTrackingEnergyThresholdDb;
@@ -3329,7 +3345,6 @@ public partial class MainViewModel : ViewModelBase
             SdrSsbFrequencyRasterHz = rasters[value];
     }
     partial void OnSdrSsbSuppressionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
-    partial void OnSdrSsbDirectionalTrackingEnabledChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbDirectionalTrackingStrengthChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbDirectionalTrackingEnergyAdaptationChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbDirectionalTrackingEnergyThresholdDbChanged(double value) => SaveSdrSpectrumSettings();
@@ -3593,7 +3608,7 @@ public partial class MainViewModel : ViewModelBase
         SdrSsbStationaryEmissionMaximumSpreadDb = 2;
         SdrSsbStationaryEmissionMinimumDurationSeconds = 4;
         SdrSsbLimitToIaruRegion1SsbRanges = false;
-        SdrSsbDirectionalTrackingEnabled = true;
+        SdrSsbDirectionalTrackingModeIndex = (int)SsbDirectionalTrackingMode.EdgeShape;
         SdrSsbDirectionalTrackingStrength = 50;
         SdrSsbDirectionalTrackingEnergyAdaptation = 0;
         SdrSsbDirectionalTrackingEnergyThresholdDb = 10;
@@ -3683,7 +3698,9 @@ public partial class MainViewModel : ViewModelBase
             SsbCarrierOffsetHz = SdrSsbCarrierOffsetHz,
             SsbFrequencyRasterHz = SdrSsbFrequencyRasterHz,
             SsbSuppressionEnabled = SdrSsbSuppressionEnabled,
-            SsbDirectionalTrackingEnabled = SdrSsbDirectionalTrackingEnabled,
+            SsbDirectionalTrackingMode = (SsbDirectionalTrackingMode)SdrSsbDirectionalTrackingModeIndex,
+            SsbDirectionalTrackingEnabled = (SsbDirectionalTrackingMode)SdrSsbDirectionalTrackingModeIndex
+                is SsbDirectionalTrackingMode.EdgeShape or SsbDirectionalTrackingMode.Both,
             SsbDirectionalTrackingStrength = SdrSsbDirectionalTrackingStrength,
             SsbDirectionalTrackingEnergyAdaptation = SdrSsbDirectionalTrackingEnergyAdaptation,
             SsbDirectionalTrackingEnergyThresholdDb = SdrSsbDirectionalTrackingEnergyThresholdDb,

@@ -689,6 +689,8 @@ internal sealed class SsbDiagnosticControl : Control
         text.AppendLine($"{(english ? "Match" : "Dopasowanie")}: {candidate.Score:F4}");
         text.AppendLine($"[{(english ? "Final status and reason" : "Końcowy status i przyczyna")}]");
         text.AppendLine($"{status} — {LocalizeReason(candidate.Reason, english)}");
+        if (candidate.StabilizationReason is { } stabilizationReason)
+            text.AppendLine($"{(english ? "Stabilization" : "Stabilizacja")}: {LocalizeReason(stabilizationReason, english)}");
 
         text.AppendLine($"[{(english ? "Edge frequency and estimated carrier" : "Częstotliwość krawędzi i estymowana nośna")}]");
         text.AppendLine($"{(english ? "Edge" : "Krawędź")}: {candidate.EdgeHz:F1} Hz");
@@ -866,10 +868,21 @@ internal sealed class SsbDiagnosticControl : Control
                 "match score" => "zbyt niski MatchScore",
                 "separation / NMS" => "konflikt separacji / NMS",
                 "stabilization" => "blokada stabilizacji",
+                "NoData" => "brak danych",
+                "SameTransmission" => "ta sama emisja",
+                "DirectionalHysteresisAwaitingConfirmations" => "oczekiwanie na potwierdzenie kierunku",
+                "InsufficientQualityAdvantage" => "niewystarczająca przewaga jakości",
                 _ => reason
             };
         }
-        return reason;
+        return reason switch
+        {
+            "NoData" => "no data",
+            "SameTransmission" => "same transmission",
+            "DirectionalHysteresisAwaitingConfirmations" => "awaiting directional confirmations",
+            "InsufficientQualityAdvantage" => "insufficient quality advantage",
+            _ => reason
+        };
     }
 
     private void DrawLegend(DrawingContext context)

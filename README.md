@@ -541,11 +541,20 @@ required, and their range over the last 5 seconds must be less than 2 dB.
 Insufficient history does not block a detection. Steady speech or overlapping
 interference may also be rejected; additional temporal detections are not filtered.
 
-**Directional SSB carrier stabilization** is enabled by default. It limits
+**SSB carrier stabilization** offers four modes: **Disabled**, **Edge & Shape**
+(the default), **Temporal**, and **Both algorithms**. Existing settings migrate
+from the old switch to Edge & Shape when enabled, or Disabled when disabled.
+For compatibility, the old switch is saved as enabled only for Edge & Shape and
+Both algorithms. The stabilization controls are disabled when the mode is Disabled.
+
+The **Edge & Shape** directional stabilization (also active in Both algorithms) limits
 inward movement of an existing marker unless the old edge loses credibility or
 the new fit is clearly better, confirmed by consecutive analyses spread over
 time relative to the history length. It does not change detection of new
-transmissions. Disable it to restore the previous tracking behavior.
+transmissions.
+The same directional and energy-adaptive logic is applied independently to temporal
+carriers when Temporal or Both algorithms is selected, before AND/OR combination.
+Strength, energy adaptation and its threshold are shared by both algorithms.
 **Directional Tracking Strength** (0–100 in steps of 5, default 50) sets the
 minimum number of consistent analyses: 0 disables directional hysteresis;
 5–35 requires 2 analyses, 40–60: 3, 65–85: 4, and 90–100: 5. When the old

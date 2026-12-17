@@ -112,6 +112,7 @@ internal sealed record SsbCandidateDiagnostics(
     public SsbDetection? TrackBefore { get; init; }
     public SsbDetection? TrackAfter { get; init; }
     public SsbEdgeConfirmation? Confirmation { get; init; }
+    public string? StabilizationReason { get; init; }
     public IReadOnlyList<SsbDiagnosticMeasurement>? StabilizationMeasurements { get; init; }
     public IReadOnlyList<SsbDiagnosticMeasurement>? LiveActivityMeasurements { get; init; }
     public bool? PreviousEdgeEligible { get; init; }

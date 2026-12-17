@@ -58,6 +58,7 @@ internal sealed record SdrSpectrumSettings(
     public int SsbFrequencyRasterHz { get; init; } = 100;
     public bool SsbSuppressionEnabled { get; init; } = true;
     public bool SsbDirectionalTrackingEnabled { get; init; } = true;
+    public SsbDirectionalTrackingMode? SsbDirectionalTrackingMode { get; init; } = null;
     public int SsbDirectionalTrackingStrength { get; init; } = 50;
     public int SsbDirectionalTrackingEnergyAdaptation { get; init; } = 0;
     public double SsbDirectionalTrackingEnergyThresholdDb { get; init; } = 10;
@@ -158,6 +159,7 @@ internal sealed class SdrSpectrumSettingsStore
         && double.IsFinite(settings.SsbLeakageTolerancePercent) && settings.SsbLeakageTolerancePercent is >= 0 and <= 100
         && double.IsFinite(settings.SsbCarrierOffsetHz) && settings.SsbCarrierOffsetHz is >= -1000 and <= 1000
         && settings.SsbFrequencyRasterHz is 50 or 100 or 200 or 500 or 1000
+        && (settings.SsbDirectionalTrackingMode is null || Enum.IsDefined(settings.SsbDirectionalTrackingMode.Value))
         && settings.SsbDirectionalTrackingStrength is >= 0 and <= 100
         && settings.SsbDirectionalTrackingEnergyAdaptation is >= 0 and <= 100
         && double.IsFinite(settings.SsbDirectionalTrackingEnergyThresholdDb)
