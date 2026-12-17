@@ -1940,6 +1940,9 @@ internal sealed class SsbSignalDetector
         private static bool IsStationaryEmission(List<Sample> history, DateTime now, double firstCenter,
             double spacing, double bandStart, double bandEnd, SsbDetectorOptions options)
         {
+            if (options.LimitToIaruRegion1SsbRanges
+                && IaruRegion1BandPlan.IsOutsideSsbEmissionRanges(bandStart, bandEnd))
+                return false;
             var first = (int)Math.Ceiling((bandStart - firstCenter) / spacing);
             var last = (int)Math.Floor((bandEnd - firstCenter) / spacing);
             if (first < 0 || last < first)
@@ -2440,6 +2443,16 @@ internal sealed class SsbSignalDetector
             _directionalTrackingEnergyThresholdDb = options.DirectionalTrackingEnergyThresholdDb;
             _frequencyRasterHz = options.FrequencyRasterHz;
             _carrierOffsetHz = options.CarrierOffsetHz;
+            if (options.LimitToIaruRegion1SsbRanges && _narrowbandMasks.Count != 0 && _history.Count != 0)
+            {
+                var sample = _history[^1];
+                var spacing = (double)sample.Rate / sample.Fft;
+                var margin = NarrowbandRangeMargin(options, spacing);
+                _narrowbandMasks = _narrowbandMasks.Where(mask =>
+                    IaruRegion1BandPlan.GetSsbRanges().Any(range =>
+                        mask.FrequencyHz >= range.StartHz - margin
+                        && mask.FrequencyHz <= range.EndHz + margin)).ToArray();
+            }
             for (int i = 0; i < _detections.Count; i++)
             {
                 var detection = _detections[i];
@@ -2489,6 +2502,10 @@ internal sealed class SsbSignalDetector
 
     internal IReadOnlyList<SsbNarrowbandMask> GetNarrowbandMasks() => _narrowbandMasks;
 
+    private static double NarrowbandRangeMargin(SsbDetectorOptions options, double spacing) =>
+        Settings.LocalNoiseRadiusHz + options.MaximumBandwidthHz + options.SmoothingHz
+        + NarrowbandSettings.MaximumWidthHz + NarrowbandSettings.BackgroundDistanceHz + 2 * spacing;
+
     private void UpdateNarrowbandMasks(FtxSpectrumFrame frame, DateTime now, SsbDetectorOptions options)
     {
         var spacing = frame.BinSpacingHz;
@@ -2537,41 +2554,75 @@ internal sealed class SsbSignalDetector
         var hits = _narrowbandHits;
         var present = _narrowbandPresent;
         Array.Clear(hits, 0, hits.Length);
+        var firstCenter = frame.FirstBinCenterHz;
+        var ranges = new List<(int Start, int End)>();
+        var firstBin = distance + 1;
+        var endBin = count - distance - 1;
+        if (!options.LimitToIaruRegion1SsbRanges)
+            ranges.Add((firstBin, endBin));
+        else
+        {
+            var margin = NarrowbandRangeMargin(options, spacing);
+            foreach (var range in IaruRegion1BandPlan.GetSsbRanges())
+            {
+                var startHz = range.StartHz - margin;
+                var endHz = range.EndHz + margin;
+                if (endHz < firstCenter + firstBin * spacing
+                    || startHz > firstCenter + (endBin - 1) * spacing)
+                    continue;
+                var start = startHz <= firstCenter + firstBin * spacing ? firstBin
+                    : (int)Math.Ceiling((startHz - firstCenter) / spacing);
+                var end = endHz >= firstCenter + (endBin - 1) * spacing ? endBin
+                    : (int)Math.Floor((endHz - firstCenter) / spacing) + 1;
+                if (ranges.Count > 0 && start <= ranges[^1].End)
+                    ranges[^1] = (ranges[^1].Start, Math.Max(ranges[^1].End, end));
+                else
+                    ranges.Add((start, end));
+            }
+        }
         var threshold = options.ContinuousNarrowbandMinimumProminenceDb * 255 / 128;
         foreach (var sample in _history)
         {
             if (sample.Center != frame.CenterFrequencyHz || sample.Time < cutoff)
                 continue;
             Array.Clear(present, 0, present.Length);
-            for (var i = distance; i < count - distance; i++)
-                present[i] = sample.Data[i] - sample.Data[i - distance] >= threshold
-                    && sample.Data[i] - sample.Data[i + distance] >= threshold;
-            for (var i = distance + 1; i < count - distance - 1; i++)
-                if (present[i - 1] || present[i] || present[i + 1])
-                    hits[i]++;
+            foreach (var (start, end) in ranges)
+            {
+                for (var i = start - 1; i <= end; i++)
+                    present[i] = sample.Data[i] - sample.Data[i - distance] >= threshold
+                        && sample.Data[i] - sample.Data[i + distance] >= threshold;
+                for (var i = start; i < end; i++)
+                    if (present[i - 1] || present[i] || present[i + 1])
+                        hits[i]++;
+            }
         }
         var detected = new List<SsbNarrowbandMask>();
-        var firstCenter = frame.FirstBinCenterHz;
-        for (var i = distance + 1; i < count - distance - 1;)
+        foreach (var (rangeStart, rangeEnd) in ranges)
         {
-            if (hits[i] < sampleCount * options.ContinuousNarrowbandMinimumPresencePercent / 100)
+            for (var i = rangeStart; i < rangeEnd;)
             {
-                i++;
-                continue;
+                if (hits[i] < sampleCount * options.ContinuousNarrowbandMinimumPresencePercent / 100)
+                {
+                    i++;
+                    continue;
+                }
+                var start = i;
+                var best = hits[i];
+                while (++i < rangeEnd
+                    && hits[i] >= sampleCount * options.ContinuousNarrowbandMinimumPresencePercent / 100)
+                    best = Math.Max(best, hits[i]);
+                var end = i - 1;
+                if ((start == rangeStart && rangeStart != firstBin)
+                    || (i == rangeEnd && rangeEnd != endBin))
+                    continue;
+                var width = Math.Max(spacing, (end - start - 1) * spacing);
+                if (width > NarrowbandSettings.MaximumWidthHz)
+                    continue;
+                detected.Add(new SsbNarrowbandMask(firstCenter + (start + end) * spacing / 2,
+                    width, best / (double)sampleCount,
+                    firstCenter + start * spacing - spacing / 2,
+                    firstCenter + end * spacing + spacing / 2, now) { GeometrySinceUtc = now });
             }
-            var start = i;
-            var best = hits[i];
-            while (++i < count - distance - 1
-                && hits[i] >= sampleCount * options.ContinuousNarrowbandMinimumPresencePercent / 100)
-                best = Math.Max(best, hits[i]);
-            var end = i - 1;
-            var width = Math.Max(spacing, (end - start - 1) * spacing);
-            if (width > NarrowbandSettings.MaximumWidthHz)
-                continue;
-            detected.Add(new SsbNarrowbandMask(firstCenter + (start + end) * spacing / 2,
-                width, best / (double)sampleCount,
-                firstCenter + start * spacing - spacing / 2,
-                firstCenter + end * spacing + spacing / 2, now) { GeometrySinceUtc = now });
         }
         _narrowbandMasks = StabilizeNarrowbandMasks(_narrowbandMasks, detected, spacing, now,
             TimeSpan.FromSeconds(options.ContinuousNarrowbandReleaseSeconds));

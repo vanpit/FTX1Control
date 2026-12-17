@@ -17,6 +17,11 @@ covers HF; detections outside it are excluded. At least half the estimated
 emission bandwidth must lie in an included segment. This does not establish
 national transmit privileges.
 
+When enabled, narrowband masks are searched and retained only near those
+segments, with a margin for the detector's spectral context. Constant-energy
+analysis skips emissions that cannot satisfy the same bandwidth-overlap
+criterion. Disabling the option restores full-spectrum filtering.
+
 ## Detection list OSD
 
 The adjacent detection list is presentation-only. It uses the current accepted

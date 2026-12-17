@@ -104,7 +104,7 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
         or "--presets-only" or "--worker-concurrency-only" or "--worker-mask-concurrency-only" or "--acquisition-integration-only"
         or "--narrowband-only" or "--stationary-only" or "--worker-startup-delay-only"
         or "--confidence-only" or "--combination-only" or "--energy-adaptation-only"
-        or "--temporal-validation-only")))
+        or "--temporal-validation-only" or "--iaru-filters-only")))
 {
     Console.Error.WriteLine("Usage: --replay <recording.json>");
     return 2;
@@ -172,6 +172,7 @@ static void LiveIaruRangeFiltering()
 
 static void StationaryEmissionRejection()
 {
+    IaruStationaryEmissionRejection();
     foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
     {
         var signal = new Signal(14_200_000, mode, Level: 22);
@@ -204,6 +205,52 @@ static void StationaryEmissionRejection()
         for (var t = 1; t <= 14; t++)
             gap.Process(Frame(t, signal), mode, 50, Epoch().AddMilliseconds(1000 + t * 250), enabled);
         Require(gap.GetSnapshot().Count > 0, $"{mode}: sparse history rejected a signal");
+    }
+}
+
+static void IaruStationaryEmissionRejection()
+{
+    var detector = new SsbSignalDetector();
+    var options = new SsbDetectorOptions(HistorySeconds: 0.5)
+    { StationaryEmissionRejection = true, StationaryEmissionMinimumDurationSeconds = 2 };
+    for (var t = 0; t <= 24; t++)
+    {
+        var frame = MakeFrame(t, 7_060_000, 48_000, 512, 512, 1);
+        Array.Fill(frame.SpectrumData, (byte)80);
+        detector.Process(frame, SsbMode.Usb, 50, Epoch().AddMilliseconds(t * 250), options);
+    }
+    foreach (var algorithm in Enum.GetValues<SsbStationaryEmissionAlgorithm>())
+    {
+        var unrestricted = detector.CreateStationaryEmissionFilter(options with
+        { StationaryEmissionAlgorithm = algorithm })!;
+        var limited = detector.CreateStationaryEmissionFilter(options with
+        { StationaryEmissionAlgorithm = algorithm, LimitToIaruRegion1SsbRanges = true })!;
+        Require(unrestricted(7_040_000, 7_042_000) && !limited(7_040_000, 7_042_000),
+            $"{algorithm}: IARU limit did not skip out-of-range stationary analysis");
+        Require(limited(7_059_000, 7_061_000),
+            $"{algorithm}: exactly 50% SSB overlap was not analyzed");
+        Require(!limited(7_058_999, 7_061_000),
+            $"{algorithm}: less than 50% SSB overlap was analyzed");
+        Require(limited(7_070_000, 7_072_000),
+            $"{algorithm}: in-range stationary emission was not analyzed");
+        Require(unrestricted(7_040_000, 7_042_000),
+            $"{algorithm}: disabling IARU limit did not restore stationary analysis");
+    }
+
+    foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+    foreach (var carrier in new[] { 7_042_000L, 7_070_000L })
+    {
+        var limited = options with { LimitToIaruRegion1SsbRanges = true };
+        var signal = new Signal(carrier, mode, Level: 22);
+        var analyzed = new SsbSignalDetector();
+        for (var t = 0; t <= 28; t++)
+            analyzed.Process(MakeFrame(t, 7_060_000, 48_000, 512, 512, 1, signal),
+                mode, 50, Epoch().AddMilliseconds(t * 250), limited, true);
+        var stationary = analyzed.GetProfile()!.Snapshot!.Candidates
+            .Any(candidate => candidate.Reason == "StationaryEmission"
+                && Math.Abs(candidate.EdgeHz - carrier) < 500);
+        Require(stationary == (carrier == 7_070_000),
+            $"{mode} {carrier}: base stationary analysis ignored the IARU limit");
     }
 }
 
@@ -3019,6 +3066,9 @@ foreach (var (name, run) in tests)
         || (args[0] == "--temporal-validation-only" && name is not ("temporal option validation" or "temporal replay invalid dependencies"))
         || (args[0] == "--acquisition-integration-only" && name != "real SSB acquisition integration")
         || (args[0] == "--narrowband-only" && name != "continuous narrowband rejection")
+        || (args[0] == "--iaru-filters-only" && name is not ("continuous narrowband rejection"
+            or "IARU Region 1 SSB ranges" or "stationary emission rejection"
+            or "temporal stationary emission rejection"))
         || (args[0] == "--stationary-only" && name is not ("stationary emission rejection" or "temporal stationary emission rejection"))
         || (args[0] == "--confidence-only" && name != "confidence estimator")
         || (args[0] == "--energy-adaptation-only" && name != "stabilization energy adaptation")

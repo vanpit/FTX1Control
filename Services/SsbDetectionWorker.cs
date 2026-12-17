@@ -532,6 +532,13 @@ internal sealed class SsbDetectionWorker : IDisposable
             var analysisMasksForFrame = frame is { } spectrum
                 ? EffectiveMasks(masks, spectrum.FirstBinCenterHz, spectrum.BinSpacingHz, spectrum.SpectrumData.Length)
                 : null;
+            if (frame is null && !before.NarrowbandMasks.SequenceEqual(masks) && before.History.Count > 0)
+            {
+                var latest = before.History[^1];
+                var spacing = (double)latest.Rate / latest.Fft;
+                var firstCenter = latest.Center - (latest.Bins / 2) * spacing;
+                analysisMasksForFrame = EffectiveMasks(masks, firstCenter, spacing, latest.Bins);
+            }
             var filter = _detector.CreateStationaryEmissionFilter(options);
             var profile = diagnostics ? _detector.GetProfile() : null;
             if (profile?.Snapshot is { } source && source.Options != options)

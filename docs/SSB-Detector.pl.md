@@ -37,6 +37,11 @@ lista segmentów obejmuje HF; detekcje poza nią są odrzucane. Ograniczenie
 stosuje się, gdy co najmniej połowa oszacowanego pasma emisji znajduje się
 w uwzględnianych segmentach; nie potwierdza krajowych uprawnień nadawczych.
 
+Po włączeniu maski wąskopasmowe są wyszukiwane i utrzymywane tylko w pobliżu
+tych segmentów, z marginesem na kontekst widmowy detektora. Analiza stałej
+energii pomija emisje, które nie spełniają tego samego kryterium pokrycia
+pasma. Wyłączenie opcji przywraca filtrowanie całego widma.
+
 ## Lista detekcji OSD
 
 Dodatkowa lista detekcji zmienia wyłącznie prezentację. Korzysta z aktualnych,

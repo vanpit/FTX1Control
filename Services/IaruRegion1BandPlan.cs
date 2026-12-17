@@ -150,6 +150,29 @@ internal static class IaruRegion1BandPlan
         (430_000_000, 440_000_000)
     ];
 
+    private static readonly (long StartHz, long EndHz)[] SsbRanges = BuildSsbRanges();
+
+    private static (long StartHz, long EndHz)[] BuildSsbRanges()
+    {
+        var boundaries = Segments.SelectMany(segment => new[] { segment.StartHz, segment.EndHz })
+            .Distinct().OrderBy(frequency => frequency).ToArray();
+        var ranges = new List<(long StartHz, long EndHz)>();
+        for (var i = 0; i + 1 < boundaries.Length; i++)
+        {
+            var start = boundaries[i];
+            var end = boundaries[i + 1];
+            if (!IsSsbEmissionFrequency(start))
+                continue;
+            if (ranges.Count > 0 && ranges[^1].EndHz == start)
+                ranges[^1] = (ranges[^1].StartHz, end);
+            else
+                ranges.Add((start, end));
+        }
+        return ranges.ToArray();
+    }
+
+    internal static IReadOnlyList<(long StartHz, long EndHz)> GetSsbRanges() => SsbRanges;
+
     internal static bool IsAmateurFrequency(long frequencyHz) =>
         AmateurBands.Any(band => frequencyHz >= band.StartHz && frequencyHz < band.EndHz);
 
@@ -176,7 +199,13 @@ internal static class IaruRegion1BandPlan
     {
         if (!TryGetEmissionBand(detection, out var startHz, out var endHz))
             return false;
+        return IsOutsideSsbEmissionRanges(startHz, endHz);
+    }
 
+    internal static bool IsOutsideSsbEmissionRanges(double startHz, double endHz)
+    {
+        if (!double.IsFinite(startHz) || !double.IsFinite(endHz) || startHz <= 0 || endHz <= startHz)
+            return false;
         var allowedSegments = Segments
             .Where(segment =>
                 (segment.Categories & IaruBandPlanCategory.SsbPreferred) != 0

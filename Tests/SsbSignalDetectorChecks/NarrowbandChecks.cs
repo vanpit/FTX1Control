@@ -6,6 +6,7 @@ using System.IO.Compression;
 using System.Linq;
 using System.Reflection;
 using System.Text.Json;
+using System.Threading;
 using FTX1Control.Services;
 
 internal static class NarrowbandChecks
@@ -18,6 +19,8 @@ internal static class NarrowbandChecks
     {
         IrregularTiming();
         MaskGeometryStability();
+        IaruRanges();
+        LiveWorkerIaruRanges();
         var single = RunScene(t => Frame(t, [Center + 5000]));
         Check(single.GetNarrowbandMasks().Count == 1, "continuous tone not detected");
         var mask = single.GetNarrowbandMasks()[0];
@@ -121,6 +124,91 @@ internal static class NarrowbandChecks
             == JsonSerializer.Serialize(reference, SsbDiagnosticExport.JsonOptions),
             "temporal analysis did not filter before resolution reduction");
         TemporalMaskChanges(inside.GetNarrowbandMasks());
+    }
+
+    private static void IaruRanges()
+    {
+        const long center = 7_060_000;
+        const long outside = 7_040_000;
+        const long boundary = 7_059_000;
+        const long inside = 7_070_000;
+        var limited = Enabled with { LimitToIaruRegion1SsbRanges = true };
+        var detector = new SsbSignalDetector();
+        for (var t = 0; t <= 20; t++)
+            detector.Process(Frame(t, [outside, boundary, inside], center: center),
+                SsbMode.Usb, 50, Start.AddMilliseconds(t * 250), Enabled);
+        var unrestricted = detector.GetNarrowbandMasks().ToArray();
+        Check(unrestricted.Length == 3, "unrestricted scene did not contain all three masks");
+
+        detector.ConfigureOutput(limited);
+        Check(detector.GetNarrowbandMasks().Count == 2
+            && detector.GetNarrowbandMasks().All(mask => mask.FrequencyHz > 7_050_000),
+            "enabling IARU limit retained an out-of-range held mask");
+        detector.Process(Frame(21, [outside, boundary, inside], center: center),
+            SsbMode.Usb, 50, Start.AddMilliseconds(21 * 250), limited);
+        Check(detector.GetNarrowbandMasks().Count == 2
+            && detector.GetNarrowbandMasks().All(mask =>
+                unrestricted.Any(original => original.StartHz == mask.StartHz && original.EndHz == mask.EndHz)),
+            "IARU limit changed in-range or boundary mask geometry");
+        detector.Process(Frame(22, [outside, boundary, inside], center: center),
+            SsbMode.Usb, 50, Start.AddMilliseconds(22 * 250), Enabled);
+        Check(detector.GetNarrowbandMasks().Count == 3,
+            "disabling IARU limit did not restore full-spectrum masks");
+
+        var empty = new SsbSignalDetector();
+        for (var t = 0; t <= 20; t++)
+            empty.Process(Frame(t, [outside], center: outside),
+                SsbMode.Usb, 50, Start.AddMilliseconds(t * 250), limited);
+        Check(empty.GetNarrowbandMasks().Count == 0,
+            "IARU limit searched a spectrum without relevant SSB ranges");
+    }
+
+    private static void LiveWorkerIaruRanges()
+    {
+        using var worker = new SsbDetectionWorker();
+        var type = typeof(SsbDetectionWorker);
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var gate = type.GetField("_gate", flags)!.GetValue(worker)!;
+        var running = type.GetField("_running", flags)!;
+        var faulted = type.GetField("_faulted", flags)!;
+        var pendingReceived = type.GetField("_pendingReceivedUtc", flags)!;
+        var baseResult = type.GetField("_baseResult", flags)!;
+        var epoch = DateTime.UtcNow;
+        worker.ConfigureDetector(Enabled, false);
+        worker.Configure(true, SsbMode.Usb, 50, false, 60_000);
+        WaitIdle();
+        for (var t = 0; t <= 20; t++)
+        {
+            lock (gate)
+            {
+                worker.Submit(Frame(t, [7_040_000, 7_070_000], center: 7_060_000));
+                pendingReceived.SetValue(worker, epoch.AddMilliseconds(t * 250));
+            }
+            WaitIdle();
+        }
+        Check(Masks("Masks").Count == 2 && Masks("AnalysisMasks").Count == 2,
+            "worker did not establish the unrestricted masks");
+        worker.ConfigureDetector(Enabled with { LimitToIaruRegion1SsbRanges = true }, false);
+        WaitIdle();
+        Check(Masks("Masks").Count == 1 && Masks("AnalysisMasks").Count == 1
+            && Masks("AnalysisMasks")[0].FrequencyHz > 7_060_000,
+            "worker retained an out-of-range analysis mask after a live option change without a new frame");
+
+        IReadOnlyList<SsbNarrowbandMask> Masks(string property)
+        {
+            lock (gate)
+            {
+                var result = baseResult.GetValue(worker)!;
+                return (IReadOnlyList<SsbNarrowbandMask>)result.GetType().GetProperty(property)!.GetValue(result)!;
+            }
+        }
+
+        void WaitIdle() => Check(SpinWait.SpinUntil(() =>
+        {
+            lock (gate)
+                return (bool)faulted.GetValue(worker)! || !(bool)running.GetValue(worker)!;
+        }, TimeSpan.FromSeconds(15)) && !(bool)faulted.GetValue(worker)!,
+            "worker did not finish IARU mask update");
     }
 
     private static void MaskGeometryStability()
