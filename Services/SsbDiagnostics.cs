@@ -61,6 +61,46 @@ internal enum SsbCandidateStatus
 
 internal sealed record SsbDiagnosticMeasurement(string Name, double Value, string Comparison, double Threshold, bool Passed);
 internal sealed record SsbAnalysisRegion(string Role, double StartHz, double EndHz);
+internal sealed class SsbDiagnosticValues(SsbDiagnosticValues.Schema schema, double[] values)
+    : IReadOnlyDictionary<string, double>
+{
+    internal sealed class Schema(params string[] names)
+    {
+        internal readonly IReadOnlyList<string> Names = Array.AsReadOnly(names);
+        internal readonly Dictionary<string, int> Indices = CreateIndices(names);
+
+        private static Dictionary<string, int> CreateIndices(string[] names)
+        {
+            var result = new Dictionary<string, int>(names.Length, StringComparer.Ordinal);
+            for (var index = 0; index < names.Length; index++)
+                result.Add(names[index], index);
+            return result;
+        }
+    }
+
+    public int Count => values.Length;
+    public IEnumerable<string> Keys => schema.Names;
+    public IEnumerable<double> Values => values;
+    public double this[string key] => values[schema.Indices[key]];
+    public bool ContainsKey(string key) => schema.Indices.ContainsKey(key);
+    public bool TryGetValue(string key, out double value)
+    {
+        if (schema.Indices.TryGetValue(key, out var index))
+        {
+            value = values[index];
+            return true;
+        }
+        value = default;
+        return false;
+    }
+    public IEnumerator<KeyValuePair<string, double>> GetEnumerator()
+    {
+        for (var index = 0; index < values.Length; index++)
+            yield return new KeyValuePair<string, double>(schema.Names[index], values[index]);
+    }
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+}
+
 internal sealed record SsbCandidateDiagnostics(
     double EdgeHz, SsbMode Mode, double Score, IReadOnlyDictionary<string, double> Components,
     IReadOnlyList<SsbDiagnosticMeasurement> Measurements, IReadOnlyList<SsbAnalysisRegion> Regions)

@@ -707,11 +707,26 @@ non-maxima frequencies from the latest analyzed window, not a complete history. 
 qualified observations per window and 2048 active groups; when full, only
 unconfirmed groups can be displaced by higher-shape-confidence observations.
 Base detection and temporal analysis run on independent workers. Base detection
-uses the latest frame; temporal analysis uses a separate bounded queue of 128
-frames, dropping the oldest on overload. Input buffers are copied and arrival
+uses the latest frame; temporal analysis retains sampled frames in a bounded
+history ring with a coalesced wake-up. On overload it skips outdated analysis
+windows and resumes at the newest complete window without dropping the retained
+sample history or changing confirmation requirements. Input buffers are copied and arrival
 timestamps retained. Diagnostics and session recordings report queue depths,
 overload drops, processing and queue-wait times for each worker, discarded stale
 results, and analyzed-window counts.
+Large spectra evaluate independent carrier positions on up to eight workers,
+then merge results in raster order; small spectra and single-processor runtimes
+use the serial path. Noise percentiles use exact selection instead of full
+sorting. Temporal scratch buffers are reused under the detector lock, while
+published diagnostic snapshots retain their own immutable data.
+For a real acquisition session, use
+`dotnet run --project Tests\SsbSignalDetectorChecks -c Release -- --acquisition-session-replay <session-directory> LSB 100 [verification-path]`.
+The harness warms up once before measuring. The optional verification file
+contains per-frame hashes of base/temporal/combined detections, candidates and
+full observations, including confirmation timestamps; only input-rate telemetry
+is excluded. Mode and sensitivity must be supplied because the acquisition
+format does not record them. Temporal allocation statistics include allocations
+inside parallel carrier batches, not just those of the coordinating thread.
 Native resolution can still overload the worker; test 100 Hz first.
 Temporal metric layers show short strokes at grouped candidate frequencies;
 they do not interpolate across unobserved frequencies. Duplicate frequencies

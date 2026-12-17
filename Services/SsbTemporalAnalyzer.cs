@@ -71,6 +71,8 @@ internal sealed record SsbTemporalReplayResult(
     public int BaseProcessCalls { get; init; }
     public double AverageBaseProcessingMilliseconds { get; init; }
     public double MaximumBaseProcessingMilliseconds { get; init; }
+    public int BaseAnalysisCount { get; init; }
+    public double AverageCompletedBaseAnalysisMilliseconds { get; init; }
     public double TemporalCoreAnalysisMilliseconds { get; init; }
     public double ObservationMergeMilliseconds { get; init; }
     public double CandidateRefreshMilliseconds { get; init; }
@@ -98,6 +100,7 @@ internal sealed class SsbTemporalAnalyzer
     private readonly record struct GroupPosition(EvidenceGroup Group, double FrequencyHz);
 
     private readonly LinkedList<SsbTemporalFrame> _history = new();
+    private readonly SsbSignalDetector _windowDetector = new();
     private readonly List<EvidenceGroup> _groups = [];
     private readonly List<GroupPosition> _groupPositions = [];
     private readonly Queue<DateTime> _inputTimes = new();
@@ -500,8 +503,9 @@ internal sealed class SsbTemporalAnalyzer
             {
                 var started = Stopwatch.GetTimestamp();
                 var allocated = GC.GetAllocatedBytesForCurrentThread();
+                var workerAllocated = _windowDetector.ParallelAllocatedBytes;
                 var coreStarted = Stopwatch.GetTimestamp();
-                var result = SsbSignalDetector.AnalyzeTemporalWindow(
+                var result = _windowDetector.AnalyzeTemporalWindowCore(
                     frames, _mode.Value, _sensitivity, analysisOptions, _narrowbandMasks);
                 _temporalCoreTicks += Stopwatch.GetTimestamp() - coreStarted;
                 _localMaximumRejections += result.NonMaxima;
@@ -524,7 +528,8 @@ internal sealed class SsbTemporalAnalyzer
                 var elapsed = Stopwatch.GetTimestamp() - started;
                 _analysisTicks += elapsed;
                 _maxAnalysisTicks = Math.Max(_maxAnalysisTicks, elapsed);
-                _allocatedBytes += GC.GetAllocatedBytesForCurrentThread() - allocated;
+                _allocatedBytes += GC.GetAllocatedBytesForCurrentThread() - allocated
+                    + _windowDetector.ParallelAllocatedBytes - workerAllocated;
                 _analyzedWindows++;
             }
             else if (frames.Length < 5)
@@ -599,7 +604,8 @@ internal sealed class SsbTemporalAnalyzer
         };
     }
 
-    internal static SsbTemporalReplayResult Replay(SsbRecording recording, SsbTemporalOptions? temporalOverride = null)
+    internal static SsbTemporalReplayResult Replay(SsbRecording recording, SsbTemporalOptions? temporalOverride = null,
+        Action<DateTime, IReadOnlyList<SsbDetection>, IReadOnlyList<SsbDetection>, SsbTemporalAnalyzer>? verify = null)
     {
         var detector = new SsbSignalDetector();
         var temporal = new SsbTemporalAnalyzer();
@@ -609,6 +615,8 @@ internal sealed class SsbTemporalAnalyzer
         long baseProcessingTicks = 0;
         long maximumBaseProcessingTicks = 0;
         var baseProcessCalls = 0;
+        var baseAnalysisCount = 0;
+        long completedBaseTicks = 0;
         foreach (var item in recording.Frames)
         {
             var options = temporalOverride is null ? item.Radio.Options
@@ -638,12 +646,17 @@ internal sealed class SsbTemporalAnalyzer
             temporal.Configure(options.Temporal, item.Radio.DetectionEnabled && !item.IsTransmitting,
                 nextMode, options, item.Radio.Sensitivity, item.Radio.DataTimeoutMilliseconds);
             var baseStarted = Stopwatch.GetTimestamp();
-            detector.Process(frame, nextMode.Value, item.Radio.Sensitivity, item.ReceivedUtc,
+            var analyzed = detector.Process(frame, nextMode.Value, item.Radio.Sensitivity, item.ReceivedUtc,
                 options, item.Radio.DiagnosticsEnabled);
             var baseElapsed = Stopwatch.GetTimestamp() - baseStarted;
             baseProcessingTicks += baseElapsed;
             maximumBaseProcessingTicks = Math.Max(maximumBaseProcessingTicks, baseElapsed);
             baseProcessCalls++;
+            if (analyzed)
+            {
+                baseAnalysisCount++;
+                completedBaseTicks += baseElapsed;
+            }
             var narrowbandMasks = detector.GetNarrowbandMasks();
             temporal.UpdateNarrowbandMasks(narrowbandMasks);
             if (changed)
@@ -674,6 +687,7 @@ internal sealed class SsbTemporalAnalyzer
             }
             else
                 combinedTracks = Array.Empty<SsbDetection>();
+            verify?.Invoke(item.ReceivedUtc, detector.GetSnapshot(), detections, temporal);
             mode = nextMode;
         }
         return new SsbTemporalReplayResult(detections, temporal.GetDiagnosticsSnapshot())
@@ -683,6 +697,9 @@ internal sealed class SsbTemporalAnalyzer
                 : baseProcessingTicks * 1000d / Stopwatch.Frequency / baseProcessCalls,
             MaximumBaseProcessingMilliseconds = maximumBaseProcessingTicks
                 * 1000d / Stopwatch.Frequency,
+            BaseAnalysisCount = baseAnalysisCount,
+            AverageCompletedBaseAnalysisMilliseconds = baseAnalysisCount == 0 ? 0
+                : completedBaseTicks * 1000d / Stopwatch.Frequency / baseAnalysisCount,
             TemporalCoreAnalysisMilliseconds = temporal._temporalCoreTicks
                 * 1000d / Stopwatch.Frequency,
             ObservationMergeMilliseconds = temporal._observationMergeTicks

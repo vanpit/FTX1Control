@@ -276,7 +276,7 @@ internal sealed class HamBandPanoramaControl : Control
     private double _markerWidth;
     private PanoramaRange? _markerRange;
     private static readonly IBrush MarkerBrush = new SolidColorBrush(Color.Parse("#F5A442"));
-    private static readonly IBrush HighlightedMarkerBrush = new SolidColorBrush(Color.Parse("#FFD18A"));
+    private static readonly IBrush HighlightedMarkerBrush = new SolidColorBrush(Color.Parse("#90EE90"));
     private static readonly IBrush MarkerBackground = new SolidColorBrush(Color.Parse("#DC151C24"));
     private static readonly Pen MarkerLine = new(MarkerBrush, 1, dashStyle: DashStyle.Dash);
     private static readonly Pen HighlightedMarkerLine = new(HighlightedMarkerBrush, 1.3, dashStyle: DashStyle.Dash);

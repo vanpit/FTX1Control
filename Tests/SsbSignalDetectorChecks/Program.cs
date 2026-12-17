@@ -99,18 +99,19 @@ if (args.Length > 0 && args[0] == "--temporal-replay")
 
 if (args.Length > 0 && args[0] == "--acquisition-session-replay")
 {
-    if (args.Length is not (3 or 4) || args[2] is not ("USB" or "LSB")
-        || (args.Length == 4 && !int.TryParse(args[3], out _)))
+    if (args.Length is not (3 or 4 or 5) || args[2] is not ("USB" or "LSB")
+        || (args.Length >= 4 && !int.TryParse(args[3], out _)))
     {
-        Console.Error.WriteLine("Usage: --acquisition-session-replay <session-directory> <USB|LSB> [sensitivity]");
+        Console.Error.WriteLine("Usage: --acquisition-session-replay <session-directory> <USB|LSB> [sensitivity] [verification-path]");
         return 2;
     }
 
     try
     {
-        var sensitivity = args.Length == 4 ? int.Parse(args[3]) : 100;
+        var sensitivity = args.Length >= 4 ? int.Parse(args[3]) : 100;
         SsbAcquisitionSessionReplay.Run(args[1],
-            args[2] == "USB" ? SsbMode.Usb : SsbMode.Lsb, sensitivity);
+            args[2] == "USB" ? SsbMode.Usb : SsbMode.Lsb, sensitivity,
+            args.Length == 5 ? args[4] : null);
         return 0;
     }
     catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
@@ -129,7 +130,7 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
         or "--worker-mask-concurrency-only" or "--acquisition-integration-only"
         or "--narrowband-only" or "--stationary-only" or "--worker-startup-delay-only"
         or "--confidence-only" or "--combination-only" or "--energy-adaptation-only"
-        or "--temporal-validation-only" or "--iaru-filters-only")))
+        or "--temporal-validation-only" or "--iaru-filters-only" or "--performance-only")))
 {
     Console.Error.WriteLine("Usage: --replay <recording.json>");
     return 2;
@@ -137,6 +138,29 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
 
 static SsbDetectorOptions EdgeOptions(double offset = 300, SsbDiagnosticView view = SsbDiagnosticView.MatchScore) =>
     new(CarrierOffsetHz: offset, DiagnosticView: view);
+
+static void NoisePercentileSelection()
+{
+    var random = new Random(8217);
+    foreach (var length in new[] { 1, 2, 23, 24, 25, 130, 1024 })
+    {
+        var source = Enumerable.Range(0, length).Select(_ => random.Next(-160, 1) / 2d).ToArray();
+        foreach (var input in new[]
+        {
+            source, source.Order().ToArray(), source.OrderDescending().ToArray(),
+            Enumerable.Repeat(-105d, length).ToArray(),
+            source.Select((value, index) => index % 7 == 0 ? double.NaN
+                : index % 11 == 0 ? double.PositiveInfinity : value).ToArray()
+        })
+        {
+            var sorted = input.ToArray();
+            Array.Sort(sorted);
+            var actual = SsbSignalDetector.SelectNoisePercentile(input.ToArray());
+            Require(actual.Equals(sorted[(length - 1) / 4]),
+                $"noise percentile selection differed from sorting for length {length}");
+        }
+    }
+}
 
 static void IaruRegion1SsbRangeFilter()
 {
@@ -3068,6 +3092,7 @@ static void TemporalReplayInvalidDependencies()
 
 var tests = new (string Name, Action Run)[]
 {
+    ("noise percentile selection", NoisePercentileSelection),
     ("USB and API", UsbAndApi),
     ("LSB", Lsb),
     ("irregular single transmission", Irregular),
@@ -3135,6 +3160,12 @@ foreach (var (name, run) in tests)
 {
     bool expectedFailure = name is "symmetric USB" or "symmetric LSB";
     if (args.Length == 1 && ((args[0] == "--stabilization-only" && !name.StartsWith("stabilization", StringComparison.Ordinal))
+        || (args[0] == "--performance-only" && name is not
+            ("noise percentile selection" or "time-frequency corrections" or "time-frequency ring overload recovery"
+            or "diagnostics observational snapshots" or "diagnostics freeze and export"
+            or "detection combination" or "real SSB acquisition integration")
+            && !name.StartsWith("worker ", StringComparison.Ordinal)
+            && name != "temporal configuration independence")
         || (args[0] == "--edge-only" && name is not ("edge and shape algorithm" or "symmetric USB"))
         || (args[0] == "--temporal-only" && name != "time-frequency temporal evidence")
         || (args[0] == "--temporal-corrections-only" && name != "time-frequency corrections")
