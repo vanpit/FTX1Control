@@ -2682,51 +2682,70 @@ static void TemporalResolutionComparison()
 
 static void TemporalWorkerBenchmark()
 {
-    var signal = new Signal(14_200_000, SsbMode.Usb, Level: 14, Irregular: true, BandwidthHz: 2900);
-    var frame = MakeFrame(0, 14_200_000, 192_000, 16_384, 16_384, 1, signal);
-    foreach (var resolution in Enum.GetValues<SsbTemporalResolution>())
+    const int frameRate = 50;
+    const int durationSeconds = 8;
+    var temporal = new SsbTemporalOptions(SsbTemporalMode.AdditionalDetections,
+        HistorySeconds: 5, WindowMilliseconds: 500, OverlapPercent: 50, SampleRateHz: 20,
+        MinimumIndependentConfirmations: 2, MinimumConfidence: 0.4)
     {
-        var config = new SsbTemporalOptions(Mode: SsbTemporalMode.DiagnosticsOnly)
-            { Resolution = resolution };
-        using var worker = new SsbDetectionWorker();
-        worker.ConfigureDetector(EdgeOptions() with { Temporal = config }, diagnostics: false);
-        worker.Configure(true, SsbMode.Usb, 50, false, 2000);
-        var elapsed = Stopwatch.StartNew();
-        var times = new List<double>();
-        var snapshotTimes = new List<double>();
-        for (var i = 0; i < 40; i++)
-        {
-            var wait = TimeSpan.FromMilliseconds(i * 40) - elapsed.Elapsed;
-            if (wait > TimeSpan.Zero)
-                Thread.Sleep(wait);
-            var before = Stopwatch.GetTimestamp();
-            worker.Submit(frame);
-            times.Add(Stopwatch.GetElapsedTime(before).TotalMilliseconds);
-            before = Stopwatch.GetTimestamp();
-            _ = worker.GetSnapshot();
-            snapshotTimes.Add(Stopwatch.GetElapsedTime(before).TotalMilliseconds);
-        }
-        var duration = elapsed.Elapsed.TotalSeconds;
-        SsbTemporalDiagnosticsSnapshot? stats = null;
-        for (var i = 0; i < 50 && stats is null; i++)
-        {
-            stats = worker.GetTemporalStatistics();
-            if (stats is null) Thread.Sleep(20);
-        }
-        Require(stats is not null, $"Worker statistics unavailable for {resolution}.");
-        static double Percentile(List<double> values, double percentile)
-        {
-            var ordered = values.OrderBy(value => value).ToArray();
-            return ordered[(int)Math.Ceiling(percentile * ordered.Length) - 1];
-        }
-        Console.WriteLine($"Worker {resolution}: submitted {times.Count / duration:F1} frames/s, "
-            + $"Submit mean/max {times.Average():F2}/{times.Max():F2} ms, "
-            + $"Submit P95/P99 {Percentile(times, 0.95):F2}/{Percentile(times, 0.99):F2} ms, "
-            + $"snapshot P95/P99 {Percentile(snapshotTimes, 0.95):F2}/{Percentile(snapshotTimes, 0.99):F2} ms, "
-            + $"input/history {stats!.ObservedInputRateHz:F1}/{stats.ObservedHistoryRateHz:F1} Hz, "
-            + $"windows {stats.AnalyzedWindows}, skipped {stats.SkippedWindows}, "
-            + $"queue max {stats.MaximumTemporalQueueLength}, overload {stats.TemporalOverloadFrames}");
+        Combination = SsbDetectionCombination.And,
+        Resolution = SsbTemporalResolution.Hz100
+    };
+    var options = EdgeOptions() with { HoldSeconds = 5, Temporal = temporal };
+    using var worker = new SsbDetectionWorker();
+    worker.ConfigureDetector(options, diagnostics: false);
+    worker.Configure(true, SsbMode.Usb, 50, false, 2000);
+    var elapsed = Stopwatch.StartNew();
+    var submitMilliseconds = new List<double>();
+    var frames = frameRate * durationSeconds;
+    for (var i = 0; i < frames; i++)
+    {
+        var target = TimeSpan.FromSeconds(i / (double)frameRate);
+        var delay = target - elapsed.Elapsed;
+        if (delay > TimeSpan.Zero)
+            Thread.Sleep(delay);
+        var frame = MakeFrame(i, 14_200_000, 192_000, 32_768, 32_768, 1,
+            new Signal(14_200_000, SsbMode.Usb, Level: 14 + 2 * Math.Sin(i * 0.17),
+                Irregular: true, BandwidthHz: 2900));
+        var started = Stopwatch.GetTimestamp();
+        worker.Submit(frame);
+        submitMilliseconds.Add(Stopwatch.GetElapsedTime(started).TotalMilliseconds);
     }
+    var inputDurationSeconds = elapsed.Elapsed.TotalSeconds;
+    var inputRate = frames / inputDurationSeconds;
+    Require(inputRate >= 45, $"The benchmark input rate was only {inputRate:F1} frames per second.");
+    var type = typeof(SsbDetectionWorker);
+    const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+    var gate = type.GetField("_gate", flags)!.GetValue(worker)!;
+    var temporalRunning = type.GetField("_temporalRunning", flags)!;
+    var queue = type.GetField("_temporalQueue", flags)!;
+    Require(SpinWait.SpinUntil(() =>
+    {
+        lock (gate)
+        {
+            return !(bool)temporalRunning.GetValue(worker)!
+                && !(bool)type.GetField("_publishing", flags)!.GetValue(worker)!
+                && ((System.Collections.ICollection)queue.GetValue(worker)!).Count == 0;
+        }
+    }, TimeSpan.FromSeconds(15)), "Temporal worker did not drain its sampled frame queue.");
+    var stats = worker.GetTemporalStatistics()
+        ?? throw new InvalidOperationException("Worker statistics unavailable.");
+    var sampledRate = stats.ReceivedFrames / inputDurationSeconds;
+    Require(stats.TemporalOverloadFrames == 0,
+        $"Sampled worker overloaded its queue by {stats.TemporalOverloadFrames} frames.");
+    Require(stats.MaximumTemporalQueueLength < 40,
+        $"Sampled worker queue grew beyond the expected short burst: {stats.MaximumTemporalQueueLength}.");
+    Require(sampledRate is >= 16 and <= 22,
+        $"Temporal input rate {sampledRate:F1} Hz did not follow its configured 20 Hz sample rate.");
+    Console.WriteLine($"Worker AND 32768: input {inputRate:F1} frames/s, "
+        + $"temporal {sampledRate:F1} Hz, submit mean/max "
+        + $"{submitMilliseconds.Average():F2}/{submitMilliseconds.Max():F2} ms, "
+        + $"base mean/max {stats.AverageBaseAnalysisMilliseconds:F1}/{stats.MaximumBaseAnalysisMilliseconds:F1} ms, "
+        + $"temporal mean/max {stats.AverageAnalysisMilliseconds:F1}/{stats.MaximumAnalysisMilliseconds:F1} ms, "
+        + $"frame wait mean/max {stats.AverageTemporalFrameWaitMilliseconds:F1}/"
+        + $"{stats.MaximumTemporalFrameWaitMilliseconds:F1} ms, windows {stats.AnalyzedWindows}, "
+        + $"queue max {stats.MaximumTemporalQueueLength}, overload {stats.TemporalOverloadFrames}, "
+        + $"detections {worker.GetSnapshot().Count}");
 }
 
 static void TemporalResolutionScenarios()

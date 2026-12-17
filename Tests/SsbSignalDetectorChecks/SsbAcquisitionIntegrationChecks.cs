@@ -247,8 +247,7 @@ internal static class SsbAcquisitionIntegrationChecks
             var record = document.RootElement;
             var id = long.Parse(record.GetProperty("analysisId").GetString()!["analysis-".Length..]);
             var statistics = byId[id].TemporalStatistics;
-            Require(record.GetProperty("reanalyzedWindows").GetInt64() == statistics.ReanalyzedWindows
-                && record.GetProperty("baseQueueLength").GetInt32() == statistics.BaseQueueLength
+            Require(record.GetProperty("baseQueueLength").GetInt32() == statistics.BaseQueueLength
                 && record.GetProperty("maximumBaseQueueLength").GetInt32() == statistics.MaximumBaseQueueLength
                 && record.GetProperty("baseOverloadFrames").GetInt64() == statistics.BaseOverloadFrames
                 && record.GetProperty("publicationOverloadResults").GetInt64() == statistics.PublicationOverloadResults

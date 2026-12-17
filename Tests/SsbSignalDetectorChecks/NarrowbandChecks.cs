@@ -296,7 +296,7 @@ internal static class NarrowbandChecks
             var effective = Normalize(changed);
             Check(effective.Select(item => (item.StartHz, item.EndHz))
                     .SequenceEqual(initial.Select(item => (item.StartHz, item.EndHz))),
-                "sub-bin mask jitter caused unnecessary reanalysis");
+                "sub-bin mask jitter changed the effective mask snapshot");
             Check(SsbSignalDetector.ApplyNarrowbandMask(frame, changed).SpectrumData.SequenceEqual(
                     SsbSignalDetector.ApplyNarrowbandMask(frame, effective).SpectrumData),
                 "coalesced mask changed filtered spectrum data");
@@ -308,7 +308,7 @@ internal static class NarrowbandChecks
         } });
         Check(!shifted.Select(item => (item.StartHz, item.EndHz))
                 .SequenceEqual(initial.Select(item => (item.StartHz, item.EndHz))),
-            "a mask moving to different bins was incorrectly coalesced");
+        "a mask moving to different bins was incorrectly coalesced");
     }
 
     private static void TemporalMaskChanges(IReadOnlyList<SsbNarrowbandMask> masks)
@@ -324,14 +324,18 @@ internal static class NarrowbandChecks
                 EndHz = 2 * Center - mask.StartHz
             }).ToArray();
             var temporal = new SsbTemporalOptions(SsbTemporalMode.AdditionalDetections,
-                MinimumIndependentConfirmations: 2, MinimumConfidence: 0.4) { Combination = combination };
+                HistorySeconds: 3, MinimumIndependentConfirmations: 2, MinimumConfidence: 0.4)
+                { Combination = combination };
             var options = Enabled with { Temporal = temporal };
             var analyzer = new SsbTemporalAnalyzer();
             analyzer.Configure(temporal, true, mode, options, 50, 2000);
             for (var i = 0; i <= 40; i++)
+            {
+                var received = Start.AddMilliseconds(i * 50);
                 analyzer.Observe(Frame(i, [Center + (mode == SsbMode.Usb ? 1600 : -1600)],
-                    withSpeech ? new Signal(Center, mode, Level: 22) : null),
-                    Start.AddMilliseconds(i * 50), false);
+                    withSpeech ? new Signal(Center, mode, Level: 22) : null), received, false);
+                analyzer.ProcessReadyWindows();
+            }
 
             var candidate = new SsbCandidateDiagnostics(Center, mode, 0.8,
                 new Dictionary<string, double>
@@ -349,26 +353,32 @@ internal static class NarrowbandChecks
             refresh.Invoke(analyzer, new object[] { Start.AddSeconds(2) });
             var before = analyzer.GetDetections();
             Check(before.Count > 0, $"{combination}: pre-mask observations did not create a detection");
-            Check(analyzer.UpdateNarrowbandMasks(appliedMasks), $"{combination}: mask change was not detected");
+            analyzer.UpdateNarrowbandMasks(appliedMasks);
             var restored = analyzer.CaptureState();
-            var reanalyzedBefore = analyzer.GetDiagnosticsSnapshot().ReanalyzedWindows;
+            var groupsBefore = analyzer.GetDiagnosticsSnapshot().ActiveGroups;
             analyzer.ProcessReadyWindows();
             restored.ProcessReadyWindows();
-            var reanalyzedAfter = analyzer.GetDiagnosticsSnapshot().ReanalyzedWindows;
-            Check(reanalyzedAfter > reanalyzedBefore
-                && reanalyzedAfter == restored.GetDiagnosticsSnapshot().ReanalyzedWindows,
-                $"{combination}: mask change did not count reanalyzed windows consistently");
+            Check(analyzer.GetDiagnosticsSnapshot().ActiveGroups == groupsBefore,
+                $"{combination}: changing mask snapshot cleared or changed existing observation groups");
             var after = analyzer.GetDetections();
             Check(after.SequenceEqual(restored.GetDetections()), "restored mask change produced different temporal results");
-            Check((after.Count > 0) == withSpeech,
-                $"{combination}: {(withSpeech ? "SSB containing a masked tone was lost" : "old tone observations survived the mask")}");
+            Check(after.SequenceEqual(before),
+                $"{combination}: changing mask snapshot altered previously analyzed observations");
             var refreshed = appliedMasks.Select(mask => mask with { LastConfirmedUtc = mask.LastConfirmedUtc.AddSeconds(1) }).ToArray();
-            Check(!analyzer.UpdateNarrowbandMasks(refreshed), "mask metadata triggered unnecessary reanalysis");
+            analyzer.UpdateNarrowbandMasks(refreshed);
             analyzer.ProcessReadyWindows();
-            Check(analyzer.GetDiagnosticsSnapshot().ReanalyzedWindows == reanalyzedAfter,
-                "mask metadata unnecessarily increased the reanalysis counter");
-            if (withSpeech && mode == SsbMode.Usb && combination == SsbDetectionCombination.And)
-                RepeatedTemporalMaskReanalysis(analyzer, appliedMasks);
+            Check(analyzer.GetDetections().SequenceEqual(before),
+                $"{combination}: refreshing mask metadata altered existing observations");
+
+            for (var i = 41; i <= 100; i++)
+            {
+                var received = Start.AddMilliseconds(i * 50);
+                analyzer.Observe(Frame(i, [Center + (mode == SsbMode.Usb ? 1600 : -1600)],
+                    signal: null), received, false);
+                analyzer.ProcessReadyWindows();
+            }
+            Check(analyzer.GetDetections().Count == 0,
+                $"{combination}: old observations did not expire after the configured history");
 
             var prior = new SsbDetection(Center, mode, 0.8, 12, 2600, Start, Start.AddSeconds(1))
             {
@@ -396,30 +406,6 @@ internal static class NarrowbandChecks
                 Check(replay.Detections.Any(detection => Math.Abs(detection.FrequencyHz - Center) < 500),
                     $"{mode} {combination}: SSB containing a masked tone disappeared in replay");
             }
-        }
-    }
-
-    private static void RepeatedTemporalMaskReanalysis(
-        SsbTemporalAnalyzer analyzer, IReadOnlyList<SsbNarrowbandMask> initialMasks)
-    {
-        var field = typeof(SsbTemporalAnalyzer).GetField("_narrowbandMasks",
-            BindingFlags.Instance | BindingFlags.NonPublic)!;
-        var previousCount = analyzer.GetDiagnosticsSnapshot().ReanalyzedWindows;
-        for (var iteration = 1; iteration <= 8; iteration++)
-        {
-            var masks = initialMasks.Select(mask => mask with
-            {
-                StartHz = mask.StartHz - iteration * 0.1,
-                EndHz = mask.EndHz + iteration * 0.1
-            }).ToArray();
-            Check(analyzer.UpdateNarrowbandMasks(masks), "changed mask bounds were not detected");
-            analyzer.ProcessReadyWindows();
-            var count = analyzer.GetDiagnosticsSnapshot().ReanalyzedWindows;
-            var active = (IReadOnlyList<SsbNarrowbandMask>)field.GetValue(analyzer)!;
-            Check(count > previousCount, "repeated mask updates stopped reanalyzing windows");
-            Check(active.SequenceEqual(masks), "active mask disappeared during reanalysis");
-            Check(analyzer.GetDetections().Count > 0, "reanalysis lost speech around the persistent mask");
-            previousCount = count;
         }
     }
 

@@ -66,6 +66,8 @@ internal sealed class SsbDetectionWorker : IDisposable
     private ulong _centerFrequencyHz;
     private long _temporalGeneration;
     private long _workerTemporalGeneration = -1;
+    private long _nextTemporalEnqueueTimestamp;
+    private bool _forceTemporalFrame = true;
     private long _appliedSettingsRevision = -1;
     private long _baseAnalysisTicks;
     private long _maximumBaseAnalysisTicks;
@@ -198,6 +200,8 @@ internal sealed class SsbDetectionWorker : IDisposable
                 return;
             if (_options != options)
             {
+                var temporalSamplingChanged = _options.Temporal.Mode != options.Temporal.Mode
+                    || _options.Temporal.SampleRateHz != options.Temporal.SampleRateHz;
                 if ((_options.Temporal.Mode == SsbTemporalMode.Disabled)
                     != (options.Temporal.Mode == SsbTemporalMode.Disabled))
                 {
@@ -206,6 +210,11 @@ internal sealed class SsbDetectionWorker : IDisposable
                     _temporalStatistics = null;
                 }
                 _options = options;
+                if (temporalSamplingChanged)
+                {
+                    _nextTemporalEnqueueTimestamp = 0;
+                    _forceTemporalFrame = true;
+                }
                 _faulted = false;
                 _settingsRevision++;
                 _profile = null;
@@ -249,11 +258,14 @@ internal sealed class SsbDetectionWorker : IDisposable
                     FrequencyTrusted = false,
                     SpectrumData = (byte[])frame.SpectrumData.Clone()
                 }, receivedUtc, identity));
+                _nextTemporalEnqueueTimestamp = 0;
+                _forceTemporalFrame = true;
                 StartWorker();
                 return;
             }
             var geometry = (frame.StreamId, frame.SampleRateHz, frame.FftSize, frame.SpectrumData.Length);
             var now = Stopwatch.GetTimestamp();
+            var forceTemporalFrame = _forceTemporalFrame;
             if (_geometry != geometry || (frame.Flags & 0x0006) != 0 || (_lastFrameTimestamp != 0
                 && Stopwatch.GetElapsedTime(_lastFrameTimestamp, now).TotalMilliseconds > _timeoutMilliseconds))
             {
@@ -267,6 +279,7 @@ internal sealed class SsbDetectionWorker : IDisposable
                 _temporalStatistics = null;
                 _hasFreshAnalysis = false;
                 _resultsDelayStartedTimestamp = now;
+                forceTemporalFrame = true;
             }
             else if (frame.CenterFrequencyHz != 0 && _centerFrequencyHz != 0
                 && _centerFrequencyHz != frame.CenterFrequencyHz)
@@ -279,6 +292,7 @@ internal sealed class SsbDetectionWorker : IDisposable
                 _temporalStatistics = null;
                 _hasFreshAnalysis = false;
                 _resultsDelayStartedTimestamp = now;
+                forceTemporalFrame = true;
             }
             if (_resultsDelayStartedTimestamp == 0)
                 _resultsDelayStartedTimestamp = now;
@@ -286,7 +300,9 @@ internal sealed class SsbDetectionWorker : IDisposable
                 _centerFrequencyHz = frame.CenterFrequencyHz;
             _lastFrameTimestamp = now;
             var owned = frame with { SpectrumData = (byte[])frame.SpectrumData.Clone() };
-            if (_options.Temporal.Mode != SsbTemporalMode.Disabled)
+            if (_options.Temporal.Mode != SsbTemporalMode.Disabled
+                && (forceTemporalFrame || _nextTemporalEnqueueTimestamp == 0
+                    || now >= _nextTemporalEnqueueTimestamp))
             {
                 if (_temporalQueue.Count == TemporalQueueCapacity)
                 {
@@ -295,6 +311,16 @@ internal sealed class SsbDetectionWorker : IDisposable
                 }
                 _temporalQueue.Enqueue((owned, receivedUtc, identity));
                 _maximumTemporalQueueLength = Math.Max(_maximumTemporalQueueLength, _temporalQueue.Count);
+                var intervalTicks = Math.Max(1, Stopwatch.Frequency / _options.Temporal.SampleRateHz);
+                if (forceTemporalFrame || _nextTemporalEnqueueTimestamp == 0)
+                    _nextTemporalEnqueueTimestamp = now + intervalTicks;
+                else
+                {
+                    do
+                        _nextTemporalEnqueueTimestamp += intervalTicks;
+                    while (_nextTemporalEnqueueTimestamp <= now);
+                }
+                _forceTemporalFrame = false;
             }
             if (_pending is not null)
                 _baseOverloadFrames++;
@@ -648,13 +674,6 @@ internal sealed class SsbDetectionWorker : IDisposable
                 var detections = FilterDetections(_temporalAnalyzer.GetDetections(), options);
                 var matching = FilterDetections(_temporalAnalyzer.GetMatchingDetections(), options);
                 var stats = _temporalAnalyzer.GetDiagnosticsSnapshot();
-                stats = stats with
-                {
-                    History = Array.AsReadOnly(stats.History.Select(history => history with
-                    {
-                        Frame = history.Frame with { SpectrumData = (byte[])history.Frame.SpectrumData.Clone() }
-                    }).ToArray())
-                };
                 var windows = Math.Max(0, stats.AnalyzedWindows - windowsBefore);
                 lock (_gate)
                 {
@@ -663,6 +682,12 @@ internal sealed class SsbDetectionWorker : IDisposable
                         _staleResults++;
                     else
                     {
+                        var resultUnchanged = _temporalResult is { } previous
+                            && previous.Generation == generation
+                            && previous.TemporalGeneration == temporalGeneration
+                            && previous.SettingsRevision == revision
+                            && previous.Detections.SequenceEqual(detections)
+                            && previous.MatchingDetections.SequenceEqual(matching);
                         if (item is not null)
                         {
                             _temporalWaitTicks += wait;
@@ -677,8 +702,11 @@ internal sealed class SsbDetectionWorker : IDisposable
                         var latestBase = _baseResult!;
                         var now = item is { } temporalFrame && temporalFrame.ReceivedUtc > latestBase.ReceivedUtc
                             ? temporalFrame.ReceivedUtc : latestBase.ReceivedUtc;
-                        Publish(false, null, _unpublishedTemporalWindows, now);
-                        _unpublishedTemporalWindows = 0;
+                        if (windows > 0 || !resultUnchanged)
+                        {
+                            Publish(false, null, _unpublishedTemporalWindows, now);
+                            _unpublishedTemporalWindows = 0;
+                        }
                     }
                 }
                 if (stale)

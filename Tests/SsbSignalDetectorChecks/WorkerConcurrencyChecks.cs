@@ -17,7 +17,6 @@ internal static class WorkerConcurrencyChecks
         var gateField = workerType.GetField("_gate", PrivateInstance)!;
         var runningField = workerType.GetField("_running", PrivateInstance)!;
         var pendingField = workerType.GetField("_pending", PrivateInstance)!;
-        var droppedField = workerType.GetField("_temporalOverloadFrames", PrivateInstance)!;
         var staleField = workerType.GetField("_staleResults", PrivateInstance)!;
         var queueField = workerType.GetField("_temporalQueue", PrivateInstance)!;
         using var worker = new SsbDetectionWorker();
@@ -52,8 +51,8 @@ internal static class WorkerConcurrencyChecks
                 {
                     for (uint i = 1; i <= 160; i++)
                         worker.Submit(Frame(new byte[512], i));
-                    Require(((System.Collections.ICollection)queueField.GetValue(worker)!).Count <= 128,
-                        "temporal input queue exceeded its bound");
+                    Require(((System.Collections.ICollection)queueField.GetValue(worker)!).Count <= 1,
+                        "sampled temporal input queue grew beyond one pending frame");
                 }
                 _ = worker.GetSnapshot();
                 _ = worker.GetProfile();
@@ -64,7 +63,8 @@ internal static class WorkerConcurrencyChecks
                 "frame submission, snapshot reads or TX configuration blocked on analysis");
             lock (gate)
             {
-                Require((long)droppedField.GetValue(worker)! > 0, "bounded queue did not report overload");
+                Require(((System.Collections.ICollection)queueField.GetValue(worker)!).Count <= 1,
+                    "temporal queue was not reduced to its configured sample rate");
                 Require(worker.GetSnapshot().Count == 0, "TX exposed a stale snapshot");
             }
         }

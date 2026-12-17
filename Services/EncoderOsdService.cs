@@ -2251,7 +2251,7 @@ internal sealed class EncoderOsdService : IDisposable
         _model.SdrSsbTemporalStatisticsText = LanguageService.IsEnglish
             ? $"FFT received/stored: {temporal.ReceivedFrames}/{temporal.StoredFrames}; input/history: {temporal.ObservedInputRateHz:F1}/{temporal.ObservedHistoryRateHz:F1} Hz\n"
                 + $"Windows analyzed/skipped: {temporal.AnalyzedWindows}/{temporal.SkippedWindows} "
-                + $"({temporal.AnalyzedWindowsPerSecond:F1}/s; reanalyzed: {temporal.ReanalyzedWindows}; samples/coverage/backlog: {temporal.InsufficientSamplesWindows}/{temporal.InsufficientCoverageWindows}/{temporal.BacklogWindows})\n"
+                + $"({temporal.AnalyzedWindowsPerSecond:F1}/s; samples/coverage/backlog: {temporal.InsufficientSamplesWindows}/{temporal.InsufficientCoverageWindows}/{temporal.BacklogWindows})\n"
                 + $"Non-maxima: {temporal.LocalMaximumRejections}; observations potential/admitted: {temporal.PotentialObservations}/{temporal.AdmittedObservations}; "
                 + $"rejections: {string.Join(", ", temporal.ObservationRejections.Select(item => $"{LanguageService.TemporalRejectionLabel(item.Key)}={item.Value}"))}\n"
                 + $"Groups active/confirmed/confident: {temporal.ActiveGroups}/{temporal.ConfirmedGroups}/{temporal.ConfidentGroups}; "
@@ -2267,7 +2267,7 @@ internal sealed class EncoderOsdService : IDisposable
                 + $"mean allocation: {temporal.AverageAllocatedBytes} B"
             : $"Ramki FFT odebrane/zapisane: {temporal.ReceivedFrames}/{temporal.StoredFrames}; wejście/historia: {temporal.ObservedInputRateHz:F1}/{temporal.ObservedHistoryRateHz:F1} Hz\n"
                 + $"Podokna przeanalizowane/pominięte: {temporal.AnalyzedWindows}/{temporal.SkippedWindows} "
-                + $"({temporal.AnalyzedWindowsPerSecond:F1}/s; ponownie: {temporal.ReanalyzedWindows}; próbki/pokrycie/zaległości: {temporal.InsufficientSamplesWindows}/{temporal.InsufficientCoverageWindows}/{temporal.BacklogWindows})\n"
+                + $"({temporal.AnalyzedWindowsPerSecond:F1}/s; próbki/pokrycie/zaległości: {temporal.InsufficientSamplesWindows}/{temporal.InsufficientCoverageWindows}/{temporal.BacklogWindows})\n"
                 + $"Odrzucone niestanowiące maksimów: {temporal.LocalMaximumRejections}; obserwacje potencjalne/przyjęte: {temporal.PotentialObservations}/{temporal.AdmittedObservations}; "
                 + $"odrzucenia: {string.Join(", ", temporal.ObservationRejections.Select(item => $"{LanguageService.TemporalRejectionLabel(item.Key)}={item.Value}"))}\n"
                 + $"Grupy aktywne/potwierdzone/pewne: {temporal.ActiveGroups}/{temporal.ConfirmedGroups}/{temporal.ConfidentGroups}; "

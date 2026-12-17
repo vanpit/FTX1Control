@@ -160,7 +160,6 @@ internal sealed record SsbAcquisitionAnalysisJournal(
     long TemporalAdmittedObservations,
     int TemporalSkippedWindows)
 {
-    public long ReanalyzedWindows { get; init; }
     public int BaseQueueLength { get; init; }
     public int MaximumBaseQueueLength { get; init; }
     public long BaseOverloadFrames { get; init; }
@@ -1048,7 +1047,6 @@ internal sealed class SsbAcquisitionService : IDisposable
             temporal?.AdmittedObservations ?? 0,
             temporal?.SkippedWindows ?? 0)
         {
-            ReanalyzedWindows = temporal?.ReanalyzedWindows ?? 0,
             BaseQueueLength = temporal?.BaseQueueLength ?? 0,
             MaximumBaseQueueLength = temporal?.MaximumBaseQueueLength ?? 0,
             BaseOverloadFrames = temporal?.BaseOverloadFrames ?? 0,

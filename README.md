@@ -666,16 +666,19 @@ separation. AND mode instead requires a one-to-one, same-sideband match within
 the configured symmetric tolerance (0–1000 Hz, default 500 Hz), selecting the
 closest pairs using unrounded carrier estimates. Its output carrier may use
 Edge & Shape, temporal analysis, or their mean; carrier correction and raster
-rounding are applied once afterwards. Unconfirmed tracks remain visible only
+rounding are applied once afterwards. unconfirmed tracks remain visible only
 for the configured hold time from their last confirmation, including after mask
-reanalysis unless a filter explicitly rejects them. Match details are included in diagnostics and
+snapshot updates unless a filter explicitly rejects them. Match details are included in diagnostics and
 SSB session recordings. These combination settings do not affect disabled or
 diagnostics-only temporal analysis.
 When enabled, constant-energy emission rejection uses the base detector's
 frequency-aligned history for both detection methods, including held tracks.
 Insufficient history does not cause rejection.
-When narrowband masks change, temporal evidence is re-evaluated against masked
-spectra rather than rejecting an entire SSB signal merely because a mask overlaps it.
+Narrowband mask snapshots apply to subsequent temporal windows only. Existing
+observations and groups are not cleared or re-evaluated; they expire with the
+configured history. A mask update can therefore take up to the history duration
+to fully affect temporal detections. Masked spectra are still used for new
+windows rather than rejecting an entire SSB signal merely because a mask overlaps it.
 There is no longer a global veto for more than eight confirmed groups. The
 synthetic broadband-interference regression now exposes false positives; a
 synthetic group of digital tones also produced temporal groups at 100 Hz with
@@ -702,7 +705,7 @@ uses the latest frame; temporal analysis uses a separate bounded queue of 128
 frames, dropping the oldest on overload. Input buffers are copied and arrival
 timestamps retained. Diagnostics and session recordings report queue depths,
 overload drops, processing and queue-wait times for each worker, discarded stale
-results, and the number of windows reanalyzed after mask changes.
+results, and analyzed-window counts.
 Native resolution can still overload the worker; test 100 Hz first.
 Temporal metric layers show short strokes at grouped candidate frequencies;
 they do not interpolate across unobserved frequencies. Duplicate frequencies
