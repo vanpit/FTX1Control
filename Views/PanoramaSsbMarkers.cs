@@ -22,11 +22,9 @@ internal static class SsbMarkerFrequency
     internal static double? ShadowPosition(double? rawHz, double finalHz, double startHz, double endHz, double width)
     {
         if (rawHz is not double raw || !double.IsFinite(raw) || width <= 0 || endHz <= startHz
-            || raw < startHz || raw > endHz)
+            || raw < startHz || raw > endHz || Math.Abs(raw - finalHz) < 0.5)
             return null;
-        var x = (raw - startHz) / (endHz - startHz) * width;
-        var finalX = (finalHz - startHz) / (endHz - startHz) * width;
-        return Math.Abs(x - finalX) >= 1.5 ? x : null;
+        return (raw - startHz) / (endHz - startHz) * width;
     }
 }
 

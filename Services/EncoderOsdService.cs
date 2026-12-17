@@ -2760,7 +2760,7 @@ internal sealed class EncoderOsdService : IDisposable
         }
         var detections = _model.SdrSsbDetectionEnabled && receivedFrame.FrequencyTrusted
             ? GetSsbDetections() : [];
-        _panoramaWindow.SetSsbDetections(detections, _model.SdrSsbCarrierOffsetHz, _model.SdrSsbDetectionShadowsEnabled);
+        _panoramaWindow.SetSsbDetections(detections, _model.SdrSsbCarrierOffsetHz);
         _panoramaWindow.SetSsbActiveFrequency(_model.GetConfirmedTransmitFrequencyHz());
         _panoramaWindow.Update(_window, _model.GetConfirmedReceiveFrequencyHz(),
             ToPanoramaFrame(receivedFrame), _panoramaWaterfall.GetSnapshot(), _sdr.Levels,
