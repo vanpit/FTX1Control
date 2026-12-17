@@ -1065,6 +1065,9 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbLevelExponent)
             or nameof(MainViewModel.SdrSsbMinimumMatchScore)
             or nameof(MainViewModel.SdrSsbTemporalModeIndex)
+            or nameof(MainViewModel.SdrSsbTemporalCombinationIndex)
+            or nameof(MainViewModel.SdrSsbTemporalMatchToleranceHz)
+            or nameof(MainViewModel.SdrSsbTemporalCombinedCarrierIndex)
             or nameof(MainViewModel.SdrSsbTemporalHistorySeconds)
             or nameof(MainViewModel.SdrSsbTemporalWindowMilliseconds)
             or nameof(MainViewModel.SdrSsbTemporalOverlapPercent)
@@ -1097,6 +1100,7 @@ internal sealed class EncoderOsdService : IDisposable
             EnqueueRfPresentation();
         }
         if (e.PropertyName is nameof(MainViewModel.SsbDetectionListEnabled)
+            or nameof(MainViewModel.SdrSsbDetectionShadowsEnabled)
             or nameof(MainViewModel.SsbDetectionOsdSortOrderIndex)
             or nameof(MainViewModel.SsbDetectionOsdLimitEnabled)
             or nameof(MainViewModel.SsbDetectionOsdMaximumItems)
@@ -1152,6 +1156,9 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbLevelExponent)
             or nameof(MainViewModel.SdrSsbMinimumMatchScore)
             or nameof(MainViewModel.SdrSsbTemporalModeIndex)
+            or nameof(MainViewModel.SdrSsbTemporalCombinationIndex)
+            or nameof(MainViewModel.SdrSsbTemporalMatchToleranceHz)
+            or nameof(MainViewModel.SdrSsbTemporalCombinedCarrierIndex)
             or nameof(MainViewModel.SdrSsbTemporalHistorySeconds)
             or nameof(MainViewModel.SdrSsbTemporalWindowMilliseconds)
             or nameof(MainViewModel.SdrSsbTemporalOverlapPercent)
@@ -1718,7 +1725,12 @@ internal sealed class EncoderOsdService : IDisposable
                 _model.SdrSsbTemporalFrequencyToleranceHz,
                 _model.SdrSsbTemporalMinimumConfirmations,
                 _model.SdrSsbTemporalMinimumConfidence)
-                { Resolution = (SsbTemporalResolution)_model.SdrSsbTemporalResolutionIndex }
+                {
+                    Resolution = (SsbTemporalResolution)_model.SdrSsbTemporalResolutionIndex,
+                    Combination = (SsbDetectionCombination)_model.SdrSsbTemporalCombinationIndex,
+                    MatchToleranceHz = _model.SdrSsbTemporalMatchToleranceHz,
+                    CombinedCarrier = (SsbCombinedCarrier)_model.SdrSsbTemporalCombinedCarrierIndex
+                }
         };
     }
 
@@ -2378,7 +2390,7 @@ internal sealed class EncoderOsdService : IDisposable
             var packetMax = frame.UpperEdgeHz;
             var coverage = packetMin <= viewportMin && packetMax >= viewportMax;
             _window.SetRfSsbDetections(coverage && !_model.IsTransmitting
-                ? GetSsbDetections() : []);
+                ? GetSsbDetections() : [], _model.SdrSsbCarrierOffsetHz, _model.SdrSsbDetectionShadowsEnabled);
             UpdateSsbDetectionsPresentation();
             UpdateSsbAcquisitionWindowContent();
             _window.UpdateSsbDiagnostics(coverage && !_model.IsTransmitting
@@ -2748,7 +2760,7 @@ internal sealed class EncoderOsdService : IDisposable
         }
         var detections = _model.SdrSsbDetectionEnabled && receivedFrame.FrequencyTrusted
             ? GetSsbDetections() : [];
-        _panoramaWindow.SetSsbDetections(detections);
+        _panoramaWindow.SetSsbDetections(detections, _model.SdrSsbCarrierOffsetHz, _model.SdrSsbDetectionShadowsEnabled);
         _panoramaWindow.SetSsbActiveFrequency(_model.GetConfirmedTransmitFrequencyHz());
         _panoramaWindow.Update(_window, _model.GetConfirmedReceiveFrequencyHz(),
             ToPanoramaFrame(receivedFrame), _panoramaWaterfall.GetSnapshot(), _sdr.Levels,

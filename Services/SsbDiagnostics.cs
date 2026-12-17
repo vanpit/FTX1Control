@@ -78,6 +78,7 @@ internal sealed record SsbCandidateDiagnostics(
     public double? PreviousEdgeScore { get; init; }
     public IReadOnlyDictionary<string, double>? ConflictMetrics { get; init; }
     public bool IsTemporal { get; init; }
+    public SsbDetectionMatch? CombinationMatch { get; init; }
 }
 
 internal sealed record SsbDiagnosticSample(DateTime Time, byte[] Data, bool[]? Valid,
@@ -101,6 +102,7 @@ internal sealed record SsbDiagnosticSnapshot(
     public IReadOnlyList<SsbCandidateDiagnostics> TemporalCandidates { get; init; } =
         Array.Empty<SsbCandidateDiagnostics>();
     public SsbTemporalDiagnosticsSnapshot? TemporalStatistics { get; init; }
+    public IReadOnlyList<SsbDetectionMatch> CombinationMatches { get; init; } = Array.Empty<SsbDetectionMatch>();
     public IReadOnlyList<SsbNarrowbandMask> NarrowbandMasks { get; init; } =
         Array.Empty<SsbNarrowbandMask>();
 }

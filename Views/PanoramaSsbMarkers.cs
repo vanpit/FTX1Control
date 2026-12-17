@@ -9,6 +9,27 @@ namespace FTX1Control.Views;
 internal readonly record struct PanoramaSsbMarker(
     SsbDetection Detection, double X, Rect? Label, int Level, bool Active);
 
+internal static class SsbMarkerFrequency
+{
+    internal static double? BeforeRaster(double estimatedHz, SsbMode mode, double carrierOffsetHz)
+    {
+        if (!double.IsFinite(estimatedHz) || estimatedHz <= 0 || !double.IsFinite(carrierOffsetHz))
+            return null;
+        var frequency = estimatedHz + (mode == SsbMode.Usb ? -carrierOffsetHz : carrierOffsetHz);
+        return double.IsFinite(frequency) && frequency > 0 ? frequency : null;
+    }
+
+    internal static double? ShadowPosition(double? rawHz, double finalHz, double startHz, double endHz, double width)
+    {
+        if (rawHz is not double raw || !double.IsFinite(raw) || width <= 0 || endHz <= startHz
+            || raw < startHz || raw > endHz)
+            return null;
+        var x = (raw - startHz) / (endHz - startHz) * width;
+        var finalX = (finalHz - startHz) / (endHz - startHz) * width;
+        return Math.Abs(x - finalX) >= 1.5 ? x : null;
+    }
+}
+
 internal sealed class PanoramaSsbMarkers
 {
     internal const double LabelHeight = 14;

@@ -17,6 +17,7 @@
     <Compile Include="..\..\Services\SdrWaterfallLevels.cs" Link="SdrWaterfallLevels.cs" />
     <Compile Include="..\..\Services\SdrTimingDiagnostics.cs" Link="SdrTimingDiagnostics.cs" />
     <Compile Include="..\..\Services\SsbSignalDetector.cs" Link="SsbSignalDetector.cs" />
+    <Compile Include="..\..\Services\SsbDetectionCombiner.cs" Link="SsbDetectionCombiner.cs" />
     <Compile Include="..\..\Services\SsbDiagnostics.cs" Link="SsbDiagnostics.cs" />
     <Compile Include="..\..\Services\SsbTemporalAnalyzer.cs" Link="SsbTemporalAnalyzer.cs" />
     <Compile Include="..\..\Services\SsbSpectrumRecorder.cs" Link="SsbSpectrumRecorder.cs" />

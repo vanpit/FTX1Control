@@ -38,6 +38,7 @@ internal sealed class SsbDetectionWorker : IDisposable
     private SsbFrameIdentity? _pendingIdentity;
     private DateTime _pendingReceivedUtc;
     private IReadOnlyList<SsbDetection> _snapshot = Array.Empty<SsbDetection>();
+    private IReadOnlyList<SsbDetection> _combinedTracks = Array.Empty<SsbDetection>();
     private SsbDiagnosticProfile? _profile;
     private SsbTemporalDiagnosticsSnapshot? _temporalStatistics;
     private SsbDetectorOptions _options = new();
@@ -465,6 +466,7 @@ internal sealed class SsbDetectionWorker : IDisposable
         if (_workerGeneration != generation)
         {
             _detector.Reset();
+            _combinedTracks = Array.Empty<SsbDetection>();
             _workerGeneration = generation;
         }
         var temporalBefore = _temporalAnalyzer.CaptureState();
@@ -538,12 +540,15 @@ internal sealed class SsbDetectionWorker : IDisposable
         var temporalDetections = options.LimitToIaruRegion1SsbRanges
             ? _temporalAnalyzer.GetDetections().Where(detection => !IaruRegion1BandPlan.IsOutsideSsbEmissionRanges(detection)).ToArray()
             : _temporalAnalyzer.GetDetections();
-        var snapshot = temporalDetections.Count == 0
-            ? baseDetections
+        var matchingTemporal = options.LimitToIaruRegion1SsbRanges
+            ? _temporalAnalyzer.GetMatchingDetections().Where(detection => !IaruRegion1BandPlan.IsOutsideSsbEmissionRanges(detection)).ToArray()
+            : _temporalAnalyzer.GetMatchingDetections();
+        var combined = SsbDetectionCombiner.Combine(baseDetections, matchingTemporal, _combinedTracks, options, receivedUtc);
+        var and = options.Temporal.Mode == SsbTemporalMode.AdditionalDetections
+            && options.Temporal.Combination == SsbDetectionCombination.And;
+        IReadOnlyList<SsbDetection> snapshot = and ? combined.Detections
+            : temporalDetections.Count == 0 ? baseDetections
             : Array.AsReadOnly(baseDetections.Concat(temporalDetections).ToArray());
-        var profile = diagnostics ? MergeTemporalDiagnostics(_detector.GetProfile()) : null;
-        if (profile?.Snapshot is { } source && source.Options != options)
-            profile = null;
         var stats = _temporalAnalyzer.GetDiagnosticsSnapshot();
         var duration = _lastProcessedUtc.HasValue && _firstProcessedUtc.HasValue
             ? (_lastProcessedUtc.Value - _firstProcessedUtc.Value).TotalSeconds : 0;
@@ -556,8 +561,12 @@ internal sealed class SsbDetectionWorker : IDisposable
                 : _frameWaitTicks / (double)TimeSpan.TicksPerMillisecond / _framesProcessed,
             MaximumFrameWaitMilliseconds = _maximumFrameWaitTicks / (double)TimeSpan.TicksPerMillisecond,
             BaseAnalysesPerSecond = duration > 0 ? _baseAnalyses / duration : 0,
-            NarrowbandMasks = _detector.GetNarrowbandMasks()
+            NarrowbandMasks = _detector.GetNarrowbandMasks(),
+            CombinationMatches = combined.Matches
         };
+        var profile = diagnostics ? MergeTemporalDiagnostics(_detector.GetProfile(), stats) : null;
+        if (profile?.Snapshot is { } source && source.Options != options)
+            profile = null;
         var temporalWindowsAnalyzed = Math.Max(0, stats.AnalyzedWindows - analyzedWindowsBefore);
         var currentBaseCandidates = profile?.Candidates ?? Array.Empty<SsbCandidateDiagnostics>();
         var baseDiagnosticsChanged = settingsRevision != _lastPublishedDiagnosticSettingsRevision
@@ -576,6 +585,7 @@ internal sealed class SsbDetectionWorker : IDisposable
             }
             else
             {
+                _combinedTracks = and ? combined.Detections : Array.Empty<SsbDetection>();
                 _snapshot = Array.AsReadOnly(_confidenceEstimator.Update(
                     snapshot, stats, receivedUtc).ToArray());
                 _profile = profile;
@@ -650,23 +660,37 @@ internal sealed class SsbDetectionWorker : IDisposable
         _framesProcessed++;
     }
 
-    private SsbDiagnosticProfile? MergeTemporalDiagnostics(SsbDiagnosticProfile? profile)
+    private SsbDiagnosticProfile? MergeTemporalDiagnostics(SsbDiagnosticProfile? profile, SsbTemporalDiagnosticsSnapshot temporal)
     {
-        var temporal = _temporalAnalyzer.GetDiagnosticsSnapshot();
         if (profile is null)
             return null;
+        SsbCandidateDiagnostics AttachMatch(SsbCandidateDiagnostics candidate)
+        {
+            var match = temporal.CombinationMatches
+                .Where(item => item.Mode == candidate.Mode
+                    && (candidate.IsTemporal ? item.TemporalHz : item.EdgeShapeHz).HasValue)
+                .MinBy(item => Math.Abs((candidate.IsTemporal ? item.TemporalHz : item.EdgeShapeHz)!.Value - candidate.EdgeHz));
+            var frequency = candidate.IsTemporal ? match?.TemporalHz : match?.EdgeShapeHz;
+            return frequency.HasValue && Math.Abs(frequency.Value - candidate.EdgeHz) <= 100
+                ? candidate with { CombinationMatch = match } : candidate;
+        }
+        var temporalCandidates = temporal.Candidates.Select(AttachMatch).ToArray();
+        var baseCandidates = profile.Candidates.Select(AttachMatch).ToArray();
         var snapshot = profile.Snapshot is { } source
             ? source with
             {
                 TemporalOptions = temporal.Options,
                 TemporalHistory = temporal.History,
-                TemporalCandidates = temporal.Candidates,
-                TemporalStatistics = temporal
+                Candidates = baseCandidates,
+                TemporalCandidates = temporalCandidates,
+                TemporalStatistics = temporal,
+                CombinationMatches = temporal.CombinationMatches
             }
             : null;
         return profile with
         {
-            TemporalCandidates = temporal.Candidates,
+            Candidates = baseCandidates,
+            TemporalCandidates = temporalCandidates,
             Snapshot = snapshot
         };
     }
@@ -679,6 +703,7 @@ internal sealed class SsbDetectionWorker : IDisposable
         && left.RecentRejections.SequenceEqual(right.RecentRejections)
         && left.LatestNonMaximumFrequencies.SequenceEqual(right.LatestNonMaximumFrequencies)
         && left.NarrowbandMasks.SequenceEqual(right.NarrowbandMasks)
+        && left.CombinationMatches.SequenceEqual(right.CombinationMatches)
         && left.ObservationRejections.Count == right.ObservationRejections.Count
         && left.ObservationRejections.All(item =>
             right.ObservationRejections.TryGetValue(item.Key, out var value) && value == item.Value);
@@ -708,7 +733,7 @@ internal sealed class SsbDetectionWorker : IDisposable
                 || first.PreviousEdgeEligible != second.PreviousEdgeEligible
                 || !NullableDoubleEquals(first.PreviousEdgeScore, second.PreviousEdgeScore)
                 || !NullableDictionaryEquals(first.ConflictMetrics, second.ConflictMetrics)
-                || first.IsTemporal != second.IsTemporal)
+                || first.IsTemporal != second.IsTemporal || first.CombinationMatch != second.CombinationMatch)
                 return false;
         }
         return true;

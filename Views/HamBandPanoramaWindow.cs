@@ -89,9 +89,10 @@ internal sealed class HamBandPanoramaWindow : Window
         RefreshMouseHook();
     }
 
-    internal void SetSsbDetections(IReadOnlyList<SsbDetection> detections)
+    internal void SetSsbDetections(IReadOnlyList<SsbDetection> detections, double carrierOffsetHz = 0,
+        bool shadowsEnabled = true)
     {
-        _panorama.SetSsbDetections(detections);
+        _panorama.SetSsbDetections(detections, carrierOffsetHz, shadowsEnabled);
         RefreshMouseHook();
     }
 
@@ -267,6 +268,8 @@ internal sealed class HamBandPanoramaControl : Control
     private bool _tooltipOpen;
     private readonly PanoramaSsbMarkers _markerLayout = new();
     private IReadOnlyList<SsbDetection> _detections = [];
+    private double _ssbCarrierOffsetHz;
+    private bool _ssbShadowsEnabled = true;
     private long? _ssbActiveFrequency;
     private PanoramaSsbMarker[] _markers = [];
     private FormattedText?[] _markerTexts = [];
@@ -281,6 +284,8 @@ internal sealed class HamBandPanoramaControl : Control
     private static readonly Pen HighlightedMarkerLine = new(HighlightedMarkerBrush, 1.3, dashStyle: DashStyle.Dash);
     private static readonly Pen MarkerBorder = new(MarkerBrush, 1);
     private static readonly Pen HighlightedMarkerBorder = new(HighlightedMarkerBrush, 1.5);
+    private static readonly Pen MarkerShadowLine = new(new SolidColorBrush(Color.Parse("#99D5E4F0")), 1,
+        dashStyle: DashStyle.Dot);
     private static readonly StreamGeometry MarkerTriangle = CreateMarkerTriangle();
 
     internal event Action<long>? Rx2TuneRequested;
@@ -326,11 +331,15 @@ internal sealed class HamBandPanoramaControl : Control
         InvalidateVisual();
     }
 
-    internal void SetSsbDetections(IReadOnlyList<SsbDetection> detections)
+    internal void SetSsbDetections(IReadOnlyList<SsbDetection> detections, double carrierOffsetHz = 0,
+        bool shadowsEnabled = true)
     {
-        if (ReferenceEquals(_detections, detections))
+        if (ReferenceEquals(_detections, detections) && _ssbCarrierOffsetHz == carrierOffsetHz
+            && _ssbShadowsEnabled == shadowsEnabled)
             return;
         _detections = detections;
+        _ssbCarrierOffsetHz = carrierOffsetHz;
+        _ssbShadowsEnabled = shadowsEnabled;
         _markersDirty = true;
         if (detections.Count == 0)
             ClearHover();
@@ -484,9 +493,16 @@ internal sealed class HamBandPanoramaControl : Control
                 _markersDirty = true;
                 InvalidateVisual();
             }
+            var raw = SsbMarkerFrequency.BeforeRaster(marker.Detection.EstimatedFrequencyHz,
+                marker.Detection.Mode, _ssbCarrierOffsetHz);
+            var detail = raw is { } rawHz
+                ? $"\n{(LanguageService.IsEnglish ? "Before raster" : "Przed rastrem")}: {rawHz:F1} Hz"
+                    + $"\n{(LanguageService.IsEnglish ? "After raster" : "Po rastrze")}: {marker.Detection.FrequencyHz} Hz"
+                    + $"\nΔ: {marker.Detection.FrequencyHz - rawHz:+0.0;-0.0;0.0} Hz"
+                : "";
             SetTooltipText($"{marker.Detection.FrequencyHz.ToString("N0", CultureInfo.InvariantCulture)} Hz • "
                 + $"{marker.Detection.Mode.ToString().ToUpperInvariant()} • "
-                + (LanguageService.IsEnglish ? "Click to tune" : "Kliknij, aby dostroić"));
+                + (LanguageService.IsEnglish ? "Click to tune" : "Kliknij, aby dostroić") + detail);
             SetTooltipOpen(true);
             return;
         }
@@ -618,6 +634,16 @@ internal sealed class HamBandPanoramaControl : Control
     {
         EnsureMarkers();
         using var clip = context.PushClip(new Rect(0, top, width, bottom - top));
+        if (_ssbShadowsEnabled && _markerRange is { } range)
+            foreach (var marker in _markers)
+            {
+                var raw = SsbMarkerFrequency.BeforeRaster(marker.Detection.EstimatedFrequencyHz,
+                    marker.Detection.Mode, _ssbCarrierOffsetHz);
+                var shadow = SsbMarkerFrequency.ShadowPosition(raw, marker.Detection.FrequencyHz,
+                    range.StartHz, range.EndHz, width);
+                if (shadow is { } shadowX)
+                    context.DrawLine(MarkerShadowLine, new Point(shadowX, top), new Point(shadowX, bottom));
+            }
         for (var i = 0; i < _markers.Length; i++)
         {
             var marker = _markers[i];

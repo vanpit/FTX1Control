@@ -96,7 +96,7 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
         or "--temporal-worker-benchmark" or "--temporal-scenarios-only" or "--thresholds-only"
         or "--presets-only" or "--worker-concurrency-only" or "--acquisition-integration-only"
         or "--narrowband-only" or "--stationary-only" or "--worker-startup-delay-only"
-        or "--confidence-only")))
+        or "--confidence-only" or "--combination-only")))
 {
     Console.Error.WriteLine("Usage: --replay <recording.json>");
     return 2;
@@ -2597,6 +2597,7 @@ var tests = new (string Name, Action Run)[]
     ("continuous narrowband rejection", NarrowbandChecks.Run),
     ("IARU Region 1 SSB ranges", IaruRegion1SsbRangeFilter),
     ("stationary emission rejection", StationaryEmissionRejection),
+    ("detection combination", SsbCombinationChecks.Run),
     ("confidence estimator", SsbConfidenceChecks.Run),
     ("low threshold interference", LowThresholdInterference),
     ("edge and shape algorithm", () => EdgeShapeAlgorithm()),
@@ -2631,6 +2632,7 @@ foreach (var (name, run) in tests)
         || (args[0] == "--narrowband-only" && name != "continuous narrowband rejection")
         || (args[0] == "--stationary-only" && name != "stationary emission rejection")
         || (args[0] == "--confidence-only" && name != "confidence estimator")
+        || (args[0] == "--combination-only" && name != "detection combination")
         || (args[0] == "--worker-concurrency-only" && name is not ("worker nonblocking concurrency" or "worker live SSB range filtering" or "worker live SSB range processing" or "worker controlled sequence" or "worker dispose and configuration stress" or "worker center change" or "worker fault recovery" or "temporal configuration independence"))
         || (args[0] == "--worker-startup-delay-only" && name != "worker startup result delay")
         || (args[0] == "--symmetry-only" && name is not ("edge and shape algorithm" or "symmetric USB" or "symmetric LSB"))

@@ -535,6 +535,9 @@ public partial class MainViewModel : ViewModelBase
     private bool _sdrSsbDetectionEnabled;
 
     [ObservableProperty]
+    private bool _sdrSsbDetectionShadowsEnabled = true;
+
+    [ObservableProperty]
     private bool _ssbDetectionListEnabled = true;
 
     [ObservableProperty]
@@ -641,6 +644,15 @@ public partial class MainViewModel : ViewModelBase
 
     [ObservableProperty]
     private int _sdrSsbTemporalModeIndex;
+
+    [ObservableProperty]
+    private int _sdrSsbTemporalCombinationIndex;
+
+    [ObservableProperty]
+    private int _sdrSsbTemporalMatchToleranceHz = 500;
+
+    [ObservableProperty]
+    private int _sdrSsbTemporalCombinedCarrierIndex;
 
     [ObservableProperty]
     private double _sdrSsbTemporalHistorySeconds = 5;
@@ -2390,6 +2402,7 @@ public partial class MainViewModel : ViewModelBase
             _sdrConnectFrequencySmoothingPercent = _sdrSpectrumSettings.SdrConnectWaterfall.FrequencySmoothingPercent;
             _sdrConnectTemporalSmoothingPercent = _sdrSpectrumSettings.SdrConnectWaterfall.TemporalSmoothingPercent;
             _sdrSsbDetectionEnabled = _sdrSpectrumSettings.SsbDetectionEnabled;
+            _sdrSsbDetectionShadowsEnabled = _sdrSpectrumSettings.SsbDetectionShadowsEnabled;
             _sdrSsbAdjacentEmissionDetectionEnabled = _sdrSpectrumSettings.SsbAdjacentEmissionDetectionEnabled;
             _sdrSsbContinuousNarrowbandRejection = _sdrSpectrumSettings.SsbContinuousNarrowbandRejection;
             _sdrSsbNarrowbandMinimumProminenceDb = _sdrSpectrumSettings.SsbContinuousNarrowbandMinimumProminenceDb;
@@ -2404,6 +2417,9 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbLevelExponent = _sdrSpectrumSettings.SsbLevelExponent;
             _sdrSsbMinimumMatchScore = _sdrSpectrumSettings.SsbMinimumMatchScore;
             _sdrSsbTemporalModeIndex = (int)_sdrSpectrumSettings.SsbTemporal.Mode;
+            _sdrSsbTemporalCombinationIndex = (int)_sdrSpectrumSettings.SsbTemporal.Combination;
+            _sdrSsbTemporalMatchToleranceHz = _sdrSpectrumSettings.SsbTemporal.MatchToleranceHz;
+            _sdrSsbTemporalCombinedCarrierIndex = (int)_sdrSpectrumSettings.SsbTemporal.CombinedCarrier;
             _sdrSsbTemporalHistorySeconds = _sdrSpectrumSettings.SsbTemporal.HistorySeconds;
             _sdrSsbTemporalWindowMilliseconds = _sdrSpectrumSettings.SsbTemporal.WindowMilliseconds;
             _sdrSsbTemporalOverlapPercent = _sdrSpectrumSettings.SsbTemporal.OverlapPercent;
@@ -3125,6 +3141,7 @@ public partial class MainViewModel : ViewModelBase
     }
     partial void OnSdrAbsoluteFrequencyScaleChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbDetectionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbDetectionShadowsEnabledChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbAdjacentEmissionDetectionEnabledChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbContinuousNarrowbandRejectionChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbNarrowbandMinimumProminenceDbChanged(double value) => SaveSdrSpectrumSettings();
@@ -3145,8 +3162,27 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSdrSsbTemporalModeIndexChanged(int value)
     {
         OnPropertyChanged(nameof(SdrSsbTemporalEnabled));
+        OnPropertyChanged(nameof(SdrSsbTemporalCombinationEnabled));
+        OnPropertyChanged(nameof(SdrSsbTemporalAndEnabled));
         SaveSdrSpectrumSettings();
     }
+    partial void OnSdrSsbTemporalCombinationIndexChanged(int value)
+    {
+        OnPropertyChanged(nameof(SdrSsbTemporalAndEnabled));
+        SaveSdrSpectrumSettings();
+    }
+    partial void OnSdrSsbTemporalMatchToleranceHzChanged(int value)
+    {
+        var normalized = (int)(Math.Round(Math.Clamp(value, 0, 1000) / 50d,
+            MidpointRounding.AwayFromZero) * 50);
+        if (value != normalized)
+        {
+            SdrSsbTemporalMatchToleranceHz = normalized;
+            return;
+        }
+        SaveSdrSpectrumSettings();
+    }
+    partial void OnSdrSsbTemporalCombinedCarrierIndexChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbTemporalHistorySecondsChanged(double value)
     {
         if (!_applyingSsbTemporalPreset) SaveSdrSpectrumSettings();
@@ -3291,6 +3327,9 @@ public partial class MainViewModel : ViewModelBase
             MinimumMatchScore: SdrSsbMinimumMatchScore), SdrSsbDetectionSensitivity, contextual: true);
 
     public bool SdrSsbTemporalEnabled => SdrSsbTemporalModeIndex != (int)SsbTemporalMode.Disabled;
+    public bool SdrSsbTemporalCombinationEnabled => SdrSsbTemporalModeIndex == (int)SsbTemporalMode.AdditionalDetections;
+    public bool SdrSsbTemporalAndEnabled => SdrSsbTemporalCombinationEnabled
+        && SdrSsbTemporalCombinationIndex == (int)SsbDetectionCombination.And;
 
     private bool _applyingSsbSensitivityPreset;
     private bool _applyingSsbTemporalPreset;
@@ -3486,6 +3525,9 @@ public partial class MainViewModel : ViewModelBase
     internal void ResetSsbTemporalSettings()
     {
         SdrSsbTemporalModeIndex = (int)SsbTemporalMode.Disabled;
+        SdrSsbTemporalCombinationIndex = (int)SsbDetectionCombination.Or;
+        SdrSsbTemporalMatchToleranceHz = 500;
+        SdrSsbTemporalCombinedCarrierIndex = (int)SsbCombinedCarrier.EdgeShape;
         SdrSsbTemporalHistorySeconds = 5;
         SdrSsbTemporalWindowMilliseconds = 500;
         SdrSsbTemporalOverlapPercent = 50;
@@ -3499,6 +3541,7 @@ public partial class MainViewModel : ViewModelBase
 
     internal void ResetSsbDetectorSettings()
     {
+        SdrSsbDetectionShadowsEnabled = true;
         SdrSsbDetectionSensitivity = 50;
         ResetSsbExperimentalSensitivitySettings();
         SdrSsbAggregationIndex = (int)SsbAggregationMethod.Percentile75;
@@ -3598,6 +3641,7 @@ public partial class MainViewModel : ViewModelBase
             SsbMinimumMatchScore = SdrSsbMinimumMatchScore,
             SsbTemporal = GetSsbTemporalOptions(),
             SsbDetectionSensitivity = SdrSsbDetectionSensitivity,
+            SsbDetectionShadowsEnabled = SdrSsbDetectionShadowsEnabled,
             SsbAggregation = (SsbAggregationMethod)SdrSsbAggregationIndex,
             SsbHistorySeconds = SdrSsbHistorySeconds,
             SsbHoldSeconds = SdrSsbHoldSeconds,
@@ -3641,7 +3685,12 @@ public partial class MainViewModel : ViewModelBase
         SdrSsbTemporalFrequencyToleranceHz,
         SdrSsbTemporalMinimumConfirmations,
         SdrSsbTemporalMinimumConfidence)
-        { Resolution = (SsbTemporalResolution)SdrSsbTemporalResolutionIndex };
+        {
+            Resolution = (SsbTemporalResolution)SdrSsbTemporalResolutionIndex,
+            Combination = (SsbDetectionCombination)SdrSsbTemporalCombinationIndex,
+            MatchToleranceHz = SdrSsbTemporalMatchToleranceHz,
+            CombinedCarrier = (SsbCombinedCarrier)SdrSsbTemporalCombinedCarrierIndex
+        };
 
     partial void OnSpectrumGainModeChanged(SpectrumGainMode value)
     {

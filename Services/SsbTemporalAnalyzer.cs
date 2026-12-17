@@ -53,6 +53,7 @@ internal sealed record SsbTemporalDiagnosticsSnapshot(
     public long TemporalOverloadFrames { get; init; }
     public long StaleResults { get; init; }
     public IReadOnlyList<SsbNarrowbandMask> NarrowbandMasks { get; init; } = Array.Empty<SsbNarrowbandMask>();
+    public IReadOnlyList<SsbDetectionMatch> CombinationMatches { get; init; } = Array.Empty<SsbDetectionMatch>();
 }
 
 internal sealed record SsbTemporalReplayResult(
@@ -183,13 +184,19 @@ internal sealed class SsbTemporalAnalyzer
         {
             Mode = SsbTemporalMode.DiagnosticsOnly,
             MinimumIndependentConfirmations = 2,
-            MinimumConfidence = 0.4
+            MinimumConfidence = 0.4,
+            Combination = SsbDetectionCombination.Or,
+            MatchToleranceHz = 500,
+            CombinedCarrier = SsbCombinedCarrier.EdgeShape
         };
         var previousEvidenceOptions = _options with
         {
             Mode = SsbTemporalMode.DiagnosticsOnly,
             MinimumIndependentConfirmations = 2,
-            MinimumConfidence = 0.4
+            MinimumConfidence = 0.4,
+            Combination = SsbDetectionCombination.Or,
+            MatchToleranceHz = 500,
+            CombinedCarrier = SsbCombinedCarrier.EdgeShape
         };
         if (previousEvidenceOptions != evidenceOptions || _enabled != active || _mode != mode
             || TemporalClassificationOptions(_detectorOptions) != TemporalClassificationOptions(detectorOptions)
@@ -346,6 +353,26 @@ internal sealed class SsbTemporalAnalyzer
 
     internal IReadOnlyList<SsbDetection> GetDetections() => _detections;
 
+    internal IReadOnlyList<SsbDetection> GetMatchingDetections()
+    {
+        if (_options.Mode != SsbTemporalMode.AdditionalDetections
+            || _options.Combination != SsbDetectionCombination.Or)
+            return _detections;
+        var suppressed = _candidates.Where(candidate => candidate.Reason == "ConflictWithExistingDetection")
+            .Select(candidate => new SsbDetection(
+                SsbSignalDetector.RoundAbsoluteFrequency(candidate.EdgeHz
+                    + (candidate.Mode == SsbMode.Usb ? -_detectorOptions.CarrierOffsetHz : _detectorOptions.CarrierOffsetHz),
+                    _detectorOptions.FrequencyRasterHz),
+                candidate.Mode, candidate.Score, candidate.Components["SignalToNoiseDb"],
+                candidate.Components["WidthHz"], _latestWindowEndUtc ?? DateTime.MinValue,
+                _latestWindowEndUtc ?? DateTime.MinValue)
+            {
+                EstimatedFrequencyHz = candidate.EdgeHz,
+                EdgeFrequencyHz = candidate.EdgeHz
+            });
+        return _detections.Concat(suppressed).ToArray();
+    }
+
     internal SsbTemporalDiagnosticsSnapshot GetDiagnosticsSnapshot()
     {
         var meanMs = _analyzedWindows == 0 ? 0
@@ -395,6 +422,7 @@ internal sealed class SsbTemporalAnalyzer
         var temporal = new SsbTemporalAnalyzer();
         SsbMode? mode = null;
         var detections = (IReadOnlyList<SsbDetection>)Array.Empty<SsbDetection>();
+        var combinedTracks = (IReadOnlyList<SsbDetection>)Array.Empty<SsbDetection>();
         foreach (var item in recording.Frames)
         {
             var options = temporalOverride is null ? item.Radio.Options
@@ -423,13 +451,29 @@ internal sealed class SsbTemporalAnalyzer
                 options, item.Radio.DiagnosticsEnabled);
             temporal.UpdateNarrowbandMasks(detector.GetNarrowbandMasks());
             if (changed)
+            {
                 detections = Array.Empty<SsbDetection>();
+                combinedTracks = Array.Empty<SsbDetection>();
+            }
             detections = detector.GetSnapshot();
             temporal.Observe(frame, item.ReceivedUtc, item.IsTransmitting);
             temporal.UpdateBaseDetections(detections);
             temporal.ProcessReadyWindows();
-            if (options.Temporal.Mode == SsbTemporalMode.AdditionalDetections)
+            if (options.Temporal.Mode == SsbTemporalMode.AdditionalDetections
+                && options.Temporal.Combination == SsbDetectionCombination.And)
+            {
+                var combined = SsbDetectionCombiner.Combine(detections, temporal.GetDetections(),
+                    combinedTracks, options, item.ReceivedUtc);
+                detections = combined.Detections;
+                combinedTracks = detections;
+            }
+            else if (options.Temporal.Mode == SsbTemporalMode.AdditionalDetections)
+            {
                 detections = detections.Concat(temporal.GetDetections()).ToArray();
+                combinedTracks = Array.Empty<SsbDetection>();
+            }
+            else
+                combinedTracks = Array.Empty<SsbDetection>();
             mode = nextMode;
         }
         return new SsbTemporalReplayResult(detections, temporal.GetDiagnosticsSnapshot());
@@ -607,6 +651,7 @@ internal sealed class SsbTemporalAnalyzer
                 && confidence >= _options.MinimumConfidence;
 
             var baseConflict = ready && _options.Mode == SsbTemporalMode.AdditionalDetections
+                && _options.Combination == SsbDetectionCombination.Or
                 ? _baseDetections.FirstOrDefault(detection =>
                     (_detectorOptions.SuppressionEnabled
                         && Math.Abs(detection.EstimatedFrequencyHz - medianFrequency) < minimumSeparation)

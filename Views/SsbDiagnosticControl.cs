@@ -539,7 +539,7 @@ internal sealed class SsbDiagnosticControl : Control
         {
             if (!ReferenceEquals(previous, closest) || _tooltipText is null)
             {
-                var text = FormatTooltip(closest);
+                var text = FormatTooltip(closest, _presentation.Profile?.Snapshot?.Options);
                 if (_tooltipText != text) _tooltipText = text;
             }
             _tooltipWindow ??= new SsbDiagnosticTooltipWindow();
@@ -660,7 +660,7 @@ internal sealed class SsbDiagnosticControl : Control
         SetPointerPosition(null);
     }
 
-    private static string FormatTooltip(SsbCandidateDiagnostics candidate)
+    private static string FormatTooltip(SsbCandidateDiagnostics candidate, SsbDetectorOptions? options)
     {
         var english = LanguageService.IsEnglish;
         var text = new StringBuilder();
@@ -692,6 +692,15 @@ internal sealed class SsbDiagnosticControl : Control
 
         text.AppendLine($"[{(english ? "Edge frequency and estimated carrier" : "Częstotliwość krawędzi i estymowana nośna")}]");
         text.AppendLine($"{(english ? "Edge" : "Krawędź")}: {candidate.EdgeHz:F1} Hz");
+        if (candidate.CombinationMatch is { } match)
+        {
+            text.AppendLine($"[{(english ? "Detection combination" : "Łączenie detekcji")}]");
+            text.AppendLine($"{match.Method}: {(match.Held ? (english ? "held" : "podtrzymanie") : match.Matched ? (english ? "matched" : "dopasowano") : (english ? "unmatched" : "brak dopasowania"))}");
+            if (match.EdgeShapeHz is { } edgeHz) text.AppendLine($"Edge & Shape: {edgeHz:F1} Hz");
+            if (match.TemporalHz is { } temporalHz) text.AppendLine($"{(english ? "Temporal" : "Czasowa")}: {temporalHz:F1} Hz");
+            if (match.DifferenceHz is { } difference) text.AppendLine($"Δ: {difference:F1} Hz");
+            if (match.OutputFrequencyHz is { } resultHz) text.AppendLine($"{(english ? "Output" : "Wynik")}: {resultHz} Hz");
+        }
         if (candidate.IsTemporal)
         {
             AppendComponent("EstimatedCarrierHz", english ? "Estymowana nośna" : "Estimated carrier", " Hz");
@@ -768,6 +777,46 @@ internal sealed class SsbDiagnosticControl : Control
                 text.AppendLine($"{(english ? "Track now" : "Ślad teraz")}: {after.EstimatedFrequencyHz:F1} Hz / {after.FrequencyHz} Hz");
             if (candidate.Confirmation is { } confirmation)
                 text.AppendLine($"{(english ? "Confirmations" : "Potwierdzenia")}: {confirmation.Count} · {confirmation.FirstUtc:O} – {confirmation.LastUtc:O}");
+        }
+        if (options is not null)
+        {
+            double? estimated = null;
+            long? final = null;
+            var and = options.Temporal.Mode == SsbTemporalMode.AdditionalDetections
+                && options.Temporal.Combination == SsbDetectionCombination.And;
+            if (and && candidate.CombinationMatch is { } combination
+                && (combination.Matched || combination.Held)
+                && combination.EdgeShapeHz is { } edge && combination.TemporalHz is { } temporal)
+            {
+                estimated = options.Temporal.CombinedCarrier switch
+                {
+                    SsbCombinedCarrier.Temporal => temporal,
+                    SsbCombinedCarrier.Average => (edge + temporal) / 2,
+                    _ => edge
+                };
+                final = combination.OutputFrequencyHz;
+            }
+            else if (!and && candidate.TrackAfter is { } track)
+            {
+                estimated = track.EstimatedFrequencyHz;
+                final = track.FrequencyHz;
+            }
+            else if (!and && candidate.Status == SsbCandidateStatus.TemporalAccepted
+                && options.Temporal.Mode == SsbTemporalMode.AdditionalDetections)
+            {
+                estimated = candidate.EdgeHz;
+                var rawTemporal = SsbMarkerFrequency.BeforeRaster(candidate.EdgeHz, candidate.Mode, options.CarrierOffsetHz);
+                if (rawTemporal is { } temporalHz)
+                    final = SsbSignalDetector.RoundAbsoluteFrequency(temporalHz, options.FrequencyRasterHz);
+            }
+            if (estimated is { } estimate && final is { } finalHz
+                && SsbMarkerFrequency.BeforeRaster(estimate, candidate.Mode, options.CarrierOffsetHz) is { } rawHz)
+            {
+                text.AppendLine($"[{(english ? "Raster approximation" : "Aproksymacja do rastra")}]");
+                text.AppendLine($"{(english ? "Before raster" : "Przed rastrem")}: {rawHz:F1} Hz");
+                text.AppendLine($"{(english ? "After raster" : "Po rastrze")}: {finalHz} Hz");
+                text.AppendLine($"Δ: {finalHz - rawHz:+0.0;-0.0;0.0} Hz");
+            }
         }
         if (candidate.IsTemporal)
         {

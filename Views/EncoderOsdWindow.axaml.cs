@@ -649,8 +649,9 @@ internal sealed partial class EncoderOsdWindow : Window
     internal void UpdateRfSpectrumWaiting(long viewportCenterHz, int viewportWidthHz) =>
         RfSpectrum.UpdateWaitingForData(viewportCenterHz, viewportWidthHz);
 
-    internal void SetRfSsbDetections(IReadOnlyList<SsbDetection> detections) =>
-        RfSpectrum.SetSsbDetections(detections);
+    internal void SetRfSsbDetections(IReadOnlyList<SsbDetection> detections, double carrierOffsetHz = 0,
+        bool shadowsEnabled = true) =>
+        RfSpectrum.SetSsbDetections(detections, carrierOffsetHz, shadowsEnabled);
 
     internal void SetSsbDiagnosticsEnabled(bool enabled)
     {

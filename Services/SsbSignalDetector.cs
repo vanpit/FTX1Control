@@ -15,6 +15,8 @@ internal enum SsbMode { Usb, Lsb }
 
 internal enum SsbTemporalMode { Disabled, DiagnosticsOnly, AdditionalDetections }
 internal enum SsbTemporalResolution { Native, Hz50, Hz100 }
+internal enum SsbDetectionCombination { Or, And }
+internal enum SsbCombinedCarrier { EdgeShape, Temporal, Average }
 internal enum SsbStationaryEmissionAlgorithm { MinimumMaximum, PercentileRange, MedianAbsoluteDeviation }
 
 public sealed record SsbSensitivityPresetValues(
@@ -116,6 +118,9 @@ internal sealed record SsbTemporalOptions(
     double MinimumConfidence = 0.65)
 {
     public SsbTemporalResolution Resolution { get; init; } = SsbTemporalResolution.Hz100;
+    public SsbDetectionCombination Combination { get; init; } = SsbDetectionCombination.Or;
+    public int MatchToleranceHz { get; init; } = 500;
+    public SsbCombinedCarrier CombinedCarrier { get; init; } = SsbCombinedCarrier.EdgeShape;
 }
 
 internal sealed record SsbDetectorOptions(
@@ -191,6 +196,7 @@ internal sealed record SsbDetection(
     public int DetectionConfidencePercent { get; init; }
     public SsbConfidenceDiagnostics? ConfidenceDiagnostics { get; init; }
     public SsbDirectionalEnergyDiagnostics? DirectionalEnergy { get; init; }
+    public SsbDetectionMatch? CombinationMatch { get; init; }
 }
 
 internal readonly record struct SsbDiagnosticPoint(
@@ -489,7 +495,10 @@ internal sealed class SsbSignalDetector
         && double.IsFinite(options.FrequencyToleranceHz) && options.FrequencyToleranceHz is >= 100 and <= 500
         && options.MinimumIndependentConfirmations is >= 2 and <= 10
         && double.IsFinite(options.MinimumConfidence) && options.MinimumConfidence is >= 0.4 and <= 0.95
-        && Enum.IsDefined(options.Resolution);
+        && Enum.IsDefined(options.Resolution)
+        && Enum.IsDefined(options.Combination)
+        && options.MatchToleranceHz is >= 0 and <= 1000 && options.MatchToleranceHz % 50 == 0
+        && Enum.IsDefined(options.CombinedCarrier);
 
     internal static bool HasTemporalOccupiedBandwidth(double widthHz, double occupiedFraction) =>
         occupiedFraction >= Settings.EdgeMinOccupiedFraction

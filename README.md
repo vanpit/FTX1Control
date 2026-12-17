@@ -368,6 +368,10 @@ of local transmitting privileges.
 When SSB detection is enabled, accepted detections in the panorama appear as
 orange, clickable frequency markers. Clicking a marker tunes the controlled VFO
 to the detection frequency without changing mode or rounding to the encoder step.
+In the panorama and tuning waterfall, an optional thin dotted shadow shows the
+corrected carrier before raster rounding when it is visually distinct; the
+checkbox is in the SSB classification general settings. The panorama
+marker tooltip also shows the pre-raster and final frequencies and their difference.
 Right-click remains available for SDRconnect RX2.
 **Settings → SDR integration → SSB detection and analysis → Classification →
 General settings** offers a configurable SSB result publication delay of
@@ -644,8 +648,16 @@ stability (20%), aggregated Shape Confidence (20%), width consistency (10%) and
 SNR (10%); it is not a probability. Temporal MatchScore is
 `0.65 * Temporal Score + 0.35 * Temporal Confidence`. Candidates must meet the
 configured confirmation and confidence minima; Temporal MatchScore is not an
-acceptance threshold. Additional detections never replace basic detections and
-are checked for band overlap and, when enabled, minimum separation.
+acceptance threshold. In the default OR mode additional detections never replace
+basic detections and are checked for band overlap and, when enabled, minimum
+separation. AND mode instead requires a one-to-one, same-sideband match within
+the configured symmetric tolerance (0–1000 Hz, default 500 Hz), selecting the
+closest pairs using unrounded carrier estimates. Its output carrier may use
+Edge & Shape, temporal analysis, or their mean; carrier correction and raster
+rounding are applied once afterwards. Unconfirmed tracks remain visible only
+for the configured hold time. Match details are included in diagnostics and
+SSB session recordings. These combination settings do not affect disabled or
+diagnostics-only temporal analysis.
 There is no longer a global veto for more than eight confirmed groups. The
 synthetic broadband-interference regression now exposes false positives; a
 synthetic group of digital tones also produced temporal groups at 100 Hz with

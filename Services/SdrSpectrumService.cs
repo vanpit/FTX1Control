@@ -41,6 +41,7 @@ internal sealed record SdrSpectrumSettings(
     public bool ReleaseSdrConnectOnSuspend { get; init; } = true;
     public bool KeepRx2OnSuspend { get; init; } = true;
     public bool SsbDetectionEnabled { get; init; }
+    public bool SsbDetectionShadowsEnabled { get; init; } = true;
     public int SsbDetectionSensitivity { get; init; } = 50;
     public SsbAggregationMethod SsbAggregation { get; init; } = SsbAggregationMethod.Percentile75;
     public double SsbHistorySeconds { get; init; } = 3;

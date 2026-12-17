@@ -40,7 +40,11 @@ internal sealed class RfSpectrumControl : Control
     private static readonly Pen SsbDetectionPen = new(SsbDetectionBrush, 2, dashStyle: DashStyle.Dash);
     private static readonly IBrush ContextualSsbDetectionBrush = new SolidColorBrush(Color.Parse("#40E0D0"));
     private static readonly Pen ContextualSsbDetectionPen = new(ContextualSsbDetectionBrush, 2, dashStyle: DashStyle.Dash);
+    private static readonly Pen SsbShadowPen = new(new SolidColorBrush(Color.Parse("#99D5E4F0")), 1,
+        dashStyle: DashStyle.Dot);
     private IReadOnlyList<SsbDetection> _ssbDetections = [];
+    private double _ssbCarrierOffsetHz;
+    private bool _ssbShadowsEnabled = true;
     private SdrWaterfallLevels? _levels;
     private WriteableBitmap? _bitmap;
     private WaterfallRenderer? _renderer;
@@ -79,11 +83,15 @@ internal sealed class RfSpectrumControl : Control
         InvalidateVisual();
     }
 
-    internal void SetSsbDetections(IReadOnlyList<SsbDetection> detections)
+    internal void SetSsbDetections(IReadOnlyList<SsbDetection> detections, double carrierOffsetHz = 0,
+        bool shadowsEnabled = true)
     {
-        if (ReferenceEquals(_ssbDetections, detections))
+        if (ReferenceEquals(_ssbDetections, detections) && _ssbCarrierOffsetHz == carrierOffsetHz
+            && _ssbShadowsEnabled == shadowsEnabled)
             return;
         _ssbDetections = detections;
+        _ssbCarrierOffsetHz = carrierOffsetHz;
+        _ssbShadowsEnabled = shadowsEnabled;
         InvalidateVisual();
     }
 
@@ -249,6 +257,21 @@ internal sealed class RfSpectrumControl : Control
             && _renderedWidthHz == _viewportWidthHz)
         {
             using var clip = context.PushClip(new Rect(left, top, width, height));
+            if (_ssbShadowsEnabled)
+            {
+                foreach (var detection in _ssbDetections)
+                {
+                    var ratio = SsbMarkerPosition(detection.FrequencyHz, _renderedCenterHz, _renderedWidthHz);
+                    if (ratio is < 0 or > 1)
+                        continue;
+                    var raw = SsbMarkerFrequency.BeforeRaster(
+                        detection.EstimatedFrequencyHz, detection.Mode, _ssbCarrierOffsetHz);
+                    var shadow = SsbMarkerFrequency.ShadowPosition(raw, detection.FrequencyHz,
+                        _renderedCenterHz - _renderedWidthHz / 2, _renderedCenterHz + _renderedWidthHz / 2, width);
+                    if (shadow is { } shadowX)
+                        context.DrawLine(SsbShadowPen, new Point(left + shadowX, top), new Point(left + shadowX, bottom));
+                }
+            }
             foreach (var detection in _ssbDetections)
             {
                 var ratio = SsbMarkerPosition(detection.FrequencyHz, _renderedCenterHz, _renderedWidthHz);
