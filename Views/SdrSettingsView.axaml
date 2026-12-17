@@ -481,6 +481,11 @@
                             <StackPanel Spacing="6">
                                 <TextBlock Text="{DynamicResource SsbTemporalModuleHint}" Classes="settings-hint" TextWrapping="Wrap" />
                                 <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                    <TextBlock Text="{DynamicResource SsbTemporalMode}" /><ComboBox Classes="ssb-input" Grid.Column="1" SelectedIndex="{Binding SdrSsbTemporalModeIndex, Mode=TwoWay}">
+                                        <ComboBoxItem Content="{DynamicResource SsbTemporalDisabled}" /><ComboBoxItem Content="{DynamicResource SsbTemporalDiagnosticsOnly}" /><ComboBoxItem Content="{DynamicResource SsbTemporalAdditionalDetections}" />
+                                    </ComboBox>
+                                </Grid>
+                                <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
                                     <StackPanel>
                                         <TextBlock Text="{DynamicResource SsbTemporalPreset}" />
                                         <TextBlock Text="{Binding SdrSsbTemporalPresetDescription}"
@@ -493,11 +498,6 @@
                                         <ComboBoxItem Content="{DynamicResource SsbTemporalPresetWeak}" />
                                         <ComboBoxItem Content="{DynamicResource SsbTemporalPresetExperimental}" />
                                         <ComboBoxItem Content="{DynamicResource SsbSensitivityPresetCustom}" />
-                                    </ComboBox>
-                                </Grid>
-                                <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
-                                    <TextBlock Text="{DynamicResource SsbTemporalMode}" /><ComboBox Classes="ssb-input" Grid.Column="1" SelectedIndex="{Binding SdrSsbTemporalModeIndex, Mode=TwoWay}">
-                                        <ComboBoxItem Content="{DynamicResource SsbTemporalDisabled}" /><ComboBoxItem Content="{DynamicResource SsbTemporalDiagnosticsOnly}" /><ComboBoxItem Content="{DynamicResource SsbTemporalAdditionalDetections}" />
                                     </ComboBox>
                                 </Grid>
                                 <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12" IsEnabled="{Binding SdrSsbTemporalCombinationEnabled}"><TextBlock Text="{DynamicResource SsbCombinationMethod}" /><ComboBox Classes="ssb-input" Grid.Column="1" SelectedIndex="{Binding SdrSsbTemporalCombinationIndex, Mode=TwoWay}"><ComboBoxItem Content="OR" /><ComboBoxItem Content="AND" /></ComboBox></Grid>

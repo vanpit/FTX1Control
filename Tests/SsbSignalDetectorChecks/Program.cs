@@ -199,6 +199,113 @@ static void StationaryEmissionRejection()
     }
 }
 
+static void TemporalStationaryEmissionRejection()
+{
+    var start = Epoch();
+    var alignedDetector = new SsbSignalDetector();
+    var alignedOptions = new SsbDetectorOptions(HistorySeconds: 0.5)
+    { StationaryEmissionRejection = true, StationaryEmissionMinimumDurationSeconds = 2 };
+    for (var i = 0; i <= 30; i++)
+    {
+        var center = i % 20 < 10 ? 14_200_000UL : 14_200_375UL;
+        alignedDetector.Process(MakeFrame(i, center, 48_000, 512, 512, 1,
+            new Signal(14_200_000, SsbMode.Usb, Level: 25)),
+            SsbMode.Usb, 50, start.AddMilliseconds(i * 100), alignedOptions);
+    }
+    var alignedFilter = alignedDetector.CreateStationaryEmissionFilter(alignedOptions);
+    Require(alignedFilter is not null && alignedFilter(14_200_300, 14_202_800),
+        "stationary filter did not use frequency-aligned base history after center changes");
+    Require(!alignedFilter!(14_175_000, 14_177_000),
+        "stationary filter rejected a band without full historical coverage");
+
+    foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+    foreach (var combination in new[] { SsbDetectionCombination.Or, SsbDetectionCombination.And })
+    foreach (var algorithm in Enum.GetValues<SsbStationaryEmissionAlgorithm>())
+    {
+        var temporal = new SsbTemporalOptions(SsbTemporalMode.AdditionalDetections,
+            MinimumIndependentConfirmations: 2, MinimumConfidence: 0.4)
+        { Combination = combination };
+        var options = new SsbDetectorOptions(HistorySeconds: 0.5, HoldSeconds: 15)
+        {
+            Temporal = temporal,
+            StationaryEmissionRejection = true,
+            StationaryEmissionAlgorithm = algorithm,
+            StationaryEmissionMinimumDurationSeconds = 2
+        };
+        var radio = new SsbRecordingRadioState(mode == SsbMode.Usb ? "USB" : "LSB",
+            14_200_000, true, 50, options, true, 2000);
+        SsbRecording Recording(int lastTick, bool varying)
+        {
+            var frames = Enumerable.Range(0, lastTick + 1).Select(i =>
+            {
+                var signal = new Signal(14_200_000, mode,
+                    Level: varying ? 20 + 7 * Math.Sin(i * Math.PI / 10) : 25);
+                var frame = Frame(i, signal);
+                return new SsbRecordingFrame(start.AddMilliseconds(i * 50), frame.TimestampUs,
+                    frame.ProtocolVersion, frame.SequenceNumber, frame.StreamId, frame.Flags,
+                    frame.FrequencyTrusted, false, frame.CenterFrequencyHz, frame.SampleRateHz,
+                    frame.FftSize, frame.BinSpacingHz, frame.FirstBinCenterHz, frame.SpectrumData, radio);
+            }).ToArray();
+            return new SsbRecording(1, "frequency", "dBFS", start,
+                start.AddMilliseconds(lastTick * 50), frames);
+        }
+
+        var insufficient = SsbTemporalAnalyzer.Replay(Recording(35, false));
+        Require(insufficient.Detections.Count > 0,
+            $"{mode} {combination} {algorithm}: insufficient history rejected detection");
+        var stationary = SsbTemporalAnalyzer.Replay(Recording(70, false));
+        Require(stationary.Detections.Count == 0,
+            $"{mode} {combination} {algorithm}: stationary detection or held track survived");
+        Require(stationary.TemporalDiagnostics.ObservationRejections.ContainsKey("StationaryEmission"),
+            $"{mode} {combination} {algorithm}: temporal stationary rejection missing from diagnostics");
+        var varying = SsbTemporalAnalyzer.Replay(Recording(70, true));
+        Require(varying.Detections.Count > 0,
+            $"{mode} {combination} {algorithm}: varying SSB was rejected");
+        if (algorithm == SsbStationaryEmissionAlgorithm.MinimumMaximum)
+        {
+            CheckWorker(Recording(70, false), false);
+            CheckWorker(Recording(70, true), true);
+        }
+
+        void CheckWorker(SsbRecording recording, bool varyingSignal)
+        {
+            using var worker = new SsbDetectionWorker();
+            var type = typeof(SsbDetectionWorker);
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var gate = type.GetField("_gate", flags)!.GetValue(worker)!;
+            var running = type.GetField("_running", flags)!;
+            var snapshot = type.GetField("_snapshot", flags)!;
+            var process = type.GetMethod("ProcessBatch", flags)!;
+            worker.ConfigureDetector(options, true);
+            worker.Configure(true, mode, 50, false, 2000);
+            Require(SpinWait.SpinUntil(() =>
+            {
+                lock (gate) return !(bool)running.GetValue(worker)!;
+            }, TimeSpan.FromSeconds(5)), "worker did not finish configuration");
+            var generation = (long)type.GetField("_generation", flags)!.GetValue(worker)!;
+            var temporalGeneration = (long)type.GetField("_temporalGeneration", flags)!.GetValue(worker)!;
+            var revision = (long)type.GetField("_settingsRevision", flags)!.GetValue(worker)!;
+            for (var i = 0; i < recording.Frames.Count; i++)
+            {
+                var item = recording.Frames[i];
+                var frame = new FtxSpectrumFrame(item.ProtocolVersion, item.Flags, item.SequenceNumber,
+                    item.StreamId, item.SourceTimestampUs, item.CenterFrequencyHz, item.SampleRateHz,
+                    item.FftSize, item.SpectrumData, item.FrequencyTrusted);
+                var identity = new SsbFrameIdentity(i.ToString(), i, 0, (ulong)i, 0);
+                var queued = new[] { (Frame: frame, ReceivedUtc: item.ReceivedUtc, Identity: identity) };
+                process.Invoke(worker, new object?[] { frame, identity, item.ReceivedUtc, queued, mode,
+                    50, generation, temporalGeneration, revision, options, true, 2000 });
+                if (!varyingSignal && i == 35)
+                    Require(((IReadOnlyList<SsbDetection>)snapshot.GetValue(worker)!).Count > 0,
+                        $"{mode} {combination}: worker lost detection before enough history");
+            }
+            var actual = (IReadOnlyList<SsbDetection>)snapshot.GetValue(worker)!;
+            Require((actual.Count > 0) == varyingSignal,
+                $"{mode} {combination}: worker {(varyingSignal ? "lost varying SSB" : "retained stationary SSB")}");
+        }
+    }
+}
+
 static void SsbPresetCatalogChecks()
 {
     var sensitivity = FTX1Control.Services.SsbPresetCatalog.Sensitivity;
@@ -2698,6 +2805,7 @@ var tests = new (string Name, Action Run)[]
     ("continuous narrowband rejection", NarrowbandChecks.Run),
     ("IARU Region 1 SSB ranges", IaruRegion1SsbRangeFilter),
     ("stationary emission rejection", StationaryEmissionRejection),
+    ("temporal stationary emission rejection", TemporalStationaryEmissionRejection),
     ("detection combination", SsbCombinationChecks.Run),
     ("confidence estimator", SsbConfidenceChecks.Run),
     ("low threshold interference", LowThresholdInterference),
@@ -2731,7 +2839,7 @@ foreach (var (name, run) in tests)
         || (args[0] == "--presets-only" && name != "SSB preset catalog")
         || (args[0] == "--acquisition-integration-only" && name != "real SSB acquisition integration")
         || (args[0] == "--narrowband-only" && name != "continuous narrowband rejection")
-        || (args[0] == "--stationary-only" && name != "stationary emission rejection")
+        || (args[0] == "--stationary-only" && name is not ("stationary emission rejection" or "temporal stationary emission rejection"))
         || (args[0] == "--confidence-only" && name != "confidence estimator")
         || (args[0] == "--energy-adaptation-only" && name != "stabilization energy adaptation")
         || (args[0] == "--combination-only" && name != "detection combination")

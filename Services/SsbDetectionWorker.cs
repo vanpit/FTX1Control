@@ -525,7 +525,10 @@ internal sealed class SsbDetectionWorker : IDisposable
             ? _detector.GetSnapshot().Where(detection => !IaruRegion1BandPlan.IsOutsideSsbEmissionRanges(detection)).ToArray()
             : _detector.GetSnapshot();
         _temporalAnalyzer.UpdateBaseDetections(baseDetections);
-        _temporalAnalyzer.UpdateNarrowbandMasks(_detector.GetNarrowbandMasks());
+        var previousTemporal = _temporalAnalyzer.GetDetections();
+        var narrowbandMasks = _detector.GetNarrowbandMasks();
+        var masksChanged = _temporalAnalyzer.UpdateNarrowbandMasks(narrowbandMasks);
+        var stationaryFilter = _detector.CreateStationaryEmissionFilter(options);
         foreach (var item in temporalFrames)
         {
             if (DiscardIfStale(before, temporalBefore, previousTemporalGeneration,
@@ -533,17 +536,24 @@ internal sealed class SsbDetectionWorker : IDisposable
                 return;
             RecordFrameWait(item.ReceivedUtc);
             _temporalAnalyzer.Observe(item.Frame, item.ReceivedUtc, false, item.Identity);
-            _temporalAnalyzer.ProcessReadyWindows();
+            _temporalAnalyzer.ProcessReadyWindows(stationaryFilter);
         }
         if (temporalFrames.Length == 0)
-            _temporalAnalyzer.ProcessReadyWindows();
+            _temporalAnalyzer.ProcessReadyWindows(stationaryFilter);
         var temporalDetections = options.LimitToIaruRegion1SsbRanges
             ? _temporalAnalyzer.GetDetections().Where(detection => !IaruRegion1BandPlan.IsOutsideSsbEmissionRanges(detection)).ToArray()
             : _temporalAnalyzer.GetDetections();
         var matchingTemporal = options.LimitToIaruRegion1SsbRanges
             ? _temporalAnalyzer.GetMatchingDetections().Where(detection => !IaruRegion1BandPlan.IsOutsideSsbEmissionRanges(detection)).ToArray()
             : _temporalAnalyzer.GetMatchingDetections();
-        var combined = SsbDetectionCombiner.Combine(baseDetections, matchingTemporal, _combinedTracks, options, receivedUtc);
+        var previousTracks = stationaryFilter is null ? _combinedTracks
+            : _combinedTracks.Where(detection => !stationaryFilter(
+                detection.BandStartFrequencyHz, detection.BandEndFrequencyHz)).ToArray();
+        if (masksChanged && options.Temporal.Mode == SsbTemporalMode.AdditionalDetections
+            && options.Temporal.Combination == SsbDetectionCombination.And)
+            previousTracks = SsbDetectionCombiner.RevalidateHeldAfterMaskChange(
+                previousTracks, previousTemporal, temporalDetections, options);
+        var combined = SsbDetectionCombiner.Combine(baseDetections, matchingTemporal, previousTracks, options, receivedUtc);
         var and = options.Temporal.Mode == SsbTemporalMode.AdditionalDetections
             && options.Temporal.Combination == SsbDetectionCombination.And;
         IReadOnlyList<SsbDetection> snapshot = and ? combined.Detections

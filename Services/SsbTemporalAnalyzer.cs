@@ -110,6 +110,7 @@ internal sealed class SsbTemporalAnalyzer
     private int _timeoutMilliseconds = 2000;
     private bool _enabled;
     private IReadOnlyList<SsbNarrowbandMask> _narrowbandMasks = Array.Empty<SsbNarrowbandMask>();
+    private bool _narrowbandMasksChanged;
 
     internal int AnalyzedWindows => _analyzedWindows;
 
@@ -170,6 +171,7 @@ internal sealed class SsbTemporalAnalyzer
         _timeoutMilliseconds = state._timeoutMilliseconds;
         _enabled = state._enabled;
         _narrowbandMasks = state._narrowbandMasks;
+        _narrowbandMasksChanged = state._narrowbandMasksChanged;
     }
 
     internal void Configure(SsbTemporalOptions options, bool enabled, SsbMode? mode,
@@ -294,10 +296,18 @@ internal sealed class SsbTemporalAnalyzer
     internal void UpdateBaseDetections(IReadOnlyList<SsbDetection> detections) =>
         _baseDetections = detections;
 
-    internal void UpdateNarrowbandMasks(IReadOnlyList<SsbNarrowbandMask> masks) =>
+    internal bool UpdateNarrowbandMasks(IReadOnlyList<SsbNarrowbandMask> masks)
+    {
+        var changed = !_narrowbandMasks.Select(mask => (mask.StartHz, mask.EndHz))
+            .OrderBy(mask => mask.StartHz).ThenBy(mask => mask.EndHz)
+            .SequenceEqual(masks.Select(mask => (mask.StartHz, mask.EndHz))
+                .OrderBy(mask => mask.StartHz).ThenBy(mask => mask.EndHz));
+        _narrowbandMasksChanged |= changed;
         _narrowbandMasks = masks;
+        return changed;
+    }
 
-    internal void ProcessReadyWindows()
+    internal void ProcessReadyWindows(Func<double, double, bool>? stationaryFilter = null)
     {
         if (!_enabled || _mode is null || _history.Last is not { } latest)
             return;
@@ -318,10 +328,39 @@ internal sealed class SsbTemporalAnalyzer
             Aggregation = _options.Aggregation
         };
         PruneGroups(latest.Value.ReceivedUtc);
+        if (_narrowbandMasksChanged)
+        {
+            var windows = _groups.SelectMany(group => group.Observations)
+                .Select(observation => (observation.WindowStartUtc, observation.WindowEndUtc))
+                .Distinct().OrderBy(item => item.WindowEndUtc).ToArray();
+            _groups.Clear();
+            foreach (var (start, end) in windows)
+                AnalyzeWindow(start, end);
+            _narrowbandMasksChanged = false;
+        }
+        if (stationaryFilter is not null)
+            _groups.RemoveAll(group =>
+            {
+                var edge = WeightedMedian(group.Observations);
+                var width = Median(group.Observations.Select(item => item.WidthHz).ToArray());
+                if (!IsStationary(stationaryFilter, _mode.Value, edge, width))
+                    return false;
+                RecordRejection(latest.Value.ReceivedUtc, edge, "StationaryEmission");
+                return true;
+            });
         while (latest.Value.ReceivedUtc >= next)
         {
             var start = next - window;
-            var frames = _history.Where(item => item.ReceivedUtc >= start && item.ReceivedUtc <= next).ToArray();
+            AnalyzeWindow(start, next);
+            next += step;
+        }
+        _nextWindowEndUtc = next;
+        PruneGroups(latest.Value.ReceivedUtc);
+        RefreshCandidates(latest.Value.ReceivedUtc);
+
+        void AnalyzeWindow(DateTime start, DateTime end)
+        {
+            var frames = _history.Where(item => item.ReceivedUtc >= start && item.ReceivedUtc <= end).ToArray();
             if (frames.Length >= 5
                 && frames[^1].ReceivedUtc - frames[0].ReceivedUtc >= TimeSpan.FromTicks(window.Ticks * 3 / 4))
             {
@@ -330,11 +369,20 @@ internal sealed class SsbTemporalAnalyzer
                 var result = SsbSignalDetector.AnalyzeTemporalWindow(
                     frames, _mode.Value, _sensitivity, analysisOptions, _narrowbandMasks);
                 _localMaximumRejections += result.NonMaxima;
-                _latestWindowEndUtc = next;
-                _latestNonMaximumFrequencies = result.NonMaximumFrequencies;
+                if (!_latestWindowEndUtc.HasValue || end >= _latestWindowEndUtc.Value)
+                {
+                    _latestWindowEndUtc = end;
+                    _latestNonMaximumFrequencies = result.NonMaximumFrequencies;
+                }
                 foreach (var frequency in result.NonMaximumFrequencies.Take(256))
-                    RecordRejection(next, frequency, "NotLocalMaximum");
-                AddObservations(result.Candidates, start, next);
+                    RecordRejection(end, frequency, "NotLocalMaximum");
+                var candidates = stationaryFilter is null ? result.Candidates
+                    : result.Candidates.Select(candidate =>
+                        candidate.Components.TryGetValue("WidthHz", out var width)
+                        && IsStationary(stationaryFilter, candidate.Mode, candidate.EdgeHz, width)
+                            ? candidate with { Status = SsbCandidateStatus.ClassificationRejected, Reason = "StationaryEmission" }
+                            : candidate).ToArray();
+                AddObservations(candidates, start, end);
                 var elapsed = Stopwatch.GetTimestamp() - started;
                 _analysisTicks += elapsed;
                 _maxAnalysisTicks = Math.Max(_maxAnalysisTicks, elapsed);
@@ -345,11 +393,7 @@ internal sealed class SsbTemporalAnalyzer
                 _insufficientSamplesWindows++;
             else
                 _insufficientCoverageWindows++;
-            next += step;
         }
-        _nextWindowEndUtc = next;
-        PruneGroups(latest.Value.ReceivedUtc);
-        RefreshCandidates(latest.Value.ReceivedUtc);
     }
 
     internal IReadOnlyList<SsbDetection> GetDetections() => _detections;
@@ -450,7 +494,9 @@ internal sealed class SsbTemporalAnalyzer
                 nextMode, options, item.Radio.Sensitivity, item.Radio.DataTimeoutMilliseconds);
             detector.Process(frame, nextMode.Value, item.Radio.Sensitivity, item.ReceivedUtc,
                 options, item.Radio.DiagnosticsEnabled);
-            temporal.UpdateNarrowbandMasks(detector.GetNarrowbandMasks());
+            var previousTemporal = temporal.GetDetections();
+            var narrowbandMasks = detector.GetNarrowbandMasks();
+            var masksChanged = temporal.UpdateNarrowbandMasks(narrowbandMasks);
             if (changed)
             {
                 detections = Array.Empty<SsbDetection>();
@@ -459,7 +505,15 @@ internal sealed class SsbTemporalAnalyzer
             detections = detector.GetSnapshot();
             temporal.Observe(frame, item.ReceivedUtc, item.IsTransmitting);
             temporal.UpdateBaseDetections(detections);
-            temporal.ProcessReadyWindows();
+            var stationaryFilter = detector.CreateStationaryEmissionFilter(options);
+            temporal.ProcessReadyWindows(stationaryFilter);
+            if (stationaryFilter is not null)
+                combinedTracks = combinedTracks.Where(detection => !stationaryFilter(
+                    detection.BandStartFrequencyHz, detection.BandEndFrequencyHz)).ToArray();
+            if (masksChanged && options.Temporal.Mode == SsbTemporalMode.AdditionalDetections
+                && options.Temporal.Combination == SsbDetectionCombination.And)
+                combinedTracks = SsbDetectionCombiner.RevalidateHeldAfterMaskChange(
+                    combinedTracks, previousTemporal, temporal.GetDetections(), options);
             if (options.Temporal.Mode == SsbTemporalMode.AdditionalDetections
                 && options.Temporal.Combination == SsbDetectionCombination.And)
             {
@@ -562,6 +616,11 @@ internal sealed class SsbTemporalAnalyzer
         DateTime end, out Observation observation, out string reason)
     {
         observation = default!;
+        if (candidate.Reason == "StationaryEmission")
+        {
+            reason = candidate.Reason;
+            return false;
+        }
         reason = "MissingData";
         var components = candidate.Components;
         var contextual = components.ContainsKey("RegionWidthHz");
@@ -599,6 +658,11 @@ internal sealed class SsbTemporalAnalyzer
         bool Read(string name, out double value) =>
             components.TryGetValue(name, out value) && double.IsFinite(value);
     }
+
+    private static bool IsStationary(Func<double, double, bool> filter, SsbMode mode, double edge, double width) =>
+        double.IsFinite(edge) && double.IsFinite(width) && width > 0
+        && filter(mode == SsbMode.Usb ? edge : edge - width,
+            mode == SsbMode.Usb ? edge + width : edge);
 
     private void PruneGroups(DateTime now)
     {
@@ -846,6 +910,7 @@ internal sealed class SsbTemporalAnalyzer
         _insufficientCoverageWindows = 0;
         _backlogWindows = 0;
         _observationRejections.Clear();
+        _narrowbandMasksChanged = false;
     }
 
     private void Reset()

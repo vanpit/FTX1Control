@@ -665,6 +665,11 @@ rounding are applied once afterwards. Unconfirmed tracks remain visible only
 for the configured hold time. Match details are included in diagnostics and
 SSB session recordings. These combination settings do not affect disabled or
 diagnostics-only temporal analysis.
+When enabled, constant-energy emission rejection uses the base detector's
+frequency-aligned history for both detection methods, including held tracks.
+Insufficient history does not cause rejection.
+When narrowband masks change, temporal evidence is re-evaluated against masked
+spectra rather than rejecting an entire SSB signal merely because a mask overlaps it.
 There is no longer a global veto for more than eight confirmed groups. The
 synthetic broadband-interference regression now exposes false positives; a
 synthetic group of digital tones also produced temporal groups at 100 Hz with

@@ -105,6 +105,11 @@ internal static class SsbCombinationChecks
             }, [], []) { BeforeSelection = true };
         var add = typeof(SsbTemporalAnalyzer).GetMethod("AddObservations", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var refresh = typeof(SsbTemporalAnalyzer).GetMethod("RefreshCandidates", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var rejected = candidate with { Status = SsbCandidateStatus.ClassificationRejected, Reason = "StationaryEmission" };
+        add.Invoke(analyzer, new object[] { new[] { rejected }, start, start.AddMilliseconds(500) });
+        Check(analyzer.GetDiagnosticsSnapshot().ObservationRejections.ContainsKey("StationaryEmission")
+            && analyzer.GetDiagnosticsSnapshot().AdmittedObservations == 0,
+            "stationary candidate was admitted as temporal evidence");
         for (var i = 0; i < 3; i++)
             add.Invoke(analyzer, new object[] { new[] { candidate }, start.AddMilliseconds(i * 500), start.AddMilliseconds((i + 1) * 500) });
         refresh.Invoke(analyzer, new object[] { start.AddMilliseconds(1500) });

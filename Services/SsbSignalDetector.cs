@@ -2560,6 +2560,21 @@ internal sealed class SsbSignalDetector
 
     internal void Reset() { lock (_gate) Clear(); }
 
+    internal Func<double, double, bool>? CreateStationaryEmissionFilter(SsbDetectorOptions options)
+    {
+        lock (_gate)
+        {
+            if (!options.StationaryEmissionRejection || _history.Count == 0)
+                return null;
+            var latest = _history[^1];
+            var frame = new FtxSpectrumFrame(0, 0, 0, 0, 0, latest.Center, latest.Rate,
+                latest.Fft, latest.Data, true);
+            var aligned = RemapHistoryForFrame(frame);
+            return (start, end) => IsStationaryEmission(aligned, latest.Time, frame.FirstBinCenterHz,
+                frame.BinSpacingHz, start, end, options);
+        }
+    }
+
     private List<Sample> RemapHistoryForFrame(FtxSpectrumFrame frame)
     {
         var aligned = new List<Sample>(_history.Count);

@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Reflection;
 using System.Text.Json;
 using FTX1Control.Services;
 
@@ -117,6 +118,94 @@ internal static class NarrowbandChecks
         Check(JsonSerializer.Serialize(masked, SsbDiagnosticExport.JsonOptions)
             == JsonSerializer.Serialize(reference, SsbDiagnosticExport.JsonOptions),
             "temporal analysis did not filter before resolution reduction");
+        TemporalMaskChanges(inside.GetNarrowbandMasks());
+    }
+
+    private static void TemporalMaskChanges(IReadOnlyList<SsbNarrowbandMask> masks)
+    {
+        foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+        foreach (var combination in new[] { SsbDetectionCombination.Or, SsbDetectionCombination.And })
+        foreach (var withSpeech in new[] { false, true })
+        {
+            var appliedMasks = mode == SsbMode.Usb ? masks : masks.Select(mask => mask with
+            {
+                FrequencyHz = 2 * Center - mask.FrequencyHz,
+                StartHz = 2 * Center - mask.EndHz,
+                EndHz = 2 * Center - mask.StartHz
+            }).ToArray();
+            var temporal = new SsbTemporalOptions(SsbTemporalMode.AdditionalDetections,
+                MinimumIndependentConfirmations: 2, MinimumConfidence: 0.4) { Combination = combination };
+            var options = Enabled with { Temporal = temporal };
+            var analyzer = new SsbTemporalAnalyzer();
+            analyzer.Configure(temporal, true, mode, options, 50, 2000);
+            for (var i = 0; i <= 40; i++)
+                analyzer.Observe(Frame(i, [Center + (mode == SsbMode.Usb ? 1600 : -1600)],
+                    withSpeech ? new Signal(Center, mode, Level: 22) : null),
+                    Start.AddMilliseconds(i * 50), false);
+
+            var candidate = new SsbCandidateDiagnostics(Center, mode, 0.8,
+                new Dictionary<string, double>
+                {
+                    ["SignalToNoiseDb"] = 12, ["WidthHz"] = 2600, ["OccupiedFraction"] = 0.9,
+                    ["ShapeConfidence"] = 0.8, ["AsymmetryScore"] = 0.8, ["AsymmetryDb"] = 4,
+                    ["BinSpacingHz"] = 100, ["EdgeContrastDb"] = 6, ["LeakagePenalty"] = 0.8
+                }, [], []) { BeforeSelection = true };
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var add = typeof(SsbTemporalAnalyzer).GetMethod("AddObservations", flags)!;
+            var refresh = typeof(SsbTemporalAnalyzer).GetMethod("RefreshCandidates", flags)!;
+            for (var i = 0; i < 3; i++)
+                add.Invoke(analyzer, new object[] { new[] { candidate }, Start.AddMilliseconds(i * 500),
+                    Start.AddMilliseconds((i + 1) * 500) });
+            refresh.Invoke(analyzer, new object[] { Start.AddSeconds(2) });
+            var before = analyzer.GetDetections();
+            Check(before.Count > 0, $"{combination}: pre-mask observations did not create a detection");
+            Check(analyzer.UpdateNarrowbandMasks(appliedMasks), $"{combination}: mask change was not detected");
+            var restored = analyzer.CaptureState();
+            analyzer.ProcessReadyWindows();
+            restored.ProcessReadyWindows();
+            var after = analyzer.GetDetections();
+            Check(after.SequenceEqual(restored.GetDetections()), "restored mask change produced different temporal results");
+            Check((after.Count > 0) == withSpeech,
+                $"{combination}: {(withSpeech ? "SSB containing a masked tone was lost" : "old tone observations survived the mask")}");
+            var refreshed = appliedMasks.Select(mask => mask with { LastConfirmedUtc = mask.LastConfirmedUtc.AddSeconds(1) }).ToArray();
+            Check(!analyzer.UpdateNarrowbandMasks(refreshed), "mask metadata triggered unnecessary reanalysis");
+
+            var prior = new SsbDetection(Center, mode, 0.8, 12, 2600, Start, Start.AddSeconds(1))
+            {
+                EstimatedFrequencyHz = Center,
+                BandStartFrequencyHz = mode == SsbMode.Usb ? Center : Center - 2600,
+                BandEndFrequencyHz = mode == SsbMode.Usb ? Center + 2600 : Center,
+                CombinationMatch = new SsbDetectionMatch(SsbDetectionCombination.And, mode,
+                    Center, Center, 0, true, Center)
+            };
+            var held = SsbDetectionCombiner.RevalidateHeldAfterMaskChange([prior], before, after, options);
+            Check((held.Count > 0) == withSpeech,
+                $"{combination}: AND hold ignored re-evaluated temporal evidence");
+            if (!withSpeech)
+            {
+                var alreadyHeld = prior with { CombinationMatch = prior.CombinationMatch! with { Held = true } };
+                Check(SsbDetectionCombiner.RevalidateHeldAfterMaskChange([alreadyHeld], [], [], options).Count == 1,
+                    "mask change discarded an unrelated held track without re-evaluated evidence");
+            }
+            else
+            {
+                var radio = new SsbRecordingRadioState(mode == SsbMode.Usb ? "USB" : "LSB",
+                    Center, true, 50, options, true, 2000);
+                var frames = Enumerable.Range(0, 81).Select(i =>
+                {
+                    var frame = Frame(i, [Center + (mode == SsbMode.Usb ? 1600 : -1600)],
+                        new Signal(Center, mode, Level: 22));
+                    return new SsbRecordingFrame(Start.AddMilliseconds(i * 50), frame.TimestampUs,
+                        frame.ProtocolVersion, frame.SequenceNumber, frame.StreamId, frame.Flags,
+                        frame.FrequencyTrusted, false, frame.CenterFrequencyHz, frame.SampleRateHz,
+                        frame.FftSize, frame.BinSpacingHz, frame.FirstBinCenterHz, frame.SpectrumData, radio);
+                }).ToArray();
+                var replay = SsbTemporalAnalyzer.Replay(new SsbRecording(1, "frequency", "dBFS",
+                    Start, Start.AddSeconds(4), frames));
+                Check(replay.Detections.Any(detection => Math.Abs(detection.FrequencyHz - Center) < 500),
+                    $"{mode} {combination}: SSB containing a masked tone disappeared in replay");
+            }
+        }
     }
 
     private static void IrregularTiming()
