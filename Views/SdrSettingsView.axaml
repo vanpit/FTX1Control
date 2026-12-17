@@ -517,6 +517,7 @@
                                     <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12"><TextBlock Text="{DynamicResource SsbTemporalConfirmations}" /><NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="2" Maximum="10" Increment="1" FormatString="0" Value="{Binding SdrSsbTemporalMinimumConfirmations, Mode=TwoWay}" /></Grid>
                                     <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12"><TextBlock Text="{DynamicResource SsbTemporalConfidence}" /><NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="0.4" Maximum="0.95" Increment="0.05" FormatString="0.00" Value="{Binding SdrSsbTemporalMinimumConfidence, Mode=TwoWay}" /></Grid>
                                 </StackPanel>
+                                <TextBlock Text="{DynamicResource SsbTemporalInvalidDependencies}" IsVisible="{Binding SdrSsbTemporalDependenciesInvalid}" TextWrapping="Wrap" Foreground="OrangeRed" />
                                 <TextBlock Text="{DynamicResource SsbTemporalHint}" TextWrapping="Wrap" Classes="settings-hint" />
                                 <TextBlock Text="{Binding SdrSsbTemporalStatisticsText}" TextWrapping="Wrap" Classes="settings-hint" />
                                 <Button Content="{DynamicResource SsbTemporalRestoreDefaults}" Click="OnRestoreSsbTemporalDefaults" />

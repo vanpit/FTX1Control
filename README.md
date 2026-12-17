@@ -653,6 +653,8 @@ confirmations and 0.65 minimum confidence. Overlapping windows do not count as
 independent confirmations. Temporal resolution can be native, approximately
 50 Hz, or approximately 100 Hz (default); coarser input is never upsampled.
 The basic detector and its tracking remain unchanged.
+An impossible combination of temporal parameters is flagged in settings and
+temporal analysis is paused until corrected; saved values are not changed.
 
 The Temporal Score is the 75th percentile of window MatchScores. Temporal
 Confidence is a heuristic combining independent repeatability (40%), frequency

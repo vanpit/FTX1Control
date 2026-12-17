@@ -563,6 +563,9 @@ tolerancja grupowania 200 Hz, trzy niezależne potwierdzenia i minimalna pewnoś
 Rozdzielczość przebiegu czasowego może być natywna, około 50 Hz lub około
 100 Hz (domyślnie); dane o niższej rozdzielczości nie są sztucznie zwiększane.
 Podstawowy detektor i jego śledzenie pozostają bez zmian.
+Niemożliwa kombinacja parametrów czasowych jest sygnalizowana w ustawieniach,
+a analiza czasowa pozostaje wstrzymana do jej poprawienia; zapisane wartości
+nie są zmieniane.
 
 Temporal Score jest 75. percentylem wyników MatchScore z okien. Temporal
 Confidence to heurystyczne połączenie niezależnej powtarzalności (40%),

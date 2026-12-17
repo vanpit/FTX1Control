@@ -1718,7 +1718,7 @@ internal sealed class EncoderOsdService : IDisposable
             StationaryEmissionAlgorithm = (SsbStationaryEmissionAlgorithm)_model.SdrSsbStationaryEmissionAlgorithmIndex,
             StationaryEmissionMaximumSpreadDb = _model.SdrSsbStationaryEmissionMaximumSpreadDb,
             StationaryEmissionMinimumDurationSeconds = _model.SdrSsbStationaryEmissionMinimumDurationSeconds,
-            Temporal = new SsbTemporalOptions(
+            Temporal = SsbSignalDetector.EffectiveTemporalOptions(new SsbTemporalOptions(
                 (SsbTemporalMode)_model.SdrSsbTemporalModeIndex,
                 _model.SdrSsbTemporalHistorySeconds,
                 _model.SdrSsbTemporalWindowMilliseconds,
@@ -1733,7 +1733,7 @@ internal sealed class EncoderOsdService : IDisposable
                     Combination = (SsbDetectionCombination)_model.SdrSsbTemporalCombinationIndex,
                     MatchToleranceHz = _model.SdrSsbTemporalMatchToleranceHz,
                     CombinedCarrier = (SsbCombinedCarrier)_model.SdrSsbTemporalCombinedCarrierIndex
-                }
+                })
         };
     }
 

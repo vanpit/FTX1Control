@@ -9,6 +9,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Services;
 
+if (args.Length == 1 && args[0] == "--mask-matching-only")
+{
+    MaskMatchingChecks.Run();
+    MaskMatchingChecks.Benchmark();
+    return 0;
+}
+
 if (args.Length > 0 && args[0] == "--stationary-replay")
 {
     if (args.Length != 3 || args[2] is not ("USB" or "LSB"))
@@ -96,7 +103,8 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
         or "--temporal-worker-benchmark" or "--temporal-scenarios-only" or "--thresholds-only"
         or "--presets-only" or "--worker-concurrency-only" or "--worker-mask-concurrency-only" or "--acquisition-integration-only"
         or "--narrowband-only" or "--stationary-only" or "--worker-startup-delay-only"
-        or "--confidence-only" or "--combination-only" or "--energy-adaptation-only")))
+        or "--confidence-only" or "--combination-only" or "--energy-adaptation-only"
+        or "--temporal-validation-only")))
 {
     Console.Error.WriteLine("Usage: --replay <recording.json>");
     return 2;
@@ -2467,6 +2475,14 @@ static void TemporalCorrections()
     Require(irregularStats.StoredFrames is >= 158 and <= 162
         && irregularStats.ObservedHistoryRateHz is > 19.5 and < 20.5,
         $"Irregular sampling mismatch: {irregularStats.StoredFrames} frames, {irregularStats.ObservedHistoryRateHz:F2} Hz");
+    var presampled = new SsbTemporalAnalyzer();
+    presampled.Configure(config, true, SsbMode.Usb, options, 50, 2000);
+    var jitteredTimes = new[] { 0, 51, 99, 151, 199, 251, 299 };
+    for (var i = 0; i < jitteredTimes.Length; i++)
+        presampled.Observe(Frame(i, signal), start.AddMilliseconds(jitteredTimes[i]), false,
+            alreadySampled: true);
+    Require(presampled.GetDiagnosticsSnapshot().StoredFrames == jitteredTimes.Length,
+        "Already sampled live frames were sampled a second time.");
 
     var source = MakeFrame(0, 14_200_000, 192_000, 16_384, 16_384, 1, signal);
     foreach (var resolution in Enum.GetValues<SsbTemporalResolution>())
@@ -2501,6 +2517,16 @@ static void TemporalCorrections()
         && replay.TemporalDiagnostics.Options == config
         && recording.Frames[0].Radio.Options.Temporal.Mode == SsbTemporalMode.Disabled,
         "Temporal replay override was ignored or modified the recording.");
+    var fasterRecording = recording with
+    {
+        Frames = Enumerable.Range(0, 26).Select(i =>
+            recordingFrames[i % recordingFrames.Length] with { ReceivedUtc = start.AddMilliseconds(i * 40) })
+            .ToArray()
+    };
+    var fasterReplay = SsbTemporalAnalyzer.Replay(fasterRecording, config);
+    Require(fasterReplay.TemporalDiagnostics.ReceivedFrames == 26
+        && fasterReplay.TemporalDiagnostics.StoredFrames == 21,
+        "Temporal replay did not sample the recorded input at the configured rate.");
     var disabledReplay = SsbTemporalAnalyzer.Replay(recording, config with { Mode = SsbTemporalMode.Disabled });
     var diagnosticsReplay = SsbTemporalAnalyzer.Replay(recording, config with { Mode = SsbTemporalMode.DiagnosticsOnly });
     Require(disabledReplay.Detections.SequenceEqual(diagnosticsReplay.Detections),
@@ -2805,6 +2831,73 @@ static void TemporalResolutionScenarios()
     }
 }
 
+static void TemporalOptionValidation()
+{
+    var config = new SsbTemporalOptions(SsbTemporalMode.AdditionalDetections,
+        HistorySeconds: 1, WindowMilliseconds: 500, OverlapPercent: 50,
+        SampleRateHz: 20, MinimumIndependentConfirmations: 3, MinimumConfidence: 0.8);
+    Require(SsbSignalDetector.IsValidTemporalOptions(config),
+        "Three touching 500 ms windows must fit when their ends span the inclusive one-second history.");
+    Require(!SsbSignalDetector.IsValidTemporalOptions(config with { MinimumIndependentConfirmations = 4 }),
+        "Four independent windows cannot fit in one second of retained end times.");
+    Require(!SsbSignalDetector.IsValidTemporalOptions(config with { MinimumConfidence = 0.81 }),
+        "Confidence above the maximum permitted by repeatability must be rejected.");
+    Require(!SsbSignalDetector.IsValidTemporalOptions(config with { MinimumConfidence = Math.BitIncrement(0.8) }),
+        "Even the next representable confidence above the attainable limit must be rejected.");
+    Require(SsbSignalDetector.IsValidTemporalOptions(config with { HistorySeconds = 1.5, MinimumConfidence = 0.85 }),
+        "The confidence limit must include the oldest observation at the history boundary.");
+
+    var uneven = config with { WindowMilliseconds = 750, OverlapPercent = 25,
+        HistorySeconds = 1.125, MinimumIndependentConfirmations = 2 };
+    Require(SsbSignalDetector.IsValidTemporalOptions(uneven),
+        "The independent step is two 562.5 ms hops, including the boundary.");
+    Require(!SsbSignalDetector.IsValidTemporalOptions(uneven with { HistorySeconds = 1.1249 }),
+        "Overlapping windows cannot be treated as independent after one hop.");
+    Require(!SsbSignalDetector.IsValidTemporalOptions(config with { WindowMilliseconds = 250, SampleRateHz = 5 }),
+        "A window too short to admit five sampled frames must be rejected.");
+    var samplingBoundary = config with { HistorySeconds = 2, WindowMilliseconds = 600, SampleRateHz = 5 };
+    Require(!SsbSignalDetector.IsValidTemporalOptions(samplingBoundary),
+        "Five distinct samples cannot fit in a window exactly three sampling intervals long.");
+    var jointBoundary = samplingBoundary with { WindowMilliseconds = 601 };
+    Require(!SsbSignalDetector.IsValidTemporalOptions(jointBoundary),
+        "Three independent 601 ms windows cannot jointly obtain enough samples at 5 Hz in two seconds.");
+    Require(SsbSignalDetector.IsValidTemporalOptions(config)
+        && !SsbSignalDetector.IsValidTemporalOptions(jointBoundary)
+        && SsbSignalDetector.IsValidTemporalOptions(config with { }),
+        "Cached temporal validation must follow changed option values.");
+    Require(!SsbSignalDetector.IsValidTemporalOptions(jointBoundary with
+        { HistorySeconds = 3, MinimumIndependentConfirmations = 2, MinimumConfidence = 0.4 }),
+        "Separately feasible windows can still have incompatible sampling phases.");
+    var aligned = jointBoundary with { WindowMilliseconds = 625, OverlapPercent = 20,
+        MinimumConfidence = 0.4 };
+    Require(SsbSignalDetector.IsValidTemporalOptions(aligned),
+        "Three 625 ms windows at one-second offsets can each contain five samples at 5 Hz.");
+    Require(!SsbSignalDetector.IsValidTemporalOptions(aligned with { HistorySeconds = 1.9999 }),
+        "The third aligned window must remain inside the inclusive history boundary.");
+    var touching = jointBoundary with { WindowMilliseconds = 750, HistorySeconds = 1.5,
+        MinimumConfidence = 0.4 };
+    Require(SsbSignalDetector.IsValidTemporalOptions(touching),
+        "Independent touching windows may share a boundary frame.");
+    Require(SsbSignalDetector.HasValidTemporalDependencies(config with
+        { WindowMilliseconds = 750, SampleRateHz = 5, MinimumIndependentConfirmations = 2 }),
+        "Late sampling can place five frames in less than four nominal sample intervals.");
+
+    var invalid = config with { HistorySeconds = 1, MinimumIndependentConfirmations = 5 };
+    var effective = SsbSignalDetector.EffectiveTemporalOptions(invalid);
+    Require(effective == (invalid with { Mode = SsbTemporalMode.Disabled })
+        && SsbSignalDetector.IsValidTemporalOptions(effective)
+        && SsbSignalDetector.EffectiveTemporalOptions(config) == config,
+        "Invalid temporal options must only disable the effective mode, without changing saved values.");
+    Require(!SsbSignalDetector.HasValidTemporalOptionValues(config with { SampleRateHz = 0 }),
+        "Invalid individual option values must still be rejected.");
+    foreach (var preset in SsbPresetCatalog.Temporal)
+        Require(SsbSignalDetector.HasValidTemporalDependencies(new SsbTemporalOptions(
+            SsbTemporalMode.DiagnosticsOnly, preset.HistorySeconds, preset.WindowMilliseconds,
+            preset.OverlapPercent, preset.SampleRateHz, preset.Aggregation, preset.FrequencyToleranceHz,
+            preset.MinimumIndependentConfirmations, preset.MinimumConfidence)),
+            "A built-in temporal preset failed dependency validation.");
+}
+
 var tests = new (string Name, Action Run)[]
 {
     ("USB and API", UsbAndApi),
@@ -2830,6 +2923,7 @@ var tests = new (string Name, Action Run)[]
     ("stabilization worker RX TX transitions", StabilizationWorkerTransmitTransitions),
     ("adjacent emission experimental pass", AdjacentEmissionAlgorithm),
     ("SSB preset catalog", SsbPresetCatalogChecks),
+    ("temporal option validation", TemporalOptionValidation),
     ("threshold regulation and diagnostics", ThresholdRegulation),
     ("classification option independence", ClassificationOptionIndependence),
     ("worker nonblocking concurrency", WorkerConcurrencyChecks.Run),
@@ -2879,6 +2973,7 @@ foreach (var (name, run) in tests)
         || (args[0] == "--temporal-scenarios-only" && name != "time-frequency resolution scenarios")
         || (args[0] == "--thresholds-only" && name is not ("threshold regulation and diagnostics" or "classification option independence" or "low threshold interference"))
         || (args[0] == "--presets-only" && name != "SSB preset catalog")
+        || (args[0] == "--temporal-validation-only" && name != "temporal option validation")
         || (args[0] == "--acquisition-integration-only" && name != "real SSB acquisition integration")
         || (args[0] == "--narrowband-only" && name != "continuous narrowband rejection")
         || (args[0] == "--stationary-only" && name is not ("stationary emission rejection" or "temporal stationary emission rejection"))

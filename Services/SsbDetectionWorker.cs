@@ -668,7 +668,8 @@ internal sealed class SsbDetectionWorker : IDisposable
                 if (item is { } input)
                 {
                     wait = Math.Max(0, (DateTime.UtcNow - input.ReceivedUtc).Ticks);
-                    _temporalAnalyzer.Observe(input.Frame, input.ReceivedUtc, false, input.Identity);
+                    _temporalAnalyzer.Observe(input.Frame, input.ReceivedUtc, false, input.Identity,
+                        alreadySampled: true);
                 }
                 _temporalAnalyzer.ProcessReadyWindows(baseResult.StationaryFilter);
                 var detections = FilterDetections(_temporalAnalyzer.GetDetections(), options);
@@ -686,6 +687,7 @@ internal sealed class SsbDetectionWorker : IDisposable
                             && previous.Generation == generation
                             && previous.TemporalGeneration == temporalGeneration
                             && previous.SettingsRevision == revision
+                            && (previous.Statistics.StoredFrames > 0 || stats.StoredFrames == 0)
                             && previous.Detections.SequenceEqual(detections)
                             && previous.MatchingDetections.SequenceEqual(matching);
                         if (item is not null)
@@ -787,7 +789,7 @@ internal sealed class SsbDetectionWorker : IDisposable
             return;
         var temporal = _temporalResult is { } result && result.Generation == _generation
             && result.TemporalGeneration == _temporalGeneration && result.SettingsRevision == _settingsRevision
-            && result.MaskRevision == baseResult.MaskRevision ? result : null;
+            ? result : null;
         var stats = temporal?.Statistics ?? new SsbTemporalDiagnosticsSnapshot(_options.Temporal,
             Array.Empty<SsbTemporalFrame>(), Array.Empty<SsbCandidateDiagnostics>(), 0, 0, 0, 0);
         if (_publications.Count == PublicationQueueCapacity)

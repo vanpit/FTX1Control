@@ -188,7 +188,7 @@ internal sealed class SdrSpectrumSettingsStore
         && settings.SsbStationaryEmissionMinimumDurationSeconds is >= 2 and <= 5
         && Math.Abs(settings.SsbStationaryEmissionMinimumDurationSeconds * 2
             - Math.Round(settings.SsbStationaryEmissionMinimumDurationSeconds * 2)) <= 1e-8
-        && SsbSignalDetector.IsValidTemporalOptions(settings.SsbTemporal);
+        && SsbSignalDetector.HasValidTemporalOptionValues(settings.SsbTemporal);
 }
 
 internal sealed class SdrSpectrumService : IDisposable

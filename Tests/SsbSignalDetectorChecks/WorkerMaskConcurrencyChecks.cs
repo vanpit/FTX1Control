@@ -65,6 +65,8 @@ internal static class WorkerMaskConcurrencyChecks
 
             var before = worker.GetTemporalStatistics()
                 ?? throw new InvalidOperationException("Temporal worker published no statistics.");
+            Require(before.ReceivedFrames == before.StoredFrames,
+                "The temporal worker resampled already selected jittered frames.");
             Require(before.AnalyzedWindows >= 10 && before.AdmittedObservations > 0,
                 "The real temporal worker did not accumulate multiple speech windows.");
             Require(worker.GetSnapshot().Any(d => d.CombinationMatch is { Matched: true }),
@@ -182,7 +184,8 @@ internal static class WorkerMaskConcurrencyChecks
             {
                 Field("_nextTemporalEnqueueTimestamp").SetValue(worker, 0L);
                 worker.Submit(frame);
-                var received = epoch.AddMilliseconds(index * 50);
+                var received = epoch.AddMilliseconds(index * 50
+                    + (index == 0 ? 0 : index % 2 == 0 ? -1 : 1));
                 pendingReceived.SetValue(worker, received);
                 var queued = queue.ToArray();
                 Require(queued.Length > 0, "Temporal input was not queued.");
@@ -267,6 +270,28 @@ internal static class WorkerMaskConcurrencyChecks
             result.GetType().GetProperty("AnalysisMasks")!.SetValue(result, new[] { mask });
             result.GetType().GetProperty("MaskRevision")!.SetValue(result, revision);
             Field("_maskRevision").SetValue(worker, revision);
+            Field("_publishing").SetValue(worker, true);
+            var publications = (System.Collections.ICollection)Field("_publications").GetValue(worker)!;
+            type.GetMethod("Publish", PrivateInstance)!.Invoke(worker,
+                new object?[] { false, null, 0, confirmation.AddSeconds(1) });
+            var queued = ((System.Collections.IEnumerable)publications).Cast<object>().Last();
+            Require(queued.GetType().GetProperty("Temporal")!.GetValue(queued) is not null,
+                "A mask revision change discarded otherwise current temporal results.");
+            var temporalResult = Field("_temporalResult").GetValue(worker)!;
+            foreach (var name in new[] { "Generation", "TemporalGeneration", "SettingsRevision" })
+            {
+                var property = temporalResult.GetType().GetProperty(name)!;
+                var original = (long)property.GetValue(temporalResult)!;
+                property.SetValue(temporalResult, original + 1);
+                type.GetMethod("Publish", PrivateInstance)!.Invoke(worker,
+                    new object?[] { false, null, 0, confirmation.AddSeconds(1) });
+                queued = ((System.Collections.IEnumerable)publications).Cast<object>().Last();
+                Require(queued.GetType().GetProperty("Temporal")!.GetValue(queued) is null,
+                    $"A stale temporal result passed the {name} guard.");
+                property.SetValue(temporalResult, original);
+            }
+            publications.GetType().GetMethod("Clear")!.Invoke(publications, null);
+            Field("_publishing").SetValue(worker, false);
             type.GetMethod("StartWorker", PrivateInstance)!.Invoke(worker, null);
         }
         WaitIdle();

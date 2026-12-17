@@ -242,7 +242,7 @@ internal sealed class SsbTemporalAnalyzer
         };
 
     internal void Observe(FtxSpectrumFrame frame, DateTime receivedUtc, bool transmitting,
-        SsbFrameIdentity? identity = null)
+        SsbFrameIdentity? identity = null, bool alreadySampled = false)
     {
         if (!_enabled || transmitting || _mode is null)
             return;
@@ -274,15 +274,18 @@ internal sealed class SsbTemporalAnalyzer
         _lastReceivedUtc = receivedUtc;
         _measurementStartUtc ??= receivedUtc;
 
-        var interval = TimeSpan.FromSeconds(1d / _options.SampleRateHz);
-        if (_nextSampleUtc.HasValue && receivedUtc < _nextSampleUtc.Value)
-            return;
-        if (_nextSampleUtc is null)
-            _nextSampleUtc = receivedUtc + interval;
-        else
+        if (!alreadySampled)
         {
-            var elapsedIntervals = (receivedUtc - _nextSampleUtc.Value).Ticks / interval.Ticks + 1;
-            _nextSampleUtc = _nextSampleUtc.Value.AddTicks(elapsedIntervals * interval.Ticks);
+            var interval = TimeSpan.FromSeconds(1d / _options.SampleRateHz);
+            if (_nextSampleUtc.HasValue && receivedUtc < _nextSampleUtc.Value)
+                return;
+            if (_nextSampleUtc is null)
+                _nextSampleUtc = receivedUtc + interval;
+            else
+            {
+                var elapsedIntervals = (receivedUtc - _nextSampleUtc.Value).Ticks / interval.Ticks + 1;
+                _nextSampleUtc = _nextSampleUtc.Value.AddTicks(elapsedIntervals * interval.Ticks);
+            }
         }
 
         var ownedFrame = frame with { SpectrumData = (byte[])frame.SpectrumData.Clone() };

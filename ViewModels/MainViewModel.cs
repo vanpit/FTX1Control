@@ -3189,21 +3189,25 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSdrSsbTemporalCombinedCarrierIndexChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbTemporalHistorySecondsChanged(double value)
     {
+        OnPropertyChanged(nameof(SdrSsbTemporalDependenciesInvalid));
         if (!_applyingSsbTemporalPreset) SaveSdrSpectrumSettings();
         RecognizeSsbTemporalPresetFromValues();
     }
     partial void OnSdrSsbTemporalWindowMillisecondsChanged(int value)
     {
+        OnPropertyChanged(nameof(SdrSsbTemporalDependenciesInvalid));
         if (!_applyingSsbTemporalPreset) SaveSdrSpectrumSettings();
         RecognizeSsbTemporalPresetFromValues();
     }
     partial void OnSdrSsbTemporalOverlapPercentChanged(int value)
     {
+        OnPropertyChanged(nameof(SdrSsbTemporalDependenciesInvalid));
         if (!_applyingSsbTemporalPreset) SaveSdrSpectrumSettings();
         RecognizeSsbTemporalPresetFromValues();
     }
     partial void OnSdrSsbTemporalSampleRateHzChanged(int value)
     {
+        OnPropertyChanged(nameof(SdrSsbTemporalDependenciesInvalid));
         if (!_applyingSsbTemporalPreset) SaveSdrSpectrumSettings();
         RecognizeSsbTemporalPresetFromValues();
     }
@@ -3224,11 +3228,13 @@ public partial class MainViewModel : ViewModelBase
     }
     partial void OnSdrSsbTemporalMinimumConfirmationsChanged(int value)
     {
+        OnPropertyChanged(nameof(SdrSsbTemporalDependenciesInvalid));
         if (!_applyingSsbTemporalPreset) SaveSdrSpectrumSettings();
         RecognizeSsbTemporalPresetFromValues();
     }
     partial void OnSdrSsbTemporalMinimumConfidenceChanged(double value)
     {
+        OnPropertyChanged(nameof(SdrSsbTemporalDependenciesInvalid));
         if (!_applyingSsbTemporalPreset) SaveSdrSpectrumSettings();
         RecognizeSsbTemporalPresetFromValues();
     }
@@ -3331,6 +3337,8 @@ public partial class MainViewModel : ViewModelBase
             ExperimentalSensitivityEnabled: SdrSsbExperimentalSensitivityEnabled,
             MinimumMatchScore: SdrSsbMinimumMatchScore), SdrSsbDetectionSensitivity, contextual: true);
 
+    public bool SdrSsbTemporalDependenciesInvalid =>
+        !SsbSignalDetector.HasValidTemporalDependencies(GetSsbTemporalOptions());
     public bool SdrSsbTemporalEnabled => SdrSsbTemporalModeIndex != (int)SsbTemporalMode.Disabled;
     public bool SdrSsbTemporalCombinationEnabled => SdrSsbTemporalModeIndex == (int)SsbTemporalMode.AdditionalDetections;
     public bool SdrSsbTemporalAndEnabled => SdrSsbTemporalCombinationEnabled

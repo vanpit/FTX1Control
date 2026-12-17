@@ -509,6 +509,10 @@ internal sealed class SsbSignalDetector
     }
 
     internal static bool IsValidTemporalOptions(SsbTemporalOptions options) =>
+        HasValidTemporalOptionValues(options)
+        && (options.Mode == SsbTemporalMode.Disabled || HasValidTemporalDependencies(options));
+
+    internal static bool HasValidTemporalOptionValues(SsbTemporalOptions options) =>
         options is not null && Enum.IsDefined(options.Mode)
         && double.IsFinite(options.HistorySeconds) && options.HistorySeconds is >= 1 and <= 10
         && options.WindowMilliseconds is >= 250 and <= 1000
@@ -522,6 +526,122 @@ internal sealed class SsbSignalDetector
         && Enum.IsDefined(options.Combination)
         && options.MatchToleranceHz is >= 0 and <= 1000 && options.MatchToleranceHz % 50 == 0
         && Enum.IsDefined(options.CombinedCarrier);
+
+    [ThreadStatic] private static SsbTemporalOptions? _lastTemporalValidationOptions;
+    [ThreadStatic] private static bool _lastTemporalDependenciesValid;
+
+    internal static bool HasValidTemporalDependencies(SsbTemporalOptions options)
+    {
+        if (options is null)
+            return false;
+        if (options == _lastTemporalValidationOptions)
+            return _lastTemporalDependenciesValid;
+        var valid = CalculateTemporalDependencies(options);
+        _lastTemporalValidationOptions = options;
+        _lastTemporalDependenciesValid = valid;
+        return valid;
+    }
+
+    private static bool CalculateTemporalDependencies(SsbTemporalOptions options)
+    {
+        if (!HasValidTemporalOptionValues(options))
+            return false;
+
+        var windowTicks = TimeSpan.FromMilliseconds(options.WindowMilliseconds).Ticks;
+        var sampleTicks = TimeSpan.FromSeconds(1d / options.SampleRateHz).Ticks;
+        // A late sample can be followed by one near the next sampling deadline.
+        if (sampleTicks * 3 >= windowTicks)
+            return false;
+
+        // Observations expire by window end, not window start; touching windows are independent.
+        var stepTicks = TimeSpan.FromMilliseconds(options.WindowMilliseconds
+            * (100 - options.OverlapPercent) / 100d).Ticks;
+        var independentStepTicks = ((windowTicks + stepTicks - 1) / stepTicks) * stepTicks;
+        var historyTicks = TimeSpan.FromSeconds(options.HistorySeconds).Ticks;
+        var maximumConfirmations = 1 + historyTicks / independentStepTicks;
+        if (windowTicks < sampleTicks * 4)
+            maximumConfirmations = MaximumSampledTemporalConfirmations(
+                windowTicks, stepTicks, sampleTicks, historyTicks);
+        if (maximumConfirmations < options.MinimumIndependentConfirmations)
+            return false;
+
+        var repeatability = Math.Clamp(maximumConfirmations
+            / (2d * options.MinimumIndependentConfirmations), 0, 1);
+        var maximumConfidence = 0.40 * repeatability + 0.20 + 0.20 + 0.10 + 0.10;
+        return options.MinimumConfidence <= maximumConfidence;
+    }
+
+    private static long MaximumSampledTemporalConfirmations(long window, long step, long interval, long history)
+    {
+        var windowCount = (int)(history / step) + 1;
+        // For 3T < window < 4T, five samples require four deadlines in the window.
+        // Their first deadline must fall in (start, start + window - 3T].
+        var phaseWidth = window - 3 * interval;
+        var phases = new HashSet<long> { 1 };
+        for (var index = 0; index < windowCount; index++)
+        {
+            var phase = (index * step % interval + 1) % interval;
+            if (phase > 0 && phase <= phaseWidth)
+                phases.Add(phase);
+        }
+
+        var counts = new int[windowCount];
+        var deadlines = new long[windowCount];
+        var eligibleDeadlines = new long[windowCount];
+        var eligibleMaximums = new int[windowCount];
+        var touchingStep = window % step == 0 ? (int)(window / step) : 0;
+        var maximum = 0;
+        foreach (var phase in phases)
+        {
+            Array.Clear(counts, 0, counts.Length);
+            var eligibleIndex = 0;
+            var eligibleCount = 0;
+            for (var index = 0; index < windowCount; index++)
+            {
+                var start = index * step;
+                while (eligibleIndex < index && eligibleIndex * step + window <= start)
+                {
+                    if (counts[eligibleIndex] > 0)
+                    {
+                        eligibleDeadlines[eligibleCount] = deadlines[eligibleIndex];
+                        eligibleMaximums[eligibleCount] = Math.Max(counts[eligibleIndex],
+                            eligibleCount == 0 ? 0 : eligibleMaximums[eligibleCount - 1]);
+                        eligibleCount++;
+                    }
+                    eligibleIndex++;
+                }
+
+                var offset = (phase - start % interval + interval) % interval;
+                if (offset == 0 || offset > phaseWidth)
+                    continue;
+
+                var deadline = start + offset;
+                deadlines[index] = deadline;
+                var low = 0;
+                var high = eligibleCount;
+                while (low < high)
+                {
+                    var middle = low + (high - low) / 2;
+                    if (eligibleDeadlines[middle] <= deadline - 5 * interval)
+                        low = middle + 1;
+                    else
+                        high = middle;
+                }
+                var previous = low == 0 ? 0 : eligibleMaximums[low - 1];
+                // Touching windows may use one and the same frame at their boundary.
+                if (touchingStep > 0 && index >= touchingStep
+                    && counts[index - touchingStep] > 0
+                    && deadlines[index - touchingStep] + 4 * interval == deadline)
+                    previous = Math.Max(previous, counts[index - touchingStep]);
+                counts[index] = previous + 1;
+                maximum = Math.Max(maximum, counts[index]);
+            }
+        }
+        return maximum;
+    }
+
+    internal static SsbTemporalOptions EffectiveTemporalOptions(SsbTemporalOptions options) =>
+        HasValidTemporalDependencies(options) ? options : options with { Mode = SsbTemporalMode.Disabled };
 
     internal static bool HasTemporalOccupiedBandwidth(double widthHz, double occupiedFraction) =>
         occupiedFraction >= Settings.EdgeMinOccupiedFraction
@@ -2461,35 +2581,75 @@ internal sealed class SsbSignalDetector
         IReadOnlyList<SsbNarrowbandMask> previous, IReadOnlyList<SsbNarrowbandMask> detected,
         double spacing, DateTime now, TimeSpan release)
     {
-        var choices = detected.Select(current => previous.Select((old, index) => new
+        var sortedPrevious = new (double Start, double End, int Index)[previous.Count];
+        var maximumFrequency = 0d;
+        for (var i = 0; i < previous.Count; i++)
+        {
+            var old = previous[i];
+            sortedPrevious[i] = (old.LastObservedStartHz ?? old.StartHz,
+                old.LastObservedEndHz ?? old.EndHz, i);
+            maximumFrequency = Math.Max(maximumFrequency, Math.Abs(old.FrequencyHz));
+        }
+        Array.Sort(sortedPrevious, (a, b) => a.Start.CompareTo(b.Start));
+        var previousMaxEnd = new double[previous.Count];
+        for (var i = 0; i < sortedPrevious.Length; i++)
+            previousMaxEnd[i] = i == 0 ? sortedPrevious[i].End
+                : Math.Max(previousMaxEnd[i - 1], sortedPrevious[i].End);
+
+        var choices = new List<(int Old, double Gap, double Distance)>[detected.Count];
+        var pairs = new List<(int Current, int Old, double Gap, double Distance)>();
+        for (var currentIndex = 0; currentIndex < detected.Count; currentIndex++)
+        {
+            var current = detected[currentIndex];
+            var padding = spacing + Math.Max(maximumFrequency, Math.Abs(current.FrequencyHz))
+                * 4.440892098500626e-16 + spacing * 1e-12;
+            var first = 0;
+            var last = sortedPrevious.Length;
+            while (first < last)
             {
-                Index = index,
-                Gap = Math.Max(0, Math.Max((old.LastObservedStartHz ?? old.StartHz) - current.EndHz,
-                    current.StartHz - (old.LastObservedEndHz ?? old.EndHz))),
-                Distance = Math.Abs(((old.LastObservedStartHz ?? old.StartHz)
-                    + (old.LastObservedEndHz ?? old.EndHz)) / 2 - current.FrequencyHz),
-                Epsilon = Math.Max(Math.Abs(old.FrequencyHz), Math.Abs(current.FrequencyHz))
-                    * 4.440892098500626e-16 + spacing * 1e-12
-            })
-            .Where(item => item.Gap <= spacing + item.Epsilon)
-            .OrderBy(item => item.Gap).ThenBy(item => item.Distance).ThenBy(item => item.Index)
-            .Select(item => item.Index).ToArray()).ToArray();
-        var matchedPrevious = Enumerable.Repeat(-1, previous.Count).ToArray();
-        var matchedDetected = Enumerable.Repeat(-1, detected.Count).ToArray();
+                var middle = first + (last - first) / 2;
+                if (previousMaxEnd[middle] < Math.BitDecrement(current.StartHz - padding))
+                    first = middle + 1;
+                else
+                    last = middle;
+            }
+            var candidates = new List<(int Old, double Gap, double Distance)>();
+            for (var i = first; i < sortedPrevious.Length
+                && sortedPrevious[i].Start <= Math.BitIncrement(current.EndHz + padding); i++)
+            {
+                var range = sortedPrevious[i];
+                var old = previous[range.Index];
+                var gap = Math.Max(0, Math.Max(range.Start - current.EndHz, current.StartHz - range.End));
+                var epsilon = Math.Max(Math.Abs(old.FrequencyHz), Math.Abs(current.FrequencyHz))
+                    * 4.440892098500626e-16 + spacing * 1e-12;
+                if (gap > spacing + epsilon)
+                    continue;
+                var distance = Math.Abs((range.Start + range.End) / 2 - current.FrequencyHz);
+                candidates.Add((range.Index, gap, distance));
+                pairs.Add((currentIndex, range.Index, gap, distance));
+            }
+            candidates.Sort((a, b) =>
+            {
+                var order = a.Gap.CompareTo(b.Gap);
+                if (order == 0) order = a.Distance.CompareTo(b.Distance);
+                return order != 0 ? order : a.Old.CompareTo(b.Old);
+            });
+            choices[currentIndex] = candidates;
+        }
+        var matchedPrevious = new int[previous.Count];
+        var matchedDetected = new int[detected.Count];
+        Array.Fill(matchedPrevious, -1);
+        Array.Fill(matchedDetected, -1);
 
         // First preserve the nearest matches; augment only when needed to match another detection.
-        foreach (var pair in choices.SelectMany((indices, current) => indices.Select(old => new
-            {
-                Current = current,
-                Old = old,
-                Gap = Math.Max(0, Math.Max((previous[old].LastObservedStartHz ?? previous[old].StartHz)
-                        - detected[current].EndHz, detected[current].StartHz
-                        - (previous[old].LastObservedEndHz ?? previous[old].EndHz))),
-                Distance = Math.Abs(((previous[old].LastObservedStartHz ?? previous[old].StartHz)
-                    + (previous[old].LastObservedEndHz ?? previous[old].EndHz)) / 2
-                    - detected[current].FrequencyHz)
-            })).OrderBy(item => item.Gap).ThenBy(item => item.Distance)
-            .ThenBy(item => item.Current).ThenBy(item => item.Old))
+        pairs.Sort((a, b) =>
+        {
+            var order = a.Gap.CompareTo(b.Gap);
+            if (order == 0) order = a.Distance.CompareTo(b.Distance);
+            if (order == 0) order = a.Current.CompareTo(b.Current);
+            return order != 0 ? order : a.Old.CompareTo(b.Old);
+        });
+        foreach (var pair in pairs)
         {
             if (matchedDetected[pair.Current] >= 0 || matchedPrevious[pair.Old] >= 0)
                 continue;
@@ -2524,20 +2684,55 @@ internal sealed class SsbSignalDetector
                 : candidate with { GeometrySinceUtc = now, LastObservedStartHz = candidate.StartHz,
                     LastObservedEndHz = candidate.EndHz });
         }
+        var sortedDetected = new (double Start, double End)[detected.Count];
+        for (var i = 0; i < detected.Count; i++)
+            sortedDetected[i] = (detected[i].StartHz, detected[i].EndHz);
+        Array.Sort(sortedDetected, (a, b) => a.Start.CompareTo(b.Start));
+        var detectedMaxEnd = new double[detected.Count];
+        for (var i = 0; i < sortedDetected.Length; i++)
+            detectedMaxEnd[i] = i == 0 ? sortedDetected[i].End
+                : Math.Max(detectedMaxEnd[i - 1], sortedDetected[i].End);
         for (var old = 0; old < previous.Count; old++)
             if (matchedPrevious[old] < 0 && now - previous[old].LastConfirmedUtc <= release
-                && !detected.Any(current =>
-                    current.StartHz <= previous[old].EndHz && current.EndHz >= previous[old].StartHz
-                    || current.StartHz <= (previous[old].LastObservedEndHz ?? previous[old].EndHz)
-                    && current.EndHz >= (previous[old].LastObservedStartHz ?? previous[old].StartHz)))
+                && !Overlaps(previous[old].StartHz, previous[old].EndHz)
+                && !Overlaps(previous[old].LastObservedStartHz ?? previous[old].StartHz,
+                    previous[old].LastObservedEndHz ?? previous[old].EndHz))
                 result.Add(previous[old]);
-        return result.GroupBy(mask => (mask.StartHz, mask.EndHz))
-            .Select(group => group.OrderByDescending(mask => mask.LastConfirmedUtc).First()).ToArray();
+        var unique = new List<SsbNarrowbandMask>(result.Count);
+        var indices = new Dictionary<(double, double), int>();
+        foreach (var mask in result)
+        {
+            var key = (mask.StartHz, mask.EndHz);
+            if (!indices.TryGetValue(key, out var index))
+            {
+                indices.Add(key, unique.Count);
+                unique.Add(mask);
+            }
+            else if (mask.LastConfirmedUtc > unique[index].LastConfirmedUtc)
+                unique[index] = mask;
+        }
+        return unique.ToArray();
+
+        bool Overlaps(double start, double end)
+        {
+            var first = 0;
+            var last = sortedDetected.Length;
+            while (first < last)
+            {
+                var middle = first + (last - first) / 2;
+                if (sortedDetected[middle].Start <= end)
+                    first = middle + 1;
+                else
+                    last = middle;
+            }
+            return first > 0 && detectedMaxEnd[first - 1] >= start;
+        }
 
         bool Match(int current, bool[] visited)
         {
-            foreach (var old in choices[current])
+            foreach (var choice in choices[current])
             {
+                var old = choice.Old;
                 if (visited[old])
                     continue;
                 visited[old] = true;

@@ -218,6 +218,7 @@ public static class LanguageService
         ("SsbTemporalFrequencyTolerance", "Tolerancja grupowania częstotliwości (Hz)", "Frequency grouping tolerance (Hz)"),
         ("SsbTemporalConfirmations", "Minimalna liczba niezależnych potwierdzeń", "Minimum independent confirmations"),
         ("SsbTemporalConfidence", "Minimalna pewność czasowa", "Minimum temporal confidence"),
+        ("SsbTemporalInvalidDependencies", "Niemożliwa konfiguracja czasowa: sprawdź historię, okno, nakładanie, próbkowanie, potwierdzenia i pewność. Analiza czasowa jest wstrzymana do poprawienia ustawień.", "Impossible temporal configuration: check history, window, overlap, sampling, confirmations and confidence. Temporal analysis is paused until the settings are corrected."),
         ("SsbTemporalHint", "Wymagane są rzeczywiste próbki; nakładające się okna nie są liczone jako niezależne. Pewność jest oceną heurystyczną, nie prawdopodobieństwem.", "Uses only received samples; overlapping windows do not count as independent evidence. Confidence is a heuristic score, not a probability."),
         ("SsbTemporalRestoreDefaults", "Przywróć domyślne wartości analizy czasowej", "Restore temporal analysis defaults"),
         ("SsbLevelExponent", "Wykładnik oceny poziomu sygnału", "Signal level score exponent"),

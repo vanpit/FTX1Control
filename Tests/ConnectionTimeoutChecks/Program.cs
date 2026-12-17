@@ -14637,6 +14637,22 @@ if (args.Contains("--sdr-settings-only"))
         && (int)oldSettings.GetType().GetProperty("SsbMinimumSeparationHz")!.GetValue(oldSettings)! == 0
         && oldSettings.GetType().GetProperty("SsbDiagnosticView")!.GetValue(oldSettings)!.ToString() == "MatchScore",
         "Existing SDR settings did not retain the default SSB detection settings.");
+    File.WriteAllText(settingsPath, "{\"Enabled\":true,\"SsbDetectionSensitivity\":72,"
+        + "\"SsbTemporal\":{\"Mode\":2,\"HistorySeconds\":1,\"WindowMilliseconds\":500,"
+        + "\"OverlapPercent\":50,\"SampleRateHz\":20,\"MinimumIndependentConfirmations\":10}}");
+    var impossibleSaved = storeType.GetMethod("Load")!.Invoke(store, null)!;
+    var savedTemporal = impossibleSaved.GetType().GetProperty("SsbTemporal")!.GetValue(impossibleSaved)!;
+    Assert((bool)impossibleSaved.GetType().GetProperty("Enabled")!.GetValue(impossibleSaved)!
+        && (int)impossibleSaved.GetType().GetProperty("SsbDetectionSensitivity")!.GetValue(impossibleSaved)! == 72
+        && savedTemporal.GetType().GetProperty("Mode")!.GetValue(savedTemporal)!.ToString() == "AdditionalDetections"
+        && (int)savedTemporal.GetType().GetProperty("MinimumIndependentConfirmations")!.GetValue(savedTemporal)! == 10,
+        "Loading impossible temporal dependencies discarded saved settings or changed their values.");
+    storeType.GetMethod("Save")!.Invoke(store, new[] { impossibleSaved });
+    var reloadedImpossible = storeType.GetMethod("Load")!.Invoke(store, null)!;
+    Assert((int)reloadedImpossible.GetType().GetProperty("SsbDetectionSensitivity")!.GetValue(reloadedImpossible)! == 72
+        && (int)savedTemporal.GetType().GetProperty("MinimumIndependentConfirmations")!
+            .GetValue(reloadedImpossible.GetType().GetProperty("SsbTemporal")!.GetValue(reloadedImpossible))! == 10,
+        "Saving an impossible temporal configuration discarded unrelated or temporal settings.");
     var settingsRecord = oldSettings.GetType();
     var clone = settingsRecord.GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic)!;
     var invalidExponent = clone.Invoke(oldSettings, null)!;
@@ -14844,6 +14860,51 @@ if (args.Contains("--sdr-settings-only"))
         var temporalTolerance = Labeled<NumericUpDown>("SsbTemporalFrequencyTolerance");
         var temporalConfirmations = Labeled<NumericUpDown>("SsbTemporalConfirmations");
         var temporalConfidence = Labeled<NumericUpDown>("SsbTemporalConfidence");
+        temporalMode.SelectedIndex = 2;
+        temporalHistory.Value = 1m;
+        temporalConfirmations.Value = 10m;
+        Dispatcher.UIThread.RunJobs();
+        foreach (var languageIndex in new[] { 0, 1 })
+        {
+            LanguageService.SetLanguage(languageIndex, savePreference: false);
+            Dispatcher.UIThread.RunJobs();
+            Assert(model.SdrSsbTemporalDependenciesInvalid
+                && GetSdrView().GetVisualDescendants().OfType<TextBlock>()
+                    .Any(text => text.IsVisible && text.Text == Resource("SsbTemporalInvalidDependencies")),
+                "The localized warning for impossible temporal settings is missing.");
+        }
+        using (var savedInvalid = JsonDocument.Parse(File.ReadAllText(settingsPath)))
+            Assert(savedInvalid.RootElement.GetProperty("SsbDetectionSensitivity").GetInt32() == 72
+                && savedInvalid.RootElement.GetProperty("SsbTemporal").GetProperty("Mode").GetInt32() == 2
+                && savedInvalid.RootElement.GetProperty("SsbTemporal").GetProperty("MinimumIndependentConfirmations").GetInt32() == 10,
+                "The impossible temporal configuration or unrelated settings were not preserved.");
+        var temporalEncoderType = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+        var temporalEncoder = Activator.CreateInstance(temporalEncoderType, new object[] { model })!;
+        try
+        {
+            object EffectiveOptions()
+            {
+                var detectorOptions = temporalEncoderType.GetMethod("CreateSsbDetectorOptions", PrivateInstance)!
+                    .Invoke(temporalEncoder, null)!;
+                return detectorOptions.GetType().GetProperty("Temporal")!.GetValue(detectorOptions)!;
+            }
+            var disabled = EffectiveOptions();
+            Assert(disabled.GetType().GetProperty("Mode")!.GetValue(disabled)!.ToString() == "Disabled"
+                && (int)disabled.GetType().GetProperty("MinimumIndependentConfirmations")!.GetValue(disabled)! == 10,
+                "An impossible configuration did not safely disable temporal processing.");
+            temporalHistory.Value = 6.5m;
+            temporalConfirmations.Value = 4m;
+            var restored = EffectiveOptions();
+            Assert(restored.GetType().GetProperty("Mode")!.GetValue(restored)!.ToString() == "AdditionalDetections",
+                "Temporal processing did not resume after correcting the configuration.");
+        }
+        finally { ((IDisposable)temporalEncoder).Dispose(); }
+        temporalHistory.Value = 6.5m;
+        temporalConfirmations.Value = 4m;
+        Dispatcher.UIThread.RunJobs();
+        Assert(!model.SdrSsbTemporalDependenciesInvalid
+            && model.SdrSsbTemporalModeIndex == 2 && model.SdrSsbTemporalWindowMilliseconds == 500,
+            "Correcting temporal settings did not clear the warning or changed another setting.");
         Assert(!sensitivityEnabled.IsChecked.GetValueOrDefault()
             && levelExponent.Minimum == 0.25 && levelExponent.Maximum == 1 && levelExponent.TickFrequency == 0.05
             && levelExponent.IsSnapToTickEnabled && levelExponent.Value == 1
