@@ -42,6 +42,31 @@ internal sealed class SsbConfidenceEstimator
 
     private readonly Dictionary<(long FrequencyHz, SsbMode Mode), Track> _tracks = new();
 
+    internal SsbConfidenceEstimator Clone()
+    {
+        var copy = new SsbConfidenceEstimator();
+        foreach (var (key, source) in _tracks)
+        {
+            var track = new Track
+            {
+                Confidence = source.Confidence,
+                FirstSeenUtc = source.FirstSeenUtc,
+                LastSeenUtc = source.LastSeenUtc,
+                LastActivityUtc = source.LastActivityUtc,
+                LastConfirmationUtc = source.LastConfirmationUtc,
+                LastConfirmedObservationUtc = source.LastConfirmedObservationUtc,
+                Confirmations = source.Confirmations,
+                Reappearances = source.Reappearances,
+                ActiveSeconds = source.ActiveSeconds,
+                TotalTrackedSeconds = source.TotalTrackedSeconds
+            };
+            foreach (var sample in source.Samples)
+                track.Samples.Enqueue(sample);
+            copy._tracks.Add(key, track);
+        }
+        return copy;
+    }
+
     internal IReadOnlyList<SsbDetection> Update(
         IReadOnlyList<SsbDetection> detections,
         SsbTemporalDiagnosticsSnapshot? temporalDiagnostics,

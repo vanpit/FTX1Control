@@ -48,11 +48,13 @@ internal static class WorkerConcurrencyChecks
 
             var responsive = Task.Run(() =>
             {
-                for (uint i = 1; i <= 160; i++)
-                    worker.Submit(Frame(new byte[512], i));
                 lock (gate)
+                {
+                    for (uint i = 1; i <= 160; i++)
+                        worker.Submit(Frame(new byte[512], i));
                     Require(((System.Collections.ICollection)queueField.GetValue(worker)!).Count <= 128,
                         "temporal input queue exceeded its bound");
+                }
                 _ = worker.GetSnapshot();
                 _ = worker.GetProfile();
                 _ = worker.GetTemporalStatistics();
@@ -78,11 +80,54 @@ internal static class WorkerConcurrencyChecks
         Require(worker.GetSnapshot().Count == 0, "mode change exposed an old snapshot");
         worker.Configure(false, null, 50, false, 5000);
         Require(worker.GetSnapshot().Count == 0, "disabled detector exposed a snapshot");
+        CallbackDoesNotBlockBase();
 
         void WaitIdle() => Require(SpinWait.SpinUntil(() =>
         {
             lock (gate) return !(bool)runningField.GetValue(worker)!;
         }, TimeSpan.FromSeconds(5)), "worker did not stop");
+    }
+
+    private static void CallbackDoesNotBlockBase()
+    {
+        using var worker = new SsbDetectionWorker();
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        using var exited = new ManualResetEventSlim();
+        var type = typeof(SsbDetectionWorker);
+        var gate = type.GetField("_gate", PrivateInstance)!.GetValue(worker)!;
+        var calls = type.GetField("_baseProcessCalls", PrivateInstance)!;
+        Action<SsbDetectionAnalysisSnapshot> callback = _ =>
+        {
+            entered.Set();
+            release.Wait();
+            exited.Set();
+        };
+        worker.AnalysisCompleted += callback;
+        try
+        {
+            worker.Configure(true, SsbMode.Usb, 50, false, 5000);
+            for (uint i = 0; i < 20 && !entered.IsSet; i++)
+            {
+                worker.Submit(Frame(new byte[512], i));
+                Thread.Sleep(125);
+            }
+            Require(entered.Wait(TimeSpan.FromSeconds(5)), "analysis callback was not invoked");
+            long before;
+            lock (gate) before = (long)calls.GetValue(worker)!;
+            worker.Submit(Frame(new byte[512], 21));
+            Require(SpinWait.SpinUntil(() =>
+            {
+                lock (gate) return (long)calls.GetValue(worker)! > before;
+            }, TimeSpan.FromSeconds(5)), "a blocked acquisition callback stopped base processing");
+        }
+        finally
+        {
+            worker.AnalysisCompleted -= callback;
+            release.Set();
+            if (entered.IsSet)
+                Require(exited.Wait(TimeSpan.FromSeconds(5)), "blocked callback did not exit");
+        }
     }
 
     internal static void StartupResultsDelay()
@@ -91,6 +136,8 @@ internal static class WorkerConcurrencyChecks
         var type = typeof(SsbDetectionWorker);
         var gate = type.GetField("_gate", PrivateInstance)!.GetValue(worker)!;
         var running = type.GetField("_running", PrivateInstance)!;
+        var temporalRunning = type.GetField("_temporalRunning", PrivateInstance)!;
+        var publishing = type.GetField("_publishing", PrivateInstance)!;
         var workerSnapshot = type.GetField("_snapshot", PrivateInstance)!;
         var hasFreshAnalysis = type.GetField("_hasFreshAnalysis", PrivateInstance)!;
         var lastFrameTimestamp = type.GetField("_lastFrameTimestamp", PrivateInstance)!;
@@ -98,7 +145,8 @@ internal static class WorkerConcurrencyChecks
         worker.Submit(Frame(new byte[512], 0));
         Require(SpinWait.SpinUntil(() =>
         {
-            lock (gate) return !(bool)running.GetValue(worker)!;
+            lock (gate) return !(bool)running.GetValue(worker)!
+                && !(bool)temporalRunning.GetValue(worker)! && !(bool)publishing.GetValue(worker)!;
         }, TimeSpan.FromSeconds(5)), "worker did not process its startup frame");
         lock (gate)
         {
@@ -134,6 +182,7 @@ internal static class WorkerConcurrencyChecks
         var type = typeof(SsbDetectionWorker);
         var gate = type.GetField("_gate", PrivateInstance)!.GetValue(worker)!;
         var running = type.GetField("_running", PrivateInstance)!;
+        var publishing = type.GetField("_publishing", PrivateInstance)!;
         var received = type.GetField("_pendingReceivedUtc", PrivateInstance)!;
         worker.ConfigureDetector(options, false);
         worker.Configure(true, SsbMode.Usb, 50, false, 5000);
@@ -148,7 +197,7 @@ internal static class WorkerConcurrencyChecks
             }
             Require(SpinWait.SpinUntil(() =>
             {
-                lock (gate) return !(bool)running.GetValue(worker)!;
+                lock (gate) return !(bool)running.GetValue(worker)! && !(bool)publishing.GetValue(worker)!;
             }, TimeSpan.FromSeconds(5)), "worker did not finish a controlled frame");
             detector.Process(frame, SsbMode.Usb, 50, timestamp, options);
             var actual = worker.GetSnapshot();

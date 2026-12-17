@@ -94,7 +94,7 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
     ("--stabilization-only" or "--edge-only" or "--leakage-only" or "--symmetry-only" or "--diagnostics-only"
         or "--temporal-only" or "--temporal-corrections-only" or "--temporal-resolution-only"
         or "--temporal-worker-benchmark" or "--temporal-scenarios-only" or "--thresholds-only"
-        or "--presets-only" or "--worker-concurrency-only" or "--acquisition-integration-only"
+        or "--presets-only" or "--worker-concurrency-only" or "--worker-mask-concurrency-only" or "--acquisition-integration-only"
         or "--narrowband-only" or "--stationary-only" or "--worker-startup-delay-only"
         or "--confidence-only" or "--combination-only" or "--energy-adaptation-only")))
 {
@@ -274,17 +274,27 @@ static void TemporalStationaryEmissionRejection()
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
             var gate = type.GetField("_gate", flags)!.GetValue(worker)!;
             var running = type.GetField("_running", flags)!;
+            var temporalRunning = type.GetField("_temporalRunning", flags)!;
+            var publishing = type.GetField("_publishing", flags)!;
+            var temporalQueue = (Queue<(FtxSpectrumFrame Frame, DateTime ReceivedUtc, SsbFrameIdentity Identity)>)
+                type.GetField("_temporalQueue", flags)!.GetValue(worker)!;
             var snapshot = type.GetField("_snapshot", flags)!;
-            var process = type.GetMethod("ProcessBatch", flags)!;
+            var processBase = type.GetMethod("ProcessBase", flags)!;
+            var processTemporal = type.GetMethod("ProcessTemporalPending", flags)!;
             worker.ConfigureDetector(options, true);
             worker.Configure(true, mode, 50, false, 2000);
             Require(SpinWait.SpinUntil(() =>
             {
-                lock (gate) return !(bool)running.GetValue(worker)!;
+                lock (gate) return !(bool)running.GetValue(worker)! && !(bool)temporalRunning.GetValue(worker)!;
             }, TimeSpan.FromSeconds(5)), "worker did not finish configuration");
-            var generation = (long)type.GetField("_generation", flags)!.GetValue(worker)!;
-            var temporalGeneration = (long)type.GetField("_temporalGeneration", flags)!.GetValue(worker)!;
-            var revision = (long)type.GetField("_settingsRevision", flags)!.GetValue(worker)!;
+            long generation, temporalGeneration, revision;
+            lock (gate)
+            {
+                generation = (long)type.GetField("_generation", flags)!.GetValue(worker)!;
+                temporalGeneration = (long)type.GetField("_temporalGeneration", flags)!.GetValue(worker)!;
+                revision = (long)type.GetField("_settingsRevision", flags)!.GetValue(worker)!;
+                running.SetValue(worker, true);
+            }
             for (var i = 0; i < recording.Frames.Count; i++)
             {
                 var item = recording.Frames[i];
@@ -292,9 +302,21 @@ static void TemporalStationaryEmissionRejection()
                     item.StreamId, item.SourceTimestampUs, item.CenterFrequencyHz, item.SampleRateHz,
                     item.FftSize, item.SpectrumData, item.FrequencyTrusted);
                 var identity = new SsbFrameIdentity(i.ToString(), i, 0, (ulong)i, 0);
-                var queued = new[] { (Frame: frame, ReceivedUtc: item.ReceivedUtc, Identity: identity) };
-                process.Invoke(worker, new object?[] { frame, identity, item.ReceivedUtc, queued, mode,
-                    50, generation, temporalGeneration, revision, options, true, 2000 });
+                lock (gate)
+                {
+                    temporalRunning.SetValue(worker, true);
+                }
+                processBase.Invoke(worker, new object?[] { frame, identity, item.ReceivedUtc, mode,
+                    50, generation, temporalGeneration, revision, options, true });
+                lock (gate)
+                {
+                    temporalQueue.Enqueue((frame, item.ReceivedUtc, identity));
+                }
+                processTemporal.Invoke(worker, null);
+                Require(SpinWait.SpinUntil(() =>
+                {
+                    lock (gate) return !(bool)publishing.GetValue(worker)!;
+                }, TimeSpan.FromSeconds(5)), "worker did not publish the simulated frame");
                 if (!varyingSignal && i == 35)
                     Require(((IReadOnlyList<SsbDetection>)snapshot.GetValue(worker)!).Count > 0,
                         $"{mode} {combination}: worker lost detection before enough history");
@@ -2792,6 +2814,7 @@ var tests = new (string Name, Action Run)[]
     ("threshold regulation and diagnostics", ThresholdRegulation),
     ("classification option independence", ClassificationOptionIndependence),
     ("worker nonblocking concurrency", WorkerConcurrencyChecks.Run),
+    ("worker mask concurrency", WorkerMaskConcurrencyChecks.Run),
     ("worker startup result delay", WorkerConcurrencyChecks.StartupResultsDelay),
     ("worker live SSB range filtering", WorkerConcurrencyChecks.RangeFilterConfiguration),
     ("worker live SSB range processing", LiveIaruRangeFiltering),
@@ -2843,7 +2866,8 @@ foreach (var (name, run) in tests)
         || (args[0] == "--confidence-only" && name != "confidence estimator")
         || (args[0] == "--energy-adaptation-only" && name != "stabilization energy adaptation")
         || (args[0] == "--combination-only" && name != "detection combination")
-        || (args[0] == "--worker-concurrency-only" && name is not ("worker nonblocking concurrency" or "worker live SSB range filtering" or "worker live SSB range processing" or "worker controlled sequence" or "worker dispose and configuration stress" or "worker center change" or "worker fault recovery" or "temporal configuration independence"))
+        || (args[0] == "--worker-concurrency-only" && name is not ("worker nonblocking concurrency" or "worker mask concurrency" or "worker live SSB range filtering" or "worker live SSB range processing" or "worker controlled sequence" or "worker dispose and configuration stress" or "worker center change" or "worker fault recovery" or "temporal configuration independence"))
+        || (args[0] == "--worker-mask-concurrency-only" && name != "worker mask concurrency")
         || (args[0] == "--worker-startup-delay-only" && name != "worker startup result delay")
         || (args[0] == "--symmetry-only" && name is not ("edge and shape algorithm" or "symmetric USB" or "symmetric LSB"))
         || (args[0] == "--leakage-only" && name != "SSB leakage strengths")

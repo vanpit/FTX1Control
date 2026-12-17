@@ -17,6 +17,7 @@ internal static class NarrowbandChecks
     internal static void Run()
     {
         IrregularTiming();
+        MaskGeometryStability();
         var single = RunScene(t => Frame(t, [Center + 5000]));
         Check(single.GetNarrowbandMasks().Count == 1, "continuous tone not detected");
         var mask = single.GetNarrowbandMasks()[0];
@@ -75,6 +76,7 @@ internal static class NarrowbandChecks
             && filtered.SpectrumData[toneBin] + 30 < original.SpectrumData[toneBin]
             && filtered.SpectrumData[toneBin - 20] == original.SpectrumData[toneBin - 20],
             "interpolation did not remove tone energy while preserving neighboring data");
+        EffectiveMaskCoalescing(original, mask);
 
         var on = new SsbSignalDetector();
         var off = new SsbSignalDetector();
@@ -121,6 +123,162 @@ internal static class NarrowbandChecks
         TemporalMaskChanges(inside.GetNarrowbandMasks());
     }
 
+    private static void MaskGeometryStability()
+    {
+        const double bin = 10;
+        var release = TimeSpan.FromSeconds(1);
+        SsbNarrowbandMask Mask(double start, double end, DateTime confirmed, double presence = 0.9) =>
+            new((start + end) / 2, end - start, presence, start, end, confirmed);
+        IReadOnlyList<SsbNarrowbandMask> Update(IReadOnlyList<SsbNarrowbandMask> old,
+            IReadOnlyList<SsbNarrowbandMask> detected, DateTime now) =>
+            SsbSignalDetector.StabilizeNarrowbandMasks(old, detected, bin, now, release);
+
+        var initial = Update([], [Mask(1000, 1100, Start)], Start).Single();
+        Check(initial.GeometrySinceUtc == Start, "new mask did not record geometry age");
+        var almostThreeSeconds = Start.AddTicks(TimeSpan.FromSeconds(3).Ticks - 1);
+        var held = Update([initial], [Mask(1020, 1120, almostThreeSeconds, 0.95)],
+            almostThreeSeconds).Single();
+        Check(held.StartHz == initial.StartHz && held.EndHz == initial.EndHz
+            && held.FrequencyHz == initial.FrequencyHz && held.WidthHz == initial.WidthHz
+            && held.GeometrySinceUtc == Start && held.LastConfirmedUtc == almostThreeSeconds
+            && held.Presence == 0.95, "confirmation changed geometry or reset its age before three seconds");
+        var atThreeSeconds = Start.AddSeconds(3);
+        var changed = Update([held], [Mask(1020, 1120, atThreeSeconds, 0.96)],
+            atThreeSeconds).Single();
+        Check(changed.StartHz == 1020 && changed.EndHz == 1120
+            && changed.GeometrySinceUtc == atThreeSeconds && changed.LastConfirmedUtc == atThreeSeconds,
+            "significant geometry change was not applied at three seconds");
+        var later = atThreeSeconds.AddSeconds(3);
+        var oneBin = Update([changed], [Mask(1010, 1130, later, 0.97)], later).Single();
+        Check(oneBin.StartHz == changed.StartHz && oneBin.EndHz == changed.EndHz
+            && oneBin.GeometrySinceUtc == atThreeSeconds && oneBin.Presence == 0.97
+            && oneBin.LastConfirmedUtc == later, "one-bin boundary changes were not ignored after three seconds");
+        var moreThanOne = Update([oneBin], [Mask(1009, 1130, later.AddTicks(1))],
+            later.AddTicks(1)).Single();
+        Check(moreThanOne.StartHz == 1009 && moreThanOne.EndHz == 1130
+            && moreThanOne.GeometrySinceUtc == later.AddTicks(1),
+            "a boundary change greater than one bin was ignored");
+
+        var legacy = initial with { GeometrySinceUtc = null, LastConfirmedUtc = Start.AddSeconds(1) };
+        var legacyConfirmed = Update([legacy], [Mask(1020, 1120, Start.AddSeconds(2))],
+            Start.AddSeconds(2)).Single();
+        Check(legacyConfirmed.StartHz == initial.StartHz
+            && legacyConfirmed.GeometrySinceUtc == legacy.LastConfirmedUtc,
+            "legacy mask did not use its last confirmation as geometry age");
+        var legacyChanged = Update([legacyConfirmed], [Mask(1020, 1120, Start.AddSeconds(4))],
+            Start.AddSeconds(4)).Single();
+        Check(legacyChanged.StartHz == 1020 && legacyChanged.GeometrySinceUtc == Start.AddSeconds(4),
+            "legacy mask age was reset by confirmation");
+
+        Check(Update([held], [], held.LastConfirmedUtc + release).Count == 1
+            && Update([held], [], held.LastConfirmedUtc + release + TimeSpan.FromTicks(1)).Count == 0,
+            "mask release boundary changed");
+        var left = Mask(1000, 1100, Start) with { GeometrySinceUtc = Start };
+        var right = Mask(1120, 1220, Start) with { GeometrySinceUtc = Start };
+        var paired = Update([left, right],
+            [Mask(1090, 1120, Start.AddSeconds(1)), Mask(990, 1000, Start.AddSeconds(1))],
+            Start.AddSeconds(1));
+        Check(paired.Count == 2 && paired[0].StartHz == right.StartHz
+            && paired[1].StartHz == left.StartHz,
+            "one-to-one matching failed to preserve both neighboring masks");
+        var unrelated = Update([left], [Mask(1111, 1200, Start.AddSeconds(1))],
+            Start.AddSeconds(1));
+        Check(unrelated.Count == 2 && unrelated[0].StartHz == 1111 && unrelated[1].StartHz == 1000,
+            "non-neighboring masks were incorrectly matched");
+
+        var detector = RunScene(t => Frame(t, [Center + 5000]));
+        var snapshot = detector.CaptureState();
+        var restored = new SsbSignalDetector();
+        restored.RestoreDiagnosticState(snapshot);
+        Check(snapshot.NarrowbandMasks.Single().GeometrySinceUtc.HasValue
+            && restored.CaptureState().NarrowbandMasks.SequenceEqual(snapshot.NarrowbandMasks),
+            "capture/restore lost mask geometry age");
+        var nextFrame = Frame(21, [Center + 5000]);
+        var nextTime = Start.AddMilliseconds(21 * 250);
+        detector.Process(nextFrame, SsbMode.Usb, 50, nextTime, Enabled);
+        restored.Process(nextFrame, SsbMode.Usb, 50, nextTime, Enabled);
+        Check(detector.GetNarrowbandMasks().SequenceEqual(restored.GetNarrowbandMasks()),
+            "restored detector did not reproduce mask confirmation");
+        detector.RestoreDiagnosticState(snapshot);
+        detector.Process(nextFrame, SsbMode.Usb, 50, nextTime, Enabled);
+        Check(detector.GetNarrowbandMasks().SequenceEqual(restored.GetNarrowbandMasks()),
+            "rollback did not restore mask geometry age");
+
+        var observed = snapshot.NarrowbandMasks.Single();
+        var heldGeometry = observed with
+        {
+            StartHz = observed.StartHz - 4 * nextFrame.BinSpacingHz,
+            GeometrySinceUtc = Start.AddSeconds(2.5)
+        };
+        detector.RestoreDiagnosticState(snapshot with { NarrowbandMasks = [heldGeometry] });
+        detector.Process(nextFrame, SsbMode.Usb, 50, nextTime, Enabled);
+        Check(detector.GetNarrowbandMasks().Single().StartHz == heldGeometry.StartHz,
+            "detector changed mask geometry before three seconds");
+        var heldSnapshot = detector.CaptureState();
+        restored.RestoreDiagnosticState(heldSnapshot);
+        var boundaryTime = Start.AddSeconds(5.5);
+        var boundaryFrame = Frame(22, [Center + 5000]);
+        detector.Process(boundaryFrame, SsbMode.Usb, 50, boundaryTime, Enabled);
+        restored.Process(boundaryFrame, SsbMode.Usb, 50, boundaryTime, Enabled);
+        Check(detector.GetNarrowbandMasks().Single().StartHz != heldGeometry.StartHz
+            && detector.GetNarrowbandMasks().Single().GeometrySinceUtc == boundaryTime
+            && detector.GetNarrowbandMasks().SequenceEqual(restored.GetNarrowbandMasks()),
+            "detector did not apply and restore a significant change at three seconds");
+
+        foreach (var reset in new[] { "frequency", "geometry", "discontinuity" })
+        {
+            detector.RestoreDiagnosticState(snapshot);
+            var center = reset == "frequency" ? Center + 1000 : Center;
+            ushort fft = reset == "geometry" ? (ushort)1024 : (ushort)2048;
+            var resetFrame = Frame(21, [center + 5000], center: center, fft: fft);
+            if (reset == "discontinuity")
+                resetFrame = resetFrame with { Flags = 2 };
+            var resetTime = Start.AddMilliseconds(5020);
+            detector.Process(resetFrame, SsbMode.Usb, 50, resetTime, Enabled);
+            Check(detector.GetNarrowbandMasks().Count == 0,
+                $"{reset}: mask was not reset immediately");
+            for (var i = 1; i <= 14; i++)
+                detector.Process(Frame(21 + i, [center + 5000], center: center, fft: fft),
+                    SsbMode.Usb, 50, resetTime.AddMilliseconds(i * 250), Enabled);
+            Check(detector.GetNarrowbandMasks().Count == 1
+                && detector.GetNarrowbandMasks()[0].GeometrySinceUtc > resetTime,
+                $"{reset}: reacquired mask retained its old geometry age");
+        }
+    }
+
+    private static void EffectiveMaskCoalescing(FtxSpectrumFrame frame, SsbNarrowbandMask mask)
+    {
+        var method = typeof(SsbDetectionWorker).GetMethod("EffectiveMasks",
+            BindingFlags.Static | BindingFlags.NonPublic)!;
+        IReadOnlyList<SsbNarrowbandMask> Normalize(IReadOnlyList<SsbNarrowbandMask> masks) =>
+            (IReadOnlyList<SsbNarrowbandMask>)method.Invoke(null,
+                new object[] { masks, frame.FirstBinCenterHz, frame.BinSpacingHz, frame.SpectrumData.Length })!;
+        var initial = Normalize(new[] { mask });
+        for (var iteration = 0; iteration < 20; iteration++)
+        {
+            var changed = new[] { mask with
+            {
+                StartHz = mask.StartHz - iteration * 0.1,
+                EndHz = mask.EndHz + iteration * 0.1
+            } };
+            var effective = Normalize(changed);
+            Check(effective.Select(item => (item.StartHz, item.EndHz))
+                    .SequenceEqual(initial.Select(item => (item.StartHz, item.EndHz))),
+                "sub-bin mask jitter caused unnecessary reanalysis");
+            Check(SsbSignalDetector.ApplyNarrowbandMask(frame, changed).SpectrumData.SequenceEqual(
+                    SsbSignalDetector.ApplyNarrowbandMask(frame, effective).SpectrumData),
+                "coalesced mask changed filtered spectrum data");
+        }
+        var shifted = Normalize(new[] { mask with
+        {
+            StartHz = mask.StartHz + frame.BinSpacingHz,
+            EndHz = mask.EndHz + frame.BinSpacingHz
+        } });
+        Check(!shifted.Select(item => (item.StartHz, item.EndHz))
+                .SequenceEqual(initial.Select(item => (item.StartHz, item.EndHz))),
+            "a mask moving to different bins was incorrectly coalesced");
+    }
+
     private static void TemporalMaskChanges(IReadOnlyList<SsbNarrowbandMask> masks)
     {
         foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
@@ -161,14 +319,24 @@ internal static class NarrowbandChecks
             Check(before.Count > 0, $"{combination}: pre-mask observations did not create a detection");
             Check(analyzer.UpdateNarrowbandMasks(appliedMasks), $"{combination}: mask change was not detected");
             var restored = analyzer.CaptureState();
+            var reanalyzedBefore = analyzer.GetDiagnosticsSnapshot().ReanalyzedWindows;
             analyzer.ProcessReadyWindows();
             restored.ProcessReadyWindows();
+            var reanalyzedAfter = analyzer.GetDiagnosticsSnapshot().ReanalyzedWindows;
+            Check(reanalyzedAfter > reanalyzedBefore
+                && reanalyzedAfter == restored.GetDiagnosticsSnapshot().ReanalyzedWindows,
+                $"{combination}: mask change did not count reanalyzed windows consistently");
             var after = analyzer.GetDetections();
             Check(after.SequenceEqual(restored.GetDetections()), "restored mask change produced different temporal results");
             Check((after.Count > 0) == withSpeech,
                 $"{combination}: {(withSpeech ? "SSB containing a masked tone was lost" : "old tone observations survived the mask")}");
             var refreshed = appliedMasks.Select(mask => mask with { LastConfirmedUtc = mask.LastConfirmedUtc.AddSeconds(1) }).ToArray();
             Check(!analyzer.UpdateNarrowbandMasks(refreshed), "mask metadata triggered unnecessary reanalysis");
+            analyzer.ProcessReadyWindows();
+            Check(analyzer.GetDiagnosticsSnapshot().ReanalyzedWindows == reanalyzedAfter,
+                "mask metadata unnecessarily increased the reanalysis counter");
+            if (withSpeech && mode == SsbMode.Usb && combination == SsbDetectionCombination.And)
+                RepeatedTemporalMaskReanalysis(analyzer, appliedMasks);
 
             var prior = new SsbDetection(Center, mode, 0.8, 12, 2600, Start, Start.AddSeconds(1))
             {
@@ -205,6 +373,30 @@ internal static class NarrowbandChecks
                 Check(replay.Detections.Any(detection => Math.Abs(detection.FrequencyHz - Center) < 500),
                     $"{mode} {combination}: SSB containing a masked tone disappeared in replay");
             }
+        }
+    }
+
+    private static void RepeatedTemporalMaskReanalysis(
+        SsbTemporalAnalyzer analyzer, IReadOnlyList<SsbNarrowbandMask> initialMasks)
+    {
+        var field = typeof(SsbTemporalAnalyzer).GetField("_narrowbandMasks",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var previousCount = analyzer.GetDiagnosticsSnapshot().ReanalyzedWindows;
+        for (var iteration = 1; iteration <= 8; iteration++)
+        {
+            var masks = initialMasks.Select(mask => mask with
+            {
+                StartHz = mask.StartHz - iteration * 0.1,
+                EndHz = mask.EndHz + iteration * 0.1
+            }).ToArray();
+            Check(analyzer.UpdateNarrowbandMasks(masks), "changed mask bounds were not detected");
+            analyzer.ProcessReadyWindows();
+            var count = analyzer.GetDiagnosticsSnapshot().ReanalyzedWindows;
+            var active = (IReadOnlyList<SsbNarrowbandMask>)field.GetValue(analyzer)!;
+            Check(count > previousCount, "repeated mask updates stopped reanalyzing windows");
+            Check(active.SequenceEqual(masks), "active mask disappeared during reanalysis");
+            Check(analyzer.GetDetections().Count > 0, "reanalysis lost speech around the persistent mask");
+            previousCount = count;
         }
     }
 

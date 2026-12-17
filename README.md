@@ -621,6 +621,10 @@ The history window extends to 3.25 seconds to tolerate irregular analysis timing
 confirmation requires at least 10 samples spanning at least 2.75 seconds.
 Masks reset on tuning or FFT geometry changes. This does not reject entire
 broadband continuous emissions.
+New masks retain their geometry for at least three seconds while confirmations
+extend their existing hold time. Boundary changes of at most one FFT bin are
+ignored. The temporal worker receives coalesced mask snapshots at most once
+every three seconds; an in-flight analysis completes on its existing snapshot.
 The filter requires FFT spacing no greater than 50 Hz; coarser data
 is left unchanged. Frequency, estimated width, presence and mask limits are
 shown in settings and diagnostic records. Width is limited by FFT resolution;
@@ -629,7 +633,7 @@ misidentified, and interpolation cannot reconstruct hidden speech. Raw FFT,
 waterfall, audio, FPGA output and recorded frames remain unchanged.
 
 **Constant-energy emission rejection (experimental)** is a separate, disabled-by-default
-option for basic detections; it does not filter additional time-frequency detections.
+option for both basic and additional time-frequency detections.
 The default min-max method preserves the existing behavior: at least 15 samples
 spanning 4 seconds are required, and energy spread across the detection band must
 be below 2 dB in the last 5 seconds. Settings also offer a P10–P90 percentile
@@ -691,13 +695,12 @@ an evidence-affecting settings change. The export retains up to 256 recent rejec
 non-maxima frequencies from the latest analyzed window, not a complete history. Accumulation is bounded to 256
 qualified observations per window and 2048 active groups; when full, only
 unconfirmed groups can be displaced by higher-shape-confidence observations.
-One worker owns both detectors and computes outside the short lock used to
-publish snapshots and receive frames. Base detection uses the latest frame; temporal analysis uses a separate
-bounded queue of 128 frames, dropping the oldest on overload. The input buffers
-are copied and arrival timestamps retained. If settings change during a batch,
-its result is discarded and both detector states are restored before applying
-the new configuration. Diagnostics report queue depth,
-overload drops, discarded stale results, processing and queue-wait times.
+Base detection and temporal analysis run on independent workers. Base detection
+uses the latest frame; temporal analysis uses a separate bounded queue of 128
+frames, dropping the oldest on overload. Input buffers are copied and arrival
+timestamps retained. Diagnostics and session recordings report queue depths,
+overload drops, processing and queue-wait times for each worker, discarded stale
+results, and the number of windows reanalyzed after mask changes.
 Native resolution can still overload the worker; test 100 Hz first.
 Temporal metric layers show short strokes at grouped candidate frequencies;
 they do not interpolate across unobserved frequencies. Duplicate frequencies

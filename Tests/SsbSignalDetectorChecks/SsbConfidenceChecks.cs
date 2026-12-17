@@ -11,6 +11,33 @@ internal static class SsbConfidenceChecks
         InactivityUsesSignalActivity();
         TemporalMatchingUsesNearestCarrierAndTolerance();
         MissingTemporalEvidenceIsNormalized();
+        CloneKeepsIndependentHistory();
+    }
+
+    private static void CloneKeepsIndependentHistory()
+    {
+        var estimator = new SsbConfidenceEstimator();
+        var reference = new SsbConfidenceEstimator();
+        for (var second = 0; second < 15; second++)
+        {
+            var now = Start.AddSeconds(second);
+            estimator.Update([Detection(now, second)], null, now);
+            reference.Update([Detection(now, second)], null, now);
+        }
+
+        var clone = estimator.Clone();
+        for (var second = 15; second < 20; second++)
+        {
+            var now = Start.AddSeconds(second);
+            estimator.Update([Detection(now, second) with { MatchScore = 0.1 }], null, now);
+        }
+        var at = Start.AddSeconds(20);
+        var cloned = clone.Update([Detection(at, 20)], null, at)[0];
+        var expected = reference.Update([Detection(at, 20)], null, at)[0];
+        Require(cloned.DetectionConfidencePercent == expected.DetectionConfidencePercent
+            && cloned.ConfidenceDiagnostics!.Repeatability == expected.ConfidenceDiagnostics!.Repeatability
+            && cloned.ConfidenceDiagnostics.FrequencyStability == expected.ConfidenceDiagnostics.FrequencyStability,
+            "Cloned confidence state did not preserve an independent tracking history.");
     }
 
     private static void InactivityUsesSignalActivity()

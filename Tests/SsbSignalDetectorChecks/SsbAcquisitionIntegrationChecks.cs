@@ -169,6 +169,7 @@ internal static class SsbAcquisitionIntegrationChecks
             Require(fastLines.Length == fastFinal.WrittenAnalyses
                 && smallLines.Length == smallFinal.WrittenAnalyses,
                 "The analysis journal line count does not equal the written-analysis count.");
+            VerifyWorkerStatistics(fastLines, analyses);
             Require(ValidateFrameReferences(fastDirectory, fastLines)
                 && ValidateFrameReferences(smallDirectory, smallLines),
                 "The session did not explicitly preserve and link pre-session temporal history.");
@@ -233,6 +234,43 @@ internal static class SsbAcquisitionIntegrationChecks
         while (reader.ReadLine() is { } line)
             lines.Add(line);
         return lines.ToArray();
+    }
+
+    private static void VerifyWorkerStatistics(
+        IEnumerable<string> lines, IEnumerable<SsbDetectionAnalysisSnapshot> snapshots)
+    {
+        var byId = snapshots.ToDictionary(item => item.AnalysisId);
+        var observedBothWorkers = false;
+        foreach (var line in lines)
+        {
+            using var document = JsonDocument.Parse(line);
+            var record = document.RootElement;
+            var id = long.Parse(record.GetProperty("analysisId").GetString()!["analysis-".Length..]);
+            var statistics = byId[id].TemporalStatistics;
+            Require(record.GetProperty("reanalyzedWindows").GetInt64() == statistics.ReanalyzedWindows
+                && record.GetProperty("baseQueueLength").GetInt32() == statistics.BaseQueueLength
+                && record.GetProperty("maximumBaseQueueLength").GetInt32() == statistics.MaximumBaseQueueLength
+                && record.GetProperty("baseOverloadFrames").GetInt64() == statistics.BaseOverloadFrames
+                && record.GetProperty("publicationOverloadResults").GetInt64() == statistics.PublicationOverloadResults
+                && record.GetProperty("temporalQueueLength").GetInt32() == statistics.TemporalQueueLength
+                && record.GetProperty("maximumTemporalQueueLength").GetInt32() == statistics.MaximumTemporalQueueLength
+                && record.GetProperty("temporalOverloadFrames").GetInt64() == statistics.TemporalOverloadFrames
+                && record.GetProperty("staleResults").GetInt64() == statistics.StaleResults
+                && record.GetProperty("averageBaseAnalysisMilliseconds").GetDouble() == statistics.AverageBaseAnalysisMilliseconds
+                && record.GetProperty("maximumBaseAnalysisMilliseconds").GetDouble() == statistics.MaximumBaseAnalysisMilliseconds
+                && record.GetProperty("averageTemporalAnalysisMilliseconds").GetDouble() == statistics.AverageAnalysisMilliseconds
+                && record.GetProperty("maximumTemporalAnalysisMilliseconds").GetDouble() == statistics.MaximumAnalysisMilliseconds
+                && record.GetProperty("averageBaseFrameWaitMilliseconds").GetDouble() == statistics.AverageBaseFrameWaitMilliseconds
+                && record.GetProperty("maximumBaseFrameWaitMilliseconds").GetDouble() == statistics.MaximumBaseFrameWaitMilliseconds
+                && record.GetProperty("averageTemporalFrameWaitMilliseconds").GetDouble() == statistics.AverageTemporalFrameWaitMilliseconds
+                && record.GetProperty("maximumTemporalFrameWaitMilliseconds").GetDouble() == statistics.MaximumTemporalFrameWaitMilliseconds,
+                "The saved worker statistics differ from the published analysis snapshot.");
+            observedBothWorkers |= statistics.MaximumBaseQueueLength > 0
+                && statistics.MaximumTemporalQueueLength > 0
+                && statistics.MaximumBaseFrameWaitMilliseconds > 0
+                && statistics.MaximumTemporalFrameWaitMilliseconds > 0;
+        }
+        Require(observedBothWorkers, "The session did not record measured queue statistics from both workers.");
     }
 
     private static void VerifyFrameIdentityTracking()

@@ -161,7 +161,10 @@ internal sealed record SsbDetectorOptions(
 
 internal sealed record SsbNarrowbandMask(
     double FrequencyHz, double WidthHz, double Presence, double StartHz, double EndHz,
-    DateTime LastConfirmedUtc);
+    DateTime LastConfirmedUtc)
+{
+    public DateTime? GeometrySinceUtc { get; init; }
+}
 
 internal enum SsbDirectionalMovement { Inward, Outward }
 
@@ -273,6 +276,7 @@ internal sealed class SsbSignalDetector
         internal const double MinimumBinsPerMaximumWidth = 3;
         internal const int MinimumFrames = 10;
         internal const double ReleaseSeconds = 1;
+        internal static readonly TimeSpan GeometryHold = TimeSpan.FromSeconds(3);
     }
 
     private sealed record Sample(DateTime Time, byte[] Data, bool[]? Valid, ulong Center, uint Rate, ushort Fft, int Bins);
@@ -2445,13 +2449,94 @@ internal sealed class SsbSignalDetector
             detected.Add(new SsbNarrowbandMask(firstCenter + (start + end) * spacing / 2,
                 width, best / (double)sampleCount,
                 firstCenter + start * spacing - spacing / 2,
-                firstCenter + end * spacing + spacing / 2, now));
+                firstCenter + end * spacing + spacing / 2, now) { GeometrySinceUtc = now });
         }
-        foreach (var previous in _narrowbandMasks)
-            if (now - previous.LastConfirmedUtc <= TimeSpan.FromSeconds(options.ContinuousNarrowbandReleaseSeconds)
-                && !detected.Any(current => current.StartHz <= previous.EndHz && current.EndHz >= previous.StartHz))
-                detected.Add(previous);
-        _narrowbandMasks = detected.ToArray();
+        _narrowbandMasks = StabilizeNarrowbandMasks(_narrowbandMasks, detected, spacing, now,
+            TimeSpan.FromSeconds(options.ContinuousNarrowbandReleaseSeconds));
+    }
+
+    internal static IReadOnlyList<SsbNarrowbandMask> StabilizeNarrowbandMasks(
+        IReadOnlyList<SsbNarrowbandMask> previous, IReadOnlyList<SsbNarrowbandMask> detected,
+        double spacing, DateTime now, TimeSpan release)
+    {
+        var choices = detected.Select(current => previous.Select((old, index) => new
+            {
+                Index = index,
+                Gap = Math.Max(0, Math.Max(old.StartHz - current.EndHz, current.StartHz - old.EndHz)),
+                Distance = Math.Abs(old.FrequencyHz - current.FrequencyHz),
+                Epsilon = Math.Max(Math.Abs(old.FrequencyHz), Math.Abs(current.FrequencyHz))
+                    * 4.440892098500626e-16 + spacing * 1e-12
+            })
+            .Where(item => item.Gap <= spacing + item.Epsilon)
+            .OrderBy(item => item.Gap).ThenBy(item => item.Distance).ThenBy(item => item.Index)
+            .Select(item => item.Index).ToArray()).ToArray();
+        var matchedPrevious = Enumerable.Repeat(-1, previous.Count).ToArray();
+        var matchedDetected = Enumerable.Repeat(-1, detected.Count).ToArray();
+
+        // First preserve the nearest matches; augment only when needed to match another detection.
+        foreach (var pair in choices.SelectMany((indices, current) => indices.Select(old => new
+            {
+                Current = current,
+                Old = old,
+                Gap = Math.Max(0, Math.Max(previous[old].StartHz - detected[current].EndHz,
+                    detected[current].StartHz - previous[old].EndHz)),
+                Distance = Math.Abs(previous[old].FrequencyHz - detected[current].FrequencyHz)
+            })).OrderBy(item => item.Gap).ThenBy(item => item.Distance)
+            .ThenBy(item => item.Current).ThenBy(item => item.Old))
+        {
+            if (matchedDetected[pair.Current] >= 0 || matchedPrevious[pair.Old] >= 0)
+                continue;
+            matchedDetected[pair.Current] = pair.Old;
+            matchedPrevious[pair.Old] = pair.Current;
+        }
+        for (var current = 0; current < detected.Count; current++)
+            if (matchedDetected[current] < 0)
+                Match(current, new bool[previous.Count]);
+
+        var result = new List<SsbNarrowbandMask>(detected.Count + previous.Count);
+        for (var current = 0; current < detected.Count; current++)
+        {
+            var candidate = detected[current];
+            var oldIndex = matchedDetected[current];
+            if (oldIndex < 0)
+            {
+                result.Add(candidate with { GeometrySinceUtc = now });
+                continue;
+            }
+            var old = previous[oldIndex];
+            var since = old.GeometrySinceUtc ?? old.LastConfirmedUtc;
+            var epsilon = Math.Max(Math.Abs(old.FrequencyHz), Math.Abs(candidate.FrequencyHz))
+                * 4.440892098500626e-16 + spacing * 1e-12;
+            var smallChange = Math.Abs(candidate.StartHz - old.StartHz) <= spacing + epsilon
+                && Math.Abs(candidate.EndHz - old.EndHz) <= spacing + epsilon;
+            result.Add(now - since < NarrowbandSettings.GeometryHold || smallChange
+                ? old with { Presence = candidate.Presence, LastConfirmedUtc = candidate.LastConfirmedUtc,
+                    GeometrySinceUtc = since }
+                : candidate with { GeometrySinceUtc = now });
+        }
+        for (var old = 0; old < previous.Count; old++)
+            if (matchedPrevious[old] < 0 && now - previous[old].LastConfirmedUtc <= release
+                && !detected.Any(current => current.StartHz <= previous[old].EndHz
+                    && current.EndHz >= previous[old].StartHz))
+                result.Add(previous[old]);
+        return result.ToArray();
+
+        bool Match(int current, bool[] visited)
+        {
+            foreach (var old in choices[current])
+            {
+                if (visited[old])
+                    continue;
+                visited[old] = true;
+                var other = matchedPrevious[old];
+                if (other >= 0 && !Match(other, visited))
+                    continue;
+                matchedPrevious[old] = current;
+                matchedDetected[current] = old;
+                return true;
+            }
+            return false;
+        }
     }
 
     internal static FtxSpectrumFrame ApplyNarrowbandMask(

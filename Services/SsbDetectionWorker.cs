@@ -31,8 +31,9 @@ internal sealed class SsbDetectionWorker : IDisposable
     private readonly SsbFrameIdentityTracker _identityTracker = new();
     private readonly SsbSignalDetector _detector = new();
     private readonly SsbTemporalAnalyzer _temporalAnalyzer = new();
-    private readonly SsbConfidenceEstimator _confidenceEstimator = new();
+    private SsbConfidenceEstimator _confidenceEstimator = new();
     private const int TemporalQueueCapacity = 128;
+    private const int PublicationQueueCapacity = 128;
     private readonly Queue<(FtxSpectrumFrame Frame, DateTime ReceivedUtc, SsbFrameIdentity Identity)> _temporalQueue = new();
     private FtxSpectrumFrame? _pending;
     private SsbFrameIdentity? _pendingIdentity;
@@ -73,14 +74,58 @@ internal sealed class SsbDetectionWorker : IDisposable
     private long _baseAnalysisSequence;
     private long _temporalAnalysisSequence;
     private long _baseProcessCalls;
-    private long _frameWaitTicks;
-    private long _maximumFrameWaitTicks;
-    private long _framesProcessed;
     private DateTime? _firstProcessedUtc;
     private DateTime? _lastProcessedUtc;
     private IReadOnlyList<SsbCandidateDiagnostics> _lastPublishedBaseCandidates = Array.Empty<SsbCandidateDiagnostics>();
     private SsbTemporalDiagnosticsSnapshot? _lastPublishedTemporalDiagnostics;
     private long _lastPublishedDiagnosticSettingsRevision = -1;
+    private bool _temporalRunning;
+    private long _temporalAppliedSettingsRevision = -1;
+    private long _maskRevision;
+    private long _temporalAppliedMaskRevision = -1;
+    private IReadOnlyList<SsbNarrowbandMask>? _pendingAnalysisMasks;
+    private DateTime _lastMaskBatchUtc;
+    private BaseResult? _baseResult;
+    private TemporalResult? _temporalResult;
+    private TemporalResult? _previousTemporalResult;
+    private long _baseOverloadFrames;
+    private int _maximumBaseQueueLength;
+    private long _baseWaitTicks;
+    private long _maximumBaseWaitTicks;
+    private long _baseFramesProcessed;
+    private long _temporalWaitTicks;
+    private long _maximumTemporalWaitTicks;
+    private long _temporalFramesProcessed;
+    private int _unpublishedTemporalWindows;
+    private long _pendingWindowsGeneration = -1;
+    private long _pendingWindowsTemporalGeneration = -1;
+    private long _pendingWindowsRevision = -1;
+    private readonly Queue<(SsbDetectionAnalysisSnapshot Snapshot, long Generation, long TemporalGeneration)>
+        _notifications = new();
+    private bool _notifying;
+    private readonly Queue<PublicationRequest> _publications = new();
+    private bool _publishing;
+    private long _publishedGeneration = -1;
+    private long _publicationOverloadResults;
+    private long _reportedPublicationOverloads;
+
+    private sealed record BaseResult(
+        long Generation, long TemporalGeneration, long SettingsRevision,
+        IReadOnlyList<SsbDetection> Detections, IReadOnlyList<SsbNarrowbandMask> Masks,
+        IReadOnlyList<SsbNarrowbandMask> AnalysisMasks,
+        Func<double, double, bool>? StationaryFilter, SsbDiagnosticProfile? Profile,
+        long MaskRevision, DateTime ReceivedUtc);
+
+    private sealed record TemporalResult(
+        long Generation, long TemporalGeneration, long SettingsRevision, long MaskRevision,
+        IReadOnlyList<SsbDetection> Detections, IReadOnlyList<SsbDetection> MatchingDetections,
+        SsbTemporalDiagnosticsSnapshot Statistics);
+
+    private sealed record PublicationRequest(
+        BaseResult Base, TemporalResult? Temporal, TemporalResult? PreviousTemporal,
+        SsbDetectorOptions Options, SsbMode Mode, int Sensitivity, bool Diagnostics,
+        SsbTemporalDiagnosticsSnapshot Statistics, bool Analyzed, SsbFrameIdentity? Identity,
+        int Windows, DateTime Now);
 
     internal event Action<SsbDetectionAnalysisSnapshot>? AnalysisCompleted;
 
@@ -252,9 +297,12 @@ internal sealed class SsbDetectionWorker : IDisposable
                 _temporalQueue.Enqueue((owned, receivedUtc, identity));
                 _maximumTemporalQueueLength = Math.Max(_maximumTemporalQueueLength, _temporalQueue.Count);
             }
+            if (_pending is not null)
+                _baseOverloadFrames++;
             _pending = owned;
             _pendingIdentity = identity;
             _pendingReceivedUtc = receivedUtc;
+            _maximumBaseQueueLength = 1;
             StartWorker();
         }
     }
@@ -271,13 +319,7 @@ internal sealed class SsbDetectionWorker : IDisposable
     internal SsbTemporalDiagnosticsSnapshot? GetTemporalStatistics()
     {
         lock (_gate)
-            return _temporalStatistics is { } stats ? stats with
-            {
-                TemporalQueueLength = _temporalQueue.Count,
-                MaximumTemporalQueueLength = _maximumTemporalQueueLength,
-                TemporalOverloadFrames = _temporalOverloadFrames,
-                StaleResults = _staleResults
-            } : null;
+            return _temporalStatistics is { } stats ? AddWorkerStatistics(stats) : null;
     }
 
     public IReadOnlyList<SsbDetection> GetSnapshot()
@@ -369,10 +411,20 @@ internal sealed class SsbDetectionWorker : IDisposable
 
     private void StartWorker()
     {
-        if (_running || _disposed || _faulted || !_enabled || _transmitting || _mode is null)
+        if (_disposed || _faulted || !_enabled || _transmitting || _mode is null)
             return;
-        _running = true;
-        _ = Task.Run(ProcessPending);
+        if (!_running && (_pending is not null || _appliedSettingsRevision != _settingsRevision))
+        {
+            _running = true;
+            _ = Task.Run(ProcessPending);
+        }
+        if (!_temporalRunning && (_temporalQueue.Count > 0
+            || _temporalAppliedSettingsRevision != _settingsRevision
+            || _temporalAppliedMaskRevision != _maskRevision || _pendingAnalysisMasks is not null))
+        {
+            _temporalRunning = true;
+            _ = Task.Run(ProcessTemporalPending);
+        }
     }
 
     private void ProcessPending()
@@ -380,294 +432,538 @@ internal sealed class SsbDetectionWorker : IDisposable
         while (true)
         {
             FtxSpectrumFrame? frame;
-            SsbFrameIdentity? frameIdentity;
+            SsbFrameIdentity? identity;
             DateTime receivedUtc;
-            (FtxSpectrumFrame Frame, DateTime ReceivedUtc, SsbFrameIdentity Identity)[] temporalFrames;
             SsbMode mode;
             int sensitivity;
-            long generation;
-            long temporalGeneration;
-            long settingsRevision;
+            long generation, temporalGeneration, revision;
             SsbDetectorOptions options;
             bool diagnostics;
-            int timeout;
             lock (_gate)
             {
-                if (_disposed || !_enabled || _transmitting || _mode is not { } currentMode
-                    || (_pending is null && _temporalQueue.Count == 0 && _appliedSettingsRevision == _settingsRevision))
+                if (_disposed || _faulted || !_enabled || _transmitting || _mode is not { } currentMode
+                    || (_pending is null && _appliedSettingsRevision == _settingsRevision))
                 {
                     _running = false;
                     return;
                 }
                 frame = _pending;
-                frameIdentity = _pendingIdentity;
-                receivedUtc = _pendingReceivedUtc;
+                identity = _pendingIdentity;
+                receivedUtc = frame is null ? DateTime.UtcNow : _pendingReceivedUtc;
                 _pending = null;
                 _pendingIdentity = null;
-                temporalFrames = _temporalQueue.ToArray();
-                _temporalQueue.Clear();
                 mode = currentMode;
                 sensitivity = _sensitivity;
                 generation = _generation;
                 temporalGeneration = _temporalGeneration;
-                settingsRevision = _settingsRevision;
+                revision = _settingsRevision;
                 options = _options;
                 diagnostics = _diagnostics;
-                timeout = _timeoutMilliseconds;
             }
-            try
-            {
-                ProcessBatch(frame, frameIdentity, receivedUtc, temporalFrames, mode, sensitivity, generation,
-                    temporalGeneration, settingsRevision, options, diagnostics, timeout);
-            }
-            catch (Exception exception)
-            {
-                Trace.TraceError($"SSB detection stopped: {exception}");
-                lock (_gate)
-                {
-                    if (!_transmitting && generation == _generation && settingsRevision == _settingsRevision)
-                    {
-                        _faulted = true;
-                        _snapshot = [];
-                        _profile = null;
-                        _pending = null;
-                        _temporalQueue.Clear();
-                        _appliedSettingsRevision = settingsRevision;
-                    }
-                }
-            }
+            ProcessBase(frame, identity, receivedUtc, mode, sensitivity, generation,
+                temporalGeneration, revision, options, diagnostics);
         }
     }
 
     private void ProcessFrame(FtxSpectrumFrame frame, SsbMode mode, int sensitivity, long generation,
         long settingsRevision, SsbDetectorOptions options, bool diagnostics)
     {
-        lock (_gate)
-            if (_disposed || _transmitting || generation != _generation || settingsRevision != _settingsRevision)
-                return;
-        ProcessBatch(frame, _identityTracker.Observe(frame), DateTime.UtcNow, [], mode, sensitivity, generation, _temporalGeneration,
-            settingsRevision, options, diagnostics, _timeoutMilliseconds);
-    }
-
-    private void ProcessBatch(FtxSpectrumFrame? frame, SsbFrameIdentity? frameIdentity, DateTime receivedUtc,
-        (FtxSpectrumFrame Frame, DateTime ReceivedUtc, SsbFrameIdentity Identity)[] temporalFrames, SsbMode mode,
-        int sensitivity, long generation, long temporalGeneration, long settingsRevision,
-        SsbDetectorOptions options, bool diagnostics, int timeout)
-    {
+        long temporalGeneration;
         lock (_gate)
         {
-            if (_disposed || !_enabled || _transmitting || generation != _generation
-                || settingsRevision != _settingsRevision || temporalGeneration != _temporalGeneration)
-            {
-                _staleResults++;
+            if (!IsCurrent(generation, _temporalGeneration, settingsRevision))
                 return;
-            }
+            temporalGeneration = _temporalGeneration;
         }
+        ProcessBase(frame, _identityTracker.Observe(frame), DateTime.UtcNow, mode, sensitivity,
+            generation, temporalGeneration, settingsRevision, options, diagnostics);
+    }
+
+    private void ProcessBase(FtxSpectrumFrame? frame, SsbFrameIdentity? identity, DateTime receivedUtc,
+        SsbMode mode, int sensitivity, long generation, long temporalGeneration, long revision,
+        SsbDetectorOptions options, bool diagnostics)
+    {
         if (_workerGeneration != generation)
         {
             _detector.Reset();
-            _combinedTracks = Array.Empty<SsbDetection>();
             _workerGeneration = generation;
         }
-        var temporalBefore = _temporalAnalyzer.CaptureState();
-        var previousTemporalGeneration = _workerTemporalGeneration;
         var before = _detector.CaptureState();
-        var completed = false;
         try
         {
-            ProcessBatchCore(frame, frameIdentity, receivedUtc, temporalFrames, mode, sensitivity, generation,
-                temporalGeneration, settingsRevision, options, diagnostics, timeout,
-                before, temporalBefore, previousTemporalGeneration);
-            completed = true;
-        }
-        finally
-        {
-            if (!completed)
+            _detector.ConfigureOutput(options, DateTime.UtcNow);
+            var analyzed = false;
+            long elapsed = 0;
+            long wait = 0;
+            if (frame is not null)
             {
+                wait = Math.Max(0, (DateTime.UtcNow - receivedUtc).Ticks);
+                var started = Stopwatch.GetTimestamp();
+                analyzed = _detector.Process(frame.Value, mode, sensitivity, receivedUtc, options, diagnostics);
+                elapsed = Stopwatch.GetTimestamp() - started;
+            }
+            var detections = FilterDetections(_detector.GetSnapshot(), options);
+            var masks = Array.AsReadOnly(_detector.GetNarrowbandMasks().ToArray());
+            var analysisMasksForFrame = frame is { } spectrum
+                ? EffectiveMasks(masks, spectrum.FirstBinCenterHz, spectrum.BinSpacingHz, spectrum.SpectrumData.Length)
+                : null;
+            var filter = _detector.CreateStationaryEmissionFilter(options);
+            var profile = diagnostics ? _detector.GetProfile() : null;
+            if (profile?.Snapshot is { } source && source.Options != options)
+                profile = null;
+            bool stale;
+            lock (_gate)
+            {
+                stale = !IsCurrent(generation, temporalGeneration, revision);
+                if (stale)
+                {
+                    _staleResults++;
+                }
+                else
+                {
+                    if (frame is not null)
+                    {
+                        _baseWaitTicks += wait;
+                        _maximumBaseWaitTicks = Math.Max(_maximumBaseWaitTicks, wait);
+                        _baseFramesProcessed++;
+                        _baseAnalysisTicks += elapsed;
+                        _maximumBaseAnalysisTicks = Math.Max(_maximumBaseAnalysisTicks, elapsed);
+                        _baseProcessCalls++;
+                        if (analyzed) _baseAnalyses++;
+                        _firstProcessedUtc ??= receivedUtc;
+                        _lastProcessedUtc = receivedUtc;
+                    }
+                    if (_baseResult is not null && _baseResult.Generation != generation)
+                    {
+                        _temporalResult = null;
+                        _previousTemporalResult = null;
+                    }
+                    var currentMasks = analysisMasksForFrame ?? _baseResult?.AnalysisMasks ?? masks;
+                    var changed = _baseResult is null || _baseResult.Generation != generation
+                        || _baseResult.TemporalGeneration != temporalGeneration
+                        || _baseResult.SettingsRevision != revision;
+                    var analysisMasks = changed ? currentMasks : _baseResult!.AnalysisMasks;
+                    var detectionsChanged = _baseResult is null
+                        || !_baseResult.Detections.SequenceEqual(detections);
+                    if (changed)
+                    {
+                        _maskRevision++;
+                        _pendingAnalysisMasks = null;
+                        _lastMaskBatchUtc = receivedUtc;
+                    }
+                    else if (frame is not null && (_pendingAnalysisMasks is not null
+                        || receivedUtc - _lastMaskBatchUtc >= TimeSpan.FromSeconds(3)))
+                    {
+                        _pendingAnalysisMasks = MaskBoundsEqual(analysisMasks, currentMasks) ? null : currentMasks;
+                    }
+                    _baseResult = new BaseResult(generation, temporalGeneration, revision, detections,
+                        masks, analysisMasks, filter, profile, _maskRevision, receivedUtc);
+                    _appliedSettingsRevision = revision;
+                    if (analyzed || changed || detectionsChanged || frame is null)
+                        Publish(analyzed, identity, 0, receivedUtc);
+                    StartWorker();
+                }
+            }
+            if (stale)
                 _detector.RestoreDiagnosticState(before);
-                _temporalAnalyzer.RestoreState(temporalBefore);
-                _workerTemporalGeneration = previousTemporalGeneration;
+        }
+        catch (Exception exception)
+        {
+            _detector.RestoreDiagnosticState(before);
+            FailWorker(exception, generation, temporalGeneration, revision);
+        }
+    }
+
+    private void ProcessTemporalPending()
+    {
+        while (true)
+        {
+            (FtxSpectrumFrame Frame, DateTime ReceivedUtc, SsbFrameIdentity Identity)? item;
+            BaseResult baseResult;
+            SsbMode mode;
+            int sensitivity, timeout;
+            long generation, temporalGeneration, revision;
+            SsbDetectorOptions options;
+            bool stale;
+            lock (_gate)
+            {
+                if (_disposed || _faulted || !_enabled || _transmitting || _mode is not { } currentMode
+                    || (_temporalQueue.Count == 0 && _temporalAppliedSettingsRevision == _settingsRevision
+                        && _temporalAppliedMaskRevision == _maskRevision && _pendingAnalysisMasks is null))
+                {
+                    _temporalRunning = false;
+                    return;
+                }
+                if (_baseResult is not { } currentBase || currentBase.Generation != _generation
+                    || currentBase.TemporalGeneration != _temporalGeneration
+                    || currentBase.SettingsRevision != _settingsRevision)
+                {
+                    _temporalRunning = false;
+                    return;
+                }
+                if (_pendingAnalysisMasks is { } pendingMasks)
+                {
+                    _maskRevision++;
+                    _lastMaskBatchUtc = currentBase.ReceivedUtc;
+                    currentBase = currentBase with { AnalysisMasks = pendingMasks, MaskRevision = _maskRevision };
+                    _baseResult = currentBase;
+                    _pendingAnalysisMasks = null;
+                }
+                item = _temporalQueue.Count > 0 ? _temporalQueue.Dequeue() : null;
+                mode = currentMode;
+                sensitivity = _sensitivity;
+                timeout = _timeoutMilliseconds;
+                generation = _generation;
+                temporalGeneration = _temporalGeneration;
+                revision = _settingsRevision;
+                options = _options;
+                if (_pendingWindowsGeneration != generation || _pendingWindowsTemporalGeneration != temporalGeneration
+                    || _pendingWindowsRevision != revision)
+                {
+                    _unpublishedTemporalWindows = 0;
+                    _pendingWindowsGeneration = generation;
+                    _pendingWindowsTemporalGeneration = temporalGeneration;
+                    _pendingWindowsRevision = revision;
+                }
+                baseResult = currentBase;
+            }
+            var before = _temporalAnalyzer.CaptureState();
+            var previousGeneration = _workerTemporalGeneration;
+            try
+            {
+                if (_workerTemporalGeneration != temporalGeneration)
+                {
+                    _temporalAnalyzer.Configure(options.Temporal, false, mode, options, sensitivity, timeout);
+                    _workerTemporalGeneration = temporalGeneration;
+                }
+                _temporalAnalyzer.Configure(options.Temporal, true, mode, options, sensitivity, timeout);
+                _temporalAnalyzer.UpdateBaseDetections(baseResult.Detections);
+                _temporalAnalyzer.UpdateNarrowbandMasks(baseResult.AnalysisMasks);
+                var windowsBefore = _temporalAnalyzer.AnalyzedWindows;
+                long wait = 0;
+                if (item is { } input)
+                {
+                    wait = Math.Max(0, (DateTime.UtcNow - input.ReceivedUtc).Ticks);
+                    _temporalAnalyzer.Observe(input.Frame, input.ReceivedUtc, false, input.Identity);
+                }
+                _temporalAnalyzer.ProcessReadyWindows(baseResult.StationaryFilter);
+                var detections = FilterDetections(_temporalAnalyzer.GetDetections(), options);
+                var matching = FilterDetections(_temporalAnalyzer.GetMatchingDetections(), options);
+                var stats = _temporalAnalyzer.GetDiagnosticsSnapshot();
+                stats = stats with
+                {
+                    History = Array.AsReadOnly(stats.History.Select(history => history with
+                    {
+                        Frame = history.Frame with { SpectrumData = (byte[])history.Frame.SpectrumData.Clone() }
+                    }).ToArray())
+                };
+                var windows = Math.Max(0, stats.AnalyzedWindows - windowsBefore);
+                lock (_gate)
+                {
+                    stale = !IsCurrent(generation, temporalGeneration, revision);
+                    if (stale)
+                        _staleResults++;
+                    else
+                    {
+                        if (_temporalResult is { } previous && previous.Generation == generation
+                            && previous.TemporalGeneration == temporalGeneration
+                            && previous.SettingsRevision == revision
+                            && previous.MaskRevision != baseResult.MaskRevision)
+                            _previousTemporalResult = previous;
+                        if (item is not null)
+                        {
+                            _temporalWaitTicks += wait;
+                            _maximumTemporalWaitTicks = Math.Max(_maximumTemporalWaitTicks, wait);
+                            _temporalFramesProcessed++;
+                        }
+                        _temporalAppliedSettingsRevision = revision;
+                        _temporalAppliedMaskRevision = baseResult.MaskRevision;
+                        _unpublishedTemporalWindows += windows;
+                        _temporalResult = new TemporalResult(generation, temporalGeneration, revision,
+                            baseResult.MaskRevision, detections, matching, stats);
+                        var latestBase = _baseResult!;
+                        var now = item is { } temporalFrame && temporalFrame.ReceivedUtc > latestBase.ReceivedUtc
+                            ? temporalFrame.ReceivedUtc : latestBase.ReceivedUtc;
+                        Publish(false, null, _unpublishedTemporalWindows, now);
+                        _unpublishedTemporalWindows = 0;
+                    }
+                }
+                if (stale)
+                {
+                    _temporalAnalyzer.RestoreState(before);
+                    _workerTemporalGeneration = previousGeneration;
+                }
+
+            }
+            catch (Exception exception)
+            {
+                _temporalAnalyzer.RestoreState(before);
+                _workerTemporalGeneration = previousGeneration;
+                FailWorker(exception, generation, temporalGeneration, revision);
             }
         }
     }
 
-    private void ProcessBatchCore(FtxSpectrumFrame? frame, SsbFrameIdentity? frameIdentity, DateTime receivedUtc,
-        (FtxSpectrumFrame Frame, DateTime ReceivedUtc, SsbFrameIdentity Identity)[] temporalFrames, SsbMode mode,
-        int sensitivity, long generation, long temporalGeneration, long settingsRevision,
-        SsbDetectorOptions options, bool diagnostics, int timeout, SsbSignalDetector.DiagnosticState before,
-        SsbTemporalAnalyzer temporalBefore, long previousTemporalGeneration)
+    private bool IsCurrent(long generation, long temporalGeneration, long revision) =>
+        !_disposed && !_faulted && _enabled && !_transmitting && generation == _generation
+        && temporalGeneration == _temporalGeneration && revision == _settingsRevision;
+
+    private void FailWorker(Exception exception, long generation, long temporalGeneration, long revision)
     {
-        if (_workerTemporalGeneration != temporalGeneration)
+        Trace.TraceError($"SSB detection stopped: {exception}");
+        lock (_gate)
         {
-            _temporalAnalyzer.Configure(options.Temporal, false, mode, options, sensitivity, timeout);
-            _workerTemporalGeneration = temporalGeneration;
-        }
-        _temporalAnalyzer.Configure(options.Temporal, true, mode, options, sensitivity, timeout);
-        _detector.ConfigureOutput(options, DateTime.UtcNow);
-        var analyzed = false;
-        var analyzedWindowsBefore = _temporalAnalyzer.AnalyzedWindows;
-        if (frame is { } latest)
-        {
-            if (temporalFrames.Length == 0)
-                RecordFrameWait(receivedUtc);
-            var started = Stopwatch.GetTimestamp();
-            analyzed = _detector.Process(latest, mode, sensitivity, receivedUtc, options, diagnostics);
-            var elapsed = Stopwatch.GetTimestamp() - started;
-            _baseAnalysisTicks += elapsed;
-            _maximumBaseAnalysisTicks = Math.Max(_maximumBaseAnalysisTicks, elapsed);
-            _baseProcessCalls++;
-            if (analyzed)
-                _baseAnalyses++;
-            _firstProcessedUtc ??= receivedUtc;
-            _lastProcessedUtc = receivedUtc;
-        }
-        var baseDetections = options.LimitToIaruRegion1SsbRanges
-            ? _detector.GetSnapshot().Where(detection => !IaruRegion1BandPlan.IsOutsideSsbEmissionRanges(detection)).ToArray()
-            : _detector.GetSnapshot();
-        _temporalAnalyzer.UpdateBaseDetections(baseDetections);
-        var previousTemporal = _temporalAnalyzer.GetDetections();
-        var narrowbandMasks = _detector.GetNarrowbandMasks();
-        var masksChanged = _temporalAnalyzer.UpdateNarrowbandMasks(narrowbandMasks);
-        var stationaryFilter = _detector.CreateStationaryEmissionFilter(options);
-        foreach (var item in temporalFrames)
-        {
-            if (DiscardIfStale(before, temporalBefore, previousTemporalGeneration,
-                generation, temporalGeneration, settingsRevision))
+            if (!IsCurrent(generation, temporalGeneration, revision))
                 return;
-            RecordFrameWait(item.ReceivedUtc);
-            _temporalAnalyzer.Observe(item.Frame, item.ReceivedUtc, false, item.Identity);
-            _temporalAnalyzer.ProcessReadyWindows(stationaryFilter);
+            _faulted = true;
+            _snapshot = [];
+            _profile = null;
+            _temporalStatistics = null;
+            _pending = null;
+            _temporalQueue.Clear();
+            _appliedSettingsRevision = revision;
         }
-        if (temporalFrames.Length == 0)
-            _temporalAnalyzer.ProcessReadyWindows(stationaryFilter);
-        var temporalDetections = options.LimitToIaruRegion1SsbRanges
-            ? _temporalAnalyzer.GetDetections().Where(detection => !IaruRegion1BandPlan.IsOutsideSsbEmissionRanges(detection)).ToArray()
-            : _temporalAnalyzer.GetDetections();
-        var matchingTemporal = options.LimitToIaruRegion1SsbRanges
-            ? _temporalAnalyzer.GetMatchingDetections().Where(detection => !IaruRegion1BandPlan.IsOutsideSsbEmissionRanges(detection)).ToArray()
-            : _temporalAnalyzer.GetMatchingDetections();
-        var previousTracks = stationaryFilter is null ? _combinedTracks
-            : _combinedTracks.Where(detection => !stationaryFilter(
-                detection.BandStartFrequencyHz, detection.BandEndFrequencyHz)).ToArray();
-        if (masksChanged && options.Temporal.Mode == SsbTemporalMode.AdditionalDetections
-            && options.Temporal.Combination == SsbDetectionCombination.And)
-            previousTracks = SsbDetectionCombiner.RevalidateHeldAfterMaskChange(
-                previousTracks, previousTemporal, temporalDetections, options);
-        var combined = SsbDetectionCombiner.Combine(baseDetections, matchingTemporal, previousTracks, options, receivedUtc);
-        var and = options.Temporal.Mode == SsbTemporalMode.AdditionalDetections
-            && options.Temporal.Combination == SsbDetectionCombination.And;
-        IReadOnlyList<SsbDetection> snapshot = and ? combined.Detections
-            : temporalDetections.Count == 0 ? baseDetections
-            : Array.AsReadOnly(baseDetections.Concat(temporalDetections).ToArray());
-        var stats = _temporalAnalyzer.GetDiagnosticsSnapshot();
+    }
+
+    private static IReadOnlyList<SsbDetection> FilterDetections(
+        IReadOnlyList<SsbDetection> detections, SsbDetectorOptions options) =>
+        Array.AsReadOnly((options.LimitToIaruRegion1SsbRanges
+            ? detections.Where(detection => !IaruRegion1BandPlan.IsOutsideSsbEmissionRanges(detection))
+            : detections).ToArray());
+
+    private static bool MaskBoundsEqual(IReadOnlyList<SsbNarrowbandMask> left,
+        IReadOnlyList<SsbNarrowbandMask> right) =>
+        left.Select(mask => (mask.StartHz, mask.EndHz))
+            .SequenceEqual(right.Select(mask => (mask.StartHz, mask.EndHz)));
+
+    private static IReadOnlyList<SsbNarrowbandMask> EffectiveMasks(
+        IReadOnlyList<SsbNarrowbandMask> masks, double firstCenter, double spacing, int bins)
+    {
+        if (spacing <= 0 || !double.IsFinite(spacing))
+            return masks;
+        var result = new List<SsbNarrowbandMask>(masks.Count);
+        foreach (var mask in masks)
+        {
+            var start = Math.Max(1, (int)Math.Ceiling((mask.StartHz - firstCenter) / spacing));
+            var end = Math.Min(bins - 2, (int)Math.Floor((mask.EndHz - firstCenter) / spacing));
+            if (start <= end)
+            {
+                result.Add(mask with
+                {
+                    StartHz = firstCenter + (start - 0.125) * spacing,
+                    EndHz = firstCenter + (end + 0.125) * spacing
+                });
+            }
+        }
+        return Array.AsReadOnly(result.OrderBy(mask => mask.StartHz).ThenBy(mask => mask.EndHz).ToArray());
+    }
+
+    // Called with _gate held.
+    private void Publish(bool analyzed, SsbFrameIdentity? identity, int windows, DateTime now)
+    {
+        if (_baseResult is not { } baseResult || !IsCurrent(baseResult.Generation,
+            baseResult.TemporalGeneration, baseResult.SettingsRevision))
+            return;
+        var temporal = _temporalResult is { } result && result.Generation == _generation
+            && result.TemporalGeneration == _temporalGeneration && result.SettingsRevision == _settingsRevision
+            && result.MaskRevision == baseResult.MaskRevision ? result : null;
+        var stats = temporal?.Statistics ?? new SsbTemporalDiagnosticsSnapshot(_options.Temporal,
+            Array.Empty<SsbTemporalFrame>(), Array.Empty<SsbCandidateDiagnostics>(), 0, 0, 0, 0);
+        if (_publications.Count == PublicationQueueCapacity)
+        {
+            _publications.Dequeue();
+            _publicationOverloadResults++;
+        }
+        _publications.Enqueue(new PublicationRequest(baseResult, temporal, _previousTemporalResult,
+            _options, _mode!.Value, _sensitivity, _diagnostics, AddWorkerStatistics(stats),
+            analyzed, identity, windows, now));
+        if (!_publishing)
+        {
+            _publishing = true;
+            _ = Task.Run(ProcessPublications);
+        }
+    }
+
+    private void ProcessPublications()
+    {
+        while (true)
+        {
+            PublicationRequest request;
+            lock (_gate)
+            {
+                if (_publications.Count == 0)
+                {
+                    _publishing = false;
+                    return;
+                }
+                request = _publications.Dequeue();
+                if (!IsCurrent(request.Base.Generation, request.Base.TemporalGeneration,
+                    request.Base.SettingsRevision))
+                {
+                    _staleResults++;
+                    continue;
+                }
+            }
+
+            try
+            {
+                if (request.Statistics.PublicationOverloadResults > _reportedPublicationOverloads)
+                {
+                    _reportedPublicationOverloads = request.Statistics.PublicationOverloadResults;
+                    Trace.TraceWarning($"SSB publication queue discarded {_reportedPublicationOverloads} results due to overload.");
+                }
+                var baseResult = request.Base;
+                var temporal = request.Temporal;
+                var options = request.Options;
+                var and = options.Temporal.Mode == SsbTemporalMode.AdditionalDetections
+                    && options.Temporal.Combination == SsbDetectionCombination.And;
+                var temporalDetections = temporal?.Detections ?? Array.Empty<SsbDetection>();
+                var temporalMatching = temporal?.MatchingDetections ?? Array.Empty<SsbDetection>();
+                if (baseResult.StationaryFilter is { } stationaryFilter)
+                {
+                    temporalDetections = Array.AsReadOnly(temporalDetections.Where(detection => !stationaryFilter(
+                        detection.BandStartFrequencyHz, detection.BandEndFrequencyHz)).ToArray());
+                    temporalMatching = Array.AsReadOnly(temporalMatching.Where(detection => !stationaryFilter(
+                        detection.BandStartFrequencyHz, detection.BandEndFrequencyHz)).ToArray());
+                }
+                var tracks = _publishedGeneration == baseResult.Generation
+                    ? _combinedTracks : Array.Empty<SsbDetection>();
+                var previousTracks = baseResult.StationaryFilter is null ? tracks
+                    : tracks.Where(detection => !baseResult.StationaryFilter(
+                        detection.BandStartFrequencyHz, detection.BandEndFrequencyHz)).ToArray();
+                var revalidated = false;
+                if (temporal is not null && request.PreviousTemporal is { } previous
+                    && previous.MaskRevision != temporal.MaskRevision && and)
+                {
+                    previousTracks = SsbDetectionCombiner.RevalidateHeldAfterMaskChange(
+                        previousTracks, previous.Detections, temporal.Detections, options);
+                    revalidated = true;
+                }
+                var combined = SsbDetectionCombiner.Combine(baseResult.Detections,
+                    temporalMatching, previousTracks, options, request.Now);
+                IReadOnlyList<SsbDetection> snapshot = and
+                    ? combined.Detections
+                    : temporalDetections.Count == 0 ? baseResult.Detections
+                    : Array.AsReadOnly(baseResult.Detections.Concat(temporalDetections).ToArray());
+                var nextTracks = and ? combined.Detections : Array.Empty<SsbDetection>();
+                var stats = request.Statistics with
+                {
+                    NarrowbandMasks = baseResult.Masks,
+                    CombinationMatches = combined.Matches
+                };
+                var profile = request.Diagnostics ? MergeTemporalDiagnostics(baseResult.Profile, stats) : null;
+                var candidates = profile?.Candidates ?? Array.Empty<SsbCandidateDiagnostics>();
+                var baseChanged = baseResult.SettingsRevision != _lastPublishedDiagnosticSettingsRevision
+                    || !CandidateListsEqual(_lastPublishedBaseCandidates, candidates);
+                var temporalChanged = baseResult.SettingsRevision != _lastPublishedDiagnosticSettingsRevision
+                    || !TemporalDiagnosticsEqual(_lastPublishedTemporalDiagnostics, stats);
+                var confidence = _confidenceEstimator.Clone();
+                var adjusted = Array.AsReadOnly(confidence.Update(snapshot, stats, request.Now).ToArray());
+                var identities = stats.History.Where(frame => frame.Identity.HasValue)
+                    .Select(frame => frame.Identity!.Value).ToArray();
+                lock (_gate)
+                {
+                    if (!IsCurrent(baseResult.Generation, baseResult.TemporalGeneration,
+                        baseResult.SettingsRevision))
+                    {
+                        _staleResults++;
+                        continue;
+                    }
+                    _combinedTracks = nextTracks;
+                    _publishedGeneration = baseResult.Generation;
+                    _confidenceEstimator = confidence;
+                    _snapshot = adjusted;
+                    _profile = profile;
+                    _temporalStatistics = stats;
+                    _lastPublishedBaseCandidates = candidates;
+                    _lastPublishedTemporalDiagnostics = stats;
+                    _lastPublishedDiagnosticSettingsRevision = baseResult.SettingsRevision;
+                    if (revalidated && ReferenceEquals(_previousTemporalResult, request.PreviousTemporal))
+                        _previousTemporalResult = null;
+                    if (request.Analyzed)
+                        _hasFreshAnalysis = true;
+                    if (!request.Analyzed && request.Windows == 0)
+                        continue;
+                    _notifications.Enqueue((new SsbDetectionAnalysisSnapshot(++_analysisSequence,
+                        request.Analyzed ? ++_baseAnalysisSequence : null,
+                        request.Windows > 0 ? ++_temporalAnalysisSequence : null,
+                        request.Windows, DateTime.UtcNow, Stopwatch.GetTimestamp(), baseResult.SettingsRevision,
+                        request.Mode, request.Sensitivity, baseChanged, temporalChanged, request.Identity,
+                        identities, snapshot, profile, stats), baseResult.Generation,
+                        baseResult.TemporalGeneration));
+                    if (!_notifying)
+                    {
+                        _notifying = true;
+                        _ = Task.Run(DispatchNotifications);
+                    }
+                }
+            }
+            catch (Exception exception)
+            {
+                lock (_gate)
+                {
+                    _publishing = false;
+                    _publications.Clear();
+                    FailWorker(exception, request.Base.Generation, request.Base.TemporalGeneration,
+                        request.Base.SettingsRevision);
+                }
+                return;
+            }
+        }
+    }
+
+    private SsbTemporalDiagnosticsSnapshot AddWorkerStatistics(SsbTemporalDiagnosticsSnapshot stats)
+    {
         var duration = _lastProcessedUtc.HasValue && _firstProcessedUtc.HasValue
             ? (_lastProcessedUtc.Value - _firstProcessedUtc.Value).TotalSeconds : 0;
-        stats = stats with
+        var totalFrames = _baseFramesProcessed + _temporalFramesProcessed;
+        return stats with
         {
             AverageBaseAnalysisMilliseconds = _baseProcessCalls == 0 ? 0
                 : _baseAnalysisTicks * 1000d / Stopwatch.Frequency / _baseProcessCalls,
             MaximumBaseAnalysisMilliseconds = _maximumBaseAnalysisTicks * 1000d / Stopwatch.Frequency,
-            AverageFrameWaitMilliseconds = _framesProcessed == 0 ? 0
-                : _frameWaitTicks / (double)TimeSpan.TicksPerMillisecond / _framesProcessed,
-            MaximumFrameWaitMilliseconds = _maximumFrameWaitTicks / (double)TimeSpan.TicksPerMillisecond,
+            AverageFrameWaitMilliseconds = totalFrames == 0 ? 0
+                : (_baseWaitTicks + _temporalWaitTicks) / (double)TimeSpan.TicksPerMillisecond / totalFrames,
+            MaximumFrameWaitMilliseconds = Math.Max(_maximumBaseWaitTicks, _maximumTemporalWaitTicks)
+                / (double)TimeSpan.TicksPerMillisecond,
+            AverageBaseFrameWaitMilliseconds = _baseFramesProcessed == 0 ? 0
+                : _baseWaitTicks / (double)TimeSpan.TicksPerMillisecond / _baseFramesProcessed,
+            MaximumBaseFrameWaitMilliseconds = _maximumBaseWaitTicks / (double)TimeSpan.TicksPerMillisecond,
+            AverageTemporalFrameWaitMilliseconds = _temporalFramesProcessed == 0 ? 0
+                : _temporalWaitTicks / (double)TimeSpan.TicksPerMillisecond / _temporalFramesProcessed,
+            MaximumTemporalFrameWaitMilliseconds = _maximumTemporalWaitTicks / (double)TimeSpan.TicksPerMillisecond,
             BaseAnalysesPerSecond = duration > 0 ? _baseAnalyses / duration : 0,
-            NarrowbandMasks = _detector.GetNarrowbandMasks(),
-            CombinationMatches = combined.Matches
+            BaseQueueLength = _pending is null ? 0 : 1,
+            MaximumBaseQueueLength = _maximumBaseQueueLength,
+            BaseOverloadFrames = _baseOverloadFrames,
+            PublicationOverloadResults = _publicationOverloadResults,
+            TemporalQueueLength = _temporalQueue.Count,
+            MaximumTemporalQueueLength = _maximumTemporalQueueLength,
+            TemporalOverloadFrames = _temporalOverloadFrames,
+            StaleResults = _staleResults
         };
-        var profile = diagnostics ? MergeTemporalDiagnostics(_detector.GetProfile(), stats) : null;
-        if (profile?.Snapshot is { } source && source.Options != options)
-            profile = null;
-        var temporalWindowsAnalyzed = Math.Max(0, stats.AnalyzedWindows - analyzedWindowsBefore);
-        var currentBaseCandidates = profile?.Candidates ?? Array.Empty<SsbCandidateDiagnostics>();
-        var baseDiagnosticsChanged = settingsRevision != _lastPublishedDiagnosticSettingsRevision
-            || !CandidateListsEqual(_lastPublishedBaseCandidates, currentBaseCandidates);
-        var temporalDiagnosticsChanged = settingsRevision != _lastPublishedDiagnosticSettingsRevision
-            || !TemporalDiagnosticsEqual(_lastPublishedTemporalDiagnostics, stats);
-        bool stale;
-        SsbDetectionAnalysisSnapshot? completedAnalysis = null;
-        lock (_gate)
+    }
+
+    private void DispatchNotifications()
+    {
+        while (true)
         {
-            stale = _disposed || !_enabled || _transmitting || generation != _generation
-                || settingsRevision != _settingsRevision || temporalGeneration != _temporalGeneration;
-            if (stale)
+            SsbDetectionAnalysisSnapshot notification;
+            lock (_gate)
             {
-                _staleResults++;
-            }
-            else
-            {
-                _combinedTracks = and ? combined.Detections : Array.Empty<SsbDetection>();
-                _snapshot = Array.AsReadOnly(_confidenceEstimator.Update(
-                    snapshot, stats, receivedUtc).ToArray());
-                _profile = profile;
-                _temporalStatistics = stats;
-                _appliedSettingsRevision = settingsRevision;
-                _lastPublishedBaseCandidates = currentBaseCandidates;
-                _lastPublishedTemporalDiagnostics = stats;
-                _lastPublishedDiagnosticSettingsRevision = settingsRevision;
-                if (analyzed)
-                    _hasFreshAnalysis = true;
-                if (analyzed || temporalWindowsAnalyzed > 0)
+                if (_notifications.Count == 0)
                 {
-                    var baseAnalysisId = analyzed ? ++_baseAnalysisSequence : (long?)null;
-                    var temporalAnalysisId = temporalWindowsAnalyzed > 0
-                        ? ++_temporalAnalysisSequence : (long?)null;
-                    var temporalIdentities = stats.History
-                        .Where(historyFrame => historyFrame.Identity.HasValue)
-                        .Select(historyFrame => historyFrame.Identity!.Value)
-                        .ToArray();
-                    completedAnalysis = new SsbDetectionAnalysisSnapshot(
-                        ++_analysisSequence,
-                        baseAnalysisId,
-                        temporalAnalysisId,
-                        temporalWindowsAnalyzed,
-                        DateTime.UtcNow,
-                        Stopwatch.GetTimestamp(),
-                        settingsRevision,
-                        mode,
-                        sensitivity,
-                        baseDiagnosticsChanged,
-                        temporalDiagnosticsChanged,
-                        frameIdentity,
-                        temporalIdentities,
-                        snapshot,
-                        profile,
-                        stats);
+                    _notifying = false;
+                    return;
                 }
+                var queued = _notifications.Dequeue();
+                notification = queued.Snapshot;
+                if (!IsCurrent(queued.Generation, queued.TemporalGeneration, notification.SettingsRevision))
+                    continue;
             }
+            try { AnalysisCompleted?.Invoke(notification); }
+            catch (Exception exception) { Trace.TraceError($"SSB analysis callback failed: {exception}"); }
         }
-        if (stale)
-        {
-            _detector.RestoreDiagnosticState(before);
-            _temporalAnalyzer.RestoreState(temporalBefore);
-            _workerTemporalGeneration = previousTemporalGeneration;
-        }
-        else if (completedAnalysis is not null)
-            AnalysisCompleted?.Invoke(completedAnalysis);
-    }
-
-    private bool DiscardIfStale(SsbSignalDetector.DiagnosticState before,
-        SsbTemporalAnalyzer temporalBefore, long previousTemporalGeneration,
-        long generation, long temporalGeneration, long settingsRevision)
-    {
-        lock (_gate)
-        {
-            if (!_disposed && _enabled && !_transmitting && generation == _generation
-                && settingsRevision == _settingsRevision && temporalGeneration == _temporalGeneration)
-                return false;
-            _staleResults++;
-        }
-        _detector.RestoreDiagnosticState(before);
-        _temporalAnalyzer.RestoreState(temporalBefore);
-        _workerTemporalGeneration = previousTemporalGeneration;
-        return true;
-    }
-
-    private void RecordFrameWait(DateTime receivedUtc)
-    {
-        var ticks = Math.Max(0, (DateTime.UtcNow - receivedUtc).Ticks);
-        _frameWaitTicks += ticks;
-        _maximumFrameWaitTicks = Math.Max(_maximumFrameWaitTicks, ticks);
-        _framesProcessed++;
     }
 
     private SsbDiagnosticProfile? MergeTemporalDiagnostics(SsbDiagnosticProfile? profile, SsbTemporalDiagnosticsSnapshot temporal)

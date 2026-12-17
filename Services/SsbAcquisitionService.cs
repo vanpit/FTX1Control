@@ -158,7 +158,26 @@ internal sealed record SsbAcquisitionAnalysisJournal(
     long TemporalStoredFrames,
     long TemporalPotentialObservations,
     long TemporalAdmittedObservations,
-    int TemporalSkippedWindows);
+    int TemporalSkippedWindows)
+{
+    public long ReanalyzedWindows { get; init; }
+    public int BaseQueueLength { get; init; }
+    public int MaximumBaseQueueLength { get; init; }
+    public long BaseOverloadFrames { get; init; }
+    public long PublicationOverloadResults { get; init; }
+    public int TemporalQueueLength { get; init; }
+    public int MaximumTemporalQueueLength { get; init; }
+    public long TemporalOverloadFrames { get; init; }
+    public long StaleResults { get; init; }
+    public double AverageBaseAnalysisMilliseconds { get; init; }
+    public double MaximumBaseAnalysisMilliseconds { get; init; }
+    public double AverageTemporalAnalysisMilliseconds { get; init; }
+    public double MaximumTemporalAnalysisMilliseconds { get; init; }
+    public double AverageBaseFrameWaitMilliseconds { get; init; }
+    public double MaximumBaseFrameWaitMilliseconds { get; init; }
+    public double AverageTemporalFrameWaitMilliseconds { get; init; }
+    public double MaximumTemporalFrameWaitMilliseconds { get; init; }
+}
 
 internal sealed record SsbAcquisitionDiagnosticSnapshot(
     string AnalysisId,
@@ -1027,7 +1046,26 @@ internal sealed class SsbAcquisitionService : IDisposable
             temporal?.StoredFrames ?? 0,
             temporal?.PotentialObservations ?? 0,
             temporal?.AdmittedObservations ?? 0,
-            temporal?.SkippedWindows ?? 0);
+            temporal?.SkippedWindows ?? 0)
+        {
+            ReanalyzedWindows = temporal?.ReanalyzedWindows ?? 0,
+            BaseQueueLength = temporal?.BaseQueueLength ?? 0,
+            MaximumBaseQueueLength = temporal?.MaximumBaseQueueLength ?? 0,
+            BaseOverloadFrames = temporal?.BaseOverloadFrames ?? 0,
+            PublicationOverloadResults = temporal?.PublicationOverloadResults ?? 0,
+            TemporalQueueLength = temporal?.TemporalQueueLength ?? 0,
+            MaximumTemporalQueueLength = temporal?.MaximumTemporalQueueLength ?? 0,
+            TemporalOverloadFrames = temporal?.TemporalOverloadFrames ?? 0,
+            StaleResults = temporal?.StaleResults ?? 0,
+            AverageBaseAnalysisMilliseconds = temporal?.AverageBaseAnalysisMilliseconds ?? 0,
+            MaximumBaseAnalysisMilliseconds = temporal?.MaximumBaseAnalysisMilliseconds ?? 0,
+            AverageTemporalAnalysisMilliseconds = temporal?.AverageAnalysisMilliseconds ?? 0,
+            MaximumTemporalAnalysisMilliseconds = temporal?.MaximumAnalysisMilliseconds ?? 0,
+            AverageBaseFrameWaitMilliseconds = temporal?.AverageBaseFrameWaitMilliseconds ?? 0,
+            MaximumBaseFrameWaitMilliseconds = temporal?.MaximumBaseFrameWaitMilliseconds ?? 0,
+            AverageTemporalFrameWaitMilliseconds = temporal?.AverageTemporalFrameWaitMilliseconds ?? 0,
+            MaximumTemporalFrameWaitMilliseconds = temporal?.MaximumTemporalFrameWaitMilliseconds ?? 0
+        };
     }
 
     private static SsbAcquisitionDiagnosticSnapshot CreateDiagnosticSnapshot(
