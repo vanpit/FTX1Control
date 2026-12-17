@@ -1088,6 +1088,7 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbSuppressionEnabled)
             or nameof(MainViewModel.SdrSsbDirectionalTrackingEnabled)
             or nameof(MainViewModel.SdrSsbDirectionalTrackingStrength)
+            or nameof(MainViewModel.SdrSsbDirectionalTrackingEnergyAdaptation)
             or nameof(MainViewModel.SdrSsbMinimumSeparationHz)
             or nameof(MainViewModel.SdrSsbDiagnosticViewIndex)
             or nameof(MainViewModel.SdrSsbDiagnosticsEnabled))
@@ -1175,6 +1176,7 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrSsbSuppressionEnabled)
             or nameof(MainViewModel.SdrSsbDirectionalTrackingEnabled)
             or nameof(MainViewModel.SdrSsbDirectionalTrackingStrength)
+            or nameof(MainViewModel.SdrSsbDirectionalTrackingEnergyAdaptation)
             or nameof(MainViewModel.SdrSsbMinimumSeparationHz)
             or nameof(MainViewModel.SdrSsbDiagnosticViewIndex)
             or nameof(MainViewModel.SdrSsbDiagnosticsEnabled))
@@ -1697,6 +1699,7 @@ internal sealed class EncoderOsdService : IDisposable
             _model.SdrSsbLevelExponent, _model.SdrSsbMinimumMatchScore,
             _model.SdrSsbLimitToIaruRegion1SsbRanges)
         {
+            DirectionalTrackingEnergyAdaptation = _model.SdrSsbDirectionalTrackingEnergyAdaptation,
             ContinuousNarrowbandRejection = _model.SdrSsbContinuousNarrowbandRejection,
             ContinuousNarrowbandMinimumProminenceDb = _model.SdrSsbNarrowbandMinimumProminenceDb,
             ContinuousNarrowbandMinimumPresencePercent = _model.SdrSsbNarrowbandMinimumPresencePercent,

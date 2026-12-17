@@ -544,6 +544,18 @@ proceed without that score advantage. At nonzero strength, confirmations must
 also span at least half the spectrum history. Changing strength clears pending
 confirmations without clearing spectrum history or existing tracks.
 
+**Energy adaptation of stabilization** (0–100 in steps of 1, default 0)
+optionally weakens this directional hysteresis when the 200 Hz window at the
+outer carrier position has less smoothed, aggregated spectral energy than the
+window at the inner position. A 10 dB difference gives the full configured
+effect; smaller positive differences scale it proportionally. The effective
+strength controls the score margin, confirmation count and confirmation time;
+at zero, directional confirmation is bypassed for the already-qualified
+same-transmission candidate. Missing window data leaves the nominal strength
+unchanged. Energy measurements and strengths are included in tracking
+diagnostics and session recordings. At adaptation 0, the original behavior is
+unchanged.
+
 Strength 0 is equivalent to disabling directional stabilization; it does not
 add a separate SameTransmission update gate. With stabilization active, energy
 in the remembered band only indicates activity and does not prove that the old

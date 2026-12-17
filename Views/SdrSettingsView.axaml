@@ -462,6 +462,11 @@
                                     <TextBlock Grid.Column="1" Text="{Binding SdrSsbDirectionalTrackingStrength}" TextAlignment="Right" />
                                 </Grid>
                                 <Slider Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True" SmallChange="5" LargeChange="5" Value="{Binding SdrSsbDirectionalTrackingStrength, Mode=TwoWay}" IsEnabled="{Binding SdrSsbDirectionalTrackingEnabled}" />
+                                <Grid ColumnDefinitions="*,60" ColumnSpacing="8" IsEnabled="{Binding SdrSsbDirectionalTrackingEnabled}">
+                                    <TextBlock Text="{DynamicResource SsbDirectionalTrackingEnergyAdaptation}" TextWrapping="Wrap" />
+                                    <TextBlock Grid.Column="1" Text="{Binding SdrSsbDirectionalTrackingEnergyAdaptation}" TextAlignment="Right" />
+                                </Grid>
+                                <Slider Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="1" Value="{Binding SdrSsbDirectionalTrackingEnergyAdaptation, Mode=TwoWay}" IsEnabled="{Binding SdrSsbDirectionalTrackingEnabled}" />
                             </StackPanel>
                         </Expander>
 

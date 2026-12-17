@@ -1939,6 +1939,171 @@ static void StabilizationDirectionalStrength()
     }
 }
 
+static void StabilizationEnergyAdaptation()
+{
+    foreach (var invalid in new[] { -1, 101 })
+    {
+        var rejected = false;
+        try
+        {
+            new SsbSignalDetector().Process(Frame(0), SsbMode.Usb, 50, Epoch(),
+                new SsbDetectorOptions { DirectionalTrackingEnergyAdaptation = invalid });
+        }
+        catch (ArgumentOutOfRangeException) { rejected = true; }
+        Require(rejected, $"out-of-range energy adaptation {invalid} was accepted");
+    }
+
+    foreach (var (adaptation, delta, expected) in new[]
+    {
+        (0, 20d, 80d), (100, -5d, 80d), (100, 0d, 80d),
+        (50, 5d, 60d), (100, 5d, 40d), (50, 10d, 40d), (100, 10d, 0d), (100, 20d, 0d)
+    })
+        Require(Math.Abs(SsbSignalDetector.EffectiveDirectionalStrength(80, adaptation, delta) - expected) < 1e-10,
+            $"incorrect energy adaptation at A={adaptation}, delta={delta}");
+
+    var spectrum = Enumerable.Range(0, 21).Select(i => i < 10 ? -120d : -100d).ToArray();
+    var valid = Enumerable.Repeat(true, spectrum.Length).ToArray();
+    Require(SsbSignalDetector.TryDirectionalEnergy(spectrum, valid, 0, 50, 300, 700, 1, out var outer, out var inner)
+        && outer == -120 && inner == -100,
+        "USB energy windows did not average the outward and inward positions");
+    var mirrored = spectrum.Reverse().ToArray();
+    Require(SsbSignalDetector.TryDirectionalEnergy(mirrored, valid, 0, 50, 700, 300, -1, out var mirroredOuter, out var mirroredInner)
+        && mirroredOuter == outer && mirroredInner == inner,
+        "LSB energy windows were not the mirror of USB");
+    Require(SsbSignalDetector.TryDirectionalEnergy(spectrum, valid, 0, 50, 700, 300, 1, out var reversedOuter, out var reversedInner)
+        && reversedOuter == outer && reversedInner == inner,
+        "energy orientation depended on update direction");
+    valid[6] = false;
+    Require(!SsbSignalDetector.TryDirectionalEnergy(spectrum, valid, 0, 50, 300, 700, 1, out _, out _),
+        "invalid spectrum data was used for energy adaptation");
+    Require(!SsbSignalDetector.TryDirectionalEnergy(new[] { -120d, -100d }, new[] { true, true },
+        0, 400, 0, 400, 1, out _, out _), "single-bin energy measurement was accepted");
+
+    foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+    {
+        var direction = mode == SsbMode.Usb ? 1 : -1;
+        var original = new Signal(14_200_000, mode, Level: 22);
+        var inward = original with { Carrier = original.Carrier + direction * 500 };
+        var baseline = new SsbDetectorOptions(HistorySeconds: 0.5, HoldSeconds: 1,
+            DirectionalTrackingStrength: 100);
+        var zero = baseline with { DirectionalTrackingEnergyAdaptation = 0 };
+        var adaptive = baseline with { DirectionalTrackingEnergyAdaptation = 100 };
+        var partial = baseline with { DirectionalTrackingEnergyAdaptation = 50 };
+        var originalDetector = new SsbSignalDetector();
+        var zeroDetector = new SsbSignalDetector();
+        var adaptiveDetector = new SsbSignalDetector();
+        var unobservedDetector = new SsbSignalDetector();
+        var partialDetector = new SsbSignalDetector();
+        Feed(originalDetector, mode, 0, 20, t => Frame(t, original), options: baseline);
+        Feed(zeroDetector, mode, 0, 20, t => Frame(t, original), options: zero);
+        Feed(adaptiveDetector, mode, 0, 20, t => Frame(t, original), options: adaptive);
+        Feed(unobservedDetector, mode, 0, 20, t => Frame(t, original), options: adaptive);
+        Feed(partialDetector, mode, 0, 20, t => Frame(t, original), options: partial);
+        var before = adaptiveDetector.GetSnapshot().Single();
+        var observedEnergy = false;
+        var observedFullEffect = false;
+        var observedPartialThresholds = false;
+        for (var t = 21; t <= 30; t++)
+        {
+            var frame = Frame(t, inward);
+            var now = Epoch().AddMilliseconds(250 * t);
+            originalDetector.Process(frame, mode, 50, now, baseline, true);
+            zeroDetector.Process(frame, mode, 50, now, zero, true);
+            adaptiveDetector.Process(frame, mode, 50, now, adaptive, true);
+            unobservedDetector.Process(frame, mode, 50, now, adaptive, false);
+            partialDetector.Process(frame, mode, 50, now, partial, true);
+            if (t == 21)
+                Require(originalDetector.GetProfile()!.Points.SequenceEqual(adaptiveDetector.GetProfile()!.Points),
+                    $"{mode} energy adaptation changed candidate classification");
+            foreach (var observation in partialDetector.GetProfile()!.Candidates)
+            {
+                var checks = observation.StabilizationMeasurements;
+                if (checks is null || observation.PreviousEdgeScore is not { } oldScore
+                    || !checks.Any(m => m.Name == "DirectionalDurationSeconds"))
+                    continue;
+                var limits = checks.ToDictionary(m => m.Name);
+                var strength = limits["EffectiveDirectionalStrength"].Value;
+                if (strength >= 100)
+                    continue;
+                Require(strength > 0
+                    && Math.Abs(limits["QualityAdvantage"].Threshold - oldScore
+                        - SsbSignalDetector.DirectionalScoreImprovement(strength)) < 1e-10
+                    && limits["DirectionalConfirmations"].Threshold == SsbSignalDetector.DirectionalConfirmations(strength)
+                    && Math.Abs(limits["DirectionalDurationSeconds"].Threshold - 0.25 * strength / 100) < 1e-10,
+                    $"{mode} partial adaptation did not scale all directional thresholds");
+                observedPartialThresholds = true;
+            }
+            Require(originalDetector.GetSnapshot().SequenceEqual(zeroDetector.GetSnapshot()),
+                $"{mode} zero adaptation changed tracking");
+            var measured = adaptiveDetector.GetProfile()!.Candidates
+                .Select(c => c.StabilizationMeasurements)
+                .FirstOrDefault(m => m?.Any(x => x.Name == "DeltaEnergyDb") == true);
+            if (measured is null)
+                continue;
+            observedEnergy = true;
+            var values = measured.ToDictionary(m => m.Name);
+            var delta = values["DeltaEnergyDb"].Value;
+            var effective = values["EffectiveDirectionalStrength"].Value;
+            Require(Math.Abs(delta - (values["InnerEnergyDb"].Value - values["OuterEnergyDb"].Value)) < 1e-9
+                && Math.Abs(effective - SsbSignalDetector.EffectiveDirectionalStrength(100, 100, delta)) < 1e-9
+                && values["NominalDirectionalStrength"].Value == 100,
+                $"{mode} diagnostics did not record the energy characteristic");
+            var serialized = JsonSerializer.Serialize(measured);
+            Require(serialized.Contains("\"OuterEnergyDb\"") && serialized.Contains("\"InnerEnergyDb\"")
+                && serialized.Contains("\"DeltaEnergyDb\"") && serialized.Contains("\"NominalDirectionalStrength\"")
+                && serialized.Contains("\"EffectiveDirectionalStrength\""),
+                $"{mode} energy diagnostics could not be serialized for session recording");
+            if (delta >= 10 && effective == 0)
+            {
+                var track = adaptiveDetector.GetSnapshot().Single();
+                Require(track.EdgeConfirmation is null
+                    && (track.EstimatedFrequencyHz - before.EstimatedFrequencyHz) * direction > 0,
+                    $"{mode} zero effective strength still blocked the qualified inward candidate");
+                var unobserved = unobservedDetector.GetSnapshot().Single();
+                Require(unobserved.DirectionalEnergy is { EffectiveStrength: 0 }
+                    && unobserved.EstimatedFrequencyHz == track.EstimatedFrequencyHz,
+                    $"{mode} tracking energy was not recorded with diagnostics disabled");
+                if (mode == SsbMode.Usb && !observedFullEffect)
+                    VerifyEnergySessionRecording(unobserved);
+                observedFullEffect = true;
+            }
+        }
+        Require(observedEnergy && observedFullEffect && observedPartialThresholds,
+            $"{mode} did not exercise full and partial energy adaptation");
+    }
+}
+
+static void VerifyEnergySessionRecording(SsbDetection detection)
+{
+    var root = Path.Combine(Path.GetTempPath(), "FTX1Control-energy-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(root);
+    try
+    {
+        var settings = new SsbAcquisitionSettings(OutputFolder: root, MaximumSessionMinutes: 0,
+            MaximumSessionGigabytes: 0, CompressData: false);
+        using var session = new SsbAcquisitionService(settings);
+        Require(session.StartAsync(settings).GetAwaiter().GetResult(), "energy recording did not start");
+        var analysis = new SsbAcquisitionAnalysis("energy", "", Epoch(), 0, "settings",
+            null, null, new[] { detection }, null, null);
+        Require(session.TryRecordAnalysis(analysis), "energy analysis was not accepted for recording");
+        var sessionId = session.GetStats().SessionId!;
+        session.StopAsync().GetAwaiter().GetResult();
+        var path = Path.Combine(root, sessionId, "analysis.jsonl");
+        using var recorded = JsonDocument.Parse(File.ReadAllLines(path).Single());
+        var energy = recorded.RootElement.GetProperty("detections")[0].GetProperty("directionalEnergy");
+        Require(energy.GetProperty("outerEnergyDb").GetDouble() == detection.DirectionalEnergy!.OuterEnergyDb
+            && energy.GetProperty("innerEnergyDb").GetDouble() == detection.DirectionalEnergy.InnerEnergyDb
+            && energy.GetProperty("deltaEnergyDb").GetDouble() == detection.DirectionalEnergy.DeltaEnergyDb
+            && energy.GetProperty("nominalStrength").GetDouble() == detection.DirectionalEnergy.NominalStrength
+            && energy.GetProperty("effectiveStrength").GetDouble() == detection.DirectionalEnergy.EffectiveStrength,
+            "session recording lost directional energy measurements");
+    }
+    finally
+    {
+        Directory.Delete(root, recursive: true);
+    }
+}
+
 static void StabilizationTrackingRecovery()
 {
     foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
@@ -2410,6 +2575,7 @@ var tests = new (string Name, Action Run)[]
     ("stabilization suppression and SEEK", StabilizationSuppressionAndSeek),
     ("stabilization directional tracking", StabilizationDirectionalTracking),
     ("stabilization directional strength", StabilizationDirectionalStrength),
+    ("stabilization energy adaptation", StabilizationEnergyAdaptation),
     ("stabilization tracking recovery", StabilizationTrackingRecovery),
     ("stabilization worker configuration", StabilizationWorker),
     ("stabilization worker RX TX transitions", StabilizationWorkerTransmitTransitions),

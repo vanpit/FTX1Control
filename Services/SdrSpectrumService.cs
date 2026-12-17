@@ -58,6 +58,7 @@ internal sealed record SdrSpectrumSettings(
     public bool SsbSuppressionEnabled { get; init; } = true;
     public bool SsbDirectionalTrackingEnabled { get; init; } = true;
     public int SsbDirectionalTrackingStrength { get; init; } = 50;
+    public int SsbDirectionalTrackingEnergyAdaptation { get; init; } = 0;
     public int SsbMinimumSeparationHz { get; init; } = 0;
     public SsbDiagnosticView SsbDiagnosticView { get; init; } = SsbDiagnosticView.MatchScore;
     public bool SsbAdjacentEmissionDetectionEnabled { get; init; }
@@ -156,6 +157,7 @@ internal sealed class SdrSpectrumSettingsStore
         && double.IsFinite(settings.SsbCarrierOffsetHz) && settings.SsbCarrierOffsetHz is >= -1000 and <= 1000
         && settings.SsbFrequencyRasterHz is 50 or 100 or 200 or 500 or 1000
         && settings.SsbDirectionalTrackingStrength is >= 0 and <= 100
+        && settings.SsbDirectionalTrackingEnergyAdaptation is >= 0 and <= 100
         && settings.SsbMinimumSeparationHz is 0 or 1000 or 1500 or 2000 or 2500 or 3000
         && double.IsFinite(settings.SsbLevelExponent) && settings.SsbLevelExponent is >= 0.25 and <= 1
         && Math.Abs(settings.SsbLevelExponent * 20 - Math.Round(settings.SsbLevelExponent * 20)) <= 1e-8
