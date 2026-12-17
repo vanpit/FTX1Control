@@ -14939,10 +14939,77 @@ if (args.Contains("--sdr-settings-only"))
                     .Items[0]!).Content,
                     languageIndex == 0 ? "Wyłączona" : "Disabled"),
                 "The temporal-analysis section or mode choices are not localized.");
+            var combinedCarrier = Labeled<ComboBox>("SsbCombinationCarrier");
+            Assert(combinedCarrier.Items.Count == 4
+                && Equals(((ComboBoxItem)combinedCarrier.Items[3]!).Content,
+                    languageIndex == 0 ? "Bliższa do wstęgi" : "Closer to sideband"),
+                "The closest-sideband carrier choice is missing or not localized.");
             Assert(Labeled<Slider>("SsbDirectionalTrackingStrength") is not null,
                 "The directional tracking strength setting is not localized.");
             Assert(Labeled<Slider>("SsbDirectionalTrackingEnergyAdaptation") is not null,
                 "The directional energy adaptation setting is not localized.");
+        }
+
+        var carrierInput = Labeled<ComboBox>("SsbCombinationCarrier");
+        carrierInput.SelectedIndex = 3;
+        Assert(model.SdrSsbTemporalCombinedCarrierIndex == 3,
+            "The closest-sideband selection did not update the model.");
+        using (var savedCarrier = JsonDocument.Parse(File.ReadAllText(settingsPath)))
+            Assert(savedCarrier.RootElement.GetProperty("SsbTemporal").GetProperty("CombinedCarrier").GetInt32() == 3,
+                "The closest-sideband selection was not saved.");
+        var reloadedCarrier = CreateIsolatedModel(store);
+        try
+        {
+            Assert(reloadedCarrier.SdrSsbTemporalCombinedCarrierIndex == 3,
+                "The closest-sideband selection did not survive reload.");
+        }
+        finally { reloadedCarrier.Dispose(); }
+        carrierInput.SelectedIndex = 0;
+
+        var diagnosticAssembly = typeof(MainViewModel).Assembly;
+        Type DiagnosticType(string name) => diagnosticAssembly.GetType("FTX1Control.Services." + name)!;
+        object WithDefaults(Type type)
+        {
+            var constructor = type.GetConstructors(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)
+                .OrderByDescending(item => item.GetParameters().Length).First();
+            return constructor.Invoke(constructor.GetParameters().Select(parameter => parameter.DefaultValue).ToArray());
+        }
+        var diagnosticOptions = WithDefaults(DiagnosticType("SsbDetectorOptions"));
+        var temporalOptions = WithDefaults(DiagnosticType("SsbTemporalOptions"));
+        void SetEnum(object target, string property, string value)
+        {
+            var info = target.GetType().GetProperty(property)!;
+            info.SetValue(target, Enum.Parse(info.PropertyType, value));
+        }
+        SetEnum(temporalOptions, "Mode", "AdditionalDetections");
+        SetEnum(temporalOptions, "Combination", "And");
+        SetEnum(temporalOptions, "CombinedCarrier", "CloserToSideband");
+        diagnosticOptions.GetType().GetProperty("Temporal")!.SetValue(diagnosticOptions, temporalOptions);
+        diagnosticOptions.GetType().GetProperty("CarrierOffsetHz")!.SetValue(diagnosticOptions, 120d);
+        var modeType = DiagnosticType("SsbMode");
+        var combinationType = DiagnosticType("SsbDetectionCombination");
+        var matchType = DiagnosticType("SsbDetectionMatch");
+        var candidateType = DiagnosticType("SsbCandidateDiagnostics");
+        var formatTooltip = diagnosticAssembly.GetType("FTX1Control.Views.SsbDiagnosticControl")!
+            .GetMethod("FormatTooltip", BindingFlags.Static | BindingFlags.NonPublic)!;
+        foreach (var (sideband, raw, output) in new[]
+        {
+            ("Usb", 14_200_379.75, 14_200_400L),
+            ("Lsb", 14_200_169.25, 14_200_200L)
+        })
+        foreach (var held in new[] { false, true })
+        {
+            var mode = Enum.Parse(modeType, sideband);
+            var match = Activator.CreateInstance(matchType, Enum.Parse(combinationType, "And"), mode,
+                14_200_049.25, 14_200_499.75, 450.5, !held, output)!;
+            matchType.GetProperty("Held")!.SetValue(match, held);
+            var candidate = Activator.CreateInstance(candidateType, 14_200_049.25, mode, 0.8,
+                new Dictionary<string, double>(), Array.CreateInstance(DiagnosticType("SsbDiagnosticMeasurement"), 0),
+                Array.CreateInstance(DiagnosticType("SsbAnalysisRegion"), 0))!;
+            candidateType.GetProperty("CombinationMatch")!.SetValue(candidate, match);
+            var tooltip = (string)formatTooltip.Invoke(null, new[] { candidate, diagnosticOptions })!;
+            Assert(tooltip.Contains($"{raw:F1} Hz"),
+                $"{sideband}/{held}: diagnostic tooltip used the wrong carrier before raster.");
         }
 
         var sdr = GetSdrView();

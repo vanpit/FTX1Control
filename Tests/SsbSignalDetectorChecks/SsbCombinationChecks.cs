@@ -54,6 +54,45 @@ internal static class SsbCombinationChecks
         var lsb = SsbDetectionCombiner.Combine([Detection(14_200_049, SsbMode.Lsb)],
             [Detection(14_200_499, SsbMode.Lsb)], [], options, now);
         Check(lsb.Detections.Single().FrequencyHz == 14_200_200, "LSB correction direction");
+        var closer = options with
+        {
+            Temporal = options.Temporal with { CombinedCarrier = SsbCombinedCarrier.CloserToSideband }
+        };
+        foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+        foreach (var reverse in new[] { false, true })
+        {
+            const double lower = 14_200_049.25;
+            const double higher = 14_200_499.75;
+            var edge = Detection(reverse ? higher : lower, mode);
+            var time = Detection(reverse ? lower : higher, mode);
+            var expectedCarrier = mode == SsbMode.Usb ? higher : lower;
+            var expectedFrequency = mode == SsbMode.Usb ? 14_200_400 : 14_200_200;
+            var selected = SsbDetectionCombiner.Combine([edge], [time], [], closer, now);
+            var detection = selected.Detections.Single();
+            Check(detection.EstimatedFrequencyHz == expectedCarrier
+                && detection.FrequencyHz == expectedFrequency
+                && detection.CombinationMatch is { Matched: true, Held: false }
+                && detection.CombinationMatch.EdgeShapeHz == edge.EstimatedFrequencyHz
+                && detection.CombinationMatch.TemporalHz == time.EstimatedFrequencyHz
+                && detection.CombinationMatch.OutputFrequencyHz == expectedFrequency,
+                $"{mode}/{reverse}: closest-sideband selection or diagnostics");
+
+            var initiallyEdge = SsbDetectionCombiner.Combine([edge], [time], [], options, now);
+            var heldCloser = SsbDetectionCombiner.Combine([], [], initiallyEdge.Detections, closer, now.AddSeconds(1));
+            var heldDetection = heldCloser.Detections.Single();
+            Check(heldDetection.EstimatedFrequencyHz == expectedCarrier
+                && heldDetection.FrequencyHz == expectedFrequency
+                && heldDetection.CombinationMatch is { Held: true, Matched: false }
+                && heldDetection.CombinationMatch.OutputFrequencyHz == expectedFrequency,
+                $"{mode}/{reverse}: closest-sideband held carrier or diagnostics");
+        }
+        foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+        {
+            var equal = SsbDetectionCombiner.Combine([Detection(14_200_049.25, mode)],
+                [Detection(14_200_049.25, mode)], [], closer, now);
+            Check(equal.Detections.Single().EstimatedFrequencyHz == 14_200_049.25,
+                $"{mode}: equal carrier estimates changed");
+        }
         var held = SsbDetectionCombiner.Combine([], [], result.Detections, options, now.AddSeconds(5));
         Check(held.Detections.Count == 2, "track not held");
         Check(held.Detections.All(d => d.CombinationMatch is { Held: true, Matched: false }),
@@ -68,11 +107,28 @@ internal static class SsbCombinationChecks
         Check(stale.Detections.Count == 0, "stale evidence created a track");
         var orOptions = options with { Temporal = options.Temporal with { Combination = SsbDetectionCombination.Or } };
         Check(SsbDetectionCombiner.Combine(edges, times, [], orOptions, now).Detections.Count == 6, "OR union changed");
+        var orCloser = orOptions with { Temporal = orOptions.Temporal with { CombinedCarrier = SsbCombinedCarrier.CloserToSideband } };
+        Check(SsbDetectionCombiner.Combine(edges, times, [], orOptions, now)
+                .Detections.SequenceEqual(SsbDetectionCombiner.Combine(edges, times, [], orCloser, now).Detections),
+            "closest-sideband selection changed OR detections");
         var json = JsonSerializer.Serialize(options.Temporal, SsbDiagnosticExport.JsonOptions);
         Check(JsonSerializer.Deserialize<SsbTemporalOptions>(json, SsbDiagnosticExport.JsonOptions) == options.Temporal,
             "settings round-trip");
         Check(JsonSerializer.Deserialize<SsbTemporalOptions>("{}", SsbDiagnosticExport.JsonOptions)!.Combination
             == SsbDetectionCombination.Or, "legacy settings default");
+        foreach (var (value, carrier) in new[]
+        {
+            (0, SsbCombinedCarrier.EdgeShape), (1, SsbCombinedCarrier.Temporal),
+            (2, SsbCombinedCarrier.Average), (3, SsbCombinedCarrier.CloserToSideband)
+        })
+        {
+            var loaded = JsonSerializer.Deserialize<SsbTemporalOptions>($"{{\"CombinedCarrier\":{value}}}")!;
+            Check(loaded.CombinedCarrier == carrier && SsbSignalDetector.IsValidTemporalOptions(loaded),
+                $"stored combined carrier value {value} changed or was rejected");
+        }
+        var closerJson = JsonSerializer.Serialize(closer.Temporal);
+        Check(JsonSerializer.Deserialize<SsbTemporalOptions>(closerJson) == closer.Temporal,
+            "closest-sideband settings round-trip");
         Check(!SsbSignalDetector.IsValidTemporalOptions(options.Temporal with { MatchToleranceHz = 51 }),
             "invalid tolerance accepted");
         TemporalConflict(options);

@@ -45,7 +45,7 @@ internal static class SsbDetectionCombiner
             usedTemporal.Add(pair.Temporal);
             var edge = edges[pair.Edge];
             var time = temporal[pair.Temporal];
-            var carrier = Carrier(edge.EstimatedFrequencyHz, time.EstimatedFrequencyHz, settings.CombinedCarrier);
+            var carrier = Carrier(edge.EstimatedFrequencyHz, time.EstimatedFrequencyHz, edge.Mode, settings.CombinedCarrier);
             var frequency = and
                 ? SsbSignalDetector.RoundAbsoluteFrequency(carrier + (edge.Mode == SsbMode.Usb
                     ? -options.CarrierOffsetHz : options.CarrierOffsetHz), options.FrequencyRasterHz)
@@ -92,7 +92,7 @@ internal static class SsbDetectionCombiner
                 {
                     var oldMatch = previous[i].CombinationMatch!;
                     var carrier = Carrier(oldMatch.EdgeShapeHz!.Value, oldMatch.TemporalHz!.Value,
-                        settings.CombinedCarrier);
+                        oldMatch.Mode, settings.CombinedCarrier);
                     var frequency = SsbSignalDetector.RoundAbsoluteFrequency(carrier
                         + (previous[i].Mode == SsbMode.Usb ? -options.CarrierOffsetHz : options.CarrierOffsetHz),
                         options.FrequencyRasterHz);
@@ -111,10 +111,11 @@ internal static class SsbDetectionCombiner
         return new SsbCombinationResult(output.ToArray(), matches.ToArray());
     }
 
-    private static double Carrier(double edge, double temporal, SsbCombinedCarrier selection) => selection switch
+    internal static double Carrier(double edge, double temporal, SsbMode mode, SsbCombinedCarrier selection) => selection switch
     {
         SsbCombinedCarrier.Temporal => temporal,
         SsbCombinedCarrier.Average => (edge + temporal) / 2,
+        SsbCombinedCarrier.CloserToSideband => mode == SsbMode.Usb ? Math.Max(edge, temporal) : Math.Min(edge, temporal),
         _ => edge
     };
 }

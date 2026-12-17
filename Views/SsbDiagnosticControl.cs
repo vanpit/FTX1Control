@@ -797,12 +797,8 @@ internal sealed class SsbDiagnosticControl : Control
                 && (combination.Matched || combination.Held)
                 && combination.EdgeShapeHz is { } edge && combination.TemporalHz is { } temporal)
             {
-                estimated = options.Temporal.CombinedCarrier switch
-                {
-                    SsbCombinedCarrier.Temporal => temporal,
-                    SsbCombinedCarrier.Average => (edge + temporal) / 2,
-                    _ => edge
-                };
+                estimated = SsbDetectionCombiner.Carrier(edge, temporal, combination.Mode,
+                    options.Temporal.CombinedCarrier);
                 final = combination.OutputFrequencyHz;
             }
             else if (!and && candidate.TrackAfter is { } track)

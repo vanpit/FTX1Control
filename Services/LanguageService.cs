@@ -210,6 +210,7 @@ public static class LanguageService
         ("SsbCombinationCarrier", "Nośna wynikowa AND", "AND output carrier"),
         ("SsbCombinationTemporal", "Analiza czasowo-częstotliwościowa", "Time-frequency analysis"),
         ("SsbCombinationAverage", "Średnia arytmetyczna", "Arithmetic mean"),
+        ("SsbCombinationCloserToSideband", "Bliższa do wstęgi", "Closer to sideband"),
         ("SsbTemporalHistory", "Długość historii (s)", "History length (s)"),
         ("SsbTemporalWindow", "Długość podokna (ms)", "Window length (ms)"),
         ("SsbTemporalOverlap", "Nakładanie podokien (%)", "Window overlap (%)"),

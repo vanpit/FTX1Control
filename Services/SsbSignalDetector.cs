@@ -17,7 +17,7 @@ internal enum SsbTemporalMode { Disabled, DiagnosticsOnly, AdditionalDetections 
 internal enum SsbDirectionalTrackingMode { Disabled, EdgeShape, Temporal, Both }
 internal enum SsbTemporalResolution { Native, Hz50, Hz100 }
 internal enum SsbDetectionCombination { Or, And }
-internal enum SsbCombinedCarrier { EdgeShape, Temporal, Average }
+internal enum SsbCombinedCarrier { EdgeShape, Temporal, Average, CloserToSideband }
 internal enum SsbStationaryEmissionAlgorithm { MinimumMaximum, PercentileRange, MedianAbsoluteDeviation }
 
 public sealed record SsbSensitivityPresetValues(

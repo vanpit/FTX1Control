@@ -681,8 +681,9 @@ basic detections and are checked for band overlap and, when enabled, minimum
 separation. AND mode instead requires a one-to-one, same-sideband match within
 the configured symmetric tolerance (0–1000 Hz, default 500 Hz), selecting the
 closest pairs using unrounded carrier estimates. Its output carrier may use
-Edge & Shape, temporal analysis, or their mean; carrier correction and raster
-rounding are applied once afterwards. unconfirmed tracks remain visible only
+Edge & Shape, temporal analysis, their mean, or the carrier closer to the
+sideband (higher for USB, lower for LSB); carrier correction and raster
+rounding are applied once afterwards. Unconfirmed tracks remain visible only
 for the configured hold time from their last confirmation, including after mask
 snapshot updates unless a filter explicitly rejects them. Match details are included in diagnostics and
 SSB session recordings. These combination settings do not affect disabled or
