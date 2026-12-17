@@ -97,11 +97,36 @@ if (args.Length > 0 && args[0] == "--temporal-replay")
     }
 }
 
+if (args.Length > 0 && args[0] == "--acquisition-session-replay")
+{
+    if (args.Length is not (3 or 4) || args[2] is not ("USB" or "LSB")
+        || (args.Length == 4 && !int.TryParse(args[3], out _)))
+    {
+        Console.Error.WriteLine("Usage: --acquisition-session-replay <session-directory> <USB|LSB> [sensitivity]");
+        return 2;
+    }
+
+    try
+    {
+        var sensitivity = args.Length == 4 ? int.Parse(args[3]) : 100;
+        SsbAcquisitionSessionReplay.Run(args[1],
+            args[2] == "USB" ? SsbMode.Usb : SsbMode.Lsb, sensitivity);
+        return 0;
+    }
+    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+        or JsonException or InvalidDataException or ArgumentException)
+    {
+        Console.Error.WriteLine($"Acquisition replay failed: {exception.Message}");
+        return 1;
+    }
+}
+
 if (args.Length > 0 && (args.Length != 1 || args[0] is not
     ("--stabilization-only" or "--edge-only" or "--leakage-only" or "--symmetry-only" or "--diagnostics-only"
         or "--temporal-only" or "--temporal-corrections-only" or "--temporal-resolution-only"
         or "--temporal-worker-benchmark" or "--temporal-scenarios-only" or "--thresholds-only"
-        or "--presets-only" or "--worker-concurrency-only" or "--worker-mask-concurrency-only" or "--acquisition-integration-only"
+        or "--temporal-ring-recovery" or "--presets-only" or "--worker-concurrency-only"
+        or "--worker-mask-concurrency-only" or "--acquisition-integration-only"
         or "--narrowband-only" or "--stationary-only" or "--worker-startup-delay-only"
         or "--confidence-only" or "--combination-only" or "--energy-adaptation-only"
         or "--temporal-validation-only" or "--iaru-filters-only")))
@@ -331,25 +356,13 @@ static void TemporalStationaryEmissionRejection()
             var running = type.GetField("_running", flags)!;
             var temporalRunning = type.GetField("_temporalRunning", flags)!;
             var publishing = type.GetField("_publishing", flags)!;
-            var temporalQueue = (Queue<(FtxSpectrumFrame Frame, DateTime ReceivedUtc, SsbFrameIdentity Identity)>)
-                type.GetField("_temporalQueue", flags)!.GetValue(worker)!;
             var snapshot = type.GetField("_snapshot", flags)!;
-            var processBase = type.GetMethod("ProcessBase", flags)!;
-            var processTemporal = type.GetMethod("ProcessTemporalPending", flags)!;
             worker.ConfigureDetector(options, true);
             worker.Configure(true, mode, 50, false, 2000);
             Require(SpinWait.SpinUntil(() =>
             {
                 lock (gate) return !(bool)running.GetValue(worker)! && !(bool)temporalRunning.GetValue(worker)!;
             }, TimeSpan.FromSeconds(5)), "worker did not finish configuration");
-            long generation, temporalGeneration, revision;
-            lock (gate)
-            {
-                generation = (long)type.GetField("_generation", flags)!.GetValue(worker)!;
-                temporalGeneration = (long)type.GetField("_temporalGeneration", flags)!.GetValue(worker)!;
-                revision = (long)type.GetField("_settingsRevision", flags)!.GetValue(worker)!;
-                running.SetValue(worker, true);
-            }
             for (var i = 0; i < recording.Frames.Count; i++)
             {
                 var item = recording.Frames[i];
@@ -357,21 +370,13 @@ static void TemporalStationaryEmissionRejection()
                     item.StreamId, item.SourceTimestampUs, item.CenterFrequencyHz, item.SampleRateHz,
                     item.FftSize, item.SpectrumData, item.FrequencyTrusted);
                 var identity = new SsbFrameIdentity(i.ToString(), i, 0, (ulong)i, 0);
-                lock (gate)
-                {
-                    temporalRunning.SetValue(worker, true);
-                }
-                processBase.Invoke(worker, new object?[] { frame, identity, item.ReceivedUtc, mode,
-                    50, generation, temporalGeneration, revision, options, true });
-                lock (gate)
-                {
-                    temporalQueue.Enqueue((frame, item.ReceivedUtc, identity));
-                }
-                processTemporal.Invoke(worker, null);
+                worker.SubmitIdentified(frame, identity, item.ReceivedUtc, forceTemporalSample: true);
                 Require(SpinWait.SpinUntil(() =>
                 {
-                    lock (gate) return !(bool)publishing.GetValue(worker)!;
-                }, TimeSpan.FromSeconds(5)), "worker did not publish the simulated frame");
+                    lock (gate) return !(bool)running.GetValue(worker)!
+                        && !(bool)temporalRunning.GetValue(worker)!
+                        && !(bool)publishing.GetValue(worker)!;
+                }, TimeSpan.FromSeconds(5)), "worker did not finish the simulated frame");
                 if (!varyingSignal && i == 35)
                     Require(((IReadOnlyList<SsbDetection>)snapshot.GetValue(worker)!).Count > 0,
                         $"{mode} {combination}: worker lost detection before enough history");
@@ -2791,14 +2796,16 @@ static void TemporalWorkerBenchmark()
     const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
     var gate = type.GetField("_gate", flags)!.GetValue(worker)!;
     var temporalRunning = type.GetField("_temporalRunning", flags)!;
-    var queue = type.GetField("_temporalQueue", flags)!;
+    var temporalReadSequence = type.GetField("_temporalReadSequence", flags)!;
+    var temporalWriteSequence = type.GetField("_temporalWriteSequence", flags)!;
     Require(SpinWait.SpinUntil(() =>
     {
         lock (gate)
         {
             return !(bool)temporalRunning.GetValue(worker)!
                 && !(bool)type.GetField("_publishing", flags)!.GetValue(worker)!
-                && ((System.Collections.ICollection)queue.GetValue(worker)!).Count == 0;
+                && (long)temporalReadSequence.GetValue(worker)!
+                    == (long)temporalWriteSequence.GetValue(worker)!;
         }
     }, TimeSpan.FromSeconds(15)), "Temporal worker did not drain its sampled frame queue.");
     var stats = worker.GetTemporalStatistics()
@@ -2810,6 +2817,8 @@ static void TemporalWorkerBenchmark()
         $"Sampled worker queue grew beyond the expected short burst: {stats.MaximumTemporalQueueLength}.");
     Require(sampledRate is >= 16 and <= 22,
         $"Temporal input rate {sampledRate:F1} Hz did not follow its configured 20 Hz sample rate.");
+    Require(stats.AnalyzedWindows >= 24,
+        $"Only {stats.AnalyzedWindows} windows were analyzed during normal real-time input.");
     Console.WriteLine($"Worker AND 32768: input {inputRate:F1} frames/s, "
         + $"temporal {sampledRate:F1} Hz, submit mean/max "
         + $"{submitMilliseconds.Average():F2}/{submitMilliseconds.Max():F2} ms, "
@@ -2819,6 +2828,76 @@ static void TemporalWorkerBenchmark()
         + $"{stats.MaximumTemporalFrameWaitMilliseconds:F1} ms, windows {stats.AnalyzedWindows}, "
         + $"queue max {stats.MaximumTemporalQueueLength}, overload {stats.TemporalOverloadFrames}, "
         + $"detections {worker.GetSnapshot().Count}");
+}
+
+static void TemporalRingRecovery()
+{
+    const int frameCount = 300;
+    const int sampleRate = 20;
+    const int sampleIntervalMilliseconds = 1000 / sampleRate;
+    var temporal = new SsbTemporalOptions(SsbTemporalMode.AdditionalDetections,
+        HistorySeconds: 8, WindowMilliseconds: 500, OverlapPercent: 50, SampleRateHz: sampleRate)
+    {
+        Combination = SsbDetectionCombination.And,
+        Resolution = SsbTemporalResolution.Hz100
+    };
+    var options = EdgeOptions() with { Temporal = temporal };
+    using var worker = new SsbDetectionWorker();
+    worker.ConfigureDetector(options, diagnostics: false);
+    worker.Configure(true, SsbMode.Lsb, 50, false, 2000);
+
+    var start = DateTime.UtcNow.AddSeconds(-frameCount / (double)sampleRate);
+    var spectrum = new byte[32_768];
+    Array.Fill(spectrum, (byte)80);
+    var gate = typeof(SsbDetectionWorker).GetField("_gate",
+        BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(worker)!;
+    lock (gate)
+    {
+        for (var i = 0; i < frameCount; i++)
+        {
+            var frame = new FtxSpectrumFrame(1, 0, (uint)i, 1, (ulong)i * 50_000,
+                14_200_000, 1_000_000, 32_768, spectrum, true);
+            var identity = new SsbFrameIdentity($"recovery-{i}", i, 0, (ulong)i, 0);
+            worker.SubmitIdentified(frame, identity,
+                start.AddMilliseconds(i * sampleIntervalMilliseconds), forceTemporalSample: true);
+        }
+    }
+
+    var workerType = typeof(SsbDetectionWorker);
+    var running = workerType.GetField("_running", BindingFlags.Instance | BindingFlags.NonPublic)!;
+    var temporalRunning = workerType.GetField("_temporalRunning", BindingFlags.Instance | BindingFlags.NonPublic)!;
+    var publishing = workerType.GetField("_publishing", BindingFlags.Instance | BindingFlags.NonPublic)!;
+    var readSequence = workerType.GetField("_temporalReadSequence", BindingFlags.Instance | BindingFlags.NonPublic)!;
+    var writeSequence = workerType.GetField("_temporalWriteSequence", BindingFlags.Instance | BindingFlags.NonPublic)!;
+    Require(SpinWait.SpinUntil(() =>
+    {
+        lock (gate)
+            return !(bool)running.GetValue(worker)!
+                && !(bool)temporalRunning.GetValue(worker)!
+                && !(bool)publishing.GetValue(worker)!
+                && (long)readSequence.GetValue(worker)! == (long)writeSequence.GetValue(worker)!;
+    }, TimeSpan.FromSeconds(30)), "Temporal ring did not recover and drain after the input burst.");
+
+    var stats = worker.GetTemporalStatistics()
+        ?? throw new InvalidOperationException("Temporal ring recovery did not publish statistics.");
+    var latestInput = start.AddMilliseconds((frameCount - 1) * sampleIntervalMilliseconds);
+    var latestWindowEnd = stats.LatestWindowEndUtc
+        ?? throw new InvalidOperationException("Temporal ring recovery analyzed no complete window.");
+    var windowAge = latestInput - latestWindowEnd;
+    var expectedHistoryFrames = (int)Math.Ceiling(temporal.HistorySeconds * temporal.SampleRateHz) + 1;
+    Require(stats.ReceivedFrames == frameCount && stats.StoredFrames == frameCount,
+        $"Temporal ring did not account for all input frames: received {stats.ReceivedFrames}, stored {stats.StoredFrames}.");
+    Require(stats.History.Count == expectedHistoryFrames,
+        $"Temporal ring retained {stats.History.Count} history frames instead of {expectedHistoryFrames}.");
+    Require(stats.TemporalOverloadFrames > 0 && stats.TemporalQueueLength == 0,
+        "Temporal backlog was not coalesced and drained.");
+    Require(windowAge >= TimeSpan.Zero && windowAge < TimeSpan.FromMilliseconds(250),
+        $"Temporal analysis remained {windowAge.TotalMilliseconds:F0} ms behind the newest complete window.");
+    Require(stats.AnalyzedWindows == 1 && stats.BacklogWindows > 0,
+        $"Expected one newest-window analysis after skipping stale tasks; got {stats.AnalyzedWindows} windows.");
+    Console.WriteLine($"Temporal ring recovery: {stats.History.Count} retained samples, "
+        + $"{stats.TemporalOverloadFrames} stale tasks coalesced, "
+        + $"latest window age {windowAge.TotalMilliseconds:F1} ms.");
 }
 
 static void TemporalResolutionScenarios()
@@ -3040,6 +3119,7 @@ var tests = new (string Name, Action Run)[]
     ("time-frequency corrections", TemporalCorrections),
     ("time-frequency resolution comparison", TemporalResolutionComparison),
     ("time-frequency worker benchmark", TemporalWorkerBenchmark),
+    ("time-frequency ring overload recovery", TemporalRingRecovery),
     ("time-frequency resolution scenarios", TemporalResolutionScenarios),
     ("symmetric USB", SymmetricUsb),
     ("symmetric LSB", SymmetricLsb),
@@ -3060,6 +3140,7 @@ foreach (var (name, run) in tests)
         || (args[0] == "--temporal-corrections-only" && name != "time-frequency corrections")
         || (args[0] == "--temporal-resolution-only" && name != "time-frequency resolution comparison")
         || (args[0] == "--temporal-worker-benchmark" && name != "time-frequency worker benchmark")
+        || (args[0] == "--temporal-ring-recovery" && name != "time-frequency ring overload recovery")
         || (args[0] == "--temporal-scenarios-only" && name != "time-frequency resolution scenarios")
         || (args[0] == "--thresholds-only" && name is not ("threshold regulation and diagnostics" or "classification option independence" or "low threshold interference"))
         || (args[0] == "--presets-only" && name != "SSB preset catalog")

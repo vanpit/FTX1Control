@@ -18,7 +18,8 @@ internal static class WorkerConcurrencyChecks
         var runningField = workerType.GetField("_running", PrivateInstance)!;
         var pendingField = workerType.GetField("_pending", PrivateInstance)!;
         var staleField = workerType.GetField("_staleResults", PrivateInstance)!;
-        var queueField = workerType.GetField("_temporalQueue", PrivateInstance)!;
+        var temporalWriteSequence = workerType.GetField("_temporalWriteSequence", PrivateInstance)!;
+        var temporalReadSequence = workerType.GetField("_temporalReadSequence", PrivateInstance)!;
         using var worker = new SsbDetectionWorker();
         var gate = gateField.GetValue(worker)!;
         var detector = detectorField.GetValue(worker)!;
@@ -51,8 +52,8 @@ internal static class WorkerConcurrencyChecks
                 {
                     for (uint i = 1; i <= 160; i++)
                         worker.Submit(Frame(new byte[512], i));
-                    Require(((System.Collections.ICollection)queueField.GetValue(worker)!).Count <= 1,
-                        "sampled temporal input queue grew beyond one pending frame");
+                    Require(PendingTemporalCount() <= 1,
+                        "sampled temporal history grew beyond one pending frame");
                 }
                 _ = worker.GetSnapshot();
                 _ = worker.GetProfile();
@@ -63,8 +64,8 @@ internal static class WorkerConcurrencyChecks
                 "frame submission, snapshot reads or TX configuration blocked on analysis");
             lock (gate)
             {
-                Require(((System.Collections.ICollection)queueField.GetValue(worker)!).Count <= 1,
-                    "temporal queue was not reduced to its configured sample rate");
+                Require(PendingTemporalCount() <= 1,
+                    "temporal input was not reduced to its configured sample rate");
                 Require(worker.GetSnapshot().Count == 0, "TX exposed a stale snapshot");
             }
         }
@@ -86,6 +87,10 @@ internal static class WorkerConcurrencyChecks
         {
             lock (gate) return !(bool)runningField.GetValue(worker)!;
         }, TimeSpan.FromSeconds(5)), "worker did not stop");
+
+        long PendingTemporalCount() =>
+            (long)temporalWriteSequence.GetValue(worker)!
+            - (long)temporalReadSequence.GetValue(worker)!;
     }
 
     private static void CallbackDoesNotBlockBase()

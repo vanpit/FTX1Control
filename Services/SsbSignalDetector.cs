@@ -392,20 +392,29 @@ internal sealed class SsbSignalDetector
                     - Math.Round(options.StationaryEmissionMinimumDurationSeconds * 2)) > 1e-8
                 || !IsValidTemporalOptions(options.Temporal))
                 throw new ArgumentOutOfRangeException(nameof(options));
-            var diagnosticBefore = diagnostics ? CaptureState() : null;
-            ConfigureOutput(options);
             now = now.Kind == DateTimeKind.Local ? now.ToUniversalTime() :
                 DateTime.SpecifyKind(now, DateTimeKind.Utc);
-            if (!frame.FrequencyTrusted || frame.SpectrumData == null || frame.SpectrumData.Length == 0 ||
-                frame.FftSize == 0 || frame.SampleRateHz == 0 ||
-                frame.CenterFrequencyHz == 0 || frame.CenterFrequencyHz > Settings.MaxCenterHz ||
-                frame.SpectrumData.Length > frame.FftSize)
+            var spectrumData = frame.SpectrumData;
+            var usableFrame = frame.FrequencyTrusted && spectrumData is { Length: > 0 }
+                && frame.FftSize != 0 && frame.SampleRateHz != 0
+                && frame.CenterFrequencyHz != 0 && frame.CenterFrequencyHz <= Settings.MaxCenterHz
+                && spectrumData.Length <= frame.FftSize;
+            var configuration = usableFrame ? (frame.StreamId, frame.SampleRateHz,
+                frame.FftSize, spectrumData!.Length) : default;
+            var configurationChanged = usableFrame
+                && ((frame.Flags & Settings.DiscontinuityFlags) != 0 || _configuration != configuration
+                    || _mode != mode || (_lastTime.HasValue && now < _lastTime.Value));
+            var sampleInterval = TimeSpan.FromSeconds(Math.Min(Settings.SampleInterval.TotalSeconds,
+                options.HistorySeconds / 5));
+            var willSample = usableFrame && (configurationChanged || !_lastSample.HasValue
+                || now - _lastSample.Value >= sampleInterval);
+            var diagnosticBefore = diagnostics && willSample ? CaptureState() : null;
+            ConfigureOutput(options);
+            if (!usableFrame)
             {
                 return false;
             }
 
-            var configuration = (frame.StreamId, frame.SampleRateHz, frame.FftSize,
-                frame.SpectrumData.Length);
             if ((frame.Flags & Settings.DiscontinuityFlags) != 0 || _configuration != configuration ||
                 _mode != mode || (_lastTime.HasValue && now < _lastTime.Value))
                 Clear();
@@ -434,13 +443,11 @@ internal sealed class SsbSignalDetector
             _detections.RemoveAll(d => now - d.LastActivityUtc > TimeSpan.FromSeconds(options.HoldSeconds)
                 && (!directionalTracking || d.EdgeUntrustedSinceUtc is null));
 
-            var sampleInterval = TimeSpan.FromSeconds(Math.Min(Settings.SampleInterval.TotalSeconds,
-                options.HistorySeconds / 5));
             if (_lastSample.HasValue && now - _lastSample.Value < sampleInterval)
                 return false;
             _lastSample = now;
-            _history.Add(new Sample(now, (byte[])frame.SpectrumData.Clone(), null, frame.CenterFrequencyHz,
-                frame.SampleRateHz, frame.FftSize, frame.SpectrumData.Length));
+            _history.Add(new Sample(now, (byte[])spectrumData!.Clone(), null, frame.CenterFrequencyHz,
+                frame.SampleRateHz, frame.FftSize, spectrumData.Length));
             var historySeconds = options.ContinuousNarrowbandRejection
                 ? Math.Max(options.HistorySeconds, NarrowbandSettings.WindowSeconds + Settings.SampleInterval.TotalSeconds)
                 : options.HistorySeconds;
@@ -466,28 +473,44 @@ internal sealed class SsbSignalDetector
             var aggregated = new double[count];
             var valid = new bool[count];
             var alignedHistory = RemapHistoryForFrame(frame);
-            var classificationHistory = alignedHistory.Where(sample =>
-                now - sample.Time <= TimeSpan.FromSeconds(options.HistorySeconds)).ToList();
+            var classificationHistory = new List<Sample>(alignedHistory.Count);
+            foreach (var sample in alignedHistory)
+                if (now - sample.Time <= TimeSpan.FromSeconds(options.HistorySeconds))
+                    classificationHistory.Add(sample);
             var temporal = new byte[classificationHistory.Count];
-            var temporalValid = new bool[classificationHistory.Count];
             var requiredEdgeDuration = TimeSpan.FromSeconds(Math.Min(0.75, options.HistorySeconds / 2));
-            for (int i = 0; i < count; i++)
+            if (classificationHistory.All(sample => sample.Valid is null))
             {
-                var samples = 0;
-                var firstTime = now;
-                for (int j = 0; j < classificationHistory.Count; j++)
+                var firstTime = classificationHistory.Count == 0 ? now : classificationHistory[0].Time;
+                var enoughCoverage = now - firstTime >= requiredEdgeDuration;
+                for (int i = 0; i < count; i++)
                 {
-                    var sample = classificationHistory[j];
-                    temporal[j] = sample.Data[i];
-                    temporalValid[j] = sample.Valid is null || sample.Valid[i];
-                    if (!temporalValid[j])
-                        continue;
-                    if (samples == 0)
-                        firstTime = sample.Time;
-                    samples++;
+                    for (int j = 0; j < classificationHistory.Count; j++)
+                        temporal[j] = classificationHistory[j].Data[i];
+                    valid[i] = classificationHistory.Count >= Settings.MinHistoryFrames && enoughCoverage;
+                    aggregated[i] = classificationHistory.Count == 0
+                        ? double.NaN : Aggregate(temporal, classificationHistory.Count, options.Aggregation);
                 }
-                valid[i] = samples >= Settings.MinHistoryFrames && now - firstTime >= requiredEdgeDuration;
-                aggregated[i] = AggregateValid(temporal, temporalValid, options.Aggregation);
+            }
+            else
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    var samples = 0;
+                    var firstTime = now;
+                    for (int j = 0; j < classificationHistory.Count; j++)
+                    {
+                        var sample = classificationHistory[j];
+                        if (sample.Valid is not null && !sample.Valid[i])
+                            continue;
+                        if (samples == 0)
+                            firstTime = sample.Time;
+                        temporal[samples++] = sample.Data[i];
+                    }
+                    valid[i] = samples >= Settings.MinHistoryFrames
+                        && now - firstTime >= requiredEdgeDuration;
+                    aggregated[i] = samples == 0 ? double.NaN : Aggregate(temporal, samples, options.Aggregation);
+                }
             }
 
             double spacing = frame.BinSpacingHz;
@@ -695,27 +718,41 @@ internal sealed class SsbSignalDetector
             var aggregated = new double[count];
             var valid = new bool[count];
             var sampleBytes = new byte[aligned.Count];
-            var sampleValidity = new bool[aligned.Count];
-            for (int bin = 0; bin < count; bin++)
+            if (aligned.All(sample => sample.Valid is null))
             {
-                var actualSamples = 0;
-                for (int sample = 0; sample < aligned.Count; sample++)
+                for (int bin = 0; bin < count; bin++)
                 {
-                    var alignedSample = aligned[sample];
-                    if (alignedSample.Valid is not null && !alignedSample.Valid[bin])
+                    for (int sample = 0; sample < aligned.Count; sample++)
+                        sampleBytes[sample] = aligned[sample].Data[bin];
+                    if (aligned.Count < 5)
+                    {
+                        aggregated[bin] = -160;
                         continue;
-                    sampleBytes[actualSamples] = alignedSample.Data[bin];
-                    sampleValidity[actualSamples++] = true;
+                    }
+                    valid[bin] = true;
+                    aggregated[bin] = Aggregate(sampleBytes, aligned.Count, options.Temporal.Aggregation);
                 }
-                if (actualSamples < 5)
+            }
+            else
+            {
+                for (int bin = 0; bin < count; bin++)
                 {
-                    aggregated[bin] = -160;
-                    Array.Clear(sampleValidity, 0, sampleValidity.Length);
-                    continue;
+                    var actualSamples = 0;
+                    for (int sample = 0; sample < aligned.Count; sample++)
+                    {
+                        var alignedSample = aligned[sample];
+                        if (alignedSample.Valid is not null && !alignedSample.Valid[bin])
+                            continue;
+                        sampleBytes[actualSamples++] = alignedSample.Data[bin];
+                    }
+                    if (actualSamples < 5)
+                    {
+                        aggregated[bin] = -160;
+                        continue;
+                    }
+                    valid[bin] = true;
+                    aggregated[bin] = Aggregate(sampleBytes, actualSamples, options.Temporal.Aggregation);
                 }
-                valid[bin] = true;
-                aggregated[bin] = AggregateValid(sampleBytes, sampleValidity, options.Temporal.Aggregation);
-                Array.Clear(sampleValidity, 0, sampleValidity.Length);
             }
             if (!valid.Any(value => value))
                 return new TemporalWindowResult(Array.Empty<SsbCandidateDiagnostics>(), 0, Array.Empty<double>());
@@ -730,7 +767,7 @@ internal sealed class SsbSignalDetector
             };
             ProcessEdgeShape(aggregated, valid, frame.SpectrumData, frame.FirstBinCenterHz,
                 frame.BinSpacingHz, mode, sensitivity, latest.ReceivedUtc, null, analysisOptions, true,
-                CaptureState(), frame, aligned, captureSnapshot: false, compactDiagnostics: true);
+                null, frame, aligned, captureSnapshot: false, compactDiagnostics: true);
             var candidates = _profile?.Candidates.Select(candidate =>
             {
                 var components = new Dictionary<string, double>(candidate.Components)

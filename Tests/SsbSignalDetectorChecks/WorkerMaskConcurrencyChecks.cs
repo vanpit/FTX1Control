@@ -31,9 +31,6 @@ internal static class WorkerMaskConcurrencyChecks
         var maskRevision = Field("_maskRevision");
         var lastMaskBatchUtc = Field("_lastMaskBatchUtc");
         var baseAnalyses = Field("_baseAnalyses");
-        var pendingReceived = Field("_pendingReceivedUtc");
-        var queue = (Queue<(FtxSpectrumFrame Frame, DateTime ReceivedUtc, SsbFrameIdentity Identity)>)
-            Field("_temporalQueue").GetValue(worker)!;
         var temporal = new SsbTemporalOptions(SsbTemporalMode.AdditionalDetections, 5, 500, 75, 20,
             MinimumIndependentConfirmations: 2, MinimumConfidence: 0.4)
         {
@@ -182,19 +179,10 @@ internal static class WorkerMaskConcurrencyChecks
             var frame = Frame(index, withSpeech);
             lock (gate)
             {
-                Field("_nextTemporalEnqueueTimestamp").SetValue(worker, 0L);
-                worker.Submit(frame);
                 var received = epoch.AddMilliseconds(index * 50
                     + (index == 0 ? 0 : index % 2 == 0 ? -1 : 1));
-                pendingReceived.SetValue(worker, received);
-                var queued = queue.ToArray();
-                Require(queued.Length > 0, "Temporal input was not queued.");
-                queue.Clear();
-                for (var i = 0; i < queued.Length; i++)
-                {
-                    var item = queued[i];
-                    queue.Enqueue((item.Frame, i == queued.Length - 1 ? received : item.ReceivedUtc, item.Identity));
-                }
+                var identity = new SsbFrameIdentity($"mask-{index}", index, 0, (ulong)index, 0);
+                worker.SubmitIdentified(frame, identity, received, forceTemporalSample: true);
             }
             WaitIdle(waitTemporal);
             lock (gate)
@@ -227,8 +215,6 @@ internal static class WorkerMaskConcurrencyChecks
         var type = typeof(SsbDetectionWorker);
         FieldInfo Field(string name) => type.GetField(name, PrivateInstance)!;
         var gate = Field("_gate").GetValue(worker)!;
-        var queue = (Queue<(FtxSpectrumFrame Frame, DateTime ReceivedUtc, SsbFrameIdentity Identity)>)
-            Field("_temporalQueue").GetValue(worker)!;
         var temporal = new SsbTemporalOptions(SsbTemporalMode.AdditionalDetections, 5, 500, 75, 20,
             MinimumIndependentConfirmations: 2, MinimumConfidence: 0.4)
         {
@@ -247,14 +233,10 @@ internal static class WorkerMaskConcurrencyChecks
         {
             lock (gate)
             {
-                Field("_nextTemporalEnqueueTimestamp").SetValue(worker, 0L);
-                worker.Submit(Frame(tick, true));
                 var received = epoch.AddMilliseconds(tick * 50);
-                Field("_pendingReceivedUtc").SetValue(worker, received);
-                var queued = queue.ToArray();
-                queue.Clear();
-                foreach (var item in queued)
-                    queue.Enqueue((item.Frame, received, item.Identity));
+                var identity = new SsbFrameIdentity($"held-{tick}", tick, 0, (ulong)tick, 0);
+                worker.SubmitIdentified(Frame(tick, true), identity, received,
+                    forceTemporalSample: true);
             }
             WaitIdle();
         }

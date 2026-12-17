@@ -233,8 +233,10 @@ internal sealed class SsbAcquisitionService : IDisposable
     private readonly JsonSerializerOptions _jsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultBufferSize = 65536,
         Converters = { new JsonStringEnumConverter() }
     };
+    private static readonly byte[] JsonLineEnding = Encoding.UTF8.GetBytes(Environment.NewLine);
     private SsbAcquisitionSettings _settings;
     private SsbAcquisitionStatus _status = SsbAcquisitionStatus.Standby;
     private string _statusDetail = "";
@@ -293,6 +295,98 @@ internal sealed class SsbAcquisitionService : IDisposable
     private string? _lastAnalysisId;
     private readonly Random _random = new();
     private DateTime _lastRandomSampleUtc = DateTime.MinValue;
+
+    private readonly record struct JsonLineWriteResult(
+        long Bytes, long SerializationTicks, long WriteTicks);
+
+    private sealed class CountingStream(Stream inner, bool leaveOpen) : Stream
+    {
+        private long _bytesWritten;
+        private long _innerWriteTicks;
+        private bool _disposed;
+
+        internal long BytesWritten => Interlocked.Read(ref _bytesWritten);
+        internal long InnerWriteTicks => Interlocked.Read(ref _innerWriteTicks);
+
+        public override bool CanRead => false;
+        public override bool CanSeek => false;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush() => inner.Flush();
+
+        public override Task FlushAsync(CancellationToken cancellationToken) =>
+            inner.FlushAsync(cancellationToken);
+
+        public override void Write(byte[] buffer, int offset, int count)
+        {
+            var started = Stopwatch.GetTimestamp();
+            inner.Write(buffer, offset, count);
+            Interlocked.Add(ref _bytesWritten, count);
+            Interlocked.Add(ref _innerWriteTicks, Stopwatch.GetTimestamp() - started);
+        }
+
+        public override void Write(ReadOnlySpan<byte> buffer)
+        {
+            var started = Stopwatch.GetTimestamp();
+            inner.Write(buffer);
+            Interlocked.Add(ref _bytesWritten, buffer.Length);
+            Interlocked.Add(ref _innerWriteTicks, Stopwatch.GetTimestamp() - started);
+        }
+
+        public override async Task WriteAsync(byte[] buffer, int offset, int count,
+            CancellationToken cancellationToken)
+        {
+            var started = Stopwatch.GetTimestamp();
+            await inner.WriteAsync(buffer, offset, count, cancellationToken).ConfigureAwait(false);
+            Interlocked.Add(ref _bytesWritten, count);
+            Interlocked.Add(ref _innerWriteTicks, Stopwatch.GetTimestamp() - started);
+        }
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            var started = Stopwatch.GetTimestamp();
+            await inner.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+            Interlocked.Add(ref _bytesWritten, buffer.Length);
+            Interlocked.Add(ref _innerWriteTicks, Stopwatch.GetTimestamp() - started);
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            throw new NotSupportedException();
+
+        public override long Seek(long offset, SeekOrigin origin) =>
+            throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (!_disposed)
+            {
+                _disposed = true;
+                if (disposing && !leaveOpen)
+                    inner.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        public override async ValueTask DisposeAsync()
+        {
+            if (!_disposed)
+            {
+                _disposed = true;
+                if (!leaveOpen)
+                    await inner.DisposeAsync().ConfigureAwait(false);
+            }
+            await base.DisposeAsync().ConfigureAwait(false);
+        }
+    }
 
     internal event Action<SsbAcquisitionStats>? StatsChanged;
     internal event Action<string>? AnnotationWritten;
@@ -1086,10 +1180,10 @@ internal sealed class SsbAcquisitionService : IDisposable
         FileStream? eventsStream = null;
         FileStream? snapshotsStream = null;
         Stream? spectrumOutput = null;
-        StreamWriter? spectrumWriter = null;
-        StreamWriter? analysisWriter = null;
-        StreamWriter? eventsWriter = null;
-        StreamWriter? snapshotsWriter = null;
+        CountingStream? spectrumWriter = null;
+        CountingStream? analysisWriter = null;
+        CountingStream? eventsWriter = null;
+        CountingStream? snapshotsWriter = null;
         var annotationFileBytes = 0L;
         var writesSinceFlush = 0;
         var lastProgressFlush = Stopwatch.GetTimestamp();
@@ -1100,7 +1194,7 @@ internal sealed class SsbAcquisitionService : IDisposable
             spectrumOutput = context.Settings.CompressData
                 ? new GZipStream(spectrumStream, _compressionLevel, leaveOpen: true)
                 : spectrumStream;
-            spectrumWriter = new StreamWriter(spectrumOutput, new UTF8Encoding(false), 65536, leaveOpen: true);
+            spectrumWriter = new CountingStream(spectrumOutput, leaveOpen: true);
             writerReady.TrySetResult(true);
 
             await foreach (var item in context.Channel.Reader.ReadAllAsync())
@@ -1112,14 +1206,14 @@ internal sealed class SsbAcquisitionService : IDisposable
                     switch (item)
                     {
                         case AcquisitionItem.AcquisitionFrame frameItem:
-                            var frameJson = JsonSerializer.Serialize(frameItem.Frame, _jsonOptions);
-                            await spectrumWriter.WriteLineAsync(frameJson).ConfigureAwait(false);
+                            var frameWrite = await WriteJsonLineAsync(spectrumWriter, frameItem.Frame)
+                                .ConfigureAwait(false);
                             lock (_gate)
                             {
                                 if (_sessionId == context.SessionId)
                                 {
                                     _fftFrameCount++;
-                                    _logicalBytes += GetSerializedLineBytes(frameJson);
+                                    _logicalBytes += frameWrite.Bytes;
                                     _revision++;
                                     requestStop = _fftFrameCount % 32 == 0 && CheckLimitsLocked();
                                 }
@@ -1157,14 +1251,14 @@ internal sealed class SsbAcquisitionService : IDisposable
                                 || analysis.Analysis.TemporalDiagnosticsChanged;
                             var journal = CreateAnalysisJournal(analysis.Analysis,
                                 writeSnapshot ? analysis.Analysis.AnalysisId : null);
-                            var analysisJson = JsonSerializer.Serialize(journal, _jsonOptions);
-                            var snapshotJson = writeSnapshot
-                                ? JsonSerializer.Serialize(CreateDiagnosticSnapshot(analysis.Analysis), _jsonOptions)
+                            var snapshot = writeSnapshot
+                                ? CreateDiagnosticSnapshot(analysis.Analysis)
                                 : null;
-                            var serializationTicks = Stopwatch.GetTimestamp() - serializationStarted;
-                            var writeStarted = Stopwatch.GetTimestamp();
-                            await analysisWriter.WriteLineAsync(analysisJson).ConfigureAwait(false);
-                            if (snapshotJson is not null)
+                            var preparationTicks = Stopwatch.GetTimestamp() - serializationStarted;
+                            var analysisWrite = await WriteJsonLineAsync(analysisWriter, journal)
+                                .ConfigureAwait(false);
+                            var snapshotWrite = default(JsonLineWriteResult);
+                            if (snapshot is not null)
                             {
                                 if (snapshotsWriter is null)
                                 {
@@ -1173,9 +1267,12 @@ internal sealed class SsbAcquisitionService : IDisposable
                                     snapshotsWriter = OpenJsonLinesWriter(path, context.Settings.CompressData,
                                         out snapshotsStream);
                                 }
-                                await snapshotsWriter.WriteLineAsync(snapshotJson).ConfigureAwait(false);
+                                snapshotWrite = await WriteJsonLineAsync(snapshotsWriter, snapshot)
+                                    .ConfigureAwait(false);
                             }
-                            var analysisWriteTicks = Stopwatch.GetTimestamp() - writeStarted;
+                            var serializationTicks = preparationTicks
+                                + analysisWrite.SerializationTicks + snapshotWrite.SerializationTicks;
+                            var analysisWriteTicks = analysisWrite.WriteTicks + snapshotWrite.WriteTicks;
                             lock (_gate)
                             {
                                 if (_sessionId == context.SessionId)
@@ -1191,9 +1288,7 @@ internal sealed class SsbAcquisitionService : IDisposable
                                     _analysisSerializationTicks += serializationTicks;
                                     _analysisWriteTicks += analysisWriteTicks;
                                     _maximumAnalysisWriteTicks = Math.Max(_maximumAnalysisWriteTicks, analysisWriteTicks);
-                                    _logicalBytes += GetSerializedLineBytes(analysisJson);
-                                    if (snapshotJson is not null)
-                                        _logicalBytes += GetSerializedLineBytes(snapshotJson);
+                                    _logicalBytes += analysisWrite.Bytes + snapshotWrite.Bytes;
                                     _revision++;
                                 }
                             }
@@ -1206,14 +1301,14 @@ internal sealed class SsbAcquisitionService : IDisposable
                                 eventsWriter = OpenJsonLinesWriter(path, context.Settings.CompressData,
                                     out eventsStream);
                             }
-                            var eventJson = JsonSerializer.Serialize(automaticEvent.Event, _jsonOptions);
-                            await eventsWriter.WriteLineAsync(eventJson).ConfigureAwait(false);
+                            var eventWrite = await WriteJsonLineAsync(eventsWriter, automaticEvent.Event)
+                                .ConfigureAwait(false);
                             lock (_gate)
                             {
                                 if (_sessionId == context.SessionId)
                                 {
                                     _automaticEventCount++;
-                                    _logicalBytes += GetSerializedLineBytes(eventJson);
+                                    _logicalBytes += eventWrite.Bytes;
                                     _revision++;
                                 }
                             }
@@ -1290,7 +1385,7 @@ internal sealed class SsbAcquisitionService : IDisposable
     }
 
     private async Task FlushAndCloseWriterAsync(
-        string sessionId, string stage, StreamWriter? writer, Stream? output, FileStream? file)
+        string sessionId, string stage, CountingStream? writer, Stream? output, FileStream? file)
     {
         if (writer is null)
             return;
@@ -1311,7 +1406,8 @@ internal sealed class SsbAcquisitionService : IDisposable
     }
 
     private static async Task FlushProgressWritersAsync(
-        StreamWriter? spectrum, StreamWriter? analysis, StreamWriter? events, StreamWriter? snapshots)
+        CountingStream? spectrum, CountingStream? analysis,
+        CountingStream? events, CountingStream? snapshots)
     {
         if (spectrum is not null)
             await spectrum.FlushAsync().ConfigureAwait(false);
@@ -1323,14 +1419,28 @@ internal sealed class SsbAcquisitionService : IDisposable
             await snapshots.FlushAsync().ConfigureAwait(false);
     }
 
-    private StreamWriter OpenJsonLinesWriter(string path, bool compressed, out FileStream stream)
+    private CountingStream OpenJsonLinesWriter(string path, bool compressed, out FileStream stream)
     {
         stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write,
             FileShare.Read, 65536, useAsync: true);
         Stream output = compressed
             ? new GZipStream(stream, _compressionLevel, leaveOpen: false)
             : stream;
-        return new StreamWriter(output, new UTF8Encoding(false), 65536, leaveOpen: false);
+        return new CountingStream(output, leaveOpen: false);
+    }
+
+    private async Task<JsonLineWriteResult> WriteJsonLineAsync<T>(
+        CountingStream writer, T value)
+    {
+        var bytesBefore = writer.BytesWritten;
+        var innerTicksBefore = writer.InnerWriteTicks;
+        var started = Stopwatch.GetTimestamp();
+        await JsonSerializer.SerializeAsync(writer, value, _jsonOptions).ConfigureAwait(false);
+        await writer.WriteAsync(JsonLineEnding, 0, JsonLineEnding.Length).ConfigureAwait(false);
+        var elapsed = Stopwatch.GetTimestamp() - started;
+        var writeTicks = writer.InnerWriteTicks - innerTicksBefore;
+        return new JsonLineWriteResult(writer.BytesWritten - bytesBefore,
+            Math.Max(0, elapsed - writeTicks), writeTicks);
     }
 
     private static long CalculateRecordedBytes(
