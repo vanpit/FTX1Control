@@ -715,6 +715,13 @@ internal sealed class SsbDiagnosticControl : Control
             text.AppendLine($"[{(english ? "Classification criteria" : "Kryteria klasyfikacji")}]");
             foreach (var check in criterionChecks)
             {
+                if (check.Name == "DirectionalMovement")
+                {
+                    text.AppendLine($"{(english ? "Proposed movement" : "Proponowany ruch")}: "
+                        + (check.Value > 0 ? (english ? "toward sideband" : "ku wstędze")
+                            : (english ? "away from emission" : "od emisji")));
+                    continue;
+                }
                 var result = check.Passed
                     ? (english ? "● SATISFIED" : "● SPEŁNIONE")
                     : (english ? "○ NOT SATISFIED" : "○ NIESPEŁNIONE");

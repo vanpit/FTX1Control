@@ -225,6 +225,7 @@ internal sealed class SsbTemporalAnalyzer
             MinimumSeparationHz = 0,
             DirectionalTrackingEnabled = false,
             DirectionalTrackingStrength = 0,
+            DirectionalTrackingEnergyThresholdDb = 10,
             ExperimentalSensitivityEnabled = options.ExperimentalSensitivityEnabled
                 && (options.LevelExponent != 1 || options.MinimumMatchScore != 0.18),
             LevelExponent = options.ExperimentalSensitivityEnabled ? options.LevelExponent : 1,

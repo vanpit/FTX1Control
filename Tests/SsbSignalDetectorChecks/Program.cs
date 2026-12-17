@@ -96,7 +96,7 @@ if (args.Length > 0 && (args.Length != 1 || args[0] is not
         or "--temporal-worker-benchmark" or "--temporal-scenarios-only" or "--thresholds-only"
         or "--presets-only" or "--worker-concurrency-only" or "--acquisition-integration-only"
         or "--narrowband-only" or "--stationary-only" or "--worker-startup-delay-only"
-        or "--confidence-only" or "--combination-only")))
+        or "--confidence-only" or "--combination-only" or "--energy-adaptation-only")))
 {
     Console.Error.WriteLine("Usage: --replay <recording.json>");
     return 2;
@@ -1961,6 +1961,30 @@ static void StabilizationEnergyAdaptation()
         Require(Math.Abs(SsbSignalDetector.EffectiveDirectionalStrength(80, adaptation, delta) - expected) < 1e-10,
             $"incorrect energy adaptation at A={adaptation}, delta={delta}");
 
+    foreach (var adaptation in new[] { 0, 50, 100 })
+    foreach (var delta in new double?[] { null, -5, 0, 5, 10, 20 })
+    {
+        var k = delta.HasValue ? adaptation / 100d * Math.Clamp(delta.Value / 10, 0, 1) : 0;
+        var (inwardStrength, outwardStrength) = SsbSignalDetector.DirectionalStrengths(80, adaptation, delta);
+        Require(Math.Abs(inwardStrength - 80 * (1 - k)) < 1e-10
+            && Math.Abs(outwardStrength - 80 * k) < 1e-10,
+            $"incorrect directional energy distribution at A={adaptation}, delta={delta}");
+    }
+    var pendingInward = new SsbEdgeConfirmation(1000, Epoch(), Epoch(), 4)
+        { Direction = SsbDirectionalMovement.Inward };
+    var sameDirection = SsbSignalDetector.UpdateDirectionalConfirmation(
+        pendingInward, SsbDirectionalMovement.Inward, Epoch(), 1050, Epoch().AddSeconds(1));
+    var reversedDirection = SsbSignalDetector.UpdateDirectionalConfirmation(
+        pendingInward, SsbDirectionalMovement.Outward, Epoch(), 1050, Epoch().AddSeconds(1));
+    Require(sameDirection.Count == 5 && reversedDirection.Count == 1
+        && reversedDirection.Direction == SsbDirectionalMovement.Outward
+        && reversedDirection.FirstUtc == Epoch().AddSeconds(1),
+        "directional confirmations leaked across opposite directions");
+    var pendingOutward = pendingInward with { Direction = SsbDirectionalMovement.Outward };
+    Require(SsbSignalDetector.UpdateDirectionalConfirmation(
+        pendingOutward, SsbDirectionalMovement.Inward, Epoch(), 1050, Epoch().AddSeconds(1)).Count == 1,
+        "outward confirmations leaked into inward movement");
+
     var spectrum = Enumerable.Range(0, 21).Select(i => i < 10 ? -120d : -100d).ToArray();
     var valid = Enumerable.Repeat(true, spectrum.Length).ToArray();
     Require(SsbSignalDetector.TryDirectionalEnergy(spectrum, valid, 0, 50, 300, 700, 1, out var outer, out var inner)
@@ -2046,6 +2070,9 @@ static void StabilizationEnergyAdaptation()
             var effective = values["EffectiveDirectionalStrength"].Value;
             Require(Math.Abs(delta - (values["InnerEnergyDb"].Value - values["OuterEnergyDb"].Value)) < 1e-9
                 && Math.Abs(effective - SsbSignalDetector.EffectiveDirectionalStrength(100, 100, delta)) < 1e-9
+                && values["DirectionalMovement"].Value == 1
+                && Math.Abs(values["InwardDirectionalStrength"].Value - effective) < 1e-9
+                && Math.Abs(values["OutwardDirectionalStrength"].Value + effective - 100) < 1e-9
                 && values["NominalDirectionalStrength"].Value == 100,
                 $"{mode} diagnostics did not record the energy characteristic");
             var serialized = JsonSerializer.Serialize(measured);
@@ -2070,6 +2097,77 @@ static void StabilizationEnergyAdaptation()
         }
         Require(observedEnergy && observedFullEffect && observedPartialThresholds,
             $"{mode} did not exercise full and partial energy adaptation");
+
+        var noCandidate = new SsbSignalDetector();
+        Feed(noCandidate, mode, 0, 20, t => Frame(t, original), options: adaptive);
+        var noCandidateBefore = noCandidate.GetSnapshot().Single().EstimatedFrequencyHz;
+        Feed(noCandidate, mode, 21, 21, t => Frame(t), options: adaptive);
+        Require(noCandidate.GetSnapshot().Single().EstimatedFrequencyHz == noCandidateBefore,
+            $"{mode} adaptation moved the track without a qualified candidate");
+
+        foreach (var adaptation in new[] { 0, 50, 100 })
+        {
+            var outwardDetector = new SsbSignalDetector();
+            var outwardOptions = baseline with { DirectionalTrackingEnergyAdaptation = adaptation };
+            Feed(outwardDetector, mode, 0, 20, t => Frame(t, inward), options: outwardOptions);
+            var initial = outwardDetector.GetSnapshot().Single();
+            var sawOutward = false;
+            var sawResistance = false;
+            var sawOutwardConfirmations = false;
+            var savedOutward = false;
+            for (var t = 21; t <= 34; t++)
+            {
+                outwardDetector.Process(Frame(t, original), mode, 50,
+                    Epoch().AddMilliseconds(250 * t), outwardOptions, true);
+                foreach (var candidate in outwardDetector.GetProfile()!.Candidates)
+                {
+                    if (candidate.StabilizationMeasurements is not { } measurements
+                        || !measurements.Any(m => m.Name == "DirectionalMovement" && m.Value == -1)
+                        || !measurements.Any(m => m.Name == "DeltaEnergyDb"))
+                        continue;
+                    var values = measurements.ToDictionary(m => m.Name);
+                    var delta = values["DeltaEnergyDb"].Value;
+                    var strengths = SsbSignalDetector.DirectionalStrengths(100, adaptation, delta);
+                    Require(Math.Abs(values["InwardDirectionalStrength"].Value - strengths.Inward) < 1e-9
+                        && Math.Abs(values["OutwardDirectionalStrength"].Value - strengths.Outward) < 1e-9
+                        && Math.Abs(values["EffectiveDirectionalStrength"].Value - strengths.Outward) < 1e-9,
+                        $"{mode} outward strength incorrect at adaptation {adaptation}");
+                    sawOutward = true;
+                    if (strengths.Outward > 0 && candidate.Status == SsbCandidateStatus.StabilizationBlocked)
+                    {
+                        sawResistance = true;
+                        if (candidate.PreviousEdgeScore is { } oldScore
+                            && values.TryGetValue("QualityAdvantage", out var quality))
+                            Require(Math.Abs(quality.Threshold - oldScore
+                                - SsbSignalDetector.DirectionalScoreImprovement(strengths.Outward)) < 1e-9,
+                                $"{mode} outward score threshold incorrect at adaptation {adaptation}");
+                    }
+                    if (values.TryGetValue("DirectionalConfirmations", out var confirmations)
+                        && values.TryGetValue("DirectionalDurationSeconds", out var duration))
+                    {
+                        Require(confirmations.Threshold == SsbSignalDetector.DirectionalConfirmations(strengths.Outward)
+                            && Math.Abs(duration.Threshold - 0.25 * strengths.Outward / 100) < 1e-10
+                            && candidate.Confirmation?.Direction == SsbDirectionalMovement.Outward,
+                            $"{mode} outward confirmation thresholds incorrect at adaptation {adaptation}");
+                        sawOutwardConfirmations = true;
+                    }
+                    if (mode == SsbMode.Usb && adaptation == 100 && !savedOutward
+                        && candidate.TrackAfter is { DirectionalEnergy.Direction: SsbDirectionalMovement.Outward } recordedTrack)
+                    {
+                        VerifyEnergySessionRecording(recordedTrack);
+                        savedOutward = true;
+                    }
+                    if (adaptation == 0)
+                        Require(candidate.TrackAfter is null
+                            || candidate.TrackAfter.EdgeConfirmation is null,
+                            $"{mode} zero adaptation added outward confirmation");
+                }
+            }
+            Require(sawOutward && (adaptation == 0 || (sawResistance && sawOutwardConfirmations)),
+                $"{mode} outward scenario did not exercise adaptation {adaptation}; initial={initial.EstimatedFrequencyHz}");
+            Require(mode != SsbMode.Usb || adaptation != 100 || savedOutward,
+                "outward directional diagnostics were not recorded");
+        }
     }
 }
 
@@ -2095,7 +2193,10 @@ static void VerifyEnergySessionRecording(SsbDetection detection)
             && energy.GetProperty("innerEnergyDb").GetDouble() == detection.DirectionalEnergy.InnerEnergyDb
             && energy.GetProperty("deltaEnergyDb").GetDouble() == detection.DirectionalEnergy.DeltaEnergyDb
             && energy.GetProperty("nominalStrength").GetDouble() == detection.DirectionalEnergy.NominalStrength
-            && energy.GetProperty("effectiveStrength").GetDouble() == detection.DirectionalEnergy.EffectiveStrength,
+            && energy.GetProperty("effectiveStrength").GetDouble() == detection.DirectionalEnergy.EffectiveStrength
+            && energy.GetProperty("inwardStrength").GetDouble() == detection.DirectionalEnergy.InwardStrength
+            && energy.GetProperty("outwardStrength").GetDouble() == detection.DirectionalEnergy.OutwardStrength
+            && energy.GetProperty("direction").GetString() == detection.DirectionalEnergy.Direction.ToString(),
             "session recording lost directional energy measurements");
     }
     finally
@@ -2632,6 +2733,7 @@ foreach (var (name, run) in tests)
         || (args[0] == "--narrowband-only" && name != "continuous narrowband rejection")
         || (args[0] == "--stationary-only" && name != "stationary emission rejection")
         || (args[0] == "--confidence-only" && name != "confidence estimator")
+        || (args[0] == "--energy-adaptation-only" && name != "stabilization energy adaptation")
         || (args[0] == "--combination-only" && name != "detection combination")
         || (args[0] == "--worker-concurrency-only" && name is not ("worker nonblocking concurrency" or "worker live SSB range filtering" or "worker live SSB range processing" or "worker controlled sequence" or "worker dispose and configuration stress" or "worker center change" or "worker fault recovery" or "temporal configuration independence"))
         || (args[0] == "--worker-startup-delay-only" && name != "worker startup result delay")

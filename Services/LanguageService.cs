@@ -258,6 +258,8 @@ public static class LanguageService
         ("SsbDirectionalTrackingEnabled", "Kierunkowa stabilizacja nośnej SSB", "Directional SSB carrier stabilization"),
         ("SsbDirectionalTrackingStrength", "Siła stabilizacji kierunkowej", "Directional Tracking Strength"),
         ("SsbDirectionalTrackingEnergyAdaptation", "Adaptacja energetyczna stabilizacji", "Energy adaptation of stabilization"),
+        ("SsbDirectionalTrackingEnergyAdaptationHint", "Gdy energia maleje na zewnątrz emisji, przenosi część oporu z ruchu ku wstędze na ruch od emisji. Pełny efekt następuje przy ustawionym progu; 0 zachowuje dotychczasowe działanie.", "When energy decreases outside the emission, transfers directional resistance from movement into the sideband to movement away from it. Full effect is reached at the configured threshold; 0 preserves the original behavior."),
+        ("SsbDirectionalTrackingEnergyThreshold", "Próg pełnego efektu energetycznego", "Full energy effect threshold"),
         ("SsbMinimumSeparation", "Minimalna separacja detekcji SSB (Hz)", "Minimum SSB detection separation (Hz)"),
         ("SsbMinimumSeparationAuto", "Automatycznie", "Auto"),
         ("SsbMinimumSeparationHint", "Automatycznie używa minimalnej szerokości nominalnej. Większy odstęp może ukryć sąsiednie stacje; mniejszy może pozostawić duplikaty. Odstęp ma znaczenie tylko przy włączonym tłumieniu.", "Auto uses the minimum nominal bandwidth. A larger separation can hide neighboring stations; a smaller one can leave duplicates. Separation applies only when suppression is enabled."),

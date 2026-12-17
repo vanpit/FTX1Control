@@ -739,6 +739,9 @@ public partial class MainViewModel : ViewModelBase
     private int _sdrSsbDirectionalTrackingEnergyAdaptation = 0;
 
     [ObservableProperty]
+    private double _sdrSsbDirectionalTrackingEnergyThresholdDb = 10;
+
+    [ObservableProperty]
     private int _sdrSsbMinimumSeparationHz;
 
     private static readonly int[] SsbMinimumSeparationsHz = [0, 1000, 1500, 2000, 2500, 3000];
@@ -2455,6 +2458,7 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbDirectionalTrackingEnabled = _sdrSpectrumSettings.SsbDirectionalTrackingEnabled;
             _sdrSsbDirectionalTrackingStrength = _sdrSpectrumSettings.SsbDirectionalTrackingStrength;
             _sdrSsbDirectionalTrackingEnergyAdaptation = _sdrSpectrumSettings.SsbDirectionalTrackingEnergyAdaptation;
+            _sdrSsbDirectionalTrackingEnergyThresholdDb = _sdrSpectrumSettings.SsbDirectionalTrackingEnergyThresholdDb;
             _sdrSsbMinimumSeparationHz = _sdrSpectrumSettings.SsbMinimumSeparationHz;
             _sdrSsbDiagnosticViewIndex = (int)_sdrSpectrumSettings.SsbDiagnosticView;
             _tuningOsdDurationSeconds = _encoderTuningSettings.TuningOsdDurationSeconds;
@@ -3309,6 +3313,7 @@ public partial class MainViewModel : ViewModelBase
     partial void OnSdrSsbDirectionalTrackingEnabledChanged(bool value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbDirectionalTrackingStrengthChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbDirectionalTrackingEnergyAdaptationChanged(int value) => SaveSdrSpectrumSettings();
+    partial void OnSdrSsbDirectionalTrackingEnergyThresholdDbChanged(double value) => SaveSdrSpectrumSettings();
     partial void OnSdrSsbMinimumSeparationHzChanged(int value)
     {
         OnPropertyChanged(nameof(SdrSsbMinimumSeparationIndex));
@@ -3570,6 +3575,7 @@ public partial class MainViewModel : ViewModelBase
         SdrSsbDirectionalTrackingEnabled = true;
         SdrSsbDirectionalTrackingStrength = 50;
         SdrSsbDirectionalTrackingEnergyAdaptation = 0;
+        SdrSsbDirectionalTrackingEnergyThresholdDb = 10;
         SdrSsbMinimumSeparationHz = 0;
         SdrSsbDiagnosticViewIndex = (int)SsbDiagnosticView.MatchScore;
         ResetSsbTemporalSettings();
@@ -3659,6 +3665,7 @@ public partial class MainViewModel : ViewModelBase
             SsbDirectionalTrackingEnabled = SdrSsbDirectionalTrackingEnabled,
             SsbDirectionalTrackingStrength = SdrSsbDirectionalTrackingStrength,
             SsbDirectionalTrackingEnergyAdaptation = SdrSsbDirectionalTrackingEnergyAdaptation,
+            SsbDirectionalTrackingEnergyThresholdDb = SdrSsbDirectionalTrackingEnergyThresholdDb,
             SsbMinimumSeparationHz = SdrSsbMinimumSeparationHz,
             SsbDiagnosticView = (SsbDiagnosticView)SdrSsbDiagnosticViewIndex
         };

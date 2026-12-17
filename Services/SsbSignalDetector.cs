@@ -148,6 +148,7 @@ internal sealed record SsbDetectorOptions(
 {
     public SsbTemporalOptions Temporal { get; init; } = new();
     public int DirectionalTrackingEnergyAdaptation { get; init; }
+    public double DirectionalTrackingEnergyThresholdDb { get; init; } = 10;
     public bool ContinuousNarrowbandRejection { get; init; }
     public double ContinuousNarrowbandMinimumProminenceDb { get; init; } = 6;
     public double ContinuousNarrowbandMinimumPresencePercent { get; init; } = 90;
@@ -162,7 +163,12 @@ internal sealed record SsbNarrowbandMask(
     double FrequencyHz, double WidthHz, double Presence, double StartHz, double EndHz,
     DateTime LastConfirmedUtc);
 
-internal sealed record SsbEdgeConfirmation(double FrequencyHz, DateTime FirstUtc, DateTime LastUtc, int Count);
+internal enum SsbDirectionalMovement { Inward, Outward }
+
+internal sealed record SsbEdgeConfirmation(double FrequencyHz, DateTime FirstUtc, DateTime LastUtc, int Count)
+{
+    public SsbDirectionalMovement? Direction { get; init; }
+}
 
 internal enum SsbTrackingReason
 {
@@ -178,8 +184,14 @@ internal enum SsbTrackingReason
 internal sealed record SsbTrackDiagnostic(double EdgeFrequencyHz, SsbTrackingReason Reason);
 
 internal sealed record SsbDirectionalEnergyDiagnostics(
-    double OuterEnergyDb, double InnerEnergyDb, double DeltaEnergyDb,
-    double NominalStrength, double EffectiveStrength);
+    double? OuterEnergyDb, double? InnerEnergyDb, double? DeltaEnergyDb,
+    double NominalStrength, double EffectiveStrength)
+{
+    public double InwardStrength { get; init; }
+    public double OutwardStrength { get; init; }
+    public SsbDirectionalMovement Direction { get; init; }
+    public double ThresholdDb { get; init; } = 10;
+}
 
 internal sealed record SsbDetection(
     long FrequencyHz, SsbMode Mode, double MatchScore, double SignalToNoiseDb,
@@ -245,7 +257,6 @@ internal sealed class SsbSignalDetector
         internal const double DirectionalHistoryFraction = 0.5;
         internal const double DirectionalDeadbandHz = 0.001;
         internal const double DirectionalEnergyWindowHz = 200;
-        internal const double DirectionalEnergyFullEffectDb = 10;
         internal static readonly TimeSpan EdgeRecoveryDelay = TimeSpan.FromSeconds(1.5);
         internal static readonly TimeSpan RelocationConfirmationDuration = TimeSpan.FromSeconds(1);
         internal const int RelocationConfirmations = 5;
@@ -288,6 +299,7 @@ internal sealed class SsbSignalDetector
     {
         public IReadOnlyList<SsbNarrowbandMask> NarrowbandMasks { get; init; } = Array.Empty<SsbNarrowbandMask>();
         public int DirectionalTrackingEnergyAdaptation { get; init; }
+        public double DirectionalTrackingEnergyThresholdDb { get; init; } = 10;
         public ulong NarrowbandCenterHz { get; init; }
         public DateTime? NarrowbandSinceUtc { get; init; }
     }
@@ -306,6 +318,7 @@ internal sealed class SsbSignalDetector
     private bool _directionalTrackingEnabled = true;
     private int _directionalTrackingStrength = 50;
     private int _directionalTrackingEnergyAdaptation;
+    private double _directionalTrackingEnergyThresholdDb = 10;
     private SsbDetectorOptions? _lastClassificationOptions;
     private int? _lastSensitivity;
     private bool _needsReclassification;
@@ -343,6 +356,10 @@ internal sealed class SsbSignalDetector
                 || options.MinimumSeparationHz is not (0 or 1000 or 1500 or 2000 or 2500 or 3000)
                 || options.DirectionalTrackingStrength is < 0 or > 100
                 || options.DirectionalTrackingEnergyAdaptation is < 0 or > 100
+                || !double.IsFinite(options.DirectionalTrackingEnergyThresholdDb)
+                || options.DirectionalTrackingEnergyThresholdDb is < 1 or > 20
+                || Math.Abs(options.DirectionalTrackingEnergyThresholdDb * 2
+                    - Math.Round(options.DirectionalTrackingEnergyThresholdDb * 2)) > 1e-8
                 || !double.IsFinite(options.LevelExponent) || options.LevelExponent is < 0.25 or > 1
                 || Math.Abs(options.LevelExponent * 20 - Math.Round(options.LevelExponent * 20)) > 1e-8
                 || !double.IsFinite(options.MinimumMatchScore) || options.MinimumMatchScore is < 0.05 or > 0.22
@@ -1343,13 +1360,22 @@ internal sealed class SsbSignalDetector
                         var energyAvailable = TryDirectionalEnergy(smoothed, valid, firstCenter, spacing,
                             previousEstimated, estimatedCarrier, direction, out var outerEnergy, out var innerEnergy);
                         var deltaEnergy = innerEnergy - outerEnergy;
-                        var effectiveStrength = energyAvailable
-                            ? EffectiveDirectionalStrength(options.DirectionalTrackingStrength,
-                                options.DirectionalTrackingEnergyAdaptation, deltaEnergy)
-                            : options.DirectionalTrackingStrength;
-                        if (energyAvailable)
-                            directionalEnergy = new SsbDirectionalEnergyDiagnostics(outerEnergy, innerEnergy,
-                                deltaEnergy, options.DirectionalTrackingStrength, effectiveStrength);
+                        var movement = (estimatedCarrier - previousEstimated) * direction > 0
+                            ? SsbDirectionalMovement.Inward : SsbDirectionalMovement.Outward;
+                        var (inwardStrength, outwardStrength) = DirectionalStrengths(
+                            options.DirectionalTrackingStrength, options.DirectionalTrackingEnergyAdaptation,
+                            energyAvailable ? deltaEnergy : null, options.DirectionalTrackingEnergyThresholdDb);
+                        var effectiveStrength = movement == SsbDirectionalMovement.Inward
+                            ? inwardStrength : outwardStrength;
+                        directionalEnergy = new SsbDirectionalEnergyDiagnostics(
+                            energyAvailable ? outerEnergy : null, energyAvailable ? innerEnergy : null,
+                            energyAvailable ? deltaEnergy : null, options.DirectionalTrackingStrength, effectiveStrength)
+                        {
+                            InwardStrength = inwardStrength,
+                            OutwardStrength = outwardStrength,
+                            Direction = movement,
+                            ThresholdDb = options.DirectionalTrackingEnergyThresholdDb
+                        };
                         if (diagnostics && energyAvailable)
                             candidate = candidate with { Diagnostics = candidate.Diagnostics! with
                             {
@@ -1358,8 +1384,12 @@ internal sealed class SsbSignalDetector
                                     new SsbDiagnosticMeasurement("OuterEnergyDb", outerEnergy, "=", outerEnergy, energyAvailable),
                                     new SsbDiagnosticMeasurement("InnerEnergyDb", innerEnergy, "=", innerEnergy, energyAvailable),
                                     new SsbDiagnosticMeasurement("DeltaEnergyDb", deltaEnergy, "=", deltaEnergy, energyAvailable),
+                                    new SsbDiagnosticMeasurement("DirectionalEnergyThresholdDb", options.DirectionalTrackingEnergyThresholdDb, "=", options.DirectionalTrackingEnergyThresholdDb, true),
                                     new SsbDiagnosticMeasurement("NominalDirectionalStrength", options.DirectionalTrackingStrength, "=", options.DirectionalTrackingStrength, true),
-                                    new SsbDiagnosticMeasurement("EffectiveDirectionalStrength", effectiveStrength, "=", effectiveStrength, true)
+                                    new SsbDiagnosticMeasurement("EffectiveDirectionalStrength", effectiveStrength, "=", effectiveStrength, true),
+                                    new SsbDiagnosticMeasurement("InwardDirectionalStrength", inwardStrength, "=", inwardStrength, true),
+                                    new SsbDiagnosticMeasurement("OutwardDirectionalStrength", outwardStrength, "=", outwardStrength, true),
+                                    new SsbDiagnosticMeasurement("DirectionalMovement", movement == SsbDirectionalMovement.Inward ? 1 : -1, "=", 0, true)
                                 })
                             }};
                         else if (diagnostics)
@@ -1368,12 +1398,15 @@ internal sealed class SsbSignalDetector
                                 StabilizationMeasurements = Array.AsReadOnly(new[]
                                 {
                                     new SsbDiagnosticMeasurement("DirectionalEnergyUnavailable", 0, "=", 0, false),
+                                    new SsbDiagnosticMeasurement("DirectionalEnergyThresholdDb", options.DirectionalTrackingEnergyThresholdDb, "=", options.DirectionalTrackingEnergyThresholdDb, true),
                                     new SsbDiagnosticMeasurement("NominalDirectionalStrength", options.DirectionalTrackingStrength, "=", options.DirectionalTrackingStrength, true),
-                                    new SsbDiagnosticMeasurement("EffectiveDirectionalStrength", effectiveStrength, "=", effectiveStrength, true)
+                                    new SsbDiagnosticMeasurement("EffectiveDirectionalStrength", effectiveStrength, "=", effectiveStrength, true),
+                                    new SsbDiagnosticMeasurement("InwardDirectionalStrength", inwardStrength, "=", inwardStrength, true),
+                                    new SsbDiagnosticMeasurement("OutwardDirectionalStrength", outwardStrength, "=", outwardStrength, true),
+                                    new SsbDiagnosticMeasurement("DirectionalMovement", movement == SsbDirectionalMovement.Inward ? 1 : -1, "=", 0, true)
                                 })
                             }};
-                        if ((estimatedCarrier - previousEstimated) * direction > Settings.DirectionalDeadbandHz
-                            && effectiveStrength > 0)
+                        if (effectiveStrength > 0)
                         {
                             var oldCandidate = candidates.Count == 0
                                 ? (EdgeCandidate?)null
@@ -1404,10 +1437,8 @@ internal sealed class SsbSignalDetector
                                 oldCandidate.Value.Shape, candidate.Shape, effectiveStrength))
                             {
                                 var pending = previous.EdgeConfirmation;
-                                confirmation = pending is not null && pending.LastUtc == previousAnalysis
-                                    && Math.Abs(pending.FrequencyHz - estimatedCarrier) <= Settings.DirectionalConsistencyHz
-                                    ? pending with { LastUtc = now, Count = pending.Count + 1 }
-                                    : new SsbEdgeConfirmation(estimatedCarrier, now, now, 1);
+                                confirmation = UpdateDirectionalConfirmation(
+                                    pending, movement, previousAnalysis, estimatedCarrier, now);
                                 // Successive analyses reuse spectrum history and are not independent samples.
                                 var requiredConfirmations = DirectionalConfirmations(effectiveStrength);
                                 var requiredDuration = options.HistorySeconds * Settings.DirectionalHistoryFraction
@@ -1570,8 +1601,24 @@ internal sealed class SsbSignalDetector
             oldAvailable && (!oldEligible || newScore >= oldScore + DirectionalScoreImprovement(strength));
 
         internal static double EffectiveDirectionalStrength(double strength, int adaptation, double deltaEnergyDb) =>
-            strength * (1 - adaptation / 100d
-                * Math.Clamp(deltaEnergyDb / Settings.DirectionalEnergyFullEffectDb, 0, 1));
+            DirectionalStrengths(strength, adaptation, deltaEnergyDb).Inward;
+
+        internal static (double Inward, double Outward) DirectionalStrengths(
+            double strength, int adaptation, double? deltaEnergyDb, double thresholdDb = 10)
+        {
+            var k = deltaEnergyDb is { } delta
+                ? adaptation / 100d * Math.Clamp(delta / thresholdDb, 0, 1)
+                : 0;
+            return (strength * (1 - k), strength * k);
+        }
+
+        internal static SsbEdgeConfirmation UpdateDirectionalConfirmation(
+            SsbEdgeConfirmation? pending, SsbDirectionalMovement movement, DateTime? previousAnalysis,
+            double frequency, DateTime now) =>
+            pending is not null && pending.Direction == movement && pending.LastUtc == previousAnalysis
+                && Math.Abs(pending.FrequencyHz - frequency) <= Settings.DirectionalConsistencyHz
+                ? pending with { LastUtc = now, Count = pending.Count + 1 }
+                : new SsbEdgeConfirmation(frequency, now, now, 1) { Direction = movement };
 
         internal static bool TryDirectionalEnergy(double[] spectrum, bool[] valid, double firstCenter,
             double spacing, double previous, double proposed, double direction,
@@ -1690,6 +1737,7 @@ internal sealed class SsbSignalDetector
             DiagnosticView = SsbDiagnosticView.MatchScore, SuppressionEnabled = false, MinimumSeparationHz = 0,
             DirectionalTrackingEnabled = true, DirectionalTrackingStrength = 50,
             DirectionalTrackingEnergyAdaptation = 0,
+            DirectionalTrackingEnergyThresholdDb = 10,
             Temporal = new SsbTemporalOptions(),
             ExperimentalSensitivityEnabled = options.ExperimentalSensitivityEnabled
                 && (options.LevelExponent != 1 || options.MinimumMatchScore != 0.18),
@@ -2259,9 +2307,11 @@ internal sealed class SsbSignalDetector
             var trackingChanged = _directionalTrackingEnabled != options.DirectionalTrackingEnabled
                 || _directionalTrackingStrength != options.DirectionalTrackingStrength
                 || _directionalTrackingEnergyAdaptation != options.DirectionalTrackingEnergyAdaptation;
+            trackingChanged |= _directionalTrackingEnergyThresholdDb != options.DirectionalTrackingEnergyThresholdDb;
             _directionalTrackingEnabled = options.DirectionalTrackingEnabled;
             _directionalTrackingStrength = options.DirectionalTrackingStrength;
             _directionalTrackingEnergyAdaptation = options.DirectionalTrackingEnergyAdaptation;
+            _directionalTrackingEnergyThresholdDb = options.DirectionalTrackingEnergyThresholdDb;
             _frequencyRasterHz = options.FrequencyRasterHz;
             _carrierOffsetHz = options.CarrierOffsetHz;
             for (int i = 0; i < _detections.Count; i++)
@@ -2452,6 +2502,7 @@ internal sealed class SsbSignalDetector
     {
         NarrowbandMasks = _narrowbandMasks,
         DirectionalTrackingEnergyAdaptation = _directionalTrackingEnergyAdaptation,
+        DirectionalTrackingEnergyThresholdDb = _directionalTrackingEnergyThresholdDb,
         NarrowbandCenterHz = _narrowbandCenterHz,
         NarrowbandSinceUtc = _narrowbandSinceUtc
     };
@@ -2477,6 +2528,7 @@ internal sealed class SsbSignalDetector
             _directionalTrackingEnabled = state.DirectionalTrackingEnabled;
             _directionalTrackingStrength = state.DirectionalTrackingStrength;
             _directionalTrackingEnergyAdaptation = state.DirectionalTrackingEnergyAdaptation;
+            _directionalTrackingEnergyThresholdDb = state.DirectionalTrackingEnergyThresholdDb;
             _narrowbandMasks = state.NarrowbandMasks ?? Array.Empty<SsbNarrowbandMask>();
             _narrowbandCenterHz = state.NarrowbandCenterHz;
             _narrowbandSinceUtc = state.NarrowbandSinceUtc;

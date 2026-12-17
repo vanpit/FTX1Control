@@ -464,10 +464,15 @@
                                 </Grid>
                                 <Slider Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True" SmallChange="5" LargeChange="5" Value="{Binding SdrSsbDirectionalTrackingStrength, Mode=TwoWay}" IsEnabled="{Binding SdrSsbDirectionalTrackingEnabled}" />
                                 <Grid ColumnDefinitions="*,60" ColumnSpacing="8" IsEnabled="{Binding SdrSsbDirectionalTrackingEnabled}">
-                                    <TextBlock Text="{DynamicResource SsbDirectionalTrackingEnergyAdaptation}" TextWrapping="Wrap" />
+                                    <StackPanel><TextBlock Text="{DynamicResource SsbDirectionalTrackingEnergyAdaptation}" TextWrapping="Wrap" /><TextBlock Text="{DynamicResource SsbDirectionalTrackingEnergyAdaptationHint}" Classes="settings-hint" TextWrapping="Wrap" /></StackPanel>
                                     <TextBlock Grid.Column="1" Text="{Binding SdrSsbDirectionalTrackingEnergyAdaptation}" TextAlignment="Right" />
                                 </Grid>
                                 <Slider Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True" SmallChange="1" LargeChange="1" Value="{Binding SdrSsbDirectionalTrackingEnergyAdaptation, Mode=TwoWay}" IsEnabled="{Binding SdrSsbDirectionalTrackingEnabled}" />
+                                <Grid ColumnDefinitions="*,80" ColumnSpacing="8" IsEnabled="{Binding SdrSsbDirectionalTrackingEnabled}">
+                                    <TextBlock Text="{DynamicResource SsbDirectionalTrackingEnergyThreshold}" TextWrapping="Wrap" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right"><TextBlock Text="{Binding SdrSsbDirectionalTrackingEnergyThresholdDb}" /><TextBlock Text=" dB" /></StackPanel>
+                                </Grid>
+                                <Slider Minimum="1" Maximum="20" TickFrequency="0.5" IsSnapToTickEnabled="True" SmallChange="0.5" LargeChange="0.5" Value="{Binding SdrSsbDirectionalTrackingEnergyThresholdDb, Mode=TwoWay}" IsEnabled="{Binding SdrSsbDirectionalTrackingEnabled}" />
                             </StackPanel>
                         </Expander>
 

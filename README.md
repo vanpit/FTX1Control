@@ -551,14 +551,19 @@ also span at least half the spectrum history. Changing strength clears pending
 confirmations without clearing spectrum history or existing tracks.
 
 **Energy adaptation of stabilization** (0–100 in steps of 1, default 0)
-optionally weakens this directional hysteresis when the 200 Hz window at the
+transfers directional hysteresis when the 200 Hz window at the
 outer carrier position has less smoothed, aggregated spectral energy than the
-window at the inner position. A 10 dB difference gives the full configured
-effect; smaller positive differences scale it proportionally. The effective
+window at the inner position. The full-effect threshold is configurable from
+1 to 20 dB in 0.5 dB steps (default 10 dB); smaller positive differences scale
+the effect proportionally. With
+`k = adaptation / 100 * clamp(delta dB / threshold dB, 0, 1)`, inward strength is
+`base * (1 - k)` and outward strength is `base * k`. Each effective
 strength controls the score margin, confirmation count and confirmation time;
 at zero, directional confirmation is bypassed for the already-qualified
-same-transmission candidate. Missing window data leaves the nominal strength
-unchanged. Energy measurements and strengths are included in tracking
+same-transmission candidate. Opposite directions do not share pending
+confirmations. Missing data or a nonpositive energy difference leaves nominal
+inward strength and zero outward strength. Energy measurements, both strengths
+evaluated direction, and threshold are included in tracking
 diagnostics and session recordings. At adaptation 0, the original behavior is
 unchanged.
 
