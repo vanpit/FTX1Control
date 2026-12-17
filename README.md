@@ -334,6 +334,10 @@ A short press of the configured shortcut opens the tuning OSD on release;
 holding it opens the OSD after a brief delay and keeps it visible until release,
 after which the normal display timeout applies. Shortcuts containing a letter,
 digit or function key open it on key press instead.
+The pin icon at the bottom right of the SSB detections panel disables the
+tuning OSD's automatic timeout, including its side panels. Click it again to
+restore the normal timeout; Escape still closes the OSD. Pinning is off at
+startup and is retained only for the current application session.
 The tuning frame shows the S-meter for its displayed TRX VFO, using the main
 window's readings. It shows — while transmitting or when no reading is available;
 meter updates do not open the frame or extend its timeout.

@@ -126,6 +126,7 @@ internal sealed class EncoderOsdService : IDisposable
     private long _transmitDeadlineTimestamp;
     private bool _transmitFrameVisible;
     private bool _cursorPausedIdleTimer;
+    private bool _tuningOsdPinned;
     private long _lastAppliedSsbAcquisitionRevision;
     private bool _disposed;
     private SdrLifecycleState _sdrLifecycle;
@@ -483,6 +484,12 @@ internal sealed class EncoderOsdService : IDisposable
     private void ExtendVisibility(TimeSpan duration)
     {
         _idleTimer.Stop();
+        if (_tuningOsdPinned)
+        {
+            _idleDeadlineTimestamp = 0;
+            _cursorPausedIdleTimer = false;
+            return;
+        }
         _idleDeadlineTimestamp = Stopwatch.GetTimestamp()
             + (long)(duration.TotalSeconds * Stopwatch.Frequency);
         _idleTimer.Interval = duration;
@@ -843,7 +850,8 @@ internal sealed class EncoderOsdService : IDisposable
         var savedDeadlineTimestamp = _savedContentDeadlineTimestamp;
         var remainingTicks = savedDeadlineTimestamp - Stopwatch.GetTimestamp();
         var restoreVisible = _savedContentWasVisible && savedContent is not null
-            && remainingTicks > 0 && _model.EncoderOsdEnabled;
+            && (remainingTicks > 0 || (_tuningOsdPinned && savedContent.IsTuning))
+            && _model.EncoderOsdEnabled;
         _savedContent = null;
         _savedContentWasVisible = false;
         _savedContentDeadlineTimestamp = 0;
@@ -861,9 +869,14 @@ internal sealed class EncoderOsdService : IDisposable
         PositionSmallWindow();
         UpdateHamBandPanorama();
         SyncSsbAcquisitionWindowVisibility();
-        _idleTimer.Interval = TimeSpan.FromSeconds((double)remainingTicks / Stopwatch.Frequency);
-        _idleDeadlineTimestamp = savedDeadlineTimestamp;
-        _idleTimer.Start();
+        if (_tuningOsdPinned && restoredContent.IsTuning)
+            ExtendVisibility(TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds));
+        else
+        {
+            _idleTimer.Interval = TimeSpan.FromSeconds((double)remainingTicks / Stopwatch.Frequency);
+            _idleDeadlineTimestamp = savedDeadlineTimestamp;
+            _idleTimer.Start();
+        }
     }
 
     private void UpdateTunerOffOsd()
@@ -2633,12 +2646,23 @@ internal sealed class EncoderOsdService : IDisposable
             return;
         _ssbDetectionsWindow = new SsbDetectionsOsdWindow();
         var window = _ssbDetectionsWindow;
+        window.SetPinned(_tuningOsdPinned);
+        window.PinRequested += OnTuningOsdPinRequested;
         window.DetectionSelected += OnSsbDetectionSelected;
         window.Closed += (_, _) =>
         {
             if (ReferenceEquals(_ssbDetectionsWindow, window))
                 _ssbDetectionsWindow = null;
         };
+    }
+
+    private void OnTuningOsdPinRequested()
+    {
+        _tuningOsdPinned = !_tuningOsdPinned;
+        _ssbDetectionsWindow?.SetPinned(_tuningOsdPinned);
+        if (_window?.IsVisible == true && _lastContent?.IsTuning == true
+            && !_filterOverrideActive && !_shortcutHoldActive && !_transmitFrameVisible)
+            ExtendVisibility(TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds));
     }
 
     private void SyncSsbDetectionsWindowGeometry()

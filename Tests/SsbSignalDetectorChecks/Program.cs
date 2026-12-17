@@ -2898,6 +2898,48 @@ static void TemporalOptionValidation()
             "A built-in temporal preset failed dependency validation.");
 }
 
+static void TemporalReplayInvalidDependencies()
+{
+    var invalid = new SsbTemporalOptions(SsbTemporalMode.AdditionalDetections,
+        HistorySeconds: 1, WindowMilliseconds: 500, OverlapPercent: 50,
+        SampleRateHz: 20, MinimumIndependentConfirmations: 5, MinimumConfidence: 0.8)
+        { Combination = SsbDetectionCombination.And };
+    var options = EdgeOptions() with { Temporal = invalid };
+    var signal = new Signal(14_200_000, SsbMode.Usb, Level: 18);
+    var start = Epoch();
+    var radio = new SsbRecordingRadioState("USB", signal.Carrier, true, 50, options, true, 2000);
+    var frames = Enumerable.Range(0, 40).Select(i =>
+    {
+        var frame = Frame(i, signal);
+        return new SsbRecordingFrame(start.AddMilliseconds(i * 250), frame.TimestampUs,
+            frame.ProtocolVersion, frame.SequenceNumber, frame.StreamId, frame.Flags, frame.FrequencyTrusted,
+            false, frame.CenterFrequencyHz, frame.SampleRateHz, frame.FftSize, frame.BinSpacingHz,
+            frame.FirstBinCenterHz, frame.SpectrumData, radio);
+    }).ToArray();
+    var source = new SsbRecording(1, "frequency", "dBFS", start, start.AddSeconds(10), frames);
+    var recording = JsonSerializer.Deserialize<SsbRecording>(
+        JsonSerializer.Serialize(source, SsbDiagnosticExport.JsonOptions), SsbDiagnosticExport.JsonOptions)!;
+    var disabled = invalid with { Mode = SsbTemporalMode.Disabled };
+    var baseline = SsbTemporalAnalyzer.Replay(recording, disabled);
+    var replay = SsbTemporalAnalyzer.Replay(recording);
+    var overridden = SsbTemporalAnalyzer.Replay(recording, invalid);
+    Require(baseline.Detections.Count > 0 && replay.Detections.SequenceEqual(baseline.Detections)
+        && overridden.Detections.SequenceEqual(baseline.Detections)
+        && replay.TemporalDiagnostics.Options == disabled
+        && overridden.TemporalDiagnostics.Options == disabled
+        && replay.TemporalDiagnostics.AnalyzedWindows == 0
+        && recording.Frames.All(item => item.Radio.Options.Temporal == invalid),
+        "Replay must disable invalid temporal combinations without changing the recording or base detections.");
+
+    foreach (var bad in new[] { invalid with { SampleRateHz = 0 }, invalid with { Mode = (SsbTemporalMode)999 } })
+    {
+        var rejected = false;
+        try { SsbTemporalAnalyzer.Replay(recording, bad); }
+        catch (ArgumentOutOfRangeException) { rejected = true; }
+        Require(rejected, "Replay accepted an invalid individual temporal option.");
+    }
+}
+
 var tests = new (string Name, Action Run)[]
 {
     ("USB and API", UsbAndApi),
@@ -2924,6 +2966,7 @@ var tests = new (string Name, Action Run)[]
     ("adjacent emission experimental pass", AdjacentEmissionAlgorithm),
     ("SSB preset catalog", SsbPresetCatalogChecks),
     ("temporal option validation", TemporalOptionValidation),
+    ("temporal replay invalid dependencies", TemporalReplayInvalidDependencies),
     ("threshold regulation and diagnostics", ThresholdRegulation),
     ("classification option independence", ClassificationOptionIndependence),
     ("worker nonblocking concurrency", WorkerConcurrencyChecks.Run),
@@ -2973,7 +3016,7 @@ foreach (var (name, run) in tests)
         || (args[0] == "--temporal-scenarios-only" && name != "time-frequency resolution scenarios")
         || (args[0] == "--thresholds-only" && name is not ("threshold regulation and diagnostics" or "classification option independence" or "low threshold interference"))
         || (args[0] == "--presets-only" && name != "SSB preset catalog")
-        || (args[0] == "--temporal-validation-only" && name != "temporal option validation")
+        || (args[0] == "--temporal-validation-only" && name is not ("temporal option validation" or "temporal replay invalid dependencies"))
         || (args[0] == "--acquisition-integration-only" && name != "real SSB acquisition integration")
         || (args[0] == "--narrowband-only" && name != "continuous narrowband rejection")
         || (args[0] == "--stationary-only" && name is not ("stationary emission rejection" or "temporal stationary emission rejection"))

@@ -292,6 +292,10 @@ zwolnieniu; przytrzymanie otwiera je po krótkiej chwili i utrzymuje widoczne
 do zwolnienia skrótu, po którym obowiązuje normalny czas wyświetlania.
 Skrót z literą, cyfrą lub klawiszem funkcyjnym otwiera ramkę po naciśnięciu
 tego klawisza.
+Ikona przypinaczki w prawym dolnym rogu panelu detekcji SSB wyłącza
+automatyczne ukrywanie OSD strojenia wraz z panelami bocznymi. Ponowne
+kliknięcie przywraca normalne odliczanie; Escape nadal zamyka OSD.
+Przypięcie jest domyślnie wyłączone i obowiązuje tylko w bieżącej sesji.
 Ramka strojenia pokazuje S-metr wyświetlanego VFO TRX na podstawie odczytów
 okna głównego. Podczas nadawania lub przy braku danych wskazuje —; aktualizacje
 miernika nie otwierają ramki ani nie przedłużają czasu jej wyświetlania.

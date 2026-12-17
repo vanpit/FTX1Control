@@ -21,10 +21,21 @@
         <Style Selector="Button.ssb-detection-row:pressed">
             <Setter Property="Background" Value="#554A718F" />
         </Style>
+        <Style Selector="Button.osd-pin">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="3" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="CornerRadius" Value="4" />
+        </Style>
+        <Style Selector="Button.osd-pin:pointerover">
+            <Setter Property="Background" Value="#354A718F" />
+        </Style>
     </Window.Styles>
     <Border Background="#F2161D25" BorderBrush="#73879B" BorderThickness="1" CornerRadius="16"
             Padding="12,10">
-        <Grid RowDefinitions="28,*">
+        <Grid RowDefinitions="28,*,24">
             <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="6">
                 <TextBlock x:Name="HeaderText" Text="SSB" FontSize="13" FontWeight="Bold"
                            Foreground="#8ECFF5" VerticalAlignment="Center" />
@@ -37,6 +48,14 @@
                           HorizontalScrollBarVisibility="Disabled">
                 <StackPanel x:Name="RowsPanel" Spacing="1" />
             </ScrollViewer>
+            <Button x:Name="PinButton" Grid.Row="2" Classes="osd-pin"
+                    Width="24" Height="24" HorizontalAlignment="Right"
+                    Focusable="False" IsTabStop="False" ToolTip.Tip="Pin OSD"
+                    Click="OnPinClicked">
+                <Path x:Name="PinIcon" Data="M8,3 L16,3 M10,3 L10,8 L7,11 L17,11 L14,8 L14,3 M12,11 L12,18"
+                      Width="14" Height="16" Stretch="Uniform" Stroke="#758391"
+                      StrokeThickness="1.5" StrokeLineCap="Round" StrokeJoin="Round" />
+            </Button>
         </Grid>
     </Border>
 </Window>

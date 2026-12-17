@@ -463,6 +463,10 @@ internal sealed class SsbTemporalAnalyzer
         {
             var options = temporalOverride is null ? item.Radio.Options
                 : item.Radio.Options with { Temporal = temporalOverride };
+            if (!SsbSignalDetector.HasValidTemporalOptionValues(options.Temporal))
+                throw new ArgumentOutOfRangeException(temporalOverride is null ? nameof(recording) : nameof(temporalOverride),
+                    "Invalid temporal option values.");
+            options = options with { Temporal = SsbSignalDetector.EffectiveTemporalOptions(options.Temporal) };
             var nextMode = item.Radio.Mode switch
             {
                 "USB" => SsbMode.Usb,
