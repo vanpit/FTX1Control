@@ -2,7 +2,10 @@ using Avalonia.Threading;
 using FTX1Control.Services;
 using System;
 using System.Diagnostics;
+using System.IO;
+using System.Net.Sockets;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace FTX1Control.ViewModels;
 
@@ -31,6 +34,24 @@ public partial class MainViewModel
 
     public bool HasLog4OmReceiverError => _log4OmReceiverError.Length > 0;
     public event Action<string>? Log4OmMessageReceived;
+
+    internal async Task SendSelectedCallsignToLog4OmAsync()
+    {
+        var callsign = GetSelectedTransmitPinnedFrequency()?.CallSign;
+        if (string.IsNullOrWhiteSpace(callsign) || _savedLog4OmSettings is not { Port: > 0 } settings)
+            return;
+
+        try
+        {
+            if (await Log4OmRemoteControl.IsAliveAsync(settings))
+                await SendCallsignToLog4OmAsync(callsign);
+        }
+        catch (Exception exception) when (exception is SocketException or IOException or InvalidOperationException
+            or OperationCanceledException or ArgumentException)
+        {
+            Trace.TraceError($"Unable to send selected callsign to Log4OM 2: {exception}");
+        }
+    }
 
     private void ApplyLog4OmReceiver()
     {

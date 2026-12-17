@@ -15,11 +15,34 @@ internal static class Log4OmRemoteControl
 {
     public static async Task SetCallsignAsync(Log4OmSettings settings, string callsign)
     {
+        await SendAsync(settings, "SetCallsign", callsign);
+    }
+
+    public static async Task<bool> IsAliveAsync(Log4OmSettings settings)
+    {
+        try
+        {
+            await SendAsync(settings, "Alive", null);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (SocketException exception) when (exception.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionRefused)
+        {
+            return false;
+        }
+    }
+
+    private static async Task SendAsync(Log4OmSettings settings, string message, string? callsign)
+    {
         var id = Guid.NewGuid();
         var request = new XElement("RemoteControlRequest",
             new XElement("MessageId", id),
-            new XElement("RemoteControlMessage", "SetCallsign"),
-            new XElement("Callsign", callsign));
+            new XElement("RemoteControlMessage", message));
+        if (callsign is not null)
+            request.Add(new XElement("Callsign", callsign));
         var payload = Encoding.UTF8.GetBytes(request.ToString(SaveOptions.DisableFormatting));
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
@@ -50,7 +73,7 @@ internal static class Log4OmRemoteControl
             }
 
             if (root.Name != "RemoteControlResponse"
-                || (string?)root.Element("RemoteControlMessage") != "SetCallsign"
+                || (string?)root.Element("RemoteControlMessage") != message
                 || !bool.TryParse((string?)root.Element("Done"), out var done))
             {
                 throw new InvalidDataException("Invalid Log4OM response.");

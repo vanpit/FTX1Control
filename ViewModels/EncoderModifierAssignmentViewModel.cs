@@ -44,6 +44,16 @@ public sealed class EncoderModifierAssignmentViewModel : ViewModelBase
             var key = EncoderKeyboardStateTracker.ShortcutKey(displayed);
             if (key is >= 0x41 and <= 0x5A or >= 0x30 and <= 0x39) names.Add(((char)key).ToString());
             else if (key is >= 0x70 and <= 0x7B) names.Add($"F{key - 0x6F}");
+            else if (key != 0)
+            {
+                var name = key switch
+                {
+                    0xBA => ";", 0xBB => "=", 0xBC => ",", 0xBD => "-", 0xBE => ".", 0xBF => "/",
+                    0xDB => "[", 0xDC => "\\", 0xDD => "]", 0xDE => "'",
+                    _ => null
+                };
+                if (name is not null) names.Add(name);
+            }
             return names.Count == 0 ? (LanguageService.IsEnglish ? "None" : "Brak") : string.Join(" + ", names);
         }
     }

@@ -310,7 +310,8 @@ metric and troubleshooting details.
   to cancel. An optional extra shortcut for closing OSD frames can also be set
   under **Settings → Keyboard shortcuts**; it is unassigned by default.
   Duplicate and five-pin rules match the main window. OSD shortcuts support
-  modifiers, right Alt (AltGr), A–Z, 0–9 and F1–F12: focus the shortcut field,
+  modifiers, right Alt (AltGr), A–Z, 0–9, F1–F12 and the keys
+  `- = [ ] ; ' \ , . /` (US/Polish programmer layout): focus the shortcut field,
   press the combination, then select **Assign**. The callsign field immediately
   uppercases letters and removes invalid characters, as in the main window.
   Right Alt is treated as AltGr even on layouts without a separate AltGr key.
@@ -902,6 +903,10 @@ timeout; ADIF messages received while it is displayed are ignored. Saving a
 new timeout applies it to the currently displayed message, measured from its
 arrival. A toast reports each valid received message, even when a pinned
 callsign prevents it from appearing on the terminal.
+
+In **Settings → Keyboard**, an unassigned-by-default shortcut can send the
+selected pinned callsign on the transmit VFO to Log4OM 2. It first checks
+that Log4OM's remote-control interface responds and does not log a QSO.
 
 The Log4OM ADIF and SDR UDP listeners retry socket errors every three seconds.
 Log4OM remote-control commands are not replayed.

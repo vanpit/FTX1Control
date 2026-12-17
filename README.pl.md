@@ -267,7 +267,8 @@ opisuje [docs/SSB-Detector.pl.md](docs/SSB-Detector.pl.md).
   Dodatkowy skrót zamykania ramek OSD jest opcjonalny i domyślnie nieprzypisany.
   W polu znaku litery są od razu zamieniane na wielkie, a niedozwolone znaki
   usuwane, tak jak w oknie głównym.
-  Skróty OSD obsługują modyfikatory, prawy Alt (AltGr), A–Z, 0–9 i F1–F12: kliknij pole
+  Skróty OSD obsługują modyfikatory, prawy Alt (AltGr), A–Z, 0–9, F1–F12 oraz
+  klawisze `- = [ ] ; ' \ , . /` (układ polski programisty/US): kliknij pole
   skrótu, naciśnij kombinację i wybierz **Przypisz**. Prawy Alt jest traktowany
   jako AltGr także w układach bez osobnego AltGr.
 - Konfiguracja ostrzeżenia o mocy nadawania na HF w trybie DATA-U, przełączanie
@@ -797,6 +798,10 @@ jego wyświetlania są ignorowane. Zapisanie nowego limitu czasu stosuje go do
 aktualnie wyświetlanego komunikatu, licząc od chwili jego nadejścia.
 Powiadomienie informuje o każdym poprawnym otrzymanym komunikacie, nawet gdy
 przypięty znak uniemożliwia jego wyświetlenie na terminalu.
+
+W **Ustawienia → Klawiatura** można przypisać domyślnie pusty skrót do
+wysłania wybranego przypiętego znaku z nadawczego VFO do Log4OM 2. Skrót
+najpierw sprawdza odpowiedź interfejsu zdalnego sterowania i nie zapisuje QSO.
 
 Odbiorniki UDP Log4OM ADIF i SDR ponawiają próbę po błędzie gniazda co trzy
 sekundy. Polecenia zdalnego sterowania Log4OM nie są odtwarzane.

@@ -925,9 +925,11 @@ public partial class MainViewModel : ViewModelBase
     public EncoderModifierAssignmentViewModel TuningOsdShortcutAssignment { get; }
     public EncoderModifierAssignmentViewModel PinOsdShortcutAssignment { get; }
     public EncoderModifierAssignmentViewModel CancelFramesShortcutAssignment { get; }
+    public EncoderModifierAssignmentViewModel SendCallsignShortcutAssignment { get; }
     internal EncoderModifiers TuningOsdShortcutModifiers => _tuningOsdShortcutModifiers;
     internal EncoderModifiers PinOsdShortcut => _encoderTuningSettings.PinOsdShortcut;
     internal EncoderModifiers CancelFramesShortcut => _encoderTuningSettings.CancelFramesShortcut;
+    internal EncoderModifiers SendCallsignShortcut => _encoderTuningSettings.SendCallsignShortcut;
     public string EncoderModifiersError
     {
         get => LanguageService.TranslateStatus(_encoderModifiersError);
@@ -2533,6 +2535,12 @@ public partial class MainViewModel : ViewModelBase
             _encoderTuningSettings = _encoderTuningSettings with { CancelFramesShortcut = EncoderModifiers.None };
             EncoderModifiersError = "Skrót anulowania ramek kolidował z innym przypisaniem i został wyłączony.";
         }
+        if (HasEncoderModifierConflict(_encoderTuningSettings.SendCallsignShortcut))
+        {
+            Trace.TraceError("The callsign shortcut conflicts with an encoder modifier assignment and was disabled.");
+            _encoderTuningSettings = _encoderTuningSettings with { SendCallsignShortcut = EncoderModifiers.None };
+            EncoderModifiersError = "Skrót wysyłania znaku kolidował z przypisaniem enkodera i został wyłączony.";
+        }
         TuningOsdShortcutAssignment = new EncoderModifierAssignmentViewModel(
             "Skrót wyświetlania ramki strojenia",
             "Show tuning frame shortcut",
@@ -2548,6 +2556,10 @@ public partial class MainViewModel : ViewModelBase
             "Dodatkowy skrót anulowania ramek", "Additional frame-cancel shortcut",
             _encoderTuningSettings.CancelFramesShortcut, defaultEncoderTuningSettings.CancelFramesShortcut,
             AssignCancelFramesShortcut, () => AssignCancelFramesShortcut(EncoderModifiers.None), isShortcut: true);
+        SendCallsignShortcutAssignment = new EncoderModifierAssignmentViewModel(
+            "Wyślij wybrany znak do Log4OM 2", "Send selected callsign to Log4OM 2",
+            _encoderTuningSettings.SendCallsignShortcut, defaultEncoderTuningSettings.SendCallsignShortcut,
+            AssignSendCallsignShortcut, () => AssignSendCallsignShortcut(EncoderModifiers.None), isShortcut: true);
         try
         {
             _closeAfterPowerOff = _closeAfterPowerOffSettingsStore.Load();
@@ -2763,6 +2775,7 @@ public partial class MainViewModel : ViewModelBase
         TuningOsdShortcutAssignment.NotifyLanguageChanged();
         PinOsdShortcutAssignment.NotifyLanguageChanged();
         CancelFramesShortcutAssignment.NotifyLanguageChanged();
+        SendCallsignShortcutAssignment.NotifyLanguageChanged();
         OnPropertyChanged(nameof(EncoderDialText));
         OnPropertyChanged(nameof(CallsignSerialSettingsError));
         OnPropertyChanged(nameof(CallsignSerialConnectionError));
@@ -3947,7 +3960,7 @@ public partial class MainViewModel : ViewModelBase
             return false;
         }
         if (modifiers == _tuningOsdShortcutModifiers || modifiers == PinOsdShortcut
-            || modifiers == CancelFramesShortcut)
+            || modifiers == CancelFramesShortcut || modifiers == SendCallsignShortcut)
         {
             EncoderModifiersError = "Ta kombinacja jest używana przez skrót wyświetlania OSD.";
             return false;
@@ -3958,7 +3971,7 @@ public partial class MainViewModel : ViewModelBase
     private bool AssignTuningOsdShortcut(EncoderModifiers modifiers)
     {
         if (modifiers != EncoderModifiers.None
-            && (modifiers == PinOsdShortcut || modifiers == CancelFramesShortcut))
+            && (modifiers == PinOsdShortcut || modifiers == CancelFramesShortcut || modifiers == SendCallsignShortcut))
         {
             EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
             return false;
@@ -3990,7 +4003,7 @@ public partial class MainViewModel : ViewModelBase
     private bool AssignPinOsdShortcut(EncoderModifiers shortcut)
     {
         if (shortcut != EncoderModifiers.None
-            && (shortcut == _tuningOsdShortcutModifiers || shortcut == CancelFramesShortcut
+            && (shortcut == _tuningOsdShortcutModifiers || shortcut == CancelFramesShortcut || shortcut == SendCallsignShortcut
                 || HasEncoderModifierConflict(shortcut)))
         {
             EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
@@ -4016,7 +4029,7 @@ public partial class MainViewModel : ViewModelBase
     private bool AssignCancelFramesShortcut(EncoderModifiers shortcut)
     {
         if (shortcut != EncoderModifiers.None
-            && (shortcut == _tuningOsdShortcutModifiers || shortcut == PinOsdShortcut
+            && (shortcut == _tuningOsdShortcutModifiers || shortcut == PinOsdShortcut || shortcut == SendCallsignShortcut
                 || HasEncoderModifierConflict(shortcut)))
         {
             EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
@@ -4035,6 +4048,32 @@ public partial class MainViewModel : ViewModelBase
         {
             Trace.TraceError($"Unable to save frame-cancel shortcut: {exception}");
             EncoderModifiersError = $"Nie można zapisać skrótu anulowania ramek: {exception.Message}";
+            return false;
+        }
+    }
+
+    private bool AssignSendCallsignShortcut(EncoderModifiers shortcut)
+    {
+        if (shortcut != EncoderModifiers.None
+            && (shortcut == _tuningOsdShortcutModifiers || shortcut == PinOsdShortcut
+                || shortcut == CancelFramesShortcut || HasEncoderModifierConflict(shortcut)))
+        {
+            EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
+            return false;
+        }
+        var settings = _encoderTuningSettings with { SendCallsignShortcut = shortcut };
+        try
+        {
+            _encoderTuningSettingsStore.Save(settings);
+            _encoderTuningSettings = settings;
+            OnPropertyChanged(nameof(SendCallsignShortcut));
+            EncoderModifiersError = string.Empty;
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save callsign shortcut: {exception}");
+            EncoderModifiersError = $"Nie można zapisać skrótu wysyłania znaku: {exception.Message}";
             return false;
         }
     }

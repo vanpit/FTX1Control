@@ -626,6 +626,7 @@ public static class LanguageService
         ("Nie można zapisać ustawienia zamykania po wyłączeniu FTX-1: ", "Unable to save the close-after-power-off setting: "),
         ("Nie można odczytać ustawień Log4OM 2: ", "Unable to read Log4OM 2 settings: "),
         ("Nie można zapisać ustawień Log4OM 2: ", "Unable to save Log4OM 2 settings: "),
+        ("Nie można zapisać skrótu wysyłania znaku: ", "Unable to save the callsign shortcut: "),
         ("Błąd odbiornika Log4OM 2: ", "Log4OM 2 receiver error: "),
         ("Podaj poprawny port odbierania UDP od 1 do 65535.", "Enter a valid UDP receive port from 1 to 65535."),
         ("Podaj czas wyświetlania Log4OM 2 od 1 do 86400 sekund.", "Enter a Log4OM 2 display timeout from 1 to 86400 seconds."),

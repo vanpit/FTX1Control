@@ -55,6 +55,121 @@ if (args.Contains("--test-watchdog-self-check"))
     throw new InvalidOperationException("The watchdog did not stop the blocked test.");
 }
 
+if (args.Contains("--log4om-shortcut-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var assembly = typeof(MainViewModel).Assembly;
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"));
+    var encoderStore = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!,
+        Path.Combine(directory, "encoder.json"))!;
+    var logStore = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.Log4OmSettingsStore")!,
+        Path.Combine(directory, "log4om.json"))!;
+    var model = CreateModelWithStores(null, encoderStore, logStore);
+    var tracker = assembly.GetType("FTX1Control.Services.EncoderKeyboardStateTracker")!;
+    var modifierType = assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
+    var update = tracker.GetMethod("UpdateKeyState", PrivateStatic)!;
+    var assignmentType = typeof(EncoderModifierAssignmentViewModel);
+    void Key(int key, bool down) => update.Invoke(null, new object[] { key, down });
+    void Press() { Key(0xA2, true); Key(0x4C, true); Key(0x4C, false); Key(0xA2, false); Dispatcher.UIThread.RunJobs(); }
+    void Candidate(EncoderModifierAssignmentViewModel assignment, int value) =>
+        assignmentType.GetMethod("UpdateCandidate", PrivateInstance)!.Invoke(assignment, new[] { Enum.ToObject(modifierType, value) });
+    void Run(EncoderModifierAssignmentViewModel assignment, string action) =>
+        assignmentType.GetMethod(action, PrivateInstance)!.Invoke(assignment, null);
+    using var listener = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+    try
+    {
+        model.Log4OmHost = "127.0.0.1";
+        model.Log4OmPort = ((IPEndPoint)listener.Client.LocalEndPoint!).Port.ToString();
+        model.SaveLog4OmSettingsCommand.Execute(null);
+        Assert(!model.HasLog4OmSettingsError, "Log4OM test configuration failed.");
+        var assignment = model.SendCallsignShortcutAssignment;
+        Assert(assignment.ModifierText is "Brak" or "None", "The new shortcut is not empty by default.");
+        Candidate(assignment, 2 | (0x4C << 8));
+        Run(assignment, "Assign");
+        Assert(assignment.ModifierText == "Ctrl + L", "The new shortcut was not assigned.");
+        var reloaded = CreateModelWithStores(null, encoderStore, logStore);
+        try { Assert(reloaded.SendCallsignShortcutAssignment.ModifierText == "Ctrl + L", "Shortcut did not persist."); }
+        finally { reloaded.Dispose(); }
+
+        Candidate(model.CancelFramesShortcutAssignment, 2 | (0x4C << 8));
+        Run(model.CancelFramesShortcutAssignment, "Assign");
+        Assert(model.HasEncoderModifiersError, "A conflicting shortcut was accepted.");
+        using var service = new EncoderOsdService(model);
+        model.TransmitVfo = 0;
+        Press();
+        Assert(listener.Available == 0, "A shortcut without a selection sent a packet.");
+        var main = new PinnedFrequencyViewModel(14_074_000, '1', "USB", () => { }, _ => { }, "") { IsSelected = true };
+        var sub = new PinnedFrequencyViewModel(7_074_000, '1', "USB", () => { }, _ => { }, "SUB1") { IsSelected = true };
+        model.MainPinnedFrequencies.Add(main);
+        model.SubPinnedFrequencies.Add(sub);
+        Press();
+        Assert(listener.Available == 0, "A shortcut without a callsign sent a packet.");
+        main.CallSign = "K1ABC";
+        Press();
+        UdpReceiveResult Receive()
+        {
+            var until = DateTime.UtcNow.AddSeconds(5);
+            while (listener.Available == 0 && DateTime.UtcNow < until)
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(10);
+            }
+            Assert(listener.Available > 0, "Expected Log4OM request was not received.");
+            return listener.ReceiveAsync().GetAwaiter().GetResult();
+        }
+        var alivePacket = Receive();
+        var alive = XElement.Parse(Encoding.UTF8.GetString(alivePacket.Buffer));
+        Assert((string?)alive.Element("RemoteControlMessage") == "Alive" && alive.Element("Callsign") is null,
+            "The shortcut did not first check Log4OM availability.");
+        void Reply(UdpReceiveResult packet, XElement request) =>
+            listener.Send(Encoding.UTF8.GetBytes(new XElement("RemoteControlResponse",
+                new XElement("MessageId", (string?)request.Element("MessageId")),
+                new XElement("RemoteControlMessage", (string?)request.Element("RemoteControlMessage")),
+                new XElement("Done", true)).ToString(SaveOptions.DisableFormatting)), packet.RemoteEndPoint);
+        Reply(alivePacket, alive);
+        var sendPacket = Receive();
+        var send = XElement.Parse(Encoding.UTF8.GetString(sendPacket.Buffer));
+        Assert((string?)send.Element("RemoteControlMessage") == "SetCallsign"
+            && (string?)send.Element("Callsign") == "K1ABC" && send.Elements().Count() == 3,
+            "The shortcut sent an incorrect callsign or extra QSO data.");
+        Reply(sendPacket, send);
+        Assert(main.IsSelected && sub.IsSelected && model.TransmitVfo == 0,
+            "The shortcut changed the selected frequency or VFO.");
+
+        model.TransmitVfo = 1;
+        Press();
+        alivePacket = Receive();
+        alive = XElement.Parse(Encoding.UTF8.GetString(alivePacket.Buffer));
+        Reply(alivePacket, alive);
+        sendPacket = Receive();
+        send = XElement.Parse(Encoding.UTF8.GetString(sendPacket.Buffer));
+        Assert((string?)send.Element("Callsign") == "SUB1", "The shortcut ignored the transmit VFO.");
+        Reply(sendPacket, send);
+
+        Press();
+        alivePacket = Receive();
+        Assert((string?)XElement.Parse(Encoding.UTF8.GetString(alivePacket.Buffer)).Element("RemoteControlMessage") == "Alive",
+            "The unavailable Log4OM check did not send Alive.");
+        var deadline = DateTime.UtcNow.AddSeconds(3);
+        while (DateTime.UtcNow < deadline) { Dispatcher.UIThread.RunJobs(); Thread.Sleep(10); }
+        Assert(listener.Available == 0, "The shortcut sent a callsign without an Alive response.");
+        Run(assignment, "ResetDefault");
+        Assert(assignment.ModifierText is "Brak" or "None", "Default did not clear the new shortcut.");
+        reloaded = CreateModelWithStores(null, encoderStore, logStore);
+        try { Assert(reloaded.SendCallsignShortcutAssignment.ModifierText is "Brak" or "None", "Cleared shortcut did not persist."); }
+        finally { reloaded.Dispose(); }
+    }
+    finally
+    {
+        model.Dispose();
+        if (File.Exists(Path.Combine(directory, "encoder.json"))) File.Delete(Path.Combine(directory, "encoder.json"));
+        if (File.Exists(Path.Combine(directory, "log4om.json"))) File.Delete(Path.Combine(directory, "log4om.json"));
+        if (Directory.Exists(directory)) Directory.Delete(directory);
+    }
+    Console.WriteLine("Log4OM shortcut checks passed.");
+    return;
+}
+
 if (args.Contains("--waterfall-rendering-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseSkia()

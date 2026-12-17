@@ -84,6 +84,7 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     public bool BandSelectionOsdVisible { get; init; } = true;
     public Dictionary<string, int>? BandLastFrequencies { get; init; }
     public int SsbDetectionStartupDelaySeconds { get; init; } = 4;
+    public EncoderModifiers SendCallsignShortcut { get; init; } = EncoderModifiers.None;
 }
 
 internal sealed class EncoderTuningSettingsStore
@@ -131,11 +132,16 @@ internal sealed class EncoderTuningSettingsStore
         && EncoderKeyboardStateTracker.IsValidShortcut(settings.TuningOsdShortcutModifiers)
         && EncoderKeyboardStateTracker.IsValidShortcut(settings.PinOsdShortcut)
         && EncoderKeyboardStateTracker.IsValidShortcut(settings.CancelFramesShortcut)
+        && EncoderKeyboardStateTracker.IsValidShortcut(settings.SendCallsignShortcut)
         && (settings.PinOsdShortcut == EncoderModifiers.None
             || settings.PinOsdShortcut != settings.TuningOsdShortcutModifiers)
         && (settings.CancelFramesShortcut == EncoderModifiers.None
             || settings.CancelFramesShortcut != settings.TuningOsdShortcutModifiers
                 && settings.CancelFramesShortcut != settings.PinOsdShortcut)
+        && (settings.SendCallsignShortcut == EncoderModifiers.None
+            || settings.SendCallsignShortcut != settings.TuningOsdShortcutModifiers
+                && settings.SendCallsignShortcut != settings.PinOsdShortcut
+                && settings.SendCallsignShortcut != settings.CancelFramesShortcut)
         && ValidModifiers(settings);
 
     private static bool ValidModifiers(EncoderTuningSettings settings)
