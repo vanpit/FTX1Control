@@ -151,11 +151,27 @@ internal static class WorkerConcurrencyChecks
                 lock (gate) return !(bool)running.GetValue(worker)!;
             }, TimeSpan.FromSeconds(5)), "worker did not finish a controlled frame");
             detector.Process(frame, SsbMode.Usb, 50, timestamp, options);
-            Require(worker.GetSnapshot().SequenceEqual(detector.GetSnapshot()),
+            var actual = worker.GetSnapshot();
+            var expected = detector.GetSnapshot();
+            Require(actual.All(detection => detection.ConfidenceDiagnostics is not null
+                && detection.DetectionConfidencePercent is >= 0 and <= 100),
+                $"worker returned invalid confidence at frame {i}");
+            Require(actual.Select(detection => detection with
+                {
+                    DetectionConfidencePercent = 0,
+                    ConfidenceDiagnostics = null
+                }).SequenceEqual(expected.Select(detection => detection with
+                {
+                    DetectionConfidencePercent = 0,
+                    ConfidenceDiagnostics = null
+                })),
                 $"worker results differ from direct processing at frame {i}");
             Thread.Sleep(125);
         }
-        Require(worker.GetSnapshot().Count > 0, "controlled signal produced no detections");
+        var final = worker.GetSnapshot();
+        Require(final.Count > 0, "controlled signal produced no detections");
+        Require(final.Any(detection => detection.DetectionConfidencePercent > 0),
+            "worker did not produce confidence for the controlled signal");
     }
 
     internal static void RangeFilterConfiguration()
