@@ -63,6 +63,13 @@
                     </DataTemplate>
                 </ComboBox.ItemTemplate>
             </ComboBox>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+                <Button Classes="detector" Content="{DynamicResource OmniRigAddProfile}"
+                        Click="OnAddProfile" />
+                <Button Classes="detector" Content="{DynamicResource OmniRigRemoveProfile}"
+                        IsEnabled="{Binding OmniRigClients.CanRemoveClientProfile}"
+                        Click="OnRemoveProfile" />
+            </StackPanel>
             <TextBlock Text="{Binding OmniRigClients.SelectedClientProfile.Path}" TextWrapping="Wrap" />
             <Grid ColumnDefinitions="180,*" RowDefinitions="Auto,Auto" ColumnSpacing="10" RowSpacing="8">
                 <TextBlock Text="{DynamicResource OmniRigClientName}" VerticalAlignment="Center" />

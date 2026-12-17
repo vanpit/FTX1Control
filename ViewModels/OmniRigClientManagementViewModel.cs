@@ -57,6 +57,9 @@ public sealed partial class OmniRigClientManagementViewModel : ViewModelBase, ID
 
     public ObservableCollection<OmniRigActiveClientItem> ActiveClients { get; } = new();
     public ObservableCollection<OmniRigClientProfileItem> ClientProfiles { get; } = new();
+    public bool CanRemoveClientProfile => SelectedClientProfile?.Path is { } path
+        && _profiles.Applications.Any(item =>
+            string.Equals(item.ExecutablePath, path, StringComparison.OrdinalIgnoreCase));
 
     partial void OnSelectedActiveClientChanged(OmniRigActiveClientItem? value)
     {
@@ -66,6 +69,7 @@ public sealed partial class OmniRigClientManagementViewModel : ViewModelBase, ID
 
     partial void OnSelectedClientProfileChanged(OmniRigClientProfileItem? value)
     {
+        OnPropertyChanged(nameof(CanRemoveClientProfile));
         if (value is null) return;
         var profile = value.Path is null ? _profiles.Fallback : _profiles.Resolve(value.Path);
         ClientProfileName = profile.DisplayName;
@@ -113,13 +117,66 @@ public sealed partial class OmniRigClientManagementViewModel : ViewModelBase, ID
             !string.Equals(item.ExecutablePath, selected.Path, StringComparison.OrdinalIgnoreCase)).ToList();
         if (selected.Path is not null) applications.Add(new(selected.Path, profile));
         var next = new OmniRigClientProfiles(selected.Path is null ? profile : _profiles.Fallback, applications.ToArray());
+        PersistProfiles(next, selected.Path);
+    }
+
+    internal void AddClientProfile(string executablePath)
+    {
         try
         {
-            _store.Save(next);
+            if (string.IsNullOrWhiteSpace(executablePath))
+                throw new InvalidDataException("A client executable path is required.");
+            var normalizedPath = Path.GetFullPath(executablePath);
+            if (!string.Equals(Path.GetExtension(normalizedPath), ".exe", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("A client profile must reference an .exe file.");
+            if (!File.Exists(normalizedPath))
+                throw new FileNotFoundException("The selected client executable does not exist.", normalizedPath);
+
+            if (_profiles.Applications.Any(item =>
+                string.Equals(item.ExecutablePath, normalizedPath, StringComparison.OrdinalIgnoreCase)))
+            {
+                RebuildProfiles(normalizedPath);
+                ClientProfilesError = LanguageService.IsEnglish
+                    ? "A profile for this application already exists."
+                    : "Profil dla tej aplikacji już istnieje.";
+                return;
+            }
+
+            var profile = _profiles.Fallback with
+            {
+                DisplayName = Path.GetFileNameWithoutExtension(normalizedPath)
+            };
+            var applications = _profiles.Applications
+                .Append(new OmniRigExecutableProfile(normalizedPath, profile)).ToArray();
+            PersistProfiles(new(_profiles.Fallback, applications), normalizedPath);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+            or SecurityException or JsonException or InvalidDataException or AggregateException
+            or ArgumentException or NotSupportedException)
+        {
+            Trace.TraceError($"Unable to add an OmniRig client profile: {exception}");
+            ClientProfilesError = exception.Message;
+        }
+    }
+
+    internal void RemoveSelectedClientProfile()
+    {
+        if (!CanRemoveClientProfile || SelectedClientProfile?.Path is not { } selectedPath)
+            return;
+        var applications = _profiles.Applications.Where(item =>
+            !string.Equals(item.ExecutablePath, selectedPath, StringComparison.OrdinalIgnoreCase)).ToArray();
+        PersistProfiles(new(_profiles.Fallback, applications), null);
+    }
+
+    private void PersistProfiles(OmniRigClientProfiles profiles, string? selectedPath)
+    {
+        try
+        {
+            _store.Save(profiles);
             _profiles = _store.Load();
             _radio.UpdateOmniRigClientProfiles(_profiles);
             ClientProfilesError = "";
-            RebuildProfiles(selected.Path);
+            RebuildProfiles(selectedPath);
             Refresh();
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException

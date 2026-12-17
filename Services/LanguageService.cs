@@ -42,6 +42,8 @@ public static class LanguageService
         ("OmniRigClientReservations", "Rezerwacje", "Reservations"),
         ("OmniRigClientActivity", "Ostatnia aktywność", "Last activity"),
         ("OmniRigClientProfiles", "Zapisane profile i profil Unknown", "Saved profiles and Unknown profile"),
+        ("OmniRigAddProfile", "Dodaj profil", "Add profile"),
+        ("OmniRigRemoveProfile", "Usuń profil", "Remove profile"),
         ("OmniRigEditActive", "Edytuj profil wybranego klienta", "Edit selected client's profile"),
         ("OmniRigClientName", "Nazwa", "Display name"),
         ("OmniRigClientPriority", "Priorytet (0–100)", "Priority (0–100)"),
