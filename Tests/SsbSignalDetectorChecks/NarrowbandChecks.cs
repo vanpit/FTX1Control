@@ -186,6 +186,38 @@ internal static class NarrowbandChecks
         Check(unrelated.Count == 2 && unrelated[0].StartHz == 1111 && unrelated[1].StartHz == 1000,
             "non-neighboring masks were incorrectly matched");
 
+        var moving = Update([], [Mask(1000, 1020, Start)], Start);
+        for (var i = 1; i <= 8; i++)
+        {
+            var now = Start.AddMilliseconds(i * 250);
+            moving = Update(moving, [Mask(1000 + i * bin, 1020 + i * bin, now)], now);
+            Check(moving.Count == 1 && moving[0].LastConfirmedUtc == now
+                && moving[0].StartHz == 1000,
+                "successive confirmations of a drifting tone duplicated or moved its stable mask");
+        }
+        var confirmed = Start.AddSeconds(2);
+        Check(Update(moving, [], confirmed + release).Count == 1
+            && Update(moving, [], confirmed + release + TimeSpan.FromTicks(1)).Count == 0,
+            "drifting mask did not retain the last confirmation for release");
+        moving = Update(moving, [Mask(1090, 1110, Start.AddSeconds(3))], Start.AddSeconds(3));
+        Check(moving.Count == 1 && moving[0].StartHz == 1090
+            && moving[0].GeometrySinceUtc == Start.AddSeconds(3),
+            "drifting mask did not update its stable geometry after three seconds");
+        var duplicates = Update([initial, initial], [Mask(1000, 1100, Start.AddSeconds(1))],
+            Start.AddSeconds(1));
+        Check(duplicates.Count == 1 && duplicates[0].LastConfirmedUtc == Start.AddSeconds(1),
+            "duplicate previous masks survived confirmation");
+        var displaced = initial with { LastObservedStartHz = 1400, LastObservedEndHz = 1500 };
+        Check(Update([displaced], [Mask(1010, 1090, Start.AddSeconds(1))],
+            Start.AddSeconds(1)).Count == 1,
+            "obsolete stable geometry survived beside its new overlapping mask");
+        var neighbors = Update([], [Mask(1000, 1020, Start), Mask(1030, 1050, Start)], Start);
+        neighbors = Update(neighbors,
+            [Mask(1000, 1020, Start.AddSeconds(1)), Mask(1030, 1050, Start.AddSeconds(1))],
+            Start.AddSeconds(1));
+        Check(neighbors.Count == 2 && neighbors[0].StartHz == 1000 && neighbors[1].StartHz == 1030,
+            "neighboring distinct masks were combined");
+
         var detector = RunScene(t => Frame(t, [Center + 5000]));
         var snapshot = detector.CaptureState();
         var restored = new SsbSignalDetector();
@@ -346,16 +378,7 @@ internal static class NarrowbandChecks
                 CombinationMatch = new SsbDetectionMatch(SsbDetectionCombination.And, mode,
                     Center, Center, 0, true, Center)
             };
-            var held = SsbDetectionCombiner.RevalidateHeldAfterMaskChange([prior], before, after, options);
-            Check((held.Count > 0) == withSpeech,
-                $"{combination}: AND hold ignored re-evaluated temporal evidence");
-            if (!withSpeech)
-            {
-                var alreadyHeld = prior with { CombinationMatch = prior.CombinationMatch! with { Held = true } };
-                Check(SsbDetectionCombiner.RevalidateHeldAfterMaskChange([alreadyHeld], [], [], options).Count == 1,
-                    "mask change discarded an unrelated held track without re-evaluated evidence");
-            }
-            else
+            if (withSpeech)
             {
                 var radio = new SsbRecordingRadioState(mode == SsbMode.Usb ? "USB" : "LSB",
                     Center, true, 50, options, true, 2000);

@@ -16,23 +16,6 @@ internal sealed record SsbCombinationResult(
 
 internal static class SsbDetectionCombiner
 {
-    internal static IReadOnlyList<SsbDetection> RevalidateHeldAfterMaskChange(
-        IReadOnlyList<SsbDetection> previous, IReadOnlyList<SsbDetection> before,
-        IReadOnlyList<SsbDetection> after, SsbDetectorOptions options)
-    {
-        var tolerance = Math.Max(600, options.SmoothingHz * 3);
-        return previous.Where(track =>
-        {
-            if (track.CombinationMatch?.TemporalHz is not double frequency)
-                return true;
-            bool Matches(SsbDetection detection) => detection.Mode == track.Mode
-                && Math.Abs(detection.EstimatedFrequencyHz - frequency) <= tolerance;
-            if (after.Any(Matches))
-                return true;
-            return !before.Any(Matches);
-        }).ToArray();
-    }
-
     internal static SsbCombinationResult Combine(
         IReadOnlyList<SsbDetection> edges, IReadOnlyList<SsbDetection> temporal,
         IReadOnlyList<SsbDetection> previous, SsbDetectorOptions options, DateTime now)

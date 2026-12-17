@@ -235,6 +235,7 @@ internal static class WorkerMaskConcurrencyChecks
         }
 
         ContinuousMaskChanges();
+        HoldAfterMaskReanalysis();
 
         bool GetBool(FieldInfo field) => (bool)field.GetValue(worker)!;
 
@@ -302,6 +303,97 @@ internal static class WorkerMaskConcurrencyChecks
         {
             lock (gate) return !GetBool(publishing);
         }, TimeSpan.FromSeconds(60)), "Publication did not finish.");
+    }
+
+    private static void HoldAfterMaskReanalysis()
+    {
+        using var worker = new SsbDetectionWorker();
+        var type = typeof(SsbDetectionWorker);
+        FieldInfo Field(string name) => type.GetField(name, PrivateInstance)!;
+        var gate = Field("_gate").GetValue(worker)!;
+        var queue = (Queue<(FtxSpectrumFrame Frame, DateTime ReceivedUtc, SsbFrameIdentity Identity)>)
+            Field("_temporalQueue").GetValue(worker)!;
+        var temporal = new SsbTemporalOptions(SsbTemporalMode.AdditionalDetections, 5, 500, 75, 20,
+            MinimumIndependentConfirmations: 2, MinimumConfidence: 0.4)
+        {
+            Combination = SsbDetectionCombination.And,
+            Resolution = SsbTemporalResolution.Native
+        };
+        var options = new SsbDetectorOptions(CarrierOffsetHz: 300, HoldSeconds: 5)
+        {
+            Temporal = temporal,
+            ContinuousNarrowbandRejection = true
+        };
+        var epoch = DateTime.UtcNow.AddMinutes(2);
+        worker.ConfigureDetector(options, false);
+        worker.Configure(true, SsbMode.Usb, 50, false, 60_000);
+        for (var tick = 0; tick < 80; tick++)
+        {
+            lock (gate)
+            {
+                worker.Submit(Frame(tick, true));
+                var received = epoch.AddMilliseconds(tick * 50);
+                Field("_pendingReceivedUtc").SetValue(worker, received);
+                var queued = queue.ToArray();
+                queue.Clear();
+                foreach (var item in queued)
+                    queue.Enqueue((item.Frame, received, item.Identity));
+            }
+            WaitIdle();
+        }
+        var initial = worker.GetSnapshot().FirstOrDefault(d => d.CombinationMatch is { Matched: true })
+            ?? throw new InvalidOperationException("No AND confirmation before mask reanalysis.");
+        var confirmation = initial.LastDetectedUtc;
+        lock (gate)
+        {
+            var result = Field("_baseResult").GetValue(worker)!;
+            var revision = (long)Field("_maskRevision").GetValue(worker)! + 1;
+            var mask = new SsbNarrowbandMask(Center, 48_000, 1, Center - 24_000,
+                Center + 24_000, epoch.AddSeconds(4));
+            result.GetType().GetProperty("AnalysisMasks")!.SetValue(result, new[] { mask });
+            result.GetType().GetProperty("MaskRevision")!.SetValue(result, revision);
+            Field("_maskRevision").SetValue(worker, revision);
+            type.GetMethod("StartWorker", PrivateInstance)!.Invoke(worker, null);
+        }
+        WaitIdle();
+        var held = worker.GetSnapshot().SingleOrDefault(d =>
+            d.CombinationMatch is { Held: true, Matched: false }
+            && d.CombinationMatch.EdgeShapeHz == initial.CombinationMatch!.EdgeShapeHz);
+        Require(held is not null && held.LastDetectedUtc == confirmation,
+            "A missing temporal detection after reanalysis discarded or refreshed the AND hold.");
+
+        PublishAt(confirmation.AddSeconds(5));
+        Require(worker.GetSnapshot().Any(d => d.CombinationMatch is { Held: true }
+            && d.LastDetectedUtc == confirmation), "AND hold did not survive its inclusive boundary.");
+        PublishAt(confirmation.AddSeconds(5).AddTicks(1));
+        Require(worker.GetSnapshot().Count == 0, "AND hold extended without a new confirmation.");
+
+        lock (gate)
+        {
+            Field("_combinedTracks").SetValue(worker, new[] { initial });
+            var result = Field("_baseResult").GetValue(worker)!;
+            result.GetType().GetProperty("StationaryFilter")!.SetValue(result,
+                (Func<double, double, bool>)((_, _) => true));
+        }
+        PublishAt(confirmation.AddSeconds(1));
+        Require(worker.GetSnapshot().Count == 0, "Explicit stationary rejection did not remove the held track.");
+
+        void PublishAt(DateTime now)
+        {
+            lock (gate)
+                type.GetMethod("Publish", PrivateInstance)!.Invoke(worker, new object?[] { true, null, 0, now });
+            WaitIdle();
+        }
+
+        void WaitIdle() => Require(SpinWait.SpinUntil(() =>
+        {
+            lock (gate)
+                return (bool)Field("_faulted").GetValue(worker)!
+                    || !(bool)Field("_running").GetValue(worker)!
+                        && !(bool)Field("_temporalRunning").GetValue(worker)!
+                        && !(bool)Field("_publishing").GetValue(worker)!;
+        }, TimeSpan.FromSeconds(60)) && !(bool)Field("_faulted").GetValue(worker)!,
+            "Worker did not complete the hold test.");
     }
 
     private static void ContinuousMaskChanges()

@@ -164,6 +164,8 @@ internal sealed record SsbNarrowbandMask(
     DateTime LastConfirmedUtc)
 {
     public DateTime? GeometrySinceUtc { get; init; }
+    public double? LastObservedStartHz { get; init; }
+    public double? LastObservedEndHz { get; init; }
 }
 
 internal enum SsbDirectionalMovement { Inward, Outward }
@@ -2462,8 +2464,10 @@ internal sealed class SsbSignalDetector
         var choices = detected.Select(current => previous.Select((old, index) => new
             {
                 Index = index,
-                Gap = Math.Max(0, Math.Max(old.StartHz - current.EndHz, current.StartHz - old.EndHz)),
-                Distance = Math.Abs(old.FrequencyHz - current.FrequencyHz),
+                Gap = Math.Max(0, Math.Max((old.LastObservedStartHz ?? old.StartHz) - current.EndHz,
+                    current.StartHz - (old.LastObservedEndHz ?? old.EndHz))),
+                Distance = Math.Abs(((old.LastObservedStartHz ?? old.StartHz)
+                    + (old.LastObservedEndHz ?? old.EndHz)) / 2 - current.FrequencyHz),
                 Epsilon = Math.Max(Math.Abs(old.FrequencyHz), Math.Abs(current.FrequencyHz))
                     * 4.440892098500626e-16 + spacing * 1e-12
             })
@@ -2478,9 +2482,12 @@ internal sealed class SsbSignalDetector
             {
                 Current = current,
                 Old = old,
-                Gap = Math.Max(0, Math.Max(previous[old].StartHz - detected[current].EndHz,
-                    detected[current].StartHz - previous[old].EndHz)),
-                Distance = Math.Abs(previous[old].FrequencyHz - detected[current].FrequencyHz)
+                Gap = Math.Max(0, Math.Max((previous[old].LastObservedStartHz ?? previous[old].StartHz)
+                        - detected[current].EndHz, detected[current].StartHz
+                        - (previous[old].LastObservedEndHz ?? previous[old].EndHz))),
+                Distance = Math.Abs(((previous[old].LastObservedStartHz ?? previous[old].StartHz)
+                    + (previous[old].LastObservedEndHz ?? previous[old].EndHz)) / 2
+                    - detected[current].FrequencyHz)
             })).OrderBy(item => item.Gap).ThenBy(item => item.Distance)
             .ThenBy(item => item.Current).ThenBy(item => item.Old))
         {
@@ -2500,7 +2507,8 @@ internal sealed class SsbSignalDetector
             var oldIndex = matchedDetected[current];
             if (oldIndex < 0)
             {
-                result.Add(candidate with { GeometrySinceUtc = now });
+                result.Add(candidate with { GeometrySinceUtc = now,
+                    LastObservedStartHz = candidate.StartHz, LastObservedEndHz = candidate.EndHz });
                 continue;
             }
             var old = previous[oldIndex];
@@ -2511,15 +2519,20 @@ internal sealed class SsbSignalDetector
                 && Math.Abs(candidate.EndHz - old.EndHz) <= spacing + epsilon;
             result.Add(now - since < NarrowbandSettings.GeometryHold || smallChange
                 ? old with { Presence = candidate.Presence, LastConfirmedUtc = candidate.LastConfirmedUtc,
-                    GeometrySinceUtc = since }
-                : candidate with { GeometrySinceUtc = now });
+                    GeometrySinceUtc = since, LastObservedStartHz = candidate.StartHz,
+                    LastObservedEndHz = candidate.EndHz }
+                : candidate with { GeometrySinceUtc = now, LastObservedStartHz = candidate.StartHz,
+                    LastObservedEndHz = candidate.EndHz });
         }
         for (var old = 0; old < previous.Count; old++)
             if (matchedPrevious[old] < 0 && now - previous[old].LastConfirmedUtc <= release
-                && !detected.Any(current => current.StartHz <= previous[old].EndHz
-                    && current.EndHz >= previous[old].StartHz))
+                && !detected.Any(current =>
+                    current.StartHz <= previous[old].EndHz && current.EndHz >= previous[old].StartHz
+                    || current.StartHz <= (previous[old].LastObservedEndHz ?? previous[old].EndHz)
+                    && current.EndHz >= (previous[old].LastObservedStartHz ?? previous[old].StartHz)))
                 result.Add(previous[old]);
-        return result.ToArray();
+        return result.GroupBy(mask => (mask.StartHz, mask.EndHz))
+            .Select(group => group.OrderByDescending(mask => mask.LastConfirmedUtc).First()).ToArray();
 
         bool Match(int current, bool[] visited)
         {

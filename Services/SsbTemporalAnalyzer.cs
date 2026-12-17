@@ -509,9 +509,8 @@ internal sealed class SsbTemporalAnalyzer
                 nextMode, options, item.Radio.Sensitivity, item.Radio.DataTimeoutMilliseconds);
             detector.Process(frame, nextMode.Value, item.Radio.Sensitivity, item.ReceivedUtc,
                 options, item.Radio.DiagnosticsEnabled);
-            var previousTemporal = temporal.GetDetections();
             var narrowbandMasks = detector.GetNarrowbandMasks();
-            var masksChanged = temporal.UpdateNarrowbandMasks(narrowbandMasks);
+            temporal.UpdateNarrowbandMasks(narrowbandMasks);
             if (changed)
             {
                 detections = Array.Empty<SsbDetection>();
@@ -525,10 +524,6 @@ internal sealed class SsbTemporalAnalyzer
             if (stationaryFilter is not null)
                 combinedTracks = combinedTracks.Where(detection => !stationaryFilter(
                     detection.BandStartFrequencyHz, detection.BandEndFrequencyHz)).ToArray();
-            if (masksChanged && options.Temporal.Mode == SsbTemporalMode.AdditionalDetections
-                && options.Temporal.Combination == SsbDetectionCombination.And)
-                combinedTracks = SsbDetectionCombiner.RevalidateHeldAfterMaskChange(
-                    combinedTracks, previousTemporal, temporal.GetDetections(), options);
             if (options.Temporal.Mode == SsbTemporalMode.AdditionalDetections
                 && options.Temporal.Combination == SsbDetectionCombination.And)
             {

@@ -87,7 +87,6 @@ internal sealed class SsbDetectionWorker : IDisposable
     private DateTime _lastMaskBatchUtc;
     private BaseResult? _baseResult;
     private TemporalResult? _temporalResult;
-    private TemporalResult? _previousTemporalResult;
     private long _baseOverloadFrames;
     private int _maximumBaseQueueLength;
     private long _baseWaitTicks;
@@ -122,7 +121,7 @@ internal sealed class SsbDetectionWorker : IDisposable
         SsbTemporalDiagnosticsSnapshot Statistics);
 
     private sealed record PublicationRequest(
-        BaseResult Base, TemporalResult? Temporal, TemporalResult? PreviousTemporal,
+        BaseResult Base, TemporalResult? Temporal,
         SsbDetectorOptions Options, SsbMode Mode, int Sensitivity, bool Diagnostics,
         SsbTemporalDiagnosticsSnapshot Statistics, bool Analyzed, SsbFrameIdentity? Identity,
         int Windows, DateTime Now);
@@ -536,7 +535,6 @@ internal sealed class SsbDetectionWorker : IDisposable
                     if (_baseResult is not null && _baseResult.Generation != generation)
                     {
                         _temporalResult = null;
-                        _previousTemporalResult = null;
                     }
                     var currentMasks = analysisMasksForFrame ?? _baseResult?.AnalysisMasks ?? masks;
                     var changed = _baseResult is null || _baseResult.Generation != generation
@@ -665,11 +663,6 @@ internal sealed class SsbDetectionWorker : IDisposable
                         _staleResults++;
                     else
                     {
-                        if (_temporalResult is { } previous && previous.Generation == generation
-                            && previous.TemporalGeneration == temporalGeneration
-                            && previous.SettingsRevision == revision
-                            && previous.MaskRevision != baseResult.MaskRevision)
-                            _previousTemporalResult = previous;
                         if (item is not null)
                         {
                             _temporalWaitTicks += wait;
@@ -774,7 +767,7 @@ internal sealed class SsbDetectionWorker : IDisposable
             _publications.Dequeue();
             _publicationOverloadResults++;
         }
-        _publications.Enqueue(new PublicationRequest(baseResult, temporal, _previousTemporalResult,
+        _publications.Enqueue(new PublicationRequest(baseResult, temporal,
             _options, _mode!.Value, _sensitivity, _diagnostics, AddWorkerStatistics(stats),
             analyzed, identity, windows, now));
         if (!_publishing)
@@ -831,14 +824,6 @@ internal sealed class SsbDetectionWorker : IDisposable
                 var previousTracks = baseResult.StationaryFilter is null ? tracks
                     : tracks.Where(detection => !baseResult.StationaryFilter(
                         detection.BandStartFrequencyHz, detection.BandEndFrequencyHz)).ToArray();
-                var revalidated = false;
-                if (temporal is not null && request.PreviousTemporal is { } previous
-                    && previous.MaskRevision != temporal.MaskRevision && and)
-                {
-                    previousTracks = SsbDetectionCombiner.RevalidateHeldAfterMaskChange(
-                        previousTracks, previous.Detections, temporal.Detections, options);
-                    revalidated = true;
-                }
                 var combined = SsbDetectionCombiner.Combine(baseResult.Detections,
                     temporalMatching, previousTracks, options, request.Now);
                 IReadOnlyList<SsbDetection> snapshot = and
@@ -878,8 +863,6 @@ internal sealed class SsbDetectionWorker : IDisposable
                     _lastPublishedBaseCandidates = candidates;
                     _lastPublishedTemporalDiagnostics = stats;
                     _lastPublishedDiagnosticSettingsRevision = baseResult.SettingsRevision;
-                    if (revalidated && ReferenceEquals(_previousTemporalResult, request.PreviousTemporal))
-                        _previousTemporalResult = null;
                     if (request.Analyzed)
                         _hasFreshAnalysis = true;
                     if (!request.Analyzed && request.Windows == 0)

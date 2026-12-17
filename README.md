@@ -622,8 +622,9 @@ confirmation requires at least 10 samples spanning at least 2.75 seconds.
 Masks reset on tuning or FFT geometry changes. This does not reject entire
 broadband continuous emissions.
 New masks retain their geometry for at least three seconds while confirmations
-extend their existing hold time. Boundary changes of at most one FFT bin are
-ignored. The temporal worker receives coalesced mask snapshots at most once
+extend their existing hold time and follow the last observed position for
+matching. Boundary changes of at most one FFT bin are ignored. The temporal
+worker receives coalesced mask snapshots at most once
 every three seconds; an in-flight analysis completes on its existing snapshot.
 The filter requires FFT spacing no greater than 50 Hz; coarser data
 is left unchanged. Frequency, estimated width, presence and mask limits are
@@ -666,7 +667,8 @@ the configured symmetric tolerance (0–1000 Hz, default 500 Hz), selecting the
 closest pairs using unrounded carrier estimates. Its output carrier may use
 Edge & Shape, temporal analysis, or their mean; carrier correction and raster
 rounding are applied once afterwards. Unconfirmed tracks remain visible only
-for the configured hold time. Match details are included in diagnostics and
+for the configured hold time from their last confirmation, including after mask
+reanalysis unless a filter explicitly rejects them. Match details are included in diagnostics and
 SSB session recordings. These combination settings do not affect disabled or
 diagnostics-only temporal analysis.
 When enabled, constant-energy emission rejection uses the base detector's
