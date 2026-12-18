@@ -40,7 +40,6 @@ internal sealed partial class SsbDetectionsOsdWindow : Window
     private IntPtr _styledHandle;
 
     internal event Action<long, SsbMode>? DetectionSelected;
-    internal event Action? PinRequested;
 
     internal SsbDetectionsOsdWindow()
     {
@@ -63,15 +62,6 @@ internal sealed partial class SsbDetectionsOsdWindow : Window
     internal static long GetInteractiveExtendedStyle(long style) =>
         (style | WsExToolWindow | WsExLayered | WsExNoActivate)
         & ~WsExAppWindow & ~EncoderOsdWindow.WsExTransparentStyle;
-
-    internal void SetPinned(bool pinned)
-    {
-        PinIcon.Stroke = new SolidColorBrush(Color.Parse(pinned ? "#39AFFF" : "#758391"));
-        ToolTip.SetTip(PinButton, pinned ? "Unpin OSD" : "Pin OSD");
-    }
-
-    private void OnPinClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e) =>
-        PinRequested?.Invoke();
 
     internal void UpdateItems(SsbDetectionOsdSelection selection, long? currentFrequencyHz,
         int rasterHz, SsbDetectionOsdSortOrder sortOrder, bool showTotalCount)

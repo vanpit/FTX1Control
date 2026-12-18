@@ -45,6 +45,7 @@ internal sealed partial class EncoderOsdWindow : Window
     private IntPtr _styledHandle;
     private bool _cursorUnavailable;
     private bool _interactionRegionHovered;
+    private bool _pinInteractionActive;
     private PixelRect? _adjacentWindowBounds;
     private PixelRect? _leftAdjacentWindowBounds;
     private PixelRect? _panoramaInteractionBounds;
@@ -54,16 +55,20 @@ internal sealed partial class EncoderOsdWindow : Window
     private readonly DispatcherTimer _diagnosticPointerTimer = new() { Interval = TimeSpan.FromMilliseconds(16) };
     internal event Action<bool>? InteractionRegionChanged;
     internal event Action? GeometryChanged;
+    internal event Action? PinRequested;
     internal double AdjacentWindowWidth => _adjacentWindowWidth;
 
     public EncoderOsdWindow()
     {
         // Avalonia recomputes extended styles when showing the native window.
         Win32Properties.AddWindowStylesCallback(this,
-            (style, exStyle) => (style, (uint)GetOsdExtendedStyle(exStyle)));
+            (style, exStyle) => (style, (uint)GetOsdExtendedStyleForPin(exStyle, _pinInteractionActive)));
         InitializeComponent();
+        SetPinned(false);
         SsbDiagnostics.SetHoverEnabled(false);
         _diagnosticPointerTimer.Tick += (_, _) => UpdateDiagnosticPointer();
+        PointerExited += (_, _) => SetPinInteractionActive(false);
+        PinButton.PointerExited += (_, _) => SetPinInteractionActive(false);
         PropertyChanged += (_, e) =>
         {
             if (e.Property == IsVisibleProperty)
@@ -101,7 +106,23 @@ internal sealed partial class EncoderOsdWindow : Window
     }
 
     internal static long GetOsdExtendedStyle(long style) =>
-        (style | WsExTransparent | WsExToolWindow | WsExLayered | WsExNoActivate) & ~WsExAppWindow;
+        GetOsdExtendedStyleForPin(style, pinInteractionActive: false);
+
+    private static long GetOsdExtendedStyleForPin(long style, bool pinInteractionActive)
+    {
+        var result = style | WsExToolWindow | WsExLayered | WsExNoActivate;
+        result &= ~WsExAppWindow;
+        return pinInteractionActive ? result & ~WsExTransparent : result | WsExTransparent;
+    }
+
+    internal void SetPinned(bool pinned)
+    {
+        PinIcon.Stroke = new SolidColorBrush(Color.Parse(pinned ? "#39AFFF" : "#758391"));
+        ToolTip.SetTip(PinButton, pinned ? "Unpin OSD" : "Pin OSD");
+    }
+
+    private void OnPinClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e) =>
+        PinRequested?.Invoke();
 
     internal static bool ShouldEnableDiagnosticInteraction(bool visible, bool tuning, bool diagnostic,
         bool interactiveLayers) => visible && tuning && diagnostic && interactiveLayers;
@@ -227,6 +248,7 @@ internal sealed partial class EncoderOsdWindow : Window
         else
         {
             _diagnosticPointerTimer.Stop();
+            SetPinInteractionActive(false);
             SetDiagnosticPointer(null);
             SetInteractionRegionHovered(false);
         }
@@ -248,6 +270,7 @@ internal sealed partial class EncoderOsdWindow : Window
                     SsbDiagnostics.RecordTooltipEvent($"cursor unavailable: {error}");
                 Trace.TraceWarning($"SSB diagnostic cursor unavailable: {new Win32Exception(error).Message}");
             }
+            SetPinInteractionActive(false);
             SetInteractionRegionHovered(false);
             SetDiagnosticPointer(null);
             return;
@@ -259,6 +282,7 @@ internal sealed partial class EncoderOsdWindow : Window
                 SsbDiagnostics.RecordTooltipEvent("cursor available");
         }
         var pixelPosition = new PixelPoint(cursor.X, cursor.Y);
+        UpdatePinInteraction(pixelPosition);
         SetInteractionRegionHovered(IsPointInInteractionRegion(pixelPosition));
         if (DiagnosticInteractionEnabled)
         {
@@ -272,6 +296,27 @@ internal sealed partial class EncoderOsdWindow : Window
     private void SetDiagnosticPointer(Point? position)
     {
         SsbDiagnostics.SetPointerPosition(DiagnosticInteractionEnabled ? position : null);
+    }
+
+    private void UpdatePinInteraction(PixelPoint screenPosition)
+    {
+        if (!PinButton.IsVisible || TopLevel.GetTopLevel(PinButton) != this)
+        {
+            SetPinInteractionActive(false);
+            return;
+        }
+        var pinPosition = PinButton.PointToClient(screenPosition);
+        SetPinInteractionActive(new Rect(PinButton.Bounds.Size).Contains(pinPosition));
+    }
+
+    private void SetPinInteractionActive(bool active)
+    {
+        if (_pinInteractionActive == active)
+            return;
+        _pinInteractionActive = active;
+        IsHitTestVisible = active;
+        if (TryGetPlatformHandle()?.Handle == _styledHandle)
+            _styledHandle = ApplyPassiveWindowStyles(this);
     }
 
     private void SetInteractionRegionHovered(bool hovered)
@@ -309,7 +354,9 @@ internal sealed partial class EncoderOsdWindow : Window
         var style = GetWindowLongPtr(handle.Handle, GwlExStyle);
         if (style == IntPtr.Zero && Marshal.GetLastPInvokeError() != 0)
             throw new Win32Exception(Marshal.GetLastPInvokeError());
-        var updated = GetOsdExtendedStyle(style.ToInt64());
+        var pinInteractionActive = window is EncoderOsdWindow osdWindow
+            && osdWindow._pinInteractionActive;
+        var updated = GetOsdExtendedStyleForPin(style.ToInt64(), pinInteractionActive);
         if (updated != style.ToInt64())
         {
             Marshal.SetLastPInvokeError(0);

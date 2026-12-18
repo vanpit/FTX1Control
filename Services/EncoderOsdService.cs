@@ -125,6 +125,8 @@ internal sealed class EncoderOsdService : IDisposable
     private long _transmitStartTimestamp;
     private long _transmitDeadlineTimestamp;
     private bool _transmitFrameVisible;
+    private EncoderOsdContent? _transmitSavedTuningContent;
+    private bool _restoreTuningOsdAfterTransmit;
     private bool _cursorPausedIdleTimer;
     private bool _tuningOsdPinned;
     private long _lastAppliedSsbAcquisitionRevision;
@@ -400,6 +402,8 @@ internal sealed class EncoderOsdService : IDisposable
                 _window.SetRfPassbandColorScheme(_model.RfPassbandColorScheme);
                 _window.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
                 _window.SetSsbDiagnosticLayers(_model.SdrSsbLayers.Layers);
+                _window.PinRequested += OnTuningOsdPinRequested;
+                _window.SetPinned(_tuningOsdPinned);
                 _window.GeometryChanged += OnTuningOsdGeometryChanged;
                 _window.InteractionRegionChanged += OnTuningOsdInteractionRegionChanged;
                 Trace.TraceInformation("Encoder OSD window and spectrum component created.");
@@ -617,6 +621,12 @@ internal sealed class EncoderOsdService : IDisposable
     {
         if (_disposed || !_model.TransmitOsdEnabled)
             return;
+        if (!_transmitFrameVisible)
+        {
+            _restoreTuningOsdAfterTransmit = _window?.IsVisible == true
+                && _lastContent?.IsTuning == true && _tuningOsdPinned;
+            _transmitSavedTuningContent = _restoreTuningOsdAfterTransmit ? _lastContent : null;
+        }
         _cursorPausedIdleTimer = false;
         _transmitPostTimer.Stop();
         _transmitDeadlineTimestamp = 0;
@@ -646,6 +656,8 @@ internal sealed class EncoderOsdService : IDisposable
                 _window.SetRfPassbandColorScheme(_model.RfPassbandColorScheme);
                 _window.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
                 _window.SetSsbDiagnosticLayers(_model.SdrSsbLayers.Layers);
+                _window.PinRequested += OnTuningOsdPinRequested;
+                _window.SetPinned(_tuningOsdPinned);
                 _window.GeometryChanged += OnTuningOsdGeometryChanged;
                 _window.InteractionRegionChanged += OnTuningOsdInteractionRegionChanged;
             }
@@ -660,6 +672,8 @@ internal sealed class EncoderOsdService : IDisposable
         catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
         {
             _transmitFrameVisible = false;
+            _transmitSavedTuningContent = null;
+            _restoreTuningOsdAfterTransmit = false;
             Trace.TraceError($"Unable to show transmit OSD: {exception}");
         }
     }
@@ -737,8 +751,19 @@ internal sealed class EncoderOsdService : IDisposable
         if (_window?.IsVisible == true)
             _window.Hide();
         _window?.HideTransmitFrame();
+        var savedTuningContent = _transmitSavedTuningContent;
+        var restoreTuningOsd = _restoreTuningOsdAfterTransmit
+            && savedTuningContent is not null && _model.EncoderOsdEnabled;
+        _transmitSavedTuningContent = null;
+        _restoreTuningOsdAfterTransmit = false;
         _lastContent = null;
         _lastTuningContent = null;
+        if (restoreTuningOsd)
+        {
+            var refreshedContent = _model.RefreshEncoderOsdContent(
+                savedTuningContent!, _lastSequence + 1, preserveTuning: true);
+            Show(refreshedContent);
+        }
     }
 
     private void HideNow()
@@ -770,6 +795,8 @@ internal sealed class EncoderOsdService : IDisposable
             _transmitFrameVisible = false;
             _window?.HideTransmitFrame();
             _lastContent = null;
+            _transmitSavedTuningContent = null;
+            _restoreTuningOsdAfterTransmit = false;
         }
         HideWindow();
         HideSmallWindow();
@@ -1222,6 +1249,8 @@ internal sealed class EncoderOsdService : IDisposable
             _transmitPostTimer.Stop();
             _transmitDeadlineTimestamp = 0;
             _transmitFrameVisible = false;
+            _transmitSavedTuningContent = null;
+            _restoreTuningOsdAfterTransmit = false;
             _window?.SetTransmitActive(false);
             _window?.HideTransmitFrame();
             HideWindow();
@@ -1242,6 +1271,8 @@ internal sealed class EncoderOsdService : IDisposable
                 _transmitPostTimer.Stop();
                 _transmitDeadlineTimestamp = 0;
                 _transmitFrameVisible = false;
+                _transmitSavedTuningContent = null;
+                _restoreTuningOsdAfterTransmit = false;
                 _window?.SetTransmitActive(false);
                 _window?.HideTransmitFrame();
                 HideWindow();
@@ -2662,8 +2693,6 @@ internal sealed class EncoderOsdService : IDisposable
             return;
         _ssbDetectionsWindow = new SsbDetectionsOsdWindow();
         var window = _ssbDetectionsWindow;
-        window.SetPinned(_tuningOsdPinned);
-        window.PinRequested += OnTuningOsdPinRequested;
         window.DetectionSelected += OnSsbDetectionSelected;
         window.Closed += (_, _) =>
         {
@@ -2675,7 +2704,7 @@ internal sealed class EncoderOsdService : IDisposable
     private void OnTuningOsdPinRequested()
     {
         _tuningOsdPinned = !_tuningOsdPinned;
-        _ssbDetectionsWindow?.SetPinned(_tuningOsdPinned);
+        _window?.SetPinned(_tuningOsdPinned);
         if (_window?.IsVisible == true && _lastContent?.IsTuning == true
             && !_filterOverrideActive && !_shortcutHoldActive && !_transmitFrameVisible)
             ExtendVisibility(TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds));
