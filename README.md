@@ -841,6 +841,10 @@ Select 115200 baud (the default for compatibility with existing firmware) or
 Terminal connection events and errors are recorded in
 `%LOCALAPPDATA%\FTX1Control\Logs\FPGA`. If a driver operation stalls, the
 application reports an error; restart it if the problem persists.
+The persistent LCD problem log `%LOCALAPPDATA%\FTX1Control\Logs\FPGA_LCD.log`
+records connection attempts and recovery, timeouts, I/O, identification and
+validation errors. Repeated events are summarized every 30 seconds; successful
+cyclic frames are not logged. Rotation occurs at 5 MiB and retains three backups.
 At 3000000 baud, **Show audio spectrum on LCD** enables the FPGA spectrum section.
 It is off by default and uses the audio input already selected for the encoder
 OSD; both displays share the same audio capture and FFT analysis. The spectrum

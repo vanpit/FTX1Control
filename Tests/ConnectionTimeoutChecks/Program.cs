@@ -5189,6 +5189,25 @@ if (args.Contains("--encoder-osd-interaction-native-only"))
             CreateOsdContent(typeof(MainViewModel), "Strojenie", "14.201 000", "MHz", 3,
                 isTuning: true, frequencyHz: 14_201_000, modeCode: '2')
         });
+        if (cursorAvailable)
+        {
+            OsdNativeChecks.SetCursorPos(mainPoint.X, mainPoint.Y);
+            show.Invoke(service, new[]
+            {
+                CreateOsdContent(typeof(MainViewModel), "Filter width", "14.201 000", "MHz", 4,
+                    isTuning: true, frequencyHz: 14_201_000, modeCode: '2', isFilterOverride: true,
+                    activeFilterParameter: "filter.width", encoderOverrideFunction: "filter.width")
+            });
+            show.Invoke(service, new[]
+            {
+                CreateOsdContent(typeof(MainViewModel), "", "", "", 5, filterOverrideEnded: true)
+            });
+            Assert(window.IsVisible && (bool)pausedField.GetValue(service)! && !idleTimer.IsEnabled,
+                "Ending a filter override did not pause the tuning timeout under the cursor.");
+            OsdNativeChecks.SetCursorPos(screen!.WorkingArea.X + 4, screen.WorkingArea.Y + 4);
+            interaction.Invoke(service, new object[] { false });
+            Assert(idleTimer.IsEnabled, "Leaving the tuning frame did not resume its timeout after a filter override.");
+        }
         interaction.Invoke(service, new object[] { true });
         model.IsTransmitting = true;
         Dispatcher.UIThread.RunJobs();
@@ -12127,7 +12146,6 @@ if (args.Contains("--encoder-osd-native-only"))
         Assert(tuningModeText.Text == "USB" && tuningModeText.FontSize == 22,
             "The tuning frame did not restore the normal font size for a short mode label.");
         var idleDeadlineField = serviceType.GetField("_idleDeadlineTimestamp", PrivateInstance)!;
-        var savedDeadlineField = serviceType.GetField("_savedContentDeadlineTimestamp", PrivateInstance)!;
         var originalTuningDeadline = (long)idleDeadlineField.GetValue(service)!;
         var filterStateType = assembly.GetType("FTX1Control.Services.ReceiverFilterOsdState")!;
         var filterState = Activator.CreateInstance(filterStateType,
@@ -12211,7 +12229,7 @@ if (args.Contains("--encoder-osd-native-only"))
             && (char?)spectrumType.GetField("_modeCode", PrivateInstance)!.GetValue(restoredSpectrum) == '1'
             && !(bool)restoredFilters.GetType().GetProperty("ContourEnabled")!.GetValue(restoredFilters)!
             && (int?)restoredFilters.GetType().GetProperty("WidthHz")!.GetValue(restoredFilters) == 300
-            && (long)idleDeadlineField.GetValue(service)! == originalTuningDeadline
+            && (long)idleDeadlineField.GetValue(service)! >= originalTuningDeadline
             && (bool)spectrumRequested.GetValue(service)!,
             $"Ending Encoder Override restored stale tuning, mode, filter, highlight, geometry, or timeout state: "
             + $"visible={window.IsVisible}, tuning={tuningContent.IsVisible}, name={window.FindControl<TextBlock>("TuningFunctionName")!.Text}, "
@@ -12281,11 +12299,62 @@ if (args.Contains("--encoder-osd-native-only"))
                 activeFilterParameter: "filter.contour")
         });
         Dispatcher.UIThread.RunJobs();
-        savedDeadlineField.SetValue(service, Stopwatch.GetTimestamp() - 1);
         EndOverride("filter.contour");
         Dispatcher.UIThread.RunJobs();
-        Assert(!window.IsVisible && !(bool)idleTimer.GetType().GetProperty("IsEnabled")!.GetValue(idleTimer)!,
-            "An expired tuning OSD was restarted after Encoder Override ended.");
+        Assert(window.IsVisible && (bool)idleTimer.GetType().GetProperty("IsEnabled")!.GetValue(idleTimer)!
+            && (long)idleDeadlineField.GetValue(service)! > Stopwatch.GetTimestamp(),
+            "Ending a filter override did not start the tuning frame's timeout.");
+
+        var hideNow = serviceType.GetMethod("HideNow", PrivateInstance)!;
+        var pinRequested = serviceType.GetMethod("OnTuningOsdPinRequested", PrivateInstance)!;
+        foreach (var function in new[] { "filter.width", "filter.shift", "filter.notch", "filter.contour" })
+        {
+            hideNow.Invoke(service, null);
+            show.Invoke(service, new[]
+            {
+                CreateOsdContent(typeof(MainViewModel), function, "14.075 000", "MHz", ++filterSequence,
+                    true, 14_075_000, '1', filters: filterState, isFilterOverride: true,
+                    activeFilterParameter: function, encoderOverrideFunction: function)
+            });
+            EndOverride(function);
+            Dispatcher.UIThread.RunJobs();
+            Assert(window.IsVisible && (bool)idleTimer.GetType().GetProperty("IsEnabled")!.GetValue(idleTimer)!
+                && (long)idleDeadlineField.GetValue(service)! > Stopwatch.GetTimestamp(),
+                $"{function} did not retain the tuning frame with its own timeout.");
+        }
+        pinRequested.Invoke(service, null);
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Filter width", "14.075 000", "MHz", ++filterSequence,
+                true, 14_075_000, '1', filters: filterState, isFilterOverride: true,
+                activeFilterParameter: "filter.width", encoderOverrideFunction: "filter.width")
+        });
+        EndOverride("filter.width");
+        Dispatcher.UIThread.RunJobs();
+        Assert(window.IsVisible && !(bool)idleTimer.GetType().GetProperty("IsEnabled")!.GetValue(idleTimer)!,
+            "Ending a filter override hid or timed a pinned tuning frame.");
+        model.IsTransmitting = true;
+        Dispatcher.UIThread.RunJobs();
+        model.IsTransmitting = false;
+        Dispatcher.UIThread.RunJobs();
+        serviceType.GetField("_transmitDeadlineTimestamp", PrivateInstance)!
+            .SetValue(service, Stopwatch.GetTimestamp() - 1);
+        serviceType.GetMethod("OnTransmitPostTimerTick", PrivateInstance)!
+            .Invoke(service, new object?[] { null, EventArgs.Empty });
+        Assert(window.IsVisible && window.FindControl<Grid>("TuningContent")!.IsVisible
+            && !(bool)idleTimer.GetType().GetProperty("IsEnabled")!.GetValue(idleTimer)!,
+            "The pinned tuning frame was not restored after transmit.");
+        pinRequested.Invoke(service, null);
+        show.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Filter width", "14.075 000", "MHz", ++filterSequence,
+                true, 14_075_000, '1', filters: filterState, isFilterOverride: true,
+                activeFilterParameter: "filter.width", encoderOverrideFunction: "filter.width")
+        });
+        hideNow.Invoke(service, null);
+        EndOverride("filter.width");
+        Dispatcher.UIThread.RunJobs();
+        Assert(!window.IsVisible, "Ending a filter override reopened a manually closed tuning frame.");
 
         var tracker = typeof(MainViewModel).Assembly.GetType("FTX1Control.Services.EncoderKeyboardStateTracker")!;
         var updateKeyState = tracker.GetMethod("UpdateKeyState", BindingFlags.Static | BindingFlags.NonPublic)!;

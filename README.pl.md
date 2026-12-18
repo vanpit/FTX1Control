@@ -733,6 +733,11 @@ istniejącym oprogramowaniem układowym) albo 3000000 baud.
 Zdarzenia połączenia i błędy terminala są zapisywane w
 `%LOCALAPPDATA%\FTX1Control\Logs\FPGA`. W razie zablokowania operacji
 sterownika aplikacja zgłasza błąd; jeśli problem nie ustępuje, uruchom ją ponownie.
+Dodatkowy dziennik problemów LCD `%LOCALAPPDATA%\FTX1Control\Logs\FPGA_LCD.log`
+jest zachowywany między uruchomieniami i obejmuje połączenia, ponowienia,
+timeouty, błędy wejścia/wyjścia, identyfikacji i walidacji. Powtarzające się
+zdarzenia są podsumowywane co 30 sekund; poprawne cykliczne ramki nie są
+zapisywane. Rotacja następuje przy 5 MiB i zachowuje trzy poprzednie pliki.
 Przy 3000000 baud opcja **Wyświetlaj widmo audio na LCD** włącza sekcję widma
 FPGA. Jest ona domyślnie wyłączona i używa wejścia audio wybranego dla OSD
 enkodera; oba wyświetlacze współdzielą przechwytywanie dźwięku i analizę FFT.

@@ -99,8 +99,6 @@ internal sealed class EncoderOsdService : IDisposable
     private EncoderOsdContent? _savedContent;
     private bool _filterOverrideActive;
     private bool _shortcutHoldActive;
-    private bool _savedContentWasVisible;
-    private long _savedContentDeadlineTimestamp;
     private long _idleDeadlineTimestamp;
     private long _smallIdleDeadlineTimestamp;
     private string _audioStatus = "Brak urządzenia audio";
@@ -378,13 +376,7 @@ internal sealed class EncoderOsdService : IDisposable
         if (content.Sequence <= _lastSequence) return;
         _lastSequence = content.Sequence;
         if (content.IsFilterOverride && !_filterOverrideActive)
-        {
             _savedContent = _lastContent;
-            _savedContentWasVisible = _window?.IsVisible == true;
-            _savedContentDeadlineTimestamp = _idleTimer.IsEnabled
-                ? _idleDeadlineTimestamp
-                : 0;
-        }
         if (content.IsFilterOverride)
             _filterOverrideActive = true;
         if (!content.IsTuning)
@@ -643,8 +635,6 @@ internal sealed class EncoderOsdService : IDisposable
         _lastTuningContent = null;
         _filterOverrideActive = false;
         _savedContent = null;
-        _savedContentWasVisible = false;
-        _savedContentDeadlineTimestamp = 0;
         UpdateAudioDevice();
         try
         {
@@ -773,11 +763,7 @@ internal sealed class EncoderOsdService : IDisposable
         if (_transmitFrameVisible && _model.IsTransmitting)
             return;
         if (_filterOverrideActive)
-        {
             _savedContent = null;
-            _savedContentWasVisible = false;
-            _savedContentDeadlineTimestamp = 0;
-        }
         lock (_pendingContentGate)
         {
             if (_pendingContent is not null)
@@ -884,37 +870,19 @@ internal sealed class EncoderOsdService : IDisposable
 
         _lastSequence = Math.Max(_lastSequence, endContent.Sequence);
         _filterOverrideActive = false;
-        var savedContent = _savedContent;
-        var savedDeadlineTimestamp = _savedContentDeadlineTimestamp;
-        var remainingTicks = savedDeadlineTimestamp - Stopwatch.GetTimestamp();
-        var restoreVisible = _savedContentWasVisible && savedContent is not null
-            && (remainingTicks > 0 || (_tuningOsdPinned && savedContent.IsTuning))
-            && _model.EncoderOsdEnabled;
+        var savedContent = _savedContent ?? _lastContent;
         _savedContent = null;
-        _savedContentWasVisible = false;
-        _savedContentDeadlineTimestamp = 0;
-        _idleTimer.Stop();
-        if (!restoreVisible)
-        {
-            HideWindow();
-            _lastContent = null;
+        if (_window?.IsVisible != true || savedContent is null || !_model.EncoderOsdEnabled)
             return;
-        }
 
-        var restoredContent = _model.RefreshEncoderOsdContent(savedContent!, endContent.Sequence, preserveTuning: true);
+        var restoredContent = _model.RefreshEncoderOsdContent(savedContent, endContent.Sequence, preserveTuning: true);
         PrepareContent(restoredContent, resizeToContent: !restoredContent.IsTuning);
         _window!.ShowPrepared();
         PositionSmallWindow();
         UpdateHamBandPanorama();
         SyncSsbAcquisitionWindowVisibility();
-        if (_tuningOsdPinned && restoredContent.IsTuning)
+        if (!_shortcutHoldActive)
             ExtendVisibility(TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds));
-        else
-        {
-            _idleTimer.Interval = TimeSpan.FromSeconds((double)remainingTicks / Stopwatch.Frequency);
-            _idleDeadlineTimestamp = savedDeadlineTimestamp;
-            _idleTimer.Start();
-        }
     }
 
     private void UpdateTunerOffOsd()
@@ -1382,8 +1350,6 @@ internal sealed class EncoderOsdService : IDisposable
             HideSsbAdditionalWindows();
             _filterOverrideActive = false;
             _savedContent = null;
-            _savedContentWasVisible = false;
-            _savedContentDeadlineTimestamp = 0;
             if (!_transmitFrameVisible)
                 HideWindow();
             HideSmallWindow();
