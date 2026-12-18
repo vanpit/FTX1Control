@@ -21,8 +21,17 @@ internal sealed class CallsignSerialConnection : IDisposable
     private static readonly byte[] ExpectedDeviceIdBytes = Encoding.ASCII.GetBytes(ExpectedDeviceId);
 
     private readonly object _sync = new();
+    private readonly object _monitorSync = new();
     private readonly AutoResetEvent _changed = new(false);
     private readonly Task _worker;
+    private readonly Timer _watchdog;
+    private readonly TimeSpan _operationTimeout;
+    private CatDiagnosticsService? _diagnostics;
+    private string? _operation;
+    private long _operationStarted;
+    private bool _operationStalled;
+    private bool _connectionReported;
+    private string _reportedError = string.Empty;
     private string? _portName;
     private int _baudRate = 115200;
     private string? _callsign = "--";
@@ -56,8 +65,117 @@ internal sealed class CallsignSerialConnection : IDisposable
 
     public event Action<string>? ErrorChanged;
     public event Action<bool>? ConnectionStateChanged;
+    public event Action<string>? DiagnosticsError;
 
-    public CallsignSerialConnection() => _worker = Task.Run(Run);
+    public CallsignSerialConnection(TimeSpan? operationTimeout = null, TimeSpan? watchdogInterval = null)
+    {
+        _operationTimeout = operationTimeout ?? TimeSpan.FromSeconds(10);
+        var interval = watchdogInterval ?? TimeSpan.FromSeconds(1);
+        _watchdog = new Timer(CheckOperation, null, interval, interval);
+        _worker = Task.Run(RunSupervised);
+    }
+
+    public void EnableDiagnostics(string folder)
+    {
+        Directory.CreateDirectory(folder);
+        var diagnostics = new CatDiagnosticsService(defaultLogsFolder: folder);
+        diagnostics.StorageError += OnDiagnosticsStorageError;
+        diagnostics.SetContinuousLogFolder(folder);
+        _diagnostics = diagnostics;
+    }
+
+    private void OnDiagnosticsStorageError(Exception exception)
+    {
+        Trace.TraceError($"Unable to write FPGA terminal diagnostics: {exception}");
+        DiagnosticsError?.Invoke($"Nie można zapisać dziennika terminala FPGA: {exception.Message}");
+    }
+
+    private void RecordDiagnostic(string name, string? reason = null, bool critical = false,
+        double? durationMilliseconds = null) =>
+        _diagnostics?.Record("fpga." + name, reason: reason, critical: critical, durationMilliseconds: durationMilliseconds,
+            source: "FPGA terminal", inheritOperationContext: false);
+
+    private void PublishError(string error)
+    {
+        lock (_monitorSync)
+        {
+            if (_reportedError == error) return;
+            _reportedError = error;
+            if (error.Length > 0) Trace.TraceError(error);
+            ErrorChanged?.Invoke(error);
+        }
+    }
+
+    private void CheckOperation(object? state)
+    {
+        lock (_monitorSync)
+        {
+            if (_operation is null || _operationStalled
+                || Stopwatch.GetElapsedTime(_operationStarted) < _operationTimeout) return;
+            _operationStalled = true;
+            var message = $"Operacja portu terminala FPGA trwa zbyt długo: {_operation}. Uruchom aplikację ponownie, jeśli problem nie ustąpi.";
+            RecordDiagnostic("operation.stalled", message, critical: true);
+            SetConnectionState(false);
+            PublishError(message);
+        }
+    }
+
+    private void MonitorOperation(string operation, Action action)
+    {
+        bool wasConnected;
+        lock (_monitorSync)
+        {
+            wasConnected = _connectionReported;
+            _operation = operation;
+            _operationStarted = Stopwatch.GetTimestamp();
+            _operationStalled = false;
+        }
+        var completed = false;
+        try
+        {
+            action();
+            completed = true;
+        }
+        finally
+        {
+            lock (_monitorSync)
+            {
+                if (_operationStalled)
+                {
+                    RecordDiagnostic("operation.resumed", operation);
+                    if (completed && wasConnected) SetConnectionState(true);
+                }
+                _operation = null;
+                _operationStalled = false;
+            }
+        }
+    }
+
+    private void RunSupervised()
+    {
+        while (true)
+        {
+            try
+            {
+                Run();
+                return;
+            }
+            catch (DisplayPortCleanupException exception)
+            {
+                RecordDiagnostic("cleanup.failed", exception.ToString(), critical: true);
+                PublishError("Nie można bezpiecznie zwolnić portu terminala FPGA. Uruchom aplikację ponownie.");
+                return;
+            }
+            catch (Exception exception)
+            {
+                RecordDiagnostic("worker.failed", exception.ToString(), critical: true);
+                PublishError($"Błąd obsługi terminala FPGA: {exception.Message}");
+                lock (_sync)
+                    if (_disposed) return;
+                Thread.Sleep(TimeSpan.FromSeconds(2));
+            }
+        }
+    }
 
     public void Update(string? portName, int baudRate, string? callsign, int? frequencyHz,
         CallsignColors? colors = null, FrequencyColor? frequencyColor = null, string? frequencyText = null,
@@ -407,7 +525,6 @@ internal sealed class CallsignSerialConnection : IDisposable
     private void Run()
     {
         SerialPort? port = null;
-        bool isConnected = false;
         string? lastSent = null;
         string? lastSentFrequencyText = null;
         CallsignColors? lastSentColors = null;
@@ -450,6 +567,11 @@ internal sealed class CallsignSerialConnection : IDisposable
         TxMatrixWaterfall? txWaterfall = null;
         bool suspendedDisplayCleared = false;
         long displayGeneration = 0;
+        long nextConnectionAttempt = 0;
+        long lastAttemptLogged = 0;
+        string? retryPortName = null;
+        int retryBaudRate = 0;
+        bool connectionVerified = false;
 
         void WriteDisplay(SerialPort target, byte[] frame)
         {
@@ -458,7 +580,28 @@ internal sealed class CallsignSerialConnection : IDisposable
                 if (_suspended || _displayGeneration != displayGeneration)
                     throw new DisplayStateChangedException();
             }
-            target.Write(frame, 0, frame.Length);
+            MonitorOperation("zapis", () => target.Write(frame, 0, frame.Length));
+        }
+
+        void ClosePort()
+        {
+            var closing = port;
+            if (closing is null) return;
+            port = null;
+            var wasVerified = connectionVerified;
+            connectionVerified = false;
+            var started = Stopwatch.GetTimestamp();
+            if (wasVerified) RecordDiagnostic("close.started", $"port={closing.PortName}");
+            try
+            {
+                MonitorOperation("zamykanie", closing.Dispose);
+                if (wasVerified) RecordDiagnostic("close.completed", $"port={closing.PortName}",
+                    durationMilliseconds: Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            }
+            catch (Exception exception)
+            {
+                throw new DisplayPortCleanupException(exception);
+            }
         }
 
         void ResetWaterfallState()
@@ -560,16 +703,16 @@ internal sealed class CallsignSerialConnection : IDisposable
                 string error = string.Empty;
                 var spectrumWait = TimeSpan.FromSeconds(2);
                 var statusWait = TimeSpan.FromSeconds(2);
+                var retryWait = TimeSpan.FromSeconds(2);
                 try
                 {
                     if (port is not null && (!port.IsOpen || (!shuttingDown
                         && (!string.Equals(portName, port.PortName, StringComparison.OrdinalIgnoreCase) || baudRate != port.BaudRate))
                         || !SerialPort.GetPortNames().Contains(port.PortName, StringComparer.OrdinalIgnoreCase)))
                     {
-                        port.Dispose();
-                        port = null;
+                        SetConnectionState(false);
+                        ClosePort();
                         suspendedDisplayCleared = false;
-                        SetConnectionState(ref isConnected, false);
                         lastSent = null;
                         lastSentFrequencyText = null;
                         lastSentColors = null;
@@ -587,12 +730,35 @@ internal sealed class CallsignSerialConnection : IDisposable
 
                     if (!shuttingDown && portName is not null && port is null)
                     {
-                        if (!SerialPort.GetPortNames().Contains(portName, StringComparer.OrdinalIgnoreCase))
+                        if (!string.Equals(retryPortName, portName, StringComparison.OrdinalIgnoreCase)
+                            || retryBaudRate != baudRate)
+                        {
+                            retryPortName = portName;
+                            retryBaudRate = baudRate;
+                            nextConnectionAttempt = 0;
+                        }
+                        var now = Stopwatch.GetTimestamp();
+                        if (nextConnectionAttempt != 0 && now < nextConnectionAttempt)
+                        {
+                            error = lastError;
+                            retryWait = TimeSpan.FromSeconds(
+                                (nextConnectionAttempt - now) / (double)Stopwatch.Frequency);
+                        }
+                        else if (!SerialPort.GetPortNames().Contains(portName, StringComparer.OrdinalIgnoreCase))
                         {
                             error = $"Port wyświetlacza jest niedostępny: {portName}";
+                            nextConnectionAttempt = now + Stopwatch.Frequency / 2;
+                            retryWait = TimeSpan.FromMilliseconds(500);
                         }
                         else
                         {
+                            var logAttempt = lastAttemptLogged == 0
+                                || Stopwatch.GetElapsedTime(lastAttemptLogged, now) >= TimeSpan.FromSeconds(30);
+                            if (logAttempt)
+                            {
+                                RecordDiagnostic("connection.attempt", $"port={portName}; baud={baudRate}");
+                                lastAttemptLogged = now;
+                            }
                             try
                             {
                                 port = new SerialPort(portName, baudRate, Parity.None, 8, StopBits.One)
@@ -600,7 +766,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                                     ReadTimeout = DeviceIdReadTimeoutMilliseconds,
                                     WriteTimeout = 1000
                                 };
-                                port.Open();
+                                MonitorOperation("otwieranie", port.Open);
                             }
                             catch (Exception exception) when (baudRate == 3000000
                                 && exception is IOException or UnauthorizedAccessException
@@ -611,10 +777,16 @@ internal sealed class CallsignSerialConnection : IDisposable
                                     $"Nie można otworzyć portu wyświetlacza przy 3000000 baud; sterownik może nie obsługiwać tej prędkości. {exception.Message}",
                                     exception);
                             }
-                            VerifyDeviceIdentity(port);
+                            if (logAttempt) RecordDiagnostic("connection.identifying", $"port={portName}");
+                            MonitorOperation("identyfikacja", () => VerifyDeviceIdentity(port));
+                            connectionVerified = true;
+                            RecordDiagnostic("connection.connected", $"port={portName}; baud={baudRate}",
+                                durationMilliseconds: Stopwatch.GetElapsedTime(now).TotalMilliseconds);
+                            nextConnectionAttempt = 0;
+                            lastAttemptLogged = 0;
                             suspendedDisplayCleared = false;
                             if (alertText is null) clearAlertRequested = true;
-                            SetConnectionState(ref isConnected, true);
+                            SetConnectionState(true);
                             lastSent = null;
                             lastSentFrequencyText = null;
                             lastSentColors = null;
@@ -636,8 +808,11 @@ internal sealed class CallsignSerialConnection : IDisposable
                         var frame = port.BaudRate == 3000000
                             ? CreateClearAllFrame()
                             : CreateFrame(0x03, string.Empty);
-                        port.Write(frame, 0, frame.Length);
-                        port.BaseStream.Flush();
+                        MonitorOperation("czyszczenie", () =>
+                        {
+                            port.Write(frame, 0, frame.Length);
+                            port.BaseStream.Flush();
+                        });
                         suspendedDisplayCleared = true;
                         lock (_sync)
                         {
@@ -651,7 +826,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                         if (lastError.Length > 0)
                         {
                             lastError = string.Empty;
-                            ErrorChanged?.Invoke(lastError);
+                            PublishError(lastError);
                         }
                         _changed.WaitOne(TimeSpan.FromSeconds(2));
                         continue;
@@ -663,8 +838,11 @@ internal sealed class CallsignSerialConnection : IDisposable
                         var frame = port.BaudRate == 3000000
                             ? CreateClearAllFrame()
                             : CreateFrame(0x03, string.Empty);
-                        port.Write(frame, 0, frame.Length);
-                        port.BaseStream.Flush();
+                        MonitorOperation("czyszczenie", () =>
+                        {
+                            port.Write(frame, 0, frame.Length);
+                            port.BaseStream.Flush();
+                        });
                         break;
                     }
                     else if (port is not null && callsign is not null)
@@ -1272,10 +1450,14 @@ internal sealed class CallsignSerialConnection : IDisposable
                     or ArgumentException)
                 {
                     error = $"Błąd portu wyświetlacza: {exception.Message}";
-                    port?.Dispose();
-                    port = null;
+                    if (error != lastError)
+                        RecordDiagnostic("connection.failed", exception.ToString(), critical: true);
+                    PublishError(error);
+                    SetConnectionState(false);
+                    ClosePort();
+                    nextConnectionAttempt = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 2;
+                    retryWait = TimeSpan.FromMilliseconds(500);
                     suspendedDisplayCleared = false;
-                    SetConnectionState(ref isConnected, false);
                     lastSent = null;
                     lastSentFrequencyText = null;
                     lastSentColors = null;
@@ -1295,29 +1477,36 @@ internal sealed class CallsignSerialConnection : IDisposable
 
                 if (error != lastError)
                 {
-                    if (error.Length > 0) Trace.TraceError(error);
+                    if (error.Length > 0)
+                        RecordDiagnostic("connection.error", error, critical: true);
                     lastError = error;
-                    ErrorChanged?.Invoke(error);
                 }
+                PublishError(error);
                 if (shuttingDown) break;
-                _changed.WaitOne(statusWait < spectrumWait ? statusWait : spectrumWait);
+                var nextWait = statusWait < spectrumWait ? statusWait : spectrumWait;
+                _changed.WaitOne(retryWait < nextWait ? retryWait : nextWait);
             }
         }
         finally
         {
-            port?.Dispose();
-            SetConnectionState(ref isConnected, false);
+            try { ClosePort(); }
+            finally { SetConnectionState(false); }
         }
     }
 
-    private void SetConnectionState(ref bool isConnected, bool value)
+    private void SetConnectionState(bool value)
     {
-        if (isConnected == value) return;
-        isConnected = value;
-        ConnectionStateChanged?.Invoke(value);
+        lock (_monitorSync)
+        {
+            if (_connectionReported == value) return;
+            _connectionReported = value;
+            ConnectionStateChanged?.Invoke(value);
+        }
     }
 
     private sealed class DisplayStateChangedException : Exception { }
+    private sealed class DisplayPortCleanupException(Exception innerException)
+        : Exception("Unable to safely release the display serial port.", innerException) { }
 
     public void Dispose()
     {
@@ -1327,7 +1516,15 @@ internal sealed class CallsignSerialConnection : IDisposable
             _disposed = true;
             _changed.Set();
         }
-        _worker.GetAwaiter().GetResult();
-        _changed.Dispose();
+        if (_worker.Wait(TimeSpan.FromSeconds(5)))
+            _changed.Dispose();
+        else
+        {
+            RecordDiagnostic("shutdown.stalled", "The serial worker did not stop; process restart is required.", critical: true);
+            Trace.TraceError("The FPGA terminal worker did not stop during shutdown.");
+            _ = _worker.ContinueWith(_ => _changed.Dispose(), TaskScheduler.Default);
+        }
+        _watchdog.Dispose();
+        _diagnostics?.Dispose();
     }
 }

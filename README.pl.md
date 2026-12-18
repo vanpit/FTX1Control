@@ -730,6 +730,9 @@ Wyświetlacz znaku i częstotliwości**, aby wyświetlać na nim wybraną przypi
 częstotliwość i znak wywoławczy nadawczego VFO.
 Wybierz dla wyświetlacza prędkość 115200 baud (domyślną, dla zgodności z
 istniejącym oprogramowaniem układowym) albo 3000000 baud.
+Zdarzenia połączenia i błędy terminala są zapisywane w
+`%LOCALAPPDATA%\FTX1Control\Logs\FPGA`. W razie zablokowania operacji
+sterownika aplikacja zgłasza błąd; jeśli problem nie ustępuje, uruchom ją ponownie.
 Przy 3000000 baud opcja **Wyświetlaj widmo audio na LCD** włącza sekcję widma
 FPGA. Jest ona domyślnie wyłączona i używa wejścia audio wybranego dla OSD
 enkodera; oba wyświetlacze współdzielą przechwytywanie dźwięku i analizę FFT.

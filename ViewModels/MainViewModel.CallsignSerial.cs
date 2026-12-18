@@ -29,6 +29,7 @@ public partial class MainViewModel
     private string _selectedCallsignBaudRate = "115200";
     private bool _externalSpectrumEnabled;
     private string _callsignSerialSettingsError = string.Empty;
+    private string _callsignSerialDiagnosticsError = string.Empty;
     private string _callsignSerialConnectionError = string.Empty;
     private bool _refreshingCallsignPorts;
     private bool _callsignSerialInitialized;
@@ -402,14 +403,17 @@ public partial class MainViewModel
 
     public string CallsignSerialSettingsError
     {
-        get => LanguageService.TranslateStatus(_callsignSerialSettingsError);
+        get => LanguageService.TranslateStatus(string.Join(" ",
+            new[] { _callsignSerialSettingsError, _callsignSerialDiagnosticsError }
+                .Where(error => error.Length > 0)));
         private set
         {
             if (SetProperty(ref _callsignSerialSettingsError, value))
                 OnPropertyChanged(nameof(HasCallsignSerialSettingsError));
         }
     }
-    public bool HasCallsignSerialSettingsError => _callsignSerialSettingsError.Length > 0;
+    public bool HasCallsignSerialSettingsError =>
+        _callsignSerialSettingsError.Length > 0 || _callsignSerialDiagnosticsError.Length > 0;
     public string CallsignSerialConnectionError
     {
         get => LanguageService.TranslateStatus(_callsignSerialConnectionError);
@@ -426,6 +430,17 @@ public partial class MainViewModel
         _callsignSerial.SetSuspended(!IsConnected);
         _callsignSerial.ErrorChanged += OnCallsignSerialErrorChanged;
         _callsignSerial.ConnectionStateChanged += OnCallsignSerialConnectionStateChanged;
+        _callsignSerial.DiagnosticsError += OnCallsignSerialDiagnosticsError;
+        try
+        {
+            _callsignSerial.EnableDiagnostics(Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "FTX1Control", "Logs", "FPGA"));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            OnCallsignSerialDiagnosticsError($"Nie można uruchomić dziennika terminala FPGA: {exception.Message}");
+        }
         MainPinnedFrequencies.CollectionChanged += OnMainPinnedFrequenciesChanged;
         SubPinnedFrequencies.CollectionChanged += OnSubPinnedFrequenciesChanged;
         var migrateBaudRate = false;
@@ -806,6 +821,14 @@ public partial class MainViewModel
         if (!_isDisposed) IsCallsignSerialConnected = isConnected;
     });
 
+    private void OnCallsignSerialDiagnosticsError(string error) => Dispatcher.UIThread.Post(() =>
+    {
+        if (_isDisposed || _callsignSerialDiagnosticsError == error) return;
+        _callsignSerialDiagnosticsError = error;
+        OnPropertyChanged(nameof(CallsignSerialSettingsError));
+        OnPropertyChanged(nameof(HasCallsignSerialSettingsError));
+    });
+
     private void DisposeCallsignSerial()
     {
         MainPinnedFrequencies.CollectionChanged -= OnMainPinnedFrequenciesChanged;
@@ -813,6 +836,7 @@ public partial class MainViewModel
         foreach (var item in _observedPinnedFrequencies) item.PropertyChanged -= OnPinnedFrequencyChanged;
         _callsignSerial.ErrorChanged -= OnCallsignSerialErrorChanged;
         _callsignSerial.ConnectionStateChanged -= OnCallsignSerialConnectionStateChanged;
+        _callsignSerial.DiagnosticsError -= OnCallsignSerialDiagnosticsError;
         _callsignSerial.Dispose();
     }
 }

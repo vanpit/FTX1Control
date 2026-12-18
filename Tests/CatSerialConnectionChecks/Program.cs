@@ -28,6 +28,113 @@ static byte[][] NonAlertWrites(SerialPort port)
     return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
 }
 
+if (args.Contains("--display-recovery-only"))
+{
+    static async Task WaitForRecovery(Func<bool> condition)
+    {
+        var deadline = Stopwatch.StartNew();
+        while (!condition())
+        {
+            if (deadline.Elapsed > TimeSpan.FromSeconds(5))
+                throw new TimeoutException("Display recovery condition was not reached.");
+            await Task.Delay(10);
+        }
+    }
+
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    using (var closeEntered = new ManualResetEventSlim())
+    using (var releaseClose = new ManualResetEventSlim())
+    using (var display = new CallsignSerialConnection(TimeSpan.FromMilliseconds(100), TimeSpan.FromMilliseconds(20)))
+    {
+        var errors = new ConcurrentQueue<string>();
+        var states = new ConcurrentQueue<bool>();
+        display.ErrorChanged += errors.Enqueue;
+        display.ConnectionStateChanged += states.Enqueue;
+        display.Update("COM12", 115200, "K1ABC", 7_100_000);
+        await WaitFor(() => states.Contains(true));
+        var port = SerialPort.Last;
+        port.LifecycleEvent = operation =>
+        {
+            if (operation != "close") return;
+            closeEntered.Set();
+            releaseClose.Wait();
+        };
+        port.BeforeByteWrite = _ => throw new IOException("write failed");
+        display.Update("COM12", 115200, "K2XYZ", 7_100_000);
+        try
+        {
+            await WaitFor(() => closeEntered.IsSet);
+            await WaitFor(() => errors.Any(error => error.Contains("zbyt długo", StringComparison.Ordinal)));
+            Assert(states.Last() == false && ReferenceEquals(port, SerialPort.Last),
+                "A blocked close did not report disconnection or started a competing connection.");
+        }
+        finally { releaseClose.Set(); }
+        await WaitForRecovery(() => !ReferenceEquals(port, SerialPort.Last)
+            && states.Last() && SerialPort.Last.IsOpen);
+    }
+
+    var folder = Path.Combine(TestDiagnosticsRoot.Path, "fpga");
+    var failingDisplay = new CallsignSerialConnection();
+    failingDisplay.EnableDiagnostics(folder);
+    var cleanupErrors = new ConcurrentQueue<string>();
+    failingDisplay.ErrorChanged += cleanupErrors.Enqueue;
+    failingDisplay.Update("COM12", 115200, "K1ABC", 7_100_000);
+    await WaitFor(() => SerialPort.Last is { IsOpen: true } port
+        && port.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))));
+    var failedPort = SerialPort.Last;
+    failedPort.LifecycleEvent = operation =>
+    {
+        if (operation == "close") throw new IOException("close failed");
+    };
+    failedPort.BeforeByteWrite = _ => throw new IOException("write failed");
+    failingDisplay.Update("COM12", 115200, "K2XYZ", 7_100_000);
+    await WaitFor(() => cleanupErrors.Any(error => error.Contains("bezpiecznie zwolnić", StringComparison.Ordinal)));
+    await Task.Delay(600);
+    Assert(ReferenceEquals(failedPort, SerialPort.Last),
+        "A cleanup failure allowed another owner to open the port.");
+    failingDisplay.Dispose();
+    var logFiles = Directory.GetFiles(folder, "CAT-session-*.jsonl");
+    var log = string.Join("\n", logFiles.Select(File.ReadAllText));
+    Assert(log.Contains("fpga.connection.failed", StringComparison.Ordinal)
+        && log.Contains("fpga.cleanup.failed", StringComparison.Ordinal)
+        && log.Contains("close failed", StringComparison.Ordinal),
+        "Persistent diagnostics did not retain the write and cleanup errors.");
+
+    using (var display = new CallsignSerialConnection())
+    {
+        var errors = new ConcurrentQueue<string>();
+        display.ErrorChanged += errors.Enqueue;
+        display.Update("COM12", 115200, "K1ABC", 7_100_000);
+        await WaitFor(() => !ReferenceEquals(failedPort, SerialPort.Last) && SerialPort.Last.IsOpen
+            && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))));
+        var port = SerialPort.Last;
+        port.BeforeByteWrite = _ => throw new NotSupportedException("unexpected failure");
+        display.Update("COM12", 115200, "K2XYZ", 7_100_000);
+        await WaitFor(() => errors.Any(error => error.Contains("unexpected failure", StringComparison.Ordinal)));
+        await WaitForRecovery(() => !ReferenceEquals(port, SerialPort.Last) && SerialPort.Last.IsOpen
+            && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K2XYZ"))));
+    }
+
+    SerialPort.DeviceIdResponse = null;
+    using (var display = new CallsignSerialConnection())
+    {
+        var errors = new ConcurrentQueue<string>();
+        display.ErrorChanged += errors.Enqueue;
+        display.Update("COM12", 115200, "K1ABC", 7_100_000);
+        await WaitForRecovery(() => errors.Any(error => error.Contains("Brak odpowiedzi", StringComparison.Ordinal)));
+        SerialPort.DeviceIdResponse =
+            new byte[] { 0xA5, 0x01, 0x84, 0x14, 0x54, 0x41, 0x4E, 0x47, 0x2D, 0x48, 0x44, 0x4D, 0x49, 0x2D, 0x52, 0x41, 0x44, 0x49, 0x4F, 0x2D, 0x54, 0x45, 0x52, 0x4D, 0xD0 };
+        await WaitForRecovery(() => SerialPort.Last.IsOpen
+            && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))));
+    }
+    SerialPort.AvailablePorts = Array.Empty<string>();
+    foreach (var file in Directory.GetFiles(folder)) File.Delete(file);
+    Directory.Delete(folder);
+    Directory.Delete(TestDiagnosticsRoot.Path);
+    Console.WriteLine("Display recovery checks passed.");
+    return;
+}
+
 if (args.Contains("--display-suspend-only"))
 {
     foreach (var baudRate in new[] { 115200, 3000000 })

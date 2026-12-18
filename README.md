@@ -838,6 +838,9 @@ The application works with an HDMI LCD terminal project built around the
 transmit VFO frequency and callsign on the terminal.
 Select 115200 baud (the default for compatibility with existing firmware) or
 3000000 baud for the display.
+Terminal connection events and errors are recorded in
+`%LOCALAPPDATA%\FTX1Control\Logs\FPGA`. If a driver operation stalls, the
+application reports an error; restart it if the problem persists.
 At 3000000 baud, **Show audio spectrum on LCD** enables the FPGA spectrum section.
 It is off by default and uses the audio input already selected for the encoder
 OSD; both displays share the same audio capture and FFT analysis. The spectrum
