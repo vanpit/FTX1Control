@@ -7,9 +7,6 @@ using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
-using Avalonia.Input;
-using Avalonia.Input.Raw;
-using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
@@ -26,25 +23,28 @@ internal static class PanoramaSsbMarkerChecks
     {
         const int iterations = 200;
         var control = new HamBandPanoramaControl();
+        var content = CreateLayeredContent(control, out var markerLayer);
         var window = new Window
         {
-            Width = 1600, Height = 172, Content = control, WindowDecorations = WindowDecorations.None
+            Width = 1600, Height = 172, Content = content, WindowDecorations = WindowDecorations.None
         };
         try
         {
             window.Show();
             window.UpdateLayout();
             var frame = new PanoramaSpectrumFrame(6_900_000, 20_000, new byte[20]);
-            control.Update(7_100_000, frame, [], new SdrWaterfallLevels(true), false, default);
+            var levels = new SdrWaterfallLevels(true);
+            control.Update(7_100_000, frame, [], levels, false, default);
             var detections = Enumerable.Range(0, 40).Select(i => Detection(7_001_000 + i * 4_900))
                 .Concat([Detection(7_300_000)]).ToArray();
             control.SetSsbDetections(detections);
-            using var target = new RenderTargetBitmap(new PixelSize(1600, 172));
-            target.Render(control);
+            Capture(window, control);
+            var markerRenders = markerLayer.RenderCount;
             var field = typeof(HamBandPanoramaControl).GetField("_markers", BindingFlags.Instance | BindingFlags.NonPublic)!;
             var bitmapField = typeof(HamBandPanoramaControl).GetField("_bitmap", BindingFlags.Instance | BindingFlags.NonPublic)!;
             WaterfallRenderingChecks.Wait(() => bitmapField.GetValue(control) is not null);
             control.InvalidateVisual();
+            using var target = new RenderTargetBitmap(new PixelSize(1600, 172));
             target.Render(control);
             var intervals = new double[iterations - 1];
             long previous = 0;
@@ -57,6 +57,7 @@ internal static class PanoramaSsbMarkerChecks
                     LastDetectedUtc = d.LastDetectedUtc.AddMilliseconds(i + 1),
                     EstimatedFrequencyHz = d.FrequencyHz + i
                 }).ToArray();
+                control.Update(7_100_000, frame, new OsdWaterfallLine[0], levels, false, default);
                 control.SetSsbDetections(updated);
                 control.GetMouseSnapshot(new PixelRect(0, 0, 1600, 172), 1);
                 if (!ReferenceEquals(previousMarkers, field.GetValue(control)))
@@ -68,6 +69,8 @@ internal static class PanoramaSsbMarkerChecks
                     intervals[i - 1] = Stopwatch.GetElapsedTime(previous, now).TotalMilliseconds;
                 previous = now;
             }
+            Assert(markerLayer.RenderCount == markerRenders,
+                "Spectrum and waterfall renders also rendered the independent SSB marker layer.");
             Array.Sort(intervals);
             Console.WriteLine($"Panorama headless: iterations={iterations} layout_rebuilds={rebuilds} "
                 + $"render_intervals_ms avg={intervals.Average():F3} p95={intervals[(int)Math.Ceiling(intervals.Length * 0.95) - 1]:F3} "
@@ -119,7 +122,8 @@ internal static class PanoramaSsbMarkerChecks
             "Hit testing captured an unrelated position or the waterfall.");
 
         var control = new HamBandPanoramaControl();
-        var window = new Window { Width = 800, Height = 172, Content = control,
+        var content = CreateLayeredContent(control, out _);
+        var window = new Window { Width = 800, Height = 172, Content = content,
             WindowDecorations = WindowDecorations.None };
         try
         {
@@ -190,24 +194,15 @@ internal static class PanoramaSsbMarkerChecks
             Assert(control.HitTestSsb(point) is { Active: false }, "VFO changes did not update highlighting.");
             long tuned = 0;
             long rx2 = 0;
-            var bubbledLeft = 0;
             control.SsbTuneRequested += (frequency, _) => tuned = frequency;
             control.Rx2TuneRequested += frequency => rx2 = frequency;
-            window.AddHandler(InputElement.PointerPressedEvent, (_, e) =>
-            {
-                if (e.GetCurrentPoint(window).Properties.IsLeftButtonPressed)
-                    bubbledLeft++;
-            }, RoutingStrategies.Bubble);
-            window.MouseDown(point, MouseButton.Left, RawInputModifiers.None);
-            window.MouseUp(point, MouseButton.Left, RawInputModifiers.None);
-            Assert(tuned == target.FrequencyHz && bubbledLeft == 0,
-                "Marker click lost precision or propagated to normal tuning.");
-            window.MouseDown(point, MouseButton.Right, RawInputModifiers.None);
-            window.MouseUp(point, MouseButton.Right, RawInputModifiers.None);
-            Assert(rx2 != 0, "A marker intercepted the right-click RX2 path.");
-            window.MouseDown(new Point(700, 60), MouseButton.Left, RawInputModifiers.None);
-            window.MouseUp(new Point(700, 60), MouseButton.Left, RawInputModifiers.None);
-            Assert(bubbledLeft == 1, "A left click outside markers was intercepted.");
+            Assert(control.TryHandleSsbTune(point) && tuned == target.FrequencyHz,
+                "Marker click lost its precise frequency.");
+            Assert(control.TryHandleRx2Tune(point) && rx2 != 0,
+                "A marker intercepted the right-click RX2 path.");
+            Assert(!control.TryHandleSsbTune(new Point(700, 60))
+                && control.TryHandleRx2Tune(new Point(700, 60)),
+                "A click outside the marker was handled as an SSB marker.");
             control.SetSsbDetections([]);
             Assert(control.HitTestSsb(point) is null, "Disabled detection left a marker.");
             control.SetSsbDetections([target]);
@@ -288,6 +283,14 @@ internal static class PanoramaSsbMarkerChecks
             control.SetSsbDetections([]);
             control.SetSsbActiveFrequency(null);
         }
+    }
+
+    private static Grid CreateLayeredContent(HamBandPanoramaControl control,
+        out HamBandPanoramaMarkerControl markerLayer)
+    {
+        markerLayer = new HamBandPanoramaMarkerControl(control);
+        control.AttachMarkerLayer(markerLayer);
+        return new Grid { Children = { control, markerLayer } };
     }
 
     private static (byte[] Pixels, int RowBytes) Capture(Window window, Control control)

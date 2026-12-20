@@ -17,6 +17,7 @@ namespace FTX1Control.Views;
 internal sealed class HamBandPanoramaWindow : Window
 {
     private readonly HamBandPanoramaControl _panorama = new();
+    private readonly HamBandPanoramaMarkerControl _markerLayer;
     private PanoramaMouseHook? _mouseHook;
     private bool _rx2Enabled;
     private bool _markerCursor;
@@ -37,6 +38,8 @@ internal sealed class HamBandPanoramaWindow : Window
 
     internal HamBandPanoramaWindow()
     {
+        _markerLayer = new HamBandPanoramaMarkerControl(_panorama);
+        _panorama.AttachMarkerLayer(_markerLayer);
         Win32Properties.AddWindowStylesCallback(this,
             (style, exStyle) => (style, (uint)GetPanoramaExtendedStyle(exStyle, _markerCursor)));
         Win32Properties.AddWndProcHookCallback(this, OnWindowMessage);
@@ -54,6 +57,7 @@ internal sealed class HamBandPanoramaWindow : Window
         _panorama.Rx2StopRequested += () => Rx2StopRequested?.Invoke();
         _panorama.SsbTuneRequested += (frequency, mode) => SsbTuneRequested?.Invoke(frequency, mode);
         _panorama.InteractionChanged += RefreshMouseHook;
+        ScalingChanged += (_, _) => _panorama.InvalidateMarkerLayer();
         PropertyChanged += (_, e) =>
         {
             if (e.Property == IsVisibleProperty)
@@ -72,7 +76,14 @@ internal sealed class HamBandPanoramaWindow : Window
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(16),
             Padding = new Thickness(12, 8),
-            Child = _panorama
+            Child = new Grid
+            {
+                Children =
+                {
+                    _panorama,
+                    _markerLayer
+                }
+            }
         };
     }
 
@@ -300,6 +311,7 @@ internal sealed class HamBandPanoramaControl : Control
     private StreamGeometry? _spectrumGeometry;
     private PanoramaRange? _bitmapRange;
     private long _rasterVersion;
+    private HamBandPanoramaMarkerControl? _markerLayer;
     internal double LastRenderMilliseconds { get; private set; }
     private static readonly IBrush TextBrush = new SolidColorBrush(Color.Parse("#C5D0DC"));
     private static readonly IBrush OutOfHamBandTextBrush = new SolidColorBrush(Color.Parse("#FFA500"));
@@ -348,6 +360,9 @@ internal sealed class HamBandPanoramaControl : Control
         get { EnsureMarkers(); return _markers.Length > 0; }
     }
 
+    internal void AttachMarkerLayer(HamBandPanoramaMarkerControl markerLayer) =>
+        _markerLayer = markerLayer;
+
     internal void ReleaseBitmap()
     {
         _renderer?.Dispose();
@@ -386,8 +401,21 @@ internal sealed class HamBandPanoramaControl : Control
         InvalidateVisual();
         var newRange = _frequency is long newFrequency && _frame is { } newFrame
             ? HamBandPanorama.GetRange(newFrequency, newFrame.LowerEdgeHz, newFrame.UpperEdgeHz) : null;
+        if (oldRange != newRange)
+        {
+            _markersDirty = true;
+            InvalidateMarkerLayer();
+        }
         if (interactionChanged || oldRange != newRange)
             InteractionChanged?.Invoke();
+    }
+
+    internal void InvalidateMarkerLayer()
+    {
+        if (_markerLayer is null)
+            return;
+        OsdPerformanceDiagnostics.Count(OsdStream.PanoramaMarkers, OsdEvent.Invalidate);
+        _markerLayer.InvalidateVisual();
     }
 
     internal bool SetSsbDetections(IReadOnlyList<SsbDetection> detections, double carrierOffsetHz = 0)
@@ -410,8 +438,7 @@ internal sealed class HamBandPanoramaControl : Control
             ClearHover();
         else
             RefreshSsbTooltip();
-        OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Invalidate);
-        InvalidateVisual();
+        InvalidateMarkerLayer();
         return true;
     }
 
@@ -492,8 +519,7 @@ internal sealed class HamBandPanoramaControl : Control
         if (!affectsVisibleMarker)
             return;
         _markersDirty = true;
-        OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Invalidate);
-        InvalidateVisual();
+        InvalidateMarkerLayer();
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -629,8 +655,7 @@ internal sealed class HamBandPanoramaControl : Control
         {
             _hoveredMarker = null;
             _markersDirty = true;
-            OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Invalidate);
-            InvalidateVisual();
+            InvalidateMarkerLayer();
         }
         SetTooltipOpen(false);
     }
@@ -644,8 +669,7 @@ internal sealed class HamBandPanoramaControl : Control
             {
                 _hoveredMarker = key;
                 _markersDirty = true;
-                OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Invalidate);
-                InvalidateVisual();
+                InvalidateMarkerLayer();
             }
             _hoveredOrdinal = marker.SourceOrdinal;
             SetSsbTooltip(marker.Detection);
@@ -656,8 +680,7 @@ internal sealed class HamBandPanoramaControl : Control
         {
             _hoveredMarker = null;
             _markersDirty = true;
-            OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Invalidate);
-            InvalidateVisual();
+            InvalidateMarkerLayer();
         }
         if (!_rx2Enabled || !_rx2.Active || _frame is not { } currentFrame
             || _frequency is not long center || Bounds.Width <= 0)
@@ -795,7 +818,6 @@ internal sealed class HamBandPanoramaControl : Control
             context.DrawLine(CursorPen, new Point(x, cursorTop), new Point(x, waterfallTop + waterfallHeight));
         }
         DrawRx2Marker(context, current, width, top, waterfallTop + waterfallHeight);
-        DrawSsbMarkers(context, width, top, waterfallTop);
         for (var i = 0; i <= 4; i++)
         {
             var text = ((current.StartHz + (current.EndHz - current.StartHz) * i / 4) / 1_000_000d)
@@ -806,7 +828,7 @@ internal sealed class HamBandPanoramaControl : Control
         }
     }
 
-    private void DrawSsbMarkers(DrawingContext context, double width, double top, double bottom)
+    internal void DrawSsbMarkers(DrawingContext context, double width, double top, double bottom)
     {
         EnsureMarkers();
         using var clip = context.PushClip(new Rect(0, top, width, bottom - top));
@@ -980,4 +1002,30 @@ internal sealed class HamBandPanoramaControl : Control
 
     private static void DrawText(DrawingContext context, string text, double x, double y, IBrush? brush = null) =>
         context.DrawText(Format(text, brush), new Point(x, y));
+}
+
+internal sealed class HamBandPanoramaMarkerControl : Control
+{
+    private readonly HamBandPanoramaControl _panorama;
+
+#if FTX1_REGRESSION_TEST
+    internal int RenderCount { get; private set; }
+#endif
+
+    internal HamBandPanoramaMarkerControl(HamBandPanoramaControl panorama)
+    {
+        _panorama = panorama;
+        IsHitTestVisible = false;
+    }
+
+    public override void Render(DrawingContext context)
+    {
+#if FTX1_REGRESSION_TEST
+        RenderCount++;
+#endif
+        using var measurement = new OsdPerformanceDiagnostics.RenderScope(OsdStream.PanoramaMarkers);
+        base.Render(context);
+        _panorama.DrawSsbMarkers(context, Bounds.Width, 23,
+            23 + (Bounds.Height - 43) * 0.45);
+    }
 }

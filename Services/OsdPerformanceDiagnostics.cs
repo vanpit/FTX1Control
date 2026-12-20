@@ -4,7 +4,7 @@ using System.Text;
 
 namespace FTX1Control.Services;
 
-internal enum OsdStream { Panorama, Rf, Audio }
+internal enum OsdStream { Panorama, PanoramaMarkers, Rf, Audio }
 internal enum OsdDuration
 {
     Raster, Geometry, BitmapLock, BitmapCopy, Render, Dispatcher, PresentationDelay, UiPublish, PresentationInterval
@@ -14,7 +14,8 @@ internal enum OsdEvent { Invalidate, Render, RasterRequested, RasterCompleted, P
 internal static class OsdPerformanceDiagnostics
 {
     private const int Capacity = 512;
-    private static readonly StreamStatistics[]? Streams = SdrTimingDiagnostics.Enabled ? [new(), new(), new()] : null;
+    private static readonly StreamStatistics[]? Streams =
+        SdrTimingDiagnostics.Enabled ? [new(), new(), new(), new()] : null;
 
     internal static void Count(OsdStream stream, OsdEvent kind)
     {
