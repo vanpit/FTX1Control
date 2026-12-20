@@ -1024,6 +1024,14 @@ if (args.Contains("--encoder-osd-dual-frame-only"))
     return;
 }
 
+if (args.Contains("--panorama-ssb-benchmark-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseSkia()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+    PanoramaSsbMarkerChecks.MeasureRedraws();
+    return;
+}
+
 if (args.Contains("--panorama-ssb-markers-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseSkia()
@@ -6481,6 +6489,54 @@ if (args.Contains("--ssb-chart-only"))
             Marshal.Copy(buffer.Address, pixels, 0, pixels.Length);
             return pixels;
         }
+        object CurveCache()
+        {
+            control.InvalidateVisual();
+            RenderPixels();
+            return graphType.GetField("_curveGeometries", PrivateInstance)!.GetValue(control)!;
+        }
+        var cachedCurves = CurveCache();
+        Assert(ReferenceEquals(cachedCurves, CurveCache()),
+            "An unchanged diagnostic graph rebuilt its curves.");
+        Move(new Point(0, control.Bounds.Height - 1));
+        Assert(ReferenceEquals(cachedCurves, CurveCache()),
+            "Moving the cursor rebuilt unchanged diagnostic curves.");
+        Move(target);
+        Assert(ReferenceEquals(cachedCurves, CurveCache()),
+            "Restoring hover rebuilt unchanged diagnostic curves.");
+        graphType.GetMethod("Update", PrivateInstance)!.Invoke(control, new object[] { richProfile, 14_200_100d, 10_000d });
+        var changedCenterCurves = CurveCache();
+        Assert(!ReferenceEquals(cachedCurves, changedCenterCurves), "Changing the viewport center retained stale curves.");
+        graphType.GetMethod("Update", PrivateInstance)!.Invoke(control, new object[] { richProfile, 14_200_100d, 12_000d });
+        var changedWidthCurves = CurveCache();
+        Assert(!ReferenceEquals(changedCenterCurves, changedWidthCurves), "Changing the viewport range retained stale curves.");
+        UpdateProfile(richProfile);
+        cachedCurves = CurveCache();
+        Layers(new SsbDiagnosticLayers { Regions = true, Legend = true });
+        var legendCurves = CurveCache();
+        Assert(!ReferenceEquals(cachedCurves, legendCurves), "Changing layers and legend retained stale curves.");
+        Layers(new SsbDiagnosticLayers { Regions = true });
+        cachedCurves = CurveCache();
+        window.Width = 236;
+        window.UpdateLayout();
+        Assert(!ReferenceEquals(cachedCurves, CurveCache()), "Resizing retained stale diagnostic curves.");
+        window.Width = 216;
+        window.UpdateLayout();
+        cachedCurves = CurveCache();
+        UpdateProfile(ProfileWithCandidate(0.5432));
+        Assert(!ReferenceEquals(cachedCurves, CurveCache()), "Changing the diagnostic profile retained stale curves.");
+        UpdateProfile(profile);
+        cachedCurves = CurveCache();
+        var oldPoint = points.GetValue(2)!;
+        var beforePointChange = RenderPixels();
+        points.SetValue(Activator.CreateInstance(pointType,
+            new object[] { 14_200_000L, 0.9, 0.4, false, false, false, 0.9, false, false }), 2);
+        var changedPointCurves = CurveCache();
+        Assert(!ReferenceEquals(cachedCurves, changedPointCurves) && !beforePointChange.SequenceEqual(RenderPixels()),
+            "Changing curve data in place retained stale diagnostic geometry.");
+        points.SetValue(oldPoint, 2);
+        UpdateProfile(richProfile);
+        Move(target);
         var regionsPixels = RenderPixels();
         Layers(new SsbDiagnosticLayers { Tooltip = true });
         Assert(Hovered() is not null && SsbTooltipOpen(control)
@@ -6653,8 +6709,14 @@ if (args.Contains("--ssb-chart-only"))
             using (var frame = window.CaptureRenderedFrame())
                 Assert(frame is not null, "Diagnostics failed when layers were re-enabled during updates.");
         }
+        var beforeFreezeCurves = CurveCache();
         Assert((bool)graphType.GetMethod("Freeze", PrivateInstance)!.Invoke(control, null)!,
             "Mixed diagnostics could not be frozen.");
+        var frozenCurves = CurveCache();
+        Assert(!ReferenceEquals(beforeFreezeCurves, frozenCurves),
+            "Freezing retained curves with the previous plot height.");
+        Assert(ReferenceEquals(frozenCurves, CurveCache()),
+            "An unchanged frozen graph rebuilt its curves.");
         Move(MixedPosition(1, isFrozen: true));
         Assert(TooltipText()?.Contains("ContextLeakagePenalty") == true,
             "Frozen contextual tooltip lost its components.");
@@ -6662,6 +6724,7 @@ if (args.Contains("--ssb-chart-only"))
         using (var frame = window.CaptureRenderedFrame())
             Assert(frame is not null, "Frozen mixed diagnostics did not render.");
         graphType.GetMethod("Resume", PrivateInstance)!.Invoke(control, null);
+        Assert(!ReferenceEquals(frozenCurves, CurveCache()), "Resuming retained frozen curve geometry.");
         UpdateProfile(mixedProfile);
         using (var frame = window.CaptureRenderedFrame())
             Assert(frame is not null, "Resumed mixed diagnostics did not render.");

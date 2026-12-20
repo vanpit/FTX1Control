@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Diagnostics;
 using System.IO;
@@ -60,6 +61,22 @@ internal sealed class SsbDiagnosticControl : Control
     private int _eventIndex;
     private string? _tooltipText;
     private WriteableBitmap? _frozenWaterfall;
+    private SsbDiagnosticProfile? _curveProfile;
+    private SsbDiagnosticLayers? _curveLayers;
+    private Size _curveSize;
+    private double _curveCenter;
+    private double _curveWidth;
+    private double _curvePlotHeight;
+    private bool _curveFrozen;
+    private readonly record struct CachedCurve(StreamGeometry? Geometry, Pen Pen, Point[]? Segments = null);
+    private readonly record struct CachedComponent(IReadOnlyDictionary<string, double> Source,
+        string Name, bool Exists, double Value);
+    private readonly record struct CachedSequence<T>(IReadOnlyList<T> Source, T[] Values);
+    private List<CachedCurve> _curveGeometries = [];
+    private List<CachedComponent> _curveComponents = [];
+    private List<CachedSequence<SsbDiagnosticPoint>> _curvePoints = [];
+    private List<CachedSequence<double>> _curveSpectra = [];
+    private List<CachedSequence<SsbCandidateDiagnostics>> _curveCandidates = [];
     public SsbDiagnosticControl()
     {
         Focusable = false;
@@ -68,20 +85,20 @@ internal sealed class SsbDiagnosticControl : Control
         DetachedFromVisualTree += (_, _) => CloseTooltip();
     }
 
-    private void DrawTemporalCurve(DrawingContext context,
-        IEnumerable<SsbCandidateDiagnostics> candidates, bool enabled, string name,
-        Func<double, double> transform, Pen pen)
+    private Point[] CreateTemporalCurve(
+        IEnumerable<SsbCandidateDiagnostics> candidates, string name, Func<double, double> transform)
     {
-        if (!enabled)
-            return;
+        var points = new List<Point>();
         foreach (var (frequency, value) in TemporalCurve(candidates, name, transform))
         {
             if (!double.IsFinite(value))
                 continue;
             var x = X(frequency);
             var y = Y(value);
-            context.DrawLine(pen, new Point(x - 1, y), new Point(x + 1, y));
+            points.Add(new Point(x - 1, y));
+            points.Add(new Point(x + 1, y));
         }
+        return points.ToArray();
     }
 
     private static IEnumerable<(double Frequency, double Value)> TemporalCurve(
@@ -200,6 +217,15 @@ internal sealed class SsbDiagnosticControl : Control
         if (ReferenceEquals(_presentation.Profile, profile)
             && _presentation.CenterHz == center && _presentation.WidthHz == Math.Max(1, width))
             return;
+        if (!ReferenceEquals(_presentation.Profile, profile))
+        {
+            _curveProfile = null;
+            _curveGeometries.Clear();
+            _curveComponents.Clear();
+            _curvePoints.Clear();
+            _curveSpectra.Clear();
+            _curveCandidates.Clear();
+        }
         _presentation.Update(profile, center, Math.Max(1, width));
         RefreshHover();
         InvalidateVisual();
@@ -210,7 +236,7 @@ internal sealed class SsbDiagnosticControl : Control
     private double Y(double value) => (1 - Math.Clamp(value, 0, 1)) * (PlotHeight - 1);
     private static double DbLevel(double db) => (db + 140) / 100;
 
-    private void DrawCurve(DrawingContext context, IEnumerable<(double Frequency, double Value)> values, Pen pen)
+    private StreamGeometry CreateCurve(IEnumerable<(double Frequency, double Value)> values)
     {
         var geometry = new StreamGeometry();
         using (var path = geometry.Open())
@@ -237,7 +263,178 @@ internal sealed class SsbDiagnosticControl : Control
             if (started)
                 path.EndFigure(false);
         }
-        context.DrawGeometry(null, pen, geometry);
+        return geometry;
+    }
+
+    private List<CachedCurve> Curves(SsbDiagnosticProfile profile)
+    {
+        if (ReferenceEquals(_curveProfile, profile) && _curveLayers == _layers
+            && _curveSize == Bounds.Size && _curveCenter == _presentation.CenterHz
+            && _curveWidth == _presentation.WidthHz && _curvePlotHeight == PlotHeight
+            && _curveFrozen == _presentation.Frozen && CurveComponentsUnchanged()
+            && CurveSequencesUnchanged(_curvePoints) && CurveSequencesUnchanged(_curveSpectra)
+            && CurveSequencesUnchanged(_curveCandidates))
+            return _curveGeometries;
+
+        var curves = new List<CachedCurve>();
+        var components = new List<CachedComponent>();
+        var points = new List<CachedSequence<SsbDiagnosticPoint>>();
+        var spectra = new List<CachedSequence<double>>();
+        var candidates = new List<CachedSequence<SsbCandidateDiagnostics>>();
+        void Add(IEnumerable<(double Frequency, double Value)> values, Pen pen) =>
+            curves.Add(new CachedCurve(CreateCurve(values), pen));
+
+        if (_layers.MatchScore || profile.View != SsbDiagnosticView.MatchScore)
+            CaptureMutableSequence(profile.Points, points);
+        if (_layers.MatchScore)
+        {
+            Add(profile.Points.Select(p => ((double)p.FrequencyHz, p.Threshold)), ThresholdPen);
+            Add(profile.Points.Select(p => ((double)p.FrequencyHz, p.Shape)), ScorePen);
+        }
+        if (profile.View != SsbDiagnosticView.MatchScore)
+            Add(profile.Points.Select(p => ((double)p.FrequencyHz, PointValue(p))), ScorePen);
+        if (profile.Snapshot is { } snapshot)
+        {
+            void CaptureComponents(IEnumerable<SsbCandidateDiagnostics> candidates, List<string> names)
+            {
+                if (names.Count == 0)
+                    return;
+                foreach (var candidate in candidates)
+                {
+                    if (candidate.Components is SsbDiagnosticValues)
+                        continue;
+                    foreach (var name in names)
+                    {
+                        var exists = candidate.Components.TryGetValue(name, out var value);
+                        components.Add(new CachedComponent(candidate.Components, name, exists, value));
+                    }
+                }
+            }
+
+            void Spectrum(IReadOnlyList<double> data, Pen pen) => Add(
+                data.Select((v, i) => (snapshot.FirstBinCenterHz + i * snapshot.BinSpacingHz, DbLevel(v))), pen);
+            void Temporal(bool enabled, string name, Func<double, double> transform, Pen pen)
+            {
+                if (enabled)
+                    curves.Add(new CachedCurve(null, pen, CreateTemporalCurve(profile.TemporalCandidates, name, transform)));
+            }
+
+            if (_layers.LiveFft)
+            {
+                CaptureMutableSequence(snapshot.LiveDbFs, spectra);
+                Spectrum(snapshot.LiveDbFs, FftPen);
+            }
+            if (_layers.Aggregated)
+            {
+                CaptureMutableSequence(snapshot.AggregatedDbFs, spectra);
+                Spectrum(snapshot.AggregatedDbFs, AggregatedPen);
+            }
+            if (_layers.Smoothed)
+            {
+                CaptureMutableSequence(snapshot.SmoothedDbFs, spectra);
+                Spectrum(snapshot.SmoothedDbFs, SmoothedPen);
+            }
+            if (_layers.Leakage) Add(ComponentCurve(snapshot.Candidates, "LeakagePenalty", v => v), LeakagePen);
+            if (_layers.EdgeScore) Add(ComponentCurve(snapshot.Candidates, "EdgeScore", v => v), EdgePen);
+            if (_layers.NoiseFloor) Add(ComponentCurve(snapshot.Candidates, "NoiseDbFs", DbLevel), FftPen);
+            if (_layers.NoiseRelativeEdgeContrast)
+                Add(ComponentCurve(snapshot.Candidates, "NoiseRelativeEdgeContrastDb", v => Math.Clamp(v / 16, 0, 1)), EdgePen);
+            if (_layers.ContextualMatchScore)
+                Add(ComponentCurve(snapshot.Candidates, "ContextCorrectedMatchScore", v => v), new Pen(ContextualBrush, 1));
+            if (_layers.LevelScore) Add(ComponentCurve(snapshot.Candidates, "LevelScore", v => v), LevelScorePen);
+            if (_layers.EffectiveLevelScore) Add(ComponentCurve(snapshot.Candidates, "EffectiveLevelScore", v => v), EffectiveLevelScorePen);
+            if (_layers.ShapeConfidence) Add(ComponentCurve(snapshot.Candidates, "ShapeConfidence", v => v), ShapeConfidencePen);
+            if (_layers.OnsetScore) Add(ComponentCurve(snapshot.Candidates, "OnsetScore", v => v), OnsetScorePen);
+            if (_layers.OccupiedScore) Add(ComponentCurve(snapshot.Candidates, "OccupiedScore", v => v), OccupiedScorePen);
+            if (_layers.AsymmetryScore) Add(ComponentCurve(snapshot.Candidates, "AsymmetryScore", v => v), AsymmetryScorePen);
+            if (_layers.TrendScore) Add(ComponentCurve(snapshot.Candidates, "TrendScore", v => v), TrendScorePen);
+            if (_layers.ReturnScore) Add(ComponentCurve(snapshot.Candidates, "ReturnScore", v => v), ReturnScorePen);
+            if (_layers.BaselineMatchScore) Add(ComponentCurve(snapshot.Candidates, "BaselineMatchScore", v => v), BaselineMatchScorePen);
+            Temporal(_layers.TemporalScore, "TemporalScore", v => v, new Pen(TemporalScoreBrush, 1));
+            Temporal(_layers.TemporalPeakScore, "TemporalPeakScore", v => v, new Pen(TemporalBrush, 1));
+            Temporal(_layers.TemporalConfidence, "TemporalConfidence", v => v, new Pen(TemporalConfidenceBrush, 1));
+            Temporal(_layers.TemporalFrequencyStability, "TemporalFrequencyStability", v => v, new Pen(Brushes.Gray, 1));
+            Temporal(_layers.TemporalMatchScore, "TemporalMatchScore", v => v, new Pen(TemporalMatchBrush, 1));
+            Temporal(_layers.TemporalConfirmations, "IndependentConfirmations", v => Math.Clamp(v / 10, 0, 1),
+                new Pen(Brushes.LightPink, 1, dashStyle: DashStyle.Dash));
+
+            var names = new List<string>();
+            if (_layers.Leakage) names.Add("LeakagePenalty");
+            if (_layers.EdgeScore) names.Add("EdgeScore");
+            if (_layers.NoiseFloor) names.Add("NoiseDbFs");
+            if (_layers.NoiseRelativeEdgeContrast) names.Add("NoiseRelativeEdgeContrastDb");
+            if (_layers.ContextualMatchScore) names.Add("ContextCorrectedMatchScore");
+            if (_layers.LevelScore) names.Add("LevelScore");
+            if (_layers.EffectiveLevelScore) names.Add("EffectiveLevelScore");
+            if (_layers.ShapeConfidence) names.Add("ShapeConfidence");
+            if (_layers.OnsetScore) names.Add("OnsetScore");
+            if (_layers.OccupiedScore) names.Add("OccupiedScore");
+            if (_layers.AsymmetryScore) names.Add("AsymmetryScore");
+            if (_layers.TrendScore) names.Add("TrendScore");
+            if (_layers.ReturnScore) names.Add("ReturnScore");
+            if (_layers.BaselineMatchScore) names.Add("BaselineMatchScore");
+            if (names.Count > 0)
+            {
+                CaptureMutableSequence(snapshot.Candidates, candidates);
+                CaptureComponents(snapshot.Candidates, names);
+            }
+            names.Clear();
+            if (_layers.TemporalScore) names.Add("TemporalScore");
+            if (_layers.TemporalPeakScore) names.Add("TemporalPeakScore");
+            if (_layers.TemporalConfidence) names.Add("TemporalConfidence");
+            if (_layers.TemporalFrequencyStability) names.Add("TemporalFrequencyStability");
+            if (_layers.TemporalMatchScore) names.Add("TemporalMatchScore");
+            if (_layers.TemporalConfirmations) names.Add("IndependentConfirmations");
+            if (names.Count > 0)
+            {
+                names.Add("ObservationCount");
+                CaptureMutableSequence(profile.TemporalCandidates, candidates);
+                CaptureComponents(profile.TemporalCandidates, names);
+            }
+        }
+        _curveProfile = profile;
+        _curveLayers = _layers;
+        _curveSize = Bounds.Size;
+        _curveCenter = _presentation.CenterHz;
+        _curveWidth = _presentation.WidthHz;
+        _curvePlotHeight = PlotHeight;
+        _curveFrozen = _presentation.Frozen;
+        _curveComponents = components;
+        _curvePoints = points;
+        _curveSpectra = spectra;
+        _curveCandidates = candidates;
+        return _curveGeometries = curves;
+    }
+
+    private static void CaptureMutableSequence<T>(IReadOnlyList<T> source, List<CachedSequence<T>> target)
+    {
+        // Detector-owned read-only snapshots are not modified after publication.
+        if (source is not ReadOnlyCollection<T>)
+            target.Add(new CachedSequence<T>(source, source.ToArray()));
+    }
+
+    private static bool CurveSequencesUnchanged<T>(List<CachedSequence<T>> sequences)
+    {
+        foreach (var sequence in sequences)
+        {
+            if (sequence.Source.Count != sequence.Values.Length)
+                return false;
+            for (var i = 0; i < sequence.Values.Length; i++)
+                if (!EqualityComparer<T>.Default.Equals(sequence.Source[i], sequence.Values[i]))
+                    return false;
+        }
+        return true;
+    }
+
+    private bool CurveComponentsUnchanged()
+    {
+        foreach (var component in _curveComponents)
+        {
+            var exists = component.Source.TryGetValue(component.Name, out var value);
+            if (exists != component.Exists || (exists && !value.Equals(component.Value)))
+                return false;
+        }
+        return true;
     }
 
     private static IEnumerable<(double Frequency, double Value)> ComponentCurve(
@@ -280,63 +477,16 @@ internal sealed class SsbDiagnosticControl : Control
         {
             if (_layers.Regions && _hovered is { } hovered)
                 DrawRegions(context, hovered);
-            if (_layers.MatchScore)
+            foreach (var curve in Curves(profile))
             {
-                DrawCurve(context, profile.Points.Select(p => ((double)p.FrequencyHz, p.Threshold)), ThresholdPen);
-                DrawCurve(context, profile.Points.Select(p => ((double)p.FrequencyHz, p.Shape)), ScorePen);
+                if (curve.Geometry is { } geometry)
+                    context.DrawGeometry(null, curve.Pen, geometry);
+                else if (curve.Segments is { } segments)
+                    for (var i = 0; i < segments.Length; i += 2)
+                        context.DrawLine(curve.Pen, segments[i], segments[i + 1]);
             }
-            if (profile.View != SsbDiagnosticView.MatchScore)
-                DrawCurve(context, profile.Points.Select(p => ((double)p.FrequencyHz, PointValue(p))), ScorePen);
             if (profile.Snapshot is { } snapshot)
             {
-                void Spectrum(IReadOnlyList<double> data, Pen pen) => DrawCurve(context,
-                    data.Select((v, i) => (snapshot.FirstBinCenterHz + i * snapshot.BinSpacingHz, DbLevel(v))), pen);
-                if (_layers.LiveFft) Spectrum(snapshot.LiveDbFs, FftPen);
-                if (_layers.Aggregated) Spectrum(snapshot.AggregatedDbFs, AggregatedPen);
-                if (_layers.Smoothed) Spectrum(snapshot.SmoothedDbFs, SmoothedPen);
-                if (_layers.Leakage)
-                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "LeakagePenalty", v => v), LeakagePen);
-                if (_layers.EdgeScore)
-                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "EdgeScore", v => v), EdgePen);
-                if (_layers.NoiseFloor)
-                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "NoiseDbFs", DbLevel), FftPen);
-                if (_layers.NoiseRelativeEdgeContrast)
-                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "NoiseRelativeEdgeContrastDb",
-                        v => Math.Clamp(v / 16, 0, 1)), EdgePen);
-                if (_layers.ContextualMatchScore)
-                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "ContextCorrectedMatchScore", v => v),
-                        new Pen(ContextualBrush, 1));
-                if (_layers.LevelScore)
-                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "LevelScore", v => v), LevelScorePen);
-                if (_layers.EffectiveLevelScore)
-                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "EffectiveLevelScore", v => v), EffectiveLevelScorePen);
-                if (_layers.ShapeConfidence)
-                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "ShapeConfidence", v => v), ShapeConfidencePen);
-                if (_layers.OnsetScore)
-                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "OnsetScore", v => v), OnsetScorePen);
-                if (_layers.OccupiedScore)
-                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "OccupiedScore", v => v), OccupiedScorePen);
-                if (_layers.AsymmetryScore)
-                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "AsymmetryScore", v => v), AsymmetryScorePen);
-                if (_layers.TrendScore)
-                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "TrendScore", v => v), TrendScorePen);
-                if (_layers.ReturnScore)
-                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "ReturnScore", v => v), ReturnScorePen);
-                if (_layers.BaselineMatchScore)
-                    DrawCurve(context, ComponentCurve(snapshot.Candidates, "BaselineMatchScore", v => v), BaselineMatchScorePen);
-                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalScore, "TemporalScore", v => v,
-                    new Pen(TemporalScoreBrush, 1));
-                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalPeakScore, "TemporalPeakScore", v => v,
-                    new Pen(TemporalBrush, 1));
-                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalConfidence, "TemporalConfidence", v => v,
-                    new Pen(TemporalConfidenceBrush, 1));
-                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalFrequencyStability,
-                    "TemporalFrequencyStability", v => v, new Pen(Brushes.Gray, 1));
-                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalMatchScore, "TemporalMatchScore",
-                    v => v, new Pen(TemporalMatchBrush, 1));
-                DrawTemporalCurve(context, profile.TemporalCandidates, _layers.TemporalConfirmations,
-                    "IndependentConfirmations", v => Math.Clamp(v / 10, 0, 1),
-                    new Pen(Brushes.LightPink, 1, dashStyle: DashStyle.Dash));
                 if (_layers.EnergyRegions)
                     foreach (var candidate in snapshot.Candidates)
                         DrawRegions(context, candidate);

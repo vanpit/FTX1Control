@@ -316,11 +316,17 @@ internal sealed class HamBandPanoramaControl : Control
     private bool _tooltipOpen;
     private readonly PanoramaSsbMarkers _markerLayout = new();
     private IReadOnlyList<SsbDetection> _detections = [];
+    private readonly List<(long Frequency, SsbMode Mode)> _visibleDetectionKeys = [];
+    private PanoramaRange? _visibleDetectionRange;
+    private bool _visibleDetectionKeysInitialized;
     private double _ssbCarrierOffsetHz;
     private long? _ssbActiveFrequency;
     private PanoramaSsbMarker[] _markers = [];
     private FormattedText?[] _markerTexts = [];
     private (long, SsbMode)? _hoveredMarker;
+    private int _hoveredOrdinal;
+    private double _tooltipEstimatedHz;
+    private double _tooltipCarrierOffsetHz;
     private bool _markersDirty = true;
     private double _markerWidth;
     private PanoramaRange? _markerRange;
@@ -386,15 +392,83 @@ internal sealed class HamBandPanoramaControl : Control
 
     internal bool SetSsbDetections(IReadOnlyList<SsbDetection> detections, double carrierOffsetHz = 0)
     {
-        if (ReferenceEquals(_detections, detections) && _ssbCarrierOffsetHz == carrierOffsetHz)
-            return false;
+        var range = _frequency is long frequency && _frame is { } frame
+            ? HamBandPanorama.GetRange(frequency, frame.LowerEdgeHz, frame.UpperEdgeHz) : null;
+        if (!_visibleDetectionKeysInitialized || _visibleDetectionRange != range)
+            RememberVisibleDetections(_detections, range);
+        var unchanged = SameVisibleDetections(detections, range);
         _detections = detections;
         _ssbCarrierOffsetHz = carrierOffsetHz;
+        if (unchanged)
+        {
+            RefreshSsbTooltip();
+            return false;
+        }
+        RememberVisibleDetections(detections, range);
         _markersDirty = true;
         if (detections.Count == 0)
             ClearHover();
+        else
+            RefreshSsbTooltip();
         OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Invalidate);
         InvalidateVisual();
+        return true;
+    }
+
+    private void RememberVisibleDetections(IReadOnlyList<SsbDetection> detections, PanoramaRange? range)
+    {
+        _visibleDetectionKeys.Clear();
+        if (range is { } visible)
+            foreach (var detection in detections)
+                if (detection.FrequencyHz >= visible.StartHz && detection.FrequencyHz <= visible.EndHz)
+                    _visibleDetectionKeys.Add((detection.FrequencyHz, detection.Mode));
+        _visibleDetectionRange = range;
+        _visibleDetectionKeysInitialized = true;
+    }
+
+    private bool SameVisibleDetections(IReadOnlyList<SsbDetection> detections, PanoramaRange? range)
+    {
+        if (range is not { } visible)
+            return _visibleDetectionKeys.Count == 0;
+        var index = 0;
+        foreach (var detection in detections)
+        {
+            if (detection.FrequencyHz < visible.StartHz || detection.FrequencyHz > visible.EndHz)
+                continue;
+            if (index >= _visibleDetectionKeys.Count
+                || _visibleDetectionKeys[index] != (detection.FrequencyHz, detection.Mode))
+                return SameReorderedDetections(detections, visible);
+            index++;
+        }
+        return index == _visibleDetectionKeys.Count;
+    }
+
+    private bool SameReorderedDetections(IReadOnlyList<SsbDetection> detections, PanoramaRange range)
+    {
+        var modesByFrequency = new Dictionary<long, List<SsbMode>>();
+        foreach (var (frequency, mode) in _visibleDetectionKeys)
+        {
+            if (!modesByFrequency.TryGetValue(frequency, out var modes))
+                modesByFrequency.Add(frequency, modes = []);
+            modes.Add(mode);
+        }
+        var indices = new Dictionary<long, int>();
+        var count = 0;
+        foreach (var detection in detections)
+        {
+            if (detection.FrequencyHz < range.StartHz || detection.FrequencyHz > range.EndHz)
+                continue;
+            if (!modesByFrequency.TryGetValue(detection.FrequencyHz, out var modes))
+                return false;
+            indices.TryGetValue(detection.FrequencyHz, out var index);
+            if (index >= modes.Count || modes[index] != detection.Mode)
+                return false;
+            indices[detection.FrequencyHz] = index + 1;
+            count++;
+        }
+        if (count != _visibleDetectionKeys.Count)
+            return false;
+        RememberVisibleDetections(detections, range);
         return true;
     }
 
@@ -402,7 +476,21 @@ internal sealed class HamBandPanoramaControl : Control
     {
         if (_ssbActiveFrequency == frequency)
             return;
+        var previous = _ssbActiveFrequency;
         _ssbActiveFrequency = frequency;
+        var range = _frequency is long center && _frame is { } frame
+            ? HamBandPanorama.GetRange(center, frame.LowerEdgeHz, frame.UpperEdgeHz) : null;
+        var affectsVisibleMarker = false;
+        if (range is { } visible)
+            foreach (var detection in _detections)
+                if (detection.FrequencyHz >= visible.StartHz && detection.FrequencyHz <= visible.EndHz
+                    && (detection.FrequencyHz == previous || detection.FrequencyHz == frequency))
+                {
+                    affectsVisibleMarker = true;
+                    break;
+                }
+        if (!affectsVisibleMarker)
+            return;
         _markersDirty = true;
         OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Invalidate);
         InvalidateVisual();
@@ -512,8 +600,19 @@ internal sealed class HamBandPanoramaControl : Control
     internal PanoramaSsbMarker? HitTestSsb(Point point)
     {
         EnsureMarkers();
-        return PanoramaSsbMarkers.HitTest(_markers, point, SpectrumTop,
-            SpectrumTop + (Bounds.Height - 43) * 0.45);
+        if (PanoramaSsbMarkers.HitTest(_markers, point, SpectrumTop,
+            SpectrumTop + (Bounds.Height - 43) * 0.45) is not { } marker)
+            return null;
+        var current = FindDetection(marker.Detection.FrequencyHz, marker.Detection.Mode, marker.SourceOrdinal);
+        return current is null ? marker : marker with { Detection = current };
+    }
+
+    private SsbDetection? FindDetection(long frequency, SsbMode mode, int ordinal)
+    {
+        foreach (var detection in _detections)
+            if (detection.FrequencyHz == frequency && detection.Mode == mode && ordinal-- == 0)
+                return detection;
+        return null;
     }
 
     internal bool TryHandleSsbTune(Point point)
@@ -548,16 +647,8 @@ internal sealed class HamBandPanoramaControl : Control
                 OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Invalidate);
                 InvalidateVisual();
             }
-            var raw = SsbMarkerFrequency.BeforeRaster(marker.Detection.EstimatedFrequencyHz,
-                marker.Detection.Mode, _ssbCarrierOffsetHz);
-            var detail = raw is { } rawHz
-                ? $"\n{(LanguageService.IsEnglish ? "Before raster" : "Przed rastrem")}: {rawHz:F1} Hz"
-                    + $"\n{(LanguageService.IsEnglish ? "After raster" : "Po rastrze")}: {marker.Detection.FrequencyHz} Hz"
-                    + $"\nΔ: {marker.Detection.FrequencyHz - rawHz:+0.0;-0.0;0.0} Hz"
-                : "";
-            SetTooltipText($"{marker.Detection.FrequencyHz.ToString("N0", CultureInfo.InvariantCulture)} Hz • "
-                + $"{marker.Detection.Mode.ToString().ToUpperInvariant()} • "
-                + (LanguageService.IsEnglish ? "Click to tune" : "Kliknij, aby dostroić") + detail);
+            _hoveredOrdinal = marker.SourceOrdinal;
+            SetSsbTooltip(marker.Detection);
             SetTooltipOpen(true);
             return;
         }
@@ -584,6 +675,33 @@ internal sealed class HamBandPanoramaControl : Control
             SetTooltipText($"{_rx2.FrequencyHz.ToString("N0", CultureInfo.InvariantCulture)} Hz • "
                 + $"{ModeLabel(_rx2.Mode)} • {MuteReasonLabel(_rx2.MuteReason)}");
         SetTooltipOpen(overMarker);
+    }
+
+    private void RefreshSsbTooltip()
+    {
+        if (!_tooltipOpen || _hoveredMarker is not { } key)
+            return;
+        var detection = FindDetection(key.Item1, key.Item2, _hoveredOrdinal);
+        if (detection is null)
+            ClearHover();
+        else if (!detection.EstimatedFrequencyHz.Equals(_tooltipEstimatedHz)
+            || !_ssbCarrierOffsetHz.Equals(_tooltipCarrierOffsetHz))
+            SetSsbTooltip(detection);
+    }
+
+    private void SetSsbTooltip(SsbDetection detection)
+    {
+        _tooltipEstimatedHz = detection.EstimatedFrequencyHz;
+        _tooltipCarrierOffsetHz = _ssbCarrierOffsetHz;
+        var raw = SsbMarkerFrequency.BeforeRaster(detection.EstimatedFrequencyHz, detection.Mode, _ssbCarrierOffsetHz);
+        var detail = raw is { } rawHz
+            ? $"\n{(LanguageService.IsEnglish ? "Before raster" : "Przed rastrem")}: {rawHz:F1} Hz"
+                + $"\n{(LanguageService.IsEnglish ? "After raster" : "Po rastrze")}: {detection.FrequencyHz} Hz"
+                + $"\nΔ: {detection.FrequencyHz - rawHz:+0.0;-0.0;0.0} Hz"
+            : "";
+        SetTooltipText($"{detection.FrequencyHz.ToString("N0", CultureInfo.InvariantCulture)} Hz • "
+            + $"{detection.Mode.ToString().ToUpperInvariant()} • "
+            + (LanguageService.IsEnglish ? "Click to tune" : "Kliknij, aby dostroić") + detail);
     }
 
     private void SetTooltipOpen(bool open)

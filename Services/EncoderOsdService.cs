@@ -2529,7 +2529,7 @@ internal sealed class EncoderOsdService : IDisposable
                 ? GetSsbDetections() : [], _model.SdrSsbCarrierOffsetHz, _model.SdrSsbDetectionShadowsEnabled);
             UpdateSsbDetectionsPresentation();
             UpdateSsbAcquisitionWindowContent();
-            _window.UpdateSsbDiagnostics(coverage && !_model.IsTransmitting
+            _window.UpdateSsbDiagnostics(_model.SdrSsbDiagnosticsEnabled && coverage && !_model.IsTransmitting
                 ? _ssbDetector.GetProfile() : null, centerHz, _model.SdrViewWidthHz);
             if (SdrTimingDiagnostics.Enabled)
             {

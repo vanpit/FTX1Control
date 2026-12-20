@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -20,6 +21,60 @@ internal static class PanoramaSsbMarkerChecks
 {
     private static SsbDetection Detection(long frequency) =>
         new(frequency, SsbMode.Lsb, 1, 10, 2500, DateTime.UtcNow, DateTime.UtcNow);
+
+    internal static void MeasureRedraws()
+    {
+        const int iterations = 200;
+        var control = new HamBandPanoramaControl();
+        var window = new Window
+        {
+            Width = 1600, Height = 172, Content = control, WindowDecorations = WindowDecorations.None
+        };
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            var frame = new PanoramaSpectrumFrame(6_900_000, 20_000, new byte[20]);
+            control.Update(7_100_000, frame, [], new SdrWaterfallLevels(true), false, default);
+            var detections = Enumerable.Range(0, 40).Select(i => Detection(7_001_000 + i * 4_900))
+                .Concat([Detection(7_300_000)]).ToArray();
+            control.SetSsbDetections(detections);
+            using var target = new RenderTargetBitmap(new PixelSize(1600, 172));
+            target.Render(control);
+            var field = typeof(HamBandPanoramaControl).GetField("_markers", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var bitmapField = typeof(HamBandPanoramaControl).GetField("_bitmap", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            WaterfallRenderingChecks.Wait(() => bitmapField.GetValue(control) is not null);
+            control.InvalidateVisual();
+            target.Render(control);
+            var intervals = new double[iterations - 1];
+            long previous = 0;
+            var rebuilds = 0;
+            for (var i = 0; i < iterations; i++)
+            {
+                var previousMarkers = field.GetValue(control);
+                var updated = detections.Select(d => d with
+                {
+                    LastDetectedUtc = d.LastDetectedUtc.AddMilliseconds(i + 1),
+                    EstimatedFrequencyHz = d.FrequencyHz + i
+                }).ToArray();
+                control.SetSsbDetections(updated);
+                control.GetMouseSnapshot(new PixelRect(0, 0, 1600, 172), 1);
+                if (!ReferenceEquals(previousMarkers, field.GetValue(control)))
+                    rebuilds++;
+                control.InvalidateVisual();
+                target.Render(control);
+                var now = Stopwatch.GetTimestamp();
+                if (previous != 0)
+                    intervals[i - 1] = Stopwatch.GetElapsedTime(previous, now).TotalMilliseconds;
+                previous = now;
+            }
+            Array.Sort(intervals);
+            Console.WriteLine($"Panorama headless: iterations={iterations} layout_rebuilds={rebuilds} "
+                + $"render_intervals_ms avg={intervals.Average():F3} p95={intervals[(int)Math.Ceiling(intervals.Length * 0.95) - 1]:F3} "
+                + $"p99={intervals[(int)Math.Ceiling(intervals.Length * 0.99) - 1]:F3} max={intervals[^1]:F3}");
+        }
+        finally { window.Close(); }
+    }
 
     internal static void Run()
     {
@@ -74,6 +129,7 @@ internal static class PanoramaSsbMarkerChecks
             var levels = new SdrWaterfallLevels(true);
             var target = Detection(7_050_100);
             control.Update(7_100_000, frame, [], levels, true, default);
+            CheckStableMarkerUpdates(control);
             var baseline = Capture(window, control);
             control.SetSsbDetections([target]);
             control.SetSsbActiveFrequency(7_050_100);
@@ -159,6 +215,79 @@ internal static class PanoramaSsbMarkerChecks
             Assert(control.HitTestSsb(point) is null, "Lost SDR data left a marker.");
         }
         finally { window.Close(); }
+    }
+
+    private static void CheckStableMarkerUpdates(HamBandPanoramaControl control)
+    {
+        var first = Detection(7_020_000) with { EstimatedFrequencyHz = 7_020_100 };
+        var second = Detection(7_150_000) with { EstimatedFrequencyHz = 7_150_100 };
+        var outside = Detection(7_300_000);
+        control.SetSsbDetections([first, second, outside], 10);
+        control.SetSsbActiveFrequency(first.FrequencyHz);
+        var bounds = new PixelRect(0, 0, 800, 172);
+        var initial = control.GetMouseSnapshot(bounds, 1);
+        var firstMarker = initial.Markers.Single(marker => marker.Detection.FrequencyHz == first.FrequencyHz);
+        var point = firstMarker.Label!.Value.Center;
+        control.UpdateTooltip(point);
+        var hovered = control.GetMouseSnapshot(bounds, 1);
+        var markerTextsField = typeof(HamBandPanoramaControl)
+            .GetField("_markerTexts", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var texts = markerTextsField.GetValue(control);
+        var interactions = 0;
+        void Changed() => interactions++;
+        control.InteractionChanged += Changed;
+        try
+        {
+            var updatedFirst = first with { EstimatedFrequencyHz = 7_020_250, MatchScore = 0.25 };
+            var updatedSecond = second with { LastActivityUtc = second.LastActivityUtc.AddSeconds(1) };
+            var updatedOutside = outside with { FrequencyHz = 7_400_000 };
+            Assert(!control.SetSsbDetections([updatedOutside, updatedSecond, updatedFirst], 20),
+                "Equivalent visible detections requested a marker layout or mouse update.");
+            var unchanged = control.GetMouseSnapshot(bounds, 1);
+            Assert(ReferenceEquals(hovered.Markers, unchanged.Markers)
+                && ReferenceEquals(texts, markerTextsField.GetValue(control)) && interactions == 0,
+                "Equivalent visible detections rebuilt markers, text or interaction areas.");
+            var hit = control.HitTestSsb(point);
+            Assert(hit is { } latest && ReferenceEquals(latest.Detection, updatedFirst),
+                "Cached hit testing returned outdated detection data.");
+            Assert((ToolTip.GetTip(control) as string)?.Contains("7020270") == true,
+                "The open marker tooltip did not refresh its estimated frequency and carrier offset.");
+
+            control.SetSsbActiveFrequency(7_100_000);
+            var inactive = control.GetMouseSnapshot(bounds, 1);
+            control.SetSsbActiveFrequency(7_110_000);
+            Assert(ReferenceEquals(inactive.Markers, control.GetMouseSnapshot(bounds, 1).Markers),
+                "An unrelated active frequency rebuilt marker layout.");
+
+            var duplicate1 = Detection(7_070_000) with { EstimatedFrequencyHz = 7_070_100 };
+            var duplicate2 = duplicate1 with { EstimatedFrequencyHz = 7_070_200 };
+            control.ClearHover();
+            Assert(control.SetSsbDetections([duplicate1, duplicate2]), "New duplicate markers were ignored.");
+            var duplicates = control.GetMouseSnapshot(bounds, 1);
+            var newer1 = duplicate1 with { EstimatedFrequencyHz = 7_070_300 };
+            var newer2 = duplicate2 with { EstimatedFrequencyHz = 7_070_400 };
+            Assert(!control.SetSsbDetections([newer1, newer2]),
+                "Updated duplicate marker metadata rebuilt the layout.");
+            foreach (var marker in duplicates.Markers)
+            {
+                var duplicateHit = control.HitTestSsb(marker.Label!.Value.Center);
+                var expected = marker.SourceOrdinal == 0 ? newer1 : newer2;
+                Assert(duplicateHit is { } value && ReferenceEquals(value.Detection, expected),
+                    "A duplicate marker lost its corresponding updated detection.");
+            }
+            var usb = duplicate1 with { Mode = SsbMode.Usb };
+            Assert(control.SetSsbDetections([duplicate1, usb]), "Changing a visible sideband was ignored.");
+            control.GetMouseSnapshot(bounds, 1);
+            Assert(control.SetSsbDetections([usb, duplicate1]),
+                "Reordering same-frequency sidebands did not update hit-test priority.");
+        }
+        finally
+        {
+            control.InteractionChanged -= Changed;
+            control.ClearHover();
+            control.SetSsbDetections([]);
+            control.SetSsbActiveFrequency(null);
+        }
     }
 
     private static (byte[] Pixels, int RowBytes) Capture(Window window, Control control)

@@ -7,7 +7,7 @@ using FTX1Control.Services;
 namespace FTX1Control.Views;
 
 internal readonly record struct PanoramaSsbMarker(
-    SsbDetection Detection, double X, Rect? Label, int Level, bool Active);
+    SsbDetection Detection, double X, Rect? Label, int Level, bool Active, int SourceOrdinal = 0);
 
 internal static class SsbMarkerFrequency
 {
@@ -46,12 +46,16 @@ internal sealed class PanoramaSsbMarkers
         if (width <= 0 || range.EndHz <= range.StartHz)
             return [];
         var candidates = new List<PanoramaSsbMarker>(detections.Count);
+        var ordinals = new Dictionary<(long, SsbMode), int>();
         foreach (var detection in detections)
         {
             if (detection.FrequencyHz < range.StartHz || detection.FrequencyHz > range.EndHz)
                 continue;
+            var key = (detection.FrequencyHz, detection.Mode);
+            ordinals.TryGetValue(key, out var ordinal);
+            ordinals[key] = ordinal + 1;
             candidates.Add(new PanoramaSsbMarker(detection, Position(detection.FrequencyHz, range, width),
-                null, -1, detection.FrequencyHz == frequency));
+                null, -1, detection.FrequencyHz == frequency, ordinal));
         }
         candidates.Sort((a, b) =>
         {
