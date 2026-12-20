@@ -12842,6 +12842,21 @@ if (args.Contains("--encoder-audio-health-only"))
     Assert(floatLeft.Length == 32 && floatRight.Length == 32,
         "IEEE float stereo extraction lost complete frames.");
 
+    var extractInto = serviceType.GetMethod("ExtractChannelSamplesInto", PrivateStatic)!;
+    var reusedSamples = new List<float> { 123f };
+    void ExtractInto(byte[] buffer, int length, WaveFormat format, int channel) =>
+        extractInto.Invoke(null, new object[] { buffer, length, format, channel, reusedSamples });
+    ExtractInto(pcmBuffer, pcmBuffer.Length - 1, pcmFormat, 1);
+    Assert(reusedSamples.Count == 2 && reusedSamples.All(value => Math.Abs(value - right / 32768f) < 0.00001f),
+        "Reusable extraction did not discard old samples or incomplete PCM frames.");
+    ExtractInto(floatBuffer, floatBuffer.Length - 1, floatFormat, 0);
+    Assert(reusedSamples.SequenceEqual(floatLeft.Take(31)),
+        "Reusable extraction did not preserve complete floating-point frames.");
+    var pcm24 = new WaveFormat(48000, 24, 1);
+    ExtractInto(new byte[] { 0, 0, 0x80, 0xff, 0xff, 0x7f }, 6, pcm24, 1);
+    Assert(reusedSamples.Count == 2 && reusedSamples[0] == -1f && reusedSamples[1] > 0.999f,
+        "Reusable extraction changed 24-bit mono decoding or channel normalization.");
+
     var tempSettings = Path.Combine(Path.GetTempPath(), $"ftx1-audio-channel-{Guid.NewGuid():N}.json");
     try
     {
@@ -12872,6 +12887,36 @@ if (args.Contains("--encoder-audio-health-only"))
     return;
 }
 
+if (args.Contains("--encoder-spectrum-queue-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var service = new EncoderOsdService(model);
+    try
+    {
+        var type = typeof(EncoderOsdService);
+        var update = type.GetMethod("OnSpectrumUpdated", PrivateInstance)!;
+        var changed = type.GetMethod("OnPropertyChanged", PrivateInstance)!;
+        var queued = type.GetField("_spectrumDispatchPending", PrivateInstance)!;
+        var pending = type.GetField("_pendingSpectrum", PrivateInstance)!;
+        update.Invoke(service, new object[] { new[] { -30f }, 48000 });
+        Assert((bool)queued.GetValue(service)! && pending.GetValue(service) is not null,
+            "The first spectrum update was not queued.");
+        changed.Invoke(service, new object?[] { model, new System.ComponentModel.PropertyChangedEventArgs(nameof(MainViewModel.AudioChannel)) });
+        Assert((bool)queued.GetValue(service)! && pending.GetValue(service) is null,
+            "Changing channels lost track of the already queued UI callback.");
+        update.Invoke(service, new object[] { new[] { -40f }, 48000 });
+        Assert((bool)queued.GetValue(service)! && pending.GetValue(service) is not null,
+            "A new-channel spectrum did not reuse the existing queued callback.");
+        Dispatcher.UIThread.RunJobs();
+        Assert(!(bool)queued.GetValue(service)! && pending.GetValue(service) is null,
+            "The spectrum mailbox did not drain after a channel change.");
+    }
+    finally { service.Dispose(); model.Dispose(); }
+    Console.WriteLine("Encoder spectrum queue checks passed.");
+    return;
+}
+
 if (args.Contains("--encoder-spectrum-geometry-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseSkia()
@@ -12896,6 +12941,34 @@ if (args.Contains("--encoder-spectrum-geometry-only"))
     Assert(!nextFill.FillContains(new Point(70, 80)) && !nextLine.StrokeContains(pen, new Point(90, 10))
         && nextLine.StrokeContains(pen, new Point(70, 110)),
         "Spectrum geometry retained points from an earlier frame.");
+    var control = (SpectrumControl)Activator.CreateInstance(spectrumType, true)!;
+    control.Measure(new Size(400, 110));
+    control.Arrange(new Rect(0, 0, 400, 110));
+    control.UpdateSpectrum(new[] { -50f, -30f, -40f, -60f }, 8000);
+    using var bitmap = new RenderTargetBitmap(new PixelSize(400, 110));
+    bitmap.Render(control);
+    var fillField = spectrumType.GetField("_spectrumFill", PrivateInstance)!;
+    var labelsField = spectrumType.GetField("_scaleLabels", PrivateInstance)!;
+    var cachedFill = fillField.GetValue(control);
+    var cachedLabels = labelsField.GetValue(control);
+    Assert(cachedFill is not null && cachedLabels is not null, "Spectrum render did not cache its geometry and labels.");
+    control.SetSpectrumOpacity(0.5);
+    bitmap.Render(control);
+    Assert(ReferenceEquals(cachedFill, fillField.GetValue(control))
+        && ReferenceEquals(cachedLabels, labelsField.GetValue(control)),
+        "A spectrum opacity change rebuilt unchanged geometry or scale labels.");
+    control.UpdateOverlay('4', null);
+    bitmap.Render(control);
+    Assert(!ReferenceEquals(cachedFill, fillField.GetValue(control))
+        && !ReferenceEquals(cachedLabels, labelsField.GetValue(control)),
+        "Changing the frequency range retained stale spectrum geometry or labels.");
+    cachedFill = fillField.GetValue(control);
+    control.Arrange(new Rect(0, 0, 300, 110));
+    bitmap.Render(control);
+    Assert(!ReferenceEquals(cachedFill, fillField.GetValue(control)),
+        "Resizing the spectrum retained stale geometry.");
+    control.UpdateSpectrum(new[] { -90f, -80f }, 48000);
+    Assert(fillField.GetValue(control) is null, "A new spectrum retained geometry from the previous frame.");
     Console.WriteLine("Encoder spectrum geometry checks passed.");
     return;
 }

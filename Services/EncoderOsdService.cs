@@ -1380,7 +1380,6 @@ internal sealed class EncoderOsdService : IDisposable
                     lock (_pendingSpectrumGate)
                     {
                         _pendingSpectrum = null;
-                        _spectrumDispatchPending = false;
                     }
                 }
             }

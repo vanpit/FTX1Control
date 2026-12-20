@@ -50,6 +50,7 @@ internal sealed class AudioSpectrumService : IDisposable
     private readonly float[] _window = new float[FFTSize];
     private readonly float[] _smoothed = new float[FFTSize / 2];
     private readonly RingBuffer<float> _ring = new(FFTSize * 2);
+    private readonly List<float> _channelSamples = new();
     private readonly SpectrumGainProcessor _spectrumGainProcessor = new();
     private SpectrumGainConfiguration _spectrumGainConfiguration = new();
     private WasapiCapture? _capture;
@@ -336,7 +337,8 @@ internal sealed class AudioSpectrumService : IDisposable
         var hasCompleteSample = false;
         var channels = Math.Max(1, format.Channels);
         var selectedChannel = channels == 1 ? 0 : (Volatile.Read(ref _selectedChannel) == 1 ? 1 : 0);
-        foreach (var sample in ExtractChannelSamples(e.Buffer, e.BytesRecorded, format, selectedChannel))
+        ExtractChannelSamplesInto(e.Buffer, e.BytesRecorded, format, selectedChannel, _channelSamples);
+        foreach (var sample in _channelSamples)
         {
             _ring.Add(sample);
             hasCompleteSample = true;
@@ -356,9 +358,17 @@ internal sealed class AudioSpectrumService : IDisposable
     internal static IReadOnlyList<float> ExtractChannelSamples(
         byte[] buffer, int bytesRecorded, WaveFormat format, int selectedChannel)
     {
+        var samples = new List<float>(Math.Max(1, bytesRecorded / Math.Max(1, format.BlockAlign)));
+        ExtractChannelSamplesInto(buffer, bytesRecorded, format, selectedChannel, samples);
+        return samples;
+    }
+
+    private static void ExtractChannelSamplesInto(
+        byte[] buffer, int bytesRecorded, WaveFormat format, int selectedChannel, List<float> samples)
+    {
+        samples.Clear();
         var channels = Math.Max(1, format.Channels);
         selectedChannel = channels == 1 ? 0 : Math.Clamp(selectedChannel, 0, channels - 1);
-        var samples = new List<float>(Math.Max(1, bytesRecorded / Math.Max(1, format.BlockAlign)));
         if (format is { Encoding: WaveFormatEncoding.IeeeFloat })
         {
             var frameBytes = format.BlockAlign > 0 ? format.BlockAlign : channels * 4;
@@ -401,7 +411,6 @@ internal sealed class AudioSpectrumService : IDisposable
                 samples.Add(sample);
             }
         }
-        return samples;
     }
 
     private void ComputeSpectrum()

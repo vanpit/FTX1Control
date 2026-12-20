@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -11,6 +12,25 @@ internal sealed class SpectrumControl : Control
     private const double SpectrumFillOpacity = 0.25;
     private static readonly Color SpectrumColor = Color.FromRgb(74, 174, 255);
     private static readonly IBrush SpectrumFillBrush = new SolidColorBrush(SpectrumColor, SpectrumFillOpacity);
+    private static readonly IBrush BackgroundBrush = new SolidColorBrush(Color.Parse("#FF10253A"));
+    private static readonly IBrush PassbandBrush = new SolidColorBrush(Color.FromArgb(38, 72, 220, 126));
+    private static readonly IBrush NotchBrush = new SolidColorBrush(Color.FromArgb(120, 220, 70, 70));
+    private static readonly IBrush ContourCenterBrush = new SolidColorBrush(Color.Parse("#C3B0FF"));
+    private static readonly IBrush StatusBrush = new SolidColorBrush(Color.Parse("#A1B2C5"));
+    private static readonly Pen GridPen = new(new SolidColorBrush(Color.FromArgb(32, 85, 106, 127)), 1);
+    private static readonly Pen ContourPen = new(new SolidColorBrush(Color.Parse("#B09AEE")), 2);
+    private static readonly Pen ContourCenterPen = new(ContourCenterBrush, 1);
+    private static readonly Pen PassbandPen = new(new SolidColorBrush(Color.FromArgb(220, 72, 220, 126)), 1);
+    private static readonly IBrush ContourFillBrush = new LinearGradientBrush
+    {
+        StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+        EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
+        GradientStops = new GradientStops
+        {
+            new GradientStop(Color.FromArgb(105, 162, 138, 232), 0),
+            new GradientStop(Color.FromArgb(10, 162, 138, 232), 1)
+        }
+    };
     private float[]? _samples;
     private int _sampleRate;
     private int _modeRangeHz = 4000;
@@ -19,12 +39,21 @@ internal sealed class SpectrumControl : Control
     private bool _hasAudio;
     private string _status = "Brak urządzenia audio";
     private double _spectrumOpacity = 1;
+    private StreamGeometry? _spectrumFill;
+    private StreamGeometry? _spectrumLine;
+    private Size _spectrumSize;
+    private int _spectrumRangeHz;
+    private FormattedText[]? _scaleLabels;
+    private CultureInfo? _scaleCulture;
+    private int _scaleRangeHz;
 
     internal bool HasSpectrum => _hasAudio;
     internal string AudioStatus => _status;
 
     internal void UpdateOverlay(char? modeCode, ReceiverFilterOsdState? filters)
     {
+        if (_modeCode == modeCode && Equals(_filters, filters))
+            return;
         _modeCode = modeCode;
         _modeRangeHz = SpectrumFilterMapping.GetFrequencyRangeHz(modeCode);
         _filters = filters;
@@ -34,6 +63,8 @@ internal sealed class SpectrumControl : Control
     internal void UpdateSpectrum(float[] samples, int sampleRate)
     {
         _samples = samples;
+        _spectrumFill = null;
+        _spectrumLine = null;
         _sampleRate = sampleRate > 0 ? sampleRate : 48000;
         _hasAudio = samples.Length > 0;
         _spectrumOpacity = 1;
@@ -43,13 +74,18 @@ internal sealed class SpectrumControl : Control
 
     internal void SetAudioStatus(string status)
     {
+        if (string.Equals(_status, status, StringComparison.Ordinal))
+            return;
         _status = status;
         InvalidateVisual();
     }
 
     internal void SetSpectrumOpacity(double opacity)
     {
-        _spectrumOpacity = Math.Clamp(opacity, 0, 1);
+        var clamped = Math.Clamp(opacity, 0, 1);
+        if (_spectrumOpacity.Equals(clamped))
+            return;
+        _spectrumOpacity = clamped;
         InvalidateVisual();
     }
 
@@ -66,7 +102,7 @@ internal sealed class SpectrumControl : Control
         var width = Math.Max(1, right - left);
         var height = Math.Max(1, bottom - top);
 
-        context.DrawRectangle(new SolidColorBrush(Color.Parse("#FF10253A")), null,
+        context.DrawRectangle(BackgroundBrush, null,
             new Rect(0, 0, bounds.Width, bounds.Height));
 
         double? passbandLeft = null;
@@ -77,7 +113,7 @@ internal sealed class SpectrumControl : Control
             passbandRight = left + width * passband.RightHz / _modeRangeHz;
             if (passbandRight > passbandLeft)
             {
-                context.DrawRectangle(new SolidColorBrush(Color.FromArgb(38, 72, 220, 126)), null,
+                context.DrawRectangle(PassbandBrush, null,
                     new Rect(passbandLeft.Value, top, passbandRight.Value - passbandLeft.Value, height));
             }
         }
@@ -93,63 +129,53 @@ internal sealed class SpectrumControl : Control
             contourPeakY = top + height * 0.12;
             contourGeometry = CreateContourGeometry(
                 contourCenterX, width, top, bottom, _filters.ContourWidthCode);
-            var contourFill = new LinearGradientBrush
-            {
-                StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
-                EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
-                GradientStops = new GradientStops
-                {
-                    new GradientStop(Color.FromArgb(105, 162, 138, 232), 0),
-                    new GradientStop(Color.FromArgb(10, 162, 138, 232), 1)
-                }
-            };
-            context.DrawGeometry(contourFill, null, contourGeometry);
+            context.DrawGeometry(ContourFillBrush, null, contourGeometry);
         }
 
         StreamGeometry? spectrumLine = null;
         if (_hasAudio && _samples is not null && _spectrumOpacity > 0)
         {
-            var (fill, line) = CreateSpectrumGeometries(_samples, _sampleRate, _modeRangeHz,
-                left, width, bottom, height);
-            spectrumLine = line;
+            if (_spectrumFill is null || _spectrumSize != bounds.Size || _spectrumRangeHz != _modeRangeHz)
+            {
+                (_spectrumFill, _spectrumLine) = CreateSpectrumGeometries(_samples, _sampleRate, _modeRangeHz,
+                    left, width, bottom, height);
+                _spectrumSize = bounds.Size;
+                _spectrumRangeHz = _modeRangeHz;
+            }
+            spectrumLine = _spectrumLine;
             if (right > left && bottom > top)
             {
                 using (context.PushClip(new Rect(left, top, right - left, bottom - top)))
                 using (context.PushOpacity(_spectrumOpacity))
-                    context.DrawGeometry(SpectrumFillBrush, null, fill);
+                    context.DrawGeometry(SpectrumFillBrush, null, _spectrumFill);
             }
         }
 
-        var gridPen = new Pen(new SolidColorBrush(Color.FromArgb(32, 85, 106, 127)), 1);
         for (var i = 0; i <= 8; i++)
         {
             var x = left + width * i / 8;
-            context.DrawLine(gridPen, new Point(x, top), new Point(x, bottom));
+            context.DrawLine(GridPen, new Point(x, top), new Point(x, bottom));
         }
         for (var i = 0; i <= 3; i++)
         {
             var y = top + height * i / 3;
-            context.DrawLine(gridPen, new Point(left, y), new Point(right, y));
+            context.DrawLine(GridPen, new Point(left, y), new Point(right, y));
         }
 
         if (contourGeometry is not null)
         {
-            context.DrawGeometry(null,
-                new Pen(new SolidColorBrush(Color.Parse("#B09AEE")), 2),
-                contourGeometry);
-            var centerPen = new Pen(new SolidColorBrush(Color.Parse("#C3B0FF")), 1);
+            context.DrawGeometry(null, ContourPen, contourGeometry);
             for (var y = contourPeakY + 6; y < bottom; y += 7)
-                context.DrawLine(centerPen, new Point(contourCenterX, y),
+                context.DrawLine(ContourCenterPen, new Point(contourCenterX, y),
                     new Point(contourCenterX, Math.Min(y + 4, bottom)));
-            context.DrawEllipse(new SolidColorBrush(Color.Parse("#C3B0FF")), null,
+            context.DrawEllipse(ContourCenterBrush, null,
                 new Point(contourCenterX, contourPeakY), 3, 3);
         }
 
         if (passbandLeft is double leftEdge && passbandRight is double rightEdge)
         {
-            var passPen = new Pen(new SolidColorBrush(Color.FromArgb(220, 72, 220, 126)), 1);
-            context.DrawLine(passPen, new Point(leftEdge, top), new Point(leftEdge, bottom));
-            context.DrawLine(passPen, new Point(rightEdge, top), new Point(rightEdge, bottom));
+            context.DrawLine(PassbandPen, new Point(leftEdge, top), new Point(leftEdge, bottom));
+            context.DrawLine(PassbandPen, new Point(rightEdge, top), new Point(rightEdge, bottom));
         }
 
         if (_filters?.NotchEnabled == true && _filters.NotchHz is int notchHz)
@@ -157,7 +183,7 @@ internal sealed class SpectrumControl : Control
             var x = left + width * notchHz / _modeRangeHz;
             if (x >= left && x <= right)
             {
-                context.DrawRectangle(new SolidColorBrush(Color.FromArgb(120, 220, 70, 70)), null,
+                context.DrawRectangle(NotchBrush, null,
                     new Rect(x - 3, top, 6, height));
             }
         }
@@ -175,21 +201,29 @@ internal sealed class SpectrumControl : Control
             var statusText = new FormattedText(_status,
                 System.Globalization.CultureInfo.CurrentCulture,
                 FlowDirection.LeftToRight, Typeface.Default, 12,
-                new SolidColorBrush(Color.Parse("#A1B2C5")));
+                StatusBrush);
             context.DrawText(statusText,
                 new Point((bounds.Width - 220) / 2, (bounds.Height - 14) / 2));
         }
 
-        var textPen = Brushes.White;
+        var culture = CultureInfo.CurrentCulture;
+        if (_scaleLabels is null || _scaleRangeHz != _modeRangeHz || !Equals(_scaleCulture, culture))
+        {
+            _scaleLabels = new FormattedText[9];
+            for (var i = 0; i < _scaleLabels.Length; i++)
+            {
+                var khz = _modeRangeHz / 1000d * i / 8;
+                var suffix = i == 8 ? " kHz" : string.Empty;
+                _scaleLabels[i] = new FormattedText(khz.ToString("0.0", culture) + suffix,
+                    culture, FlowDirection.LeftToRight, Typeface.Default, 10, Brushes.White);
+            }
+            _scaleRangeHz = _modeRangeHz;
+            _scaleCulture = culture;
+        }
         for (var i = 0; i <= 8; i++)
         {
-            var khz = _modeRangeHz / 1000d * i / 8;
             var x = left + width * i / 8;
-            var suffix = i == 8 ? " kHz" : string.Empty;
-            var text = new FormattedText(khz.ToString("0.0") + suffix,
-                System.Globalization.CultureInfo.CurrentCulture,
-                FlowDirection.LeftToRight, Typeface.Default, 10, textPen);
-            context.DrawText(text, new Point(x - 8, bottom + 5));
+            context.DrawText(_scaleLabels[i], new Point(x - 8, bottom + 5));
         }
     }
 

@@ -155,6 +155,8 @@ internal sealed partial class EncoderOsdWindow : Window
 
     internal void SetAdjacentWindowBounds(PixelRect? bounds)
     {
+        if (_adjacentWindowBounds == bounds)
+            return;
         _adjacentWindowBounds = bounds;
         if (IsPointerMonitoringEnabled)
             UpdateDiagnosticPointer();
@@ -162,6 +164,8 @@ internal sealed partial class EncoderOsdWindow : Window
 
     internal void SetLeftAdjacentWindowBounds(PixelRect? bounds)
     {
+        if (_leftAdjacentWindowBounds == bounds)
+            return;
         _leftAdjacentWindowBounds = bounds;
         if (IsPointerMonitoringEnabled)
             UpdateDiagnosticPointer();
@@ -169,6 +173,8 @@ internal sealed partial class EncoderOsdWindow : Window
 
     internal void SetPanoramaInteractionBounds(PixelRect? bounds)
     {
+        if (_panoramaInteractionBounds == bounds)
+            return;
         _panoramaInteractionBounds = bounds;
         if (IsPointerMonitoringEnabled)
             UpdateDiagnosticPointer();
