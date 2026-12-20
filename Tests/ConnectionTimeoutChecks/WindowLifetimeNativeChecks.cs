@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -84,6 +85,44 @@ internal static class WindowLifetimeNativeChecks
                         Assert((bool)typeof(EncoderKeyboardStateTracker).GetField("_isRegistered",
                             BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!,
                             "Background keyboard input was not registered before the first window display.");
+                        Assert((bool)typeof(EncoderKeyboardStateTracker).GetField("_sessionNotificationsRegistered",
+                            BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!,
+                            "Windows session notifications were not registered while the main window was hidden.");
+                        var hookField = typeof(EncoderKeyboardStateTracker).GetField("_windowProcedureHook",
+                            BindingFlags.Static | BindingFlags.NonPublic)!;
+                        var keyboardHook = (Win32Properties.CustomWndProcHookCallback)hookField.GetValue(null)!;
+                        using (var traceOutput = new StringWriter())
+                        using (var traceListener = new TextWriterTraceListener(traceOutput))
+                        {
+                            Trace.Listeners.Add(traceListener);
+                            try
+                            {
+                                var handled = false;
+                                keyboardHook(handle, 0x02B1, new IntPtr(8), IntPtr.Zero, ref handled);
+                                Assert((bool)typeof(EncoderKeyboardStateTracker).GetField("_isRegistered",
+                                    BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!,
+                                    "Keyboard input was not restored after a simulated Windows session unlock.");
+                                Assert(ReferenceEquals(keyboardHook, hookField.GetValue(null)),
+                                    "The keyboard window hook was replaced during session recovery.");
+                                Trace.Flush();
+                                Assert(traceOutput.ToString().Contains("Attempting to restore background keyboard input after Windows session change 8."),
+                                    "The session recovery attempt was not logged.");
+
+                                keyboardHook(handle, 0x0218, new IntPtr(0x0012), IntPtr.Zero, ref handled);
+                                Assert((bool)typeof(EncoderKeyboardStateTracker).GetField("_isRegistered",
+                                    BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!,
+                                    "Keyboard input was not restored after a simulated power resume.");
+                                Assert(ReferenceEquals(keyboardHook, hookField.GetValue(null)),
+                                    "The keyboard window hook was replaced during power recovery.");
+                                Trace.Flush();
+                                Assert(traceOutput.ToString().Contains("Attempting to restore background keyboard input after Windows power resume 18."),
+                                    "The power recovery attempt was not logged.");
+                            }
+                            finally
+                            {
+                                Trace.Listeners.Remove(traceListener);
+                            }
+                        }
                         if (Array.Exists(desktop.Args!, arg => arg == "--never-show"))
                         {
                             window.RequestExitFromSystemTray();

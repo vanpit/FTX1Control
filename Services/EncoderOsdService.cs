@@ -8,6 +8,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Threading;
 using FTX1Control.ViewModels;
 using FTX1Control.Views;
@@ -123,6 +124,7 @@ internal sealed class EncoderOsdService : IDisposable
     private long _transmitStartTimestamp;
     private long _transmitDeadlineTimestamp;
     private bool _transmitFrameVisible;
+    private bool _centeringQueued;
     private EncoderOsdContent? _transmitSavedTuningContent;
     private bool _restoreTuningOsdAfterTransmit;
     private bool _cursorPausedIdleTimer;
@@ -397,6 +399,7 @@ internal sealed class EncoderOsdService : IDisposable
                 _window.PinRequested += OnTuningOsdPinRequested;
                 _window.SetPinned(_tuningOsdPinned);
                 _window.GeometryChanged += OnTuningOsdGeometryChanged;
+                _window.SizeChanged += (_, _) => QueueTuningGroupCentering();
                 _window.InteractionRegionChanged += OnTuningOsdInteractionRegionChanged;
                 Trace.TraceInformation("Encoder OSD window and spectrum component created.");
             }
@@ -649,6 +652,7 @@ internal sealed class EncoderOsdService : IDisposable
                 _window.PinRequested += OnTuningOsdPinRequested;
                 _window.SetPinned(_tuningOsdPinned);
                 _window.GeometryChanged += OnTuningOsdGeometryChanged;
+                _window.SizeChanged += (_, _) => QueueTuningGroupCentering();
                 _window.InteractionRegionChanged += OnTuningOsdInteractionRegionChanged;
             }
             _transmitFrameVisible = true;
@@ -2524,7 +2528,12 @@ internal sealed class EncoderOsdService : IDisposable
         UpdateSsbAcquisitionWindowContent();
         SyncSsbAcquisitionWindowGeometry();
         if (ShouldShowSsbAcquisitionWindow() && _ssbAcquisitionWindow is { } window)
+        {
+            var wasVisible = window.IsVisible;
             window.ShowPrepared();
+            if (!wasVisible)
+                QueueTuningGroupCentering();
+        }
     }
 
     private void EnsureSsbAcquisitionWindow()
@@ -2532,6 +2541,7 @@ internal sealed class EncoderOsdService : IDisposable
         if (_ssbAcquisitionWindow is null)
         {
             _ssbAcquisitionWindow = new SsbAcquisitionOsdWindow();
+            _ssbAcquisitionWindow.SizeChanged += (_, _) => QueueTuningGroupCentering();
             _ssbAcquisitionWindow.RecStopRequested += () =>
             {
                 if (_ssbAcquisition.Status == SsbAcquisitionStatus.Recording)
@@ -2585,16 +2595,16 @@ internal sealed class EncoderOsdService : IDisposable
     {
         if (_window is null || _ssbAcquisitionWindow is null)
             return;
-        var screen = _window.Screens.Primary;
+        var screen = GetTuningScreen();
         if (screen is null)
             return;
         var scale = screen.Scaling;
         const double widthDip = 108;
         var gap = EncoderOsdWindow.AdjacentOsdGap;
-        var bandWidth = _bandSelectionWindow?.IsVisible == true ? _bandSelectionWindow.Width + gap : 0;
-        var left = _window.Position.X - (int)Math.Ceiling((widthDip + gap + bandWidth) * scale);
-        var workingLeft = screen.WorkingArea.X;
-        left = Math.Max(workingLeft, left);
+        var gapPixels = (int)Math.Round(gap * scale);
+        var bandWidth = _bandSelectionWindow?.IsVisible == true
+            ? GetWindowPixelWidth(_bandSelectionWindow, scale) + gapPixels : 0;
+        var left = _window.Position.X - GetWindowPixelWidth(_ssbAcquisitionWindow, scale) - gapPixels - bandWidth;
         var height = _window.Height;
         var position = new PixelPoint(left, _window.Position.Y);
         _ssbAcquisitionWindow.SetWindowGeometry(position, widthDip, height);
@@ -2650,7 +2660,10 @@ internal sealed class EncoderOsdService : IDisposable
             _model.SsbDetectionOsdHamBandsOnly || _model.SsbDetectionOsdBandPlanFilterIndex != 0
                 || _model.SsbDetectionOsdLimitEnabled);
         SyncSsbDetectionsWindowGeometry();
+        var wasVisible = _ssbDetectionsWindow.IsVisible;
         _ssbDetectionsWindow.ShowPrepared();
+        if (!wasVisible)
+            QueueTuningGroupCentering();
     }
 
     private void EnsureSsbDetectionsWindow()
@@ -2658,6 +2671,7 @@ internal sealed class EncoderOsdService : IDisposable
         if (_ssbDetectionsWindow is not null)
             return;
         _ssbDetectionsWindow = new SsbDetectionsOsdWindow();
+        _ssbDetectionsWindow.SizeChanged += (_, _) => QueueTuningGroupCentering();
         var window = _ssbDetectionsWindow;
         window.DetectionSelected += OnSsbDetectionSelected;
         window.Closed += (_, _) =>
@@ -2681,11 +2695,11 @@ internal sealed class EncoderOsdService : IDisposable
         if (_window is null || _ssbDetectionsWindow is null
             || _window.AdjacentWindowWidth <= 0)
             return;
-        var screen = _window.Screens.Primary
+        var screen = GetTuningScreen()
             ?? throw new InvalidOperationException("No primary screen is available for the SSB detections OSD.");
         var scale = screen.Scaling;
-        var adjacentPosition = EncoderOsdWindow.CalculateAdjacentPosition(
-            _window.Position, _window.Width, scale, EncoderOsdWindow.AdjacentOsdGap);
+        var adjacentPosition = new PixelPoint(_window.Position.X + GetWindowPixelWidth(_window, scale)
+            + (int)Math.Round(EncoderOsdWindow.AdjacentOsdGap * scale), _window.Position.Y);
         _ssbDetectionsWindow.SetWindowGeometry(adjacentPosition,
             _window.AdjacentWindowWidth, _window.Height);
         var bounds = new PixelRect(adjacentPosition,
@@ -2706,17 +2720,64 @@ internal sealed class EncoderOsdService : IDisposable
             SyncSsbAcquisitionWindowGeometry();
     }
 
+    private static int GetWindowPixelWidth(Window window, double scale) =>
+        (int)Math.Round((window.ClientSize.Width > 0 ? window.ClientSize.Width : window.Width) * scale);
+
+    private Avalonia.Platform.Screen? GetTuningScreen()
+    {
+        if (_window is null)
+            return null;
+        var center = new PixelPoint(_window.Position.X + GetWindowPixelWidth(_window, _window.RenderScaling) / 2,
+            _window.Position.Y);
+        return _window.Screens.ScreenFromPoint(center) ?? _window.Screens.Primary;
+    }
+
+    private void QueueTuningGroupCentering()
+    {
+        if (_centeringQueued)
+            return;
+        _centeringQueued = true;
+        Dispatcher.UIThread.Post(CenterTuningGroup, DispatcherPriority.Render);
+    }
+
+    private void CenterTuningGroup()
+    {
+        _centeringQueued = false;
+        if (_disposed || _window?.IsVisible != true || _lastContent?.IsTuning != true || _transmitFrameVisible)
+            return;
+        var screen = GetTuningScreen();
+        if (screen is null)
+            return;
+        var scale = screen.Scaling;
+        var gap = (int)Math.Round(EncoderOsdWindow.AdjacentOsdGap * scale);
+        var left = _bandSelectionWindow?.IsVisible == true
+            ? GetWindowPixelWidth(_bandSelectionWindow, scale) + gap : 0;
+        if (_ssbAcquisitionWindow?.IsVisible == true)
+            left += GetWindowPixelWidth(_ssbAcquisitionWindow, scale) + gap;
+        var right = _ssbDetectionsWindow?.IsVisible == true
+            ? GetWindowPixelWidth(_ssbDetectionsWindow, scale) + gap : 0;
+        if (!_window.SetCompositionX(EncoderOsdWindow.CalculateCompositionX(
+                screen.Bounds, GetWindowPixelWidth(_window, scale), left, right)))
+            OnTuningOsdGeometryChanged();
+    }
+
     private void HideSsbAcquisitionWindow()
     {
         if (_ssbAcquisitionWindow?.IsVisible == true)
+        {
             _ssbAcquisitionWindow.Hide();
+            QueueTuningGroupCentering();
+        }
         _window?.SetLeftAdjacentWindowBounds(null);
     }
 
     private void HideSsbAdditionalWindows()
     {
         if (_bandSelectionWindow?.IsVisible == true)
+        {
             _bandSelectionWindow.Hide();
+            QueueTuningGroupCentering();
+        }
         HideHamBandPanorama();
         HideSsbAcquisitionWindow();
         HideSsbDetectionsWindow();
@@ -2729,15 +2790,19 @@ internal sealed class EncoderOsdService : IDisposable
             || _transmitFrameVisible || _model.IsTransmitting)
         {
             if (_bandSelectionWindow?.IsVisible == true)
+            {
                 _bandSelectionWindow.Hide();
+                QueueTuningGroupCentering();
+            }
             return;
         }
         if (_bandSelectionWindow is null)
         {
             _bandSelectionWindow = new BandSelectionOsdWindow();
+            _bandSelectionWindow.SizeChanged += (_, _) => QueueTuningGroupCentering();
             _bandSelectionWindow.BandSelected += OnBandSelected;
         }
-        var screen = _window.Screens.ScreenFromPoint(_window.Position) ?? _window.Screens.Primary;
+        var screen = GetTuningScreen();
         if (screen is null)
             return;
         var scale = screen.Scaling;
@@ -2745,12 +2810,15 @@ internal sealed class EncoderOsdService : IDisposable
         _bandSelectionWindow.Width = width;
         _bandSelectionWindow.Height = _window.Height;
         _bandSelectionWindow.Position = new PixelPoint(
-            Math.Max(screen.WorkingArea.X, _window.Position.X
-                - (int)Math.Ceiling((width + EncoderOsdWindow.AdjacentOsdGap) * scale)),
+            _window.Position.X - GetWindowPixelWidth(_bandSelectionWindow, scale)
+                - (int)Math.Round(EncoderOsdWindow.AdjacentOsdGap * scale),
             _window.Position.Y);
         _bandSelectionWindow.UpdateState(_model.ActiveSdrBand, _model.IsConnected && !_model.IsTransmitting);
         if (!_bandSelectionWindow.IsVisible)
+        {
             _bandSelectionWindow.Show();
+            QueueTuningGroupCentering();
+        }
     }
 
     private async void OnBandSelected(string band)
@@ -2825,7 +2893,10 @@ internal sealed class EncoderOsdService : IDisposable
     private void HideSsbDetectionsWindow()
     {
         if (_ssbDetectionsWindow?.IsVisible == true)
+        {
             _ssbDetectionsWindow.Hide();
+            QueueTuningGroupCentering();
+        }
         _window?.SetAdjacentWindowBounds(null);
         _window?.SetAdjacentWindowWidth(0);
     }

@@ -5438,6 +5438,88 @@ if (args.Contains("--ssb-tooltip-native-only"))
     return;
 }
 
+if (args.Contains("--osd-centering-only"))
+{
+    var method = typeof(MainViewModel).Assembly.GetType("FTX1Control.Views.EncoderOsdWindow")!
+        .GetMethod("CalculateCompositionX", PrivateStatic)!;
+    foreach (var screen in new[] { new PixelRect(0, 0, 1920, 1080), new PixelRect(-2560, 200, 2560, 1440),
+        new PixelRect(1920, -200, 3840, 2160) })
+    foreach (var scale in new[] { 1d, 1.25, 1.5, 2d })
+    foreach (var panels in new[] { (Left: 0d, Right: 0d), (Left: 86d, Right: 0d),
+        (Left: 202d, Right: 0d), (Left: 0d, Right: 213.7d), (Left: 202d, Right: 213.7d) })
+    {
+        var tuning = (int)Math.Round(819.2 * scale);
+        var left = (int)Math.Round(panels.Left * scale);
+        var right = (int)Math.Round(panels.Right * scale);
+        var x = (int)method.Invoke(null, new object[] { screen, tuning, left, right })!;
+        var groupCenter = x - left + (left + tuning + right) / 2d;
+        var screenCenter = screen.X + screen.Width / 2d;
+        Assert(Math.Abs(groupCenter - screenCenter) <= 0.5,
+            $"OSD composition is not centered: screen={screen}, scale={scale}, panels={panels}.");
+    }
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    var service = new EncoderOsdService(model);
+    try
+    {
+        model.IsConnected = true;
+        model.BandSelectionOsdVisible = true;
+        var type = typeof(EncoderOsdService);
+        type.GetMethod("Show", PrivateInstance)!.Invoke(service, new[]
+        {
+            CreateOsdContent(typeof(MainViewModel), "Tuning", "14.074 000", "MHz", 1,
+                isTuning: true, frequencyHz: 14_074_000, modeCode: '2', encoderAction: "Normal")
+        });
+        var tuning = (EncoderOsdWindow)type.GetField("_window", PrivateInstance)!.GetValue(service)!;
+        var band = (Window)type.GetField("_bandSelectionWindow", PrivateInstance)!.GetValue(service)!;
+        var originalY = tuning.Position.Y;
+        void Check(params Window[] sides)
+        {
+            tuning.UpdateLayout();
+            foreach (var side in sides)
+                side.UpdateLayout();
+            type.GetMethod("CenterTuningGroup", PrivateInstance)!.Invoke(service, null);
+            var screen = tuning.Screens.ScreenFromPoint(tuning.Position)!;
+            var windows = sides.Append(tuning).ToArray();
+            var left = windows.Min(window => window.Position.X);
+            var right = windows.Max(window => window.Position.X
+                + (int)Math.Round(window.ClientSize.Width * screen.Scaling));
+            Assert(Math.Abs((left + right) / 2d - (screen.Bounds.X + screen.Bounds.Width / 2d)) <= 0.5,
+                $"The displayed OSD windows are not centered: screen={screen.Bounds}, scale={screen.Scaling}, "
+                + $"queued={type.GetField("_centeringQueued", PrivateInstance)!.GetValue(service)}, "
+                + string.Join("; ", windows.Select(window => $"{window.GetType().Name}: {window.Position}, {window.ClientSize}, visible={window.IsVisible}")));
+            Assert(tuning.Position.Y == originalY, "Centering changed the tuning OSD's vertical position.");
+        }
+        Check(band);
+        var detections = new SsbDetectionsOsdWindow();
+        type.GetField("_ssbDetectionsWindow", PrivateInstance)!.SetValue(service, detections);
+        tuning.SetAdjacentWindowWidth(205.7);
+        type.GetMethod("SyncSsbDetectionsWindowGeometry", PrivateInstance)!.Invoke(service, null);
+        detections.ShowPrepared();
+        type.GetMethod("QueueTuningGroupCentering", PrivateInstance)!.Invoke(service, null);
+        Check(band, detections);
+        var acquisition = new SsbAcquisitionOsdWindow();
+        type.GetField("_ssbAcquisitionWindow", PrivateInstance)!.SetValue(service, acquisition);
+        type.GetMethod("SyncSsbAcquisitionWindowGeometry", PrivateInstance)!.Invoke(service, null);
+        acquisition.ShowPrepared();
+        type.GetMethod("QueueTuningGroupCentering", PrivateInstance)!.Invoke(service, null);
+        Check(acquisition, band, detections);
+        type.GetMethod("HideSsbDetectionsWindow", PrivateInstance)!.Invoke(service, null);
+        Check(acquisition, band);
+        type.GetMethod("HideSsbAcquisitionWindow", PrivateInstance)!.Invoke(service, null);
+        model.BandSelectionOsdVisible = false;
+        type.GetMethod("SyncBandSelectionWindow", PrivateInstance)!.Invoke(service, null);
+        Check();
+    }
+    finally
+    {
+        service.Dispose();
+        model.Dispose();
+    }
+    Console.WriteLine("OSD centering: monitor coordinates, DPI and dynamic panel widths passed.");
+    return;
+}
+
 if (args.Contains("--ssb-detections-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseSkia()
@@ -12854,12 +12936,17 @@ if (args.Contains("--encoder-keyboard-native-only"))
     var detach = tracker.GetMethod("Detach", BindingFlags.Static | BindingFlags.NonPublic)!;
     var updateKeyState = tracker.GetMethod("UpdateKeyState", BindingFlags.Static | BindingFlags.NonPublic)!;
     var resynchronize = tracker.GetMethod("Resynchronize", BindingFlags.Static | BindingFlags.NonPublic)!;
+    var restoreKeyboardInput = tracker.GetMethod("RestoreKeyboardInput", BindingFlags.Static | BindingFlags.NonPublic)!;
     var isRegistered = tracker.GetField("_isRegistered", BindingFlags.Static | BindingFlags.NonPublic)!;
     var isGlobalKeyPressed = typeof(MainViewModel).GetMethod("IsGlobalKeyPressed", BindingFlags.Static | BindingFlags.NonPublic)!;
     try
     {
         attach.Invoke(null, new object[] { window });
         Assert((bool)isRegistered.GetValue(null)!, "Background keyboard input registration failed.");
+        restoreKeyboardInput.Invoke(null, new object[] { "native keyboard regression test" });
+        restoreKeyboardInput.Invoke(null, new object[] { "native keyboard duplicate event test" });
+        Assert((bool)isRegistered.GetValue(null)!,
+            "Keyboard input was not restored after a session or power recovery event.");
         var escapeEvent = tracker.GetEvent("EscapePressed", BindingFlags.Static | BindingFlags.NonPublic)!;
         var escapeCount = 0;
         Action escapeHandler = () => escapeCount++;

@@ -16,6 +16,19 @@ internal static class EncoderKeyboardStateTracker
     private const uint RawInputSink = 0x00000100;
     private const uint RawInputRemove = 0x00000001;
     private const uint RawKeyboardType = 1;
+    private const uint WmPowerBroadcast = 0x0218;
+    private const uint WmWtsSessionChange = 0x02B1;
+    private const uint PowerResumeCritical = 0x0006;
+    private const uint PowerResumeSuspend = 0x0007;
+    private const uint PowerResumeAutomatic = 0x0012;
+    private const ulong WtsConsoleConnect = 1;
+    private const ulong WtsConsoleDisconnect = 2;
+    private const ulong WtsRemoteConnect = 3;
+    private const ulong WtsRemoteDisconnect = 4;
+    private const ulong WtsSessionLogon = 5;
+    private const ulong WtsSessionLogoff = 6;
+    private const ulong WtsSessionLock = 7;
+    private const ulong WtsSessionUnlock = 8;
     private const uint MapVirtualKeyScanCodeToVirtualKeyEx = 3;
     private const uint KeyDown = 0x0100;
     private const uint KeyUp = 0x0101;
@@ -34,6 +47,7 @@ internal static class EncoderKeyboardStateTracker
     private const int VirtualKeyRightAlt = 0xA5;
     private const int VirtualKeyLeftWindows = 0x5B;
     private const int VirtualKeyRightWindows = 0x5C;
+    private const uint WtsNotifyForThisSession = 0;
 
     private static readonly object Gate = new();
     private static readonly bool[] KeyDownStates = new bool[256];
@@ -64,8 +78,11 @@ internal static class EncoderKeyboardStateTracker
     private static bool _shortcutGestureCancelled;
     private static bool _suppressNextShortcutPress;
     private static TopLevel? _topLevel;
+    private static IntPtr _targetWindowHandle;
     private static Win32Properties.CustomWndProcHookCallback? _windowProcedureHook;
     private static bool _isRegistered;
+    private static bool _sessionNotificationsRegistered;
+    private static long _lastKeyboardRestoreTimestamp;
 
     // Keep legacy modifier bits intact; the next byte stores an optional Windows virtual key.
     internal static int ShortcutKey(EncoderModifiers shortcut) => ((int)shortcut >> 8) & 0xFF;
@@ -432,6 +449,12 @@ internal static class EncoderKeyboardStateTracker
         var ended = false;
         lock (Gate)
         {
+            if (_topLevel is not null)
+            {
+                RegisterSessionNotificationsLocked();
+                if (!_isRegistered)
+                    TryRegisterRawInputLocked("window activation");
+            }
             if (_isRegistered)
             {
                 ReadInitialState();
@@ -460,34 +483,22 @@ internal static class EncoderKeyboardStateTracker
         lock (Gate)
         {
             if (ReferenceEquals(_topLevel, topLevel))
+            {
+                RegisterSessionNotificationsLocked();
+                if (!_isRegistered)
+                    TryRegisterRawInputLocked("window attachment retry");
                 return;
+            }
 
             DetachLocked();
             ReadInitialState();
 
             _windowProcedureHook = OnWindowMessage;
             Win32Properties.AddWndProcHookCallback(topLevel, _windowProcedureHook);
-
-            var device = new RawInputDevice
-            {
-                UsagePage = 0x01,
-                Usage = 0x06,
-                Flags = RawInputSink,
-                Target = platformHandle.Handle
-            };
-            Marshal.SetLastPInvokeError(0);
-            if (!RegisterRawInputDevices(new[] { device }, 1, (uint)Marshal.SizeOf<RawInputDevice>()))
-            {
-                var exception = new Win32Exception(Marshal.GetLastPInvokeError());
-                Win32Properties.RemoveWndProcHookCallback(topLevel, _windowProcedureHook);
-                _windowProcedureHook = null;
-                Array.Clear(KeyDownStates);
-                Trace.TraceError($"Unable to register background keyboard input: {exception}");
-                return;
-            }
-
             _topLevel = topLevel;
-            _isRegistered = true;
+            _targetWindowHandle = platformHandle.Handle;
+            RegisterSessionNotificationsLocked();
+            TryRegisterRawInputLocked("window attachment");
         }
     }
 
@@ -510,26 +521,35 @@ internal static class EncoderKeyboardStateTracker
     {
         if (_topLevel is not null)
         {
-            var device = new RawInputDevice
+            if (_isRegistered)
             {
-                UsagePage = 0x01,
-                Usage = 0x06,
-                Flags = RawInputRemove,
-                Target = IntPtr.Zero
-            };
-            Marshal.SetLastPInvokeError(0);
-            if (!RegisterRawInputDevices(new[] { device }, 1, (uint)Marshal.SizeOf<RawInputDevice>()))
-            {
-                Trace.TraceError($"Unable to unregister background keyboard input: {new Win32Exception(Marshal.GetLastPInvokeError())}");
+                var device = new RawInputDevice
+                {
+                    UsagePage = 0x01,
+                    Usage = 0x06,
+                    Flags = RawInputRemove,
+                    Target = IntPtr.Zero
+                };
+                Marshal.SetLastPInvokeError(0);
+                if (!RegisterRawInputDevices(new[] { device }, 1, (uint)Marshal.SizeOf<RawInputDevice>()))
+                    Trace.TraceError($"Unable to unregister background keyboard input: {new Win32Exception(Marshal.GetLastPInvokeError())}");
             }
 
+            if (_sessionNotificationsRegistered)
+            {
+                Marshal.SetLastPInvokeError(0);
+                if (!WTSUnRegisterSessionNotification(_targetWindowHandle))
+                    Trace.TraceError($"Unable to unregister Windows session notifications: {new Win32Exception(Marshal.GetLastPInvokeError())}");
+            }
             if (_windowProcedureHook is not null)
                 Win32Properties.RemoveWndProcHookCallback(_topLevel, _windowProcedureHook);
         }
 
         _topLevel = null;
+        _targetWindowHandle = IntPtr.Zero;
         _windowProcedureHook = null;
         _isRegistered = false;
+        _sessionNotificationsRegistered = false;
         _shortcutGestureActive = false;
         _shortcutGestureCancelled = false;
         _pinGestureActive = _pinGestureCancelled = false;
@@ -554,8 +574,143 @@ internal static class EncoderKeyboardStateTracker
                 Trace.TraceError($"Unable to process background keyboard input: {exception}");
             }
         }
+        else if (message == WmWtsSessionChange)
+        {
+            var sessionEvent = unchecked((ulong)(long)wParam);
+            if (sessionEvent is WtsConsoleConnect or WtsConsoleDisconnect
+                or WtsRemoteConnect or WtsRemoteDisconnect
+                or WtsSessionLogon or WtsSessionLogoff
+                or WtsSessionLock or WtsSessionUnlock)
+                RestoreKeyboardInput($"Windows session change {sessionEvent}");
+        }
+        else if (message == WmPowerBroadcast
+            && (wParam.ToInt64() == PowerResumeAutomatic
+                || wParam.ToInt64() == PowerResumeCritical
+                || wParam.ToInt64() == PowerResumeSuspend))
+        {
+            RestoreKeyboardInput($"Windows power resume {wParam.ToInt64()}");
+        }
 
         return IntPtr.Zero;
+    }
+
+    private static void RegisterSessionNotificationsLocked()
+    {
+        if (_sessionNotificationsRegistered || _targetWindowHandle == IntPtr.Zero)
+            return;
+
+        Marshal.SetLastPInvokeError(0);
+        if (!WTSRegisterSessionNotification(_targetWindowHandle, WtsNotifyForThisSession))
+        {
+            Trace.TraceError($"Unable to register Windows session notifications: {new Win32Exception(Marshal.GetLastPInvokeError())}");
+            return;
+        }
+
+        _sessionNotificationsRegistered = true;
+        Trace.TraceInformation("Registered Windows session notifications for background keyboard input.");
+    }
+
+    private static bool TryRegisterRawInputLocked(string reason)
+    {
+        if (_topLevel is null || _targetWindowHandle == IntPtr.Zero)
+            return false;
+
+        Trace.TraceInformation($"Attempting to restore background keyboard input after {reason}.");
+        var device = new RawInputDevice
+        {
+            UsagePage = 0x01,
+            Usage = 0x06,
+            Flags = RawInputSink,
+            Target = _targetWindowHandle
+        };
+        Marshal.SetLastPInvokeError(0);
+        if (!RegisterRawInputDevices(new[] { device }, 1, (uint)Marshal.SizeOf<RawInputDevice>()))
+        {
+            Trace.TraceError($"Unable to register background keyboard input after {reason}: {new Win32Exception(Marshal.GetLastPInvokeError())}");
+            return false;
+        }
+
+        _isRegistered = true;
+        Trace.TraceInformation($"Successfully registered background keyboard input after {reason}.");
+        return true;
+    }
+
+    private static bool TryRestoreRawInputLocked(string reason)
+    {
+        if (_topLevel is null || _targetWindowHandle == IntPtr.Zero)
+            return false;
+
+        if (_isRegistered)
+        {
+            var removeDevice = new RawInputDevice
+            {
+                UsagePage = 0x01,
+                Usage = 0x06,
+                Flags = RawInputRemove,
+                Target = IntPtr.Zero
+            };
+            Marshal.SetLastPInvokeError(0);
+            if (!RegisterRawInputDevices(new[] { removeDevice }, 1, (uint)Marshal.SizeOf<RawInputDevice>()))
+            {
+                Trace.TraceWarning($"Unable to clear stale background keyboard input after {reason}: " +
+                                   $"{new Win32Exception(Marshal.GetLastPInvokeError())}");
+            }
+            _isRegistered = false;
+        }
+
+        return TryRegisterRawInputLocked(reason);
+    }
+
+    private static void RefreshSessionNotificationsLocked(string reason)
+    {
+        if (_targetWindowHandle == IntPtr.Zero)
+            return;
+
+        if (_sessionNotificationsRegistered)
+        {
+            Marshal.SetLastPInvokeError(0);
+            if (!WTSUnRegisterSessionNotification(_targetWindowHandle))
+            {
+                Trace.TraceWarning($"Unable to refresh Windows session notifications after {reason}: " +
+                                   $"{new Win32Exception(Marshal.GetLastPInvokeError())}");
+            }
+            _sessionNotificationsRegistered = false;
+        }
+
+        RegisterSessionNotificationsLocked();
+    }
+
+    private static void RestoreKeyboardInput(string reason)
+    {
+        var ended = false;
+        lock (Gate)
+        {
+            if (_topLevel is null)
+                return;
+
+            var timestamp = Environment.TickCount64;
+            if (timestamp - _lastKeyboardRestoreTimestamp < 750)
+                return;
+            _lastKeyboardRestoreTimestamp = timestamp;
+
+            Trace.TraceInformation($"Restoring background keyboard input after {reason}.");
+            ended = _shortcutGestureActive && !_shortcutGestureCancelled;
+            _shortcutGestureActive = _shortcutGestureCancelled = false;
+            _suppressNextShortcutPress = false;
+            _pinGestureActive = _pinGestureCancelled = false;
+            _cancelFramesGestureActive = _cancelFramesGestureCancelled = false;
+            _sendCallsignGestureActive = _sendCallsignGestureCancelled = false;
+            _altGrSyntheticControl = false;
+            PendingRawKeys.Clear();
+            _rawKeyTimer?.Stop();
+
+            RefreshSessionNotificationsLocked(reason);
+            TryRestoreRawInputLocked(reason);
+            ReadInitialState();
+        }
+
+        if (ended)
+            TuningOsdShortcutHoldChanged?.Invoke(false);
     }
 
     private static void ProcessRawKeyboardInput(IntPtr rawInputHandle)
@@ -689,6 +844,14 @@ internal static class EncoderKeyboardStateTracker
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool RegisterRawInputDevices(RawInputDevice[] devices, uint deviceCount, uint structureSize);
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSRegisterSessionNotification(IntPtr windowHandle, uint flags);
+
+    [DllImport("wtsapi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool WTSUnRegisterSessionNotification(IntPtr windowHandle);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint GetRawInputData(IntPtr rawInput, uint command, IntPtr data, ref uint size, uint headerSize);

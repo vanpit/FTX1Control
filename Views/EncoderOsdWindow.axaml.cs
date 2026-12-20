@@ -841,6 +841,8 @@ internal sealed partial class EncoderOsdWindow : Window
                 _positionAnchor.Width, Width, Height, AdjacentOsdGap)
             : CalculateTuningGroupPosition(screen.WorkingArea, screen.Scaling,
                 Width, Height, _adjacentWindowWidth, AdjacentOsdGap);
+        if (IsVisible && TuningContent.IsVisible && _positionAnchor is null)
+            position = new PixelPoint(Position.X, position.Y);
         if (Position == position)
             return;
         Position = position;
@@ -854,6 +856,15 @@ internal sealed partial class EncoderOsdWindow : Window
         _positionAnchor = anchor;
         if (IsVisible)
             PositionOnPrimaryScreen();
+    }
+
+    internal bool SetCompositionX(int x)
+    {
+        if (Position.X == x)
+            return false;
+        Position = new PixelPoint(x, Position.Y);
+        GeometryChanged?.Invoke();
+        return true;
     }
 
     internal static PixelPoint CalculateAbovePosition(PixelRect workingArea, double scale,
@@ -870,6 +881,10 @@ internal sealed partial class EncoderOsdWindow : Window
     internal static PixelPoint CalculatePosition(PixelRect workingArea, double scale, double width, double height) =>
         new(workingArea.X + (int)Math.Round((workingArea.Width - width * scale) / 2),
             workingArea.Bottom - (int)Math.Round((height + 12) * scale));
+
+    internal static int CalculateCompositionX(PixelRect screenBounds, int tuningWidth, int leftWidth, int rightWidth) =>
+        screenBounds.X + (int)Math.Round((screenBounds.Width - (double)leftWidth - tuningWidth - rightWidth) / 2)
+        + leftWidth;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct NativePoint
