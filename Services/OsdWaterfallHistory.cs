@@ -20,6 +20,7 @@ internal sealed class OsdWaterfallHistory
 {
     private const int MaximumLines = 512;
     private static long _nextLineIdentity;
+    internal static long NextLineIdentity() => System.Threading.Interlocked.Increment(ref _nextLineIdentity);
     private readonly object _gate = new();
     private readonly Queue<OsdWaterfallLine> _lines = new();
     private readonly List<PanoramaSpectrumFrame> _pending = [];
@@ -184,7 +185,7 @@ internal sealed class OsdWaterfallHistory
 
     private void StartPendingLine(long timestamp)
     {
-        _pendingIdentity = System.Threading.Interlocked.Increment(ref _nextLineIdentity);
+        _pendingIdentity = NextLineIdentity();
         _pendingTimestamp = timestamp;
     }
 

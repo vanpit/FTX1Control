@@ -170,11 +170,245 @@ if (args.Contains("--log4om-shortcut-only"))
     return;
 }
 
+if (args.Contains("--sdrconnect-waterfall-clock-only"))
+{
+    SdrConnectWaterfallTimelineChecks.Run();
+    return;
+}
+
+if (args.Contains("--sdrconnect-waterfall-ui-only"))
+{
+    Assert(OperatingSystem.IsWindows(), "The SDRconnect waterfall UI check requires Windows.");
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    var model = CreateIsolatedModel();
+    model.IsConnected = true;
+    model.EncoderOsdEnabled = true;
+    model.HamBandPanoramaEnabled = true;
+    model.TuningOsdDurationSeconds = 60;
+    model.TransmitVfo = 0;
+    typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!.SetValue(model, 14_074_000);
+    typeof(MainViewModel).GetProperty("_isSplit", PrivateInstance)!.SetValue(model, false);
+    var radioState = typeof(MainViewModel).GetField("_radioTuningState", PrivateInstance)!.GetValue(model)!;
+    var confirmation = new object();
+    radioState.GetType().GetMethod("BeginRadioConfirmations", PrivateInstance)!.Invoke(radioState,
+        new object?[] { confirmation, false, 0, 14_074_000, 7_100_000, '2', '2' });
+    radioState.GetType().GetMethod("ConfirmSplitForConnection", PrivateInstance)!
+        .Invoke(radioState, new object[] { confirmation, false });
+    using var service = new EncoderOsdService(model);
+    typeof(MainViewModel).GetField("_sdrConnectEnabled", PrivateInstance)!.SetValue(model, true);
+    var sdr = (SdrSpectrumService)typeof(EncoderOsdService).GetField("_sdr", PrivateInstance)!.GetValue(service)!;
+    sdr.Configure(new SdrSpectrumSettings { ActiveSource = SdrDataSource.SdrConnect });
+    var show = typeof(EncoderOsdService).GetMethod("Show", PrivateInstance)!;
+    object Content(long sequence) => CreateOsdContent(typeof(MainViewModel), "Tuning", "14.074 000", "MHz", sequence,
+        isTuning: true, frequencyHz: 14_074_000, modeCode: '2');
+    void Pump(int milliseconds)
+    {
+        using var cancellation = new CancellationTokenSource(milliseconds);
+        Dispatcher.UIThread.MainLoop(cancellation.Token);
+        Dispatcher.UIThread.RunJobs();
+    }
+    var beforePanorama = new OsdWaterfallHistory(20);
+    var beforeTuning = new OsdWaterfallHistory(40);
+    var intensity = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+    var oldPanoramaTimes = new List<double>();
+    var oldTuningTimes = new List<double>();
+    var newPanoramaTimes = new List<double>();
+    var newTuningTimes = new List<double>();
+    var directPanorama = new ConcurrentQueue<(long Timestamp, int Lines)>();
+    var directTuning = new ConcurrentQueue<(long Timestamp, int Lines)>();
+    var observerTimes = new List<double>();
+    var previousPanoramaId = 0L;
+    var previousTuningId = 0L;
+    var previousPanoramaCount = 0;
+    var previousTuningCount = 0;
+    var firstPanoramaCount = 0;
+    var firstTuningCount = 0;
+    var multiLine = 0;
+    var measureStart = Stopwatch.GetTimestamp();
+    double Milliseconds(long time) => (time - measureStart) * 1000d / Stopwatch.Frequency;
+    uint sequence = 0;
+    async Task Produce(CancellationToken cancellation)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(20));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellation).ConfigureAwait(false))
+            {
+                var frame = new FtxSpectrumFrame(1, 0, ++sequence, 1, 0,
+                    14_074_000, 48_000, 256, Enumerable.Repeat((byte)80, 256).ToArray(), true);
+                var now = Stopwatch.GetTimestamp();
+                beforePanorama.AddNormalized(frame, now, intensity);
+                beforeTuning.AddNormalized(frame, now, intensity);
+                var panoramaId = beforePanorama.GetSnapshot()[^1].Identity;
+                var tuningId = beforeTuning.GetSnapshot()[^1].Identity;
+                if (panoramaId != previousPanoramaId) oldPanoramaTimes.Add(Milliseconds(now));
+                if (tuningId != previousTuningId) oldTuningTimes.Add(Milliseconds(now));
+                previousPanoramaId = panoramaId;
+                previousTuningId = tuningId;
+                sdr.AcceptFrame(frame, SdrDataSource.SdrConnect);
+            }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+    }
+    var tuning = (SdrConnectWaterfallTimeline)typeof(EncoderOsdService)
+        .GetField("_sdrConnectTuningWaterfall", PrivateInstance)!.GetValue(service)!;
+    var panorama = (SdrConnectWaterfallTimeline)typeof(EncoderOsdService)
+        .GetField("_sdrConnectPanoramaWaterfall", PrivateInstance)!.GetValue(service)!;
+    panorama.LineAdvanced = (timestamp, lines) =>
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+            directPanorama.Enqueue((timestamp, lines));
+    };
+    tuning.LineAdvanced = (timestamp, lines) =>
+    {
+        if (Dispatcher.UIThread.CheckAccess())
+            directTuning.Enqueue((timestamp, lines));
+    };
+    var observer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(4) };
+    observer.Tick += (_, _) =>
+    {
+        var now = Milliseconds(Stopwatch.GetTimestamp());
+        observerTimes.Add(now);
+        var panoramaCount = panorama.GetSnapshot().Count;
+        var tuningCount = tuning.GetSnapshot().Count;
+        if (panoramaCount > previousPanoramaCount)
+        {
+            if (panoramaCount - previousPanoramaCount > 1) multiLine++;
+            if (newPanoramaTimes.Count == 0) firstPanoramaCount = panoramaCount;
+            newPanoramaTimes.Add(now);
+            previousPanoramaCount = panoramaCount;
+        }
+        if (tuningCount > previousTuningCount)
+        {
+            if (tuningCount - previousTuningCount > 1) multiLine++;
+            if (newTuningTimes.Count == 0) firstTuningCount = tuningCount;
+            newTuningTimes.Add(now);
+            previousTuningCount = tuningCount;
+        }
+    };
+    CancellationTokenSource? producerCancellation = null;
+    Task? producer = null;
+    void StartProducer()
+    {
+        producerCancellation = new CancellationTokenSource();
+        producer = Task.Run(() => Produce(producerCancellation.Token));
+    }
+    void StopProducer()
+    {
+        if (producerCancellation is null)
+            return;
+        producerCancellation.Cancel();
+        producer!.GetAwaiter().GetResult();
+        producerCancellation.Dispose();
+        producerCancellation = null;
+    }
+    try
+    {
+        show.Invoke(service, new[] { Content(1) });
+        Assert(typeof(EncoderOsdService).GetField("_window", PrivateInstance)!.GetValue(service) is not null,
+            $"OSD was not created: enabled={model.EncoderOsdEnabled}, "
+            + $"sequence={typeof(EncoderOsdService).GetField("_lastSequence", PrivateInstance)!.GetValue(service)}, "
+            + $"transmitting={model.IsTransmitting}.");
+        StartProducer();
+        observer.Start();
+        Pump(1500);
+        StopProducer();
+        observer.Stop();
+        Console.WriteLine("Native UI with synthetic 20 ms background FFT timer; history movement observed by 4 ms UI timer (not pixel presentation):");
+        SdrConnectWaterfallTimelineChecks.Print("panorama before", oldPanoramaTimes);
+        SdrConnectWaterfallTimelineChecks.Print("panorama after", newPanoramaTimes);
+        SdrConnectWaterfallTimelineChecks.Print("tuning before", oldTuningTimes);
+        SdrConnectWaterfallTimelineChecks.Print("tuning after", newTuningTimes);
+        SdrConnectWaterfallTimelineChecks.Print("history observer", observerTimes);
+        Console.WriteLine($"  observed multi-line changes={multiLine}");
+        Console.WriteLine($"  observed row rates: panorama={(previousPanoramaCount - firstPanoramaCount) * 1000d / (newPanoramaTimes[^1] - newPanoramaTimes[0]):F3}/s, "
+            + $"tuning={(previousTuningCount - firstTuningCount) * 1000d / (newTuningTimes[^1] - newTuningTimes[0]):F3}/s");
+        var directPanoramaEvents = directPanorama.ToArray();
+        var directTuningEvents = directTuning.ToArray();
+        Console.WriteLine("Exact UI history changes (test-only instrumentation; not physical pixel presentation):");
+        SdrConnectWaterfallTimelineChecks.Print("panorama", directPanoramaEvents.Select(item => Milliseconds(item.Timestamp)).ToList());
+        SdrConnectWaterfallTimelineChecks.Print("tuning", directTuningEvents.Select(item => Milliseconds(item.Timestamp)).ToList());
+        Console.WriteLine($"  multi-line changes: panorama={directPanoramaEvents.Count(item => item.Lines > 1)}, tuning={directTuningEvents.Count(item => item.Lines > 1)}");
+        var tuningBefore = tuning.GetSnapshot().Count;
+        var panoramaBefore = panorama.GetSnapshot().Count;
+        Assert(tuningBefore > 0 && panoramaBefore > 0, "OSD did not accumulate both waterfalls.");
+        Pump(100);
+        Assert(tuning.GetSnapshot().Count > tuningBefore && panorama.GetSnapshot().Count > panoramaBefore,
+            $"The waterfall animation did not advance independently of FFT arrival: tuning={tuningBefore}->{tuning.GetSnapshot().Count}, "
+            + $"panorama={panoramaBefore}->{panorama.GetSnapshot().Count}, "
+            + $"consumers={typeof(EncoderOsdService).GetField("_waterfallVisibleConsumers", PrivateInstance)!.GetValue(service)}, "
+            + $"rfVisible={typeof(EncoderOsdService).GetField("_rfSpectrumVisible", PrivateInstance)!.GetValue(service)}, "
+            + $"rfReason={typeof(EncoderOsdService).GetField("_rfLastHideReason", PrivateInstance)!.GetValue(service)}, "
+            + $"receive={model.GetReceiveFrequencyHz()}, "
+            + $"window={((Window?)typeof(EncoderOsdService).GetField("_window", PrivateInstance)!.GetValue(service))?.IsVisible}, "
+            + $"panoramaWindow={((Window?)typeof(EncoderOsdService).GetField("_panoramaWindow", PrivateInstance)!.GetValue(service))?.IsVisible}.");
+        typeof(EncoderOsdService).GetMethod("HideWindow", PrivateInstance)!.Invoke(service, null);
+        Assert((int)typeof(EncoderOsdService).GetField("_waterfallVisibleConsumers", PrivateInstance)!.GetValue(service)! == 0,
+            "Waterfall scheduling remained active after hiding the OSD.");
+        var hiddenMoves = directPanorama.Count + directTuning.Count;
+        StartProducer();
+        Pump(150);
+        StopProducer();
+        Assert(directPanorama.Count + directTuning.Count == hiddenMoves,
+            "Hidden waterfalls continued to schedule UI updates.");
+        show.Invoke(service, new[] { Content(2) });
+        StartProducer();
+        Pump(400);
+        StopProducer();
+        observer.Stop();
+        Assert((int)typeof(EncoderOsdService).GetField("_waterfallVisibleConsumers", PrivateInstance)!.GetValue(service)! != 0,
+            "Waterfall scheduling did not resume after showing the OSD.");
+        var scheduler = typeof(EncoderOsdService).GetField("_waterfallScheduler", PrivateInstance)!.GetValue(service)!;
+        var schedulerThread = (Thread)scheduler.GetType().GetField("_thread", PrivateInstance)!.GetValue(scheduler)!;
+        service.Dispose();
+        WaterfallRenderingChecks.Wait(() => !schedulerThread.IsAlive, pump: false);
+        var due = 1;
+        var dispatched = 0;
+        Thread checkThread;
+        using (var schedulerCheck = new SdrConnectWaterfallScheduler(
+            () => Volatile.Read(ref due) == 1 ? Stopwatch.GetTimestamp() - 1 : 0,
+            () => { Interlocked.Increment(ref dispatched); Volatile.Write(ref due, 0); }))
+        {
+            checkThread = (Thread)schedulerCheck.GetType().GetField("_thread", PrivateInstance)!.GetValue(schedulerCheck)!;
+            schedulerCheck.Notify();
+            var posted = schedulerCheck.GetType().GetField("_posted", PrivateInstance)!;
+            WaterfallRenderingChecks.Wait(() => (int)posted.GetValue(schedulerCheck)! == 1, pump: false);
+            using var pause = new ManualResetEventSlim();
+            pause.Wait(100);
+            Dispatcher.UIThread.RunJobs();
+            Assert(dispatched == 1, "The scheduler queued multiple stale callbacks while UI was blocked.");
+        }
+        WaterfallRenderingChecks.Wait(() => !checkThread.IsAlive, pump: false);
+        Console.WriteLine("Native SDRconnect waterfall animation, FFT independence and visibility lifecycle passed.");
+    }
+    finally
+    {
+        StopProducer();
+        service.Dispose();
+        model.Dispose();
+    }
+    return;
+}
+
 if (args.Contains("--waterfall-rendering-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseSkia()
         .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
     WaterfallRenderingChecks.Run();
+    return;
+}
+
+if (args.Contains("--osd-presentation-only") || args.Contains("--osd-presentation-clock-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseSkia()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+    OsdPresentationChecks.Run();
+    return;
+}
+
+if (args.Contains("--osd-freeze-env-only"))
+{
+    OsdPresentationChecks.CheckEnvironment();
     return;
 }
 
@@ -7635,7 +7869,8 @@ if (args.Contains("--sdr-passband-only"))
             foreach (var frequency in new[] { 14_198_000L, 14_200_000L })
                 markerList.Add(Activator.CreateInstance(ssbType,
                     new object[] { frequency, Enum.Parse(modeType, "Usb"), 0.8d, 12d, 2200d, DateTime.UtcNow, DateTime.UtcNow })!);
-            controlType.GetMethod("SetSsbDetections", PrivateInstance)!.Invoke(control, new object[] { markerList });
+            controlType.GetMethod("SetSsbDetections", PrivateInstance)!
+                .Invoke(control, new object[] { markerList, 0d, true });
             var withMarkers = Capture();
             var markerX = (int)((8 + (logicalWidth - 16) * 0.3) * scale);
             var changedRows = 0;
@@ -7773,7 +8008,11 @@ if (args.Contains("--sdr-timing-only"))
             "Diagnostic snapshot did not preserve the frame, viewport, or stage ordering.");
         var log = File.ReadAllText(Path.Combine(directory, "timing.log"));
         Assert(log.Contains("LatestReceivedSequence=42") && log.Contains("LatestDisplayedSequence=42")
-            && log.Contains("DispatcherDelayMs=") && log.Contains("PendingRfUpdates="),
+            && log.Contains("DispatcherDelayMs=") && log.Contains("PendingRfUpdates=")
+            && log.Contains("OSD[Panorama") && log.Contains("RasterRequested/s=")
+            && log.Contains("BitmapLockMs(avg/p95/p99/max)=")
+            && log.Contains("RasterMs(avg/p95/p99/max)=")
+            && log.Contains("UiPublishMs(avg/p95/p99/max)="),
             "Diagnostic timing log lacks matching sequence or timing fields.");
         var rasterField = controlType.GetField("_diagnosticRaster", PrivateInstance)!;
         var levels = serviceType.GetProperty("Levels")!.GetValue(service)!;
@@ -7892,7 +8131,7 @@ if (args.Contains("--ssb-worker-only"))
     var usb = Enum.Parse(modeType, "Usb");
     int Count() => ((System.Collections.IEnumerable)getSnapshot.Invoke(worker, null)!).Cast<object>().Count();
     void Configure(bool enabled, bool tx) =>
-        configure.Invoke(worker, new object[] { enabled, usb, 50, tx, 2000 });
+        configure.Invoke(worker, new object[] { enabled, usb, 50, tx, 2000, 0 });
     void Send(bool signal, int tick, bool trusted = true)
     {
         var data = new byte[512];
@@ -12908,11 +13147,24 @@ if (args.Contains("--encoder-spectrum-queue-only"))
         update.Invoke(service, new object[] { new[] { -40f }, 48000 });
         Assert((bool)queued.GetValue(service)! && pending.GetValue(service) is not null,
             "A new-channel spectrum did not reuse the existing queued callback.");
-        Dispatcher.UIThread.RunJobs();
+        WaterfallRenderingChecks.Wait(() => !(bool)queued.GetValue(service)!);
         Assert(!(bool)queued.GetValue(service)! && pending.GetValue(service) is null,
             "The spectrum mailbox did not drain after a channel change.");
+        OsdPresentationFreeze.SetFreeze(OsdFreezeMode.Audio);
+        var latest = new[] { -60f };
+        update.Invoke(service, new object[] { new[] { -50f }, 48000 });
+        Dispatcher.UIThread.RunJobs();
+        Assert((bool)queued.GetValue(service)! && pending.GetValue(service) is not null,
+            "Frozen audio did not retain the pending spectrum.");
+        update.Invoke(service, new object[] { latest, 48000 });
+        var held = ((float[] Samples, int SampleRate, long SessionId, long Generation))pending.GetValue(service)!;
+        Assert(ReferenceEquals(held.Samples, latest), "Frozen audio retained stale spectrum data.");
+        OsdPresentationFreeze.SetFreeze(OsdFreezeMode.None);
+        Dispatcher.UIThread.RunJobs();
+        Assert(!(bool)queued.GetValue(service)! && pending.GetValue(service) is null,
+            "Unfreezing audio did not drain the latest spectrum immediately.");
     }
-    finally { service.Dispose(); model.Dispose(); }
+    finally { OsdPresentationFreeze.SetFreeze(OsdFreezeMode.None); service.Dispose(); model.Dispose(); }
     Console.WriteLine("Encoder spectrum queue checks passed.");
     return;
 }

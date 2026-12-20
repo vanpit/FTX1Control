@@ -154,6 +154,26 @@ markers. Real input latency and live SDR load require a desktop session and
 radio/SDR data. The targeted `--waterfall-rendering-only` checks provide
 explicitly synthetic 3840/7680-pixel CPU measurements, not hardware results.
 
+The `OSD[...]` section aggregates panorama, RF waterfall and audio statistics
+once per second. It reports invalidations, `Render` calls, raster requests and
+completions, published frames, skipped and merged updates, and average,
+P95, P99 and maximum software timings. Percentiles use at most the last 512
+samples per interval. `BitmapCopy` includes bitmap acquisition and locking;
+`BitmapLock` is also reported separately. Published means handed to the
+control, not displayed by DWM or the GPU. `Render` measures CPU-side drawing
+commands, not GPU execution or physical presentation.
+
+Waterfalls use the original rendering path: the panorama submits raster work
+from `Render`, while the RF waterfall submits each updated SDRconnect history
+snapshot immediately and uses its existing timer for other sources. Completed frames are dispatched
+without a shared presentation FPS limit. To isolate the effect of presentation, set
+`FTX1_OSD_FREEZE` before launch to `All`,
+`Panorama`, `Rf` or `Audio`. Unset it for normal operation. While frozen,
+processing continues and only the latest presentation is retained. The
+internal `OsdPresentationFreeze.SetFreeze` method also allows changing
+the mode during a diagnostic session; resuming presents the latest state.
+The environment variable itself is read at startup.
+
 ## SSB detector settings and diagnostics
 
 The SDR settings page now separates SSB tuning into **Classification**,
@@ -427,7 +447,13 @@ frames require fresh IQ samples and the actual rate can be lower if there are
 not enough samples or the pipeline is busy. No frames are duplicated.
 The SDRconnect settings also provide independent panorama and tuning waterfall
 speeds of 1–60 lines/s; they do not change the SDRuno waterfall settings in
-**Settings → OSD**. Actual line rates cannot exceed the received frame rate.
+**Settings → OSD**. SDRconnect waterfall lines use a monotonic timeline and
+aggregate FFT frames by maximum; between FFT frames the most recent data may be
+reused briefly. A high-resolution Windows waitable timer schedules completed
+lines for asynchronous rasterization without changing global timer resolution,
+adding approximately one line period plus scheduling and rendering latency.
+After an extended gap or data timeout, the
+timeline restarts rather than filling the gap with history.
 Status reports IQ packets and samples per second, target and actual FFT rate,
 publication and waterfall line rates, FFT and render times, estimated FFT duty,
 skipped FFT windows, coalesced UI updates and IQ buffer, estimated IQ-to-FFT

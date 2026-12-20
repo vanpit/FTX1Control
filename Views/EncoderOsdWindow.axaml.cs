@@ -758,6 +758,8 @@ internal sealed partial class EncoderOsdWindow : Window
     private static IBrush GetFilterValueBrush(bool active) =>
         new SolidColorBrush(Color.Parse(active ? "#8ECFF5" : "#F5F8FC"));
 
+    internal bool IsAudioSpectrumVisible => IsVisible && TuningContent.IsVisible && Spectrum.IsEffectivelyVisible;
+
     internal void SetSpectrum(float[] samples, int sampleRate)
     {
         if (TuningContent.IsVisible)

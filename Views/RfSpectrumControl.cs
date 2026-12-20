@@ -84,6 +84,7 @@ internal sealed class RfSpectrumControl : Control
             return;
         _modeCode = modeCode;
         _filters = filters;
+        OsdPerformanceDiagnostics.Count(OsdStream.Rf, OsdEvent.Invalidate);
         InvalidateVisual();
     }
 
@@ -96,6 +97,7 @@ internal sealed class RfSpectrumControl : Control
         _ssbDetections = detections;
         _ssbCarrierOffsetHz = carrierOffsetHz;
         _ssbShadowsEnabled = shadowsEnabled;
+        OsdPerformanceDiagnostics.Count(OsdStream.Rf, OsdEvent.Invalidate);
         InvalidateVisual();
     }
 
@@ -111,6 +113,7 @@ internal sealed class RfSpectrumControl : Control
             return;
         _passbandHighlightIntensity = intensity;
         RefreshPassbandPalette();
+        OsdPerformanceDiagnostics.Count(OsdStream.Rf, OsdEvent.Invalidate);
         InvalidateVisual();
     }
 
@@ -119,6 +122,7 @@ internal sealed class RfSpectrumControl : Control
         if (_passbandBoundaryLinesEnabled == enabled)
             return;
         _passbandBoundaryLinesEnabled = enabled;
+        OsdPerformanceDiagnostics.Count(OsdStream.Rf, OsdEvent.Invalidate);
         InvalidateVisual();
     }
 
@@ -128,6 +132,7 @@ internal sealed class RfSpectrumControl : Control
             return;
         _passbandColorScheme = scheme;
         RefreshPassbandPalette();
+        OsdPerformanceDiagnostics.Count(OsdStream.Rf, OsdEvent.Invalidate);
         InvalidateVisual();
     }
 
@@ -168,7 +173,8 @@ internal sealed class RfSpectrumControl : Control
         if (!ReferenceEquals(_levels, levels))
         {
             _viewportVersion++;
-            _hasRenderedBitmap = false;
+            if (!OsdPresentationFreeze.IsFrozen(OsdFreezeMode.Rf))
+                _hasRenderedBitmap = false;
         }
         _waitingForData = false;
         _history = history;
@@ -187,6 +193,7 @@ internal sealed class RfSpectrumControl : Control
         }
         else
             _renderTimer.Start();
+        OsdPerformanceDiagnostics.Count(OsdStream.Rf, OsdEvent.Invalidate);
         InvalidateVisual();
     }
 
@@ -201,6 +208,7 @@ internal sealed class RfSpectrumControl : Control
         _viewportWidthHz = Math.Max(1, viewportWidthHz);
         _hasRenderedBitmap = false;
         _dirty = false;
+        OsdPerformanceDiagnostics.Count(OsdStream.Rf, OsdEvent.Invalidate);
         InvalidateVisual();
     }
 
@@ -230,6 +238,7 @@ internal sealed class RfSpectrumControl : Control
     public override void Render(DrawingContext context)
     {
         using var measurement = new SdrTimingDiagnostics.UiRenderScope("Tuning");
+        using var osdMeasurement = new OsdPerformanceDiagnostics.RenderScope(OsdStream.Rf);
         var bounds = Bounds;
         if (bounds.Width <= 0 || bounds.Height <= 0)
             return;
@@ -443,7 +452,7 @@ internal sealed class RfSpectrumControl : Control
                 _history.Count, Math.Max(0, _history.Count - _pixelHeight),
                 _diagnosticSnapshot, _diagnosticUpdated, 0, 0, 0, _diagnosticDispatchDelayMs, 0)
             : null;
-        _renderer ??= new WaterfallRenderer("Tuning waterfall raster", PresentFrame);
+        _renderer ??= new WaterfallRenderer("Tuning waterfall raster", PresentFrame, OsdStream.Rf);
         _renderer.Submit(new WaterfallRenderRequest(_waterfall, range, _pixelWidth, _pixelHeight,
             snapshot, snapshot.Settings?.TuningLinesPerSecond ?? 40, _viewportVersion,
             AbsoluteScale: _absoluteScale, Diagnostic: diagnostic));
@@ -457,6 +466,7 @@ internal sealed class RfSpectrumControl : Control
             || request.Range.StartHz != _viewportCenterHz - _viewportWidthHz / 2
             || request.Range.EndHz != _viewportCenterHz + _viewportWidthHz / 2)
         {
+            OsdPerformanceDiagnostics.Count(OsdStream.Rf, OsdEvent.Skipped);
             _renderer?.Recycle(frame.Bitmap);
             return;
         }
@@ -478,6 +488,8 @@ internal sealed class RfSpectrumControl : Control
         if (_diagnosticRaster is { } raster)
             SdrTimingDiagnostics.Rasterized(raster);
         _lastRasterStarted = frame.Started;
+        OsdPerformanceDiagnostics.Published(OsdStream.Rf);
+        OsdPerformanceDiagnostics.Count(OsdStream.Rf, OsdEvent.Invalidate);
         InvalidateVisual();
     }
 

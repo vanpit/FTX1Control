@@ -21,6 +21,12 @@ internal sealed class HamBandPanoramaWindow : Window
     private bool _rx2Enabled;
     private bool _markerCursor;
     private double _screenScaling = 1;
+    private Window? _trackedTuning;
+    private Screens? _trackedScreens;
+    private Screen? _cachedScreen;
+    private PixelPoint _cachedTuningPosition;
+    private double _cachedTuningScaling;
+    private bool _screenDirty = true;
     internal double LastRenderMilliseconds => _panorama.LastRenderMilliseconds;
     internal PixelRect PixelBounds => new(Position,
         new PixelSize((int)Math.Ceiling(Width * _screenScaling),
@@ -53,7 +59,11 @@ internal sealed class HamBandPanoramaWindow : Window
             if (e.Property == IsVisibleProperty)
                 RefreshMouseHook();
         };
-        Closed += (_, _) => RemoveMouseHook();
+        Closed += (_, _) =>
+        {
+            RemoveMouseHook();
+            UntrackScreen();
+        };
         Height = 172;
         Content = new Border
         {
@@ -70,10 +80,10 @@ internal sealed class HamBandPanoramaWindow : Window
         IReadOnlyList<OsdWaterfallLine> history, SdrWaterfallLevels levels,
         bool rx2Enabled = false, SdrConnectRx2Snapshot rx2 = default)
     {
-        var screen = tuning.Screens.ScreenFromPoint(tuning.Position)
-            ?? tuning.Screens.ScreenFromWindow(tuning)
-            ?? tuning.Screens.Primary
-            ?? throw new InvalidOperationException("No screen is available for the panorama OSD.");
+        var oldBounds = PixelBounds;
+        var oldScaling = _screenScaling;
+        var oldRx2Enabled = _rx2Enabled;
+        var screen = GetTuningScreen(tuning);
         _screenScaling = screen.Scaling;
         var width = screen.WorkingArea.Width / (2d * screen.Scaling);
         if (Width != width)
@@ -86,13 +96,52 @@ internal sealed class HamBandPanoramaWindow : Window
         _panorama.Update(frequency, frame, history, levels, rx2Enabled, rx2);
         if (!IsVisible)
             Show();
-        RefreshMouseHook();
+        if (oldBounds != PixelBounds || oldScaling != _screenScaling || oldRx2Enabled != rx2Enabled)
+            RefreshMouseHook();
+    }
+
+    private Screen GetTuningScreen(Window tuning)
+    {
+        if (!ReferenceEquals(_trackedTuning, tuning))
+        {
+            UntrackScreen();
+            _trackedTuning = tuning;
+            _trackedScreens = tuning.Screens;
+            _trackedScreens.Changed += OnScreenChanged;
+            tuning.ScalingChanged += OnScreenChanged;
+            _screenDirty = true;
+        }
+        if (_screenDirty || _cachedTuningPosition != tuning.Position
+            || _cachedTuningScaling != tuning.RenderScaling)
+        {
+            _cachedScreen = tuning.Screens.ScreenFromPoint(tuning.Position)
+                ?? tuning.Screens.ScreenFromWindow(tuning)
+                ?? tuning.Screens.Primary
+                ?? throw new InvalidOperationException("No screen is available for the panorama OSD.");
+            _cachedTuningPosition = tuning.Position;
+            _cachedTuningScaling = tuning.RenderScaling;
+            _screenDirty = false;
+        }
+        return _cachedScreen!;
+    }
+
+    private void OnScreenChanged(object? sender, EventArgs e) => _screenDirty = true;
+
+    private void UntrackScreen()
+    {
+        if (_trackedScreens is not null)
+            _trackedScreens.Changed -= OnScreenChanged;
+        if (_trackedTuning is not null)
+            _trackedTuning.ScalingChanged -= OnScreenChanged;
+        _trackedScreens = null;
+        _trackedTuning = null;
+        _cachedScreen = null;
     }
 
     internal void SetSsbDetections(IReadOnlyList<SsbDetection> detections, double carrierOffsetHz = 0)
     {
-        _panorama.SetSsbDetections(detections, carrierOffsetHz);
-        RefreshMouseHook();
+        if (_panorama.SetSsbDetections(detections, carrierOffsetHz))
+            RefreshMouseHook();
     }
 
     internal void SetSsbActiveFrequency(long? frequency) => _panorama.SetSsbActiveFrequency(frequency);
@@ -313,6 +362,9 @@ internal sealed class HamBandPanoramaControl : Control
             && ReferenceEquals(_levels, levels) && _updatedLevels == snapshot
             && _rx2Enabled == rx2Enabled && _rx2 == rx2)
             return;
+        var oldRange = _frequency is long oldFrequency && _frame is { } oldFrame
+            ? HamBandPanorama.GetRange(oldFrequency, oldFrame.LowerEdgeHz, oldFrame.UpperEdgeHz) : null;
+        var interactionChanged = _rx2Enabled != rx2Enabled || _rx2 != rx2;
         _updatedLevels = snapshot;
         _frequency = frequency;
         _frame = frame;
@@ -324,19 +376,26 @@ internal sealed class HamBandPanoramaControl : Control
         _rx2 = rx2;
         if (_detections.Count == 0 && !_rx2Enabled)
             ClearHover();
+        OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Invalidate);
         InvalidateVisual();
+        var newRange = _frequency is long newFrequency && _frame is { } newFrame
+            ? HamBandPanorama.GetRange(newFrequency, newFrame.LowerEdgeHz, newFrame.UpperEdgeHz) : null;
+        if (interactionChanged || oldRange != newRange)
+            InteractionChanged?.Invoke();
     }
 
-    internal void SetSsbDetections(IReadOnlyList<SsbDetection> detections, double carrierOffsetHz = 0)
+    internal bool SetSsbDetections(IReadOnlyList<SsbDetection> detections, double carrierOffsetHz = 0)
     {
         if (ReferenceEquals(_detections, detections) && _ssbCarrierOffsetHz == carrierOffsetHz)
-            return;
+            return false;
         _detections = detections;
         _ssbCarrierOffsetHz = carrierOffsetHz;
         _markersDirty = true;
         if (detections.Count == 0)
             ClearHover();
+        OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Invalidate);
         InvalidateVisual();
+        return true;
     }
 
     internal void SetSsbActiveFrequency(long? frequency)
@@ -345,6 +404,7 @@ internal sealed class HamBandPanoramaControl : Control
             return;
         _ssbActiveFrequency = frequency;
         _markersDirty = true;
+        OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Invalidate);
         InvalidateVisual();
     }
 
@@ -470,6 +530,7 @@ internal sealed class HamBandPanoramaControl : Control
         {
             _hoveredMarker = null;
             _markersDirty = true;
+            OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Invalidate);
             InvalidateVisual();
         }
         SetTooltipOpen(false);
@@ -484,6 +545,7 @@ internal sealed class HamBandPanoramaControl : Control
             {
                 _hoveredMarker = key;
                 _markersDirty = true;
+                OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Invalidate);
                 InvalidateVisual();
             }
             var raw = SsbMarkerFrequency.BeforeRaster(marker.Detection.EstimatedFrequencyHz,
@@ -503,6 +565,7 @@ internal sealed class HamBandPanoramaControl : Control
         {
             _hoveredMarker = null;
             _markersDirty = true;
+            OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Invalidate);
             InvalidateVisual();
         }
         if (!_rx2Enabled || !_rx2.Active || _frame is not { } currentFrame
@@ -543,6 +606,7 @@ internal sealed class HamBandPanoramaControl : Control
     public override void Render(DrawingContext context)
     {
         using var measurement = new SdrTimingDiagnostics.UiRenderScope("Panorama");
+        using var osdMeasurement = new OsdPerformanceDiagnostics.RenderScope(OsdStream.Panorama);
         base.Render(context);
         var width = Bounds.Width;
         var height = Bounds.Height;
@@ -581,7 +645,8 @@ internal sealed class HamBandPanoramaControl : Control
         var waterfallHeight = height - waterfallTop - 18;
         var pixels = Math.Max(1, (int)Math.Ceiling(width * (TopLevel.GetTopLevel(this)?.RenderScaling ?? 1)));
         QueueRaster(current, pixels, width, spectrumHeight, waterfallHeight);
-        if (_bitmap is not null && _bitmapRange == current)
+        if (_bitmap is not null && (_bitmapRange == current
+            || OsdPresentationFreeze.IsFrozen(OsdFreezeMode.Panorama)))
         {
             context.DrawImage(_bitmap, new Rect(0, 0, _bitmap.PixelSize.Width, _bitmap.PixelSize.Height),
                 new Rect(0, waterfallTop, width, waterfallHeight));
@@ -736,7 +801,7 @@ internal sealed class HamBandPanoramaControl : Control
         _lastRequest = new WaterfallRenderRequest(_history, range, pixels, rows, levels,
             levels.Settings?.PanoramaLinesPerSecond ?? 20, _rasterVersion,
             _frame, width, spectrumHeight);
-        _renderer ??= new WaterfallRenderer("Panorama waterfall raster", PresentFrame);
+        _renderer ??= new WaterfallRenderer("Panorama waterfall raster", PresentFrame, OsdStream.Panorama);
         _renderer.Submit(_lastRequest);
     }
 
@@ -756,6 +821,7 @@ internal sealed class HamBandPanoramaControl : Control
     {
         if (_lastRequest is null || frame.Request.Version != _rasterVersion || !IsVisible)
         {
+            OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Skipped);
             _renderer?.Recycle(frame.Bitmap);
             return;
         }
@@ -763,6 +829,7 @@ internal sealed class HamBandPanoramaControl : Control
         _bitmap = frame.Bitmap;
         _bitmapRange = frame.Request.Range;
         _spectrumGeometry = null;
+        var geometryStarted = SdrTimingDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
         if (frame.Spectrum is { Length: > 0 } points)
         {
             // Avalonia geometry wrappers are UI-affine; resampling and normalization run on the worker.
@@ -773,9 +840,14 @@ internal sealed class HamBandPanoramaControl : Control
                 path.LineTo(points[i]);
             path.EndFigure(false);
         }
+        if (geometryStarted != 0)
+            OsdPerformanceDiagnostics.Duration(OsdStream.Panorama, OsdDuration.Geometry,
+                geometryStarted, Stopwatch.GetTimestamp());
         if (old is not null)
             _renderer?.Recycle(old);
         LastRenderMilliseconds = Stopwatch.GetElapsedTime(frame.Started, frame.Copied).TotalMilliseconds;
+        OsdPerformanceDiagnostics.Published(OsdStream.Panorama);
+        OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Invalidate);
         InvalidateVisual();
     }
 

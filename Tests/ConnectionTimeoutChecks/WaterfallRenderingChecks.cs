@@ -1,10 +1,12 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media.Imaging;
@@ -25,8 +27,13 @@ internal static class WaterfallRenderingChecks
     {
         CheckSnapshots();
         CheckMailboxAndOwnership();
+        CheckNonBlockingRendererShutdown();
+        CheckImmediatePresentationAndFreeze();
+        CheckSourceCadence();
         CheckOverlaysAndResize();
         CheckMouseSnapshotsAndLifecycle();
+        CheckRepeatedWindowLifecycle();
+        CheckCoalescedHistory();
         MeasureWideRasters();
         Console.WriteLine("Waterfall worker, history, buffer ownership, overlay cache, resize and mouse lifecycle checks passed.");
     }
@@ -40,15 +47,72 @@ internal static class WaterfallRenderingChecks
             throw new InvalidOperationException(message);
     }
 
-    private static void Wait(Func<bool> done, bool pump = true)
+    private sealed class BlockingHistory(OsdWaterfallLine line) : IReadOnlyList<OsdWaterfallLine>, IDisposable
+    {
+        internal readonly ManualResetEventSlim Started = new();
+        internal readonly ManualResetEventSlim Release = new();
+        public int Count
+        {
+            get
+            {
+                Started.Set();
+                Release.Wait();
+                return 1;
+            }
+        }
+        public OsdWaterfallLine this[int index] => index == 0 ? line : throw new ArgumentOutOfRangeException(nameof(index));
+        public IEnumerator<OsdWaterfallLine> GetEnumerator() => ((IEnumerable<OsdWaterfallLine>)new[] { line }).GetEnumerator();
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+        public void Dispose() { Started.Dispose(); Release.Dispose(); }
+    }
+
+    private static void CheckNonBlockingRendererShutdown()
+    {
+        using var history = new BlockingHistory(Line(1));
+        using var renderer = new WaterfallRenderer("Blocked raster check", frame => frame.Bitmap.Dispose());
+        var thread = Field<Thread>(renderer, "_thread");
+        renderer.Submit(new WaterfallRenderRequest(history, Range, 64, 2,
+            Levels().CaptureRenderSnapshot(), 20, 1));
+        Assert(history.Started.Wait(TimeSpan.FromSeconds(5)), "Raster worker did not start.");
+        var dispose = Task.Run(renderer.Dispose);
+        try
+        {
+            Assert(dispose.Wait(TimeSpan.FromSeconds(1)), "Disposal waited for a blocked raster worker.");
+        }
+        finally
+        {
+            history.Release.Set();
+            Assert(dispose.Wait(TimeSpan.FromSeconds(5)), "Renderer disposal did not finish.");
+        }
+        Wait(() => !thread.IsAlive, pump: false);
+        Dispatcher.UIThread.RunJobs();
+    }
+
+    internal static void Wait(Func<bool> done, bool pump = true)
     {
         var deadline = Stopwatch.StartNew();
+        if (pump && !done())
+        {
+            var frame = new DispatcherFrame();
+            var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1) };
+            timer.Tick += (_, _) =>
+            {
+                if (done() || deadline.Elapsed.TotalSeconds > 10)
+                {
+                    timer.Stop();
+                    frame.Continue = false;
+                }
+            };
+            timer.Start();
+            Dispatcher.UIThread.PushFrame(frame);
+            if (!done())
+                throw new TimeoutException("Waterfall check timed out.");
+            return;
+        }
         while (!done())
         {
             if (deadline.Elapsed.TotalSeconds > 10)
                 throw new TimeoutException("Waterfall check timed out.");
-            if (pump)
-                Dispatcher.UIThread.RunJobs();
             Thread.Sleep(1);
         }
     }
@@ -142,6 +206,41 @@ internal static class WaterfallRenderingChecks
             "SDRuno row caching changed max aggregation.");
     }
 
+    private static void CheckCoalescedHistory()
+    {
+        var widths = new[] { 1920, 3840, 7680 };
+        var rates = new[] { 30, 40, 60 };
+        var speeds = new[] { 20, 40, 60 };
+        var palette = Enumerable.Range(0, 256).Select(i => 0xff000000u | (uint)i).ToArray();
+        foreach (var sdrConnect in new[] { false, true })
+        foreach (var rate in rates)
+        foreach (var speed in speeds)
+        foreach (var width in widths)
+        {
+            var history = new OsdWaterfallHistory(speed);
+            var full = new SdrConnectWaterfallRasterCache();
+            var coalesced = new SdrConnectWaterfallRasterCache();
+            byte[]? expected = null;
+            byte[]? actual = null;
+            for (var i = 0; i < rate; i++)
+            {
+                var frame = new FtxSpectrumFrame(1, 1, (uint)i, 1, 0, 7_100_000, 64, 64,
+                    Enumerable.Repeat((byte)(30 + i % 200), 64).ToArray(), true);
+                history.Add(frame, Stopwatch.Frequency + i * Stopwatch.Frequency / rate);
+                var lines = history.GetSnapshot();
+                expected = sdrConnect
+                    ? full.Render(lines, Range, width, 8, palette, Settings, 0, speed)
+                    : full.Render(lines, Range, width, 8, palette, false);
+                if (i % 2 == 0 || i == rate - 1)
+                    actual = sdrConnect
+                        ? coalesced.Render(lines, Range, width, 8, palette, Settings, 0, speed)
+                        : coalesced.Render(lines, Range, width, 8, palette, false);
+            }
+            Assert(expected!.SequenceEqual(actual!),
+                $"Coalescing lost history: SDRconnect={sdrConnect}, rate={rate}, speed={speed}, width={width}.");
+        }
+    }
+
     private static void CheckMailboxAndOwnership()
     {
         var uiThread = Environment.CurrentManagedThreadId;
@@ -192,6 +291,105 @@ internal static class WaterfallRenderingChecks
         Wait(() => other.CompletedFrames > 0);
     }
 
+    private static void CheckImmediatePresentationAndFreeze()
+    {
+        var presented = new List<long>();
+        WaterfallRenderer? renderer = null;
+        try
+        {
+            OsdPresentationFreeze.SetFreeze(OsdFreezeMode.None);
+            renderer = new WaterfallRenderer("Immediate presentation check", frame =>
+            {
+                presented.Add(frame.Request.Version);
+                renderer!.Recycle(frame.Bitmap);
+            }, OsdStream.Rf);
+            var thread = Field<Thread>(renderer, "_thread");
+            void SubmitAndWait(int version)
+            {
+                renderer.Submit(new WaterfallRenderRequest([Line(version)], Range, 64, 2,
+                    Levels().CaptureRenderSnapshot(), 20, version));
+                Wait(() => renderer.CompletedFrames >= version
+                    && (thread.ThreadState & System.Threading.ThreadState.WaitSleepJoin) != 0, pump: false);
+            }
+
+            SubmitAndWait(1);
+            Dispatcher.UIThread.RunJobs();
+            Assert(presented.SequenceEqual(new long[] { 1 }),
+                "A completed raster was not published directly by the dispatcher.");
+            SubmitAndWait(2);
+            Dispatcher.UIThread.RunJobs();
+            Assert(presented.SequenceEqual(new long[] { 1, 2 }),
+                "A subsequent raster waited for a presentation clock.");
+
+            OsdPresentationFreeze.SetFreeze(OsdFreezeMode.Rf);
+            SubmitAndWait(3);
+            Dispatcher.UIThread.RunJobs();
+            Assert(presented.Count == 2, "A frozen frame was published.");
+            SubmitAndWait(4);
+            Dispatcher.UIThread.RunJobs();
+            Assert(presented.Count == 2, "A replacement frame escaped the freeze.");
+            OsdPresentationFreeze.SetFreeze(OsdFreezeMode.None);
+            Dispatcher.UIThread.RunJobs();
+            Assert(presented.SequenceEqual(new long[] { 1, 2, 4 }),
+                "Resuming did not publish exactly the latest completed frame.");
+
+            OsdPresentationFreeze.SetFreeze(OsdFreezeMode.Rf);
+            SubmitAndWait(5);
+            Dispatcher.UIThread.RunJobs();
+            OsdPresentationFreeze.SetFreeze(OsdFreezeMode.None);
+            OsdPresentationFreeze.SetFreeze(OsdFreezeMode.Rf);
+            Dispatcher.UIThread.RunJobs();
+            Assert(presented.Count == 3, "A re-frozen queued frame was published.");
+            OsdPresentationFreeze.SetFreeze(OsdFreezeMode.None);
+            Dispatcher.UIThread.RunJobs();
+            Assert(presented.SequenceEqual(new long[] { 1, 2, 4, 5 }),
+                "A re-frozen frame was lost or replayed.");
+
+            OsdPresentationFreeze.SetFreeze(OsdFreezeMode.Rf);
+            SubmitAndWait(6);
+            Dispatcher.UIThread.RunJobs();
+            renderer.Dispose();
+            OsdPresentationFreeze.SetFreeze(OsdFreezeMode.None);
+            Dispatcher.UIThread.RunJobs();
+            Wait(() => !thread.IsAlive, pump: false);
+            Assert(presented.Count == 4, "A disposed renderer published a held frame.");
+        }
+        finally
+        {
+            OsdPresentationFreeze.SetFreeze(OsdFreezeMode.None);
+            renderer?.Dispose();
+        }
+    }
+
+    private static void CheckSourceCadence()
+    {
+        var control = new RfSpectrumControl();
+        var window = new Window { Width = 900, Height = 240, Content = control };
+        try
+        {
+            var history = new[] { Line(1), Line(2) };
+            window.Show();
+            window.UpdateLayout();
+            var otherLevels = new SdrWaterfallLevels();
+            control.UpdateWaterfall([], history, 7_100_000, 200_000, true, otherLevels);
+            Wait(() => control.HasRenderedViewport(7_100_000, 200_000));
+            control.UpdateWaterfall([], [.. history, Line(3)], 7_100_000, 200_000, true, otherLevels);
+            Assert(Field<bool>(control, "_dirty") && Field<DispatcherTimer>(control, "_renderTimer").IsEnabled,
+                "The original non-SDRconnect raster timer was not retained.");
+            typeof(RfSpectrumControl).GetMethod("OnRenderTimerTick", Fields)!
+                .Invoke(control, new object?[] { null, EventArgs.Empty });
+            Assert(!Field<bool>(control, "_dirty"), "The RF timer did not submit the latest data.");
+
+            var connectLevels = Levels();
+            control.UpdateWaterfall([], history, 7_100_000, 200_000, true, connectLevels);
+            Assert(!Field<bool>(control, "_dirty") && !Field<DispatcherTimer>(control, "_renderTimer").IsEnabled,
+                "SDRconnect did not submit immediately or left the old timer running.");
+            control.UpdateWaterfall([], [.. history, Line(4)], 7_100_000, 200_000, true, connectLevels);
+            Assert(!Field<bool>(control, "_dirty"), "A subsequent SDRconnect frame waited for a timer.");
+        }
+        finally { window.Close(); }
+    }
+
     private static void CheckOverlaysAndResize()
     {
         var control = new HamBandPanoramaControl();
@@ -208,8 +406,8 @@ internal static class WaterfallRenderingChecks
             window.UpdateLayout();
             control.Update(7_100_000, frame, history, levels, true, default);
             ForceRender(control);
-            var renderer = Field<WaterfallRenderer>(control, "_renderer");
             Wait(() => Field<WriteableBitmap?>(control, "_bitmap") is not null);
+            var renderer = Field<WaterfallRenderer>(control, "_renderer");
             var count = renderer.CompletedFrames;
             var requested = Field<WaterfallRenderRequest>(control, "_lastRequest");
             for (var i = 0; i < 50; i++)
@@ -220,25 +418,56 @@ internal static class WaterfallRenderingChecks
             }
             Assert(ReferenceEquals(requested, Field<WaterfallRenderRequest>(control, "_lastRequest"))
                 && renderer.CompletedFrames == count, "VFO/overlay changes rerasterized unchanged data.");
+            OsdPresentationFreeze.SetFreeze(OsdFreezeMode.Panorama);
+            var frozenBitmap = Field<WriteableBitmap>(control, "_bitmap");
+            history = [.. history, Line(3, 512)];
+            frame = history[^1].Frames[0];
+            control.Update(7_100_000, frame, history, levels, true, default);
+            Assert(ReferenceEquals(requested, Field<WaterfallRenderRequest>(control, "_lastRequest")),
+                "Panorama submitted a raster before the original Render path.");
+            ForceRender(control);
+            Wait(() => renderer.CompletedFrames > count);
+            Assert(ReferenceEquals(frozenBitmap, Field<WriteableBitmap>(control, "_bitmap")),
+                "A frozen panorama published a new bitmap.");
+            OsdPresentationFreeze.SetFreeze(OsdFreezeMode.None);
+            Wait(() => !ReferenceEquals(frozenBitmap, Field<WriteableBitmap>(control, "_bitmap")));
+            requested = Field<WaterfallRenderRequest>(control, "_lastRequest");
+            Assert(requested.History[^1].Identity == history[^1].Identity,
+                "Resuming the panorama did not use the latest history.");
             window.Width = 1920;
             Dispatcher.UIThread.RunJobs();
             window.UpdateLayout();
             ForceRender(control);
+            Wait(() => Field<WaterfallRenderRequest>(control, "_lastRequest").Width != requested.Width);
             var resized = Field<WaterfallRenderRequest>(control, "_lastRequest");
             Assert(resized.Width != requested.Width, "Resize did not invalidate raster dimensions.");
             Wait(() => Field<WriteableBitmap>(control, "_bitmap").PixelSize.Width == resized.Width);
+            var beforeSource = renderer.CompletedFrames;
             control.Update(7_100_000, frame, history, new SdrWaterfallLevels(), true, default);
             ForceRender(control);
+            Wait(() => Field<WaterfallRenderRequest>(control, "_lastRequest").Version != resized.Version);
             var source = Field<WaterfallRenderRequest>(control, "_lastRequest");
             Assert(source.Version != resized.Version && source.Levels.Settings is null,
                 "Changing SDR source did not invalidate the cache.");
+            Wait(() => renderer.CompletedFrames > beforeSource);
             window.Hide();
+            Dispatcher.UIThread.RunJobs();
             var hiddenRequest = Field<WaterfallRenderRequest>(control, "_lastRequest");
+            var hiddenCount = renderer.CompletedFrames;
+            var hiddenHistory = history.Append(Line(4, 512)).ToArray();
+            control.Update(7_100_000, hiddenHistory[^1].Frames[0], hiddenHistory,
+                new SdrWaterfallLevels(), true, default);
             ForceRender(control);
+            var pause = Stopwatch.StartNew();
+            Wait(() => pause.ElapsedMilliseconds >= 80);
             Assert(ReferenceEquals(hiddenRequest, Field<WaterfallRenderRequest>(control, "_lastRequest")),
                 "A hidden panorama submitted raster work.");
+            Assert(renderer.CompletedFrames == hiddenCount, "A hidden panorama continued rasterizing.");
+            window.Show();
+            ForceRender(control);
+            Wait(() => renderer.CompletedFrames > hiddenCount);
         }
-        finally { window.Close(); }
+        finally { OsdPresentationFreeze.SetFreeze(OsdFreezeMode.None); window.Close(); }
         Assert(Field<WaterfallRenderer?>(control, "_renderer") is null, "Closing a control retained its worker.");
 
         var rf = new RfSpectrumControl();
@@ -251,6 +480,21 @@ internal static class WaterfallRenderingChecks
             Wait(() => rf.HasRenderedViewport(7_100_000, 200_000));
             var rfRenderer = Field<WaterfallRenderer>(rf, "_renderer");
             var oldCount = rfRenderer.CompletedFrames;
+            OsdPresentationFreeze.SetFreeze(OsdFreezeMode.Rf);
+            var frozenBitmap = Field<WriteableBitmap>(rf, "_bitmap");
+            var nextHistory = history.Append(Line(4, 512)).ToArray();
+            rf.UpdateWaterfall([], nextHistory, 7_099_000, 200_000, true, levels);
+            Wait(() => rfRenderer.CompletedFrames > oldCount);
+            Assert(ReferenceEquals(frozenBitmap, Field<WriteableBitmap>(rf, "_bitmap"))
+                && rf.HasRenderedViewport(7_100_000, 200_000),
+                "A frozen RF waterfall published a new bitmap.");
+            OsdPresentationFreeze.SetFreeze(OsdFreezeMode.None);
+            Wait(() => !ReferenceEquals(frozenBitmap, Field<WriteableBitmap>(rf, "_bitmap"))
+                && rf.HasRenderedViewport(7_099_000, 200_000));
+            history = nextHistory;
+            rf.UpdateWaterfall([], history, 7_100_000, 200_000, true, levels);
+            Wait(() => rf.HasRenderedViewport(7_100_000, 200_000));
+            oldCount = rfRenderer.CompletedFrames;
             rf.UpdateWaterfall([], history, 7_100_000, 200_000, true, levels);
             rf.SetPassbandHighlightIntensity(25);
             ForceRender(rf);
@@ -258,13 +502,15 @@ internal static class WaterfallRenderingChecks
                 "RF overlay changes scheduled a new raster.");
             var beforeWaiting = rfRenderer.CompletedFrames;
             rf.UpdateWaterfall([], history, 7_000_000, 100_000, true, levels);
+            typeof(RfSpectrumControl).GetMethod("OnRenderTimerTick", Fields)!
+                .Invoke(rf, new object?[] { null, EventArgs.Empty });
             rf.UpdateWaitingForData(7_000_000, 100_000);
             Wait(() => rfRenderer.CompletedFrames > beforeWaiting, pump: false);
             Dispatcher.UIThread.RunJobs();
             Assert(!rf.HasRenderedViewport(7_100_000, 200_000), "Waiting state retained a valid old viewport.");
             Assert(!Field<bool>(rf, "_hasRenderedBitmap"), "A stale in-flight frame escaped the waiting state.");
         }
-        finally { rfWindow.Close(); }
+        finally { OsdPresentationFreeze.SetFreeze(OsdFreezeMode.None); rfWindow.Close(); }
         Assert(Field<WaterfallRenderer?>(rf, "_renderer") is null, "RF control retained a worker after closing.");
     }
 
@@ -297,6 +543,70 @@ internal static class WaterfallRenderingChecks
             Assert(!thread.IsAlive, "Mouse hook thread leaked after disposal.");
             Dispatcher.UIThread.RunJobs();
         }
+    }
+
+    private static void CheckRepeatedWindowLifecycle()
+    {
+        var levels = Levels();
+        var history = new[] { Line(1), Line(2) };
+        for (var i = 0; i < 3; i++)
+        {
+            var control = new RfSpectrumControl();
+            var container = new Border { Child = control };
+            var window = new Window { Width = 900, Height = 240, Content = container };
+            window.Show();
+            window.UpdateLayout();
+            control.UpdateWaterfall([], history, 7_100_000, 200_000, true, levels);
+            Wait(() => control.HasRenderedViewport(7_100_000, 200_000));
+            var renderer = Field<WaterfallRenderer>(control, "_renderer");
+            var thread = Field<Thread>(renderer, "_thread");
+            if (i == 0)
+            {
+                container.IsVisible = false;
+                var count = renderer.CompletedFrames;
+                control.UpdateWaterfall([], [.. history, Line(3)], 7_100_000, 200_000, true, levels);
+                var pause = Stopwatch.StartNew();
+                Wait(() => pause.ElapsedMilliseconds >= 80);
+                Assert(renderer.CompletedFrames == count, "A hidden RF waterfall continued rasterizing.");
+                container.IsVisible = true;
+                window.UpdateLayout();
+                control.UpdateWaterfall([], [.. history, Line(4)], 7_100_000, 200_000, true, levels);
+                Wait(() => renderer.CompletedFrames > count);
+            }
+            if (i == 2)
+            {
+                control.UpdateWaterfall([], [.. history, Line(4)], 7_100_000, 200_000, true, levels);
+                typeof(RfSpectrumControl).GetMethod("OnRenderTimerTick", Fields)!
+                    .Invoke(control, new object?[] { null, EventArgs.Empty });
+            }
+            window.Close();
+            Assert(Field<WaterfallRenderer?>(control, "_renderer") is null,
+                "Closing OSD retained the raster renderer.");
+            Wait(() => !thread.IsAlive, pump: false);
+            Dispatcher.UIThread.RunJobs();
+            Assert(!thread.IsAlive,
+                "Repeated OSD closing retained a raster worker.");
+        }
+
+        var tuning = new Window();
+        var panorama = new HamBandPanoramaWindow();
+        try
+        {
+            tuning.Show();
+            tuning.UpdateLayout();
+            panorama.Show();
+            var getScreen = typeof(HamBandPanoramaWindow).GetMethod("GetTuningScreen", Fields)!;
+            getScreen.Invoke(panorama, new object[] { tuning });
+            Assert(!Field<bool>(panorama, "_screenDirty"), "The panorama did not cache its screen.");
+            typeof(HamBandPanoramaWindow).GetMethod("OnScreenChanged", Fields)!
+                .Invoke(panorama, new object?[] { null, EventArgs.Empty });
+            Assert(Field<bool>(panorama, "_screenDirty"), "A screen change did not invalidate the cache.");
+            getScreen.Invoke(panorama, new object[] { tuning });
+            Assert(!Field<bool>(panorama, "_screenDirty"), "The screen cache was not refreshed.");
+        }
+        finally { panorama.Close(); tuning.Close(); }
+        Assert(Field<Screens?>(panorama, "_trackedScreens") is null,
+            "The closed panorama retained screen event subscriptions.");
     }
 
     private static void MeasureWideRasters()

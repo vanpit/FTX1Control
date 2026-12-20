@@ -50,6 +50,12 @@ internal sealed class SpectrumControl : Control
     internal bool HasSpectrum => _hasAudio;
     internal string AudioStatus => _status;
 
+    private void InvalidateOsd()
+    {
+        OsdPerformanceDiagnostics.Count(OsdStream.Audio, OsdEvent.Invalidate);
+        InvalidateVisual();
+    }
+
     internal void UpdateOverlay(char? modeCode, ReceiverFilterOsdState? filters)
     {
         if (_modeCode == modeCode && Equals(_filters, filters))
@@ -57,7 +63,7 @@ internal sealed class SpectrumControl : Control
         _modeCode = modeCode;
         _modeRangeHz = SpectrumFilterMapping.GetFrequencyRangeHz(modeCode);
         _filters = filters;
-        InvalidateVisual();
+        InvalidateOsd();
     }
 
     internal void UpdateSpectrum(float[] samples, int sampleRate)
@@ -69,7 +75,7 @@ internal sealed class SpectrumControl : Control
         _hasAudio = samples.Length > 0;
         _spectrumOpacity = 1;
         _status = string.Empty;
-        InvalidateVisual();
+        InvalidateOsd();
     }
 
     internal void SetAudioStatus(string status)
@@ -77,7 +83,7 @@ internal sealed class SpectrumControl : Control
         if (string.Equals(_status, status, StringComparison.Ordinal))
             return;
         _status = status;
-        InvalidateVisual();
+        InvalidateOsd();
     }
 
     internal void SetSpectrumOpacity(double opacity)
@@ -86,11 +92,12 @@ internal sealed class SpectrumControl : Control
         if (_spectrumOpacity.Equals(clamped))
             return;
         _spectrumOpacity = clamped;
-        InvalidateVisual();
+        InvalidateOsd();
     }
 
     public override void Render(DrawingContext context)
     {
+        using var osdMeasurement = new OsdPerformanceDiagnostics.RenderScope(OsdStream.Audio);
         var bounds = Bounds;
         if (bounds.Width <= 0 || bounds.Height <= 0)
             return;

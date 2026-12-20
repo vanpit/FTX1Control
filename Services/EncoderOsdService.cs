@@ -69,6 +69,11 @@ internal sealed class EncoderOsdService : IDisposable
     private string _rx2BandAtStart = "";
     private readonly OsdWaterfallHistory _tuningWaterfall = new(40);
     private readonly OsdWaterfallHistory _panoramaWaterfall = new(20);
+    private readonly SdrConnectWaterfallTimeline _sdrConnectTuningWaterfall = new(40);
+    private readonly SdrConnectWaterfallTimeline _sdrConnectPanoramaWaterfall = new(20);
+    private SdrConnectWaterfallScheduler? _waterfallScheduler;
+    private int _waterfallSource;
+    private int _waterfallVisibleConsumers;
     private readonly SsbDetectionWorker _ssbDetector = new();
     private readonly SsbFrameIdentityTracker _ssbFrameIdentityTracker = new();
     private readonly SsbSpectrumRecorder _ssbRecorder = new();
@@ -79,8 +84,11 @@ internal sealed class EncoderOsdService : IDisposable
     private EncoderOsdContent? _pendingFilterOverrideEnd;
     private bool _contentDispatchPending;
     private readonly object _pendingSpectrumGate = new();
+    private readonly Action _flushSpectrumAction;
     private (float[] Samples, int SampleRate, long SessionId, long Generation)? _pendingSpectrum;
     private bool _spectrumDispatchPending;
+    private bool _spectrumPresentationHeld;
+    private long _spectrumDispatchQueued;
     private readonly object _pendingRfGate = new();
     private bool _rfDispatchPending;
     private long _rfDispatchQueued;
@@ -144,6 +152,8 @@ internal sealed class EncoderOsdService : IDisposable
     {
         Dispatcher.UIThread.VerifyAccess();
         _model = model;
+        _flushSpectrumAction = FlushPendingSpectrum;
+        OsdPresentationFreeze.Changed += OnSpectrumFreezeChanged;
         _sdrLifecycle = model.SdrSuspendOnCatDisconnect && !model.IsConnected
             ? SdrLifecycleState.Suspended : SdrLifecycleState.Active;
         _sdrHasConnectedRadio = model.IsConnected;
@@ -412,6 +422,7 @@ internal sealed class EncoderOsdService : IDisposable
             _window.ShowPrepared();
             PositionSmallWindow();
             UpdateHamBandPanorama();
+            UpdateWaterfallConsumers();
             SyncSsbAcquisitionWindowVisibility();
             if (content.IsFilterOverride || _shortcutHoldActive)
             {
@@ -616,6 +627,7 @@ internal sealed class EncoderOsdService : IDisposable
     {
         if (_disposed || !_model.TransmitOsdEnabled)
             return;
+        StopWaterfallScheduler();
         if (!_transmitFrameVisible)
         {
             _restoreTuningOsdAfterTransmit = _window?.IsVisible == true
@@ -819,6 +831,7 @@ internal sealed class EncoderOsdService : IDisposable
     private void HideWindow()
     {
         Dispatcher.UIThread.VerifyAccess();
+        StopWaterfallScheduler();
         HideSsbAdditionalWindows();
         _cursorPausedIdleTimer = false;
         _idleTimer.Stop();
@@ -830,6 +843,7 @@ internal sealed class EncoderOsdService : IDisposable
             Trace.WriteLine($"OSD Hide: sequence={_lastSequence}", "Debug");
             _window.Hide();
         }
+        StopWaterfallScheduler();
         _lastTuningContent = null;
         _idleDeadlineTimestamp = 0;
         PositionSmallWindow();
@@ -1496,6 +1510,10 @@ internal sealed class EncoderOsdService : IDisposable
     {
         _tuningWaterfall.Clear();
         _panoramaWaterfall.Clear();
+        _sdrConnectTuningWaterfall.Clear();
+        _sdrConnectPanoramaWaterfall.Clear();
+        Interlocked.Exchange(ref _waterfallSource, 0);
+        StopWaterfallScheduler();
         UpdateSsbDetectionConfiguration();
         UpdateSdrDataAlert();
         EnqueueRfPresentation();
@@ -1528,6 +1546,9 @@ internal sealed class EncoderOsdService : IDisposable
             ? _model.SdrConnectTuningWaterfallSpeed : _model.TuningOverlayWaterfallSpeed);
         _panoramaWaterfall.SetSpeed(_model.SdrConnectEnabled
             ? _model.SdrConnectPanoramaWaterfallSpeed : _model.BandPanoramaWaterfallSpeed);
+        _sdrConnectTuningWaterfall.SetSpeed(_model.SdrConnectTuningWaterfallSpeed);
+        _sdrConnectPanoramaWaterfall.SetSpeed(_model.SdrConnectPanoramaWaterfallSpeed);
+        _waterfallScheduler?.Notify();
         _sdrConnect.SetSpectrumProcessingEnabled(!SdrSuspended);
         if (_model.SdrConnectEnabled && (!SdrSuspended || _sdrLifecycle == SdrLifecycleState.Rx2Only))
         {
@@ -1952,8 +1973,34 @@ internal sealed class EncoderOsdService : IDisposable
             var received = Stopwatch.GetTimestamp();
             var levels = _sdr.Levels;
             var intensities = levels.IsSdrConnect ? levels.GetIntensitySnapshot() : null;
-            _tuningWaterfall.AddNormalized(frame, received, intensities);
-            _panoramaWaterfall.AddNormalized(frame, received, intensities);
+            var source = levels.IsSdrConnect ? 2 : 1;
+            var previous = Interlocked.Exchange(ref _waterfallSource, source);
+            if (previous != 0 && previous != source)
+            {
+                _tuningWaterfall.Clear();
+                _panoramaWaterfall.Clear();
+                _sdrConnectTuningWaterfall.Clear();
+                _sdrConnectPanoramaWaterfall.Clear();
+            }
+            if (intensities is not null)
+            {
+                var rate = _model.SdrConnectFftFramesPerSecond;
+                var timeout = _model.SdrDataTimeoutMilliseconds;
+                var tuningStarted = _sdrConnectTuningWaterfall.Add(frame, received, intensities, rate, timeout);
+                var panoramaStarted = _sdrConnectPanoramaWaterfall.Add(frame, received, intensities, rate, timeout);
+                var consumers = Volatile.Read(ref _waterfallVisibleConsumers);
+                if ((consumers & 1) == 0)
+                    _sdrConnectTuningWaterfall.Advance(received);
+                if ((consumers & 2) == 0)
+                    _sdrConnectPanoramaWaterfall.Advance(received);
+                if (consumers != 0 && (tuningStarted || panoramaStarted))
+                    Volatile.Read(ref _waterfallScheduler)?.Notify();
+            }
+            else
+            {
+                _tuningWaterfall.Add(frame, received);
+                _panoramaWaterfall.Add(frame, received);
+            }
         }
 
         var identity = _ssbFrameIdentityTracker.Observe(frame);
@@ -2128,7 +2175,8 @@ internal sealed class EncoderOsdService : IDisposable
                 + $"{_sdrConnect.IqPacketsPerSecond:F1}, {_sdrConnect.IqSamplesPerSecond:F0}"
                 + (english ? " • published: " : " • publikacje: ") + $"{_sdrConnect.FrameRate:F1} FPS"
                 + (english ? " • waterfall panorama/tuning: " : " • wodospady panorama/strojenie: ")
-                + $"{_panoramaWaterfall.RecentLinesPerSecond:F1}/{_tuningWaterfall.RecentLinesPerSecond:F1} FPS"
+                + $"{(_model.SdrConnectEnabled ? _sdrConnectPanoramaWaterfall.RecentLinesPerSecond : _panoramaWaterfall.RecentLinesPerSecond):F1}/"
+                + $"{(_model.SdrConnectEnabled ? _sdrConnectTuningWaterfall.RecentLinesPerSecond : _tuningWaterfall.RecentLinesPerSecond):F1} FPS"
                 + (english ? " • FFT/render panorama/tuning: " : " • FFT/render panorama/strojenie: ")
                 + $"{_sdrConnect.FftCalculationMilliseconds:F1}/{_panoramaWindow?.LastRenderMilliseconds ?? 0:F1}/{_window?.RfWaterfallRenderMilliseconds ?? 0:F1} ms"
                 + (english ? " • estimated FFT duty: " : " • szac. obciążenie FFT: ")
@@ -2254,6 +2302,7 @@ internal sealed class EncoderOsdService : IDisposable
             return;
         }
         _rfSpectrumVisible = visible;
+        UpdateWaterfallConsumers();
         _rfVisibilityChanges++;
         if (!visible)
             _rfLastHideReason = hideReason ?? "nieznana przyczyna";
@@ -2392,6 +2441,7 @@ internal sealed class EncoderOsdService : IDisposable
         UpdateHamBandPanorama();
         if (_window?.IsVisible != true || _lastTuningContent is null)
         {
+            StopWaterfallScheduler();
             _rfCoverageTimer.Stop();
             HideSsbAdditionalWindows();
             UpdateSdrDiagnostics();
@@ -2399,6 +2449,54 @@ internal sealed class EncoderOsdService : IDisposable
         }
 
         PresentRf(initializeVisibility: false, prepareGeometry: false);
+        UpdateWaterfallConsumers();
+    }
+
+    private void UpdateWaterfallConsumers()
+    {
+        var visible = _model.SdrConnectEnabled && !SdrSuspended && _window?.IsVisible == true
+            && !_model.IsTransmitting && !_transmitFrameVisible;
+        var consumers = visible && _rfSpectrumVisible ? 1 : 0;
+        if (visible && _panoramaWindow?.IsVisible == true)
+            consumers |= 2;
+        if (Volatile.Read(ref _waterfallVisibleConsumers) == consumers)
+            return;
+        Volatile.Write(ref _waterfallVisibleConsumers, consumers);
+        if (consumers != 0 && _waterfallScheduler is null)
+            _waterfallScheduler = new SdrConnectWaterfallScheduler(NextWaterfallDeadline, AdvanceWaterfalls);
+        _waterfallScheduler?.Notify();
+    }
+
+    private long NextWaterfallDeadline()
+    {
+        var consumers = Volatile.Read(ref _waterfallVisibleConsumers);
+        var tuning = (consumers & 1) != 0 ? _sdrConnectTuningWaterfall.NextDeadline : 0;
+        var panorama = (consumers & 2) != 0 ? _sdrConnectPanoramaWaterfall.NextDeadline : 0;
+        return tuning == 0 ? panorama : panorama == 0 ? tuning : Math.Min(tuning, panorama);
+    }
+
+    private void AdvanceWaterfalls()
+    {
+        if (_disposed || !_model.SdrConnectEnabled || _model.IsTransmitting || SdrSuspended
+            || _window?.IsVisible != true || !_sdr.HasCurrentValidData(out _))
+        {
+            StopWaterfallScheduler();
+            return;
+        }
+        var consumers = Volatile.Read(ref _waterfallVisibleConsumers);
+        var now = Stopwatch.GetTimestamp();
+        var tuningChanged = (consumers & 1) != 0 && _sdrConnectTuningWaterfall.Advance(now);
+        var panoramaChanged = (consumers & 2) != 0 && _sdrConnectPanoramaWaterfall.Advance(now);
+        if (panoramaChanged)
+            UpdateHamBandPanorama();
+        if (tuningChanged)
+            PresentRf(initializeVisibility: false, prepareGeometry: false);
+    }
+
+    private void StopWaterfallScheduler()
+    {
+        Volatile.Write(ref _waterfallVisibleConsumers, 0);
+        _waterfallScheduler?.Notify();
     }
 
     private void PresentRf(bool initializeVisibility, bool prepareGeometry)
@@ -2441,7 +2539,8 @@ internal sealed class EncoderOsdService : IDisposable
                     _lastTuningContent.Value.Text + " " + _lastTuningContent.Value.Unit,
                     vfo, confirmed, requested), snapshot, _rfDispatcherDelayMs);
             }
-            _window.UpdateRfSpectrum(history, _tuningWaterfall.GetSnapshot(), centerHz,
+            _window.UpdateRfSpectrum(history,
+                _sdr.Levels.IsSdrConnect ? _sdrConnectTuningWaterfall.GetSnapshot() : _tuningWaterfall.GetSnapshot(), centerHz,
                 _model.SdrViewWidthHz, _model.SdrAbsoluteFrequencyScale, _sdr.Levels);
             if (initializeVisibility)
             {
@@ -2874,7 +2973,8 @@ internal sealed class EncoderOsdService : IDisposable
         _panoramaWindow.SetSsbDetections(detections, _model.SdrSsbCarrierOffsetHz);
         _panoramaWindow.SetSsbActiveFrequency(_model.GetConfirmedTransmitFrequencyHz());
         _panoramaWindow.Update(_window, _model.GetConfirmedReceiveFrequencyHz(),
-            ToPanoramaFrame(receivedFrame), _panoramaWaterfall.GetSnapshot(), _sdr.Levels,
+            ToPanoramaFrame(receivedFrame),
+            _sdr.Levels.IsSdrConnect ? _sdrConnectPanoramaWaterfall.GetSnapshot() : _panoramaWaterfall.GetSnapshot(), _sdr.Levels,
             _model.SdrConnectEnabled, _rx2.Snapshot);
         _window.SetPanoramaInteractionBounds(_panoramaWindow.PixelBounds);
     }
@@ -2884,6 +2984,7 @@ internal sealed class EncoderOsdService : IDisposable
         if (_panoramaWindow?.IsVisible == true)
             _panoramaWindow.Hide();
         _window?.SetPanoramaInteractionBounds(null);
+        UpdateWaterfallConsumers();
     }
 
     private static PanoramaSpectrumFrame ToPanoramaFrame(FtxSpectrumFrame frame) =>
@@ -2996,14 +3097,31 @@ internal sealed class EncoderOsdService : IDisposable
             _pendingSpectrum = (samples, sampleRate, _audio.GetSnapshot().SessionId,
                 Volatile.Read(ref _presentationGeneration));
             if (_spectrumDispatchPending)
+            {
+                OsdPerformanceDiagnostics.Count(OsdStream.Audio, OsdEvent.Merged);
                 return;
+            }
             _spectrumDispatchPending = true;
+            if (SdrTimingDiagnostics.Enabled)
+                _spectrumDispatchQueued = Stopwatch.GetTimestamp();
         }
-        Dispatcher.UIThread.Post(FlushPendingSpectrum);
+        Dispatcher.UIThread.Post(_flushSpectrumAction);
     }
 
     private void FlushPendingSpectrum()
     {
+        if (_spectrumDispatchQueued != 0)
+        {
+            OsdPerformanceDiagnostics.Duration(OsdStream.Audio, OsdDuration.Dispatcher,
+                _spectrumDispatchQueued, Stopwatch.GetTimestamp());
+            _spectrumDispatchQueued = 0;
+        }
+        if (!_disposed && OsdPresentationFreeze.IsFrozen(OsdFreezeMode.Audio))
+        {
+            _spectrumPresentationHeld = true;
+            return;
+        }
+        _spectrumPresentationHeld = false;
         (float[] Samples, int SampleRate, long SessionId, long Generation)? spectrum;
         lock (_pendingSpectrumGate)
         {
@@ -3012,12 +3130,23 @@ internal sealed class EncoderOsdService : IDisposable
             _spectrumDispatchPending = false;
         }
         if (!_disposed && spectrum is { } latest && latest.Generation == _presentationGeneration
-            && _window?.IsVisible == true && _lastTuningContent is not null)
+            && _window?.IsAudioSpectrumVisible == true && _lastTuningContent is not null)
         {
             var snapshot = _audio.GetSnapshot();
             if (snapshot.State == AudioCaptureState.Active && snapshot.SessionId == latest.SessionId)
+            {
                 _window.SetSpectrum(latest.Samples, latest.SampleRate);
+                OsdPerformanceDiagnostics.Published(OsdStream.Audio);
+            }
         }
+    }
+
+    private void OnSpectrumFreezeChanged(OsdFreezeMode mode)
+    {
+        if ((mode & OsdFreezeMode.Audio) != 0 || !_spectrumPresentationHeld)
+            return;
+        _spectrumPresentationHeld = false;
+        Dispatcher.UIThread.Post(_flushSpectrumAction);
     }
 
     private void OnAudioStateChanged(AudioCaptureState state, string detail)
@@ -3071,6 +3200,9 @@ internal sealed class EncoderOsdService : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        StopWaterfallScheduler();
+        _waterfallScheduler?.Dispose();
+        OsdPresentationFreeze.Changed -= OnSpectrumFreezeChanged;
         _model.EncoderFunctionUsed -= OnEncoderFunctionUsed;
         _model.EncoderFunctionChanged -= OnEncoderFunctionChanged;
         _model.PropertyChanged -= OnPropertyChanged;

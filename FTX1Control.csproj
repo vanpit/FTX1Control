@@ -23,6 +23,7 @@
     <OutputPath Condition="'$(IsRegressionTestBuild)' != 'true'">$(_ExpectedOutputPath)</OutputPath>
     <IntermediateOutputPath Condition="'$(IsRegressionTestBuild)' == 'true'">$(MSBuildProjectDirectory)\Tests\ConnectionTimeoutChecks\obj\Application\Intermediate\$(Configuration)\</IntermediateOutputPath>
     <IntermediateOutputPath Condition="'$(IsRegressionTestBuild)' != 'true'">obj\Branch\$(_BranchDirectory)\$(Configuration)\</IntermediateOutputPath>
+    <DefineConstants Condition="'$(IsRegressionTestBuild)' == 'true'">$(DefineConstants);FTX1_REGRESSION_TEST</DefineConstants>
     <_NormalizedOutputPath>$([System.IO.Path]::GetFullPath('$(OutputPath)', '$(MSBuildProjectDirectory)'))</_NormalizedOutputPath>
     <_NormalizedExpectedOutputPath>$([System.IO.Path]::GetFullPath('$(_ExpectedOutputPath)', '$(MSBuildProjectDirectory)'))</_NormalizedExpectedOutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>

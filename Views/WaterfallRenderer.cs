@@ -33,31 +33,43 @@ internal sealed class WaterfallRenderer : IDisposable
     private bool? _sdrConnect;
     private readonly Stack<WriteableBitmap> _spares = new();
     private readonly Action<WaterfallRenderedFrame> _present;
+    private readonly OsdStream? _stream;
+    private readonly OsdFreezeMode _freezeMode;
     private readonly Thread _thread;
     private WaterfallRenderRequest? _pending;
     private WaterfallRenderedFrame? _ready;
     private bool _presentationQueued;
+    private bool _presentationHeld;
     private bool _stopped;
     private byte[] _rgbaRow = [];
     private long _completedFrames;
+    private long _dispatchPosted;
     internal long CompletedFrames => Interlocked.Read(ref _completedFrames);
     internal double LastRasterMilliseconds { get; private set; }
     internal double LastCopyMilliseconds { get; private set; }
     internal long LastAllocatedBytes { get; private set; }
 
-    internal WaterfallRenderer(string name, Action<WaterfallRenderedFrame> present)
+    internal WaterfallRenderer(string name, Action<WaterfallRenderedFrame> present, OsdStream? stream = null)
     {
         _present = present;
+        _stream = stream;
+        _freezeMode = stream == OsdStream.Panorama ? OsdFreezeMode.Panorama : OsdFreezeMode.Rf;
+        if (stream is not null)
+            OsdPresentationFreeze.Changed += OnFreezeChanged;
         _thread = new Thread(Run) { IsBackground = true, Name = name };
         _thread.Start();
     }
 
     internal void Submit(WaterfallRenderRequest request)
     {
+        if (_stream is { } stream)
+            OsdPerformanceDiagnostics.Count(stream, OsdEvent.RasterRequested);
         lock (_gate)
         {
             if (_stopped)
                 return;
+            if (_pending is not null && _stream is { } skippedStream)
+                OsdPerformanceDiagnostics.Count(skippedStream, OsdEvent.Skipped);
             // Dropping presentations must not drop committed lines needed by temporal smoothing.
             if (_pending is { } previous && previous.History.Count > 0 && request.History.Count > 0
                 && previous.History[^1].Generation == request.History[^1].Generation
@@ -75,6 +87,8 @@ internal sealed class WaterfallRenderer : IDisposable
                 {
                     merged.AddRange(request.History);
                     request = request with { History = merged };
+                    if (_stream is { } mergedStream)
+                        OsdPerformanceDiagnostics.Count(mergedStream, OsdEvent.Merged);
                 }
             }
             _pending = request;
@@ -146,6 +160,12 @@ internal sealed class WaterfallRenderer : IDisposable
                     throw;
                 }
                 var copied = Stopwatch.GetTimestamp();
+                if (_stream is { } completedStream && SdrTimingDiagnostics.Enabled)
+                {
+                    OsdPerformanceDiagnostics.Count(completedStream, OsdEvent.RasterCompleted);
+                    OsdPerformanceDiagnostics.Duration(completedStream, OsdDuration.Raster, started, finished);
+                    OsdPerformanceDiagnostics.Duration(completedStream, OsdDuration.BitmapCopy, finished, copied);
+                }
                 var result = new WaterfallRenderedFrame(request, bitmap, geometry, started, finished,
                     copied, GC.GetAllocatedBytesForCurrentThread() - allocated);
                 bool post;
@@ -159,6 +179,8 @@ internal sealed class WaterfallRenderer : IDisposable
                     }
                     if (_ready is { } old)
                     {
+                        if (_stream is { } skippedStream)
+                            OsdPerformanceDiagnostics.Count(skippedStream, OsdEvent.Skipped);
                         _spares.Push(old.Bitmap);
                         ReturnSpectrum(old);
                     }
@@ -166,6 +188,8 @@ internal sealed class WaterfallRenderer : IDisposable
                     Interlocked.Increment(ref _completedFrames);
                     post = !_presentationQueued;
                     _presentationQueued = true;
+                    if (post && SdrTimingDiagnostics.Enabled)
+                        _dispatchPosted = Stopwatch.GetTimestamp();
                 }
                 if (post)
                     Dispatcher.UIThread.Post(Present, DispatcherPriority.Render);
@@ -176,6 +200,15 @@ internal sealed class WaterfallRenderer : IDisposable
             Trace.TraceError($"Waterfall renderer '{_thread.Name}' failed: {exception}");
             Dispatcher.UIThread.Post(() => throw new InvalidOperationException(
                 $"Waterfall renderer '{_thread.Name}' failed.", exception));
+        }
+        finally
+        {
+            lock (_gate)
+            {
+                _stopped = true;
+                ReleaseAvailableBuffers();
+                _wake.Dispose();
+            }
         }
     }
 
@@ -196,7 +229,10 @@ internal sealed class WaterfallRenderer : IDisposable
 
     private void CopyPixels(WriteableBitmap bitmap, byte[] pixels, int width, int height)
     {
+        var lockStart = SdrTimingDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;
         using var buffer = bitmap.Lock();
+        if (lockStart != 0 && _stream is { } stream)
+            OsdPerformanceDiagnostics.Duration(stream, OsdDuration.BitmapLock, lockStart, Stopwatch.GetTimestamp());
         var rowBytes = width * 4;
         if (buffer.Size != new PixelSize(width, height) || buffer.RowBytes < rowBytes
             || (buffer.Format != PixelFormat.Bgra8888 && buffer.Format != PixelFormat.Rgba8888))
@@ -225,11 +261,27 @@ internal sealed class WaterfallRenderer : IDisposable
         }
     }
 
+    private void OnFreezeChanged(OsdFreezeMode mode)
+    {
+        if ((mode & _freezeMode) != 0 || !_presentationHeld)
+            return;
+        _presentationHeld = false;
+        Dispatcher.UIThread.Post(Present, DispatcherPriority.Render);
+    }
+
     private void Present()
     {
         WaterfallRenderedFrame? frame;
+        var posted = Interlocked.Exchange(ref _dispatchPosted, 0);
+        if (_stream is { } stream && posted != 0)
+            OsdPerformanceDiagnostics.Duration(stream, OsdDuration.Dispatcher, posted, Stopwatch.GetTimestamp());
         lock (_gate)
         {
+            if (_stream is not null && OsdPresentationFreeze.IsFrozen(_freezeMode))
+            {
+                _presentationHeld = true;
+                return;
+            }
             frame = _ready;
             _ready = null;
             _presentationQueued = false;
@@ -240,6 +292,8 @@ internal sealed class WaterfallRenderer : IDisposable
         LastCopyMilliseconds = Stopwatch.GetElapsedTime(frame.Finished, frame.Copied).TotalMilliseconds;
         LastAllocatedBytes = frame.AllocatedBytes;
         var started = Stopwatch.GetTimestamp();
+        if (_stream is { } frameStream)
+            OsdPerformanceDiagnostics.Duration(frameStream, OsdDuration.PresentationDelay, frame.Copied, started);
         try
         {
             _present(frame);
@@ -248,33 +302,37 @@ internal sealed class WaterfallRenderer : IDisposable
         {
             ReturnSpectrum(frame);
         }
+        if (_stream is { } publishedStream && SdrTimingDiagnostics.Enabled)
+            OsdPerformanceDiagnostics.Duration(publishedStream, OsdDuration.UiPublish, started, Stopwatch.GetTimestamp());
         SdrTimingDiagnostics.RendererPresented(_thread.Name!, frame.Started, frame.Finished,
             frame.Copied, started, Stopwatch.GetTimestamp(), frame.AllocatedBytes);
     }
 
     public void Dispose()
     {
+        if (_stream is not null)
+            OsdPresentationFreeze.Changed -= OnFreezeChanged;
         lock (_gate)
         {
             if (_stopped)
                 return;
             _stopped = true;
             _pending = null;
+            ReleaseAvailableBuffers();
             _wake.Set();
         }
-        _thread.Join();
-        lock (_gate)
+    }
+
+    private void ReleaseAvailableBuffers()
+    {
+        if (_ready is { } ready)
         {
-            if (_ready is { } ready)
-            {
-                ready.Bitmap.Dispose();
-                ReturnSpectrum(ready);
-            }
-            _ready = null;
-            while (_spares.TryPop(out var bitmap))
-                bitmap.Dispose();
+            ready.Bitmap.Dispose();
+            ReturnSpectrum(ready);
         }
-        _wake.Dispose();
+        _ready = null;
+        while (_spares.TryPop(out var bitmap))
+            bitmap.Dispose();
     }
 
     private static void ReturnSpectrum(WaterfallRenderedFrame frame)

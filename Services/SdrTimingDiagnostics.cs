@@ -45,6 +45,7 @@ internal static class SdrTimingDiagnostics
     private static readonly Dictionary<string, double> UiMeasurements = [];
     private static long _mouseHookMaxTicks;
     private static double _mouseUiDelayMs;
+    private static long _lastOsdFlush;
 
     internal static void RendererPresented(string name, long started, long finished, long copied,
         long uiStarted, long uiFinished, long allocatedBytes)
@@ -167,6 +168,9 @@ internal static class SdrTimingDiagnostics
                 _snapshotWritten = true;
             }
             var now = Stopwatch.GetTimestamp();
+            var osdSeconds = _lastOsdFlush == 0 ? 1 : Stopwatch.GetElapsedTime(_lastOsdFlush, now).TotalSeconds;
+            _lastOsdFlush = now;
+            rendering += OsdPerformanceDiagnostics.TakeSummary(Math.Max(osdSeconds, 0.001));
             var raster = drawn?.Raster;
             var timing = raster?.Frame.DiagnosticTiming;
             var line =
