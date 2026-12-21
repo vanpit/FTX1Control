@@ -730,6 +730,12 @@ Wyświetlacz znaku i częstotliwości**, aby wyświetlać na nim wybraną przypi
 częstotliwość i znak wywoławczy nadawczego VFO.
 Wybierz dla wyświetlacza prędkość 115200 baud (domyślną, dla zgodności z
 istniejącym oprogramowaniem układowym) albo 3000000 baud.
+Połączenie jest sprawdzane zapytaniem identyfikacyjnym co 30 sekund, a stan
+wyświetlacza jest wtedy ponawiany. Po błędzie port jest zwalniany i ponownie
+otwierany aż do odzyskania komunikacji; chwilowa zmiana listy innych portów COM
+nie zamyka sprawnego połączenia. Zamknięcie terminala podczas wyjścia aplikacji
+odbywa się w tle, bez oczekiwania interfejsu na sterownik; przy natychmiastowym
+zakończeniu procesu polecenie wyczyszczenia ekranu może nie zostać dostarczone.
 Zdarzenia połączenia i błędy terminala są zapisywane w
 `%LOCALAPPDATA%\FTX1Control\Logs\FPGA`. W razie zablokowania operacji
 sterownika aplikacja zgłasza błąd; jeśli problem nie ustępuje, uruchom ją ponownie.

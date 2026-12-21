@@ -864,6 +864,12 @@ The application works with an HDMI LCD terminal project built around the
 transmit VFO frequency and callsign on the terminal.
 Select 115200 baud (the default for compatibility with existing firmware) or
 3000000 baud for the display.
+The connection is checked with the existing identification request every 30
+seconds, followed by a display-state refresh. On failure, the port is released
+and reopened until communication is restored; transient changes to other COM
+ports do not close a healthy connection. Terminal shutdown runs in the background
+without making the interface wait for the driver; if the process exits immediately,
+the final clear-screen command may not be delivered.
 Terminal connection events and errors are recorded in
 `%LOCALAPPDATA%\FTX1Control\Logs\FPGA`. If a driver operation stalls, the
 application reports an error; restart it if the problem persists.

@@ -28,6 +28,41 @@ static byte[][] NonAlertWrites(SerialPort port)
     return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
 }
 
+static Task DisplayWorker(CallsignSerialConnection display) =>
+    (Task)typeof(CallsignSerialConnection).GetField("_worker",
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(display)!;
+
+if (args.Contains("--display-long-outage-only"))
+{
+    SerialPort.AvailablePorts = Array.Empty<string>();
+    var errors = new ConcurrentQueue<string>();
+    var display = new CallsignSerialConnection();
+    display.ErrorChanged += errors.Enqueue;
+    display.Update("COM12", 115200, "K1ABC", 7_100_000);
+    await WaitFor(() => errors.Any(error => error.Contains("niedostępny", StringComparison.Ordinal)));
+    using var process = Process.GetCurrentProcess();
+    var cpuStart = process.TotalProcessorTime;
+    var elapsed = Stopwatch.StartNew();
+    await Task.Delay(TimeSpan.FromMinutes(3));
+    var cpuUsed = process.TotalProcessorTime - cpuStart;
+    Assert(cpuUsed < TimeSpan.FromSeconds(10), $"Excessive CPU use during outage: {cpuUsed}.");
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    var deadline = Stopwatch.StartNew();
+    while (SerialPort.Last is not { IsOpen: true } port
+        || !port.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))))
+    {
+        if (deadline.Elapsed > TimeSpan.FromSeconds(5))
+            throw new TimeoutException("The terminal did not reconnect after the long outage.");
+        await Task.Delay(20);
+    }
+    display.Dispose();
+    var worker = (Task)typeof(CallsignSerialConnection).GetField("_worker",
+        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(display)!;
+    await worker;
+    Console.WriteLine($"Long outage recovered after {elapsed.Elapsed.TotalSeconds:F1} s; CPU {cpuUsed.TotalSeconds:F2} s.");
+    return;
+}
+
 if (args.Contains("--display-recovery-only"))
 {
     static async Task WaitForRecovery(Func<bool> condition)
@@ -39,6 +74,64 @@ if (args.Contains("--display-recovery-only"))
                 throw new TimeoutException("Display recovery condition was not reached.");
             await Task.Delay(10);
         }
+    }
+
+    SerialPort.AvailablePorts = new[] { "COM12", "COM13" };
+    using (var display = new CallsignSerialConnection(healthCheckInterval: TimeSpan.FromMilliseconds(150)))
+    {
+        var states = new ConcurrentQueue<bool>();
+        display.ConnectionStateChanged += states.Enqueue;
+        display.Update("COM12", 115200, "K1ABC", 7_100_000);
+        await WaitForRecovery(() => states.Contains(true)
+            && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))));
+        var port = SerialPort.Last;
+        SerialPort.AvailablePorts = Array.Empty<string>();
+        await Task.Delay(500);
+        Assert(ReferenceEquals(port, SerialPort.Last) && port.IsOpen && states.Last(),
+            "A transient empty port list disconnected a responsive terminal.");
+        Assert(port.ByteWrites.Count(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))) >= 2,
+            "A successful health check did not refresh the display after a silent terminal restart.");
+        SerialPort.AvailablePorts = new[] { "COM12" };
+        SerialPort.DeviceIdResponse = null;
+        await WaitForRecovery(() => states.Last() == false && !port.IsOpen);
+        SerialPort.DeviceIdResponse = CreateTerminalIdResponse("TANG-HDMI-RADIO-TERM");
+        display.Update("COM12", 115200, "K2XYZ", 14_200_000);
+        await WaitForRecovery(() => !ReferenceEquals(port, SerialPort.Last) && states.Last()
+            && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K2XYZ")))
+            && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(14_200_000))));
+        display.Dispose();
+        await DisplayWorker(display);
+    }
+
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    using (var display = new CallsignSerialConnection(healthCheckInterval: TimeSpan.FromSeconds(1)))
+    {
+        var spectrum = FpgaSpectrumProtocol.CreateConfiguration(true, '2', null);
+        var waterfall = new HdmiWaterfallConfiguration(
+            HdmiBottomPanelMode.SdrWaterfall, 20, 20_000, 14_200_000, '2',
+            new ReceiverFilterOsdState(1200, 0), true, true, 15, 500);
+        display.Update("COM12", 3000000, "K1ABC", 14_200_000,
+            spectrumConfiguration: spectrum, waterfallConfiguration: waterfall);
+        await WaitForRecovery(() => SerialPort.Last is { IsOpen: true } port
+            && port.ByteWrites.Any(frame => IsAsciiCommand(frame, 0x10, 0)));
+        var port = SerialPort.Last;
+        var samples = new byte[2304];
+        display.SubmitWaterfallFrame(CreateSdrFrame(14_200_000, samples.Length, 1000, samples),
+            new SdrWaterfallLevels());
+        await WaitForRecovery(() => port.ByteWrites.Any(IsWaterfallLine));
+        await WaitForRecovery(() => port.ByteWrites.Count(frame =>
+            frame.SequenceEqual(CallsignSerialConnection.CreateDeviceIdRequestFrame())) >= 2
+            && port.ByteWrites.Count(frame => IsAsciiCommand(frame, 0x10, 1)) >= 2);
+        var writes = port.ByteWrites;
+        var check = Array.FindLastIndex(writes, frame =>
+            frame.SequenceEqual(CallsignSerialConnection.CreateDeviceIdRequestFrame()));
+        Assert(writes.Skip(check + 1).Any(frame => IsAsciiCommand(frame, 0x12))
+            && writes.Skip(check + 1).Any(frame => IsAsciiCommand(frame, 0x11))
+            && writes.Skip(check + 1).Any(frame => IsAsciiCommand(frame, 0x10, 1))
+            && !writes.Skip(check + 1).Any(frame => IsAsciiCommand(frame, 0x10, 0)),
+            "The health refresh did not preserve and restore the active waterfall mode.");
+        display.Dispose();
+        await DisplayWorker(display);
     }
 
     SerialPort.AvailablePorts = new[] { "COM12" };
@@ -71,6 +164,38 @@ if (args.Contains("--display-recovery-only"))
         finally { releaseClose.Set(); }
         await WaitForRecovery(() => !ReferenceEquals(port, SerialPort.Last)
             && states.Last() && SerialPort.Last.IsOpen);
+        display.Dispose();
+        await DisplayWorker(display);
+    }
+
+    using (var closeEntered = new ManualResetEventSlim())
+    using (var releaseClose = new ManualResetEventSlim())
+    {
+        var display = new CallsignSerialConnection();
+        display.Update("COM12", 115200, "K1ABC", 7_100_000);
+        await WaitForRecovery(() => SerialPort.Last is { IsOpen: true } port
+            && port.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))));
+        var port = SerialPort.Last;
+        port.LifecycleEvent = operation =>
+        {
+            if (operation != "close") return;
+            closeEntered.Set();
+            releaseClose.Wait();
+        };
+        port.BeforeByteWrite = _ => throw new IOException("write failed during shutdown test");
+        display.Update("COM12", 115200, "K2XYZ", 7_100_000);
+        await WaitForRecovery(() => closeEntered.IsSet);
+        var timer = Stopwatch.StartNew();
+        try
+        {
+            display.Dispose();
+            Assert(timer.Elapsed < TimeSpan.FromMilliseconds(250),
+                "Shutdown blocked on the driver while reconnecting.");
+        }
+        finally { releaseClose.Set(); }
+        await DisplayWorker(display);
+        Assert(ReferenceEquals(port, SerialPort.Last) && !port.IsOpen,
+            "Shutdown left the failed port open or started another connection.");
     }
 
     var folder = Path.Combine(TestDiagnosticsRoot.Path, "fpga");
@@ -82,17 +207,23 @@ if (args.Contains("--display-recovery-only"))
     await WaitFor(() => SerialPort.Last is { IsOpen: true } port
         && port.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))));
     var failedPort = SerialPort.Last;
+    var closeFailures = 0;
     failedPort.LifecycleEvent = operation =>
     {
-        if (operation == "close") throw new IOException("close failed");
+        if (operation == "close" && Interlocked.Increment(ref closeFailures) == 1)
+            throw new IOException("close failed");
     };
     failedPort.BeforeByteWrite = _ => throw new IOException("write failed");
     failingDisplay.Update("COM12", 115200, "K2XYZ", 7_100_000);
     await WaitFor(() => cleanupErrors.Any(error => error.Contains("bezpiecznie zwolnić", StringComparison.Ordinal)));
-    await Task.Delay(600);
+    await Task.Delay(500);
     Assert(ReferenceEquals(failedPort, SerialPort.Last),
         "A cleanup failure allowed another owner to open the port.");
+    await WaitForRecovery(() => !ReferenceEquals(failedPort, SerialPort.Last)
+        && SerialPort.Last.IsOpen
+        && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K2XYZ"))));
     failingDisplay.Dispose();
+    await DisplayWorker(failingDisplay);
     var logFiles = Directory.GetFiles(folder, "CAT-session-*.jsonl");
     var log = string.Join("\n", logFiles.Select(File.ReadAllText));
     Assert(log.Contains("fpga.connection.failed", StringComparison.Ordinal)
@@ -113,6 +244,8 @@ if (args.Contains("--display-recovery-only"))
         await WaitFor(() => errors.Any(error => error.Contains("unexpected failure", StringComparison.Ordinal)));
         await WaitForRecovery(() => !ReferenceEquals(port, SerialPort.Last) && SerialPort.Last.IsOpen
             && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K2XYZ"))));
+        display.Dispose();
+        await DisplayWorker(display);
     }
 
     SerialPort.DeviceIdResponse = null;
@@ -126,7 +259,52 @@ if (args.Contains("--display-recovery-only"))
             new byte[] { 0xA5, 0x01, 0x84, 0x14, 0x54, 0x41, 0x4E, 0x47, 0x2D, 0x48, 0x44, 0x4D, 0x49, 0x2D, 0x52, 0x41, 0x44, 0x49, 0x4F, 0x2D, 0x54, 0x45, 0x52, 0x4D, 0xD0 };
         await WaitForRecovery(() => SerialPort.Last.IsOpen
             && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))));
+        display.Dispose();
+        await DisplayWorker(display);
     }
+
+    SerialPort.AvailablePorts = Array.Empty<string>();
+    var unavailableDisplay = new CallsignSerialConnection();
+    var unavailableErrors = new ConcurrentQueue<string>();
+    unavailableDisplay.ErrorChanged += unavailableErrors.Enqueue;
+    unavailableDisplay.Update("COM12", 115200, "K1ABC", 7_100_000);
+    await WaitForRecovery(() => unavailableErrors.Any(error => error.Contains("niedostępny", StringComparison.Ordinal)));
+    await Task.Delay(2200);
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    await WaitForRecovery(() => SerialPort.Last.IsOpen
+        && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))));
+    var reconnected = SerialPort.Last;
+    for (var index = 0; index < 3; index++)
+    {
+        reconnected.LoseConnection();
+        unavailableDisplay.Update("COM12", 115200, "K1ABC", 7_100_000);
+        var previous = reconnected;
+        await WaitForRecovery(() => !ReferenceEquals(previous, SerialPort.Last)
+            && SerialPort.Last.IsOpen
+            && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))));
+        reconnected = SerialPort.Last;
+    }
+    reconnected.LoseConnection();
+    SerialPort.AvailablePorts = Array.Empty<string>();
+    unavailableDisplay.Update("COM12", 115200, "K1ABC", 7_100_000);
+    await WaitForRecovery(() => unavailableErrors.Any(error => error.Contains("niedostępny", StringComparison.Ordinal)));
+    var shutdownTimer = Stopwatch.StartNew();
+    unavailableDisplay.Dispose();
+    Assert(shutdownTimer.Elapsed < TimeSpan.FromMilliseconds(250), "Shutdown blocked while reconnecting.");
+    await DisplayWorker(unavailableDisplay);
+
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    var shutdownDisplay = new CallsignSerialConnection();
+    shutdownDisplay.Update("COM12", 115200, "K1ABC", 7_100_000);
+    await WaitForRecovery(() => SerialPort.Last.IsOpen
+        && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))));
+    var shutdownPort = SerialPort.Last;
+    shutdownDisplay.Dispose();
+    await DisplayWorker(shutdownDisplay);
+    Assert(!shutdownPort.IsOpen && shutdownPort.ByteWrites.Last().SequenceEqual(
+            CallsignSerialConnection.CreateCommandFrame(0x03, Array.Empty<byte>())),
+        "Asynchronous shutdown did not clear and release the terminal.");
+
     SerialPort.AvailablePorts = Array.Empty<string>();
     foreach (var file in Directory.GetFiles(folder)) File.Delete(file);
     Directory.Delete(folder);
@@ -160,6 +338,7 @@ if (args.Contains("--display-suspend-only"))
             "A suspended display was repopulated or cleared repeatedly.");
 
         SerialPort.AvailablePorts = Array.Empty<string>();
+        firstPort.LoseConnection();
         display.RequestResend();
         await WaitFor(() => !firstPort.IsOpen);
         SerialPort.AvailablePorts = new[] { "COM12" };
@@ -2737,6 +2916,7 @@ if (args.Contains("--tx-waterfall-only"))
 }
 if (args.Contains("--display-protocol-only")) goto DisplayProtocolChecks;
 if (args.Contains("--display-extended-only")) goto DisplayExtendedChecks;
+if (args.Contains("--display-shutdown-only")) goto DisplayShutdownChecks;
 if (args.Contains("--alert-reconnect-only"))
 {
     foreach (var baudRate in new[] { 115200, 3000000 })
@@ -2748,6 +2928,7 @@ if (args.Contains("--alert-reconnect-only"))
             && SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateClearAlertFrame())));
         var firstPort = SerialPort.Last;
         SerialPort.AvailablePorts = Array.Empty<string>();
+        firstPort.LoseConnection();
         display.Update("COM12", baudRate, "K1ABC", 7_100_000);
         await WaitFor(() => !firstPort.IsOpen);
         SerialPort.AvailablePorts = new[] { "COM12" };
@@ -2759,6 +2940,7 @@ if (args.Contains("--alert-reconnect-only"))
         await WaitFor(() => SerialPort.Last.ByteWrites.Any(frame => frame.SequenceEqual(CallsignSerialConnection.CreateAlertFrame("HI-SWR"))));
         var secondPort = SerialPort.Last;
         SerialPort.AvailablePorts = Array.Empty<string>();
+        secondPort.LoseConnection();
         display.Update("COM12", baudRate, "K1ABC", 7_100_000);
         await WaitFor(() => !secondPort.IsOpen);
         SerialPort.AvailablePorts = new[] { "COM12" };
@@ -3862,6 +4044,7 @@ static async Task TestWaterfallSerialIntegration()
         && port.ByteWrites.Count(IsWaterfallLine) > lineCountBeforeLoss);
 
     SerialPort.AvailablePorts = Array.Empty<string>();
+    port.LoseConnection();
     await WaitFor(() => !port.IsOpen);
     SerialPort.AvailablePorts = new[] { "COM12" };
     display.Update("COM12", 3000000, "K1ABC", 14_700_000,
@@ -3938,6 +4121,7 @@ static async Task TestWaterfallSerialIntegration()
             }
         };
         display.Dispose();
+        await DisplayWorker(display);
         var writes = port.ByteWrites;
         Assert(!port.IsOpen && writes.Count(frame => frame.SequenceEqual(clearFrame)) == 1
             && writes[^1].SequenceEqual(clearFrame),
@@ -3946,7 +4130,7 @@ static async Task TestWaterfallSerialIntegration()
             "CLEAR_ALL was not written and flushed before closing the open port.");
         var worker = (Task)typeof(CallsignSerialConnection).GetField("_worker",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(display)!;
-        Assert(worker.IsCompletedSuccessfully, "Shutdown returned before the transport worker stopped.");
+        Assert(worker.IsCompletedSuccessfully, "The shutdown worker did not complete successfully.");
 
         display.Dispose();
         display.Update("COM12", 3_000_000, "K1ABC", 7_100_000,
@@ -3964,6 +4148,7 @@ static async Task TestWaterfallSerialIntegration()
                 frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))));
         var reactivatedPort = SerialPort.Last;
         reactivated.Dispose();
+        await DisplayWorker(reactivated);
         var reactivatedWrites = reactivatedPort.ByteWrites;
         Assert(!reactivatedPort.IsOpen
             && reactivatedWrites.Count(frame => frame.SequenceEqual(clearFrame)) == 1
@@ -4260,6 +4445,7 @@ DisplayProtocolChecks:
     display.Update("COM12", 115200, "K1ABC", 7_100_001);
     await WaitFor(() => NonAlertWrites(firstPort).Length == 12);
     SerialPort.AvailablePorts = Array.Empty<string>();
+    firstPort.LoseConnection();
     display.Update("COM12", 115200, "K1ABC", 7_100_001);
     await WaitFor(() => !firstPort.IsOpen);
     SerialPort.AvailablePorts = new[] { "COM12" };
@@ -4275,6 +4461,7 @@ DisplayProtocolChecks:
         && NonAlertWrites(secondPort)[5].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("-- MHz")),
         "Deselecting did not show TUNE with an unknown frequency.");
     SerialPort.AvailablePorts = Array.Empty<string>();
+    secondPort.LoseConnection();
     display.Update("COM12", 115200, null, null);
     await WaitFor(() => !secondPort.IsOpen);
     SerialPort.AvailablePorts = new[] { "COM12" };
@@ -4376,6 +4563,7 @@ if (args.Contains("--display-protocol-only"))
     SerialPort.AvailablePorts = Array.Empty<string>();
 }
 
+DisplayShutdownChecks:
 {
     var clear = new byte[] { 0xA5, 0x01, 0x03, 0x00, 0x54 };
     SerialPort.AvailablePorts = new[] { "COM12" };
@@ -4388,6 +4576,7 @@ if (args.Contains("--display-protocol-only"))
     var lifecycle = new ConcurrentQueue<string>();
     port.LifecycleEvent = operation => lifecycle.Enqueue(operation + (port.IsOpen ? ":open" : ":closed"));
     display.Dispose();
+    await DisplayWorker(display);
     Assert(!port.IsOpen && NonAlertWrites(port).Length == 5 && NonAlertWrites(port)[4].SequenceEqual(clear),
         "Closing did not send the clear frame before closing the port.");
     Assert(lifecycle.SequenceEqual(new[] { "write:open", "flush:open", "close:open" }),
@@ -4400,12 +4589,14 @@ if (args.Contains("--display-protocol-only"))
     await WaitFor(() => !ReferenceEquals(SerialPort.Last, port) && NonAlertWrites(SerialPort.Last).Length == 4);
     var emptyPort = SerialPort.Last;
     emptyDisplay.Dispose();
+    await DisplayWorker(emptyDisplay);
     Assert(!emptyPort.IsOpen && NonAlertWrites(emptyPort).Length == 5 && NonAlertWrites(emptyPort)[4].SequenceEqual(clear),
         "Closing a TUNE display did not send a clear frame.");
 
     var pendingDisplay = new CallsignSerialConnection();
     pendingDisplay.Update("COM12", 115200, "K1ABC", 7_100_000);
     pendingDisplay.Dispose();
+    await DisplayWorker(pendingDisplay);
     var pendingPort = SerialPort.Last;
     Assert(ReferenceEquals(pendingPort, emptyPort)
         || (!pendingPort.IsOpen && NonAlertWrites(pendingPort).Last().SequenceEqual(clear)),
@@ -4419,9 +4610,16 @@ if (args.Contains("--display-protocol-only"))
     var failedPort = SerialPort.Last;
     failedPort.BeforeByteWrite = _ => throw new System.IO.IOException("Shutdown clear failed");
     failedDisplay.Dispose();
+    await DisplayWorker(failedDisplay);
     Assert(!failedPort.IsOpen && errors.Any(error => error.Contains("Shutdown clear failed", StringComparison.Ordinal)),
         "Failure to clear on shutdown was not reported.");
     SerialPort.AvailablePorts = Array.Empty<string>();
+}
+
+if (args.Contains("--display-shutdown-only"))
+{
+    Console.WriteLine("LCD shutdown checks passed.");
+    return;
 }
 
 DisplayExtendedChecks:
@@ -4473,6 +4671,7 @@ DisplayExtendedChecks:
         && NonAlertWrites(port)[11].SequenceEqual(CallsignSerialConnection.CreateColorFrame("K12ABC", colors)),
         "Resending a callsign did not restore its colors.");
     SerialPort.AvailablePorts = Array.Empty<string>();
+    port.LoseConnection();
     display.Update("COM12", 115200, "K12ABC", 7_100_000, colors);
     await WaitFor(() => !port.IsOpen);
     SerialPort.AvailablePorts = new[] { "COM12" };
@@ -4577,6 +4776,7 @@ DisplayExtendedChecks:
         && NonAlertWrites(terminal)[15].SequenceEqual(CallsignSerialConnection.CreateFrequencyTextFrame("435.000 000 MHz")),
         "Changing bands did not preserve the label case, color, and frequency.");
     display.Dispose();
+    await DisplayWorker(display);
     Assert(NonAlertWrites(terminal).Last()[2] == 3, "Shutdown did not clear the TUNE display.");
     SerialPort.AvailablePorts = Array.Empty<string>();
 }
@@ -4655,6 +4855,7 @@ foreach (var sendDatagram in new[] { false, true })
         && NonAlertWrites(port)[11].SequenceEqual(CallsignSerialConnection.CreateFrequencyFrame(7_200_000)),
         "The callsign and frequency were not restored after TUNE.");
     SerialPort.AvailablePorts = Array.Empty<string>();
+    port.LoseConnection();
     display.Update("COM12", 115200, "K2ABC", 7_200_000, frequencyColor: green);
     await WaitFor(() => !port.IsOpen);
     SerialPort.AvailablePorts = new[] { "COM12" };

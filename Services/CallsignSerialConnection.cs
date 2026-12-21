@@ -26,6 +26,7 @@ internal sealed class CallsignSerialConnection : IDisposable
     private readonly Task _worker;
     private readonly Timer _watchdog;
     private readonly TimeSpan _operationTimeout;
+    private readonly TimeSpan _healthCheckInterval;
     private CatDiagnosticsService? _diagnostics;
     private string? _operation;
     private long _operationStarted;
@@ -68,12 +69,26 @@ internal sealed class CallsignSerialConnection : IDisposable
     public event Action<bool>? ConnectionStateChanged;
     public event Action<string>? DiagnosticsError;
 
-    public CallsignSerialConnection(TimeSpan? operationTimeout = null, TimeSpan? watchdogInterval = null)
+    public CallsignSerialConnection(TimeSpan? operationTimeout = null, TimeSpan? watchdogInterval = null,
+        TimeSpan? healthCheckInterval = null)
     {
         _operationTimeout = operationTimeout ?? TimeSpan.FromSeconds(10);
+        _healthCheckInterval = healthCheckInterval ?? TimeSpan.FromSeconds(30);
         var interval = watchdogInterval ?? TimeSpan.FromSeconds(1);
         _watchdog = new Timer(CheckOperation, null, interval, interval);
-        _worker = Task.Run(RunSupervised);
+        _worker = Task.Run(() =>
+        {
+            try { RunSupervised(); }
+            finally
+            {
+                _watchdog.Dispose();
+                _diagnostics?.Dispose();
+                _changed.Dispose();
+            }
+        });
+        _ = _worker.ContinueWith(worker =>
+            FpgaLcdLog.Shared.Record("ERROR", "worker.terminated", worker.Exception!.ToString()),
+            CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
     }
 
     public void EnableDiagnostics(string folder)
@@ -172,13 +187,6 @@ internal sealed class CallsignSerialConnection : IDisposable
             try
             {
                 Run();
-                return;
-            }
-            catch (DisplayPortCleanupException exception)
-            {
-                FpgaLcdLog.Shared.Record("ERROR", "cleanup.failed", exception.ToString());
-                RecordDiagnostic("cleanup.failed", exception.ToString(), critical: true);
-                PublishError("Nie można bezpiecznie zwolnić portu terminala FPGA. Uruchom aplikację ponownie.");
                 return;
             }
             catch (Exception exception)
@@ -554,7 +562,9 @@ internal sealed class CallsignSerialConnection : IDisposable
             port.ReadTimeout = remainingMilliseconds;
             try
             {
-                bytesRead += port.Read(response, bytesRead, response.Length - bytesRead);
+                var count = port.Read(response, bytesRead, response.Length - bytesRead);
+                if (count == 0) throw new IOException("Port terminala zakończył odczyt.");
+                bytesRead += count;
             }
             catch (TimeoutException)
             {
@@ -609,6 +619,7 @@ internal sealed class CallsignSerialConnection : IDisposable
         ushort waterfallSequence = 0;
         byte[]? lastWaterfallOverlay = null;
         HdmiBottomPanelMode? lastDisplayModeSent = null;
+        bool resendDisplayMode = false;
         bool waterfallLossCleared = false;
         long waterfallInvalidSince = 0;
         bool hasSentWaterfallFrame = false;
@@ -619,6 +630,7 @@ internal sealed class CallsignSerialConnection : IDisposable
         bool suspendedDisplayCleared = false;
         long displayGeneration = 0;
         long nextConnectionAttempt = 0;
+        long nextHealthCheck = 0;
         long lastAttemptLogged = 0;
         string? retryPortName = null;
         int retryBaudRate = 0;
@@ -628,7 +640,7 @@ internal sealed class CallsignSerialConnection : IDisposable
         {
             lock (_sync)
             {
-                if (_suspended || _displayGeneration != displayGeneration)
+                if (_disposed || _suspended || _displayGeneration != displayGeneration)
                     throw new DisplayStateChangedException();
             }
             MonitorOperation("zapis", () => target.Write(frame, 0, frame.Length), frame);
@@ -638,22 +650,36 @@ internal sealed class CallsignSerialConnection : IDisposable
         {
             var closing = port;
             if (closing is null) return;
-            port = null;
             var wasVerified = connectionVerified;
             connectionVerified = false;
             var started = Stopwatch.GetTimestamp();
+            long lastFailureLogged = 0;
             if (wasVerified) RecordDiagnostic("close.started", $"port={closing.PortName}");
-            try
+            while (true)
             {
-                MonitorOperation("zamykanie", closing.Dispose);
-                if (wasVerified) RecordDiagnostic("close.completed", $"port={closing.PortName}",
-                    durationMilliseconds: Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-            }
-            catch (Exception exception)
-            {
-                FpgaLcdLog.Shared.Record("ERROR", "close.failed",
-                    $"port={closing.PortName}; wyjątek={exception}");
-                throw new DisplayPortCleanupException(exception);
+                try
+                {
+                    MonitorOperation("zamykanie", closing.Dispose);
+                    port = null;
+                    if (wasVerified) RecordDiagnostic("close.completed", $"port={closing.PortName}",
+                        durationMilliseconds: Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+                    return;
+                }
+                catch (Exception exception)
+                {
+                    FpgaLcdLog.Shared.Record("ERROR", "cleanup.failed",
+                        $"port={closing.PortName}; wyjątek={exception}");
+                    var now = Stopwatch.GetTimestamp();
+                    if (lastFailureLogged == 0 || Stopwatch.GetElapsedTime(lastFailureLogged, now) >= TimeSpan.FromSeconds(30))
+                    {
+                        RecordDiagnostic("cleanup.failed", exception.ToString(), critical: true);
+                        lastFailureLogged = now;
+                    }
+                    PublishError("Nie można bezpiecznie zwolnić portu terminala FPGA; ponawianie.");
+                    lock (_sync)
+                        if (_disposed) return;
+                    Thread.Sleep(TimeSpan.FromSeconds(2));
+                }
             }
         }
 
@@ -670,6 +696,7 @@ internal sealed class CallsignSerialConnection : IDisposable
             waterfallSequence = 0;
             lastWaterfallOverlay = null;
             lastDisplayModeSent = null;
+            resendDisplayMode = false;
             waterfallLossCleared = false;
             waterfallInvalidSince = 0;
             hasSentWaterfallFrame = false;
@@ -760,14 +787,13 @@ internal sealed class CallsignSerialConnection : IDisposable
                 try
                 {
                     if (port is not null && (!port.IsOpen || (!shuttingDown
-                        && (!string.Equals(portName, port.PortName, StringComparison.OrdinalIgnoreCase) || baudRate != port.BaudRate))
-                        || !SerialPort.GetPortNames().Contains(port.PortName, StringComparer.OrdinalIgnoreCase)))
+                        && (!string.Equals(portName, port.PortName, StringComparison.OrdinalIgnoreCase) || baudRate != port.BaudRate))))
                     {
                         if (connectionVerified && !shuttingDown
                             && string.Equals(portName, port.PortName, StringComparison.OrdinalIgnoreCase)
                             && baudRate == port.BaudRate)
                             FpgaLcdLog.Shared.Record("WARNING", "connection.lost",
-                                $"port={port.PortName}; otwarty={port.IsOpen}; port niedostępny lub zamknięty");
+                                $"port={port.PortName}; port został zamknięty");
                         SetConnectionState(false);
                         ClosePort();
                         suspendedDisplayCleared = false;
@@ -842,6 +868,8 @@ internal sealed class CallsignSerialConnection : IDisposable
                             }
                             if (logAttempt) RecordDiagnostic("connection.identifying", $"port={portName}");
                             MonitorOperation("identyfikacja", () => VerifyDeviceIdentity(port));
+                            lock (_sync)
+                                if (_disposed) continue;
                             connectionVerified = true;
                             FpgaLcdLog.Shared.Record("INFO", _hasConnected ? "connection.restored" : "connection.connected",
                                 $"port={portName}; baud={baudRate}; czas={Stopwatch.GetElapsedTime(now).TotalMilliseconds:F0} ms",
@@ -850,6 +878,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                             RecordDiagnostic("connection.connected", $"port={portName}; baud={baudRate}",
                                 durationMilliseconds: Stopwatch.GetElapsedTime(now).TotalMilliseconds);
                             nextConnectionAttempt = 0;
+                            nextHealthCheck = Stopwatch.GetTimestamp() + (long)(_healthCheckInterval.TotalSeconds * Stopwatch.Frequency);
                             lastAttemptLogged = 0;
                             suspendedDisplayCleared = false;
                             if (alertText is null) clearAlertRequested = true;
@@ -867,6 +896,41 @@ internal sealed class CallsignSerialConnection : IDisposable
                             lastStatusFrameSent = null;
                             lastStatusSentTimestamp = 0;
                             ResetWaterfallState();
+                        }
+                    }
+
+                    if (port is not null && connectionVerified && !shuttingDown
+                        && Stopwatch.GetTimestamp() >= nextHealthCheck)
+                    {
+                        MonitorOperation("kontrola identyfikacji", () => VerifyDeviceIdentity(port));
+                        nextHealthCheck = Stopwatch.GetTimestamp() + (long)(_healthCheckInterval.TotalSeconds * Stopwatch.Frequency);
+                        if (!suspended)
+                        {
+                            lastSent = null;
+                            lastSentFrequencyText = null;
+                            lastSentColors = null;
+                            lastSentFrequencyColor = null;
+                            lastSentAlertText = null;
+                            lastSentAlertColor = null;
+                            lastSentAlertBlinking = null;
+                            if (alertText is null) clearAlertRequested = true;
+                            lastSpectrumConfiguration = null;
+                            lastSpectrumEnabledSent = null;
+                            lastSpectrumTransmittingState = null;
+                            lastStatusFrameSent = null;
+                            lastStatusSentTimestamp = 0;
+                            if (baudRate == 3000000 && waterfallConfiguration is not null)
+                            {
+                                if (lastWaterfallRange is { } range)
+                                    WriteDisplay(port, SdrWaterfallPresenter.CreateScaleFrame(waterfallRangeId, range));
+                                else if (spectrumTransmitting && txWaterfall is not null)
+                                    WriteDisplay(port, FpgaWaterfallProtocol.CreateScaleFrame(waterfallRangeId, "", "", ""));
+                                if (lastWaterfallOverlay is not null)
+                                    WriteDisplay(port, lastWaterfallOverlay);
+                                else if (spectrumTransmitting && txWaterfall is not null)
+                                    WriteDisplay(port, FpgaWaterfallProtocol.CreateOverlayFrame(0, 0, 0, 0, 0));
+                                resendDisplayMode = true;
+                            }
                         }
                     }
 
@@ -1221,7 +1285,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                                 effectivePanelMode = HdmiBottomPanelMode.SdrWaterfall;
                         }
 
-                        if (lastDisplayModeSent != effectivePanelMode)
+                        if (lastDisplayModeSent != effectivePanelMode || resendDisplayMode)
                         {
                             var modeChangeIsCurrent = false;
                             lock (_sync)
@@ -1244,6 +1308,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                                 WriteDisplay(port, modeFrame);
                                 spectrumBytesSent += modeFrame.Length;
                                 lastDisplayModeSent = effectivePanelMode;
+                                resendDisplayMode = false;
                             }
                             else
                             {
@@ -1559,6 +1624,12 @@ internal sealed class CallsignSerialConnection : IDisposable
                 PublishError(error);
                 if (shuttingDown) break;
                 var nextWait = statusWait < spectrumWait ? statusWait : spectrumWait;
+                if (port is not null && connectionVerified && nextHealthCheck != 0)
+                {
+                    var remaining = Math.Max(0, nextHealthCheck - Stopwatch.GetTimestamp());
+                    var healthWait = TimeSpan.FromSeconds(remaining / (double)Stopwatch.Frequency);
+                    if (healthWait < nextWait) nextWait = healthWait;
+                }
                 _changed.WaitOne(retryWait < nextWait ? retryWait : nextWait);
             }
         }
@@ -1580,9 +1651,6 @@ internal sealed class CallsignSerialConnection : IDisposable
     }
 
     private sealed class DisplayStateChangedException : Exception { }
-    private sealed class DisplayPortCleanupException(Exception innerException)
-        : Exception("Unable to safely release the display serial port.", innerException) { }
-
     public void Dispose()
     {
         lock (_sync)
@@ -1591,16 +1659,5 @@ internal sealed class CallsignSerialConnection : IDisposable
             _disposed = true;
             _changed.Set();
         }
-        if (_worker.Wait(TimeSpan.FromSeconds(5)))
-            _changed.Dispose();
-        else
-        {
-            FpgaLcdLog.Shared.Record("ERROR", "shutdown.stalled", "Wątek portu nie zakończył pracy w ciągu 5000 ms.");
-            RecordDiagnostic("shutdown.stalled", "The serial worker did not stop; process restart is required.", critical: true);
-            Trace.TraceError("The FPGA terminal worker did not stop during shutdown.");
-            _ = _worker.ContinueWith(_ => _changed.Dispose(), TaskScheduler.Default);
-        }
-        _watchdog.Dispose();
-        _diagnostics?.Dispose();
     }
 }

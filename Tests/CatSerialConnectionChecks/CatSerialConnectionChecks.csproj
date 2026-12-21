@@ -36,6 +36,8 @@
     <Compile Include="..\..\Services\OmniRigStateEvents.cs" Link="OmniRigStateEvents.cs" />
     <Compile Include="..\..\Services\OmniRigModeMap.cs" Link="OmniRigModeMap.cs" />
     <Compile Include="..\..\Services\CallsignSerialConnection.cs" Link="CallsignSerialConnection.cs" />
+    <Compile Include="..\..\Services\FpgaLcdLog.cs" Link="FpgaLcdLog.cs" />
+    <Compile Include="..\..\Services\OsdPerformanceDiagnostics.cs" Link="OsdPerformanceDiagnostics.cs" />
     <Compile Include="..\..\Services\CallsignSerialSettingsStore.cs" Link="CallsignSerialSettingsStore.cs" />
     <Compile Include="..\..\Services\FpgaSpectrumProtocol.cs" Link="FpgaSpectrumProtocol.cs" />
     <Compile Include="..\..\Services\FpgaWaterfallProtocol.cs" Link="FpgaWaterfallProtocol.cs" />
