@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -36,6 +37,7 @@ internal sealed record SdrSpectrumSettings(
     public SdrDataSource ActiveSource { get; init; }
     public SdrConnectSettings SdrConnect { get; init; } = new();
     public SdrConnectWaterfallSettings SdrConnectWaterfall { get; init; } = new();
+    public Dictionary<string, double> WaterfallBrightnessByBand { get; init; } = new();
     public bool SuspendOnCatDisconnect { get; init; } = true;
     public int SuspensionDelaySeconds { get; init; } = 30;
     public bool ReleaseSdrConnectOnSuspend { get; init; } = true;
@@ -133,6 +135,9 @@ internal sealed class SdrSpectrumSettingsStore
         && (settings.SdrConnect.AudioVolumePercent is null or (>= 0 and <= 100))
         && settings.SdrConnectWaterfall is not null
         && SdrWaterfallLevels.IsValid(settings.SdrConnectWaterfall)
+        && settings.WaterfallBrightnessByBand is not null
+        && settings.WaterfallBrightnessByBand.Values.All(value =>
+            double.IsFinite(value) && value is >= -40 and <= 40)
         && settings.SdrConnect.FftSize is 8192 or 16384 or 32768
         && settings.SdrConnect.FftFramesPerSecond is 15 or 25 or 30 or 40 or 50 or 60
         && settings.Port is > 0 and <= 65535
@@ -239,14 +244,14 @@ internal sealed class SdrSpectrumService : IDisposable
         }
     }
 
-    public void Configure(SdrSpectrumSettings settings)
+    public void Configure(SdrSpectrumSettings settings, double waterfallBrightnessDb = 0)
     {
         if (_disposed)
             return;
         bool resetDataAvailability;
         lock (_gate)
         {
-            _sdrConnectLevels.ConfigureSdrConnect(settings.SdrConnectWaterfall);
+            _sdrConnectLevels.ConfigureSdrConnect(settings.SdrConnectWaterfall, waterfallBrightnessDb);
             resetDataAvailability = (settings.Enabled || settings.ActiveSource == SdrDataSource.SdrConnect)
                 && (!_settings.Enabled && _settings.ActiveSource != SdrDataSource.SdrConnect
                 || _settings.ActiveSource != settings.ActiveSource

@@ -4,7 +4,7 @@ using System.Diagnostics;
 namespace FTX1Control.Services;
 
 internal sealed record SdrConnectWaterfallSettings(
-    bool Automatic = true, double BrightnessDb = 0, int DynamicRangeDb = 60, double Gamma = 1,
+    bool Automatic = true, int DynamicRangeDb = 60, double Gamma = 1,
     int PanoramaLinesPerSecond = 20, int TuningLinesPerSecond = 40)
 {
     public int FrequencySmoothingPercent { get; init; } = 15;
@@ -52,6 +52,7 @@ internal sealed class SdrWaterfallLevels
     private double? _noiseDb;
     private readonly bool _sdrConnect;
     private SdrConnectWaterfallSettings _connectSettings = new();
+    private double _connectBrightnessDb;
     private long _smoothingResetRevision;
     private long _lastObservation;
     private (string? Band, uint Rate, ushort Fft, int Bins)? _geometry;
@@ -95,23 +96,24 @@ internal sealed class SdrWaterfallLevels
         RebuildColors();
     }
 
-    internal void ConfigureSdrConnect(SdrConnectWaterfallSettings settings)
+    internal void ConfigureSdrConnect(SdrConnectWaterfallSettings settings, double brightnessDb = 0)
     {
         if (!_sdrConnect) throw new InvalidOperationException("Not an SDRconnect level estimator.");
-        if (!IsValid(settings)) throw new ArgumentOutOfRangeException(nameof(settings));
+        if (!IsValid(settings) || !double.IsFinite(brightnessDb) || brightnessDb is < -40 or > 40)
+            throw new ArgumentOutOfRangeException(nameof(settings));
         lock (_gate)
         {
-            if (_connectSettings == settings) return;
+            if (_connectSettings == settings && _connectBrightnessDb == brightnessDb) return;
             var oldGamma = _connectSettings.Gamma;
             _connectSettings = settings;
+            _connectBrightnessDb = brightnessDb;
             DynamicRangeDbCore = settings.DynamicRangeDb;
             ApplySdrConnectLevels(oldGamma != settings.Gamma);
         }
     }
 
     internal static bool IsValid(SdrConnectWaterfallSettings settings) =>
-        double.IsFinite(settings.BrightnessDb) && settings.BrightnessDb is >= -40 and <= 40
-        && settings.DynamicRangeDb is >= 10 and <= 100
+        settings.DynamicRangeDb is >= 10 and <= 100
         && double.IsFinite(settings.Gamma) && settings.Gamma is >= 0.2 and <= 3
         && settings.PanoramaLinesPerSecond is >= 1 and <= 60
         && settings.TuningLinesPerSecond is >= 1 and <= 60
@@ -216,7 +218,7 @@ internal sealed class SdrWaterfallLevels
     private void ApplySdrConnectLevels(bool forcePalette = false)
     {
         var noise = _connectSettings.Automatic ? _noiseDb ?? -120 : -120;
-        var minimum = Math.Round((noise - 6 - _connectSettings.BrightnessDb) * 2,
+        var minimum = Math.Round((noise - 6 - _connectBrightnessDb) * 2,
             MidpointRounding.AwayFromZero) / 2;
         if (minimum != MinimumDbCore || minimum + _connectSettings.DynamicRangeDb != MaximumDbCore)
             SetLimits(minimum, minimum + _connectSettings.DynamicRangeDb);

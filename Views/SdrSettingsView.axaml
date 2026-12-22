@@ -180,11 +180,6 @@
                             Value="{Binding SdrConnectTemporalSmoothingPercent, Mode=TwoWay}" />
                 </StackPanel>
                 <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
-                    <TextBlock Text="{DynamicResource SdrConnectBrightness}" VerticalAlignment="Center" />
-                    <NumericUpDown x:Name="SdrConnectBrightnessInput" Grid.Column="1" Minimum="-40" Maximum="40" Increment="1"
-                                   Value="{Binding SdrConnectBrightnessDb, Mode=TwoWay}" />
-                </Grid>
-                <Grid ColumnDefinitions="*,180" ColumnSpacing="12">
                     <TextBlock Text="{DynamicResource SdrConnectDynamicRange}" VerticalAlignment="Center" />
                     <NumericUpDown x:Name="SdrConnectRangeInput" Grid.Column="1" Minimum="10" Maximum="100" Increment="5"
                                    Value="{Binding SdrConnectDynamicRangeDb, Mode=TwoWay}" />

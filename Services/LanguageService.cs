@@ -116,7 +116,6 @@ public static class LanguageService
         ("SdrConnectSpeedHint", "Dla SDRconnect szybkości wodospadów ustawiane są w integracji SDRconnect.",
             "For SDRconnect, waterfall speeds are configured in the SDRconnect integration."),
         ("SdrConnectAutoCalibration", "Automatyczna kalibracja wodospadu", "Automatic waterfall calibration"),
-        ("SdrConnectBrightness", "Korekcja jasności (dB)", "Brightness correction (dB)"),
         ("SdrConnectDynamicRange", "Zakres dynamiczny (dB)", "Dynamic range (dB)"),
         ("SdrConnectGamma", "Gamma", "Gamma"),
         ("SdrConnectWaterfallReset", "Przywróć ustawienia wodospadu", "Reset waterfall settings"),

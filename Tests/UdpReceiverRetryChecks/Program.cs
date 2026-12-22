@@ -694,12 +694,22 @@ static void TestSdrConnectFftSettings()
             "{\"SdrConnectWaterfall\":{\"Automatic\":false,\"BrightnessDb\":7,\"DynamicRangeDb\":45,"
             + "\"Gamma\":1.5,\"PanoramaLinesPerSecond\":20,\"TuningLinesPerSecond\":40}}");
         var oldWaterfallSettings = store.Load().SdrConnectWaterfall;
+        Assert(oldWaterfallSettings == new SdrConnectWaterfallSettings(false, 45, 1.5, 20, 40),
+            "Legacy global brightness was not ignored when loading old settings.");
         Assert(oldWaterfallSettings.FrequencySmoothingPercent == 15
             && oldWaterfallSettings.TemporalSmoothingPercent == 20,
             "Pre-smoothing settings did not retain the default smoothing values.");
-        var waterfall = new SdrConnectWaterfallSettings(false, 7, 45, 1.5);
-        store.Save(new SdrSpectrumSettings { SdrConnectWaterfall = waterfall });
-        Assert(store.Load().SdrConnectWaterfall == waterfall, "SDRconnect waterfall settings were not persisted.");
+        var waterfall = new SdrConnectWaterfallSettings(false, 45, 1.5);
+        store.Save(new SdrSpectrumSettings
+        {
+            SdrConnectWaterfall = waterfall,
+            WaterfallBrightnessByBand = new Dictionary<string, double> { ["40 m"] = 7 }
+        });
+        Assert(store.Load().SdrConnectWaterfall == waterfall
+            && store.Load().WaterfallBrightnessByBand["40 m"] == 7,
+            "SDRconnect waterfall settings or per-band brightness were not persisted.");
+        Assert(!File.ReadAllText(path).Contains("\"BrightnessDb\"", StringComparison.Ordinal),
+            "Global brightness was still written to settings.");
         Assert(!SdrSpectrumSettingsStore.IsValid(new SdrSpectrumSettings
             {
                 SdrConnectWaterfall = waterfall with { FrequencySmoothingPercent = 31 }
@@ -781,7 +791,7 @@ static void TestSdrConnectWaterfallCalibration()
             start + 14 * Stopwatch.Frequency);
         Assert(Math.Abs(levels.NoiseDb!.Value - (-160 + 120 * 128d / 255)) < 0.001,
             "Changing FFT size did not promptly reset calibration.");
-        levels.ConfigureSdrConnect(new SdrConnectWaterfallSettings(false, 10, 40, 2));
+        levels.ConfigureSdrConnect(new SdrConnectWaterfallSettings(false, 40, 2));
         Assert(levels.DynamicRangeDb == 40 && levels.MaximumDb - levels.MinimumDb == 40
             && levels.NormalizeIntensity(120) == levels.GetIntensitySnapshot()[120],
             "Manual range or gamma did not apply consistently.");
@@ -809,7 +819,7 @@ static void TestSdrConnectWaterfallCalibration()
     Assert(service.TryGetCurrentPresentation(out _, out _, out _, out _, out var frameMapping)
         && frameMapping is not null, "SDRconnect presentation did not capture its intensity map.");
     service.Configure(new SdrSpectrumSettings { ActiveSource = SdrDataSource.SdrConnect,
-        SdrConnectWaterfall = new SdrConnectWaterfallSettings(true, 20, 60, 1) });
+        SdrConnectWaterfall = new SdrConnectWaterfallSettings(true, 60, 1) });
     Assert(service.TryGetCurrentPresentation(out _, out _, out _, out _, out var savedMapping)
         && ReferenceEquals(frameMapping, savedMapping)
         && !ReferenceEquals(savedMapping, service.Levels.GetIntensitySnapshot()),

@@ -403,7 +403,7 @@ internal sealed class EncoderOsdService : IDisposable
             if (_window is null)
             {
                 _window = new EncoderOsdWindow();
-                _window.SetWaterfallBrightness(_model.SdrConnectBrightnessDb);
+                _window.SetWaterfallBrightness(_model.WaterfallBrightnessDb);
                 _window.SetRfPassbandHighlightIntensity(_model.RfPassbandHighlightIntensity);
                 _window.SetRfPassbandBoundaryLinesEnabled(_model.RfPassbandBoundaryLinesEnabled);
                 _window.SetRfPassbandColorScheme(_model.RfPassbandColorScheme);
@@ -1056,8 +1056,8 @@ internal sealed class EncoderOsdService : IDisposable
         if (e.PropertyName == nameof(MainViewModel.RfPassbandHighlightIntensity))
             _window?.SetRfPassbandHighlightIntensity(_model.RfPassbandHighlightIntensity);
 
-        if (e.PropertyName == nameof(MainViewModel.SdrConnectBrightnessDb))
-            _window?.SetWaterfallBrightness(_model.SdrConnectBrightnessDb);
+        if (e.PropertyName == nameof(MainViewModel.WaterfallBrightnessDb))
+            _window?.SetWaterfallBrightness(_model.WaterfallBrightnessDb);
 
         if (e.PropertyName == nameof(MainViewModel.SdrSsbLayers))
         {
@@ -1336,7 +1336,7 @@ internal sealed class EncoderOsdService : IDisposable
             or nameof(MainViewModel.SdrConnectFftSize)
             or nameof(MainViewModel.SdrConnectFftFramesPerSecond)
             or nameof(MainViewModel.SdrConnectAutoCalibration)
-            or nameof(MainViewModel.SdrConnectBrightnessDb)
+            or nameof(MainViewModel.WaterfallBrightnessDb)
             or nameof(MainViewModel.SdrConnectDynamicRangeDb)
             or nameof(MainViewModel.SdrConnectGamma)
             or nameof(MainViewModel.SdrConnectPanoramaWaterfallSpeed)
@@ -1591,13 +1591,13 @@ internal sealed class EncoderOsdService : IDisposable
             {
                 ActiveSource = SdrSuspended ? SdrDataSource.None : SdrDataSource.SdrConnect,
                 SdrConnectWaterfall = new SdrConnectWaterfallSettings(_model.SdrConnectAutoCalibration,
-                    _model.SdrConnectBrightnessDb, _model.SdrConnectDynamicRangeDb, _model.SdrConnectGamma,
+                    _model.SdrConnectDynamicRangeDb, _model.SdrConnectGamma,
                     _model.SdrConnectPanoramaWaterfallSpeed, _model.SdrConnectTuningWaterfallSpeed)
                 {
                     FrequencySmoothingPercent = _model.SdrConnectFrequencySmoothingPercent,
                     TemporalSmoothingPercent = _model.SdrConnectTemporalSmoothingPercent
                 }
-            });
+            }, _model.WaterfallBrightnessDb);
             _sdrConnect.Configure(new SdrConnectSettings(
                 true,
                 _model.SdrConnectExecutablePath,
@@ -1646,7 +1646,7 @@ internal sealed class EncoderOsdService : IDisposable
             _model.SdrAbsoluteFrequencyScale)
         {
             ActiveSource = _model.SdrSpectrumEnabled && !SdrSuspended ? SdrDataSource.SdRuno : SdrDataSource.None
-        });
+        }, _model.WaterfallBrightnessDb);
         }
         UpdateRx2SourceState();
     }
@@ -2808,7 +2808,7 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void OnWaterfallBrightnessStepRequested(int step)
     {
-        _model.SdrConnectBrightnessDb = Math.Clamp(_model.SdrConnectBrightnessDb + step, -40, 40);
+        _model.WaterfallBrightnessDb = Math.Clamp(_model.WaterfallBrightnessDb + step, -40, 40);
     }
 
     private void SyncSsbDetectionsWindowGeometry()

@@ -189,7 +189,10 @@ internal static class WaterfallRenderingChecks
         var settings = levels.CaptureRenderSnapshot();
         var old = (byte[])settings.Intensities.Clone();
         Assert(ReferenceEquals(settings, levels.CaptureRenderSnapshot()), "Unchanged levels were copied again.");
-        levels.ConfigureSdrConnect(Settings with { BrightnessDb = 15 });
+        var oldMinimum = levels.MinimumDb;
+        levels.ConfigureSdrConnect(Settings, 15);
+        Assert(levels.MinimumDb == oldMinimum - 15,
+            "The active OSD brightness correction did not adjust the waterfall limits.");
         Assert(settings.Intensities.SequenceEqual(old)
             && !ReferenceEquals(settings, levels.CaptureRenderSnapshot()), "Published levels were mutated.");
 

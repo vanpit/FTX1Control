@@ -50,6 +50,9 @@ public partial class MainViewModel : ViewModelBase
     private readonly EncoderTuningSettingsStore _encoderTuningSettingsStore;
     private readonly SdrSpectrumSettingsStore _sdrSpectrumSettingsStore;
     private SdrSpectrumSettings _sdrSpectrumSettings = new();
+    private readonly Dictionary<string, double> _waterfallBrightnessByBand = new(StringComparer.OrdinalIgnoreCase);
+    private bool _applyingBandWaterfallBrightness;
+    private bool _waterfallBrightnessSavePending;
     private EncoderTuningSettings _encoderTuningSettings = new();
     private int _encoderResolutionDivider = 100;
     private int _tuningEncoderDivider = 100;
@@ -64,6 +67,8 @@ public partial class MainViewModel : ViewModelBase
     private string _encoderModifiersError = string.Empty;
     private readonly DispatcherTimer _encoderDialTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
     private readonly DispatcherTimer _encoderOverrideTimer = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    private readonly DispatcherTimer _waterfallBrightnessSaveTimer =
+        new() { Interval = TimeSpan.FromMilliseconds(400) };
     private readonly DispatcherTimer _swrAlarmClearTimer = new();
     private readonly object _encoderOverrideGate = new();
     private string? _encoderOverrideFunction;
@@ -468,7 +473,7 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private bool _sdrConnectAutoCalibration = true;
     [ObservableProperty]
-    private double _sdrConnectBrightnessDb;
+    private double _waterfallBrightnessDb;
     [ObservableProperty]
     private int _sdrConnectDynamicRangeDb = 60;
     [ObservableProperty]
@@ -486,7 +491,6 @@ public partial class MainViewModel : ViewModelBase
     private void ResetSdrConnectWaterfall()
     {
         SdrConnectAutoCalibration = true;
-        SdrConnectBrightnessDb = 0;
         SdrConnectDynamicRangeDb = 60;
         SdrConnectGamma = 1;
         SdrConnectPanoramaWaterfallSpeed = 20;
@@ -2327,6 +2331,7 @@ public partial class MainViewModel : ViewModelBase
         _radioCommandService = _radioSession.Commands;
         _swrAlarmClearTimer.Tick += OnSwrAlarmClearTimerTick;
         _statusPanelSMeterTimer.Tick += OnStatusPanelSMeterTimerTick;
+        _waterfallBrightnessSaveTimer.Tick += OnWaterfallBrightnessSaveTimerTick;
         _radioApiController = new MainViewModelRadioApiController(this);
         _selectedLanguageIndex = LanguageService.LoadPreferredLanguageIndex();
         LanguageService.SetLanguage(_selectedLanguageIndex, savePreference: false);
@@ -2383,6 +2388,10 @@ public partial class MainViewModel : ViewModelBase
             _manualSpectrumGainDb = _encoderTuningSettings.ManualSpectrumGainDb;
             _autoSpectrumMaxGainDb = _encoderTuningSettings.AutoSpectrumMaxGainDb;
             _sdrSpectrumSettings = _sdrSpectrumSettingsStore.Load();
+            foreach (var (savedBand, brightnessDb) in _sdrSpectrumSettings.WaterfallBrightnessByBand)
+                if (SdrConnectBandPlan.Find(savedBand) is { } knownBand
+                    && double.IsFinite(brightnessDb) && brightnessDb is >= -40 and <= 40)
+                    _waterfallBrightnessByBand[knownBand.Name] = brightnessDb;
             _sdrSpectrumEnabled = _sdrSpectrumSettings.Enabled;
             _sdrListenAddress = _sdrSpectrumSettings.ListenAddress;
             _sdrUdpPort = _sdrSpectrumSettings.Port;
@@ -2415,7 +2424,6 @@ public partial class MainViewModel : ViewModelBase
             UpdateSdrConnectAntennas([]);
             RefreshSdrConnectRx2AudioOutputs();
             _sdrConnectAutoCalibration = _sdrSpectrumSettings.SdrConnectWaterfall.Automatic;
-            _sdrConnectBrightnessDb = _sdrSpectrumSettings.SdrConnectWaterfall.BrightnessDb;
             _sdrConnectDynamicRangeDb = _sdrSpectrumSettings.SdrConnectWaterfall.DynamicRangeDb;
             _sdrConnectGamma = _sdrSpectrumSettings.SdrConnectWaterfall.Gamma;
             _sdrConnectPanoramaWaterfallSpeed = _sdrSpectrumSettings.SdrConnectWaterfall.PanoramaLinesPerSecond;
@@ -3147,7 +3155,47 @@ public partial class MainViewModel : ViewModelBase
         SdrConnectRx2AudioOutputsRefreshed?.Invoke();
     }
     partial void OnSdrConnectAutoCalibrationChanged(bool value) => SaveSdrSpectrumSettings();
-    partial void OnSdrConnectBrightnessDbChanged(double value) => SaveSdrSpectrumSettings();
+    partial void OnWaterfallBrightnessDbChanging(double value)
+    {
+        if (!double.IsFinite(value) || value is < -40 or > 40)
+            throw new ArgumentOutOfRangeException(nameof(value));
+    }
+
+    partial void OnWaterfallBrightnessDbChanged(double value)
+    {
+        if (_applyingBandWaterfallBrightness
+            || SdrConnectBandPlan.Find(ActiveSdrBand) is not { } band)
+            return;
+        _waterfallBrightnessByBand[band.Name] = value;
+        _waterfallBrightnessSavePending = true;
+        _waterfallBrightnessSaveTimer.Stop();
+        _waterfallBrightnessSaveTimer.Start();
+    }
+
+    partial void OnActiveSdrBandChanged(string value)
+    {
+        var brightnessDb = SdrConnectBandPlan.Find(value) is { } band
+            ? _waterfallBrightnessByBand.GetValueOrDefault(band.Name)
+            : 0;
+        _applyingBandWaterfallBrightness = true;
+        try
+        {
+            WaterfallBrightnessDb = brightnessDb;
+        }
+        finally
+        {
+            _applyingBandWaterfallBrightness = false;
+        }
+    }
+
+    private void OnWaterfallBrightnessSaveTimerTick(object? sender, EventArgs e)
+    {
+        _waterfallBrightnessSaveTimer.Stop();
+        if (!_waterfallBrightnessSavePending)
+            return;
+        _waterfallBrightnessSavePending = false;
+        SaveSdrSpectrumSettings();
+    }
     partial void OnSdrConnectDynamicRangeDbChanged(int value) => SaveSdrSpectrumSettings();
     partial void OnSdrConnectGammaChanged(double value) => SaveSdrSpectrumSettings();
     partial void OnSdrConnectPanoramaWaterfallSpeedChanging(int value)
@@ -3679,12 +3727,13 @@ public partial class MainViewModel : ViewModelBase
                 SixMeterAntenna: SdrConnectSixMeterAntenna == NoSdrConnectAntennaPreset ? "" : SdrConnectSixMeterAntenna,
                 VhfUhfAntenna: SdrConnectVhfUhfAntenna == NoSdrConnectAntennaPreset ? "" : SdrConnectVhfUhfAntenna),
             SdrConnectWaterfall = new SdrConnectWaterfallSettings(SdrConnectAutoCalibration,
-                SdrConnectBrightnessDb, SdrConnectDynamicRangeDb, SdrConnectGamma,
+                SdrConnectDynamicRangeDb, SdrConnectGamma,
                 SdrConnectPanoramaWaterfallSpeed, SdrConnectTuningWaterfallSpeed)
             {
                 FrequencySmoothingPercent = SdrConnectFrequencySmoothingPercent,
                 TemporalSmoothingPercent = SdrConnectTemporalSmoothingPercent
             },
+            WaterfallBrightnessByBand = new Dictionary<string, double>(_waterfallBrightnessByBand),
             SsbDetectionEnabled = SdrSsbDetectionEnabled,
             SsbAdjacentEmissionDetectionEnabled = SdrSsbAdjacentEmissionDetectionEnabled,
             SsbContinuousNarrowbandRejection = SdrSsbContinuousNarrowbandRejection,
@@ -12517,6 +12566,12 @@ public partial class MainViewModel : ViewModelBase
 
     public void Dispose()
     {
+        _waterfallBrightnessSaveTimer.Stop();
+        if (_waterfallBrightnessSavePending)
+        {
+            _waterfallBrightnessSavePending = false;
+            SaveSdrSpectrumSettings();
+        }
         if (_bandLastFrequencies.Count > 0)
             SaveBandFrequencies();
         _isDisposed = true;
@@ -12526,6 +12581,7 @@ public partial class MainViewModel : ViewModelBase
         _ = StopLocalApiServerAsync();
         _encoderDialTimer.Stop();
         _encoderOverrideTimer.Stop();
+        _waterfallBrightnessSaveTimer.Stop();
         _swrAlarmClearTimer.Stop();
         _statusPanelSMeterTimer.Stop();
         IsEncoderAvailable = false;

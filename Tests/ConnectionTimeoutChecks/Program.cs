@@ -1554,6 +1554,83 @@ if (args.Contains("--band-selection-mode-only"))
     return;
 }
 
+if (args.Contains("--waterfall-band-brightness-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"));
+    var settingsPath = Path.Combine(directory, "sdr.json");
+    Directory.CreateDirectory(directory);
+    var store = new SdrSpectrumSettingsStore(settingsPath);
+    File.WriteAllText(settingsPath,
+        "{\"SdrConnectWaterfall\":{\"Automatic\":false,\"BrightnessDb\":7,\"DynamicRangeDb\":45,"
+        + "\"Gamma\":1.5,\"PanoramaLinesPerSecond\":20,\"TuningLinesPerSecond\":40}}");
+    var legacySettings = store.Load();
+    Assert(legacySettings.WaterfallBrightnessByBand.Count == 0
+        && legacySettings.SdrConnectWaterfall.DynamicRangeDb == 45,
+        "Legacy settings with a global brightness value were not loaded compatibly.");
+    MainViewModel? model = CreateIsolatedModel(store);
+    try
+    {
+        model.ActiveSdrBand = "40 m";
+        Assert(model.WaterfallBrightnessDb == 0, "An unsaved band did not use neutral brightness.");
+        model.WaterfallBrightnessDb = 12;
+        model.ActiveSdrBand = "20 m";
+        Assert(model.WaterfallBrightnessDb == 0,
+            "Changing to an unsaved band did not restore neutral brightness.");
+        model.WaterfallBrightnessDb = -8;
+        model.ActiveSdrBand = "40 m";
+        Assert(model.WaterfallBrightnessDb == 12,
+            "Switching back to 40 m did not restore its individual brightness.");
+        model.ActiveSdrBand = "20 m";
+        Assert(model.WaterfallBrightnessDb == -8,
+            "Switching back to 20 m did not restore its individual brightness.");
+        model.ActiveSdrBand = "15 m";
+        Assert(model.WaterfallBrightnessDb == 0,
+            "A band without a saved value did not retain the neutral setting.");
+
+        model.Dispose();
+        model = null;
+        Assert(store.Load().WaterfallBrightnessByBand.Count == 2,
+            "Pending brightness changes were not flushed when the model was disposed.");
+        Assert(!File.ReadAllText(settingsPath).Contains("\"BrightnessDb\"", StringComparison.Ordinal),
+            "The removed global brightness field was written back to settings.");
+        model = CreateIsolatedModel(store);
+        model.ActiveSdrBand = "40 m";
+        Assert(model.WaterfallBrightnessDb == 12,
+            "The 40 m brightness was not restored after restarting the model.");
+        model.ActiveSdrBand = "20 m";
+        Assert(model.WaterfallBrightnessDb == -8,
+            "The 20 m brightness was not restored after restarting the model.");
+
+        var brightnessNotifications = 0;
+        model.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(MainViewModel.WaterfallBrightnessDb))
+                brightnessNotifications++;
+        };
+        model.WaterfallBrightnessDb = 17;
+        var afterUserAdjustment = brightnessNotifications;
+        Assert(afterUserAdjustment > 0, "A regulator change did not notify its binding.");
+        model.ActiveSdrBand = "40 m";
+        Assert(model.WaterfallBrightnessDb == 12 && brightnessNotifications == afterUserAdjustment + 1,
+            "Band restoration did not synchronize the regulator binding.");
+        model.ActiveSdrBand = "20 m";
+        Assert(model.WaterfallBrightnessDb == 17,
+            "Programmatic restoration overwrote the newly selected band's saved value.");
+    }
+    finally
+    {
+        model?.Dispose();
+        if (File.Exists(settingsPath))
+            File.Delete(settingsPath);
+        if (Directory.Exists(directory))
+            Directory.Delete(directory);
+    }
+    Console.WriteLine("Per-band waterfall brightness switching, persistence and regulator synchronization passed.");
+    return;
+}
+
 if (args.Contains("--sdrconnect-ui-hardware"))
 {
     AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
@@ -1742,12 +1819,13 @@ if (args.Contains("--sdrconnect-ui-fft-only"))
     Dispatcher.UIThread.RunJobs();
     Assert(model.SdrConnectRx2VolumePercent == 42,
         "RX2 volume binding did not update independently.");
+    Assert(view.FindControl<NumericUpDown>("SdrConnectBrightnessInput") is null,
+        "Global waterfall brightness remained in the application settings.");
     view.FindControl<CheckBox>("SdrConnectAutoCalibrationInput")!.IsChecked = false;
-    view.FindControl<NumericUpDown>("SdrConnectBrightnessInput")!.Value = 7;
     view.FindControl<NumericUpDown>("SdrConnectRangeInput")!.Value = 45;
     view.FindControl<NumericUpDown>("SdrConnectGammaInput")!.Value = 1.5m;
     Dispatcher.UIThread.RunJobs();
-    Assert(!model.SdrConnectAutoCalibration && model.SdrConnectBrightnessDb == 7
+    Assert(!model.SdrConnectAutoCalibration
         && model.SdrConnectDynamicRangeDb == 45 && model.SdrConnectGamma == 1.5,
         "SDRconnect waterfall controls did not update settings.");
     var frequencySmoothing = view.FindControl<Slider>("SdrConnectFrequencySmoothingSlider")!;
@@ -1785,7 +1863,7 @@ if (args.Contains("--sdrconnect-ui-fft-only"))
     Dispatcher.UIThread.RunJobs();
     view.FindControl<Button>("SdrConnectWaterfallResetButton")!.Command!.Execute(null);
     Dispatcher.UIThread.RunJobs();
-    Assert(model.SdrConnectAutoCalibration && model.SdrConnectBrightnessDb == 0
+    Assert(model.SdrConnectAutoCalibration
         && model.SdrConnectDynamicRangeDb == 60 && model.SdrConnectGamma == 1
         && model.SdrConnectFrequencySmoothingPercent == 15
         && model.SdrConnectTemporalSmoothingPercent == 20,
@@ -1801,7 +1879,7 @@ if (args.Contains("--sdr-waterfall-presentation-smoothing-only"))
     var assembly = typeof(MainViewModel).Assembly;
     var settingsType = assembly.GetType("FTX1Control.Services.SdrConnectWaterfallSettings")!;
     var settings = Activator.CreateInstance(settingsType,
-        new object[] { false, 0d, 60, 1d, 20, 40 })!;
+        new object[] { false, 60, 1d, 20, 40 })!;
     settingsType.GetProperty("FrequencySmoothingPercent")!.SetValue(settings, 0);
     settingsType.GetProperty("TemporalSmoothingPercent")!.SetValue(settings, 80);
     var levelsType = assembly.GetType("FTX1Control.Services.SdrWaterfallLevels")!;
@@ -1809,7 +1887,7 @@ if (args.Contains("--sdr-waterfall-presentation-smoothing-only"))
     {
         var result = Activator.CreateInstance(levelsType, new object[] { sdrConnect })!;
         if (sdrConnect)
-            levelsType.GetMethod("ConfigureSdrConnect", PrivateInstance)!.Invoke(result, new[] { settings });
+            levelsType.GetMethod("ConfigureSdrConnect", PrivateInstance)!.Invoke(result, new object[] { settings, 0d });
         return result;
     }
     var frameType = assembly.GetType("FTX1Control.Services.PanoramaSpectrumFrame")!;
