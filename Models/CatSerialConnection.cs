@@ -1155,6 +1155,30 @@ public sealed class CatSerialConnection : IDisposable
     public ReceiverFilterCatState ReadReceiverFilterState(int vfo) =>
         ReadReceiverFilterState(vfo, classifyRejected: false);
 
+    internal int ReadReceiverFilterValue(int vfo, string function)
+    {
+        if (vfo is not (0 or 1))
+            throw new ArgumentOutOfRangeException(nameof(vfo));
+
+        var command = function switch
+        {
+            "filter.width" => $"SH{vfo};",
+            "filter.shift" => $"IS{vfo};",
+            "filter.notch" => $"BP{vfo}0;",
+            "filter.contour" => $"CO{vfo}0;",
+            _ => throw new ArgumentException("Unknown receiver filter.", nameof(function))
+        };
+        var response = Query(command);
+        switch (function)
+        {
+            case "filter.width" when TryParseWidth(response, vfo, out var width): return width;
+            case "filter.shift" when TryParseIfShift(response, vfo, out var shift): return shift;
+            case "filter.notch" when TryParseManualNotch(response, vfo, out var notch, out _): return notch ? 1 : 0;
+            case "filter.contour" when TryParseContour(response, vfo, out var contour, out _): return contour ? 1 : 0;
+            default: throw new InvalidDataException($"Unexpected CAT {function} response: {response};");
+        }
+    }
+
     internal ReceiverFilterCatState ReadReceiverFilterState(int vfo, bool classifyRejected)
     {
         if (vfo is not (0 or 1))

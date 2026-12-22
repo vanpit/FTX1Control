@@ -6466,6 +6466,37 @@ Assert(CatSerialConnection.TryParseContourWidth("EX03030607", out var contourWid
     }
 }
 
+{
+    var (connection, port, _) = Create();
+    try
+    {
+        var initialWriteCount = port.Writes.Length;
+        port.AfterWrite = frame =>
+        {
+            var response = frame switch
+            {
+                "SH0;" => "SH0020;",
+                "IS1;" => "IS10-0020;",
+                "BP00;" => "BP00000;",
+                "CO10;" => "CO100000;",
+                _ => null
+            };
+            if (response is not null) _ = port.Inject(response);
+        };
+        Assert(connection.ReadReceiverFilterValue(0, "filter.width") == 20
+            && connection.ReadReceiverFilterValue(1, "filter.shift") == -20
+            && connection.ReadReceiverFilterValue(0, "filter.notch") == 0
+            && connection.ReadReceiverFilterValue(1, "filter.contour") == 0,
+            "Targeted filter reads did not parse the selected receiver's response.");
+        Assert(port.Writes.Skip(initialWriteCount).SequenceEqual(new[] { "SH0;", "IS1;", "BP00;", "CO10;" }),
+            "Targeted filter reads queried unrelated parameters.");
+        port.AfterWrite = frame => { if (frame == "BP00;") _ = port.Inject("BP00002;"); };
+        try { connection.ReadReceiverFilterValue(0, "filter.notch"); throw new InvalidOperationException("Invalid filter response was accepted."); }
+        catch (InvalidDataException) { }
+    }
+    finally { connection.Dispose(); }
+}
+
 Console.WriteLine("CAT command sequencing and receiver-filter parsing checks passed.");
 if (Directory.Exists(TestDiagnosticsRoot.Path))
 {

@@ -20,6 +20,7 @@ internal static class Program
         await LocalApiRetryChecks.RunAsync(port =>
             new LocalWebSocketServer(new FakeRadioController(new RadioApiState(false, null, null)), port));
         await VerifyTransmitSideProtocol();
+        await VerifyFilterResetProtocol();
 
         var controller = new FakeRadioController(new RadioApiState(
             true,
@@ -119,6 +120,31 @@ internal static class Program
         Assert(GetString(clarChange.RootElement.GetProperty("data"), "clarMode") == "RX/TX"
             && clarChange.RootElement.GetProperty("data").GetProperty("clarOffsetHz").GetInt32() == -150,
             "CLAR changes were not included in state.changed.");
+    }
+
+    private static async Task VerifyFilterResetProtocol()
+    {
+        var controller = new FakeRadioController(new RadioApiState(true, null, null,
+            FilterShiftHz: 200, FilterWidthHz: 1200, NotchEnabled: true, ContourEnabled: true));
+        foreach (var command in new[] { "filter.shift.reset", "filter.width.reset", "filter.notch.off", "filter.contour.off" })
+        {
+            for (var attempt = 0; attempt < 2; attempt++)
+            {
+                var result = await RadioApiProtocol.HandleRequestAsync(
+                    $"{{\"type\":\"command\",\"protocolVersion\":\"1.0\",\"requestId\":\"reset\",\"command\":\"{command}\"}}",
+                    controller, _ => false);
+                Assert(result.Completion is not null && (await result.Completion).Success,
+                    $"{command} did not complete successfully.");
+            }
+        }
+        Assert(controller.FilterResetCommands.SequenceEqual(new[]
+        {
+            "filter.shift.reset", "filter.shift.reset", "filter.width.reset", "filter.width.reset",
+            "filter.notch.off", "filter.notch.off", "filter.contour.off", "filter.contour.off"
+        }), "Filter reset commands were not dispatched independently.");
+        Assert(controller.State.FilterShiftHz == 0 && controller.State.FilterWidthHz == 3000
+            && controller.State.NotchEnabled == false && controller.State.ContourEnabled == false,
+            "Repeated filter resets did not retain the requested state.");
     }
 
     private static async Task VerifyOccupiedPort()
@@ -1145,6 +1171,7 @@ internal static class Program
         public RadioApiState State { get; private set; } = initialState;
         public bool IgnoreSplitCommands { get; set; }
         public int AntennaTuneCommandCount { get; private set; }
+        public List<string> FilterResetCommands { get; } = new();
 
         public Task<RadioApiState> GetStateAsync() => Task.FromResult(State);
 
@@ -1215,6 +1242,21 @@ internal static class Program
 
         public Task<RadioApiCommandStart> StartToggleContourAsync() =>
             StartToggleFilterAsync(notch: false);
+
+        public Task<RadioApiCommandStart> StartResetFilterAsync(string function)
+        {
+            FilterResetCommands.Add(function);
+            SetState(function switch
+            {
+                "filter.shift.reset" => State with { FilterShiftHz = 0 },
+                "filter.width.reset" => State with { FilterWidthHz = 3000 },
+                "filter.notch.off" => State with { NotchEnabled = false },
+                "filter.contour.off" => State with { ContourEnabled = false },
+                _ => throw new InvalidOperationException("Unexpected filter reset.")
+            });
+            return Task.FromResult(new RadioApiCommandStart(true,
+                Completion: Task.FromResult(new RadioApiCommandOutcome(true))));
+        }
 
         public Task<RadioApiCommandStart> StartToggleDnfAsync()
         {

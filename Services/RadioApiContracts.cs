@@ -148,6 +148,9 @@ internal interface IRadioApiController
     Task<RadioApiCommandStart> StartToggleContourAsync() =>
         Task.FromResult(new RadioApiCommandStart(false, "unsupported_command", "CONTOUR control is not supported."));
 
+    Task<RadioApiCommandStart> StartResetFilterAsync(string function) =>
+        Task.FromResult(new RadioApiCommandStart(false, "unsupported_command", "Filter reset is not supported."));
+
     Task<RadioApiCommandStart> StartToggleDnfAsync() =>
         Task.FromResult(new RadioApiCommandStart(false, "unsupported_command", "DNF control is not supported."));
 

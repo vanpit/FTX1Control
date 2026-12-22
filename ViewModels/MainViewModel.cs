@@ -1025,6 +1025,9 @@ public partial class MainViewModel : ViewModelBase
     private readonly Action<int> _setProcessorLevel;
     private Action<int, int> _setManualNotchFrequency = null!;
     private Action<int, bool> _setManualNotchEnabled = null!;
+    private Action<int, int> _setReceiverFilterWidth = null!;
+    private Action<int, int> _setIfShift = null!;
+    private Func<int, string, int> _readReceiverFilterValue = null!;
     private Action<int, int> _setContourFrequency = null!;
     private Action<int, bool> _setContourEnabled = null!;
     private Func<int, bool> _readDigitalNotchEnabled = null!;
@@ -2287,6 +2290,9 @@ public partial class MainViewModel : ViewModelBase
         _setProcessorLevel = _cat.SetProcessorLevel;
         _setManualNotchFrequency = _cat.SetManualNotchFrequency;
         _setManualNotchEnabled = _cat.SetManualNotchEnabled;
+        _setReceiverFilterWidth = _cat.SetReceiverFilterWidth;
+        _setIfShift = _cat.SetIfShift;
+        _readReceiverFilterValue = _cat.ReadReceiverFilterValue;
         _setContourFrequency = _cat.SetContourFrequency;
         _setContourEnabled = _cat.SetContourEnabled;
         _readDigitalNotchEnabled = _cat.ReadDigitalNotchEnabled;
@@ -5842,7 +5848,7 @@ public partial class MainViewModel : ViewModelBase
         Func<bool>? canExecute = null, [CallerMemberName] string source = "") =>
         RunCatTaskAsync(() => Task.FromResult(action()), cancellationToken, canExecute, source);
 
-    private static async Task DelayFilterActivationAsync(CancellationToken cancellationToken)
+    private static async Task WaitForFilterCommandSpacingAsync(CancellationToken cancellationToken)
     {
         var start = Stopwatch.GetTimestamp();
         await Task.Delay(50, cancellationToken);
@@ -9626,38 +9632,42 @@ public partial class MainViewModel : ViewModelBase
     {
         if (widthCode == 0)
         {
-            if (modeCode is '1' or '2' or '8' or '9' or 'C' or 'E')
+            if (modeCode is '1' or '2')
                 return 3000;
-            if (modeCode is '3' or '7')
+            if (modeCode is '3' or '6' or '7' or '9')
                 return 500;
-            if (modeCode is '4' or '5')
-                return 9000;
+            if (modeCode is '8' or 'C' or 'E')
+                return 3200;
             return null;
         }
-        if (modeCode is '1' or '2' or '8' or '9' or 'C' or 'E')
+        if (widthCode < 0)
+            return null;
+        if (modeCode is '1' or '2')
         {
             var widths = new[] { 0, 300, 400, 600, 850, 1100, 1200, 1500, 1650, 1800,
                 1950, 2100, 2250, 2400, 2450, 2500, 2600, 2700, 2800, 2900, 3000, 3200, 3500, 4000 };
             return widthCode < widths.Length ? widths[widthCode] : null;
         }
-        if (modeCode is '3' or '7')
+        if (modeCode is '3' or '6' or '7' or '8' or '9' or 'C' or 'E')
         {
             var widths = new[] { 0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 600,
                 800, 1200, 1400, 1700, 2000, 2400, 3000, 3200, 3500, 4000 };
             return widthCode < widths.Length ? widths[widthCode] : null;
         }
-        if (modeCode is 'A' or 'B' or 'D' or 'F')
-        {
-            var widths = new[] { 0, 6000 };
-            return widthCode < widths.Length ? widths[widthCode] : null;
-        }
-        if (modeCode is '4' or '5')
-        {
-            var widths = new[] { 0, 6000, 9000, 16000 };
-            return widthCode < widths.Length ? widths[widthCode] : null;
-        }
+        if (modeCode == 'D' && widthCode == 1) return 6000;
+        if (modeCode is '5' or 'B' or 'F' && widthCode == 2) return 9000;
+        if (modeCode is '4' or 'A' && widthCode == 3) return 16000;
         return null;
     }
+
+    private static int? GetDefaultReceiverFilterWidthCode(char modeCode) => modeCode switch
+    {
+        '1' or '2' or '3' or '6' or '7' or '8' or '9' or 'C' or 'E' => 0,
+        'D' => 1,
+        '5' or 'B' or 'F' => 2,
+        '4' or 'A' => 3,
+        _ => null
+    };
 
     private static EncoderOsdValue FormatReceiverOsdPercentage(int? level, string function)
     {
@@ -9987,7 +9997,7 @@ public partial class MainViewModel : ViewModelBase
                             {
                                 _setManualNotchFrequency(adjustment.Vfo, notchHz);
                                 if (adjustment.NotchEnabledCommand == true)
-                                    await DelayFilterActivationAsync(connection.Token);
+                                    await WaitForFilterCommandSpacingAsync(connection.Token);
                             }
                             if (adjustment.NotchEnabledCommand is bool notchEnabled)
                                 _setManualNotchEnabled(adjustment.Vfo, notchEnabled);
@@ -9998,7 +10008,7 @@ public partial class MainViewModel : ViewModelBase
                             {
                                 _setContourFrequency(adjustment.Vfo, contourHz);
                                 if (adjustment.ContourEnabledCommand == true)
-                                    await DelayFilterActivationAsync(connection.Token);
+                                    await WaitForFilterCommandSpacingAsync(connection.Token);
                             }
                             if (adjustment.ContourEnabledCommand is bool contourEnabled)
                                 _setContourEnabled(adjustment.Vfo, contourEnabled);
@@ -10626,6 +10636,113 @@ public partial class MainViewModel : ViewModelBase
     private RadioApiCommandStart StartToggleContourFromApi() =>
         StartToggleReceiverFilterFromApi("filter.contour");
 
+    private RadioApiCommandStart StartResetReceiverFilterFromApi(string command)
+    {
+        if (_isDisposed || !IsConnected || _catOperationsCancellation is null)
+            return new RadioApiCommandStart(false, "radio_disconnected", "The radio is not connected; the command was not queued.");
+        if (!TryGetActiveReceiverFilterState(out var vfo, out var modeCode, out var filters))
+            return new RadioApiCommandStart(false, "function_unavailable", "The active receiver filter state has not been synchronized.");
+
+        var widthCode = command == "filter.width.reset" ? GetDefaultReceiverFilterWidthCode(modeCode) : null;
+        if (command == "filter.width.reset" && widthCode is null)
+            return new RadioApiCommandStart(false, "function_unavailable", "WIDTH reset is not documented for the active mode.");
+
+        var (function, target) = command switch
+        {
+            "filter.shift.reset" => ("filter.shift", filters with { ShiftHz = 0 }),
+            "filter.width.reset" => ("filter.width", filters with { WidthCode = widthCode!.Value }),
+            "filter.notch.off" => ("filter.notch", filters with { NotchEnabled = false }),
+            "filter.contour.off" => ("filter.contour", filters with { ContourEnabled = false }),
+            _ => (string.Empty, filters)
+        };
+        if (function.Length == 0)
+            return new RadioApiCommandStart(false, "unsupported_command", "Unknown filter reset.");
+
+        CancelPendingReceiverFilterAdjustment();
+        var adjustment = new ReceiverFilterAdjustment(vfo, modeCode, function, target, true, null, null,
+            _receiverFilterAdjustmentGeneration);
+        _receiverFilterAutoInfoGuard = adjustment;
+        _receiverFilterAutoInfoGuardUntil = Stopwatch.GetTimestamp() + Stopwatch.Frequency;
+        return new RadioApiCommandStart(true, Completion: ResetReceiverFilterFromApiAsync(adjustment, _catOperationsCancellation));
+    }
+
+    private async Task<RadioApiCommandOutcome> ResetReceiverFilterFromApiAsync(
+        ReceiverFilterAdjustment adjustment, CancellationTokenSource connection)
+    {
+        bool IsCurrent() => ReferenceEquals(connection, _catOperationsCancellation)
+            && adjustment.Generation == _receiverFilterAdjustmentGeneration
+            && ReferenceEquals(_receiverFilterAutoInfoGuard, adjustment)
+            && TransmitVfo == adjustment.Vfo
+            && (adjustment.Vfo == 0 ? _mainModeCode : _subModeCode) == adjustment.ModeCode;
+        try
+        {
+            var actual = await RunCatTaskAsync(async () =>
+            {
+                switch (adjustment.Function)
+                {
+                    case "filter.width": _setReceiverFilterWidth(adjustment.Vfo, adjustment.Target.WidthCode); break;
+                    case "filter.shift": _setIfShift(adjustment.Vfo, 0); break;
+                    case "filter.notch": _setManualNotchEnabled(adjustment.Vfo, false); break;
+                    case "filter.contour": _setContourEnabled(adjustment.Vfo, false); break;
+                }
+                await WaitForFilterCommandSpacingAsync(connection.Token);
+                if (!IsCurrent())
+                    throw new OperationCanceledException("The active receiver or filter operation changed.");
+                return _readReceiverFilterValue(adjustment.Vfo, adjustment.Function);
+            }, connection.Token, IsCurrent);
+            if (!IsCurrent())
+                return new RadioApiCommandOutcome(false, ErrorCode: "radio_busy", ErrorMessage: "The active receiver or filter operation changed.");
+            _receiverFilterAutoInfoGuard = null;
+            _receiverFilterAutoInfoGuardUntil = 0;
+            var current = adjustment.Vfo == 0 ? _mainFilterState : _subFilterState;
+            if (current is not ReceiverFilterCatState filters)
+                return new RadioApiCommandOutcome(false, ErrorCode: "radio_busy", ErrorMessage: "The receiver filter state is unavailable.");
+            var confirmed = adjustment.Function switch
+            {
+                "filter.width" => filters with { WidthCode = actual },
+                "filter.shift" => filters with { ShiftHz = actual },
+                "filter.notch" => filters with { NotchEnabled = actual != 0 },
+                "filter.contour" => filters with { ContourEnabled = actual != 0 },
+                _ => filters
+            };
+            SetReceiverFilterState(adjustment.Vfo, confirmed);
+            var applied = adjustment.Function switch
+            {
+                "filter.width" => GetWidthHz(actual, adjustment.ModeCode) == GetWidthHz(adjustment.Target.WidthCode, adjustment.ModeCode),
+                "filter.shift" => actual == 0,
+                "filter.notch" or "filter.contour" => actual == 0,
+                _ => false
+            };
+            return applied ? new RadioApiCommandOutcome(true) :
+                new RadioApiCommandOutcome(false, ErrorCode: "filter_not_applied", ErrorMessage: "The radio did not confirm the requested filter state.");
+        }
+        catch (OperationCanceledException)
+        {
+            return new RadioApiCommandOutcome(false, ErrorCode: IsConnected ? "radio_busy" : "radio_disconnected",
+                ErrorMessage: "The filter reset was superseded or the radio disconnected.");
+        }
+        catch (Exception exception) when (exception is IOException or TimeoutException or InvalidOperationException
+            or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+        {
+            if (IsCurrent())
+            {
+                _receiverFilterAutoInfoGuard = null;
+                _receiverFilterAutoInfoGuardUntil = 0;
+                SetStatusError(Localize("Nie udało się zresetować filtru: ", "Failed to reset filter: ") + exception.Message);
+            }
+            return new RadioApiCommandOutcome(false, ErrorCode: "radio_communication_error",
+                ErrorMessage: $"CAT communication failed: {exception.Message}");
+        }
+        finally
+        {
+            if (ReferenceEquals(_receiverFilterAutoInfoGuard, adjustment))
+            {
+                _receiverFilterAutoInfoGuard = null;
+                _receiverFilterAutoInfoGuardUntil = 0;
+            }
+        }
+    }
+
     private string? GetActiveAgcMode()
     {
         if (!IsConnected || TransmitVfo is not (0 or 1))
@@ -10917,7 +11034,7 @@ public partial class MainViewModel : ViewModelBase
                     if (adjustment.Target.NotchEnabled && adjustment.Target.NotchHz is int notchHz)
                     {
                         _setManualNotchFrequency(adjustment.Vfo, notchHz);
-                        await DelayFilterActivationAsync(connection.Token);
+                        await WaitForFilterCommandSpacingAsync(connection.Token);
                     }
                     _setManualNotchEnabled(adjustment.Vfo, adjustment.Target.NotchEnabled);
                 }
@@ -10926,7 +11043,7 @@ public partial class MainViewModel : ViewModelBase
                     if (adjustment.Target.ContourEnabled && adjustment.Target.ContourFrequencyHz is int contourHz)
                     {
                         _setContourFrequency(adjustment.Vfo, contourHz);
-                        await DelayFilterActivationAsync(connection.Token);
+                        await WaitForFilterCommandSpacingAsync(connection.Token);
                     }
                     _setContourEnabled(adjustment.Vfo, adjustment.Target.ContourEnabled);
                 }
@@ -11925,6 +12042,9 @@ public partial class MainViewModel : ViewModelBase
 
         public async Task<RadioApiCommandStart> StartToggleContourAsync() =>
             await Dispatcher.UIThread.InvokeAsync(owner.StartToggleContourFromApi);
+
+        public async Task<RadioApiCommandStart> StartResetFilterAsync(string function) =>
+            await Dispatcher.UIThread.InvokeAsync(() => owner.StartResetReceiverFilterFromApi(function));
 
         public async Task<RadioApiCommandStart> StartToggleDnfAsync() =>
             await Dispatcher.UIThread.InvokeAsync(owner.StartToggleDnfFromApi);

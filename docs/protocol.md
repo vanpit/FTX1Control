@@ -616,6 +616,44 @@ If the setting becomes unavailable during a command, the command returns
 `function_unavailable`. If the write was sent but readback was unavailable,
 the response indicates that the change could not be confirmed.
 
+### Filter resets
+
+The following idempotent commands operate on the same active MAIN/SUB receiver
+as encoder filter adjustments. They do not change the encoder override.
+
+```json
+{"type":"command","protocolVersion":"1.0","requestId":"shift-reset","command":"filter.shift.reset"}
+{"type":"command","protocolVersion":"1.0","requestId":"width-reset","command":"filter.width.reset"}
+{"type":"command","protocolVersion":"1.0","requestId":"notch-off","command":"filter.notch.off"}
+{"type":"command","protocolVersion":"1.0","requestId":"contour-off","command":"filter.contour.off"}
+```
+
+SHIFT is set to 0 Hz; WIDTH uses the current mode's default; NOTCH and CONTOUR
+are explicitly switched off without changing their retained positions. The
+application waits at least 50 ms after the CAT write, reads only the changed
+parameter, publishes the read-back state and reports `filter_not_applied` on a
+mismatch. A failed write or a failed read of that parameter is reported as a
+communication error; unrelated filter parameters are not queried. Auto
+Information continues to update the receiver state independently. A receiver or
+mode change can supersede an operation; an unavailable or undocumented WIDTH
+mode is rejected with `function_unavailable`.
+
+The WIDTH defaults below use CAT `SH` code 00 where the radio supports the
+mode-dependent default and the documented fixed code otherwise. The
+[FTX-1 CAT reference](https://www.yaesu.com/Files/4CB893D7-1018-01AF-FA97E9E9AD48B50C/FTX-1_CAT_OM_ENG_2508-C.pdf)
+Table 5 defines the valid codes; the FTX-1 Operating Manual, page 35, gives the
+adjustable-mode defaults.
+
+| Mode | Default width | CAT code |
+|---|---:|---:|
+| LSB, USB | 3000 Hz | 00 |
+| CW-L, CW-U, RTTY-L, RTTY-U | 500 Hz | 00 |
+| DATA-L, DATA-U, PSK | 3200 Hz | 00 |
+| AM-N | 6000 Hz (fixed) | 01 |
+| AM, FM-N, DATA-FM-N | 9000 Hz (fixed) | 02 |
+| FM, DATA-FM | 16000 Hz (fixed) | 03 |
+| C4FM-DN, C4FM-VW | unavailable: CAT SH is not documented | — |
+
 ### 5.4.2 MIC EQ toggle
 
 `mic.eq.toggle` takes no value and toggles the global microphone equalizer

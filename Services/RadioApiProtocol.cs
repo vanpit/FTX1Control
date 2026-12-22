@@ -431,6 +431,11 @@ internal static class RadioApiProtocol
             return await StartCommandAsync(requestId, command, controller.StartToggleContourAsync);
         }
 
+        if (command is "filter.shift.reset" or "filter.width.reset" or "filter.notch.off" or "filter.contour.off")
+        {
+            return await StartCommandAsync(requestId, command, () => controller.StartResetFilterAsync(command));
+        }
+
         if (command == "filter.dnf.toggle")
         {
             return await StartCommandAsync(requestId, command, controller.StartToggleDnfAsync);

@@ -9786,6 +9786,228 @@ if (args.Contains("--filter-toggle-only"))
             && (bool)tuningFilters.GetType().GetProperty("ContourEnabled")!.GetValue(tuningFilters)!
             && (int?)tuningFilters.GetType().GetProperty("ContourHz")!.GetValue(tuningFilters) == 2350,
             "A visible tuning OSD did not receive an in-place filter-state refresh.");
+
+        var reset = type.GetMethod("StartResetReceiverFilterFromApi", PrivateInstance)!;
+        var mainState = type.GetField("_mainFilterState", PrivateInstance)!;
+        var subState = type.GetField("_subFilterState", PrivateInstance)!;
+        var radio = new[]
+        {
+            new ReceiverFilterCatState(1, 200, true, 1000, true, 1200),
+            new ReceiverFilterCatState(1, -200, true, 1300, true, 1400)
+        };
+        var reads = new List<string>();
+        var writesAt = 0L;
+        var readDelayMs = 0d;
+        type.GetField("_setReceiverFilterWidth", PrivateInstance)!.SetValue(model,
+            new Action<int, int>((vfo, code) => { writesAt = Stopwatch.GetTimestamp(); commands.Add($"width:{vfo}:{code}"); radio[vfo] = radio[vfo] with { WidthCode = code }; }));
+        type.GetField("_setIfShift", PrivateInstance)!.SetValue(model,
+            new Action<int, int>((vfo, hz) => { writesAt = Stopwatch.GetTimestamp(); commands.Add($"shift:{vfo}:{hz}"); radio[vfo] = radio[vfo] with { ShiftHz = hz }; }));
+        type.GetField("_setManualNotchEnabled", PrivateInstance)!.SetValue(model,
+            new Action<int, bool>((vfo, enabled) => { writesAt = Stopwatch.GetTimestamp(); commands.Add($"notch:{vfo}:{enabled}"); radio[vfo] = radio[vfo] with { NotchEnabled = enabled }; }));
+        type.GetField("_setContourEnabled", PrivateInstance)!.SetValue(model,
+            new Action<int, bool>((vfo, enabled) => { writesAt = Stopwatch.GetTimestamp(); commands.Add($"contour:{vfo}:{enabled}"); radio[vfo] = radio[vfo] with { ContourEnabled = enabled }; }));
+        type.GetField("_readReceiverFilterValue", PrivateInstance)!.SetValue(model,
+            new Func<int, string, int>((vfo, function) =>
+            {
+                reads.Add($"{vfo}:{function}");
+                readDelayMs = Stopwatch.GetElapsedTime(writesAt).TotalMilliseconds;
+                return function switch
+                {
+                    "filter.width" => radio[vfo].WidthCode,
+                    "filter.shift" => radio[vfo].ShiftHz,
+                    "filter.notch" => radio[vfo].NotchEnabled ? 1 : 0,
+                    "filter.contour" => radio[vfo].ContourEnabled ? 1 : 0,
+                    _ => throw new InvalidOperationException("Unexpected filter read.")
+                };
+            }));
+
+        async Task<bool> Reset(string command)
+        {
+            var start = reset.Invoke(model, new object[] { command })!;
+            var startType = start.GetType();
+            if (!(bool)startType.GetProperty("Accepted")!.GetValue(start)!) return false;
+            var completion = (Task)startType.GetProperty("Completion")!.GetValue(start)!;
+            await completion;
+            var outcome = completion.GetType().GetProperty("Result")!.GetValue(completion)!;
+            return (bool)outcome.GetType().GetProperty("Success")!.GetValue(outcome)!;
+        }
+
+        var defaultCode = type.GetMethod("GetDefaultReceiverFilterWidthCode", BindingFlags.Static | BindingFlags.NonPublic)!;
+        var widthHz = type.GetMethod("GetWidthHz", BindingFlags.Static | BindingFlags.NonPublic)!;
+        foreach (var (mode, code, hz) in new[]
+        {
+            ('1', 0, 3000), ('2', 0, 3000), ('3', 0, 500), ('6', 0, 500),
+            ('7', 0, 500), ('9', 0, 500), ('8', 0, 3200), ('C', 0, 3200),
+            ('E', 0, 3200), ('D', 1, 6000), ('5', 2, 9000), ('B', 2, 9000),
+            ('F', 2, 9000), ('4', 3, 16000), ('A', 3, 16000)
+        })
+        {
+            Assert((int?)defaultCode.Invoke(null, new object[] { mode }) == code
+                && (int?)widthHz.Invoke(null, new object?[] { code, mode }) == hz,
+                $"Wrong default WIDTH for mode {mode}.");
+            foreach (var vfo in new[] { 0, 1 })
+            {
+                model.TransmitVfo = vfo;
+                type.GetProperty(vfo == 0 ? "_mainModeCode" : "_subModeCode", PrivateInstance)!.SetValue(model, mode);
+                radio[vfo] = radio[vfo] with { WidthCode = code == 1 ? 2 : 1 };
+                (vfo == 0 ? mainState : subState).SetValue(model, radio[vfo]);
+                commands.Clear();
+                reads.Clear();
+                Assert(await Task.Run(() => Reset("filter.width.reset")).ConfigureAwait(false)
+                    && commands.SequenceEqual(new[] { $"width:{vfo}:{code}" })
+                    && reads.SequenceEqual(new[] { $"{vfo}:filter.width" }) && readDelayMs >= 50
+                    && ((ReceiverFilterCatState)(vfo == 0 ? mainState.GetValue(model)! : subState.GetValue(model)!)).WidthCode == code,
+                    $"WIDTH reset targeted the wrong receiver or code for mode {mode}.");
+            }
+        }
+        Assert((int?)widthHz.Invoke(null, new object?[] { 19, 'C' }) == 3200
+            && (int?)widthHz.Invoke(null, new object?[] { 10, '6' }) == 500
+            && widthHz.Invoke(null, new object?[] { 1, '4' }) is null
+            && widthHz.Invoke(null, new object?[] { 2, 'D' }) is null
+            && defaultCode.Invoke(null, new object[] { 'H' }) is null
+            && defaultCode.Invoke(null, new object[] { 'I' }) is null,
+            "Mode-specific WIDTH codes or unsupported C4FM modes were mapped incorrectly.");
+
+        foreach (var vfo in new[] { 0, 1 })
+        {
+            model.TransmitVfo = vfo;
+            type.GetProperty(vfo == 0 ? "_mainModeCode" : "_subModeCode", PrivateInstance)!.SetValue(model, '2');
+            radio[vfo] = new ReceiverFilterCatState(1, 200, true, 1000, true, 1200);
+            (vfo == 0 ? mainState : subState).SetValue(model, radio[vfo]);
+            foreach (var (command, expected) in new[]
+            {
+                ("filter.shift.reset", $"shift:{vfo}:0"),
+                ("filter.notch.off", $"notch:{vfo}:False"),
+                ("filter.contour.off", $"contour:{vfo}:False")
+            })
+            {
+                commands.Clear();
+                reads.Clear();
+                Assert(await Task.Run(() => Reset(command)).ConfigureAwait(false)
+                    && await Task.Run(() => Reset(command)).ConfigureAwait(false)
+                    && commands.SequenceEqual(new[] { expected, expected })
+                    && reads.SequenceEqual(new[] { $"{vfo}:{command[..command.LastIndexOf('.')]}", $"{vfo}:{command[..command.LastIndexOf('.')]}" })
+                    && readDelayMs >= 50,
+                    $"{command} was not idempotent or targeted the wrong receiver.");
+            }
+            Assert(radio[vfo].ShiftHz == 0 && !radio[vfo].NotchEnabled && !radio[vfo].ContourEnabled
+                && radio[vfo].NotchHz == 1000 && radio[vfo].ContourFrequencyHz == 1200,
+                "Reset did not preserve the retained filter positions.");
+        }
+
+        model.TransmitVfo = 0;
+        type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, 'H');
+        Assert(!await Task.Run(() => Reset("filter.width.reset")).ConfigureAwait(false),
+            "Undocumented C4FM WIDTH reset was accepted.");
+        type.GetProperty("_mainModeCode", PrivateInstance)!.SetValue(model, '2');
+        radio[0] = radio[0] with { ShiftHz = 200 };
+        mainState.SetValue(model, radio[0]);
+        type.GetField("_setIfShift", PrivateInstance)!.SetValue(model, new Action<int, int>((_, _) => { }));
+        Assert(!await Task.Run(() => Reset("filter.shift.reset")).ConfigureAwait(false)
+            && ((ReceiverFilterCatState)mainState.GetValue(model)!).ShiftHz == 200,
+            "Unconfirmed reset was reported as successful or displayed optimistically.");
+
+        type.GetField("_readReceiverFilterValue", PrivateInstance)!.SetValue(model,
+            new Func<int, string, int>((_, function) => function == "filter.width" ? 20 : throw new InvalidOperationException("Unexpected read.")));
+        Assert(await Task.Run(() => Reset("filter.width.reset")).ConfigureAwait(false)
+            && ((ReceiverFilterCatState)mainState.GetValue(model)!).WidthCode == 20,
+            "The explicit USB default-width readback was not accepted.");
+        type.GetField("_readReceiverFilterValue", PrivateInstance)!.SetValue(model,
+            new Func<int, string, int>((_, function) => function == "filter.width" ? 2 : throw new InvalidOperationException("Unexpected read.")));
+        Assert(!await Task.Run(() => Reset("filter.width.reset")).ConfigureAwait(false)
+            && ((ReceiverFilterCatState)mainState.GetValue(model)!).WidthCode == 2,
+            "A mismatching WIDTH readback was not reported and displayed.");
+
+        type.GetField("_setIfShift", PrivateInstance)!.SetValue(model, new Action<int, int>((_, _) => { }));
+        type.GetField("_readReceiverFilterValue", PrivateInstance)!.SetValue(model,
+            new Func<int, string, int>((_, function) =>
+            {
+                Assert(function == "filter.shift", "SHIFT queried an unrelated parameter.");
+                var latest = (ReceiverFilterCatState)mainState.GetValue(model)!;
+                mainState.SetValue(model, latest with { NotchEnabled = true, ContourFrequencyHz = 2100 });
+                return 0;
+            }));
+        Assert(await Task.Run(() => Reset("filter.shift.reset")).ConfigureAwait(false),
+            "The targeted SHIFT read failed.");
+        var merged = (ReceiverFilterCatState)mainState.GetValue(model)!;
+        Assert(merged.ShiftHz == 0 && merged.NotchEnabled && merged.ContourFrequencyHz == 2100,
+            "A targeted read overwrote unrelated newer filter state.");
+
+        using var readStarted = new ManualResetEventSlim();
+        using var releaseRead = new ManualResetEventSlim();
+        type.GetField("_readReceiverFilterValue", PrivateInstance)!.SetValue(model,
+            new Func<int, string, int>((_, _) =>
+            {
+                readStarted.Set();
+                if (!releaseRead.Wait(TimeSpan.FromSeconds(4))) throw new TimeoutException("Test read was not released.");
+                return 0;
+            }));
+        var inFlightReset = Task.Run(() => Reset("filter.notch.off"));
+        try
+        {
+            Assert(readStarted.Wait(TimeSpan.FromSeconds(4)), "The reset did not reach its targeted read.");
+            var poll = type.GetMethod("TryRunCatAsync", PrivateInstance)!;
+            var polled = false;
+            var pollTask = (Task<bool>)poll.Invoke(model, new object[]
+            {
+                (Action)(() => polled = true), CancellationToken.None, "reset-poll-test"
+            })!;
+            Assert(!await pollTask.ConfigureAwait(false) && !polled,
+                "A periodic CAT poll interleaved with a reset and its confirmation.");
+        }
+        finally { releaseRead.Set(); }
+        Assert(await inFlightReset.ConfigureAwait(false), "Reset failed after skipping the competing poll.");
+
+        using var writeStarted = new ManualResetEventSlim();
+        using var releaseWrite = new ManualResetEventSlim();
+        var readAfterSwitch = false;
+        type.GetField("_setIfShift", PrivateInstance)!.SetValue(model,
+            new Action<int, int>((_, _) =>
+            {
+                writeStarted.Set();
+                if (!releaseWrite.Wait(TimeSpan.FromSeconds(4))) throw new TimeoutException("Test write was not released.");
+            }));
+        type.GetField("_readReceiverFilterValue", PrivateInstance)!.SetValue(model,
+            new Func<int, string, int>((_, _) => { readAfterSwitch = true; return 0; }));
+        var switchedReset = Task.Run(() => Reset("filter.shift.reset"));
+        try
+        {
+            Assert(writeStarted.Wait(TimeSpan.FromSeconds(4)), "The reset did not reach its write.");
+            model.TransmitVfo = 1;
+        }
+        finally { releaseWrite.Set(); }
+        Assert(!await switchedReset.ConfigureAwait(false) && !readAfterSwitch,
+            "A receiver switch did not cancel confirmation of the superseded reset.");
+        model.TransmitVfo = 0;
+
+        type.GetField("_setIfShift", PrivateInstance)!.SetValue(model,
+            new Action<int, int>((_, _) => throw new IOException("write failed")));
+        Assert(!await Task.Run(() => Reset("filter.shift.reset")).ConfigureAwait(false),
+            "A failed CAT write was reported as successful.");
+        type.GetField("_setIfShift", PrivateInstance)!.SetValue(model, new Action<int, int>((_, _) => { }));
+        type.GetField("_readReceiverFilterValue", PrivateInstance)!.SetValue(model,
+            new Func<int, string, int>((_, _) => throw new TimeoutException("read failed")));
+        Assert(!await Task.Run(() => Reset("filter.shift.reset")).ConfigureAwait(false),
+            "A failed relevant CAT read was reported as successful.");
+
+        var resetGate = (SemaphoreSlim)type.GetField("_catOperation", PrivateInstance)!.GetValue(model)!;
+        resetGate.Wait();
+        try
+        {
+            commands.Clear();
+            var pendingReset = Task.Run(() => Reset("filter.notch.off"));
+            Assert(SpinWait.SpinUntil(() => CatWaiterCount(model) > 0, TimeSpan.FromSeconds(3)),
+                "The reset did not wait for the CAT operation gate.");
+            model.TransmitVfo = 1;
+            resetGate.Release();
+            Assert(!await pendingReset.ConfigureAwait(false) && commands.Count == 0,
+                "A reset queued for MAIN was sent after switching to SUB.");
+        }
+        finally
+        {
+            if (resetGate.CurrentCount == 0) resetGate.Release();
+        }
+
         cancellation.Cancel();
     }
     finally
