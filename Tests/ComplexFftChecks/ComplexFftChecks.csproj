@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Services\ComplexFft.cs" Link="ComplexFft.cs" />
+    <Compile Include="..\..\Services\SdrConnectIqSpectrum.cs" Link="SdrConnectIqSpectrum.cs" />
+    <Compile Include="..\..\Services\AudioSpectrumService.cs" Link="AudioSpectrumService.cs" />
+    <Compile Include="..\..\Services\SpectrumGainProcessor.cs" Link="SpectrumGainProcessor.cs" />
+    <PackageReference Include="NAudio" Version="2.2.1" />
+  </ItemGroup>
+</Project>

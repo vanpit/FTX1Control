@@ -45,8 +45,9 @@ internal static class ComplexFft
                     a[evenIndex + 1] = evenImag + oddImag;
                     a[oddIndex] = evenReal - oddReal;
                     a[oddIndex + 1] = evenImag - oddImag;
-                    wReal = wLengthReal * wReal - wLengthImag * wImag;
+                    var nextReal = wLengthReal * wReal - wLengthImag * wImag;
                     wImag = wLengthReal * wImag + wLengthImag * wReal;
+                    wReal = nextReal;
                 }
             }
         }
