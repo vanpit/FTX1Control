@@ -134,6 +134,8 @@ public static class LanguageService
         ("WaterfallLinesPerSecond", "linii/s", "lines/s"),
         ("TuningSpectrumEnabled", "Pokazuj widmo zawsze podczas zmiany częstotliwości", "Always show spectrum when frequency changes"),
         ("TuningRfSpectrumHeading", "Widmo radiowe", "RF Spectrum"),
+        ("TuningWaterfallBrightness", "Jasność", "Brightness"),
+        ("TuningWaterfallBrightnessTip", "Korekcja jasności wodospadów", "Waterfall brightness correction"),
         ("TuningAudioSpectrumHeading", "Spektrum audio", "Audio Spectrum"),
         ("SpectrumGain", "Wzmocnienie widma", "Spectrum gain"),
         ("ManualSpectrumGain", "Wzmocnienie ręczne (0–30 dB)", "Manual gain (0–30 dB)"),

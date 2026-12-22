@@ -403,12 +403,14 @@ internal sealed class EncoderOsdService : IDisposable
             if (_window is null)
             {
                 _window = new EncoderOsdWindow();
+                _window.SetWaterfallBrightness(_model.SdrConnectBrightnessDb);
                 _window.SetRfPassbandHighlightIntensity(_model.RfPassbandHighlightIntensity);
                 _window.SetRfPassbandBoundaryLinesEnabled(_model.RfPassbandBoundaryLinesEnabled);
                 _window.SetRfPassbandColorScheme(_model.RfPassbandColorScheme);
                 _window.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
                 _window.SetSsbDiagnosticLayers(_model.SdrSsbLayers.Layers);
                 _window.PinRequested += OnTuningOsdPinRequested;
+                _window.WaterfallBrightnessStepRequested += OnWaterfallBrightnessStepRequested;
                 _window.SetPinned(_tuningOsdPinned);
                 _window.GeometryChanged += OnTuningOsdGeometryChanged;
                 _window.SizeChanged += (_, _) => QueueTuningGroupCentering();
@@ -1053,6 +1055,9 @@ internal sealed class EncoderOsdService : IDisposable
 
         if (e.PropertyName == nameof(MainViewModel.RfPassbandHighlightIntensity))
             _window?.SetRfPassbandHighlightIntensity(_model.RfPassbandHighlightIntensity);
+
+        if (e.PropertyName == nameof(MainViewModel.SdrConnectBrightnessDb))
+            _window?.SetWaterfallBrightness(_model.SdrConnectBrightnessDb);
 
         if (e.PropertyName == nameof(MainViewModel.SdrSsbLayers))
         {
@@ -2799,6 +2804,11 @@ internal sealed class EncoderOsdService : IDisposable
         if (_window?.IsVisible == true && _lastContent?.IsTuning == true
             && !_filterOverrideActive && !_shortcutHoldActive && !_transmitFrameVisible)
             ExtendVisibility(TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds));
+    }
+
+    private void OnWaterfallBrightnessStepRequested(int step)
+    {
+        _model.SdrConnectBrightnessDb = Math.Clamp(_model.SdrConnectBrightnessDb + step, -40, 40);
     }
 
     private void SyncSsbDetectionsWindowGeometry()

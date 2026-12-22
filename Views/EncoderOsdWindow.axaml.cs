@@ -45,7 +45,7 @@ internal sealed partial class EncoderOsdWindow : Window
     private IntPtr _styledHandle;
     private bool _cursorUnavailable;
     private bool _interactionRegionHovered;
-    private bool _pinInteractionActive;
+    private bool _interactiveControlHovered;
     private PixelRect? _adjacentWindowBounds;
     private PixelRect? _leftAdjacentWindowBounds;
     private PixelRect? _panoramaInteractionBounds;
@@ -56,19 +56,20 @@ internal sealed partial class EncoderOsdWindow : Window
     internal event Action<bool>? InteractionRegionChanged;
     internal event Action? GeometryChanged;
     internal event Action? PinRequested;
+    internal event Action<int>? WaterfallBrightnessStepRequested;
     internal double AdjacentWindowWidth => _adjacentWindowWidth;
 
     public EncoderOsdWindow()
     {
         // Avalonia recomputes extended styles when showing the native window.
         Win32Properties.AddWindowStylesCallback(this,
-            (style, exStyle) => (style, (uint)GetOsdExtendedStyleForPin(exStyle, _pinInteractionActive)));
+            (style, exStyle) => (style, (uint)GetOsdExtendedStyleForPin(exStyle, _interactiveControlHovered)));
         InitializeComponent();
         SetPinned(false);
         SsbDiagnostics.SetHoverEnabled(false);
         _diagnosticPointerTimer.Tick += (_, _) => UpdateDiagnosticPointer();
-        PointerExited += (_, _) => SetPinInteractionActive(false);
-        PinButton.PointerExited += (_, _) => SetPinInteractionActive(false);
+        PointerExited += (_, _) => SetInteractiveControlActive(false);
+        PinButton.PointerExited += (_, _) => SetInteractiveControlActive(false);
         PropertyChanged += (_, e) =>
         {
             if (e.Property == IsVisibleProperty)
@@ -123,6 +124,19 @@ internal sealed partial class EncoderOsdWindow : Window
 
     private void OnPinClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e) =>
         PinRequested?.Invoke();
+
+    private void OnWaterfallBrightnessDecreaseClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e) =>
+        WaterfallBrightnessStepRequested?.Invoke(-1);
+
+    private void OnWaterfallBrightnessIncreaseClicked(object? sender, Avalonia.Interactivity.RoutedEventArgs e) =>
+        WaterfallBrightnessStepRequested?.Invoke(1);
+
+    internal void SetWaterfallBrightness(double brightnessDb)
+    {
+        WaterfallBrightnessValue.Text = $"{brightnessDb.ToString("0.##", CultureInfo.CurrentCulture)} dB";
+        WaterfallBrightnessDecreaseButton.IsEnabled = brightnessDb > -40;
+        WaterfallBrightnessIncreaseButton.IsEnabled = brightnessDb < 40;
+    }
 
     internal static bool ShouldEnableDiagnosticInteraction(bool visible, bool tuning, bool diagnostic,
         bool interactiveLayers) => visible && tuning && diagnostic && interactiveLayers;
@@ -254,7 +268,7 @@ internal sealed partial class EncoderOsdWindow : Window
         else
         {
             _diagnosticPointerTimer.Stop();
-            SetPinInteractionActive(false);
+            SetInteractiveControlActive(false);
             SetDiagnosticPointer(null);
             SetInteractionRegionHovered(false);
         }
@@ -276,7 +290,7 @@ internal sealed partial class EncoderOsdWindow : Window
                     SsbDiagnostics.RecordTooltipEvent($"cursor unavailable: {error}");
                 Trace.TraceWarning($"SSB diagnostic cursor unavailable: {new Win32Exception(error).Message}");
             }
-            SetPinInteractionActive(false);
+            SetInteractiveControlActive(false);
             SetInteractionRegionHovered(false);
             SetDiagnosticPointer(null);
             return;
@@ -288,7 +302,7 @@ internal sealed partial class EncoderOsdWindow : Window
                 SsbDiagnostics.RecordTooltipEvent("cursor available");
         }
         var pixelPosition = new PixelPoint(cursor.X, cursor.Y);
-        UpdatePinInteraction(pixelPosition);
+        UpdateInteractiveControl(pixelPosition);
         SetInteractionRegionHovered(IsPointInInteractionRegion(pixelPosition));
         if (DiagnosticInteractionEnabled)
         {
@@ -304,22 +318,22 @@ internal sealed partial class EncoderOsdWindow : Window
         SsbDiagnostics.SetPointerPosition(DiagnosticInteractionEnabled ? position : null);
     }
 
-    private void UpdatePinInteraction(PixelPoint screenPosition)
+    private void UpdateInteractiveControl(PixelPoint screenPosition)
     {
-        if (!PinButton.IsVisible || TopLevel.GetTopLevel(PinButton) != this)
-        {
-            SetPinInteractionActive(false);
-            return;
-        }
-        var pinPosition = PinButton.PointToClient(screenPosition);
-        SetPinInteractionActive(new Rect(PinButton.Bounds.Size).Contains(pinPosition));
+        var overPin = PinButton.IsVisible && TopLevel.GetTopLevel(PinButton) == this
+            && new Rect(PinButton.Bounds.Size).Contains(PinButton.PointToClient(screenPosition));
+        var overBrightness = WaterfallBrightnessControl.IsVisible
+            && TopLevel.GetTopLevel(WaterfallBrightnessControl) == this
+            && new Rect(WaterfallBrightnessControl.Bounds.Size)
+                .Contains(WaterfallBrightnessControl.PointToClient(screenPosition));
+        SetInteractiveControlActive(overPin || overBrightness);
     }
 
-    private void SetPinInteractionActive(bool active)
+    private void SetInteractiveControlActive(bool active)
     {
-        if (_pinInteractionActive == active)
+        if (_interactiveControlHovered == active)
             return;
-        _pinInteractionActive = active;
+        _interactiveControlHovered = active;
         IsHitTestVisible = active;
         if (TryGetPlatformHandle()?.Handle == _styledHandle)
             _styledHandle = ApplyPassiveWindowStyles(this);
@@ -361,7 +375,7 @@ internal sealed partial class EncoderOsdWindow : Window
         if (style == IntPtr.Zero && Marshal.GetLastPInvokeError() != 0)
             throw new Win32Exception(Marshal.GetLastPInvokeError());
         var pinInteractionActive = window is EncoderOsdWindow osdWindow
-            && osdWindow._pinInteractionActive;
+            && osdWindow._interactiveControlHovered;
         var updated = GetOsdExtendedStyleForPin(style.ToInt64(), pinInteractionActive);
         if (updated != style.ToInt64())
         {

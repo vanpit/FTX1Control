@@ -19,6 +19,21 @@
         <Style Selector="Button.osd-pin:pointerover">
             <Setter Property="Background" Value="#354A718F" />
         </Style>
+        <Style Selector="Button.osd-brightness">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+            <Setter Property="CornerRadius" Value="4" />
+        </Style>
+        <Style Selector="Button.osd-brightness:pointerover">
+            <Setter Property="Background" Value="#354A718F" />
+        </Style>
+        <Style Selector="Button.osd-brightness:disabled">
+            <Setter Property="Opacity" Value="0.35" />
+        </Style>
     </Window.Styles>
     <Border x:Name="OsdPanel" Background="#F2161D25" BorderBrush="#73879B"
             BorderThickness="1" CornerRadius="16">
@@ -111,8 +126,36 @@
             <Border x:Name="RfSpectrumBorder" Grid.Row="1" IsVisible="False" CornerRadius="8,8,0,0" ClipToBounds="True"
                     Background="#FF10253A">
                 <Grid RowDefinitions="26,*">
-                    <TextBlock x:Name="RfSpectrumHeading" Text="{DynamicResource TuningRfSpectrumHeading}"
-                               Margin="8,8,0,4" FontSize="10" Foreground="#A1B2C5" />
+                    <Grid ColumnDefinitions="*,Auto" UseLayoutRounding="True">
+                        <TextBlock x:Name="RfSpectrumHeading" Text="{DynamicResource TuningRfSpectrumHeading}"
+                                   Margin="8,0,0,0" FontSize="10" Foreground="#A1B2C5"
+                                   VerticalAlignment="Center" />
+                        <StackPanel x:Name="WaterfallBrightnessControl" Grid.Column="1"
+                                    Orientation="Horizontal" Spacing="4" VerticalAlignment="Center"
+                                    ToolTip.Tip="{DynamicResource TuningWaterfallBrightnessTip}">
+                            <TextBlock Text="{DynamicResource TuningWaterfallBrightness}"
+                                       FontSize="10" Foreground="#A1B2C5" VerticalAlignment="Center" />
+                            <Button x:Name="WaterfallBrightnessDecreaseButton" Classes="osd-brightness"
+                                    Width="20" Height="20" Focusable="False" IsTabStop="False"
+                                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                    Click="OnWaterfallBrightnessDecreaseClicked">
+                                <Path Data="M5.5,1.5 L2,5 L5.5,8.5" Width="8" Height="10"
+                                      Stretch="Uniform" Stroke="#A1B2C5" StrokeThickness="1.5"
+                                      StrokeLineCap="Round" StrokeJoin="Round" />
+                            </Button>
+                            <TextBlock x:Name="WaterfallBrightnessValue" Width="58"
+                                       FontSize="10" Foreground="#F5F8FC" TextAlignment="Center"
+                                       VerticalAlignment="Center" />
+                            <Button x:Name="WaterfallBrightnessIncreaseButton" Classes="osd-brightness"
+                                    Width="20" Height="20" Focusable="False" IsTabStop="False"
+                                    HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                                    Click="OnWaterfallBrightnessIncreaseClicked">
+                                <Path Data="M2.5,1.5 L6,5 L2.5,8.5" Width="8" Height="10"
+                                      Stretch="Uniform" Stroke="#A1B2C5" StrokeThickness="1.5"
+                                      StrokeLineCap="Round" StrokeJoin="Round" />
+                            </Button>
+                        </StackPanel>
+                    </Grid>
                     <views:RfSpectrumControl x:Name="RfSpectrum" Grid.Row="1" />
                 </Grid>
             </Border>
