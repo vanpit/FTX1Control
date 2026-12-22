@@ -55,6 +55,108 @@ if (args.Contains("--test-watchdog-self-check"))
     throw new InvalidOperationException("The watchdog did not stop the blocked test.");
 }
 
+if (args.Contains("--remove-pinned-frequency-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();
+    var assembly = typeof(MainViewModel).Assembly;
+    var directory = Path.Combine(Path.GetTempPath(), "FTX1Control-tests", Guid.NewGuid().ToString("N"));
+    var store = Activator.CreateInstance(assembly.GetType("FTX1Control.Services.EncoderTuningSettingsStore")!,
+        Path.Combine(directory, "encoder.json"))!;
+    var model = CreateModelWithStores(null, store);
+    var assignment = model.RemovePinnedFrequencyShortcutAssignment;
+    var assignmentType = typeof(EncoderModifierAssignmentViewModel);
+    var modifierType = assembly.GetType("FTX1Control.Services.EncoderModifiers")!;
+    void Candidate(EncoderModifierAssignmentViewModel target, int value) =>
+        assignmentType.GetMethod("UpdateCandidate", PrivateInstance)!.Invoke(target, new[] { Enum.ToObject(modifierType, value) });
+    void Run(EncoderModifierAssignmentViewModel target, string action) =>
+        assignmentType.GetMethod(action, PrivateInstance)!.Invoke(target, null);
+    var frequencyFields = new[]
+    {
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", PrivateInstance)!,
+        typeof(MainViewModel).GetProperty("_subFrequencyHz", PrivateInstance)!
+    };
+    var tracker = assembly.GetType("FTX1Control.Services.EncoderKeyboardStateTracker")!;
+    var keyUpdate = tracker.GetMethod("UpdateKeyState", PrivateStatic)!;
+    void Key(int key, bool down) => keyUpdate.Invoke(null, new object[] { key, down });
+    void Press() { Key(0xA2, true); Key(0x4C, true); Key(0x4C, false); Key(0xA2, false); Dispatcher.UIThread.RunJobs(); }
+    try
+    {
+        Assert(assignment.ModifierText is "Brak" or "None", "The delete shortcut should be unassigned by default.");
+        Candidate(assignment, 2 | (0x4C << 8));
+        Run(assignment, "Assign");
+        Assert(assignment.ModifierText == "Ctrl + L", "The delete shortcut could not be assigned.");
+        var reloaded = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(reloaded.RemovePinnedFrequencyShortcutAssignment.ModifierText == "Ctrl + L",
+                "The delete shortcut did not persist.");
+        }
+        finally { reloaded.Dispose(); }
+
+        Candidate(model.CancelFramesShortcutAssignment, 2 | (0x4C << 8));
+        Run(model.CancelFramesShortcutAssignment, "Assign");
+        Assert(model.HasEncoderModifiersError, "A shortcut conflict was accepted.");
+
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        frequencyFields[0].SetValue(model, 14_074_000);
+        frequencyFields[1].SetValue(model, 7_074_000);
+        var firstMain = new PinnedFrequencyViewModel(14_074_000, '2', "USB", () => { }, _ => { }, "") { IsSelected = true };
+        var duplicateMain = new PinnedFrequencyViewModel(14_074_000, '2', "USB", () => { }, _ => { }, "");
+        var nearMain = new PinnedFrequencyViewModel(14_074_500, '2', "USB", () => { }, _ => { }, "");
+        var sub = new PinnedFrequencyViewModel(7_074_000, '2', "USB", () => { }, _ => { }, "");
+        model.MainPinnedFrequencies.Add(firstMain);
+        model.MainPinnedFrequencies.Add(duplicateMain);
+        model.MainPinnedFrequencies.Add(nearMain);
+        model.SubPinnedFrequencies.Add(sub);
+
+        var serviceType = assembly.GetType("FTX1Control.Services.EncoderOsdService")!;
+        var service = Activator.CreateInstance(serviceType, new object[] { model })!;
+        try
+        {
+            Press();
+            Assert(model.MainPinnedFrequencies.SequenceEqual(new[] { duplicateMain, nearMain })
+                && model.SubPinnedFrequencies.SequenceEqual(new[] { sub }),
+                "The shortcut did not remove exactly one matching MAIN pin.");
+            Assert(model.TransmitVfo == 0 && (int?)frequencyFields[0].GetValue(model) == 14_074_000
+                && (int?)frequencyFields[1].GetValue(model) == 7_074_000,
+                "Removing a pin changed the tuned frequency or selected VFO.");
+
+            frequencyFields[0].SetValue(model, 14_075_000);
+            Press();
+            Assert(model.MainPinnedFrequencies.SequenceEqual(new[] { duplicateMain, nearMain }),
+                "The shortcut removed a pin when the current frequency did not match.");
+
+            model.TransmitVfo = 1;
+            Press();
+            Assert(model.MainPinnedFrequencies.SequenceEqual(new[] { duplicateMain, nearMain })
+                && model.SubPinnedFrequencies.Count == 0,
+                "The shortcut did not target the selected SUB receiver.");
+            Assert(model.TransmitVfo == 1 && (int?)frequencyFields[0].GetValue(model) == 14_075_000
+                && (int?)frequencyFields[1].GetValue(model) == 7_074_000,
+                "Removing a SUB pin changed the tuned frequency or selected VFO.");
+        }
+        finally { ((IDisposable)service).Dispose(); }
+        Run(assignment, "Clear");
+        var cleared = CreateModelWithStores(null, store);
+        try
+        {
+            Assert(cleared.RemovePinnedFrequencyShortcutAssignment.ModifierText is "Brak" or "None",
+                "Clearing the delete shortcut did not persist.");
+        }
+        finally { cleared.Dispose(); }
+    }
+    finally
+    {
+        model.Dispose();
+        if (File.Exists(Path.Combine(directory, "encoder.json"))) File.Delete(Path.Combine(directory, "encoder.json"));
+        if (File.Exists(Path.Combine(directory, "encoder.json.tmp"))) File.Delete(Path.Combine(directory, "encoder.json.tmp"));
+        if (Directory.Exists(directory)) Directory.Delete(directory);
+    }
+    Console.WriteLine("Remove pinned frequency shortcut checks passed.");
+    return;
+}
+
 if (args.Contains("--log4om-shortcut-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseHeadless(new AvaloniaHeadlessPlatformOptions()).SetupWithoutStarting();

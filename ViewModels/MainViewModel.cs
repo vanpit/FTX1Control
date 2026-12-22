@@ -940,10 +940,12 @@ public partial class MainViewModel : ViewModelBase
     public EncoderModifierAssignmentViewModel PinOsdShortcutAssignment { get; }
     public EncoderModifierAssignmentViewModel CancelFramesShortcutAssignment { get; }
     public EncoderModifierAssignmentViewModel SendCallsignShortcutAssignment { get; }
+    public EncoderModifierAssignmentViewModel RemovePinnedFrequencyShortcutAssignment { get; }
     internal EncoderModifiers TuningOsdShortcutModifiers => _tuningOsdShortcutModifiers;
     internal EncoderModifiers PinOsdShortcut => _encoderTuningSettings.PinOsdShortcut;
     internal EncoderModifiers CancelFramesShortcut => _encoderTuningSettings.CancelFramesShortcut;
     internal EncoderModifiers SendCallsignShortcut => _encoderTuningSettings.SendCallsignShortcut;
+    internal EncoderModifiers RemovePinnedFrequencyShortcut => _encoderTuningSettings.RemovePinnedFrequencyShortcut;
     public string EncoderModifiersError
     {
         get => LanguageService.TranslateStatus(_encoderModifiersError);
@@ -2551,6 +2553,17 @@ public partial class MainViewModel : ViewModelBase
             _encoderTuningSettings = _encoderTuningSettings with { CancelFramesShortcut = EncoderModifiers.None };
             EncoderModifiersError = "Skrót anulowania ramek kolidował z innym przypisaniem i został wyłączony.";
         }
+        if (_encoderTuningSettings.RemovePinnedFrequencyShortcut != EncoderModifiers.None
+            && (_encoderTuningSettings.RemovePinnedFrequencyShortcut == _tuningOsdShortcutModifiers
+                || _encoderTuningSettings.RemovePinnedFrequencyShortcut == _encoderTuningSettings.PinOsdShortcut
+                || _encoderTuningSettings.RemovePinnedFrequencyShortcut == _encoderTuningSettings.CancelFramesShortcut
+                || _encoderTuningSettings.RemovePinnedFrequencyShortcut == _encoderTuningSettings.SendCallsignShortcut
+                || HasEncoderModifierConflict(_encoderTuningSettings.RemovePinnedFrequencyShortcut)))
+        {
+            Trace.TraceError("The remove-pinned-frequency shortcut conflicts with another assignment and was disabled.");
+            _encoderTuningSettings = _encoderTuningSettings with { RemovePinnedFrequencyShortcut = EncoderModifiers.None };
+            EncoderModifiersError = "Skrót usuwania przypiętej częstotliwości kolidował z innym przypisaniem i został wyłączony.";
+        }
         if (HasEncoderModifierConflict(_encoderTuningSettings.SendCallsignShortcut))
         {
             Trace.TraceError("The callsign shortcut conflicts with an encoder modifier assignment and was disabled.");
@@ -2576,6 +2589,10 @@ public partial class MainViewModel : ViewModelBase
             "Wyślij wybrany znak do Log4OM 2", "Send selected callsign to Log4OM 2",
             _encoderTuningSettings.SendCallsignShortcut, defaultEncoderTuningSettings.SendCallsignShortcut,
             AssignSendCallsignShortcut, () => AssignSendCallsignShortcut(EncoderModifiers.None), isShortcut: true);
+        RemovePinnedFrequencyShortcutAssignment = new EncoderModifierAssignmentViewModel(
+            "Usuń przypiętą częstotliwość", "Remove pinned frequency",
+            _encoderTuningSettings.RemovePinnedFrequencyShortcut, defaultEncoderTuningSettings.RemovePinnedFrequencyShortcut,
+            AssignRemovePinnedFrequencyShortcut, () => AssignRemovePinnedFrequencyShortcut(EncoderModifiers.None), isShortcut: true);
         try
         {
             _closeAfterPowerOff = _closeAfterPowerOffSettingsStore.Load();
@@ -2792,6 +2809,7 @@ public partial class MainViewModel : ViewModelBase
         PinOsdShortcutAssignment.NotifyLanguageChanged();
         CancelFramesShortcutAssignment.NotifyLanguageChanged();
         SendCallsignShortcutAssignment.NotifyLanguageChanged();
+        RemovePinnedFrequencyShortcutAssignment.NotifyLanguageChanged();
         OnPropertyChanged(nameof(EncoderDialText));
         OnPropertyChanged(nameof(CallsignSerialSettingsError));
         OnPropertyChanged(nameof(CallsignSerialConnectionError));
@@ -3977,7 +3995,8 @@ public partial class MainViewModel : ViewModelBase
             return false;
         }
         if (modifiers == _tuningOsdShortcutModifiers || modifiers == PinOsdShortcut
-            || modifiers == CancelFramesShortcut || modifiers == SendCallsignShortcut)
+            || modifiers == CancelFramesShortcut || modifiers == SendCallsignShortcut
+            || modifiers == RemovePinnedFrequencyShortcut)
         {
             EncoderModifiersError = "Ta kombinacja jest używana przez skrót wyświetlania OSD.";
             return false;
@@ -3988,7 +4007,8 @@ public partial class MainViewModel : ViewModelBase
     private bool AssignTuningOsdShortcut(EncoderModifiers modifiers)
     {
         if (modifiers != EncoderModifiers.None
-            && (modifiers == PinOsdShortcut || modifiers == CancelFramesShortcut || modifiers == SendCallsignShortcut))
+            && (modifiers == PinOsdShortcut || modifiers == CancelFramesShortcut || modifiers == SendCallsignShortcut
+                || modifiers == RemovePinnedFrequencyShortcut))
         {
             EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
             return false;
@@ -4021,6 +4041,7 @@ public partial class MainViewModel : ViewModelBase
     {
         if (shortcut != EncoderModifiers.None
             && (shortcut == _tuningOsdShortcutModifiers || shortcut == CancelFramesShortcut || shortcut == SendCallsignShortcut
+                || shortcut == RemovePinnedFrequencyShortcut
                 || HasEncoderModifierConflict(shortcut)))
         {
             EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
@@ -4047,6 +4068,7 @@ public partial class MainViewModel : ViewModelBase
     {
         if (shortcut != EncoderModifiers.None
             && (shortcut == _tuningOsdShortcutModifiers || shortcut == PinOsdShortcut || shortcut == SendCallsignShortcut
+                || shortcut == RemovePinnedFrequencyShortcut
                 || HasEncoderModifierConflict(shortcut)))
         {
             EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
@@ -4073,11 +4095,13 @@ public partial class MainViewModel : ViewModelBase
     {
         if (shortcut != EncoderModifiers.None
             && (shortcut == _tuningOsdShortcutModifiers || shortcut == PinOsdShortcut
-                || shortcut == CancelFramesShortcut || HasEncoderModifierConflict(shortcut)))
+                || shortcut == CancelFramesShortcut || shortcut == RemovePinnedFrequencyShortcut
+                || HasEncoderModifierConflict(shortcut)))
         {
             EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
             return false;
         }
+
         var settings = _encoderTuningSettings with { SendCallsignShortcut = shortcut };
         try
         {
@@ -4091,6 +4115,33 @@ public partial class MainViewModel : ViewModelBase
         {
             Trace.TraceError($"Unable to save callsign shortcut: {exception}");
             EncoderModifiersError = $"Nie można zapisać skrótu wysyłania znaku: {exception.Message}";
+            return false;
+        }
+    }
+
+    private bool AssignRemovePinnedFrequencyShortcut(EncoderModifiers shortcut)
+    {
+        if (shortcut != EncoderModifiers.None
+            && (shortcut == _tuningOsdShortcutModifiers || shortcut == PinOsdShortcut
+                || shortcut == CancelFramesShortcut || shortcut == SendCallsignShortcut
+                || HasEncoderModifierConflict(shortcut)))
+        {
+            EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
+            return false;
+        }
+        var settings = _encoderTuningSettings with { RemovePinnedFrequencyShortcut = shortcut };
+        try
+        {
+            _encoderTuningSettingsStore.Save(settings);
+            _encoderTuningSettings = settings;
+            OnPropertyChanged(nameof(RemovePinnedFrequencyShortcut));
+            EncoderModifiersError = string.Empty;
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save remove-pinned-frequency shortcut: {exception}");
+            EncoderModifiersError = $"Nie można zapisać skrótu usuwania przypiętej częstotliwości: {exception.Message}";
             return false;
         }
     }
@@ -8546,6 +8597,23 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
+    internal void RemoveCurrentPinnedFrequency()
+    {
+        if (!IsConnected || TransmitVfo is not int vfo || vfo is not (0 or 1))
+            return;
+
+        var frequencyHz = vfo == 0 ? _mainFrequencyHz : _subFrequencyHz;
+        if (frequencyHz is not int frequency)
+            return;
+
+        var frequencies = GetPinnedFrequencies(vfo);
+        var pinned = frequencies
+            .Where(item => item.FrequencyHz == frequency)
+            .MinBy(item => Math.Abs((long)item.FrequencyHz - frequency));
+        if (pinned is not null)
+            RemovePinnedFrequency(frequencies, pinned);
+    }
+
     private void SwapPinnedFrequencyCollections()
     {
         var mainFrequencies = MainPinnedFrequencies.ToArray();
@@ -12025,6 +12093,7 @@ public partial class MainViewModel : ViewModelBase
 
     private void OnIsConnectedChanged(bool value)
     {
+        _callsignSerial.SetRadioConnected(value);
         if (!value)
             _callsignSerial.SetSuspended(true);
         OnPropertyChanged(nameof(IsSplitActive));
@@ -12503,6 +12572,7 @@ public partial class MainViewModel : ViewModelBase
         _isDisposed = true;
         StopAutomaticConnection();
         _connectCancellation?.Cancel();
+        _callsignSerial.BeginShutdown();
         try
         {
             if (_autoConnectTask is { } monitor)
@@ -12514,6 +12584,16 @@ public partial class MainViewModel : ViewModelBase
         finally
         {
             Dispose();
+        }
+        try
+        {
+            await _callsignSerial.WaitForShutdownAsync(TimeSpan.FromSeconds(5));
+        }
+        catch (TimeoutException)
+        {
+            FpgaLcdLog.Shared.Record("ERROR", "shutdown.wait.timeout",
+                "Przekroczono limit oczekiwania na wysłanie HDMI OFF i zwolnienie portu.");
+            Trace.TraceError("Timed out waiting for FPGA HDMI shutdown and serial-port release.");
         }
     }
 

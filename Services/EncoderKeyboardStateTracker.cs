@@ -58,16 +58,20 @@ internal static class EncoderKeyboardStateTracker
     internal static event Action? PinOsdShortcutPressed;
     internal static event Action? CancelFramesShortcutPressed;
     internal static event Action? SendCallsignShortcutPressed;
+    internal static event Action? RemovePinnedFrequencyShortcutPressed;
     internal static event Action<EncoderModifiers>? ShortcutCaptureChanged;
     private static EncoderModifiers _pinOsdShortcut = EncoderModifiers.Control | EncoderModifiers.AltGr;
     private static EncoderModifiers _cancelFramesShortcut;
     private static EncoderModifiers _sendCallsignShortcut;
+    private static EncoderModifiers _removePinnedFrequencyShortcut;
     private static bool _pinGestureActive;
     private static bool _pinGestureCancelled;
     private static bool _cancelFramesGestureActive;
     private static bool _cancelFramesGestureCancelled;
     private static bool _sendCallsignGestureActive;
     private static bool _sendCallsignGestureCancelled;
+    private static bool _removePinnedFrequencyGestureActive;
+    private static bool _removePinnedFrequencyGestureCancelled;
     private static bool _capturingShortcut;
     private static bool _pinInputActive;
     private static bool _altGrSyntheticControl;
@@ -94,6 +98,15 @@ internal static class EncoderKeyboardStateTracker
         var key = ShortcutKey(shortcut);
         return (value & ~0xFF1F) == 0
             && (key == 0 || IsShortcutKey(key));
+    }
+
+    internal static void ConfigureRemovePinnedFrequencyShortcut(EncoderModifiers shortcut)
+    {
+        lock (Gate)
+        {
+            _removePinnedFrequencyShortcut = shortcut;
+            _removePinnedFrequencyGestureActive = _removePinnedFrequencyGestureCancelled = false;
+        }
     }
 
     internal static void ConfigureCancelFramesShortcut(EncoderModifiers shortcut)
@@ -142,6 +155,7 @@ internal static class EncoderKeyboardStateTracker
             _shortcutGestureCancelled = _pinGestureCancelled = false;
             _cancelFramesGestureActive = _cancelFramesGestureCancelled = false;
             _sendCallsignGestureActive = _sendCallsignGestureCancelled = false;
+            _removePinnedFrequencyGestureActive = _removePinnedFrequencyGestureCancelled = false;
         }
         if (wasHeld) TuningOsdShortcutHoldChanged?.Invoke(false);
     }
@@ -157,6 +171,7 @@ internal static class EncoderKeyboardStateTracker
             _shortcutGestureCancelled = _pinGestureCancelled = false;
             _cancelFramesGestureActive = _cancelFramesGestureCancelled = false;
             _sendCallsignGestureActive = _sendCallsignGestureCancelled = false;
+            _removePinnedFrequencyGestureActive = _removePinnedFrequencyGestureCancelled = false;
         }
         if (wasHeld) TuningOsdShortcutHoldChanged?.Invoke(false);
     }
@@ -203,6 +218,7 @@ internal static class EncoderKeyboardStateTracker
         var pinPressed = false;
         var cancelFramesPressed = false;
         var sendCallsignPressed = false;
+        var removePinnedFrequencyPressed = false;
         EncoderModifiers? capture = null;
         bool wasHeld;
         bool isHeld;
@@ -222,6 +238,8 @@ internal static class EncoderKeyboardStateTracker
                 cancelFramesPressed = UpdateCancelFramesGesture(virtualKey, isDown, wasDown);
                 sendCallsignPressed = UpdateSimpleShortcutGesture(_sendCallsignShortcut,
                     ref _sendCallsignGestureActive, ref _sendCallsignGestureCancelled, virtualKey, isDown, wasDown);
+                removePinnedFrequencyPressed = UpdateSimpleShortcutGesture(_removePinnedFrequencyShortcut,
+                    ref _removePinnedFrequencyGestureActive, ref _removePinnedFrequencyGestureCancelled, virtualKey, isDown, wasDown);
                 if (!_pinInputActive)
                 {
                     shortcutPressed = UpdateShortcutGesture(virtualKey, isDown, wasDown);
@@ -242,6 +260,8 @@ internal static class EncoderKeyboardStateTracker
             CancelFramesShortcutPressed?.Invoke();
         if (sendCallsignPressed)
             SendCallsignShortcutPressed?.Invoke();
+        if (removePinnedFrequencyPressed)
+            RemovePinnedFrequencyShortcutPressed?.Invoke();
         if (capture.HasValue)
             ShortcutCaptureChanged?.Invoke(capture.Value);
     }

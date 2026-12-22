@@ -202,10 +202,12 @@ internal sealed class EncoderOsdService : IDisposable
         EncoderKeyboardStateTracker.PinOsdShortcutPressed += OnPinOsdShortcutPressed;
         EncoderKeyboardStateTracker.CancelFramesShortcutPressed += OnCancelFramesShortcutPressed;
         EncoderKeyboardStateTracker.SendCallsignShortcutPressed += OnSendCallsignShortcutPressed;
+        EncoderKeyboardStateTracker.RemovePinnedFrequencyShortcutPressed += OnRemovePinnedFrequencyShortcutPressed;
         ConfigureTuningOsdShortcut();
         EncoderKeyboardStateTracker.ConfigurePinOsdShortcut(_model.PinOsdShortcut);
         EncoderKeyboardStateTracker.ConfigureCancelFramesShortcut(_model.CancelFramesShortcut);
         EncoderKeyboardStateTracker.ConfigureSendCallsignShortcut(_model.SendCallsignShortcut);
+        EncoderKeyboardStateTracker.ConfigureRemovePinnedFrequencyShortcut(_model.RemovePinnedFrequencyShortcut);
         _idleTimer.Tick += OnIdle;
         _smallIdleTimer.Tick += OnSmallIdle;
         _ssbAcquisitionPresentationTimer.Tick += OnSsbAcquisitionPresentationTimer;
@@ -539,6 +541,15 @@ internal sealed class EncoderOsdService : IDisposable
         {
             if (!_disposed)
                 await _model.SendSelectedCallsignToLog4OmAsync();
+        });
+    }
+
+    private void OnRemovePinnedFrequencyShortcutPressed()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!_disposed)
+                _model.RemoveCurrentPinnedFrequency();
         });
     }
 
@@ -1362,6 +1373,8 @@ internal sealed class EncoderOsdService : IDisposable
             EncoderKeyboardStateTracker.ConfigureCancelFramesShortcut(_model.CancelFramesShortcut);
         if (e.PropertyName == nameof(MainViewModel.SendCallsignShortcut))
             EncoderKeyboardStateTracker.ConfigureSendCallsignShortcut(_model.SendCallsignShortcut);
+        if (e.PropertyName == nameof(MainViewModel.RemovePinnedFrequencyShortcut))
+            EncoderKeyboardStateTracker.ConfigureRemovePinnedFrequencyShortcut(_model.RemovePinnedFrequencyShortcut);
 
         if (e.PropertyName == nameof(MainViewModel.EncoderOsdEnabled) && !_model.EncoderOsdEnabled)
         {
@@ -3216,10 +3229,12 @@ internal sealed class EncoderOsdService : IDisposable
         EncoderKeyboardStateTracker.PinOsdShortcutPressed -= OnPinOsdShortcutPressed;
         EncoderKeyboardStateTracker.CancelFramesShortcutPressed -= OnCancelFramesShortcutPressed;
         EncoderKeyboardStateTracker.SendCallsignShortcutPressed -= OnSendCallsignShortcutPressed;
+        EncoderKeyboardStateTracker.RemovePinnedFrequencyShortcutPressed -= OnRemovePinnedFrequencyShortcutPressed;
         EncoderKeyboardStateTracker.ConfigureTuningOsdShortcut(EncoderModifiers.None);
         EncoderKeyboardStateTracker.ConfigurePinOsdShortcut(EncoderModifiers.None);
         EncoderKeyboardStateTracker.ConfigureCancelFramesShortcut(EncoderModifiers.None);
         EncoderKeyboardStateTracker.ConfigureSendCallsignShortcut(EncoderModifiers.None);
+        EncoderKeyboardStateTracker.ConfigureRemovePinnedFrequencyShortcut(EncoderModifiers.None);
         _audio.StateChanged -= OnAudioStateChanged;
         _audio.SpectrumUpdated -= OnSpectrumUpdated;
         _sdr.StateChanged -= OnSdrStateChanged;

@@ -27,6 +27,7 @@ internal sealed class CallsignSerialConnection : IDisposable
     private readonly Timer _watchdog;
     private readonly TimeSpan _operationTimeout;
     private readonly TimeSpan _healthCheckInterval;
+    private readonly Func<long> _hdmiTimestamp;
     private CatDiagnosticsService? _diagnostics;
     private string? _operation;
     private long _operationStarted;
@@ -47,6 +48,13 @@ internal sealed class CallsignSerialConnection : IDisposable
     private bool _clearAlertRequested;
     private bool _resendRequested;
     private bool _suspended;
+    private bool? _radioConnected;
+    private long _radioDisconnectedTimestamp;
+    private long _hdmiAutoOffDeadline;
+    private int _hdmiAutoOffMinutes;
+    private bool _hdmiEnabled = true;
+    private bool _hdmiCommandPending;
+    private string _hdmiCommandReason = "startup";
     private bool _clearDisplayPending;
     private long _displayGeneration;
     private long _displayResumedTimestamp;
@@ -70,10 +78,11 @@ internal sealed class CallsignSerialConnection : IDisposable
     public event Action<string>? DiagnosticsError;
 
     public CallsignSerialConnection(TimeSpan? operationTimeout = null, TimeSpan? watchdogInterval = null,
-        TimeSpan? healthCheckInterval = null)
+        TimeSpan? healthCheckInterval = null, Func<long>? hdmiTimestamp = null)
     {
         _operationTimeout = operationTimeout ?? TimeSpan.FromSeconds(10);
         _healthCheckInterval = healthCheckInterval ?? TimeSpan.FromSeconds(30);
+        _hdmiTimestamp = hdmiTimestamp ?? Stopwatch.GetTimestamp;
         var interval = watchdogInterval ?? TimeSpan.FromSeconds(1);
         _watchdog = new Timer(CheckOperation, null, interval, interval);
         _worker = Task.Run(() =>
@@ -251,6 +260,149 @@ internal sealed class CallsignSerialConnection : IDisposable
             }
             _changed.Set();
         }
+    }
+
+    public void SetHdmiAutoOffMinutes(int minutes)
+    {
+        if (minutes is < 0 or > 60)
+            throw new ArgumentOutOfRangeException(nameof(minutes));
+
+        lock (_sync)
+        {
+            if (_disposed) return;
+            if (_hdmiAutoOffMinutes == minutes)
+                return;
+
+            if (_hdmiAutoOffDeadline != 0)
+                FpgaLcdLog.Shared.Record("INFO", "hdmi.countdown.cancelled",
+                    $"powód=zmiana ustawienia; pozostało={_hdmiAutoOffMinutes} min");
+            _hdmiAutoOffMinutes = minutes;
+            _hdmiAutoOffDeadline = 0;
+            if (_radioConnected == false && minutes > 0)
+            {
+                _hdmiAutoOffDeadline = GetHdmiAutoOffDeadline(_radioDisconnectedTimestamp, minutes);
+                var elapsed = Stopwatch.GetElapsedTime(_radioDisconnectedTimestamp, _hdmiTimestamp());
+                FpgaLcdLog.Shared.Record("INFO", "hdmi.countdown.started",
+                    $"czas={minutes} min; upłynęło={elapsed.TotalSeconds:F0} s; powód=zmiana ustawienia");
+                if (_hdmiTimestamp() < _hdmiAutoOffDeadline)
+                    SetHdmiStateLocked(true, "wydłużenie czasu wygaszania");
+            }
+
+            RefreshHdmiAutoOffLocked(_hdmiTimestamp());
+            if (minutes == 0)
+                SetHdmiStateLocked(true, "ustawienie 0");
+            _changed.Set();
+        }
+    }
+
+    public void SetRadioConnected(bool connected)
+    {
+        lock (_sync)
+        {
+            if (_disposed) return;
+            var now = _hdmiTimestamp();
+            if (_radioConnected == connected)
+            {
+                RefreshHdmiAutoOffLocked(now);
+                _changed.Set();
+                return;
+            }
+
+            if (connected)
+            {
+                if (_hdmiAutoOffDeadline != 0)
+                    FpgaLcdLog.Shared.Record("INFO", "hdmi.countdown.cancelled",
+                        "powód=połączono z FTX-1");
+                _hdmiAutoOffDeadline = 0;
+                _radioConnected = true;
+                SetHdmiStateLocked(true, "połączono z FTX-1");
+            }
+            else
+            {
+                _radioConnected = false;
+                _radioDisconnectedTimestamp = now;
+                _hdmiAutoOffDeadline = 0;
+                if (_hdmiAutoOffMinutes > 0)
+                {
+                    _hdmiAutoOffDeadline = GetHdmiAutoOffDeadline(now, _hdmiAutoOffMinutes);
+                    FpgaLcdLog.Shared.Record("INFO", "hdmi.countdown.started",
+                        $"czas={_hdmiAutoOffMinutes} min; powód=brak połączenia z FTX-1");
+                }
+                SetHdmiStateLocked(true, "rozłączono z FTX-1");
+            }
+            _changed.Set();
+        }
+    }
+
+    private static long GetHdmiAutoOffDeadline(long disconnectedAt, int minutes) =>
+        disconnectedAt + (long)(minutes * 60d * Stopwatch.Frequency);
+
+    private void RefreshHdmiAutoOffLocked(long now)
+    {
+        if (_radioConnected != false || _hdmiAutoOffDeadline == 0 || now < _hdmiAutoOffDeadline)
+            return;
+
+        _hdmiAutoOffDeadline = 0;
+        FpgaLcdLog.Shared.Record("INFO", "hdmi.auto_off",
+            $"czas={_hdmiAutoOffMinutes} min; powód=ciągły brak połączenia z FTX-1");
+        SetHdmiStateLocked(false, "automatyczne wygaszenie");
+    }
+
+    private void SetHdmiStateLocked(bool enabled, string reason)
+    {
+        if (_hdmiEnabled == enabled) return;
+        _hdmiEnabled = enabled;
+        _hdmiCommandPending = true;
+        _hdmiCommandReason = reason;
+        FpgaLcdLog.Shared.Record("INFO", "hdmi.requested_state",
+            $"stan={(enabled ? "ON" : "OFF")}; powód={reason}");
+    }
+
+    private void RequestHdmiStateResend(string reason)
+    {
+        lock (_sync)
+        {
+            if (_disposed) return;
+            _hdmiCommandPending = true;
+            _hdmiCommandReason = reason;
+        }
+    }
+
+    private void SendHdmiState(SerialPort target, bool force, bool allowShutdown, bool flush)
+    {
+        bool enabled;
+        string reason;
+        lock (_sync)
+        {
+            RefreshHdmiAutoOffLocked(_hdmiTimestamp());
+            if ((!force && !_hdmiCommandPending) || (_disposed && !allowShutdown))
+                return;
+            enabled = _disposed ? false : _hdmiEnabled;
+            reason = allowShutdown ? "zamykanie aplikacji" : _hdmiCommandReason;
+        }
+
+        var frame = FpgaWaterfallProtocol.CreateDisplayEnableFrame(enabled);
+        try
+        {
+            MonitorOperation(enabled ? "HDMI ON" : "HDMI OFF", () =>
+            {
+                target.Write(frame, 0, frame.Length);
+                if (flush) target.BaseStream.Flush();
+            }, frame);
+        }
+        catch (Exception exception)
+        {
+            FpgaLcdLog.Shared.Record("ERROR", "hdmi.send.failed",
+                $"stan={(enabled ? "ON" : "OFF")}; powód={reason}; port={target.PortName}; wyjątek={exception}");
+            throw;
+        }
+
+        if (!string.Equals(reason, "okresowa kontrola identyfikacji", StringComparison.Ordinal))
+            FpgaLcdLog.Shared.Record("INFO", "hdmi.sent",
+                $"stan={(enabled ? "ON" : "OFF")}; powód={reason}");
+        lock (_sync)
+            if (_hdmiEnabled == enabled)
+                _hdmiCommandPending = false;
     }
 
     public void SubmitSpectrum(float[] samples, int sampleRate, long timestamp)
@@ -734,8 +886,10 @@ internal sealed class CallsignSerialConnection : IDisposable
                 HdmiStatusPanelSettings? statusPanelSettings;
                 HdmiStatusPanelSnapshot? statusPanelSnapshot;
                 int spectrumConfigurationVersion;
+                long hdmiAutoOffDeadline;
                 lock (_sync)
                 {
+                    RefreshHdmiAutoOffLocked(_hdmiTimestamp());
                     shuttingDown = _disposed;
                     suspended = _suspended;
                     clearDisplayPending = _clearDisplayPending;
@@ -762,6 +916,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                     spectrumConfigurationVersion = _spectrumConfigurationVersion;
                     statusPanelSettings = shuttingDown ? null : _statusPanelSettings;
                     statusPanelSnapshot = shuttingDown ? null : _statusPanelSnapshot;
+                    hdmiAutoOffDeadline = _hdmiAutoOffDeadline;
                 }
                 if (resendRequested)
                 {
@@ -883,6 +1038,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                             suspendedDisplayCleared = false;
                             if (alertText is null) clearAlertRequested = true;
                             SetConnectionState(true);
+                            RequestHdmiStateResend("połączenie FPGA");
                             lastSent = null;
                             lastSentFrequencyText = null;
                             lastSentColors = null;
@@ -904,6 +1060,8 @@ internal sealed class CallsignSerialConnection : IDisposable
                     {
                         MonitorOperation("kontrola identyfikacji", () => VerifyDeviceIdentity(port));
                         nextHealthCheck = Stopwatch.GetTimestamp() + (long)(_healthCheckInterval.TotalSeconds * Stopwatch.Frequency);
+                        RequestHdmiStateResend("okresowa kontrola identyfikacji");
+                        SendHdmiState(port, force: false, allowShutdown: false, flush: false);
                         if (!suspended)
                         {
                             lastSent = null;
@@ -933,6 +1091,9 @@ internal sealed class CallsignSerialConnection : IDisposable
                             }
                         }
                     }
+
+                    if (port is not null && connectionVerified && !shuttingDown)
+                        SendHdmiState(port, force: false, allowShutdown: false, flush: false);
 
                     if (port is not null && (clearDisplayPending || suspended && !suspendedDisplayCleared) && !shuttingDown)
                     {
@@ -974,6 +1135,7 @@ internal sealed class CallsignSerialConnection : IDisposable
                             port.Write(frame, 0, frame.Length);
                             port.BaseStream.Flush();
                         }, frame);
+                        SendHdmiState(port, force: true, allowShutdown: true, flush: true);
                         break;
                     }
                     else if (port is not null && callsign is not null)
@@ -1630,6 +1792,14 @@ internal sealed class CallsignSerialConnection : IDisposable
                     var healthWait = TimeSpan.FromSeconds(remaining / (double)Stopwatch.Frequency);
                     if (healthWait < nextWait) nextWait = healthWait;
                 }
+                if (!shuttingDown && hdmiAutoOffDeadline != 0)
+                {
+                    var remaining = hdmiAutoOffDeadline - _hdmiTimestamp();
+                    var autoOffWait = remaining <= 0
+                        ? TimeSpan.Zero
+                        : TimeSpan.FromSeconds(remaining / (double)Stopwatch.Frequency);
+                    if (autoOffWait < nextWait) nextWait = autoOffWait;
+                }
                 _changed.WaitOne(retryWait < nextWait ? retryWait : nextWait);
             }
         }
@@ -1651,13 +1821,29 @@ internal sealed class CallsignSerialConnection : IDisposable
     }
 
     private sealed class DisplayStateChangedException : Exception { }
-    public void Dispose()
+    public void BeginShutdown()
     {
         lock (_sync)
         {
             if (_disposed) return;
+            if (_hdmiAutoOffDeadline != 0)
+                FpgaLcdLog.Shared.Record("INFO", "hdmi.countdown.cancelled",
+                    "powód=zamykanie aplikacji");
+            _hdmiAutoOffDeadline = 0;
             _disposed = true;
+            if (_hdmiEnabled)
+            {
+                _hdmiEnabled = false;
+                FpgaLcdLog.Shared.Record("INFO", "hdmi.requested_state",
+                    "stan=OFF; powód=zamykanie aplikacji");
+            }
+            _hdmiCommandPending = true;
+            _hdmiCommandReason = "zamykanie aplikacji";
             _changed.Set();
         }
     }
+
+    public Task WaitForShutdownAsync(TimeSpan timeout) => _worker.WaitAsync(timeout);
+
+    public void Dispose() => BeginShutdown();
 }

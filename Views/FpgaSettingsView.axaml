@@ -79,6 +79,17 @@
                                    IsEnabled="{Binding IsSdrWaterfallMode}"
                                    Value="{Binding WaterfallFramesPerSecond, Mode=TwoWay}" />
                 </Grid>
+                <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                    <StackPanel>
+                        <TextBlock Text="{DynamicResource HdmiAutoOffMinutes}" VerticalAlignment="Center"
+                                   TextWrapping="Wrap" />
+                        <TextBlock Text="{DynamicResource HdmiAutoOffHint}" Classes="settings-hint"
+                                   TextWrapping="Wrap" />
+                    </StackPanel>
+                    <NumericUpDown Grid.Column="1" Minimum="0" Maximum="60" Increment="1"
+                                   FormatString="0" ShowButtonSpinner="True" AllowSpin="True"
+                                   Value="{Binding HdmiAutoOffMinutes, Mode=TwoWay}" />
+                </Grid>
                 <TextBlock Text="Panel statusu" Classes="section-title" />
                 <CheckBox Content="Włącz panel statusu"
                           IsChecked="{Binding StatusPanelEnabled, Mode=TwoWay}" />

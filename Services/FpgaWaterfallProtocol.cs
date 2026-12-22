@@ -37,6 +37,9 @@ internal static class FpgaWaterfallProtocol
     internal static readonly int[] WidthOptionsHz =
         [FullSdrRange, 5_000, 10_000, 20_000, 25_000, 50_000, 100_000, 200_000, 500_000];
 
+    internal static byte[] CreateDisplayEnableFrame(bool enabled) =>
+        CallsignSerialConnection.CreateCommandFrame(0x15, new[] { enabled ? (byte)1 : (byte)0 });
+
     internal static byte[] CreateDisplayModeFrame(HdmiBottomPanelMode mode) =>
         CallsignSerialConnection.CreateCommandFrame(0x10,
             new[] { mode == HdmiBottomPanelMode.SdrWaterfall ? (byte)1 : (byte)0 });

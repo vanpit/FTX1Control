@@ -171,6 +171,7 @@ encoder-settings alert-settings startup-sub-warning noise-warning cat-status fre
 encoder-divider detector-buttons rx2-checks mode-swap-arbitration-ui local-api-routing-arbitration
 frequency-arbitration-ui transmit-confirmation cat-scheduler encoder ssb-chart sdr pinned-ui
 pinned-override encoder-modifiers ssb-layout sdr-settings dial log4om-click
+remove-pinned-frequency
 '@ -split '\s+' | Where-Object { $_ }
 foreach ($selector in $headless) {
     $suffix = if ($selector.EndsWith('-checks')) { '' } else { '-only' }

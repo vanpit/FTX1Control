@@ -265,6 +265,8 @@ opisuje [docs/SSB-Detector.pl.md](docs/SSB-Detector.pl.md).
   Duplikaty i limit pięciu przypięć działają tak samo jak w oknie głównym.
   Skrót można zmienić w **Ustawienia → Skróty klawiszowe**.
   Dodatkowy skrót zamykania ramek OSD jest opcjonalny i domyślnie nieprzypisany.
+  Osobny, domyślnie nieprzypisany skrót usuwa przypięcie odpowiadające
+  częstotliwości bieżącego VFO bez zmiany strojenia radia.
   W polu znaku litery są od razu zamieniane na wielkie, a niedozwolone znaki
   usuwane, tak jak w oknie głównym.
   Skróty OSD obsługują modyfikatory, prawy Alt (AltGr), A–Z, 0–9, F1–F12 oraz
@@ -733,17 +735,26 @@ istniejącym oprogramowaniem układowym) albo 3000000 baud.
 Połączenie jest sprawdzane zapytaniem identyfikacyjnym co 30 sekund, a stan
 wyświetlacza jest wtedy ponawiany. Po błędzie port jest zwalniany i ponownie
 otwierany aż do odzyskania komunikacji; chwilowa zmiana listy innych portów COM
-nie zamyka sprawnego połączenia. Zamknięcie terminala podczas wyjścia aplikacji
-odbywa się w tle, bez oczekiwania interfejsu na sterownik; przy natychmiastowym
-zakończeniu procesu polecenie wyczyszczenia ekranu może nie zostać dostarczone.
+nie zamyka sprawnego połączenia. HDMI włącza się po połączeniu z FPGA, niezależnie
+od połączenia z radiem. Przy rozłączonym FTX-1 terminal pokazuje logo;
+w **Ustawienia → Wyświetlacz FPGA → Automatyczne wygaszanie LCD (min)** można
+ustawić wyłączenie HDMI po 0–60 minutach bez połączenia z radiem (0 oznacza
+ciągle włączony ekran). Ponowne połączenie z radiem natychmiast włącza HDMI
+i przywraca normalne dane. HDMI jest również wyłączane przy zamykaniu aplikacji.
+Komenda nie wymaga potwierdzenia, więc starsze firmware, które ją ignoruje,
+pozostaje zgodne.
+Podczas zamykania worker portu wysyła dotychczasową komendę czyszczenia i HDMI
+OFF, a UI asynchronicznie czeka na niego maksymalnie pięć sekund. Interfejs nie
+czeka blokująco na sterownik, a zamykanie nie uruchamia nowego połączenia COM.
 Zdarzenia połączenia i błędy terminala są zapisywane w
 `%LOCALAPPDATA%\FTX1Control\Logs\FPGA`. W razie zablokowania operacji
 sterownika aplikacja zgłasza błąd; jeśli problem nie ustępuje, uruchom ją ponownie.
 Dodatkowy dziennik problemów LCD `%LOCALAPPDATA%\FTX1Control\Logs\FPGA_LCD.log`
 jest zachowywany między uruchomieniami i obejmuje połączenia, ponowienia,
-timeouty, błędy wejścia/wyjścia, identyfikacji i walidacji. Powtarzające się
-zdarzenia są podsumowywane co 30 sekund; poprawne cykliczne ramki nie są
-zapisywane. Rotacja następuje przy 5 MiB i zachowuje trzy poprzednie pliki.
+timeouty, błędy wejścia/wyjścia, identyfikacji i walidacji, zmiany HDMI oraz
+odliczanie wygaszania. Powtarzające się zdarzenia są podsumowywane co 30 sekund;
+udane okresowe odświeżenia HDMI nie są logowane. Rotacja następuje przy 5 MiB i
+zachowuje trzy poprzednie pliki.
 Przy 3000000 baud opcja **Wyświetlaj widmo audio na LCD** włącza sekcję widma
 FPGA. Jest ona domyślnie wyłączona i używa wejścia audio wybranego dla OSD
 enkodera; oba wyświetlacze współdzielą przechwytywanie dźwięku i analizę FFT.
@@ -766,6 +777,7 @@ ponieważ czcionka FPGA nie obsługuje małych liter. Panel wymaga 3000000 baud.
 W tych samych ustawieniach można wybrać osobne kolory początkowych liter,
 cyfr i końcowych liter znaku wywoławczego oraz kolor tekstu częstotliwości.
 Kolory są zapisywane i przywracane po ponownym połączeniu.
+Przy zamykaniu aplikacji zawartość wyświetlacza jest czyszczona, a HDMI wyłączane.
 Gdy nie jest wyświetlany znak wywoławczy ani komunikat Log4OM, terminal
 pokazuje bieżące pasmo amatorskie (na przykład `40M` lub `70CM`) i
 częstotliwość TRX (na przykład `7.100 000 MHz`). Poza znanym pasmem pokazuje

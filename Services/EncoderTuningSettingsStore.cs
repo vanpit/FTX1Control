@@ -85,6 +85,7 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     public Dictionary<string, int>? BandLastFrequencies { get; init; }
     public int SsbDetectionStartupDelaySeconds { get; init; } = 4;
     public EncoderModifiers SendCallsignShortcut { get; init; } = EncoderModifiers.None;
+    public EncoderModifiers RemovePinnedFrequencyShortcut { get; init; } = EncoderModifiers.None;
 }
 
 internal sealed class EncoderTuningSettingsStore
@@ -133,6 +134,7 @@ internal sealed class EncoderTuningSettingsStore
         && EncoderKeyboardStateTracker.IsValidShortcut(settings.PinOsdShortcut)
         && EncoderKeyboardStateTracker.IsValidShortcut(settings.CancelFramesShortcut)
         && EncoderKeyboardStateTracker.IsValidShortcut(settings.SendCallsignShortcut)
+        && EncoderKeyboardStateTracker.IsValidShortcut(settings.RemovePinnedFrequencyShortcut)
         && (settings.PinOsdShortcut == EncoderModifiers.None
             || settings.PinOsdShortcut != settings.TuningOsdShortcutModifiers)
         && (settings.CancelFramesShortcut == EncoderModifiers.None
@@ -141,7 +143,13 @@ internal sealed class EncoderTuningSettingsStore
         && (settings.SendCallsignShortcut == EncoderModifiers.None
             || settings.SendCallsignShortcut != settings.TuningOsdShortcutModifiers
                 && settings.SendCallsignShortcut != settings.PinOsdShortcut
-                && settings.SendCallsignShortcut != settings.CancelFramesShortcut)
+                && settings.SendCallsignShortcut != settings.CancelFramesShortcut
+                && settings.SendCallsignShortcut != settings.RemovePinnedFrequencyShortcut)
+        && (settings.RemovePinnedFrequencyShortcut == EncoderModifiers.None
+            || settings.RemovePinnedFrequencyShortcut != settings.TuningOsdShortcutModifiers
+                && settings.RemovePinnedFrequencyShortcut != settings.PinOsdShortcut
+                && settings.RemovePinnedFrequencyShortcut != settings.CancelFramesShortcut
+                && settings.RemovePinnedFrequencyShortcut != settings.SendCallsignShortcut)
         && ValidModifiers(settings);
 
     private static bool ValidModifiers(EncoderTuningSettings settings)

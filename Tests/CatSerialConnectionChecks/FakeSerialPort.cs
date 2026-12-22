@@ -53,7 +53,19 @@ public sealed class SerialPort : IDisposable
     public Action<byte[]>? BeforeByteWrite { get; set; }
     public Action<string>? LifecycleEvent { get; set; }
     private readonly List<byte[]> _byteWrites = new();
-    public byte[][] ByteWrites { get { lock (_gate) return _byteWrites.ToArray(); } }
+    public byte[][] ByteWrites
+    {
+        get
+        {
+            lock (_gate)
+                return _byteWrites.Where(frame => frame.Length < 5
+                    || frame[0] != 0xA5 || frame[2] != 0x15).ToArray();
+        }
+    }
+    public byte[][] AllByteWrites
+    {
+        get { lock (_gate) return _byteWrites.ToArray(); }
+    }
     public event SerialDataReceivedEventHandler? DataReceived;
 
     public void Open()

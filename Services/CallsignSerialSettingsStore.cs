@@ -21,7 +21,8 @@ internal sealed record CallsignSerialSettings(string? PortName, int BaudRate,
     byte TuneColor = 0xFF, byte TuneFrequencyColor = 0, bool ExternalSpectrumEnabled = false,
     HdmiBottomPanelMode BottomPanelMode = HdmiBottomPanelMode.AudioSpectrum,
     int WaterfallFramesPerSecond = 20, int WaterfallWidthHz = 20_000,
-    HdmiStatusPanelSettings? StatusPanel = null);
+    HdmiStatusPanelSettings? StatusPanel = null,
+    int HdmiAutoOffMinutes = 0);
 
 internal sealed class CallsignSerialSettingsStore
 {
@@ -50,6 +51,7 @@ internal sealed class CallsignSerialSettingsStore
         && settings.WaterfallFramesPerSecond is 5 or 10 or 15 or 20 or 25 or 30
         && Array.Exists(FpgaWaterfallProtocol.WidthOptionsHz,
             width => width == settings.WaterfallWidthHz)
+        && settings.HdmiAutoOffMinutes is >= 0 and <= 60
         && IsStatusPanelValid(settings.StatusPanel);
 
     private static bool IsStatusPanelValid(HdmiStatusPanelSettings? panel)

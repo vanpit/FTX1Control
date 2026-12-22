@@ -23,9 +23,10 @@ static void Assert(bool condition, string message)
 
 static byte[][] NonAlertWrites(SerialPort port)
 {
-    var writes = port.ByteWrites;
+    var writes = port.AllByteWrites;
     var initialClear = Array.FindIndex(writes, frame => frame.SequenceEqual(CallsignSerialConnection.CreateClearAlertFrame()));
-    return initialClear < 0 ? writes : writes.Where((_, index) => index != initialClear).ToArray();
+    return writes.Where((frame, index) => index != initialClear
+        && !IsAsciiCommand(frame, 0x15)).ToArray();
 }
 
 static Task DisplayWorker(CallsignSerialConnection display) =>
@@ -75,6 +76,12 @@ if (args.Contains("--display-recovery-only"))
             await Task.Delay(10);
         }
     }
+
+    Assert(FpgaWaterfallProtocol.CreateDisplayEnableFrame(false).SequenceEqual(
+            Convert.FromHexString("A50115010061"))
+        && FpgaWaterfallProtocol.CreateDisplayEnableFrame(true).SequenceEqual(
+            Convert.FromHexString("A50115010166")),
+        "DISPLAY_ENABLE frames or their CRC did not match the protocol.");
 
     SerialPort.AvailablePorts = new[] { "COM12", "COM13" };
     using (var display = new CallsignSerialConnection(healthCheckInterval: TimeSpan.FromMilliseconds(150)))
@@ -289,9 +296,13 @@ if (args.Contains("--display-recovery-only"))
     unavailableDisplay.Update("COM12", 115200, "K1ABC", 7_100_000);
     await WaitForRecovery(() => unavailableErrors.Any(error => error.Contains("niedostępny", StringComparison.Ordinal)));
     var shutdownTimer = Stopwatch.StartNew();
+    var beforeUnavailableShutdown = SerialPort.Last;
     unavailableDisplay.Dispose();
     Assert(shutdownTimer.Elapsed < TimeSpan.FromMilliseconds(250), "Shutdown blocked while reconnecting.");
     await DisplayWorker(unavailableDisplay);
+    await Task.Delay(600);
+    Assert(ReferenceEquals(beforeUnavailableShutdown, SerialPort.Last),
+        "Shutdown started a new COM connection while the FPGA was unavailable.");
 
     SerialPort.AvailablePorts = new[] { "COM12" };
     var shutdownDisplay = new CallsignSerialConnection();
@@ -301,9 +312,157 @@ if (args.Contains("--display-recovery-only"))
     var shutdownPort = SerialPort.Last;
     shutdownDisplay.Dispose();
     await DisplayWorker(shutdownDisplay);
-    Assert(!shutdownPort.IsOpen && shutdownPort.ByteWrites.Last().SequenceEqual(
-            CallsignSerialConnection.CreateCommandFrame(0x03, Array.Empty<byte>())),
-        "Asynchronous shutdown did not clear and release the terminal.");
+    var clearFrame = CallsignSerialConnection.CreateCommandFrame(0x03, Array.Empty<byte>());
+    var displayOffFrame = FpgaWaterfallProtocol.CreateDisplayEnableFrame(false);
+    Assert(!shutdownPort.IsOpen && shutdownPort.AllByteWrites.Any(frame => frame.SequenceEqual(clearFrame))
+        && shutdownPort.AllByteWrites.Last().SequenceEqual(displayOffFrame),
+        "Asynchronous shutdown did not clear the terminal, send HDMI OFF and release the port.");
+
+    using (var radioStartup = new CallsignSerialConnection())
+    {
+        radioStartup.SetRadioConnected(true);
+        radioStartup.Update("COM12", 115200, "K1ABC", 7_100_000);
+        await WaitForRecovery(() => SerialPort.Last is { IsOpen: true } port
+            && port.AllByteWrites.Any(frame =>
+                frame.SequenceEqual(FpgaWaterfallProtocol.CreateDisplayEnableFrame(true)))
+            && port.ByteWrites.Any(frame =>
+                frame.SequenceEqual(CallsignSerialConnection.CreateFrame("K1ABC"))));
+        radioStartup.SetRadioConnected(false);
+        radioStartup.SetRadioConnected(true);
+        await WaitForRecovery(() => SerialPort.Last.AllByteWrites.Count(frame =>
+            frame.SequenceEqual(FpgaWaterfallProtocol.CreateDisplayEnableFrame(true))) >= 1);
+        radioStartup.BeginShutdown();
+        await DisplayWorker(radioStartup);
+    }
+
+    long hdmiTicks = 0;
+    using (var display = new CallsignSerialConnection(
+        healthCheckInterval: TimeSpan.FromMilliseconds(100),
+        hdmiTimestamp: () => Interlocked.Read(ref hdmiTicks)))
+    {
+        var displayOnFrame = FpgaWaterfallProtocol.CreateDisplayEnableFrame(true);
+        display.SetSuspended(true);
+        display.SetHdmiAutoOffMinutes(1);
+        display.SetRadioConnected(false);
+        display.Update("COM12", 115200, "K1ABC", 7_100_000);
+        await WaitForRecovery(() => SerialPort.Last is { IsOpen: true } port
+            && port.AllByteWrites.Any(frame => frame.SequenceEqual(displayOnFrame)));
+        var port = SerialPort.Last;
+        await WaitForRecovery(() => port.AllByteWrites.Any(frame => frame.SequenceEqual(clearFrame)));
+
+        display.SetRadioConnected(true);
+        display.SetRadioConnected(false);
+        hdmiTicks = Stopwatch.Frequency * 30L;
+        display.SetRadioConnected(false);
+        Assert(!port.AllByteWrites.Any(frame => frame.SequenceEqual(displayOffFrame)),
+            "The HDMI countdown expired before the configured minute.");
+        display.SetRadioConnected(true);
+        hdmiTicks = Stopwatch.Frequency * 45L;
+        display.SetRadioConnected(false);
+        hdmiTicks = Stopwatch.Frequency * 104L;
+        display.SetRadioConnected(false);
+        Assert(!port.AllByteWrites.Any(frame => frame.SequenceEqual(displayOffFrame)),
+            "Reconnecting the radio did not cancel and restart the HDMI countdown.");
+        display.SetHdmiAutoOffMinutes(0);
+        display.SetRadioConnected(false);
+        Assert(!port.AllByteWrites.Any(frame => frame.SequenceEqual(displayOffFrame)),
+            "Setting zero did not cancel the active countdown.");
+        display.SetHdmiAutoOffMinutes(1);
+        hdmiTicks = Stopwatch.Frequency * 105L;
+        display.SetRadioConnected(false);
+        await WaitForRecovery(() => port.AllByteWrites.Any(frame => frame.SequenceEqual(displayOffFrame)));
+        await WaitForRecovery(() => port.AllByteWrites.Count(frame =>
+            frame.SequenceEqual(CallsignSerialConnection.CreateDeviceIdRequestFrame())) >= 2
+            && port.AllByteWrites.Count(frame => frame.SequenceEqual(displayOffFrame)) >= 2);
+
+        display.SetHdmiAutoOffMinutes(2);
+        await WaitForRecovery(() => port.AllByteWrites.Any(frame => frame.SequenceEqual(displayOnFrame)));
+        hdmiTicks = Stopwatch.Frequency * 164L;
+        display.SetRadioConnected(false);
+        var lastOn = Array.FindLastIndex(port.AllByteWrites, frame => frame.SequenceEqual(displayOnFrame));
+        Assert(!port.AllByteWrites.Skip(lastOn + 1).Any(frame => frame.SequenceEqual(displayOffFrame)),
+            "Extending the timeout did not restore HDMI before its new deadline.");
+        hdmiTicks = Stopwatch.Frequency * 165L;
+        display.SetRadioConnected(false);
+        await WaitForRecovery(() => port.AllByteWrites.Last().SequenceEqual(displayOffFrame));
+
+        display.SetHdmiAutoOffMinutes(0);
+        await WaitForRecovery(() => port.AllByteWrites.Last().SequenceEqual(displayOnFrame));
+        hdmiTicks = Stopwatch.Frequency * 500L;
+        display.SetRadioConnected(false);
+        lastOn = Array.FindLastIndex(port.AllByteWrites, frame => frame.SequenceEqual(displayOnFrame));
+        Assert(!port.AllByteWrites.Skip(lastOn + 1).Any(frame => frame.SequenceEqual(displayOffFrame)),
+            "A zero-minute timeout did not keep HDMI enabled.");
+
+        display.BeginShutdown();
+        await DisplayWorker(display);
+        Assert(port.AllByteWrites.Last().SequenceEqual(displayOffFrame),
+            "Shutdown did not send HDMI OFF while display-data output was suspended.");
+    }
+
+    long restartTicks = 0;
+    using (var display = new CallsignSerialConnection(
+        healthCheckInterval: TimeSpan.FromMilliseconds(100),
+        hdmiTimestamp: () => Interlocked.Read(ref restartTicks)))
+    {
+        var displayOnFrame = FpgaWaterfallProtocol.CreateDisplayEnableFrame(true);
+        display.SetHdmiAutoOffMinutes(2);
+        display.SetRadioConnected(false);
+        display.Update("COM12", 115200, "K1ABC", 7_100_000);
+        await WaitForRecovery(() => SerialPort.Last is { IsOpen: true } port
+            && port.AllByteWrites.Any(frame => frame.SequenceEqual(displayOnFrame)));
+        var firstPort = SerialPort.Last;
+        restartTicks = Stopwatch.Frequency * 60L;
+        firstPort.LoseConnection();
+        display.SetRadioConnected(false);
+        await WaitForRecovery(() => !ReferenceEquals(firstPort, SerialPort.Last)
+            && SerialPort.Last.IsOpen
+            && SerialPort.Last.AllByteWrites.Any(frame => frame.SequenceEqual(displayOnFrame)));
+        var recoveredPort = SerialPort.Last;
+        restartTicks = Stopwatch.Frequency * 120L;
+        display.SetRadioConnected(false);
+        await WaitForRecovery(() => recoveredPort.AllByteWrites.Any(frame =>
+            frame.SequenceEqual(FpgaWaterfallProtocol.CreateDisplayEnableFrame(false))));
+        recoveredPort.LoseConnection();
+        display.SetRadioConnected(false);
+        await WaitForRecovery(() => !ReferenceEquals(recoveredPort, SerialPort.Last)
+            && SerialPort.Last.IsOpen
+            && SerialPort.Last.AllByteWrites.Any(frame =>
+                frame.SequenceEqual(FpgaWaterfallProtocol.CreateDisplayEnableFrame(false))));
+        display.BeginShutdown();
+        await DisplayWorker(display);
+    }
+
+    SerialPort.AvailablePorts = new[] { "COM12" };
+    using (var shutdownEntered = new ManualResetEventSlim())
+    using (var releaseShutdown = new ManualResetEventSlim())
+    {
+        var display = new CallsignSerialConnection();
+        display.Update("COM12", 115200, "K1ABC", 7_100_000);
+        await WaitForRecovery(() => SerialPort.Last is { IsOpen: true } port
+            && port.AllByteWrites.Any(frame =>
+                frame.SequenceEqual(FpgaWaterfallProtocol.CreateDisplayEnableFrame(true))));
+        var port = SerialPort.Last;
+        port.BeforeByteWrite = frame =>
+        {
+            if (!frame.SequenceEqual(FpgaWaterfallProtocol.CreateDisplayEnableFrame(false))) return;
+            shutdownEntered.Set();
+            releaseShutdown.Wait();
+        };
+        var shutdownStarted = Stopwatch.StartNew();
+        display.BeginShutdown();
+        Assert(shutdownStarted.Elapsed < TimeSpan.FromMilliseconds(250),
+            "Requesting HDMI shutdown blocked the caller on the COM driver.");
+        await WaitForRecovery(() => shutdownEntered.IsSet);
+        var shutdownWaitTimedOut = false;
+        try { await display.WaitForShutdownAsync(TimeSpan.FromMilliseconds(50)); }
+        catch (TimeoutException) { shutdownWaitTimedOut = true; }
+        finally { releaseShutdown.Set(); }
+        Assert(shutdownWaitTimedOut, "A blocked COM write was not bounded by the asynchronous shutdown wait.");
+        await DisplayWorker(display);
+        Assert(port.AllByteWrites.Last().SequenceEqual(FpgaWaterfallProtocol.CreateDisplayEnableFrame(false)),
+            "The worker did not finish sending HDMI OFF after the blocked write was released.");
+    }
 
     SerialPort.AvailablePorts = Array.Empty<string>();
     foreach (var file in Directory.GetFiles(folder)) File.Delete(file);
@@ -3589,7 +3748,8 @@ static void TestWaterfallProcessing()
         var defaults = store.Load();
         Assert(defaults.BottomPanelMode == HdmiBottomPanelMode.AudioSpectrum
             && defaults.WaterfallFramesPerSecond == 20
-            && defaults.WaterfallWidthHz == 20_000,
+            && defaults.WaterfallWidthHz == 20_000
+            && defaults.HdmiAutoOffMinutes == 0,
             "Existing or absent settings did not use backward-compatible audio and default waterfall values.");
         Directory.CreateDirectory(settingsDirectory);
         File.WriteAllText(settingsPath, "{}");
@@ -3599,12 +3759,14 @@ static void TestWaterfallProcessing()
         {
             BottomPanelMode = HdmiBottomPanelMode.SdrWaterfall,
             WaterfallFramesPerSecond = 30,
-            WaterfallWidthHz = 500_000
+            WaterfallWidthHz = 500_000,
+            HdmiAutoOffMinutes = 60
         };
         store.Save(configured);
         Assert(store.Load() == configured
             && !CallsignSerialSettingsStore.IsValid(configured with { WaterfallFramesPerSecond = 21 })
-            && !CallsignSerialSettingsStore.IsValid(configured with { WaterfallWidthHz = 12_000 }),
+            && !CallsignSerialSettingsStore.IsValid(configured with { WaterfallWidthHz = 12_000 })
+            && !CallsignSerialSettingsStore.IsValid(configured with { HdmiAutoOffMinutes = 61 }),
             "Waterfall settings did not persist independently or reject invalid values.");
     }
     finally
@@ -4122,12 +4284,14 @@ static async Task TestWaterfallSerialIntegration()
         };
         display.Dispose();
         await DisplayWorker(display);
-        var writes = port.ByteWrites;
+        var writes = port.AllByteWrites;
+        var offFrame = FpgaWaterfallProtocol.CreateDisplayEnableFrame(false);
         Assert(!port.IsOpen && writes.Count(frame => frame.SequenceEqual(clearFrame)) == 1
-            && writes[^1].SequenceEqual(clearFrame),
-            "Shutdown did not end with exactly one CLEAR_ALL frame.");
-        Assert(lifecycle.TakeLast(3).SequenceEqual(new[] { "write:open", "flush:open", "close:open" }),
-            "CLEAR_ALL was not written and flushed before closing the open port.");
+            && writes[^1].SequenceEqual(offFrame),
+            "Shutdown did not clear the display once and end with HDMI OFF.");
+        Assert(lifecycle.TakeLast(5).SequenceEqual(new[]
+            { "write:open", "flush:open", "write:open", "flush:open", "close:open" }),
+            "CLEAR_ALL and HDMI OFF were not flushed before closing the open port.");
         var worker = (Task)typeof(CallsignSerialConnection).GetField("_worker",
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(display)!;
         Assert(worker.IsCompletedSuccessfully, "The shutdown worker did not complete successfully.");
@@ -4135,7 +4299,7 @@ static async Task TestWaterfallSerialIntegration()
         display.Dispose();
         display.Update("COM12", 3_000_000, "K1ABC", 7_100_000,
             statusPanelSettings: statusSettings, statusPanelSnapshot: snapshot);
-        Assert(port.ByteWrites.Length == writes.Length && lifecycle.Last() == "close:open",
+        Assert(port.AllByteWrites.Length == writes.Length && lifecycle.Last() == "close:open",
             "Repeated shutdown or an update restarted status-panel output.");
 
         using var reactivated = new CallsignSerialConnection();
@@ -4149,13 +4313,13 @@ static async Task TestWaterfallSerialIntegration()
         var reactivatedPort = SerialPort.Last;
         reactivated.Dispose();
         await DisplayWorker(reactivated);
-        var reactivatedWrites = reactivatedPort.ByteWrites;
+        var reactivatedWrites = reactivatedPort.AllByteWrites;
         Assert(!reactivatedPort.IsOpen
             && reactivatedWrites.Count(frame => frame.SequenceEqual(clearFrame)) == 1
-            && reactivatedWrites[^1].SequenceEqual(clearFrame),
-            "Reactivated display did not clear once on shutdown.");
+            && reactivatedWrites[^1].SequenceEqual(offFrame),
+            "Reactivated display did not clear once and send HDMI OFF on shutdown.");
         reactivated.Dispose();
-        Assert(reactivatedPort.ByteWrites.Length == reactivatedWrites.Length,
+        Assert(reactivatedPort.AllByteWrites.Length == reactivatedWrites.Length,
             "Repeated shutdown cleared the reactivated display more than once.");
     }
     finally
@@ -4579,7 +4743,8 @@ DisplayShutdownChecks:
     await DisplayWorker(display);
     Assert(!port.IsOpen && NonAlertWrites(port).Length == 5 && NonAlertWrites(port)[4].SequenceEqual(clear),
         "Closing did not send the clear frame before closing the port.");
-    Assert(lifecycle.SequenceEqual(new[] { "write:open", "flush:open", "close:open" }),
+    Assert(lifecycle.SequenceEqual(new[]
+        { "write:open", "flush:open", "write:open", "flush:open", "close:open" }),
         "Legacy clear was not written and flushed before closing the open port.");
     display.Dispose();
     Assert(NonAlertWrites(port).Length == 5, "Disposing twice sent another clear frame.");

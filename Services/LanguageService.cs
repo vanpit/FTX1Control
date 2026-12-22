@@ -78,6 +78,8 @@ public static class LanguageService
         ("HdmiWaterfallWidth", "Szerokość wodospadu RF", "RF waterfall width"),
         ("HdmiWaterfallFullRange", "Pełny zakres SDR", "Full SDR range"),
         ("HdmiWaterfallRate", "Częstotliwość aktualizacji wodospadu (linie/s)", "Waterfall update rate (lines/s)"),
+        ("HdmiAutoOffMinutes", "Automatyczne wygaszanie LCD (min)", "Automatic LCD shutoff (min)"),
+        ("HdmiAutoOffHint", "0 — wyświetlacz pozostaje zawsze włączony", "0 — the display always stays on"),
         ("SdrConnectFftSize", "Rozmiar FFT IQ (binów)", "IQ FFT size (bins)"),
         ("SdrPowerManagement", "Oszczędzanie zasobów SDR", "SDR resource management"),
         ("SdrSuspendOnCatDisconnect", "Wstrzymuj akwizycję SDR po utracie połączenia z radiem", "Suspend SDR acquisition when radio connection is lost"),

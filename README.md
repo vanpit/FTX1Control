@@ -329,6 +329,8 @@ metric and troubleshooting details.
   press Enter to save the frequency and mode captured when it opened, or Esc
   to cancel. An optional extra shortcut for closing OSD frames can also be set
   under **Settings → Keyboard shortcuts**; it is unassigned by default.
+  A separate, unassigned-by-default shortcut there removes the pin matching the
+  active VFO's current frequency without changing the radio tuning.
   Duplicate and five-pin rules match the main window. OSD shortcuts support
   modifiers, right Alt (AltGr), A–Z, 0–9, F1–F12 and the keys
   `- = [ ] ; ' \ , . /` (US/Polish programmer layout): focus the shortcut field,
@@ -867,16 +869,25 @@ Select 115200 baud (the default for compatibility with existing firmware) or
 The connection is checked with the existing identification request every 30
 seconds, followed by a display-state refresh. On failure, the port is released
 and reopened until communication is restored; transient changes to other COM
-ports do not close a healthy connection. Terminal shutdown runs in the background
-without making the interface wait for the driver; if the process exits immediately,
-the final clear-screen command may not be delivered.
+ports do not close a healthy connection. HDMI is enabled whenever the FPGA
+connects, independently of the radio connection. When the FTX-1 is disconnected,
+the terminal keeps its logo; **Settings → FPGA display → Automatic LCD shutoff
+(min)** can turn HDMI off after 0–60 minutes without a radio connection (0 keeps
+it on). Reconnecting the radio enables HDMI immediately and restores normal
+display data. HDMI is also turned off during application shutdown. The command
+does not require an acknowledgement, so older firmware that ignores it remains
+compatible.
+Shutdown sends the existing clear-screen command and HDMI OFF from the serial
+worker, then waits asynchronously for the worker for up to five seconds. This
+keeps the UI responsive and avoids starting a new COM connection during shutdown.
 Terminal connection events and errors are recorded in
 `%LOCALAPPDATA%\FTX1Control\Logs\FPGA`. If a driver operation stalls, the
 application reports an error; restart it if the problem persists.
 The persistent LCD problem log `%LOCALAPPDATA%\FTX1Control\Logs\FPGA_LCD.log`
 records connection attempts and recovery, timeouts, I/O, identification and
-validation errors. Repeated events are summarized every 30 seconds; successful
-cyclic frames are not logged. Rotation occurs at 5 MiB and retains three backups.
+validation errors, HDMI state changes, and auto-off countdowns. Repeated events
+are summarized every 30 seconds; successful periodic HDMI refreshes are not
+logged. Rotation occurs at 5 MiB and retains three backups.
 At 3000000 baud, **Show audio spectrum on LCD** enables the FPGA spectrum section.
 It is off by default and uses the audio input already selected for the encoder
 OSD; both displays share the same audio capture and FFT analysis. The spectrum
@@ -903,7 +914,7 @@ amateur band (for example `40M` or `70CM`) and TRX frequency (for example
 `7.100 000 MHz`). Outside a known band it shows `--`; an unavailable
 frequency is shown as `-- MHz`. Band text and frequency colors are configured
 separately. The band labels use the original terminal protocol.
-On exit, the display is cleared while the logo and background remain visible.
+On exit, the display contents are cleared and HDMI is turned off.
 The same clearing occurs after the application sends the radio power-off
 command; display updates resume when the radio reconnects.
 At 3000000 baud, this also clears the status panel, audio spectrum, and RF

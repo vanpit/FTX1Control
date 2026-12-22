@@ -63,6 +63,9 @@ public partial class MainViewModel
     [ObservableProperty]
     private int _waterfallWidthHz = 20_000;
 
+    [ObservableProperty]
+    private int _hdmiAutoOffMinutes;
+
     public int BottomPanelModeIndex
     {
         get => (int)BottomPanelMode;
@@ -464,6 +467,7 @@ public partial class MainViewModel
             BottomPanelMode = settings.BottomPanelMode;
             WaterfallFramesPerSecond = settings.WaterfallFramesPerSecond;
             WaterfallWidthHz = settings.WaterfallWidthHz;
+            HdmiAutoOffMinutes = settings.HdmiAutoOffMinutes;
             _statusPanelSettings = settings.StatusPanel ?? CreateDefaultStatusPanelSettings();
             _prefixColor = prefixColor;
             _digitsColor = digitsColor;
@@ -480,6 +484,8 @@ public partial class MainViewModel
             CallsignSerialSettingsError = $"Nie można odczytać ustawień portu wyświetlacza: {exception.Message}";
         }
         _callsignSerialInitialized = true;
+        _callsignSerial.SetHdmiAutoOffMinutes(HdmiAutoOffMinutes);
+        _callsignSerial.SetRadioConnected(IsConnected);
         RefreshCallsignSerialPorts();
         if (migrateBaudRate) SaveAndUpdateCallsignSerial();
         else UpdateCallsignSerial();
@@ -520,7 +526,8 @@ public partial class MainViewModel
                 SelectedCallsignPort, int.Parse(SelectedCallsignBaudRate, CultureInfo.InvariantCulture),
                 PrefixColor.Value, DigitsColor.Value, SuffixColor.Value, FrequencyColor.Value,
                 TuneColor.Value, TuneFrequencyColor.Value, ExternalSpectrumEnabled,
-                BottomPanelMode, WaterfallFramesPerSecond, WaterfallWidthHz, _statusPanelSettings));
+                BottomPanelMode, WaterfallFramesPerSecond, WaterfallWidthHz, _statusPanelSettings,
+                HdmiAutoOffMinutes));
             CallsignSerialSettingsError = string.Empty;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
@@ -541,6 +548,7 @@ public partial class MainViewModel
 
     private void UpdateCallsignSerial()
     {
+        _callsignSerial.SetHdmiAutoOffMinutes(HdmiAutoOffMinutes);
         var selected = GetSelectedTransmitPinnedFrequency();
         var pinnedVisible = selected?.IsCallSignDisplayVisible == true;
         var wasPinnedVisible = _pinnedCallsignVisible;
@@ -797,6 +805,16 @@ public partial class MainViewModel
             WaterfallWidthHz = 20_000;
         else
             SaveAndUpdateCallsignSerial();
+    }
+
+    partial void OnHdmiAutoOffMinutesChanged(int value)
+    {
+        if (value is < 0 or > 60)
+        {
+            HdmiAutoOffMinutes = Math.Clamp(value, 0, 60);
+            return;
+        }
+        SaveAndUpdateCallsignSerial();
     }
 
     private void OnPinnedFrequencyChanged(object? sender, PropertyChangedEventArgs e)
