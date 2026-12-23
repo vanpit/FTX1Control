@@ -1,0 +1,271 @@
+using System;
+using System.IO;
+using System.Windows.Input;
+using Avalonia;
+using Avalonia.Automation;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Platform;
+using FTX1Control.Services;
+
+namespace FTX1Control.Views;
+
+internal sealed partial class TrayControlPanel : Window
+{
+    private static readonly string[] DeviceGlyphs =
+    [
+        "M12 3 A9 9 0 1 1 11.99 3 M12 7 V11 M12 12 L16 16",
+        "M3 5 H21 V17 H3 Z M8 21 H16 M12 17 V21 M6 13 L9 10 L12 13 L17 8",
+        "M4 4 H10 V10 H4 Z M14 4 H20 V10 H14 Z M4 14 H10 V20 H4 Z M14 14 H20 V20 H14 Z",
+        "M2 12 H5 L8 5 L12 19 L16 8 L19 12 H22",
+        "M4 4 H20 V10 H4 Z M4 14 H20 V20 H4 Z M7 7 H9 M7 17 H9 M15 7 H17 M15 17 H17",
+        "M12 3 V20 M7 20 H17 M4 7 H20 M7 7 L3 15 H11 Z M17 7 L13 15 H21 Z"
+    ];
+
+    private static readonly IBrush[] Indicators =
+    [
+        Brush.Parse("#778593"), Brush.Parse("#73C6A0"), Brush.Parse("#E78C92"),
+        Brush.Parse("#DDB36C"), Brush.Parse("#DDB36C")
+    ];
+
+    private readonly (TextBlock Label, TextBlock Value, Border Dot)[] _rows = new (TextBlock, TextBlock, Border)[6];
+    private readonly Button[] _buttons = new Button[5];
+    private readonly TextBlock[] _actionLabels = new TextBlock[5];
+    private readonly Bitmap _logo;
+    private readonly ICommand _powerOff;
+    private bool? _isEnglish;
+    private PixelRect _anchor;
+    private Screen? _screen;
+
+    public TrayControlPanel(string logoUri, string version, Action showMain, Action showOsd,
+        Action showSettings, ICommand powerOff, Action exit)
+    {
+        InitializeComponent();
+        Win32Properties.AddWindowStylesCallback(this,
+            (style, extended) => (style, (extended | 0x80u) & ~0x40000u)); // TOOLWINDOW, not APPWINDOW
+        SizeToContent = SizeToContent.Height;
+        ShowActivated = true; // Opened only by an explicit context-menu gesture; enables immediate Esc and keyboard navigation.
+        _powerOff = powerOff;
+        _logo = LoadLogo(logoUri);
+        Logo.Source = _logo;
+        Version.Text = $"v{version}";
+
+        for (var index = 0; index < _rows.Length; index++)
+        {
+            var label = new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
+            var value = new TextBlock
+            {
+                FontSize = 11, Foreground = Brush.Parse("#B4C3CD"), TextTrimming = TextTrimming.CharacterEllipsis,
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
+            var dot = new Border { Width = 6, Height = 6, CornerRadius = new CornerRadius(3) };
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("17,*,1.05*,6"),
+                ColumnSpacing = 9, Height = 26, Margin = new Thickness(3, 0) };
+            Place(row, Glyph(DeviceGlyphs[index], Brush.Parse("#91A9B8")), 0);
+            Place(row, label, 1);
+            Place(row, value, 2);
+            Place(row, dot, 3);
+            Statuses.Children.Add(row);
+            _rows[index] = (label, value, dot);
+        }
+
+        AddAction(0, "M3 4 H21 V16 H3 Z M8 21 H16 M12 16 V21", showMain, "primary");
+        AddAction(1, "M3 8 V4 H7 M17 4 H21 V8 M21 16 V20 H17 M7 20 H3 V16 M7 12 H17", showOsd);
+        AddAction(2, "M4 6 H20 M4 12 H20 M4 18 H20 M8 3 V9 M15 9 V15 M10 15 V21", showSettings);
+        AddAction(3, "M12 2 V11 M7 5 A8 8 0 1 0 17 5", () => _powerOff.Execute(null));
+        Actions.Children.Add(new Border { Background = Brush.Parse("#32404A"), Height = 1, Margin = new Thickness(0, 3) });
+        AddAction(4, "M12 4 H4 V20 H12 M10 12 H21 M17 8 L21 12 L17 16", exit, "exit");
+        _powerOff.CanExecuteChanged += OnPowerAvailabilityChanged;
+        OnPowerAvailabilityChanged(null, EventArgs.Empty);
+
+        Deactivated += (_, _) => Close();
+        Resized += (_, e) => Reposition(e.ClientSize);
+    }
+
+    private static Bitmap LoadLogo(string uri)
+    {
+        using var source = AssetLoader.Open(new Uri(uri));
+        using var ico = new MemoryStream();
+        source.CopyTo(ico);
+        using var frame = new MemoryStream(SystemTrayController.GetIconFrame(ico.ToArray(), 64).ToArray());
+        return new Bitmap(frame);
+    }
+
+    private static Control Glyph(string geometry, IBrush brush) => new Avalonia.Controls.Shapes.Path
+    {
+        Data = Geometry.Parse(geometry),
+        Stretch = Stretch.Uniform,
+        Stroke = brush,
+        StrokeThickness = 1.65,
+        StrokeLineCap = PenLineCap.Round,
+        Width = 16,
+        Height = 16
+    };
+
+    private static void Place(Grid grid, Control control, int column)
+    {
+        control.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(control, column);
+        grid.Children.Add(control);
+    }
+
+    private void AddAction(int index, string geometry, Action action, string? accent = null)
+    {
+        var brush = Brush.Parse(accent switch { "primary" => "#B4E7F1", "exit" => "#E6A4A7", _ => "#DCE6ED" });
+        var label = new TextBlock { Foreground = brush, FontSize = 12,
+            FontWeight = accent == "primary" ? FontWeight.SemiBold : FontWeight.Normal };
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("17,*,Auto"), ColumnSpacing = 9 };
+        Place(row, Glyph(geometry, brush), 0);
+        Place(row, label, 1);
+        if (accent == "primary")
+            Place(row, Glyph("M5 12 H18 M13 7 L18 12 L13 17", brush), 2);
+
+        var button = new Button { Content = row, FocusAdorner = null };
+        button.Classes.Add("trayAction");
+        if (accent is not null) button.Classes.Add(accent);
+        button.Click += (_, _) =>
+        {
+            if (index == 3 && !_powerOff.CanExecute(null)) return;
+            Close();
+            action();
+        };
+        Actions.Children.Add(button);
+        _buttons[index] = button;
+        _actionLabels[index] = label;
+    }
+
+    internal void UpdateLanguage()
+    {
+        var english = LanguageService.IsEnglish;
+        if (_isEnglish == english) return;
+        _isEnglish = english;
+        SetText(ServicesHeading, english ? "DEVICES AND SERVICES" : "URZĄDZENIA I USŁUGI");
+        string[] labels = ["Pokaż główne okno", "Pokaż OSD", "Ustawienia", "Wyłącz FTX-1", "Zamknij aplikację"];
+        for (var index = 0; index < labels.Length; index++)
+        {
+            var label = index == 4 && !english
+                ? "Zakończ aplikację" : LanguageService.TranslateStatus(labels[index]);
+            SetText(_actionLabels[index], label);
+            if (AutomationProperties.GetName(_buttons[index]) != label)
+                AutomationProperties.SetName(_buttons[index], label);
+        }
+    }
+
+    internal void SetStatus(int index, string label, string value, TrayIndicatorColor indicator)
+    {
+        var row = _rows[index];
+        SetText(row.Label, LanguageService.TranslateStatus(label));
+        SetText(row.Value, value);
+        SetIndicator(row.Dot, indicator);
+    }
+
+    internal void SetRadio(string frequency, string receiver, string mode, string status, TrayIndicatorColor indicator)
+    {
+        SetText(Frequency, frequency);
+        SetText(Receiver, receiver);
+        SetText(Mode, mode);
+        SetText(RadioStatus, status);
+        FrequencyUnit.IsVisible = frequency != "—";
+        ReceiverDetails.Opacity = receiver.Length == 0 ? 0 : 1;
+        SetIndicator(RadioDot, indicator);
+    }
+
+    private static void SetText(TextBlock block, string value)
+    {
+        if (block.Text != value) block.Text = value;
+    }
+
+    private static void SetIndicator(Border dot, TrayIndicatorColor color)
+    {
+        var brush = Indicators[(int)color];
+        if (dot.Background != brush) dot.Background = brush;
+    }
+
+    internal void ShowAt(PixelRect anchor)
+    {
+        _anchor = anchor;
+        _screen = Screens.ScreenFromPoint(anchor.Center) ?? Screens.Primary;
+        Width = 416;
+        if (_screen is { } screen)
+        {
+            Width = Math.Min(Width, screen.WorkingArea.Width / screen.Scaling);
+            MaxHeight = screen.WorkingArea.Height / screen.Scaling;
+            Reposition(new Size(Width, Math.Min(600, MaxHeight)));
+        }
+        Show();
+        Reposition(ClientSize);
+        _buttons[0].Focus(); // Programmatic focus does not show the keyboard focus ring.
+    }
+
+    private void Reposition(Size size)
+    {
+        if (_screen is not { } screen) return;
+        var pixels = new PixelSize((int)Math.Ceiling(size.Width * screen.Scaling),
+            (int)Math.Ceiling(size.Height * screen.Scaling));
+        var position = GetPosition(_anchor, screen.WorkingArea, pixels);
+        if (Position != position) Position = position;
+    }
+
+    internal static PixelPoint GetPosition(PixelRect anchor, PixelRect work, PixelSize size)
+    {
+        var center = anchor.Center;
+        var x = center.X - size.Width / 2;
+        var y = center.Y - size.Height / 2;
+        // Outside the work area, attach to the corresponding taskbar edge.
+        // Inside it (overflow flyout or an auto-hidden taskbar), use the nearest screen edge.
+        var left = center.X - work.X;
+        var right = work.Right - center.X;
+        var top = center.Y - work.Y;
+        var bottom = work.Bottom - center.Y;
+        var nearest = Math.Min(Math.Min(left, right), Math.Min(top, bottom));
+        if (nearest == left)
+            x = center.X < work.X ? work.X : anchor.Right;
+        else if (nearest == right)
+            x = (center.X >= work.Right ? work.Right : anchor.X) - size.Width;
+        else if (nearest == top)
+            y = center.Y < work.Y ? work.Y : anchor.Bottom;
+        else
+            y = (center.Y >= work.Bottom ? work.Bottom : anchor.Y) - size.Height;
+
+        return new PixelPoint(
+            Math.Clamp(x, work.X, Math.Max(work.X, work.Right - size.Width)),
+            Math.Clamp(y, work.Y, Math.Max(work.Y, work.Bottom - size.Height)));
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            Close();
+            return;
+        }
+        if (e.Key is Key.Up or Key.Down or Key.Home or Key.End)
+        {
+            var current = Array.FindIndex(_buttons, button => button.IsFocused);
+            var step = e.Key is Key.Up or Key.End ? -1 : 1;
+            var index = e.Key == Key.Home ? -1 : e.Key == Key.End || current < 0 && step < 0 ? 0 : current;
+            do index = (index + step + _buttons.Length) % _buttons.Length;
+            while (!_buttons[index].IsEnabled);
+            _buttons[index].Focus(NavigationMethod.Directional);
+            e.Handled = true;
+            return;
+        }
+
+        base.OnKeyDown(e);
+    }
+
+    private void OnPowerAvailabilityChanged(object? sender, EventArgs e) =>
+        _buttons[3].IsEnabled = _powerOff.CanExecute(null);
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _powerOff.CanExecuteChanged -= OnPowerAvailabilityChanged;
+        Logo.Source = null;
+        _logo.Dispose();
+        base.OnClosed(e);
+    }
+}

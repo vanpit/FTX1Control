@@ -1,0 +1,116 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="FTX1Control.Views.TrayControlPanel"
+        Title="FTX1Control" RequestedThemeVariant="Dark"
+        CanResize="False" WindowDecorations="None" ShowInTaskbar="False" Topmost="True"
+        Background="Transparent" TransparencyLevelHint="Transparent">
+    <Window.Styles>
+        <Style Selector="TextBlock">
+            <Setter Property="Foreground" Value="#E1E9F0" />
+        </Style>
+        <Style Selector="TextBlock.caption">
+            <Setter Property="Foreground" Value="#A5B5C3" />
+            <Setter Property="FontSize" Value="10" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="LetterSpacing" Value="1.5" />
+        </Style>
+        <Style Selector="Button.trayAction">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="#DCE6ED" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="Padding" Value="11,0" />
+            <Setter Property="Height" Value="31" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Template">
+                <ControlTemplate>
+                    <ContentPresenter Name="Surface"
+                                      Content="{TemplateBinding Content}"
+                                      Background="{TemplateBinding Background}"
+                                      BorderBrush="{TemplateBinding BorderBrush}"
+                                      BorderThickness="{TemplateBinding BorderThickness}"
+                                      CornerRadius="{TemplateBinding CornerRadius}"
+                                      Padding="{TemplateBinding Padding}"
+                                      VerticalContentAlignment="Center" />
+                </ControlTemplate>
+            </Setter>
+        </Style>
+        <Style Selector="Button.trayAction:pointerover /template/ ContentPresenter#Surface">
+            <Setter Property="Background" Value="#252F38" />
+        </Style>
+        <Style Selector="Button.trayAction:pressed /template/ ContentPresenter#Surface">
+            <Setter Property="Background" Value="#303F4C" />
+        </Style>
+        <Style Selector="Button.trayAction:focus-visible /template/ ContentPresenter#Surface">
+            <Setter Property="BorderBrush" Value="#77BDD1" />
+        </Style>
+        <Style Selector="Button.trayAction:disabled /template/ ContentPresenter#Surface">
+            <Setter Property="Opacity" Value="0.42" />
+        </Style>
+        <Style Selector="Button.primary">
+            <Setter Property="Height" Value="36" />
+            <Setter Property="Background" Value="#203741" />
+            <Setter Property="BorderBrush" Value="#345866" />
+            <Setter Property="Foreground" Value="#B4E7F1" />
+        </Style>
+        <Style Selector="Button.primary:pointerover /template/ ContentPresenter#Surface">
+            <Setter Property="Background" Value="#294753" />
+        </Style>
+        <Style Selector="Button.exit">
+            <Setter Property="Foreground" Value="#E6A4A7" />
+        </Style>
+        <Style Selector="Button.exit:pointerover /template/ ContentPresenter#Surface">
+            <Setter Property="Background" Value="#382A30" />
+        </Style>
+    </Window.Styles>
+    <Border x:Name="Shell" Margin="12" Background="#171F27" BorderBrush="#394753"
+            BorderThickness="1" CornerRadius="14" BoxShadow="0 4 11 0 #80060B10">
+        <ScrollViewer HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+            <StackPanel Margin="16,15,16,12" Spacing="10" KeyboardNavigation.TabNavigation="Cycle">
+                <Grid ColumnDefinitions="42,*" ColumnSpacing="11">
+                    <Border Background="#24343F" BorderBrush="#384C59" BorderThickness="1"
+                            CornerRadius="10" Width="42" Height="42">
+                        <Image x:Name="Logo" Width="31" Height="31" />
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                        <TextBlock Text="FTX1Control" FontSize="20" FontWeight="SemiBold" />
+                        <TextBlock Text="Radio Control Center" Foreground="#A5B5C3" FontSize="12" />
+                    </StackPanel>
+                </Grid>
+                <Border Background="#10191F" BorderBrush="#314550" BorderThickness="1"
+                        CornerRadius="9" Padding="12,10">
+                    <Grid RowDefinitions="Auto,Auto,Auto" ColumnDefinitions="*,Auto" RowSpacing="4">
+                        <TextBlock Classes="caption" Text="YAESU FTX-1" VerticalAlignment="Center" />
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="7">
+                            <TextBlock x:Name="RadioStatus" FontSize="11" Foreground="#B4C3CD" />
+                            <Border x:Name="RadioDot" Width="6" Height="6" CornerRadius="3" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Orientation="Horizontal" Spacing="8">
+                            <TextBlock x:Name="Frequency" FontFamily="Consolas" FontSize="33" Foreground="#C3EAF1" />
+                            <TextBlock x:Name="FrequencyUnit" Text="MHz" Foreground="#9BB6C2" FontSize="12"
+                                       VerticalAlignment="Bottom" Margin="0,0,0,6" />
+                        </StackPanel>
+                        <StackPanel Grid.Row="2" Grid.ColumnSpan="2" x:Name="ReceiverDetails"
+                                    Orientation="Horizontal" Spacing="7" Height="21">
+                            <Border Background="#223640" CornerRadius="4" Padding="7,2">
+                                <TextBlock x:Name="Receiver" Foreground="#A8D9E5" FontSize="11" FontWeight="SemiBold" />
+                            </Border>
+                            <Border Background="#202C34" CornerRadius="4" Padding="7,2">
+                                <TextBlock x:Name="Mode" FontSize="11" FontWeight="SemiBold" />
+                            </Border>
+                        </StackPanel>
+                    </Grid>
+                </Border>
+                <StackPanel Spacing="4">
+                    <TextBlock x:Name="ServicesHeading" Classes="caption" Margin="2,2,0,0" />
+                    <StackPanel x:Name="Statuses" />
+                </StackPanel>
+                <Border Background="#32404A" Height="1" />
+                <StackPanel x:Name="Actions" Spacing="2" />
+                <Border Background="#32404A" Height="1" />
+                <TextBlock x:Name="Version" FontFamily="Consolas" FontSize="11" Foreground="#A5B5C3" Margin="2,0" />
+            </StackPanel>
+        </ScrollViewer>
+    </Border>
+</Window>

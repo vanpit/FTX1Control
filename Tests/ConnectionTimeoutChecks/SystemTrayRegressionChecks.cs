@@ -1,7 +1,13 @@
 using System;
 using System.Buffers.Binary;
 using System.Linq;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using Avalonia.Threading;
+using FTX1Control.Views;
 using FTX1Control.Services;
 
 internal static class SystemTrayRegressionChecks
@@ -35,19 +41,17 @@ internal static class SystemTrayRegressionChecks
             "A disconnected radio was not shown as disconnected.");
         Assert(SystemTrayController.GetRadioState(true, true, false) == TrayRadioState.Receive,
             "The confirmed connection did not take precedence over a stale connecting state.");
-        Assert(SystemTrayController.GetDisconnectedRadioDetails(LanguageService.TranslateStatus("OCZEKIWANIE NA RADIO"))
-                == LanguageService.TranslateStatus("OCZEKIWANIE NA RADIO")
-            && SystemTrayController.GetDisconnectedRadioDetails(LanguageService.TranslateStatus("UTRACONO POŁĄCZENIE — OCZEKIWANIE"))
-                == LanguageService.TranslateStatus("UTRACONO POŁĄCZENIE — OCZEKIWANIE")
-            && SystemTrayController.GetDisconnectedRadioDetails(LanguageService.TranslateStatus("NIEPOŁĄCZONY"))
-                == LanguageService.TranslateStatus("Rozłączono"),
-            "The diagnostic menu did not distinguish waiting, loss and manual disconnection.");
-
-        Assert(SystemTrayController.GetRadioIndicator(TrayRadioState.Receive) == TrayIndicatorColor.Green
-            && SystemTrayController.GetRadioIndicator(TrayRadioState.Transmit) == TrayIndicatorColor.Red
-            && SystemTrayController.GetRadioIndicator(TrayRadioState.Connecting) == TrayIndicatorColor.Orange
-            && SystemTrayController.GetRadioIndicator(TrayRadioState.Disconnected) == TrayIndicatorColor.Red,
-            "Radio diagnostic colors do not match the connection and TX states.");
+        var main = SystemTrayController.GetRadioReadout(TrayRadioState.Receive, 0, 14_074_000, 432_125_151, '2', '4');
+        var sub = SystemTrayController.GetRadioReadout(TrayRadioState.Transmit, 1, 14_074_000, 432_125_151, '2', '4');
+        Assert(main == ("14.074000", "MAIN", "USB") && sub == ("432.125151", "SUB", "FM"),
+            "The live readout did not use both the frequency and mode of the active receiver.");
+        Assert(SystemTrayController.GetRadioReadout(TrayRadioState.Disconnected, 1, 14_074_000, 432_125_151, '2', '4')
+            == ("—", string.Empty, string.Empty), "The disconnected card exposed cached radio data.");
+        Assert(SystemTrayController.GetRadioStatus(TrayRadioState.Disconnected,
+                LanguageService.TranslateStatus("OCZEKIWANIE NA RADIO")).Indicator == TrayIndicatorColor.Orange
+            && SystemTrayController.GetRadioStatus(TrayRadioState.Disconnected,
+                LanguageService.TranslateStatus("UTRACONO POŁĄCZENIE — OCZEKIWANIE")).Indicator == TrayIndicatorColor.Red,
+            "The radio card did not distinguish waiting from a lost connection.");
         Assert(SystemTrayController.GetRadioIconIndicator(TrayRadioState.Disconnected) == TrayIndicatorColor.Gray,
             "The tray icon did not use gray for a disconnected radio.");
         var disconnectedIcon = SystemTrayController.CreateRadioIconBytes(TrayRadioState.Disconnected);
@@ -85,7 +89,7 @@ internal static class SystemTrayRegressionChecks
         var localApiRunning = SystemTrayController.GetLocalApiPresentation(true,
             LanguageService.TranslateStatus("Serwer uruchomiony"), false);
         Assert(localApiRunning.Indicator == TrayIndicatorColor.Green
-            && !localApiRunning.Text.Contains("2") && localApiRunning.Text == "API gotowe",
+            && !localApiRunning.Text.Contains("2") && localApiRunning.Text == "Gotowe",
             "The Stream Deck/API entry did not report API readiness without an unrelated client count.");
         Assert(SystemTrayController.GetLocalApiPresentation(true,
                 LanguageService.TranslateStatus("Serwer wyłączony"), false).Indicator == TrayIndicatorColor.Orange
@@ -123,7 +127,7 @@ internal static class SystemTrayRegressionChecks
         var initializingSdr = SystemTrayController.GetSdrPresentation(true,
             new(true, true, false, false, long.MaxValue, 2000, string.Empty, true), 2000);
         Assert(initializingSdr.Indicator == TrayIndicatorColor.Yellow
-            && initializingSdr.Text == "Trwa inicjalizacja SDR",
+            && initializingSdr.Text == "Inicjalizacja",
             "SDRconnect initialization was shown as missing SDR data instead of a yellow initialization state.");
         Assert(SystemTrayController.GetSdrPresentation(true,
                 new(true, true, false, true, 2100, 2100, string.Empty), 2000).Indicator
@@ -138,22 +142,120 @@ internal static class SystemTrayRegressionChecks
             == TrayIndicatorColor.Red,
             "An SDR receiver error was not shown in red.");
 
-        var item = SystemTrayController.CreateStatusItem();
-        Assert(item.IsEnabled && item.Command is null,
-            "The informational menu item was not enabled with no command.");
-        SystemTrayController.UpdateStatusItem(item, "Dane SDR", "Odbieranie danych", TrayIndicatorColor.Green);
-        var initialIcon = item.Icon;
-        SystemTrayController.UpdateStatusItem(item, "Dane SDR", "Utracono dane", TrayIndicatorColor.Red);
-        Assert(item.IsEnabled && item.Command is null,
-            "The diagnostic item was not both normally rendered and free of a command.");
-        Assert(Equals(item.Header, $"{LanguageService.TranslateStatus("Dane SDR")}: {LanguageService.TranslateStatus("Utracono dane")}"),
-            "An existing diagnostic menu item did not update its text in place.");
-        Assert(!ReferenceEquals(initialIcon, item.Icon),
-            "An existing diagnostic menu item did not update its status indicator in place.");
+        Assert(SystemTrayController.GetTerminalPresentation(true, true, false, suspended: true).Indicator
+            == TrayIndicatorColor.Gray, "A paused terminal must not look operational or broken.");
+        Assert(SystemTrayController.GetSdrPresentation(true,
+                current with { Lifecycle = SdrLifecycleState.Suspended }, 2000).Indicator == TrayIndicatorColor.Gray
+            && SystemTrayController.GetSdrPresentation(true,
+                current with { Lifecycle = SdrLifecycleState.Faulted }, 2000).Indicator == TrayIndicatorColor.Red,
+            "The panel must distinguish paused acquisition from a failure.");
 
-        Console.WriteLine("System tray status and live menu update checks passed.");
+        CheckPlacement();
+        CheckPanel();
+        Console.WriteLine("System tray status, placement and live panel checks passed.");
     }
 
+    private static void CheckPlacement()
+    {
+        // Negative desktop coordinates and a 416 DIP panel on a 150% display.
+        var size = new PixelSize(624, 900);
+        var work = new PixelRect(-1920, -300, 1880, 1040);
+        var anchors = new[]
+        {
+            new PixelRect(-90, 742, 24, 24),
+            new PixelRect(-90, -328, 24, 24),
+            new PixelRect(-1950, -50, 24, 24),
+            new PixelRect(-37, -50, 24, 24)
+        };
+        var coordinates = anchors.Select(anchor => TrayControlPanel.GetPosition(anchor, work, size)).ToArray();
+        Assert(coordinates.All(point => point.X >= work.X && point.Y >= work.Y
+            && point.X + size.Width <= work.Right && point.Y + size.Height <= work.Bottom),
+            "An edge placement clipped the panel outside a scaled secondary monitor.");
+        Assert(coordinates[0].Y + size.Height == work.Bottom && coordinates[1].Y == work.Y
+            && coordinates[2].X == work.X && coordinates[3].X + size.Width == work.Right,
+            "A placement did not attach to its taskbar edge.");
+    }
+
+    private static void CheckPanel()
+    {
+        int invoked = -1;
+        var power = new TestCommand(() => invoked = 3);
+        for (var index = 0; index <= 5; index++)
+        {
+            var panel = new TrayControlPanel("avares://FTX1Control/Assets/ftx1-radio.ico", "test",
+                () => invoked = 0, () => invoked = 1, () => invoked = 2, power, () => invoked = 4);
+            panel.UpdateLanguage();
+            panel.SetRadio("—", string.Empty, string.Empty, "Oczekiwanie na radio", TrayIndicatorColor.Orange);
+            panel.SetStatus(0, "Enkoder", "Rozłączono", TrayIndicatorColor.Red);
+            panel.SetStatus(1, "FPGA LCD Terminal", "Wstrzymano", TrayIndicatorColor.Gray);
+            panel.SetStatus(2, "Stream Deck / API", "Gotowe", TrayIndicatorColor.Green);
+            panel.SetStatus(3, "SDRconnect", "Oczekiwanie", TrayIndicatorColor.Orange);
+            panel.SetStatus(4, "Serwer OmniRig", "Klienci: 0", TrayIndicatorColor.Green);
+            panel.SetStatus(5, "Arbitraż klientów", "Włączony", TrayIndicatorColor.Green);
+            panel.ShowAt(new PixelRect(1100, 680, 24, 24));
+            Dispatcher.UIThread.RunJobs();
+            var actions = panel.FindControl<StackPanel>("Actions")!.Children.OfType<Button>().ToArray();
+            if (index == 0)
+            {
+                using var frame = panel.CaptureRenderedFrame();
+                Assert(frame is not null && frame.PixelSize.Width > 0 && frame.PixelSize.Height > 0,
+                    "The waiting panel did not render.");
+            }
+            panel.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.End });
+            Assert(actions[4].IsFocused, "End did not focus the last command.");
+            panel.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Up });
+            Assert(actions[2].IsFocused, "Arrow navigation did not skip the disabled command.");
+            Assert(!actions[3].IsEnabled, "An unavailable power-off action was not disabled.");
+            power.SetEnabled(true);
+            Assert(actions[3].IsEnabled, "The open panel did not update power-off availability.");
+            var rows = panel.FindControl<StackPanel>("Statuses")!;
+            var sdrRow = (Grid)rows.Children[3];
+            var statusText = (TextBlock)sdrRow.Children[2];
+            panel.SetStatus(3, "SDRconnect", "Odbieranie danych", TrayIndicatorColor.Green);
+            panel.SetRadio("432.125151", "SUB", "FM", "RX · Połączono", TrayIndicatorColor.Green);
+            if (index == 0)
+            {
+                Dispatcher.UIThread.RunJobs();
+                using var frame = panel.CaptureRenderedFrame();
+                Assert(frame is not null && frame.PixelSize.Width > 0 && frame.PixelSize.Height > 0,
+                    "The connected panel did not render.");
+            }
+            Assert(ReferenceEquals(sdrRow, rows.Children[3]) && statusText.Text == "Odbieranie danych"
+                && panel.FindControl<TextBlock>("Frequency")!.Text == "432.125151",
+                "The visible panel did not update the existing readout and status controls in place.");
+
+            invoked = -1;
+            if (index < actions.Length)
+                actions[index].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            else
+                panel.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Escape });
+            Assert(!panel.IsVisible && invoked == (index < actions.Length ? index : -1),
+                "A command or Esc did not close the panel as expected.");
+            Assert(power.SubscriptionCount == 0, "A closed panel retained a command subscription.");
+            power.SetEnabled(false);
+        }
+    }
+
+    private sealed class TestCommand(Action execute) : System.Windows.Input.ICommand
+    {
+        private EventHandler? _changed;
+        private bool _enabled;
+        public int SubscriptionCount => _changed?.GetInvocationList().Length ?? 0;
+        public event EventHandler? CanExecuteChanged
+        {
+            add => _changed += value;
+            remove => _changed -= value;
+        }
+
+        public bool CanExecute(object? parameter) => _enabled;
+        public void Execute(object? parameter) => execute();
+
+        public void SetEnabled(bool enabled)
+        {
+            _enabled = enabled;
+            _changed?.Invoke(this, EventArgs.Empty);
+        }
+    }
     private static void Assert(bool condition, string message)
     {
         if (!condition)

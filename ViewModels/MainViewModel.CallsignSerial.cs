@@ -149,6 +149,8 @@ public partial class MainViewModel
         set { if (value is not null && SetProperty(ref _suffixColor, value)) SaveAndUpdateCallsignSerial(); }
     }
 
+    internal bool IsCallsignTerminalSuspended => _callsignSerial.IsSuspended;
+
     public bool IsCallsignSerialConnected
     {
         get => _isCallsignSerialConnected;

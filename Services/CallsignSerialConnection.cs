@@ -481,6 +481,11 @@ internal sealed class CallsignSerialConnection : IDisposable
         }
     }
 
+    internal bool IsSuspended
+    {
+        get { lock (_sync) return _suspended; }
+    }
+
     public void SetSuspended(bool suspended)
     {
         lock (_sync)

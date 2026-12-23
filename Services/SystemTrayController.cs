@@ -4,11 +4,11 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using Avalonia;
-using Avalonia.Controls;
-using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
@@ -41,29 +41,12 @@ internal enum TrayRadioState
 internal sealed class SystemTrayController : IDisposable
 {
     private const string RadioIconUri = "avares://FTX1Control/Assets/ftx1-radio.ico";
-    private const string RadioLabel = "FTX-1";
-    private static readonly IReadOnlyDictionary<TrayIndicatorColor, Bitmap> StatusIcons =
-        new Dictionary<TrayIndicatorColor, Bitmap>
-        {
-            [TrayIndicatorColor.Gray] = CreateStatusIcon(TrayIndicatorColor.Gray),
-            [TrayIndicatorColor.Green] = CreateStatusIcon(TrayIndicatorColor.Green),
-            [TrayIndicatorColor.Red] = CreateStatusIcon(TrayIndicatorColor.Red),
-            [TrayIndicatorColor.Orange] = CreateStatusIcon(TrayIndicatorColor.Orange),
-            [TrayIndicatorColor.Yellow] = CreateStatusIcon(TrayIndicatorColor.Yellow)
-        };
-    private readonly Application _application;
     private readonly MainWindow _window;
     private readonly MainViewModel _model;
     private readonly EncoderOsdService _osd;
-    private readonly TrayIcon _icon;
-    private readonly NativeMenu _menu;
-    private readonly NativeMenuItem[] _statusItems;
-    private readonly Dictionary<TrayRadioState, WindowIcon> _radioIcons = new();
-    private readonly EventHandler _iconClicked;
-    private readonly EventHandler _showMainClicked;
-    private readonly EventHandler _showOsdClicked;
-    private readonly EventHandler _settingsClicked;
-    private readonly EventHandler _exitClicked;
+    private readonly WindowsTrayIcon _icon;
+    private readonly Dictionary<TrayRadioState, byte[]> _radioIcons = new();
+    private TrayControlPanel? _panel;
     private readonly DispatcherTimer _sdrFreshnessTimer =
         new() { Interval = TimeSpan.FromMilliseconds(1) };
     private bool _disposed;
@@ -71,76 +54,75 @@ internal sealed class SystemTrayController : IDisposable
     private TrayRadioState? _currentRadioState;
     private string? _currentToolTip;
 
-    internal SystemTrayController(Application application, MainWindow window, MainViewModel model,
+    internal SystemTrayController(MainWindow window, MainViewModel model,
         EncoderOsdService osd)
     {
         Dispatcher.UIThread.VerifyAccess();
-        _application = application;
         _window = window;
         _model = model;
         _osd = osd;
 
-        _statusItems =
-        [
-            CreateStatusItem(),
-            CreateStatusItem(),
-            CreateStatusItem(),
-            CreateStatusItem(),
-            CreateStatusItem(),
-            CreateStatusItem(),
-            CreateStatusItem()
-        ];
-        _menu = new NativeMenu();
-        foreach (var item in _statusItems)
-            _menu.Items.Add(item);
-        _menu.Items.Add(new NativeMenuItemSeparator());
-
-        _showMainClicked = (_, _) => _window.RestoreFromSystemTray();
-        _showOsdClicked = (_, _) => _model.RequestTuningOsd();
-        _settingsClicked = (_, _) => _window.ShowSettingsFromSystemTray();
-        _exitClicked = (_, _) => ExitApplication();
-        _menu.Items.Add(CreateCommand("Pokaż główne okno", _showMainClicked));
-        _menu.Items.Add(CreateCommand("Pokaż OSD", _showOsdClicked));
-        _menu.Items.Add(CreateCommand("Ustawienia", _settingsClicked));
-        _menu.Items.Add(new NativeMenuItem
-        {
-            Header = LanguageService.TranslateStatus("Wyłącz FTX-1"),
-            Command = _model.PowerOffRadioAndWaitCommand
-        });
-        _menu.Items.Add(CreateCommand("Zamknij aplikację", _exitClicked));
-
-        _icon = new TrayIcon
-        {
-            ToolTipText = "FTX1Control",
-            Menu = _menu,
-            IsVisible = true
-        };
-        _iconClicked = (_, _) => _window.RestoreFromSystemTray();
-        _icon.Clicked += _iconClicked;
-        _model.PropertyChanged += OnModelPropertyChanged;
-        _osd.SdrStatusChanged += OnSdrStatusChanged;
-        _sdrFreshnessTimer.Tick += OnSdrFreshnessTimer;
-
-        var trayRegistered = false;
+        _icon = new WindowsTrayIcon(RestoreMainWindow, TogglePanel);
         try
         {
-            TrayIcon.SetIcons(application, new TrayIcons { _icon });
-            trayRegistered = true;
             UpdateFromModel();
         }
         catch
         {
-            if (trayRegistered)
-                TrayIcon.SetIcons(application, null);
-            Unsubscribe();
             _icon.Dispose();
-            DisposeRadioIcons();
-            DisposeStatusIcons();
+            throw;
+        }
+
+        _window.Closed += OnMainWindowClosed;
+        _model.PropertyChanged += OnModelPropertyChanged;
+        _sdrFreshnessTimer.Tick += OnSdrFreshnessTimer;
+    }
+
+    private void RestoreMainWindow()
+    {
+        _panel?.Close();
+        _window.RestoreFromSystemTray();
+    }
+
+    private void OnMainWindowClosed(object? sender, EventArgs e) => Dispose();
+
+    private void TogglePanel(PixelRect anchor)
+    {
+        if (_panel is not null)
+        {
+            _panel.Close();
+            return;
+        }
+
+        var version = typeof(SystemTrayController).Assembly
+            .GetCustomAttributes<AssemblyMetadataAttribute>()
+            .First(attribute => attribute.Key == "BuildNumber").Value;
+        var panel = new TrayControlPanel(RadioIconUri, version ?? string.Empty,
+            _window.RestoreFromSystemTray, _model.RequestTuningOsd, _window.ShowSettingsFromSystemTray,
+            _model.PowerOffRadioAndWaitCommand, _window.RequestExitFromSystemTray);
+        _panel = panel;
+        panel.Closed += OnPanelClosed;
+        _osd.SdrStatusChanged += OnSdrStatusChanged;
+        try
+        {
+            UpdateFromModel();
+            panel.ShowAt(anchor);
+        }
+        catch
+        {
+            panel.Close();
             throw;
         }
     }
 
-    internal NativeMenu Menu => _menu;
+    private void OnPanelClosed(object? sender, EventArgs e)
+    {
+        if (sender is TrayControlPanel panel)
+            panel.Closed -= OnPanelClosed;
+        _panel = null;
+        _osd.SdrStatusChanged -= OnSdrStatusChanged;
+        _sdrFreshnessTimer.Stop();
+    }
 
     internal static TrayRadioState GetRadioState(bool isConnected, bool isConnecting, bool isTransmitting) =>
         isConnected
@@ -153,17 +135,19 @@ internal sealed class SystemTrayController : IDisposable
         if (!enabled)
             return (TrayIndicatorColor.Gray, "Wyłączone");
         if (status.Lifecycle == SdrLifecycleState.Faulted)
-            return (TrayIndicatorColor.Red, "Błąd SDR");
+            return (TrayIndicatorColor.Red, "Błąd");
         if (status.Lifecycle is SdrLifecycleState.Suspending or SdrLifecycleState.Suspended)
-            return (TrayIndicatorColor.Gray, "Akwizycja SDR wstrzymana");
+            return (TrayIndicatorColor.Gray, "Wstrzymano");
         if (!string.IsNullOrEmpty(status.Error))
-            return (TrayIndicatorColor.Red, "Błąd SDR");
+            return (TrayIndicatorColor.Red, "Błąd");
         if (status.Lifecycle == SdrLifecycleState.Rx2Only)
             return (TrayIndicatorColor.Yellow, "Tylko RX2");
+        if (status.Lifecycle == SdrLifecycleState.SuspensionPending)
+            return (TrayIndicatorColor.Yellow, "Wstrzymywanie");
         if (status.Lifecycle == SdrLifecycleState.Resuming)
-            return (TrayIndicatorColor.Yellow, "Wznawianie akwizycji SDR");
+            return (TrayIndicatorColor.Yellow, "Wznawianie");
         if (status.IsInitializing)
-            return (TrayIndicatorColor.Yellow, "Trwa inicjalizacja SDR");
+            return (TrayIndicatorColor.Yellow, "Inicjalizacja");
         if (status.HasCurrentData)
             return (TrayIndicatorColor.Green, "Odbieranie danych");
         if (!status.IsListening)
@@ -181,20 +165,18 @@ internal sealed class SystemTrayController : IDisposable
         connected
             ? available
                 ? (TrayIndicatorColor.Green, "Połączono")
-                : (TrayIndicatorColor.Gray, "Połączono, nieaktywne")
+                : (TrayIndicatorColor.Gray, "Nieaktywny")
             : connecting
                 ? (TrayIndicatorColor.Orange, "Łączenie")
                 : (TrayIndicatorColor.Red, "Rozłączono");
 
     internal static (TrayIndicatorColor Indicator, string Text) GetTerminalPresentation(
-        bool connected, bool configured, bool hasError) =>
-        connected
-            ? (TrayIndicatorColor.Green, "Połączono")
-            : !configured
-                ? (TrayIndicatorColor.Gray, "Wyłączone")
-                : hasError
-                    ? (TrayIndicatorColor.Red, "Błąd połączenia")
-                    : (TrayIndicatorColor.Orange, "Łączenie");
+        bool connected, bool configured, bool hasError, bool suspended = false) =>
+        !configured ? (TrayIndicatorColor.Gray, "Wyłączone")
+            : hasError ? (TrayIndicatorColor.Red, "Błąd połączenia")
+            : suspended ? (TrayIndicatorColor.Gray, "Wstrzymano")
+            : connected ? (TrayIndicatorColor.Green, "Połączono")
+            : (TrayIndicatorColor.Orange, "Łączenie");
 
     internal static (TrayIndicatorColor Indicator, string Text) GetLocalApiPresentation(
         bool enabled, string status, bool hasError)
@@ -202,16 +184,16 @@ internal sealed class SystemTrayController : IDisposable
         if (!enabled)
             return (TrayIndicatorColor.Gray, "Wyłączone");
         if (status == LanguageService.TranslateStatus("Serwer uruchomiony"))
-            return (TrayIndicatorColor.Green, "API gotowe");
+            return (TrayIndicatorColor.Green, "Gotowe");
         if (status == LanguageService.TranslateStatus("Błąd serwera") || hasError)
-            return (TrayIndicatorColor.Red, "Błąd API");
+            return (TrayIndicatorColor.Red, "Błąd");
         return (TrayIndicatorColor.Orange, "Uruchamianie");
     }
 
     internal static (TrayIndicatorColor Indicator, string Text) GetOmniRigPresentation(
         bool enabled, bool hasError, int clientCount) =>
         enabled
-            ? (TrayIndicatorColor.Green, $"Uruchomiony (Klienci: {clientCount})")
+            ? (TrayIndicatorColor.Green, $"Klienci: {clientCount}")
             : hasError
                 ? (TrayIndicatorColor.Red, "Błąd serwera")
                 : (TrayIndicatorColor.Gray, "Wyłączony");
@@ -224,28 +206,6 @@ internal sealed class SystemTrayController : IDisposable
                 ? (TrayIndicatorColor.Gray, "Wyłączony")
                 : (TrayIndicatorColor.Gray, "Nieaktywny");
 
-    internal static NativeMenuItem CreateStatusItem() => new()
-    {
-        IsEnabled = true,
-        Icon = StatusIcons[TrayIndicatorColor.Gray]
-    };
-
-    private static NativeMenuItem CreateCommand(string header, EventHandler handler)
-    {
-        var item = new NativeMenuItem { Header = LanguageService.TranslateStatus(header) };
-        item.Click += handler;
-        return item;
-    }
-
-    private static Bitmap CreateStatusIcon(TrayIndicatorColor indicator)
-    {
-        var bitmap = new RenderTargetBitmap(new PixelSize(12, 12));
-        using (var context = bitmap.CreateDrawingContext())
-            context.DrawEllipse(new SolidColorBrush(GetColor(indicator)), new Pen(Brushes.White, 1),
-                new Point(6, 6), 4, 4);
-        return bitmap;
-    }
-
     private static Color GetColor(TrayIndicatorColor indicator) => indicator switch
     {
         TrayIndicatorColor.Green => Color.Parse("#41C76B"),
@@ -255,18 +215,51 @@ internal sealed class SystemTrayController : IDisposable
         _ => Color.Parse("#858B96")
     };
 
-    private void OnModelPropertyChanged(object? sender, PropertyChangedEventArgs e) => RequestUpdate();
+    private void OnModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        switch (e.PropertyName)
+        {
+            case null or "":
+            case nameof(MainViewModel.IsConnected):
+            case nameof(MainViewModel.IsConnecting):
+            case nameof(MainViewModel.IsTransmitting):
+            case nameof(MainViewModel.ConnectionStatus):
+            case nameof(MainViewModel.TransmitVfo):
+            case nameof(MainViewModel.MainFrequencyHz):
+            case nameof(MainViewModel.SubFrequencyHz):
+            case nameof(MainViewModel.MainModeCode):
+            case nameof(MainViewModel.SubModeCode):
+            case nameof(MainViewModel.SelectedLanguageIndex):
+                RequestUpdate();
+                break;
+            case nameof(MainViewModel.IsEncoderConnected):
+            case nameof(MainViewModel.IsEncoderConnecting):
+            case nameof(MainViewModel.IsEncoderAvailable):
+            case nameof(MainViewModel.IsCatDisconnecting):
+            case nameof(MainViewModel.IsCallsignSerialConnected):
+            case nameof(MainViewModel.SelectedCallsignPort):
+            case nameof(MainViewModel.HasCallsignSerialConnectionError):
+            case nameof(MainViewModel.IsLocalApiEnabled):
+            case nameof(MainViewModel.LocalApiStatus):
+            case nameof(MainViewModel.HasLocalApiSettingsError):
+            case nameof(MainViewModel.SdrConnectEnabled):
+            case nameof(MainViewModel.SdrSpectrumEnabled):
+            case nameof(MainViewModel.SdrDataTimeoutMilliseconds):
+            case nameof(MainViewModel.IsOmniRigServerEnabled):
+            case nameof(MainViewModel.OmniRigSettingsError):
+            case nameof(MainViewModel.OmniRigActiveApplicationCount):
+            case nameof(MainViewModel.ArbitrationEnabled):
+                if (_panel is not null) RequestUpdate();
+                break;
+        }
+    }
+
     private void OnSdrStatusChanged() => RequestUpdate();
 
     private void RequestUpdate()
     {
         if (_disposed)
             return;
-        if (Dispatcher.UIThread.CheckAccess())
-        {
-            UpdateFromModel();
-            return;
-        }
         if (Interlocked.Exchange(ref _updatePending, 1) != 0)
             return;
         Dispatcher.UIThread.Post(() =>
@@ -274,7 +267,7 @@ internal sealed class SystemTrayController : IDisposable
             Interlocked.Exchange(ref _updatePending, 0);
             if (!_disposed)
                 UpdateFromModel();
-        });
+        }, DispatcherPriority.Background);
     }
 
     private void UpdateFromModel()
@@ -284,45 +277,81 @@ internal sealed class SystemTrayController : IDisposable
             return;
 
         var radioState = GetRadioState(_model.IsConnected, _model.IsConnecting, _model.IsTransmitting);
-        var radioDetails = GetRadioDetails(radioState);
-        SetStatus(0, RadioLabel, radioDetails, GetRadioIndicator(radioState));
+        var radio = GetRadioReadout(radioState, _model.TransmitVfo, _model.MainFrequencyHz,
+            _model.SubFrequencyHz, _model.MainModeCode, _model.SubModeCode);
+        var status = GetRadioStatus(radioState, _model.ConnectionStatus);
+        var tooltipStatus = radioState switch
+        {
+            TrayRadioState.Connecting => LanguageService.TranslateStatus("Łączenie"),
+            TrayRadioState.Disconnected when _model.ConnectionStatus != LanguageService.TranslateStatus("OCZEKIWANIE NA RADIO")
+                && status.Indicator != TrayIndicatorColor.Red => LanguageService.TranslateStatus("Rozłączono"),
+            _ => status.Text
+        };
+        var tooltip = $"FTX1Control\n{tooltipStatus}";
+        if (radio.Frequency != "—")
+            tooltip += $" · {radio.Frequency} MHz · {radio.Mode} · {radio.Receiver}";
+        UpdateTrayIcon(radioState, tooltip);
 
+        if (_panel is { } panel)
+        {
+            panel.UpdateLanguage();
+            UpdatePanel(panel, radio, status);
+        }
+    }
+
+    private void UpdatePanel(TrayControlPanel panel, (string Frequency, string Receiver, string Mode) radio,
+        (TrayIndicatorColor Indicator, string Text) status)
+    {
+        panel.SetRadio(radio.Frequency, radio.Receiver, radio.Mode, status.Text, status.Indicator);
         var encoderStatus = GetEncoderPresentation(_model.IsEncoderConnected,
             _model.IsEncoderConnecting, _model.IsEncoderAvailable);
-        SetStatus(1, "Enkoder", encoderStatus.Text, encoderStatus.Indicator);
+        SetStatus(0, "Enkoder", encoderStatus);
 
         var terminalStatus = GetTerminalPresentation(_model.IsCallsignSerialConnected,
-            _model.SelectedCallsignPort is not null, _model.HasCallsignSerialConnectionError);
-        SetStatus(2, "FPGA LCD Terminal", terminalStatus.Text, terminalStatus.Indicator);
+            _model.SelectedCallsignPort is not null, _model.HasCallsignSerialConnectionError,
+            _model.IsCallsignTerminalSuspended);
+        SetStatus(1, "FPGA LCD Terminal", terminalStatus);
 
         var apiStatus = GetLocalApiPresentation(_model.IsLocalApiEnabled, _model.LocalApiStatus,
             _model.HasLocalApiSettingsError);
-        SetStatus(3, "Stream Deck / API", apiStatus.Text, apiStatus.Indicator);
+        SetStatus(2, "Stream Deck / API", apiStatus);
 
         var sdrStatus = _osd.GetSdrDataStatus();
         var sdrPresentation = GetSdrPresentation(_model.IsAnySdrEnabled, sdrStatus,
             _model.SdrDataTimeoutMilliseconds);
-        SetStatus(4, _model.SdrConnectEnabled ? "SDRconnect"
-            : _model.SdrSpectrumEnabled ? "SDRuno" : "Dane SDR", sdrPresentation.Text, sdrPresentation.Indicator);
+        SetStatus(3, !_model.SdrConnectEnabled && _model.SdrSpectrumEnabled ? "SDRuno" : "SDRconnect", sdrPresentation);
         ScheduleSdrRefresh(sdrStatus);
 
         var omniRigStatus = GetOmniRigPresentation(_model.IsOmniRigServerEnabled,
             !string.IsNullOrWhiteSpace(_model.OmniRigSettingsError), _model.OmniRigActiveApplicationCount);
-        SetStatus(5, "Serwer OmniRig", omniRigStatus.Text, omniRigStatus.Indicator);
+        SetStatus(4, "Serwer OmniRig", omniRigStatus);
 
         var arbitrationStatus = GetArbitrationPresentation(_model.IsOmniRigServerEnabled,
             _model.ArbitrationEnabled);
-        SetStatus(6, "Arbitraż klientów", arbitrationStatus.Text, arbitrationStatus.Indicator);
+        SetStatus(5, "Arbitraż klientów", arbitrationStatus);
 
-        UpdateRadioIcon(radioState);
-        UpdateToolTip(radioState, radioDetails);
-        UpdateCommandLabels();
+        void SetStatus(int index, string label, (TrayIndicatorColor Indicator, string Text) presentation) =>
+            panel.SetStatus(index, label, TranslatePanelStatus(presentation.Text), presentation.Indicator);
     }
 
+    private static string TranslatePanelStatus(string status) =>
+        !LanguageService.IsEnglish ? status : status switch
+        {
+            "Błąd" => "Error",
+            "Wstrzymano" => "Paused",
+            "Wznawianie" => "Resuming",
+            "Wstrzymywanie" => "Pausing",
+            "Inicjalizacja" => "Initializing",
+            "Gotowe" => "Ready",
+            _ => LanguageService.TranslateStatus(status)
+        };
+
+    // Existing freshness deadline, valid only while the panel is open. It does not read hardware.
     private void ScheduleSdrRefresh(SdrDataStatus status)
     {
         _sdrFreshnessTimer.Stop();
-        if (!status.IsEnabled || !status.IsListening || !string.IsNullOrEmpty(status.Error))
+        if (!status.IsEnabled || !status.IsListening || !string.IsNullOrEmpty(status.Error)
+            || status.IsInitializing || status.Lifecycle != SdrLifecycleState.Active)
             return;
         var ageMilliseconds = status.HasReceivedData
             ? status.DataAgeMilliseconds
@@ -340,56 +369,31 @@ internal sealed class SystemTrayController : IDisposable
         UpdateFromModel();
     }
 
-    private void SetStatus(int index, string label, string value, TrayIndicatorColor indicator)
+    internal static (string Frequency, string Receiver, string Mode) GetRadioReadout(
+        TrayRadioState state, int? vfo, int? mainFrequency, int? subFrequency, char? mainMode, char? subMode)
     {
-        UpdateStatusItem(_statusItems[index], label, value, indicator);
+        if (state is not (TrayRadioState.Receive or TrayRadioState.Transmit) || vfo is not (0 or 1))
+            return ("—", string.Empty, string.Empty);
+
+        var frequency = vfo == 0 ? mainFrequency : subFrequency;
+        var mode = vfo == 0 ? mainMode : subMode;
+        return (frequency is > 0 ? (frequency.Value / 1_000_000m).ToString("0.000000", CultureInfo.InvariantCulture) : "—",
+            vfo == 0 ? "MAIN" : "SUB", mode is char code ? RadioCatParser.GetModeDisplay(code) ?? "—" : "—");
     }
 
-    internal static void UpdateStatusItem(NativeMenuItem item, string label, string value,
-        TrayIndicatorColor indicator)
+    internal static (TrayIndicatorColor Indicator, string Text) GetRadioStatus(
+        TrayRadioState state, string connectionStatus)
     {
-        var header = $"{LanguageService.TranslateStatus(label)}: {LanguageService.TranslateStatus(value)}";
-        if (!Equals(item.Header, header))
-            item.Header = header;
-        var icon = StatusIcons[indicator];
-        if (!ReferenceEquals(item.Icon, icon))
-            item.Icon = icon;
+        if (state is TrayRadioState.Receive or TrayRadioState.Transmit)
+            return (GetRadioIconIndicator(state), $"{(state == TrayRadioState.Receive ? "RX" : "TX")} · {LanguageService.TranslateStatus("Połączono")}");
+
+        var lost = connectionStatus == LanguageService.TranslateStatus("UTRACONO POŁĄCZENIE — OCZEKIWANIE");
+        var error = connectionStatus == LanguageService.TranslateStatus("BŁĄD CAT");
+        return (lost || error ? TrayIndicatorColor.Red : TrayIndicatorColor.Orange,
+            error ? (LanguageService.IsEnglish ? "CAT error" : "Błąd CAT")
+            : lost ? (LanguageService.IsEnglish ? "Connection lost" : "Utracono połączenie")
+            : LanguageService.IsEnglish ? "Waiting for radio" : "Oczekiwanie na radio");
     }
-
-    private string GetRadioDetails(TrayRadioState state)
-    {
-        var frequency = state is TrayRadioState.Receive or TrayRadioState.Transmit
-            && _model.MainFrequencyHz is int frequencyHz
-                ? $"{(frequencyHz / 1_000_000d).ToString("0.000", CultureInfo.InvariantCulture)} MHz"
-                : "—";
-        var mode = state is TrayRadioState.Receive or TrayRadioState.Transmit
-            && _model.MainModeCode is char modeCode
-                ? RadioCatParser.GetModeDisplay(modeCode) ?? "—"
-                : "—";
-        var stateText = state switch
-        {
-            TrayRadioState.Receive => "RX",
-            TrayRadioState.Transmit => "TX",
-            TrayRadioState.Connecting => "Łączenie",
-            _ => GetDisconnectedRadioDetails(_model.ConnectionStatus)
-        };
-        return $"{LanguageService.TranslateStatus(stateText)} · {frequency} · {mode}";
-    }
-
-    internal static string GetDisconnectedRadioDetails(string connectionStatus) =>
-        connectionStatus == LanguageService.TranslateStatus("OCZEKIWANIE NA RADIO")
-        || connectionStatus == LanguageService.TranslateStatus("UTRACONO POŁĄCZENIE — OCZEKIWANIE")
-        || connectionStatus == LanguageService.TranslateStatus("BŁĄD CAT")
-            ? connectionStatus
-            : LanguageService.TranslateStatus("Rozłączono");
-
-    internal static TrayIndicatorColor GetRadioIndicator(TrayRadioState state) => state switch
-    {
-        TrayRadioState.Receive => TrayIndicatorColor.Green,
-        TrayRadioState.Transmit or TrayRadioState.Disconnected => TrayIndicatorColor.Red,
-        TrayRadioState.Connecting => TrayIndicatorColor.Orange,
-        _ => TrayIndicatorColor.Gray
-    };
 
     internal static TrayIndicatorColor GetRadioIconIndicator(TrayRadioState state) => state switch
     {
@@ -399,62 +403,40 @@ internal sealed class SystemTrayController : IDisposable
         _ => TrayIndicatorColor.Gray
     };
 
-    private void UpdateRadioIcon(TrayRadioState state)
+    private void UpdateTrayIcon(TrayRadioState state, string tooltip)
     {
-        if (_currentRadioState == state)
+        if (_currentRadioState == state && _currentToolTip == tooltip)
             return;
-        if (!_radioIcons.TryGetValue(state, out var icon))
+        byte[]? icon = null;
+        if (_currentRadioState != state && !_radioIcons.TryGetValue(state, out icon))
         {
-            icon = CreateRadioIcon(state);
+            icon = CreateRadioIconBytes(state);
             _radioIcons.Add(state, icon);
         }
-        _icon.Icon = icon;
+        _icon.Update(icon, tooltip);
         _currentRadioState = state;
+        _currentToolTip = tooltip;
     }
 
-    private void UpdateToolTip(TrayRadioState state, string details)
+    // The bundled ICO contains PNG frames. Prefer the closest size, favoring a larger
+    // image over a smaller one if two frames are equally close.
+    internal static ReadOnlySpan<byte> GetIconFrame(byte[] ico, int pixels)
     {
-        var connection = state switch
+        var count = BinaryPrimitives.ReadUInt16LittleEndian(ico.AsSpan(4, 2));
+        var entry = 6;
+        var best = int.MaxValue;
+        for (var index = 0; index < count; index++)
         {
-            TrayRadioState.Receive or TrayRadioState.Transmit => "Połączono",
-            TrayRadioState.Connecting => "Łączenie",
-            _ => GetDisconnectedRadioDetails(_model.ConnectionStatus)
-        };
-        var text = $"FTX1Control\n{LanguageService.TranslateStatus(connection)} · {details}";
-        if (_currentToolTip == text)
-            return;
-        _icon.ToolTipText = text;
-        _currentToolTip = text;
-    }
-
-    private void UpdateCommandLabels()
-    {
-        SetCommandHeader(8, "Pokaż główne okno");
-        SetCommandHeader(9, "Pokaż OSD");
-        SetCommandHeader(10, "Ustawienia");
-        SetCommandHeader(11, "Wyłącz FTX-1");
-        SetCommandHeader(12, "Zakończ");
-    }
-
-    private void SetCommandHeader(int index, string header)
-    {
-        if (_menu.Items[index] is NativeMenuItem item)
-        {
-            var translated = LanguageService.TranslateStatus(header);
-            if (!Equals(item.Header, translated))
-                item.Header = translated;
+            var offset = 6 + index * 16;
+            var width = ico[offset] == 0 ? 256 : ico[offset];
+            var score = Math.Abs(width - pixels) * 2 + (width < pixels ? 1 : 0);
+            if (score >= best) continue;
+            best = score;
+            entry = offset;
         }
-    }
-
-    private void ExitApplication()
-    {
-        _window.RequestExitFromSystemTray();
-    }
-
-    private static WindowIcon CreateRadioIcon(TrayRadioState state)
-    {
-        using var output = new MemoryStream(CreateRadioIconBytes(state), writable: false);
-        return new WindowIcon(output);
+        var length = BinaryPrimitives.ReadInt32LittleEndian(ico.AsSpan(entry + 8, 4));
+        var start = BinaryPrimitives.ReadInt32LittleEndian(ico.AsSpan(entry + 12, 4));
+        return ico.AsSpan(start, length);
     }
 
     internal static byte[] CreateRadioIconBytes(TrayRadioState state)
@@ -520,46 +502,15 @@ internal sealed class SystemTrayController : IDisposable
         return iconBytes;
     }
 
-    private void Unsubscribe()
-    {
-        _icon.Clicked -= _iconClicked;
-        _model.PropertyChanged -= OnModelPropertyChanged;
-        _osd.SdrStatusChanged -= OnSdrStatusChanged;
-        _sdrFreshnessTimer.Tick -= OnSdrFreshnessTimer;
-        _sdrFreshnessTimer.Stop();
-        if (_menu.Items.Count >= 13)
-        {
-            if (_menu.Items[8] is NativeMenuItem showMain) showMain.Click -= _showMainClicked;
-            if (_menu.Items[9] is NativeMenuItem showOsd) showOsd.Click -= _showOsdClicked;
-            if (_menu.Items[10] is NativeMenuItem settingsItem) settingsItem.Click -= _settingsClicked;
-            if (_menu.Items[12] is NativeMenuItem exit) exit.Click -= _exitClicked;
-        }
-    }
-
-    private void DisposeRadioIcons()
-    {
-        foreach (var icon in _radioIcons.Values)
-            if (icon is IDisposable disposable)
-                disposable.Dispose();
-        _radioIcons.Clear();
-        _currentRadioState = null;
-    }
-
-    private static void DisposeStatusIcons()
-    {
-        foreach (var icon in StatusIcons.Values)
-            icon.Dispose();
-    }
-
     public void Dispose()
     {
-        if (_disposed)
-            return;
+        if (_disposed) return;
         _disposed = true;
-        Unsubscribe();
-        TrayIcon.SetIcons(_application, null);
+        _window.Closed -= OnMainWindowClosed;
+        _model.PropertyChanged -= OnModelPropertyChanged;
+        _panel?.Close();
+        _sdrFreshnessTimer.Tick -= OnSdrFreshnessTimer;
+        _sdrFreshnessTimer.Stop();
         _icon.Dispose();
-        DisposeRadioIcons();
-        DisposeStatusIcons();
     }
 }

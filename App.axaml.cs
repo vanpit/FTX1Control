@@ -229,7 +229,7 @@ public partial class App : Application
                 encoderOsd = osdService;
                 try
                 {
-                    systemTray = new SystemTrayController(this, window, viewModel, osdService);
+                    systemTray = new SystemTrayController(window, viewModel, osdService);
                 }
                 catch
                 {
