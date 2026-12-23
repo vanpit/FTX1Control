@@ -11,6 +11,8 @@
     <Compile Include="..\..\Services\SsbConfidenceEstimator.cs" Link="SsbConfidenceEstimator.cs" />
     <Compile Include="..\..\Services\SsbDiagnostics.cs" Link="SsbDiagnostics.cs" />
     <Compile Include="..\..\Services\SsbDetectionWorker.cs" Link="SsbDetectionWorker.cs" />
+    <Compile Include="..\..\Services\Harmonic*.cs" Link="%(Filename)%(Extension)" />
+    <Compile Include="..\..\Services\ComplexFft.cs" Link="ComplexFft.cs" />
     <Compile Include="..\..\Services\SsbAcquisitionService.cs" Link="SsbAcquisitionService.cs" />
     <Compile Include="..\..\Services\SsbSpectrumRecorder.cs" Link="SsbSpectrumRecorder.cs" />
     <Compile Include="..\..\Services\SsbTemporalAnalyzer.cs" Link="SsbTemporalAnalyzer.cs" />

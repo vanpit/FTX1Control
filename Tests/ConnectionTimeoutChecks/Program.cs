@@ -15538,6 +15538,36 @@ if (args.Contains("--ssb-narrowband-settings-only"))
         using var encoder = (IDisposable)Activator.CreateInstance(encoderType, new object[] { model })!;
         var worker = encoderType.GetField("_ssbDetector", PrivateInstance)!.GetValue(encoder)!;
         var recorder = encoderType.GetField("_ssbRecorder", PrivateInstance)!.GetValue(encoder)!;
+        var harmonicExpander = view.FindControl<Expander>("SsbHceExpander")!;
+        var filterExpander = view.FindControl<Expander>("SsbHceFiltersExpander")!;
+        var harmonic = view.FindControl<CheckBox>("SsbHceEnabledCheckBox")!;
+        var correction = view.FindControl<CheckBox>("SsbHceCorrectionCheckBox")!;
+        var speechFilter = view.FindControl<CheckBox>("SsbHceFilterSpeechCheckBox")!;
+        var speechThreshold = view.FindControl<Slider>("SsbHceSpeechThresholdSlider")!;
+        Assert(!harmonicExpander.IsExpanded && harmonic.IsChecked == true && correction.IsChecked == true
+            && speechFilter.IsChecked == false && speechThreshold.Value == 60,
+            "HCE settings are not collapsed or do not have the documented defaults.");
+        harmonicExpander.IsExpanded = filterExpander.IsExpanded = true;
+        harmonic.IsChecked = false;
+        Dispatcher.UIThread.RunJobs();
+        Assert(!model.SsbHceEnabled && !correction.IsEffectivelyEnabled && !speechFilter.IsEffectivelyEnabled
+            && !speechThreshold.IsEffectivelyEnabled, "HCE dependent controls were not disabled.");
+        harmonic.IsChecked = true;
+        correction.IsChecked = false;
+        speechFilter.IsChecked = true;
+        speechThreshold.Value = 75;
+        Dispatcher.UIThread.RunJobs();
+        var harmonicSettings = worker.GetType().GetField("_harmonicSettings", PrivateInstance)!.GetValue(worker)!;
+        var spectrumSettings = storeType.GetMethod("Load")!.Invoke(store, null)!;
+        var persistedHarmonic = spectrumSettings.GetType().GetProperty("SsbHarmonic")!.GetValue(spectrumSettings)!;
+        Assert(model.SsbHceFilterSpeech && !model.SsbHceCorrectCarrier && speechThreshold.IsEffectivelyEnabled
+            && model.SsbHceMinimumSpeechConfidence == 75 && Equals(harmonicSettings, persistedHarmonic),
+            "HCE controls did not remain independent or apply/persist their settings.");
+        model.SdrSsbDetectionSensitivity = 65;
+        view.FindControl<Button>("SsbHceDefaultsButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Dispatcher.UIThread.RunJobs();
+        Assert(model.SsbHceCorrectCarrier && !model.SsbHceFilterSpeech && model.SsbHceMinimumSpeechConfidence == 60
+            && model.SdrSsbDetectionSensitivity == 65, "Resetting HCE changed unrelated settings or missed its defaults.");
         var generalExpander = view.FindControl<Expander>("SsbGeneralSettingsExpander")!;
         var startupDelayInput = view.FindControl<NumericUpDown>("SdrSsbDetectionStartupDelayInput")!;
         var resultsDelaySeconds = worker.GetType().GetField("_resultsDelaySeconds", PrivateInstance)!;

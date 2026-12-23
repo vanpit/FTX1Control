@@ -136,6 +136,7 @@ internal sealed record SsbDiagnosticSnapshot(
     public double? ViewportCenterHz { get; init; }
     public double? ViewportWidthHz { get; init; }
     public bool PresentationFrozen { get; init; }
+    public IReadOnlyList<HarmonicAnalysisResult>? HarmonicResults { get; init; }
     public IReadOnlyList<SsbDiagnosticPoint> ScoreCurve { get; init; } = Array.Empty<SsbDiagnosticPoint>();
     public IReadOnlyList<SsbTrackDiagnostic> TrackingEvents { get; init; } = Array.Empty<SsbTrackDiagnostic>();
     public SsbTemporalOptions? TemporalOptions { get; init; }

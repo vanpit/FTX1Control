@@ -9,6 +9,23 @@ using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Services;
 
+if (args.Length > 1 && args[0] == "--hce-wav")
+{
+    HarmonicAnalysisChecks.ReplaySpeech(args[1..]);
+    return 0;
+}
+
+if (args.Length == 1 && args[0] is "--hce-only" or "--hce-benchmark" or "--hce-soak")
+{
+    if (args[0] == "--hce-only")
+        HarmonicAnalysisChecks.Run();
+    else if (args[0] == "--hce-soak")
+        HarmonicAnalysisChecks.Soak();
+    else
+        HarmonicAnalysisChecks.Benchmark();
+    return 0;
+}
+
 if (args.Length == 1 && args[0] == "--mask-matching-only")
 {
     MaskMatchingChecks.Run();
@@ -3202,6 +3219,7 @@ var tests = new (string Name, Action Run)[]
     ("threshold regulation and diagnostics", ThresholdRegulation),
     ("classification option independence", ClassificationOptionIndependence),
     ("worker nonblocking concurrency", WorkerConcurrencyChecks.Run),
+    ("harmonic carrier analysis", HarmonicAnalysisChecks.Run),
     ("worker mask concurrency", WorkerMaskConcurrencyChecks.Run),
     ("worker startup result delay", WorkerConcurrencyChecks.StartupResultsDelay),
     ("worker live SSB range filtering", WorkerConcurrencyChecks.RangeFilterConfiguration),

@@ -16,6 +16,7 @@ internal readonly record struct FtxSpectrumFrame(
     bool FrequencyTrusted)
 {
     internal SdrFrameTiming? DiagnosticTiming { get; init; }
+    internal bool HasSdrConnectIqFft { get; init; }
     internal double BinSpacingHz => SampleRateHz / (double)FftSize;
     internal double FirstBinCenterHz => (double)CenterFrequencyHz - (SpectrumData.Length / 2) * BinSpacingHz;
     internal double LowerEdgeHz => FirstBinCenterHz - BinSpacingHz / 2;

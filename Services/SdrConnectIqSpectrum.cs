@@ -27,6 +27,12 @@ internal sealed class SdrConnectIqSpectrum
     private long _skippedWindows;
     private double _lastCalculationMilliseconds;
     private double _lastInputLagMilliseconds;
+    private long _lastValidWindowEnd;
+    private bool _powerValid;
+    private int _iqVersion;
+    private int _powerVersion;
+
+    internal readonly record struct AnalysisInput(float[]? Samples, double[]? Power, int Index, int Version);
     internal long SkippedWindows => Interlocked.Read(ref _skippedWindows);
     internal double LastCalculationMilliseconds => Volatile.Read(ref _lastCalculationMilliseconds);
     internal double LastInputLagMilliseconds => Volatile.Read(ref _lastInputLagMilliseconds);
@@ -57,6 +63,10 @@ internal sealed class SdrConnectIqSpectrum
         _totalSamples = 0;
         _nextWindowEnd = 0;
         _reference = null;
+        _lastValidWindowEnd = 0;
+        _powerValid = false;
+        Interlocked.Add(ref _iqVersion, 2);
+        Interlocked.Add(ref _powerVersion, 2);
     }
 
     internal void SetReference(byte[] spectrum) => _reference = spectrum;
@@ -76,8 +86,11 @@ internal sealed class SdrConnectIqSpectrum
             _sampleCount = _writePosition = 0;
             _totalSamples = 0;
             _nextWindowEnd = 0;
+            _lastValidWindowEnd = 0;
+            _powerValid = false;
         }
         var capacitySamples = _samples.Length / 2;
+        Interlocked.Increment(ref _iqVersion);
         for (var i = 0; i < iq.Length; i += 4)
         {
             _samples[2 * _writePosition] = BinaryPrimitives.ReadInt16LittleEndian(iq.Slice(i, 2)) / 32768f;
@@ -87,6 +100,7 @@ internal sealed class SdrConnectIqSpectrum
         }
         _sampleCount = (int)Math.Min(capacitySamples, (long)_sampleCount + iq.Length / 4);
         _totalSamples += iq.Length / 4;
+        Interlocked.Increment(ref _iqVersion);
         return true;
     }
 
@@ -120,15 +134,60 @@ internal sealed class SdrConnectIqSpectrum
             return false;
         if (!Calculate(windowEnd, reference, out spectrum))
             return false;
+        _lastValidWindowEnd = windowEnd;
+        _powerValid = true;
         Volatile.Write(ref _lastInputLagMilliseconds, (_totalSamples - windowEnd) * 1000d / sampleRate);
         // Windows may overlap, but each advances over new input samples.
         _nextWindowEnd += sampleRate / (double)FramesPerSecond;
         return true;
     }
 
+    // Capture only indices and references under the source lock. Copying is done
+    // outside that lock; races with producer writes invalidate the copy.
+    internal bool TryGetAnalysisInput(int powerLength, int iqLength, out AnalysisInput input)
+    {
+        input = default;
+        if (_lastValidWindowEnd == 0)
+            return false;
+        if (powerLength != 0)
+        {
+            if (!_powerValid || powerLength != _power.Length)
+                return false;
+            input = new(null, _power, 0, _powerVersion);
+            return true;
+        }
+
+        var first = _lastValidWindowEnd - iqLength / 2;
+        if (first < _totalSamples - _sampleCount || iqLength <= 0 || (iqLength & 1) != 0)
+            return false;
+        input = new(_samples, null, (int)(2 * (first % (_samples.Length / 2))), _iqVersion);
+        return true;
+    }
+
+    internal bool TryCopyAnalysisInput(in AnalysisInput input, Span<double> power, Span<float> iq)
+    {
+        if (input.Power is { } sourcePower)
+        {
+            if (Volatile.Read(ref _powerVersion) != input.Version)
+                return false;
+            sourcePower.AsSpan().CopyTo(power);
+            Thread.MemoryBarrier();
+            return Volatile.Read(ref _powerVersion) == input.Version;
+        }
+
+        if (input.Samples is not { } samples || Volatile.Read(ref _iqVersion) != input.Version)
+            return false;
+        var tail = Math.Min(iq.Length, samples.Length - input.Index);
+        samples.AsSpan(input.Index, tail).CopyTo(iq);
+        samples.AsSpan(0, iq.Length - tail).CopyTo(iq[tail..]);
+        Thread.MemoryBarrier();
+        return Volatile.Read(ref _iqVersion) == input.Version;
+    }
+
     private bool Calculate(long windowEnd, byte[] reference, out byte[]? spectrum)
     {
         spectrum = null;
+        _powerValid = false;
         var started = Stopwatch.GetTimestamp();
         var capacitySamples = _samples.Length / 2;
         var first = windowEnd - FftSize;
@@ -140,6 +199,7 @@ internal sealed class SdrConnectIqSpectrum
         }
         ComplexFft.Transform(_fft);
         var normalization = _windowSum * _windowSum;
+        Interlocked.Increment(ref _powerVersion);
         for (var i = 0; i < FftSize; i++)
         {
             var index = (i + FftSize / 2) % FftSize;
@@ -147,6 +207,7 @@ internal sealed class SdrConnectIqSpectrum
             var imaginary = _fft[2 * index + 1];
             _power[i] = ((double)real * real + (double)imaginary * imaginary) / normalization;
         }
+        Interlocked.Increment(ref _powerVersion);
 
         // Anchor IQ power to the API's displayed spectrum without assuming an absolute IQ gain.
         if (_offsets.Length != reference.Length)

@@ -74,7 +74,7 @@ internal sealed class EncoderOsdService : IDisposable
     private SdrConnectWaterfallScheduler? _waterfallScheduler;
     private int _waterfallSource;
     private int _waterfallVisibleConsumers;
-    private readonly SsbDetectionWorker _ssbDetector = new();
+    private readonly SsbDetectionWorker _ssbDetector;
     private readonly SsbFrameIdentityTracker _ssbFrameIdentityTracker = new();
     private readonly SsbSpectrumRecorder _ssbRecorder = new();
     private readonly SsbAcquisitionService _ssbAcquisition = new();
@@ -152,6 +152,7 @@ internal sealed class EncoderOsdService : IDisposable
     {
         Dispatcher.UIThread.VerifyAccess();
         _model = model;
+        _ssbDetector = new SsbDetectionWorker { HarmonicSpectrumReader = _sdrConnect.TryReadHarmonicSpectrum };
         _flushSpectrumAction = FlushPendingSpectrum;
         OsdPresentationFreeze.Changed += OnSpectrumFreezeChanged;
         _sdrLifecycle = model.SdrSuspendOnCatDisconnect && !model.IsConnected
@@ -1153,6 +1154,11 @@ internal sealed class EncoderOsdService : IDisposable
             UpdateSsbDetectionConfiguration();
             EnqueueRfPresentation();
         }
+        if (e.PropertyName == nameof(MainViewModel.SsbHarmonicSettings))
+        {
+            _ssbDetector.ConfigureHarmonics(_model.SsbHarmonicSettings);
+            EnqueueRfPresentation();
+        }
         if (e.PropertyName is nameof(MainViewModel.SsbDetectionListEnabled)
             or nameof(MainViewModel.SdrSsbDetectionShadowsEnabled)
             or nameof(MainViewModel.SsbDetectionOsdSortOrderIndex)
@@ -1753,6 +1759,7 @@ internal sealed class EncoderOsdService : IDisposable
             _model.SdrDataTimeoutMilliseconds, _model.SsbDetectionStartupDelaySeconds);
         _ssbDetector.ConfigureDetector(CreateSsbDetectorOptions(),
             _model.SdrSsbDiagnosticsEnabled);
+        _ssbDetector.ConfigureHarmonics(_model.SsbHarmonicSettings);
         _window?.SetSsbDiagnosticsEnabled(_model.SdrSsbDetectionEnabled && _model.SdrSsbDiagnosticsEnabled);
         _window?.SetSsbDiagnosticLayers(_model.SdrSsbLayers.Layers);
     }
@@ -2028,7 +2035,7 @@ internal sealed class EncoderOsdService : IDisposable
             || frame.StreamId != _lastSdrConnectDetectorStream || _nextSdrConnectDetectorFrame == 0
             || now >= _nextSdrConnectDetectorFrame)
         {
-            _ssbDetector.SubmitIdentified(frame, identity);
+            _ssbDetector.SubmitIdentified(frame, identity, DateTime.UtcNow, fromSdrConnect: _sdr.Levels.IsSdrConnect);
             if (_sdr.Levels.IsSdrConnect)
             {
                 var interval = Stopwatch.Frequency / 25d;

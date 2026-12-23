@@ -22,6 +22,7 @@ CheckImpulse();
 CheckTone();
 CheckWhiteNoise();
 CheckSdrConnect();
+CheckSdrConnectAnalysisBuffer();
 CheckAudio();
 Console.WriteLine("All FFT checks passed.");
 
@@ -145,6 +146,62 @@ static void CheckSdrConnect()
     Require(peakBin == size / 2 + bin,
         $"SDRconnect IQ spectrum peak was {peakBin}, expected {size / 2 + bin}.");
     Console.WriteLine($"SDRconnect IQ: peak bin {size / 2 + bin}");
+}
+
+static void CheckSdrConnectAnalysisBuffer()
+{
+    const uint rate = 250_000;
+    const int size = 8192;
+    const double bin = -311.37;
+    const double amplitude = 0.26;
+    var service = new SdrConnectIqSpectrum(size);
+    service.SetReference(Enumerable.Repeat((byte)100, 512).ToArray());
+    var bytes = new byte[4 * 39_000];
+    for (var batch = 0; batch < 6; batch++)
+    {
+        for (var i = 0; i < bytes.Length / 4; i++)
+        {
+            var (sin, cos) = Math.SinCos(2 * Math.PI * bin * (i + batch * bytes.Length / 4) / size);
+            BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(4 * i, 2), (short)(32768 * amplitude * cos));
+            BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(4 * i + 2, 2), (short)(32768 * amplitude * sin));
+        }
+        Require(service.AppendIq(bytes, rate), "IQ ring rejected a complete batch.");
+    }
+
+    Require(service.TryGenerate(rate, out _, out var windowEnd), "No SDRconnect window after an IQ ring wrap.");
+    var power = new double[size];
+    Require(service.TryGetAnalysisInput(size, 0, out var spectrum)
+        && service.TryCopyAnalysisInput(spectrum, power, default), "Unable to copy the raw FFT power.");
+    var peak = Array.IndexOf(power, power.Max());
+    Require(peak == size / 2 - 311, "Unscaled IQ power did not preserve the negative-frequency peak.");
+    // Independent Hann response at the known fractional-bin error.
+    double real = 0, gain = 0;
+    for (var i = 0; i < size; i++)
+    {
+        var w = 0.5 - 0.5 * Math.Cos(2 * Math.PI * i / (size - 1));
+        real += w * Math.Cos(2 * Math.PI * (bin + 311) * (i - (size - 1) / 2d) / size);
+        gain += w;
+    }
+    Require(Math.Abs(Math.Sqrt(power[peak]) - amplitude * real / gain) < 0.0002,
+        "Uncompressed power is not correctly normalized to input amplitude.");
+
+    var iq = new float[size * 7];
+    Require(service.TryGetAnalysisInput(0, iq.Length, out var historical)
+        && service.TryCopyAnalysisInput(historical, default, iq), "Unable to copy the IQ window around ring wrap.");
+    var first = windowEnd - iq.Length / 2;
+    for (var i = 0; i < iq.Length / 2; i++)
+    {
+        var (sin, cos) = Math.SinCos(2 * Math.PI * bin * (first + i) / size);
+        Require(Math.Abs(iq[2 * i] - amplitude * cos) < 1 / 32768d
+            && Math.Abs(iq[2 * i + 1] - amplitude * sin) < 1 / 32768d,
+            "A wrapped IQ snapshot did not use the reported window end.");
+    }
+    Require(service.AppendIq(bytes, rate) && !service.TryCopyAnalysisInput(historical, default, iq),
+        "An invalidated IQ buffer was exposed after a producer update.");
+    service.Reset();
+    Require(!service.TryCopyAnalysisInput(spectrum, power, default)
+        && !service.TryGetAnalysisInput(size, 0, out _), "Old FFT data survived reset.");
+    Console.WriteLine("SDRconnect HCE input: raw Hann power, IQ wrap, source timing and buffer invalidation verified.");
 }
 
 static void CheckAudio()

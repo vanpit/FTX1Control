@@ -235,6 +235,7 @@ internal sealed record SsbDiagnosticProfile(
     IReadOnlyList<SsbTrackDiagnostic>? Tracking = null)
 {
     public SsbDiagnosticSnapshot? Snapshot { get; init; }
+    public IReadOnlyList<HarmonicAnalysisResult>? HarmonicResults { get; init; }
     public IReadOnlyList<SsbCandidateDiagnostics> Candidates { get; init; } =
         Array.Empty<SsbCandidateDiagnostics>();
     public IReadOnlyList<SsbCandidateDiagnostics> TemporalCandidates { get; init; } =

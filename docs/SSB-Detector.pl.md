@@ -7,6 +7,10 @@ opcjonalną kontekstową detekcję emisji przylegających, selekcję/NMS kandyda
 stabilizację nośnych oraz opcjonalną analizę czasowo-częstotliwościową.
 Klasyfikacja nie zmienia wzmocnienia RF odbiornika.
 
+[Analiza harmoniczna HCE](./SSB-Harmonic-Carrier.pl.md) działa po klasyfikacji
+i stabilizacji. Udostępnia osobną ocenę mowy i opcjonalnie uściśla częstotliwość
+nośnej przed zaokrągleniem do rastra.
+
 ## Parametry klasyfikacji
 
 - **Czułość** łagodzi kryteria krawędzi, SNR, asymetrii, przecieku i dopasowania.

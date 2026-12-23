@@ -73,6 +73,8 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
     private int _binCount;
     private long _lastStatusTimestamp;
     private long _lastFineSpectrumTimestamp;
+    private long _iqWindowClockOrigin;
+    private long _iqWindowEnd;
     private long _iqRateWindowTimestamp;
     private long _iqWindowSamples;
     private int _iqWindowPackets;
@@ -260,6 +262,8 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
                 return;
             _iqSpectrum = new SdrConnectIqSpectrum(_settings.FftSize, _settings.FftFramesPerSecond);
             _lastFineSpectrumTimestamp = 0;
+            _iqWindowClockOrigin = 0;
+            _iqWindowEnd = 0;
             _usingFineSpectrum = false;
             Interlocked.Exchange(ref _lastFrameTimestamp, 0);
             Interlocked.Exchange(ref _frameCount, 0);
@@ -766,6 +770,8 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         {
             _iqSpectrum.Reset();
             _lastFineSpectrumTimestamp = 0;
+            _iqWindowClockOrigin = 0;
+            _iqWindowEnd = 0;
             _usingFineSpectrum = false;
         }
     }
@@ -837,7 +843,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
             if (!_started || center <= 0 || sampleRate == 0
                 || (_requestedCenterHz != 0 && _requestedCenterHz != center)
                 || (_requestedSampleRateHz != 0 && _requestedSampleRateHz != sampleRate)
-                || !_iqSpectrum.TryGenerate(sampleRate, out var fine, out _) || fine is null)
+                || !_iqSpectrum.TryGenerate(sampleRate, out var fine, out var windowEnd) || fine is null)
                 return;
             if (!_usingFineSpectrum)
             {
@@ -849,6 +855,13 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
             Volatile.Write(ref _iqToFftMilliseconds, _iqSpectrum.LastInputLagMilliseconds
                 + (inputTime == 0 ? 0 : Stopwatch.GetElapsedTime(inputTime, now).TotalMilliseconds));
             Interlocked.Exchange(ref _lastFineSpectrumTimestamp, now);
+            if (_iqWindowEnd == 0)
+            {
+                _iqWindowClockOrigin = Stopwatch.GetElapsedTime(0, now).Ticks
+                    - TimeSpan.FromMilliseconds(_iqSpectrum.LastInputLagMilliseconds).Ticks
+                    - (long)(windowEnd * (double)TimeSpan.TicksPerSecond / sampleRate);
+            }
+            _iqWindowEnd = windowEnd;
             if (_fftRateWindowTimestamp == 0)
             {
                 _fftRateWindowTimestamp = now;
@@ -866,6 +879,31 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         }
     }
 
+    internal bool TryReadHarmonicSpectrum(FtxSpectrumFrame frame, Span<double> power, Span<float> iq,
+        out long capturedTimestamp)
+    {
+        capturedTimestamp = 0;
+        SdrConnectIqSpectrum fft;
+        SdrConnectIqSpectrum.AnalysisInput input;
+        if (!Monitor.TryEnter(_iqGate))
+            return false;
+        try
+        {
+            fft = _iqSpectrum;
+            if (!_usingFineSpectrum || _iqWindowEnd == 0 || frame.StreamId != _streamId
+                || frame.SampleRateHz != _sampleRateHz || frame.FftSize != _iqSpectrum.FftSize
+                || frame.CenterFrequencyHz != (ulong)Interlocked.Read(ref _centerFrequencyHz)
+                || (_requestedCenterHz != 0 && (ulong)_requestedCenterHz != frame.CenterFrequencyHz)
+                || (_requestedSampleRateHz != 0 && _requestedSampleRateHz != frame.SampleRateHz)
+                || !fft.TryGetAnalysisInput(power.Length, iq.Length, out input))
+                return false;
+            capturedTimestamp = _iqWindowClockOrigin
+                + (long)(_iqWindowEnd * (double)TimeSpan.TicksPerSecond / _sampleRateHz);
+        }
+        finally { Monitor.Exit(_iqGate); }
+        return fft.TryCopyAnalysisInput(input, power, iq);
+    }
+
     private void PublishSpectrum(byte[] spectrum, ulong center, uint sampleRate)
     {
         var bins = spectrum.Length;
@@ -879,7 +917,7 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
             sampleRate,
             (ushort)bins,
             spectrum,
-            true);
+            true) { HasSdrConnectIqFft = _usingFineSpectrum };
         var now = Stopwatch.GetTimestamp();
         if (_rateWindowTimestamp == 0)
         {

@@ -554,7 +554,7 @@ static void TestSdrConnectSpectrumDecoding()
     decode.Invoke(source, new object[] { new byte[] { 3, 0, 0, 128, 255 } });
     Assert(received is { } frame && frame.FftSize == 3 && frame.SpectrumData.Length == 3
         && frame.SpectrumData[0] == 80 && frame.SpectrumData[1] == 160 && frame.SpectrumData[2] == 239
-        && frame.CenterFrequencyHz == 7_100_000 && frame.SampleRateHz == 250_000,
+        && frame.CenterFrequencyHz == 7_100_000 && frame.SampleRateHz == 250_000 && !frame.HasSdrConnectIqFft,
         "SDRconnect unsigned FFT decoding, scaling or metadata was incorrect.");
     var coarse = new byte[514];
     coarse[0] = 3;
@@ -564,18 +564,28 @@ static void TestSdrConnectSpectrumDecoding()
     decode.Invoke(source, new object[] { iq });
     var publish = type.GetMethod("PublishIqIfReady", flags)!;
     publish.Invoke(source, null);
-    Assert(received is { FftSize: SdrConnectIqSpectrum.DefaultFftSize }, "IQ did not replace the coarse spectrum.");
-    var fineStream = received!.Value.StreamId;
+    Assert(received is { FftSize: SdrConnectIqSpectrum.DefaultFftSize, HasSdrConnectIqFft: true },
+        "IQ did not replace the coarse spectrum or identify its FFT.");
+    var fine = received!.Value;
+    var fineStream = fine.StreamId;
+    var rawPower = new double[fine.FftSize];
+    Assert(source.TryReadHarmonicSpectrum(fine, rawPower, default, out var time) && time > 0
+        && !source.TryReadHarmonicSpectrum(fine with { SampleRateHz = 500_000 }, rawPower, default, out _)
+        && !source.TryReadHarmonicSpectrum(fine with { CenterFrequencyHz = 7_200_000 }, rawPower, default, out _),
+        "HCE accepted analysis data with stale or mismatched RF metadata.");
     type.GetField("_lastFineSpectrumTimestamp", flags)!.SetValue(source,
         Stopwatch.GetTimestamp() - Stopwatch.Frequency * 2);
     decode.Invoke(source, new object[] { coarse });
-    Assert(received is { FftSize: 512 } fallback && fallback.StreamId != fineStream,
+    Assert(received is { FftSize: 512, HasSdrConnectIqFft: false } fallback && fallback.StreamId != fineStream
+        && !source.TryReadHarmonicSpectrum(fine, rawPower, default, out _),
         "Loss of IQ did not switch to a new coarse stream.");
     var fallbackStream = received!.Value.StreamId;
     decode.Invoke(source, new object[] { iq });
     publish.Invoke(source, null);
     Assert(received is { FftSize: SdrConnectIqSpectrum.DefaultFftSize } resumed
         && resumed.StreamId != fallbackStream, "IQ did not resume on a new stream.");
+    Assert(source.TryReadHarmonicSpectrum(received!.Value, rawPower, default, out var resumedTime)
+        && resumedTime > time, "Restarted IQ did not establish a new sample clock.");
     var iqPackets = 0;
     source.IqSamplesReceived += (_, _, _, _, _) => iqPackets++;
     source.SetSpectrumProcessingEnabled(false);

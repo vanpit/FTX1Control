@@ -56,6 +56,12 @@ public partial class SdrSettingsView : UserControl
             model.ResetSsbExperimentalSensitivitySettings();
     }
 
+    private void OnRestoreSsbHarmonicDefaults(object? sender, RoutedEventArgs e)
+    {
+        if (DataContext is MainViewModel model)
+            model.ResetSsbHarmonicSettings();
+    }
+
     private void OnRestoreSsbTemporalDefaults(object? sender, RoutedEventArgs e)
     {
         if (DataContext is MainViewModel model)

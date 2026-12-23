@@ -16,8 +16,12 @@
     <Compile Include="..\..\Services\FtxSpectrumProtocol.cs" Link="FtxSpectrumProtocol.cs" />
     <Compile Include="..\..\Services\SdrWaterfallLevels.cs" Link="SdrWaterfallLevels.cs" />
     <Compile Include="..\..\Services\SdrTimingDiagnostics.cs" Link="SdrTimingDiagnostics.cs" />
+    <Compile Include="..\..\Services\OsdPerformanceDiagnostics.cs" Link="OsdPerformanceDiagnostics.cs" />
     <Compile Include="..\..\Services\SsbSignalDetector.cs" Link="SsbSignalDetector.cs" />
+    <Compile Include="..\..\Services\HarmonicAnalysisSettings.cs" Link="HarmonicAnalysisSettings.cs" />
     <Compile Include="..\..\Services\SsbDetectionCombiner.cs" Link="SsbDetectionCombiner.cs" />
+    <Compile Include="..\..\Services\SsbConfidenceEstimator.cs" Link="SsbConfidenceEstimator.cs" />
+    <Compile Include="..\..\Services\IaruRegion1BandPlan.cs" Link="IaruRegion1BandPlan.cs" />
     <Compile Include="..\..\Services\SsbDiagnostics.cs" Link="SsbDiagnostics.cs" />
     <Compile Include="..\..\Services\SsbTemporalAnalyzer.cs" Link="SsbTemporalAnalyzer.cs" />
     <Compile Include="..\..\Services\SsbSpectrumRecorder.cs" Link="SsbSpectrumRecorder.cs" />

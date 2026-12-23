@@ -113,7 +113,7 @@ Write-Host "Git branch: $branch"
 $total = [Diagnostics.Stopwatch]::StartNew()
 $projects = @(
     'CatSerialConnectionChecks', 'ConnectionTimeoutChecks', 'LocalApiChecks',
-    'SsbSignalDetectorChecks', 'WindowsStartupChecks', 'UdpReceiverRetryChecks',
+    'SsbSignalDetectorChecks', 'ComplexFftChecks', 'WindowsStartupChecks', 'UdpReceiverRetryChecks',
     'LocalApiViewModelChecks', 'Log4OmViewModelChecks', 'OmniRigChecks'
 )
 $built = @{}

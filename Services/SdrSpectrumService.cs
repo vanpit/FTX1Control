@@ -80,6 +80,7 @@ internal sealed record SdrSpectrumSettings(
     public double SsbMinimumMatchScore { get; init; } = 0.18;
     public bool SsbLimitToIaruRegion1SsbRanges { get; init; }
     public SsbTemporalOptions SsbTemporal { get; init; } = new();
+    public HarmonicAnalysisSettings SsbHarmonic { get; init; } = new();
 }
 
 internal sealed class SdrSpectrumSettingsStore
@@ -102,6 +103,7 @@ internal sealed class SdrSpectrumSettingsStore
                 return new SdrSpectrumSettings();
             if (!double.IsFinite(settings.SsbCarrierOffsetHz) || settings.SsbCarrierOffsetHz is < -1000 or > 1000)
                 settings = settings with { SsbCarrierOffsetHz = 0 };
+            settings = settings with { SsbHarmonic = (settings.SsbHarmonic ?? new()).Normalize() };
             return IsValid(settings) ? settings : new SdrSpectrumSettings();
         }
         catch (Exception exception) when (exception is System.IO.IOException
@@ -126,6 +128,7 @@ internal sealed class SdrSpectrumSettingsStore
 
     public static bool IsValid(SdrSpectrumSettings settings) =>
         settings.SuspensionDelaySeconds is >= 0 and <= 300
+        && settings.SsbHarmonic is not null && settings.SsbHarmonic == settings.SsbHarmonic.Normalize()
         && settings.SdrConnect is not null
         && settings.SdrConnect.Rx2AudioDeviceId is not null
         && settings.SdrConnect.HfAntenna is not null

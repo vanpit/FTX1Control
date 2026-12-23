@@ -418,6 +418,22 @@
                             </StackPanel>
                         </Expander>
 
+                        <Expander x:Name="SsbHceFiltersExpander">
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbHceFilters}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="6" IsEnabled="{Binding SsbHceEnabled}">
+                                <CheckBox x:Name="SsbHceFilterSpeechCheckBox" Content="{DynamicResource SsbHceFilterSpeech}" IsChecked="{Binding SsbHceFilterSpeech, Mode=TwoWay}" />
+                                <StackPanel Spacing="4" IsEnabled="{Binding SsbHceFilterSpeech}">
+                                    <Grid ColumnDefinitions="*,60" ColumnSpacing="8">
+                                        <TextBlock Text="{DynamicResource SsbHceMinimumSpeechConfidence}" TextWrapping="Wrap" />
+                                        <TextBlock Grid.Column="1" Text="{Binding SsbHceMinimumSpeechConfidence, StringFormat='{}{0:0}%'}" TextAlignment="Right" />
+                                    </Grid>
+                                    <Slider x:Name="SsbHceSpeechThresholdSlider" Minimum="0" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True"
+                                            SmallChange="5" LargeChange="5" Value="{Binding SsbHceMinimumSpeechConfidence, Mode=TwoWay}" />
+                                    <TextBlock Text="{DynamicResource SsbHceFilterHint}" Classes="settings-hint" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Expander>
+
                         <Expander>
                             <Expander.Header><TextBlock Text="{DynamicResource SsbExperimentalSensitivitySection}" FontWeight="SemiBold" /></Expander.Header>
                             <StackPanel Spacing="6">
@@ -524,6 +540,91 @@
                                 <TextBlock Text="{DynamicResource SsbTemporalHint}" TextWrapping="Wrap" Classes="settings-hint" />
                                 <TextBlock Text="{Binding SdrSsbTemporalStatisticsText}" TextWrapping="Wrap" Classes="settings-hint" />
                                 <Button Content="{DynamicResource SsbTemporalRestoreDefaults}" Click="OnRestoreSsbTemporalDefaults" />
+                            </StackPanel>
+                        </Expander>
+
+                        <Expander x:Name="SsbHceExpander">
+                            <Expander.Header><TextBlock Text="{DynamicResource SsbHceSection}" FontWeight="SemiBold" /></Expander.Header>
+                            <StackPanel Spacing="6">
+                                <CheckBox x:Name="SsbHceEnabledCheckBox" Content="{DynamicResource SsbHceEnabled}" IsChecked="{Binding SsbHceEnabled, Mode=TwoWay}" />
+                                <StackPanel Spacing="6" IsEnabled="{Binding SsbHceEnabled}">
+                                    <CheckBox x:Name="SsbHceCorrectionCheckBox" Content="{DynamicResource SsbHceCorrectCarrier}" IsChecked="{Binding SsbHceCorrectCarrier, Mode=TwoWay}" />
+                                    <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                        <TextBlock Text="{DynamicResource SsbHceSearchRadiusHz}" TextWrapping="Wrap" />
+                                        <NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="100" Maximum="1000" Increment="50" FormatString="0"
+                                                       Value="{Binding SsbHceSearchRadiusHz, Mode=TwoWay}" />
+                                    </Grid>
+                                    <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                        <TextBlock Text="{DynamicResource SsbHceMinimumPitchHz}" TextWrapping="Wrap" />
+                                        <NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="50" Maximum="120" Increment="5" FormatString="0"
+                                                       Value="{Binding SsbHceMinimumPitchHz, Mode=TwoWay}" />
+                                    </Grid>
+                                    <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                        <TextBlock Text="{DynamicResource SsbHceMaximumPitchHz}" TextWrapping="Wrap" />
+                                        <NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="250" Maximum="600" Increment="10" FormatString="0"
+                                                       Value="{Binding SsbHceMaximumPitchHz, Mode=TwoWay}" />
+                                    </Grid>
+                                    <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                        <TextBlock Text="{DynamicResource SsbHceMinimumHarmonics}" TextWrapping="Wrap" />
+                                        <NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="3" Maximum="12" Increment="1" FormatString="0"
+                                                       Value="{Binding SsbHceMinimumHarmonics, Mode=TwoWay}" />
+                                    </Grid>
+                                    <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                        <TextBlock Text="{DynamicResource SsbHceWindowSeconds}" TextWrapping="Wrap" />
+                                        <NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="{Binding SsbHceMinimumWindowSeconds}" Maximum="8" Increment="0.5" FormatString="0.0"
+                                                       Value="{Binding SsbHceWindowSeconds, Mode=TwoWay}" />
+                                    </Grid>
+                                    <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                        <TextBlock Text="{DynamicResource SsbHceMinimumCarrierConfidence}" TextWrapping="Wrap" />
+                                        <NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="40" Maximum="95" Increment="5" FormatString="0"
+                                                       Value="{Binding SsbHceMinimumCarrierConfidence, Mode=TwoWay}" />
+                                    </Grid>
+                                    <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                        <TextBlock Text="{DynamicResource SsbHceHoldSeconds}" TextWrapping="Wrap" />
+                                        <NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="1" Maximum="10" Increment="1" FormatString="0"
+                                                       Value="{Binding SsbHceHoldSeconds, Mode=TwoWay}" />
+                                    </Grid>
+                                    <Expander Header="{DynamicResource SsbHceAdvanced}">
+                                        <StackPanel Spacing="6">
+                                            <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                                <TextBlock Text="{DynamicResource SsbHceSpeechLowHz}" TextWrapping="Wrap" />
+                                                <NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="100" Maximum="600" Increment="50" FormatString="0"
+                                                               Value="{Binding SsbHceSpeechLowHz, Mode=TwoWay}" />
+                                            </Grid>
+                                            <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                                <TextBlock Text="{DynamicResource SsbHceSpeechHighHz}" TextWrapping="Wrap" />
+                                                <NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="2000" Maximum="3500" Increment="100" FormatString="0"
+                                                               Value="{Binding SsbHceSpeechHighHz, Mode=TwoWay}" />
+                                            </Grid>
+                                            <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                                <TextBlock Text="{DynamicResource SsbHceMinimumPeakSnrDb}" TextWrapping="Wrap" />
+                                                <NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="3" Maximum="20" Increment="1" FormatString="0"
+                                                               Value="{Binding SsbHceMinimumPeakSnrDb, Mode=TwoWay}" />
+                                            </Grid>
+                                            <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                                <TextBlock Text="{DynamicResource SsbHceFitToleranceHz}" TextWrapping="Wrap" />
+                                                <NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="5" Maximum="40" Increment="1" FormatString="0"
+                                                               Value="{Binding SsbHceFitToleranceHz, Mode=TwoWay}" />
+                                            </Grid>
+                                            <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                                <TextBlock Text="{DynamicResource SsbHceMinimumObservationMilliseconds}" TextWrapping="Wrap" />
+                                                <NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="500" Maximum="{Binding SsbHceMaximumObservationMilliseconds}" Increment="100" FormatString="0"
+                                                               Value="{Binding SsbHceMinimumObservationMilliseconds, Mode=TwoWay}" />
+                                            </Grid>
+                                            <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                                <TextBlock Text="{DynamicResource SsbHceMinimumPitchSpreadHz}" TextWrapping="Wrap" />
+                                                <NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="5" Maximum="80" Increment="5" FormatString="0"
+                                                               Value="{Binding SsbHceMinimumPitchSpreadHz, Mode=TwoWay}" />
+                                            </Grid>
+                                            <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">
+                                                <TextBlock Text="{DynamicResource SsbHceAnalysesPerSecond}" TextWrapping="Wrap" />
+                                                <NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="2" Maximum="30" Increment="1" FormatString="0"
+                                                               Value="{Binding SsbHceAnalysesPerSecond, Mode=TwoWay}" />
+                                            </Grid>
+                                        </StackPanel>
+                                    </Expander>
+                                </StackPanel>
+                                <Button x:Name="SsbHceDefaultsButton" Content="{DynamicResource SsbHceDefaults}" Click="OnRestoreSsbHarmonicDefaults" />
                             </StackPanel>
                         </Expander>
 

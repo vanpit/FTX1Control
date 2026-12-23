@@ -60,6 +60,7 @@ internal sealed class SsbDiagnosticControl : Control
     private readonly string?[] _tooltipEvents = new string?[64];
     private int _eventIndex;
     private string? _tooltipText;
+    private HarmonicAnalysisResult? _hoveredHarmonic;
     private WriteableBitmap? _frozenWaterfall;
     private SsbDiagnosticProfile? _curveProfile;
     private SsbDiagnosticLayers? _curveLayers;
@@ -687,9 +688,26 @@ internal sealed class SsbDiagnosticControl : Control
             RecordTooltipEvent($"candidate: {closest?.EdgeHz:F1} {closest?.Mode}");
         if (_layers.Tooltip && closest is not null)
         {
-            if (!ReferenceEquals(previous, closest) || _tooltipText is null)
+            var profile = _presentation.Profile;
+            HarmonicAnalysisResult? nearest = null;
+            if (profile?.HarmonicResults is { } results)
             {
-                var text = FormatTooltip(closest, _presentation.Profile?.Snapshot?.Options);
+                var distance = 850d;
+                foreach (var result in results)
+                {
+                    var delta = Math.Abs(result.OriginalCarrierHz - closest.EdgeHz);
+                    if (result.Mode != closest.Mode || delta >= distance)
+                        continue;
+                    distance = delta;
+                    nearest = result;
+                }
+            }
+            if (!ReferenceEquals(previous, closest) || _tooltipText is null || _hoveredHarmonic != nearest)
+            {
+                var text = FormatTooltip(closest, profile?.Snapshot?.Options);
+                if (nearest is { } report)
+                    text += "\n\n" + report.Format();
+                _hoveredHarmonic = nearest;
                 if (_tooltipText != text) _tooltipText = text;
             }
             _tooltipWindow ??= new SsbDiagnosticTooltipWindow();
