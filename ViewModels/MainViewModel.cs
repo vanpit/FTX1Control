@@ -80,7 +80,7 @@ public partial class MainViewModel : ViewModelBase
 
     private enum EncoderAction
     {
-        Normal, Slow, Fine, Fast, SsbSeek, MainVolume, SubVolume, Disabled
+        Normal, Slow, Fine, Fast, SsbSeek, MainVolume, SubVolume, Disabled, BandSelect
     }
 
     private enum SwrAlarmLevel
@@ -170,6 +170,7 @@ public partial class MainViewModel : ViewModelBase
         EncoderAction.Slow => Localize("Strojenie wolne", "Slow tuning"),
         EncoderAction.Fine => Localize("Strojenie precyzyjne", "Fine tuning"),
         EncoderAction.Fast => Localize("Strojenie szybkie", "Fast tuning"),
+        EncoderAction.BandSelect => "BAND SELECT",
         EncoderAction.SsbSeek => "SSB SEEK",
         EncoderAction.MainVolume => Localize("Głośność MAIN", "MAIN volume"),
         EncoderAction.SubVolume => Localize("Głośność SUB", "SUB volume"),
@@ -955,6 +956,8 @@ public partial class MainViewModel : ViewModelBase
     public EncoderModifierAssignmentViewModel PinOsdShortcutAssignment { get; }
     public EncoderModifierAssignmentViewModel CancelFramesShortcutAssignment { get; }
     public EncoderModifierAssignmentViewModel SendCallsignShortcutAssignment { get; }
+    public EncoderModifierAssignmentViewModel HudPinShortcutAssignment { get; }
+    internal EncoderModifiers HudPinShortcut => _encoderTuningSettings.HudPinShortcut;
     public EncoderModifierAssignmentViewModel RemovePinnedFrequencyShortcutAssignment { get; }
     internal EncoderModifiers TuningOsdShortcutModifiers => _tuningOsdShortcutModifiers;
     internal EncoderModifiers PinOsdShortcut => _encoderTuningSettings.PinOsdShortcut;
@@ -2553,7 +2556,11 @@ public partial class MainViewModel : ViewModelBase
             new EncoderModifierAssignmentViewModel("SSB SEEK / Strojenie po transmisjach", "SSB SEEK / Tune to SSB transmissions",
                 _encoderTuningSettings.SsbSeekModifiers, defaultEncoderTuningSettings.SsbSeekModifiers,
                 value => AssignEncoderModifiers(EncoderAction.SsbSeek, value),
-                () => SaveEncoderModifiers(EncoderAction.SsbSeek, EncoderModifiers.None))
+                () => SaveEncoderModifiers(EncoderAction.SsbSeek, EncoderModifiers.None)),
+            new EncoderModifierAssignmentViewModel("Zmiana pasma", "Band selection",
+                _encoderTuningSettings.BandSelectModifiers, defaultEncoderTuningSettings.BandSelectModifiers,
+                value => AssignEncoderModifiers(EncoderAction.BandSelect, value),
+                () => SaveEncoderModifiers(EncoderAction.BandSelect, EncoderModifiers.None))
         };
         if (HasEncoderModifierConflict(_tuningOsdShortcutModifiers))
         {
@@ -2620,6 +2627,10 @@ public partial class MainViewModel : ViewModelBase
             "Usuń przypiętą częstotliwość", "Remove pinned frequency",
             _encoderTuningSettings.RemovePinnedFrequencyShortcut, defaultEncoderTuningSettings.RemovePinnedFrequencyShortcut,
             AssignRemovePinnedFrequencyShortcut, () => AssignRemovePinnedFrequencyShortcut(EncoderModifiers.None), isShortcut: true);
+        HudPinShortcutAssignment = new EncoderModifierAssignmentViewModel(
+            "Przypnij/odepnij OSD", "Pin/unpin OSD",
+            _encoderTuningSettings.HudPinShortcut, defaultEncoderTuningSettings.HudPinShortcut,
+            AssignHudPinShortcut, () => AssignHudPinShortcut(EncoderModifiers.None), isShortcut: true);
         try
         {
             _closeAfterPowerOff = _closeAfterPowerOffSettingsStore.Load();
@@ -2836,6 +2847,7 @@ public partial class MainViewModel : ViewModelBase
         PinOsdShortcutAssignment.NotifyLanguageChanged();
         CancelFramesShortcutAssignment.NotifyLanguageChanged();
         SendCallsignShortcutAssignment.NotifyLanguageChanged();
+        HudPinShortcutAssignment.NotifyLanguageChanged();
         RemovePinnedFrequencyShortcutAssignment.NotifyLanguageChanged();
         OnPropertyChanged(nameof(EncoderDialText));
         OnPropertyChanged(nameof(CallsignSerialSettingsError));
@@ -4065,7 +4077,7 @@ public partial class MainViewModel : ViewModelBase
         }
         if (modifiers == _tuningOsdShortcutModifiers || modifiers == PinOsdShortcut
             || modifiers == CancelFramesShortcut || modifiers == SendCallsignShortcut
-            || modifiers == RemovePinnedFrequencyShortcut)
+            || modifiers == RemovePinnedFrequencyShortcut || modifiers == HudPinShortcut)
         {
             EncoderModifiersError = "Ta kombinacja jest używana przez skrót wyświetlania OSD.";
             return false;
@@ -4077,7 +4089,7 @@ public partial class MainViewModel : ViewModelBase
     {
         if (modifiers != EncoderModifiers.None
             && (modifiers == PinOsdShortcut || modifiers == CancelFramesShortcut || modifiers == SendCallsignShortcut
-                || modifiers == RemovePinnedFrequencyShortcut))
+                || modifiers == RemovePinnedFrequencyShortcut || modifiers == HudPinShortcut))
         {
             EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
             return false;
@@ -4111,7 +4123,7 @@ public partial class MainViewModel : ViewModelBase
         if (shortcut != EncoderModifiers.None
             && (shortcut == _tuningOsdShortcutModifiers || shortcut == CancelFramesShortcut || shortcut == SendCallsignShortcut
                 || shortcut == RemovePinnedFrequencyShortcut
-                || HasEncoderModifierConflict(shortcut)))
+                || shortcut == HudPinShortcut || HasEncoderModifierConflict(shortcut)))
         {
             EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
             return false;
@@ -4138,7 +4150,7 @@ public partial class MainViewModel : ViewModelBase
         if (shortcut != EncoderModifiers.None
             && (shortcut == _tuningOsdShortcutModifiers || shortcut == PinOsdShortcut || shortcut == SendCallsignShortcut
                 || shortcut == RemovePinnedFrequencyShortcut
-                || HasEncoderModifierConflict(shortcut)))
+                || shortcut == HudPinShortcut || HasEncoderModifierConflict(shortcut)))
         {
             EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
             return false;
@@ -4165,7 +4177,7 @@ public partial class MainViewModel : ViewModelBase
         if (shortcut != EncoderModifiers.None
             && (shortcut == _tuningOsdShortcutModifiers || shortcut == PinOsdShortcut
                 || shortcut == CancelFramesShortcut || shortcut == RemovePinnedFrequencyShortcut
-                || HasEncoderModifierConflict(shortcut)))
+                || shortcut == HudPinShortcut || HasEncoderModifierConflict(shortcut)))
         {
             EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
             return false;
@@ -4193,7 +4205,7 @@ public partial class MainViewModel : ViewModelBase
         if (shortcut != EncoderModifiers.None
             && (shortcut == _tuningOsdShortcutModifiers || shortcut == PinOsdShortcut
                 || shortcut == CancelFramesShortcut || shortcut == SendCallsignShortcut
-                || HasEncoderModifierConflict(shortcut)))
+                || shortcut == HudPinShortcut || HasEncoderModifierConflict(shortcut)))
         {
             EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
             return false;
@@ -4215,6 +4227,33 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
+    private bool AssignHudPinShortcut(EncoderModifiers shortcut)
+    {
+        if (shortcut != EncoderModifiers.None
+            && (shortcut == _tuningOsdShortcutModifiers || shortcut == PinOsdShortcut
+                || shortcut == CancelFramesShortcut || shortcut == SendCallsignShortcut
+                || shortcut == RemovePinnedFrequencyShortcut || HasEncoderModifierConflict(shortcut)))
+        {
+            EncoderModifiersError = "Ta kombinacja jest już przypisana do innej funkcji.";
+            return false;
+        }
+        var settings = _encoderTuningSettings with { HudPinShortcut = shortcut };
+        try
+        {
+            _encoderTuningSettingsStore.Save(settings);
+            _encoderTuningSettings = settings;
+            OnPropertyChanged(nameof(HudPinShortcut));
+            EncoderModifiersError = string.Empty;
+            return true;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            Trace.TraceError($"Unable to save HUD pin shortcut: {exception}");
+            EncoderModifiersError = $"Nie można zapisać skrótu przypinania OSD: {exception.Message}";
+            return false;
+        }
+    }
+
     private bool HasEncoderModifierConflict(EncoderModifiers modifiers) =>
         modifiers != EncoderModifiers.None
         && (modifiers == _encoderTuningSettings.FastModifiers
@@ -4222,7 +4261,8 @@ public partial class MainViewModel : ViewModelBase
             || modifiers == _encoderTuningSettings.FineModifiers
             || modifiers == _encoderTuningSettings.MainVolumeModifiers
             || modifiers == _encoderTuningSettings.SubVolumeModifiers
-            || modifiers == _encoderTuningSettings.SsbSeekModifiers);
+            || modifiers == _encoderTuningSettings.SsbSeekModifiers
+            || modifiers == _encoderTuningSettings.BandSelectModifiers);
 
     private bool SaveEncoderModifiers(EncoderAction action, EncoderModifiers modifiers)
     {
@@ -4233,6 +4273,7 @@ public partial class MainViewModel : ViewModelBase
             EncoderAction.Fine => _encoderTuningSettings with { FineModifiers = modifiers },
             EncoderAction.MainVolume => _encoderTuningSettings with { MainVolumeModifiers = modifiers },
             EncoderAction.SubVolume => _encoderTuningSettings with { SubVolumeModifiers = modifiers },
+            EncoderAction.BandSelect => _encoderTuningSettings with { BandSelectModifiers = modifiers },
             EncoderAction.SsbSeek => _encoderTuningSettings with { SsbSeekModifiers = modifiers },
             _ => throw new ArgumentOutOfRangeException(nameof(action))
         };
@@ -8896,6 +8937,39 @@ public partial class MainViewModel : ViewModelBase
     public Task SetFrequencyFromUserAsync(int vfo, int frequencyHz) =>
         QueueFrequencyChange(vfo, frequencyHz);
 
+    internal bool IsBandSelecting => _encoderDialAction == EncoderAction.BandSelect;
+    internal string? EncoderBandTarget { get; private set; }
+
+    private async Task StepEncoderBandAsync(int delta)
+    {
+        if (_isDisposed || !IsConnected || IsTransmitting || GetReceiveVfo() is not int vfo) return;
+        // UI-thread single writer: accumulate against intent, never a delayed CAT echo.
+        var connection = _catOperationsCancellation;
+        var busy = EncoderBandTarget != null;
+        EncoderBandTarget = SdrConnectBandPlan.Step(EncoderBandTarget ?? ActiveSdrBand, delta);
+        OnPropertyChanged(nameof(EncoderBandTarget));
+        if (busy) return;
+        try
+        {
+            while (!_isDisposed && IsConnected && !IsTransmitting && GetReceiveVfo() == vfo
+                && connection == _catOperationsCancellation)
+            {
+                var target = EncoderBandTarget;
+                await SelectSdrBandAsync(target);
+                if (target == EncoderBandTarget) break;
+            }
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or OperationCanceledException or IOException or TimeoutException)
+        {
+            Trace.TraceError($"Encoder band selection failed: {ex}");
+        }
+        finally
+        {
+            EncoderBandTarget = null;
+            OnPropertyChanged(nameof(EncoderBandTarget));
+        }
+    }
+
     public Task SelectSdrBandAsync(string bandName)
     {
         if (IsTransmitting || !IsConnected || GetReceiveVfo() is not int vfo)
@@ -9385,6 +9459,7 @@ public partial class MainViewModel : ViewModelBase
         if (modifiers == _encoderTuningSettings.SlowModifiers) return EncoderAction.Slow;
         if (modifiers == _encoderTuningSettings.FineModifiers) return EncoderAction.Fine;
         if (modifiers == _encoderTuningSettings.FastModifiers) return EncoderAction.Fast;
+        if (modifiers == _encoderTuningSettings.BandSelectModifiers) return EncoderAction.BandSelect;
         if (modifiers == _encoderTuningSettings.SsbSeekModifiers) return EncoderAction.SsbSeek;
         if (modifiers == _encoderTuningSettings.MainVolumeModifiers) return EncoderAction.MainVolume;
         if (modifiers == _encoderTuningSettings.SubVolumeModifiers) return EncoderAction.SubVolume;
@@ -9424,10 +9499,17 @@ public partial class MainViewModel : ViewModelBase
             otherKeyPressed);
         var action = _encoderDialAction;
         var overrideFunction = action == EncoderAction.Normal ? GetActiveEncoderOverrideFunction() : null;
-        var effectiveSteps = ApplyEncoderDividerAtTimestamp(rawDelta, multiplier, action, overrideFunction, timestamp);
+        var effectiveSteps = ApplyEncoderDividerAtTimestamp(rawDelta,
+            action == EncoderAction.BandSelect ? 1 : multiplier, action, overrideFunction, timestamp);
         if (effectiveSteps == 0)
         {
             if (overrideFunction is not null) ResetEncoderOverrideTimer();
+            return;
+        }
+        if (action == EncoderAction.BandSelect)
+        {
+            RequestTuningOsd();
+            _ = StepEncoderBandAsync(effectiveSteps);
             return;
         }
         Task? valueChange = null;
@@ -9497,7 +9579,7 @@ public partial class MainViewModel : ViewModelBase
         overrideFunction is "filter.notch" or "filter.contour"
         || (overrideFunction is null
             && action is EncoderAction.Normal or EncoderAction.Slow or EncoderAction.Fine
-                or EncoderAction.Fast or EncoderAction.SsbSeek);
+                or EncoderAction.Fast or EncoderAction.SsbSeek or EncoderAction.BandSelect);
 
     private async Task RefreshEncoderOsdAfterActionAsync(Task valueChange, EncoderAction action,
         string? overrideFunction, long sequence)
@@ -9568,7 +9650,7 @@ public partial class MainViewModel : ViewModelBase
         };
         var isTuning = isFilterOverride || overrideFunction is null
             && action is EncoderAction.Normal or EncoderAction.Slow or EncoderAction.Fine
-                or EncoderAction.Fast or EncoderAction.SsbSeek;
+                or EncoderAction.Fast or EncoderAction.SsbSeek or EncoderAction.BandSelect;
         var osdVfo = TransmitVfo;
         var frequency = osdVfo is 0 or 1 ? GetRequestedFrequency(osdVfo.Value) : null;
         var mode = osdVfo == 0 ? _mainModeCode : osdVfo == 1 ? _subModeCode : null;
@@ -9581,6 +9663,20 @@ public partial class MainViewModel : ViewModelBase
             EncoderAction: action.ToString(),
             EncoderOverrideFunction: overrideFunction,
             IsTuningLocked: isTuningLocked);
+    }
+
+    internal EncoderOsdContent RefreshGamingTuning(EncoderOsdContent content)
+    {
+        // Band selection targets RX, which can differ from TX in SPLIT.
+        var vfo = GetReceiveVfo();
+        var mode = GetReceiveModeCode();
+        return content with
+        {
+            FrequencyHz = vfo is int index ? GetRequestedFrequency(index) : null,
+            ModeCode = mode,
+            Filters = GetReceiverFilterOsdState(vfo, mode),
+            IsTuningLocked = DisableEncoderTuningForDataU && mode == 'C'
+        };
     }
 
     internal EncoderOsdContent RefreshEncoderOsdContent(EncoderOsdContent previousContent, long sequence,

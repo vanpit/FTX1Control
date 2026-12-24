@@ -73,6 +73,16 @@ internal static class GamingOsdChecks
                 && zoom.EndHz <= band.EndHz && zoom.EndHz - zoom.StartHz == 20000, "band edge " + hz);
         }
         var store = new EncoderTuningSettingsStore(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString(), "settings.json"));
+        var profile = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(profile, """{"SsbSeekModifiers":7,"PinOsdShortcut":20486}""");
+            var old = new EncoderTuningSettingsStore(profile).Load();
+            Check((int)old.SsbSeekModifiers == 7 && (int)old.PinOsdShortcut == 20486
+                && old.BandSelectModifiers == EncoderModifiers.None && old.HudPinShortcut == EncoderModifiers.None,
+                "legacy bindings take precedence");
+        }
+        finally { File.Delete(profile); }
         var model = create(store);
         Check(model.GamingOsdMode == 0, "default");
         model.GamingOsdMode = 2;
@@ -110,6 +120,53 @@ internal static class GamingOsdChecks
             if (key is not ("pinnedFrequency.select" or "clar.mode" or "agc.mode"))
                 Check(row.Ratio is >= 0 and <= 1, "range " + key);
             if (key is "nb.level" or "dnr.level") Check(row.Ratio == .5, "NB and DNR range");
+        }
+        if (!native)
+        {
+            model.TuningOsdDurationSeconds = 1;
+            using var shortcuts = new EncoderOsdService(model);
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            object? Read(string field) => typeof(EncoderOsdService).GetField(field, flags)!.GetValue(shortcuts);
+            void Key(int key, bool down) => EncoderKeyboardStateTracker.UpdateKeyState(key, down);
+            void Toggle()
+            {
+                Key(0xA2, true); Key(0xA4, true); Key(0x50, true); Key(0x50, true);
+                Key(0x50, false); Key(0xA4, false); Key(0xA2, false);
+                Pump(320);
+            }
+            Toggle();
+            var shown = (GamingHud)Read("_hud")!;
+            Check(shown.Top.IsVisible && shown.Bottom.IsVisible && shown.VisibilityPin.Pinned, "hidden shortcut / repeat");
+            Toggle();
+            Check(!shown.VisibilityPin.Pinned && (long)Read("_idleDeadlineTimestamp")! > Stopwatch.GetTimestamp(), "shortcut unpin");
+            Toggle();
+            typeof(EncoderOsdService).GetMethod("Show", flags)!.Invoke(shortcuts, [af]);
+            Pump(1250);
+            Check(shown.Top.IsVisible && shown.Bottom.IsVisible && shown.VisibilityPin.Pinned, "pinned adjustment past timeout");
+            model.IsTransmitting = true;
+            Pump(100);
+            model.IsTransmitting = false;
+            Pump(model.TransmitOsdPostTxMilliseconds + 300);
+            Check(shown.Top.IsVisible && shown.Bottom.IsVisible && shown.VisibilityPin.Pinned
+                && Read("_idleDeadlineTimestamp") is 0L, "pinned TX/RX");
+            Key(27, true); Key(27, false); Pump(400);
+            Check(!shown.Top.IsVisible && !shown.Bottom.IsVisible && Read("_tuningOsdPinned") is false, "ESC clears pin");
+            typeof(MainViewModel).GetField("_encoderOsdSequence", flags)!.SetValue(model, af.Sequence + 1);
+            typeof(EncoderOsdService).GetMethod("Show", flags)!.Invoke(shortcuts, [af with { Sequence = af.Sequence + 1 }]);
+            Check(!shown.Top.IsVisible && shown.Bottom.IsVisible, "compact before pin");
+            Toggle();
+            Check(shown.Top.IsVisible && shown.Bottom.IsVisible && shown.VisibilityPin.Pinned, "compact shortcut");
+            Key(27, true); Key(27, false); Pump(350);
+            var input = typeof(MainViewModel).GetMethod("OnEncoderInputAtTimestamp", flags)!;
+            void Turn() => input.Invoke(model, [model.TuningEncoderDivider, 50, Stopwatch.GetTimestamp(), true, true, true, false, false]);
+            Turn(); Pump(350); Turn(); Pump(30);
+            Check(shown.Top.IsVisible && shown.Bottom.IsVisible && !shown.Animating && shown.Bands.Selecting
+                && Read("_idleDeadlineTimestamp") is 0L, "band HUD hold");
+            typeof(MainViewModel).GetMethod("UpdateEncoderDial", flags)!.Invoke(model, [EncoderModifiers.None, false]);
+            Check(!shown.Bands.Selecting && (long)Read("_idleDeadlineTimestamp")! > Stopwatch.GetTimestamp(), "band HUD release");
+            Pump(1450);
+            Check(!shown.Top.IsVisible && !shown.Bottom.IsVisible, "released HUD timed out");
+            model.TuningOsdDurationSeconds = 10;
         }
         using (var service = new EncoderOsdService(model))
         {
@@ -158,10 +215,20 @@ internal static class GamingOsdChecks
             Call("Show", tune with { Sequence = 12 });
             Pump(300);
             Check(hud.Top.Progress == 1 && hud.Bottom.Progress == 1, "reversal");
-            Call("OnTuningOsdPinRequested");
+            void ClickPin()
+            {
+                if (native) { Call("OnTuningOsdPinRequested"); return; }
+                var point = hud.VisibilityPin.TranslatePoint(new Point(hud.VisibilityPin.Bounds.Width / 2,
+                    hud.VisibilityPin.Bounds.Height / 2), hud.Top)!.Value;
+                hud.Top.MouseDown(point, Avalonia.Input.MouseButton.Left);
+                hud.Top.MouseUp(point, Avalonia.Input.MouseButton.Left);
+                hud.Top.MouseMove(new Point(-20, -20));
+            }
+            ClickPin();
             Check(Read("_idleDeadlineTimestamp") is 0L && hud.Radio.Data?.Pinned == true, "pin");
-            Call("OnTuningOsdPinRequested");
-            Check((long)Read("_idleDeadlineTimestamp")! > Stopwatch.GetTimestamp(), "unpin");
+            ClickPin();
+            Check(!hud.VisibilityPin.Pinned && ((long)Read("_idleDeadlineTimestamp")! > Stopwatch.GetTimestamp()
+                || hud.Inside && Read("_cursorPausedIdleTimer") is true), "unpin and resume standard hover timeout");
             Call("Show", tune with
             {
                 Sequence = 13,
@@ -250,6 +317,13 @@ internal static class GamingOsdChecks
         Pair("full-rx");
         Save(hud.Top, "panorama");
         Save(hud.Bottom, "rx");
+        hud.Bands.Selecting = true;
+        hud.Bands.InvalidateVisual();
+        hud.Present(true, rx with { Pinned = true });
+        Pump(120);
+        Save(hud.Top, "band-select-pinned");
+        hud.Bands.Selecting = false;
+        hud.Bands.InvalidateVisual();
         hud.Present(true, tx);
         Pump(300);
         Pair("full-tx");

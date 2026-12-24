@@ -1492,7 +1492,52 @@ if (args.Contains("--band-selection-mode-only"))
         Select("20 m", 0, 14_200_000, '2');
         Select("15 m", 0, 21_300_000, '2');
         Select("10 m", 0, 28_500_000, '2');
-        Select("80 m", 0, 3_700_000, '1');
+        var input = type.GetMethod("OnEncoderInputAtTimestamp", PrivateInstance)!;
+        void Turn(int delta, bool bands = true) => input.Invoke(model,
+            new object[] { delta, bands ? 100 : 1, Stopwatch.GetTimestamp(), bands, bands, bands, false, false });
+        foreach (var divider in new[] { 1, 2, 4, 8 })
+        {
+            Select("80 m", 0, 3_700_000, '1');
+            model.ObserveBandFrequency();
+            model.TuningEncoderDivider = divider;
+            writes.Clear();
+            if (divider > 1)
+            {
+                Turn(divider - 1, bands: false);
+                Turn(1);
+                Assert(model.EncoderBandTarget == null, "Tuning remainder leaked into band selection.");
+                Turn(divider - 1, bands: false);
+                Assert((long)type.GetField("_encoderMotionRemainder", PrivateInstance)!.GetValue(model)! == divider - 1,
+                    "Band remainder leaked into tuning.");
+                for (var i = 1; i < divider; i++)
+                {
+                    Turn(1);
+                    Assert(model.EncoderBandTarget == null && writes.IsEmpty, $"Premature band change at {i}/{divider}.");
+                }
+                Turn(1 - divider);
+                Assert(model.EncoderBandTarget == null, "Reversal did not cancel partial steps.");
+            }
+            for (var i = 0; i < divider; i++) Turn(-1);
+            Assert(model.EncoderBandTarget == "10 m", $"Reverse wrap failed at divider {divider}.");
+            for (var i = 0; i < divider; i++) Turn(1);
+            Assert(model.EncoderBandTarget == "80 m", "Forward wrap failed.");
+            Turn(2 * divider);
+            Assert(model.EncoderBandTarget == "20 m", "Double step failed.");
+            Turn(15 * divider + divider - 1);
+            Turn(-2 * divider + 1);
+            Assert(model.EncoderBandTarget == "40 m", "Rapid encoder steps were lost.");
+            var pending = Stopwatch.StartNew();
+            while (model.EncoderBandTarget != null && pending.Elapsed < TimeSpan.FromSeconds(6))
+            {
+                Dispatcher.UIThread.RunJobs();
+                Thread.Sleep(5);
+            }
+            Assert(model.EncoderBandTarget == null && writes.ToArray().SequenceEqual(new[]
+            {
+                "frequency:0:28500000", "confirmed:0:28500000", "mode:0:2",
+                "frequency:0:7100000", "confirmed:0:7100000", "mode:0:1"
+            }), "Unexpected band or simultaneous tuning writes: " + string.Join(", ", writes));
+        }
         type.GetProperty("_isSplit", PrivateInstance)!.SetValue(model, true);
         Select("40 m", 1, 7_100_000, '1');
         Select("20 m", 1, 14_200_000, '2');
@@ -14934,10 +14979,11 @@ if (args.Contains("--encoder-modifiers-only"))
         var fields = items.GetVisualDescendants().OfType<TextBox>().ToArray();
         var buttons = items.GetVisualDescendants().OfType<Button>().Where(button => (string?)button.Content == "Przypisz").ToArray();
         var clearButtons = items.GetVisualDescendants().OfType<Button>().Where(button => (string?)button.Content == "Wyczyść").ToArray();
-        Assert(fields.Length == 6 && buttons.Length == 6 && clearButtons.Length == 6 && fields.All(field => field.IsReadOnly),
-            "The six modifier fields, assign buttons, and clear buttons were not displayed.");
+        Assert(fields.Length == 7 && buttons.Length == 7 && clearButtons.Length == 7 && fields.All(field => field.IsReadOnly),
+            "The seven modifier fields, assign buttons, and clear buttons were not displayed.");
         Assert(fields[0].Text == "Alt" && fields[1].Text == "Ctrl" && fields[2].Text == "Ctrl + Alt"
-            && fields[3].Text == "Alt + Shift" && fields[4].Text == "Ctrl + Shift" && fields[5].Text == "Brak",
+            && fields[3].Text == "Alt + Shift" && fields[4].Text == "Ctrl + Shift" && fields[5].Text == "Brak"
+            && fields[6].Text == "Ctrl + Alt + Shift",
             "Default modifier assignments were not displayed.");
         var shortcutField = keyboardSettings.FindControl<TextBox>("TuningOsdShortcutField")!;
         var shortcutActions = keyboardSettings.FindControl<Grid>("TuningOsdShortcutActions")!;
@@ -14950,7 +14996,7 @@ if (args.Contains("--encoder-modifiers-only"))
             .Where(button => (string?)button.Content == "Domyślne").ToArray();
         Assert(shortcutField.Text == "Win + Shift",
             "The default tuning OSD shortcut was not Win+Shift.");
-        Assert(defaultButtons.Length == 6 && shortcutResetButton.Content?.ToString() == "Domyślne",
+        Assert(defaultButtons.Length == 7 && shortcutResetButton.Content?.ToString() == "Domyślne",
             "A default button was not displayed for every encoder modifier assignment.");
         Assert(ReferenceEquals(shortcutLabel.Parent, shortcutActions)
             && ReferenceEquals(shortcutField.Parent, shortcutActions)
@@ -14964,9 +15010,9 @@ if (args.Contains("--encoder-modifiers-only"))
             && shortcutResetButton.Bounds.Right <= shortcutActions.Bounds.Width + 0.1
             && settingsScrollViewer?.HorizontalScrollBarVisibility == ScrollBarVisibility.Disabled,
             "The tuning shortcut row was clipped or inconsistent at minimum window width.");
-        var defaultFlags = new[] { 8, 10, 12, 8, 14, 8 };
-        var defaultTexts = new[] { "Alt", "Ctrl", "Ctrl + Alt", "Alt + Shift", "Ctrl + Shift", "Brak" };
-        for (var index = 0; index < defaultButtons.Length - 1; index++)
+        var defaultFlags = new[] { 8, 10, 12, 8, 14, 8, 8 };
+        var defaultTexts = new[] { "Alt", "Ctrl", "Ctrl + Alt", "Alt + Shift", "Ctrl + Shift", "Brak", "Ctrl + Alt + Shift" };
+        for (var index = 0; index < defaultButtons.Length; index++)
         {
             Candidate(index, defaultFlags[index]);
             Assign(index);
@@ -15008,6 +15054,13 @@ if (args.Contains("--encoder-modifiers-only"))
         }
         finally { seekReload.Dispose(); }
         clearButtons[5].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var hudAssignment = model.HudPinShortcutAssignment;
+        Assert(keyboardSettings.FindControl<TextBox>("HudPinShortcutField")!.Text == "Ctrl + Alt + P", "HUD shortcut default");
+        Candidate(6, 3); Assign(6);
+        Assert(model.HasEncoderModifiersError && fields[6].Text == "Ctrl + Alt + Shift", "SUB modifier collision");
+        updateCandidate.Invoke(hudAssignment, new[] { Enum.ToObject(modifierType, 7) });
+        assign.Invoke(hudAssignment, null);
+        Assert(model.HasEncoderModifiersError && hudAssignment.ModifierText == "Ctrl + Alt + P", "Band shortcut collision");
         var cancelAssignment = model.CancelFramesShortcutAssignment;
         updateCandidate.Invoke(cancelAssignment, new[] { Enum.ToObject(modifierType, 2 | (0x58 << 8)) });
         assign.Invoke(cancelAssignment, null);
@@ -15165,7 +15218,7 @@ if (args.Contains("--encoder-modifiers-only"))
         try
         {
             Assert(restored.EncoderModifierAssignments.Select(item => item.ModifierText).SequenceEqual(
-                new[] { "Ctrl + Win", "Win + Shift", "Alt + Win", "Win", "Ctrl + Alt + Win + Shift", "Brak" })
+                new[] { "Ctrl + Win", "Win + Shift", "Alt + Win", "Win", "Ctrl + Alt + Win + Shift", "Brak", "Ctrl + Alt + Shift" })
                 && restored.TuningOsdShortcutAssignment.ModifierText == "Brak"
                 && (int)step.Invoke(restored, new object[] { false, false, false, false })! == 750,
                 "Saved steps and modifier assignments were not restored.");
@@ -15257,7 +15310,7 @@ if (args.Contains("--encoder-modifiers-only"))
         {
             Assert(!cleared.HasEncoderTuningSettingsError
                 && cleared.EncoderModifierAssignments.Select(item => item.ModifierText).SequenceEqual(
-                    new[] { "Brak", "Brak", "Ctrl + Win", "Win", "Ctrl + Alt + Win + Shift", "Brak" })
+                    new[] { "Brak", "Brak", "Ctrl + Win", "Win", "Ctrl + Alt + Win + Shift", "Brak", "Ctrl + Alt + Shift" })
                 && (int)step.Invoke(cleared, new object[] { false, false, false, false })! == 800,
                 "Cleared assignments or remaining settings were not restored.");
         }

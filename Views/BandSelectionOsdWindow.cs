@@ -5,6 +5,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform;
+using FTX1Control.Services;
 
 namespace FTX1Control.Views;
 
@@ -33,8 +34,9 @@ internal sealed class BandSelectionOsdWindow : Window
         TransparencyLevelHint = [WindowTransparencyLevel.Transparent];
         WindowStartupLocation = WindowStartupLocation.Manual;
         var panel = new StackPanel { Spacing = 5, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var band in new[] { "80 m", "40 m", "20 m", "15 m", "10 m" })
+        foreach (var entry in SdrConnectBandPlan.Bands)
         {
+            var band = entry.Name;
             var button = new Button
             {
                 Content = band,

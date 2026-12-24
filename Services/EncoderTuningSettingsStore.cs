@@ -86,6 +86,10 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     public Dictionary<string, int>? BandLastFrequencies { get; init; }
     public int SsbDetectionStartupDelaySeconds { get; init; } = 4;
     public EncoderModifiers SendCallsignShortcut { get; init; } = EncoderModifiers.None;
+    public EncoderModifiers HudPinShortcut { get; init; } = EncoderKeyboardStateTracker.WithShortcutKey(
+        EncoderModifiers.Control | EncoderModifiers.Alt, 0x50); // P
+    public EncoderModifiers BandSelectModifiers { get; init; } =
+        EncoderModifiers.Control | EncoderModifiers.Alt | EncoderModifiers.Shift;
     public EncoderModifiers RemovePinnedFrequencyShortcut { get; init; } = EncoderModifiers.None;
 }
 
@@ -152,12 +156,22 @@ internal sealed class EncoderTuningSettingsStore
                 && settings.RemovePinnedFrequencyShortcut != settings.PinOsdShortcut
                 && settings.RemovePinnedFrequencyShortcut != settings.CancelFramesShortcut
                 && settings.RemovePinnedFrequencyShortcut != settings.SendCallsignShortcut)
+        && EncoderKeyboardStateTracker.IsValidShortcut(settings.HudPinShortcut)
+        && !ConflictsWithExisting(settings, settings.HudPinShortcut)
+        && !ConflictsWithExisting(settings, settings.BandSelectModifiers)
+        && (settings.HudPinShortcut == EncoderModifiers.None || settings.HudPinShortcut != settings.BandSelectModifiers)
         && ValidModifiers(settings);
+
+    private static bool ConflictsWithExisting(EncoderTuningSettings s, EncoderModifiers value) =>
+        value != EncoderModifiers.None && (value == s.FastModifiers || value == s.SlowModifiers
+            || value == s.FineModifiers || value == s.MainVolumeModifiers || value == s.SubVolumeModifiers
+            || value == s.SsbSeekModifiers || value == s.TuningOsdShortcutModifiers || value == s.PinOsdShortcut
+            || value == s.CancelFramesShortcut || value == s.SendCallsignShortcut || value == s.RemovePinnedFrequencyShortcut);
 
     private static bool ValidModifiers(EncoderTuningSettings settings)
     {
         var modifiers = new[] { settings.FastModifiers, settings.SlowModifiers, settings.FineModifiers,
-            settings.MainVolumeModifiers, settings.SubVolumeModifiers, settings.SsbSeekModifiers };
+            settings.MainVolumeModifiers, settings.SubVolumeModifiers, settings.SsbSeekModifiers, settings.BandSelectModifiers };
         var assigned = new HashSet<EncoderModifiers>();
         foreach (var value in modifiers)
         {
@@ -235,6 +249,14 @@ internal sealed class EncoderTuningSettingsStore
             && !document.RootElement.TryGetProperty(nameof(EncoderTuningSettings.TuningResolutionDivider), out _))
         {
             settings = settings with { TuningResolutionDivider = settings.ResolutionDivider };
+        }
+        // New defaults must never displace bindings in older profiles.
+        if (settings is not null)
+        {
+            if (ConflictsWithExisting(settings, settings.BandSelectModifiers))
+                settings = settings with { BandSelectModifiers = EncoderModifiers.None };
+            if (ConflictsWithExisting(settings, settings.HudPinShortcut) || settings.HudPinShortcut == settings.BandSelectModifiers)
+                settings = settings with { HudPinShortcut = EncoderModifiers.None };
         }
         if (settings is null || !IsValid(settings))
             throw new InvalidDataException("Invalid encoder tuning settings.");

@@ -205,11 +205,13 @@ internal sealed partial class EncoderOsdService : IDisposable
         EncoderKeyboardStateTracker.CancelFramesShortcutPressed += OnCancelFramesShortcutPressed;
         EncoderKeyboardStateTracker.SendCallsignShortcutPressed += OnSendCallsignShortcutPressed;
         EncoderKeyboardStateTracker.RemovePinnedFrequencyShortcutPressed += OnRemovePinnedFrequencyShortcutPressed;
+        EncoderKeyboardStateTracker.HudPinShortcutPressed += OnHudPinShortcutPressed;
         ConfigureTuningOsdShortcut();
         EncoderKeyboardStateTracker.ConfigurePinOsdShortcut(_model.PinOsdShortcut);
         EncoderKeyboardStateTracker.ConfigureCancelFramesShortcut(_model.CancelFramesShortcut);
         EncoderKeyboardStateTracker.ConfigureSendCallsignShortcut(_model.SendCallsignShortcut);
         EncoderKeyboardStateTracker.ConfigureRemovePinnedFrequencyShortcut(_model.RemovePinnedFrequencyShortcut);
+        EncoderKeyboardStateTracker.ConfigureHudPinShortcut(_model.HudPinShortcut);
         _idleTimer.Tick += OnIdle;
         _smallIdleTimer.Tick += OnSmallIdle;
         _ssbAcquisitionPresentationTimer.Tick += OnSsbAcquisitionPresentationTimer;
@@ -514,7 +516,7 @@ internal sealed partial class EncoderOsdService : IDisposable
     private void ExtendVisibility(TimeSpan duration)
     {
         _idleTimer.Stop();
-        if (_tuningOsdPinned)
+        if (_tuningOsdPinned || _gaming && _model.IsBandSelecting)
         {
             _idleDeadlineTimestamp = 0;
             _cursorPausedIdleTimer = false;
@@ -559,6 +561,21 @@ internal sealed partial class EncoderOsdService : IDisposable
                 await _model.SendSelectedCallsignToLog4OmAsync();
         });
     }
+
+    private void OnHudPinShortcutPressed() => Dispatcher.UIThread.Post(() =>
+    {
+        if (_disposed || !_model.EncoderOsdEnabled) return;
+        FlushPendingContent();
+        if (MainVisible && _lastTuningContent != null)
+        {
+            OnTuningOsdPinRequested();
+            return;
+        }
+        _tuningOsdPinned = true;
+        _window?.SetPinned(true);
+        _model.RequestTuningOsd();
+        FlushPendingContent();
+    });
 
     private void OnRemovePinnedFrequencyShortcutPressed()
     {
@@ -1444,6 +1461,8 @@ internal sealed partial class EncoderOsdService : IDisposable
             EncoderKeyboardStateTracker.ConfigureSendCallsignShortcut(_model.SendCallsignShortcut);
         if (e.PropertyName == nameof(MainViewModel.RemovePinnedFrequencyShortcut))
             EncoderKeyboardStateTracker.ConfigureRemovePinnedFrequencyShortcut(_model.RemovePinnedFrequencyShortcut);
+        if (e.PropertyName == nameof(MainViewModel.HudPinShortcut))
+            EncoderKeyboardStateTracker.ConfigureHudPinShortcut(_model.HudPinShortcut);
 
         if (e.PropertyName == nameof(MainViewModel.EncoderOsdEnabled) && !_model.EncoderOsdEnabled)
         {
@@ -3315,11 +3334,13 @@ internal sealed partial class EncoderOsdService : IDisposable
         EncoderKeyboardStateTracker.CancelFramesShortcutPressed -= OnCancelFramesShortcutPressed;
         EncoderKeyboardStateTracker.SendCallsignShortcutPressed -= OnSendCallsignShortcutPressed;
         EncoderKeyboardStateTracker.RemovePinnedFrequencyShortcutPressed -= OnRemovePinnedFrequencyShortcutPressed;
+        EncoderKeyboardStateTracker.HudPinShortcutPressed -= OnHudPinShortcutPressed;
         EncoderKeyboardStateTracker.ConfigureTuningOsdShortcut(EncoderModifiers.None);
         EncoderKeyboardStateTracker.ConfigurePinOsdShortcut(EncoderModifiers.None);
         EncoderKeyboardStateTracker.ConfigureCancelFramesShortcut(EncoderModifiers.None);
         EncoderKeyboardStateTracker.ConfigureSendCallsignShortcut(EncoderModifiers.None);
         EncoderKeyboardStateTracker.ConfigureRemovePinnedFrequencyShortcut(EncoderModifiers.None);
+        EncoderKeyboardStateTracker.ConfigureHudPinShortcut(EncoderModifiers.None);
         _audio.StateChanged -= OnAudioStateChanged;
         _audio.SpectrumUpdated -= OnSpectrumUpdated;
         _sdr.StateChanged -= OnSdrStateChanged;

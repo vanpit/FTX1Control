@@ -122,9 +122,50 @@ internal sealed class GamingShell(bool top) : Control
     }
 }
 
+internal sealed class GamingVisibilityPin : Control
+{
+    private static readonly Geometry Icon = Geometry.Parse(
+        "M 10,2 L 22,14 L 19,15 L 17,13 L 12,18 L 11,22 L 6,17 L 1,23 L 5,16 L 1,12 L 6,11 L 11,6 L 9,4 Z");
+    private static readonly IBrush Idle = Brush.Parse("#64BDBB");
+    private static readonly Pen Glow = new(Brush.Parse("#38C2FF00"), 3.5);
+    internal bool Pinned;
+    internal event Action? Click;
+
+    internal GamingVisibilityPin()
+    {
+        PointerEntered += (_, _) => InvalidateVisual();
+        PointerExited += (_, _) => InvalidateVisual();
+        PointerPressed += (_, e) =>
+        {
+            if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+            e.Handled = true;
+            Click?.Invoke();
+        };
+    }
+
+    public override void Render(DrawingContext c)
+    {
+        var w = Bounds.Width;
+        var h = Bounds.Height;
+        var ink = Pinned ? Lime : IsPointerOver ? Cyan : Idle;
+        c.DrawRectangle(Dark, null, new Rect(Bounds.Size));
+        Tag(c, new Rect(0, h * .12, w, h * .76), IsPointerOver ? Rail : Surface);
+        var size = Math.Min(w * .54, h * .46);
+        using (c.PushTransform(Matrix.CreateScale(size / 24, size / 24)
+            * Matrix.CreateTranslation((w - size) / 2, h * .43 - size / 2)))
+        {
+            if (Pinned) c.DrawGeometry(null, Glow, Icon);
+            c.DrawGeometry(Pinned ? Lime : null, new Pen(ink, 1.25), Icon);
+        }
+        Label(c, Pinned ? "PINNED" : "PIN", 0, h * .755, w, h * .14, ink, true);
+        c.DrawLine(new Pen(ink, 2), new(w * .22, h * .87), new(w, h * .87));
+    }
+}
+
 internal sealed class GamingBands : Control
 {
-    internal static readonly string[] Bands = ["80 m", "40 m", "20 m", "15 m", "10 m"];
+    private static System.Collections.Generic.IReadOnlyList<SdrConnectBand> Bands => SdrConnectBandPlan.Bands;
+    internal bool Selecting;
     internal string Active = "";
     internal event Action<string>? Selected;
     private int _hover = -1;
@@ -135,25 +176,26 @@ internal sealed class GamingBands : Control
         PointerPressed += (_, e) =>
         {
             var i = Index(e.GetPosition(this));
-            if (i >= 0 && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) Selected?.Invoke(Bands[i]);
+            if (i >= 0 && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) Selected?.Invoke(Bands[i].Name);
         };
     }
     private int Index(Point p) => p.Y < Bounds.Height * .28 || p.Y > Bounds.Height * .79 ? -1 :
-        Math.Clamp((int)(p.X / Bounds.Width * Bands.Length), 0, Bands.Length - 1);
+        Math.Clamp((int)(p.X / Bounds.Width * Bands.Count), 0, Bands.Count - 1);
     private void Hover(int i) { if (_hover != i) { _hover = i; InvalidateVisual(); } }
     public override void Render(DrawingContext c)
     {
         var h = Bounds.Height;
-        var w = Bounds.Width / Bands.Length;
+        var w = Bounds.Width / Bands.Count;
         c.DrawRectangle(Dark, null, new Rect(Bounds.Size));
-        Label(c, "HAM  //  BAND", 0, h * .14, w * 5, h * .14, Muted);
-        for (int i = 0; i < Bands.Length; i++)
+        if (Selecting) Tag(c, new Rect(0, 0, Bounds.Width, h * .26), Rail);
+        Label(c, Selecting ? "BAND SELECT" : "HAM  //  BAND", 0, h * .14, Bounds.Width, h * .14, Selecting ? Lime : Muted);
+        for (int i = 0; i < Bands.Count; i++)
         {
-            var active = Active == Bands[i];
+            var active = Active == Bands[i].Name;
             if (active || i == _hover) Tag(c, new Rect(w * i, h * .31, w, h * .4), active ? Lime : Rail);
-            Label(c, Bands[i][..2], w * i + w * .1, h * .51, w * .8, h * .24, active ? Dark : Ice, true);
+            Label(c, Bands[i].Name.Split(' ')[0], w * i + w * .1, h * .51, w * .8, h * .24, active ? Dark : Ice, true);
         }
-        c.DrawLine(new Pen(Rail), new(0, h * .87), new(w * 5, h * .87));
+        c.DrawLine(new Pen(Rail), new(0, h * .87), new(Bounds.Width, h * .87));
         c.DrawLine(new Pen(Lime, 2), new(0, h * .87), new(w, h * .87));
     }
 }

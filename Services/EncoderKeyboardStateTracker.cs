@@ -59,11 +59,13 @@ internal static class EncoderKeyboardStateTracker
     internal static event Action? CancelFramesShortcutPressed;
     internal static event Action? SendCallsignShortcutPressed;
     internal static event Action? RemovePinnedFrequencyShortcutPressed;
+    internal static event Action? HudPinShortcutPressed;
     internal static event Action<EncoderModifiers>? ShortcutCaptureChanged;
     private static EncoderModifiers _pinOsdShortcut = EncoderModifiers.Control | EncoderModifiers.AltGr;
     private static EncoderModifiers _cancelFramesShortcut;
     private static EncoderModifiers _sendCallsignShortcut;
     private static EncoderModifiers _removePinnedFrequencyShortcut;
+    private static EncoderModifiers _hudPinShortcut;
     private static bool _pinGestureActive;
     private static bool _pinGestureCancelled;
     private static bool _cancelFramesGestureActive;
@@ -71,7 +73,9 @@ internal static class EncoderKeyboardStateTracker
     private static bool _sendCallsignGestureActive;
     private static bool _sendCallsignGestureCancelled;
     private static bool _removePinnedFrequencyGestureActive;
+    private static bool _hudPinGestureActive;
     private static bool _removePinnedFrequencyGestureCancelled;
+    private static bool _hudPinGestureCancelled;
     private static bool _capturingShortcut;
     private static bool _pinInputActive;
     private static bool _altGrSyntheticControl;
@@ -106,6 +110,14 @@ internal static class EncoderKeyboardStateTracker
         {
             _removePinnedFrequencyShortcut = shortcut;
             _removePinnedFrequencyGestureActive = _removePinnedFrequencyGestureCancelled = false;
+        }
+    }
+    internal static void ConfigureHudPinShortcut(EncoderModifiers shortcut)
+    {
+        lock (Gate)
+        {
+            _hudPinShortcut = shortcut;
+            _hudPinGestureActive = _hudPinGestureCancelled = false;
         }
     }
 
@@ -156,6 +168,7 @@ internal static class EncoderKeyboardStateTracker
             _cancelFramesGestureActive = _cancelFramesGestureCancelled = false;
             _sendCallsignGestureActive = _sendCallsignGestureCancelled = false;
             _removePinnedFrequencyGestureActive = _removePinnedFrequencyGestureCancelled = false;
+            _hudPinGestureActive = _hudPinGestureCancelled = false;
         }
         if (wasHeld) TuningOsdShortcutHoldChanged?.Invoke(false);
     }
@@ -172,6 +185,7 @@ internal static class EncoderKeyboardStateTracker
             _cancelFramesGestureActive = _cancelFramesGestureCancelled = false;
             _sendCallsignGestureActive = _sendCallsignGestureCancelled = false;
             _removePinnedFrequencyGestureActive = _removePinnedFrequencyGestureCancelled = false;
+            _hudPinGestureActive = _hudPinGestureCancelled = false;
         }
         if (wasHeld) TuningOsdShortcutHoldChanged?.Invoke(false);
     }
@@ -219,6 +233,7 @@ internal static class EncoderKeyboardStateTracker
         var cancelFramesPressed = false;
         var sendCallsignPressed = false;
         var removePinnedFrequencyPressed = false;
+        var hudPinPressed = false;
         EncoderModifiers? capture = null;
         bool wasHeld;
         bool isHeld;
@@ -242,6 +257,8 @@ internal static class EncoderKeyboardStateTracker
                     ref _removePinnedFrequencyGestureActive, ref _removePinnedFrequencyGestureCancelled, virtualKey, isDown, wasDown);
                 if (!_pinInputActive)
                 {
+                    hudPinPressed = UpdateSimpleShortcutGesture(_hudPinShortcut,
+                        ref _hudPinGestureActive, ref _hudPinGestureCancelled, virtualKey, isDown, wasDown);
                     shortcutPressed = UpdateShortcutGesture(virtualKey, isDown, wasDown);
                     pinPressed = UpdatePinGesture(virtualKey, isDown, wasDown);
                 }
@@ -262,6 +279,8 @@ internal static class EncoderKeyboardStateTracker
             SendCallsignShortcutPressed?.Invoke();
         if (removePinnedFrequencyPressed)
             RemovePinnedFrequencyShortcutPressed?.Invoke();
+        if (hudPinPressed)
+            HudPinShortcutPressed?.Invoke();
         if (capture.HasValue)
             ShortcutCaptureChanged?.Invoke(capture.Value);
     }
@@ -297,6 +316,7 @@ internal static class EncoderKeyboardStateTracker
                 _shortcutGestureCancelled = true;
             if (_pinGestureActive)
                 _pinGestureCancelled = true;
+            if (_hudPinGestureActive) _hudPinGestureCancelled = true;
             _suppressNextShortcutPress = false;
         }
         if (wasHeld)
@@ -573,6 +593,7 @@ internal static class EncoderKeyboardStateTracker
         _shortcutGestureActive = false;
         _shortcutGestureCancelled = false;
         _pinGestureActive = _pinGestureCancelled = false;
+        _hudPinGestureActive = _hudPinGestureCancelled = false;
         _pinInputActive = false;
         _altGrSyntheticControl = false;
         PendingRawKeys.Clear();
@@ -720,6 +741,7 @@ internal static class EncoderKeyboardStateTracker
             _pinGestureActive = _pinGestureCancelled = false;
             _cancelFramesGestureActive = _cancelFramesGestureCancelled = false;
             _sendCallsignGestureActive = _sendCallsignGestureCancelled = false;
+            _hudPinGestureActive = _hudPinGestureCancelled = false;
             _altGrSyntheticControl = false;
             PendingRawKeys.Clear();
             _rawKeyTimer?.Stop();

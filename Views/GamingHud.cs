@@ -16,6 +16,7 @@ internal sealed class GamingHud : IDisposable
 {
     internal readonly GamingPanel Top = new(true);
     internal readonly GamingPanel Bottom = new(false);
+    internal readonly GamingVisibilityPin VisibilityPin = new();
     internal readonly GamingBands Bands = new();
     internal readonly GamingPinPad PinPad = new();
     internal readonly GamingRadio Radio = new();
@@ -35,6 +36,8 @@ internal sealed class GamingHud : IDisposable
     internal GamingHud()
     {
         Top.Body.Children.Add(Bands);
+        Top.Body.Children.Add(VisibilityPin);
+        VisibilityPin.Click += () => Pin?.Invoke();
         Top.Body.Children.Add(Full);
         Bottom.Body.Children.Add(Radio);
         Bottom.Body.Children.Add(Zoom);
@@ -45,7 +48,9 @@ internal sealed class GamingHud : IDisposable
         {
             double b = Math.Min(w * .29, Math.Max(166, h * 2.7));
             Place(Bands, 0, 0, b, h);
-            Place(Full, b + 16, 0, w - b - 16, h);
+            double pin = Math.Min(w * .09, h * .88);
+            Place(Full, b + 16, 0, w - b - pin - 32, h);
+            Place(VisibilityPin, w - pin, 0, pin, h);
         };
         Bottom.Layout = (w, h) =>
         {
@@ -90,6 +95,11 @@ internal sealed class GamingHud : IDisposable
         {
             if (Radio.Data?.Value != data.Value || Radio.Data?.Name != data.Name)
                 _flash = Stopwatch.GetTimestamp();
+            if (VisibilityPin.Pinned != data.Pinned)
+            {
+                VisibilityPin.Pinned = data.Pinned;
+                VisibilityPin.InvalidateVisual();
+            }
             Radio.Data = data;
             Radio.InvalidateVisual();
             if (Bottom.Shell.Accent != data.Accent)

@@ -188,6 +188,8 @@ internal sealed partial class EncoderOsdService
 
     private void CloseGamingContent()
     {
+        _tuningOsdPinned = false;
+        _window?.SetPinned(false);
         lock (_pendingContentGate)
         {
             _pendingTuningContent = _pendingContent = _pendingFilterOverrideEnd = null;
@@ -220,6 +222,7 @@ internal sealed partial class EncoderOsdService
         if (tuning)
         {
             if (_lastTuningContent == null) _presentationGeneration++;
+            if (_model.IsSplitActive) content = _model.RefreshGamingTuning(content);
             _lastContent = _lastTuningContent = content;
             if (!_shortcutHoldActive && !refresh)
                 ExtendVisibility(TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds));
@@ -257,23 +260,28 @@ internal sealed partial class EncoderOsdService
             || name == nameof(MainViewModel.TransmitOsdEnabled) && !_model.TransmitOsdEnabled)
             _tuneRequested = false;
         if (_hud == null) return;
+        if (name == nameof(MainViewModel.EncoderDialText) && MainVisible && _hud.Bands.Selecting != _model.IsBandSelecting)
+        {
+            RefreshGaming();
+            if (!_shortcutHoldActive) ExtendVisibility(TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds));
+        }
         if (name == nameof(MainViewModel.EncoderDialText) && _lastSmallContent?.EncoderOverrideFunction is { } id
             && _model.GetOsdOverrideDeadline(id) == 0)
             HideSmallWindow();
         if (name is nameof(MainViewModel.MainFrequencyHz) or nameof(MainViewModel.SubFrequencyHz)
-            or nameof(MainViewModel.TransmitVfo) or nameof(MainViewModel.MainModeCode)
+            or nameof(MainViewModel.TransmitVfo) or nameof(MainViewModel.IsSplitActive) or nameof(MainViewModel.MainModeCode)
             or nameof(MainViewModel.SubModeCode) or nameof(MainViewModel.IsConnected))
         {
             _hud.PinPad.CancelIfChanged(_model.CapturePinOsdSnapshot());
             if (_lastTuningContent is { } current)
             {
-                _lastContent = _lastTuningContent = _model.RefreshEncoderOsdContent(current, current.Sequence, true);
+                _lastContent = _lastTuningContent = _model.RefreshGamingTuning(current);
                 EnqueueRfPresentation();
             }
         }
         else if (name is not (nameof(MainViewModel.SMeterRaw) or nameof(MainViewModel.SubSMeterRaw)
             or nameof(MainViewModel.SMeterReading) or nameof(MainViewModel.SubSMeterReading)
-            or nameof(MainViewModel.ActiveSdrBand) or nameof(MainViewModel.IsTransmitting)
+            or nameof(MainViewModel.ActiveSdrBand) or nameof(MainViewModel.EncoderBandTarget) or nameof(MainViewModel.IsTransmitting)
             or nameof(MainViewModel.ShowSwrOsdAlert))) return;
         RefreshGaming();
     }
@@ -291,7 +299,7 @@ internal sealed partial class EncoderOsdService
             return;
         }
         var hud = EnsureHud();
-        bool sub = _model.TransmitVfo == 1;
+        bool sub = (tx ? _model.TransmitVfo : _model.GetReceiveVfo()) == 1;
         int raw = sub ? _model.SubSMeterRaw : _model.SMeterRaw;
         bool valid = _model.IsConnected && (sub ? _model.SubSMeterReading : _model.SMeterReading) != "--";
         var frequency = tx ? (sub ? _model.SubFrequencyHz : _model.MainFrequencyHz) : main?.FrequencyHz;
@@ -316,9 +324,11 @@ internal sealed partial class EncoderOsdService
             _transmitFrameVisible && !_model.IsTransmitting);
         hud.Present(main != null, data);
         if (main == null) return;
-        if (hud.Bands.Active != _model.ActiveSdrBand)
+        var band = _model.EncoderBandTarget ?? _model.ActiveSdrBand;
+        if (hud.Bands.Active != band || hud.Bands.Selecting != _model.IsBandSelecting)
         {
-            hud.Bands.Active = _model.ActiveSdrBand;
+            hud.Bands.Selecting = _model.IsBandSelecting;
+            hud.Bands.Active = band;
             hud.Bands.InvalidateVisual();
         }
         if (hud.Dsp.Filters != main.Filters || hud.Dsp.Active != small?.ActiveFilterParameter)
@@ -364,7 +374,7 @@ internal sealed partial class EncoderOsdService
         if (frame is { } rf && center is int hz)
         {
             var (full, zoom) = GamingRanges(hz, _model.SdrViewWidthHz, rf.LowerEdgeHz, rf.UpperEdgeHz);
-            var pins = _model.TransmitVfo == 1 ? _model.SubPinnedFrequencies : _model.MainPinnedFrequencies;
+            var pins = _model.GetReceiveVfo() == 1 ? _model.SubPinnedFrequencies : _model.MainPinnedFrequencies;
             hud.Full.Plot.ChangeRange(full);
             hud.Zoom.Plot.ChangeRange(zoom);
             hud.Zoom.Plot.PlotStyle!.Absolute = _model.SdrAbsoluteFrequencyScale;

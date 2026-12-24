@@ -19,6 +19,14 @@ internal readonly record struct SdrConnectBand(
 
 internal static class SdrConnectBandPlan
 {
+    internal static string Step(string current, int delta)
+    {
+        var index = 0;
+        while (index < Bands.Count && Bands[index].Name != current) index++;
+        if (index == Bands.Count) index = delta > 0 ? -1 : 0;
+        return Bands[(int)(((long)index + delta % Bands.Count + Bands.Count) % Bands.Count)].Name;
+    }
+
     internal static IReadOnlyList<SdrConnectBand> Bands { get; } =
     [
         new("80 m", 3_500_000, 3_800_000, 3_650_000, 3_700_000, SdrConnectMode.Lsb),
