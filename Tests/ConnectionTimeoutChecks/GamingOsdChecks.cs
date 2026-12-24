@@ -31,7 +31,7 @@ internal static class GamingOsdChecks
         if (!_native) AvaloniaHeadlessPlatform.ForceRenderTimerTick(1);
     }
 
-    internal static void Run(Func<EncoderTuningSettingsStore, MainViewModel> create, bool native = false)
+    internal static void Run(Func<EncoderTuningSettingsStore, MainViewModel> create, bool native = false, bool metersOnly = false)
     {
         _native = native;
         bool foreground = false, auto = false;
@@ -107,6 +107,36 @@ internal static class GamingOsdChecks
         var tune = new EncoderOsdContent("VFO", new("7.135 000", "MHz", EncoderOsdValueKind.Frequency), 1,
             FrequencyHz: 7135000, ModeCode: '1', IsTuning: true, Filters: new(2400, 150, true, 1200, true, 1800));
         var af = new EncoderOsdContent("Volume", new("42", "%", EncoderOsdValueKind.Percentage), 2, EncoderAction: "MainVolume");
+        if (metersOnly)
+        {
+            using (var service = new EncoderOsdService(model))
+            {
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                typeof(EncoderOsdService).GetMethod("Show", flags)!.Invoke(service, [tune]);
+                Pump(300);
+                var hud = (GamingHud)typeof(EncoderOsdService).GetField("_hud", flags)!.GetValue(service)!;
+                model.IsTransmitting = true;
+                Check(hud.Top.IsVisible && hud.Radio.Data?.Tx == true, "full TX");
+                CheckMeters(model, hud);
+                typeof(EncoderOsdService).GetMethod("HideNow", flags)!.Invoke(service, null);
+                Pump(450);
+                Check(!hud.Top.IsVisible && hud.Bottom.IsVisible && !hud.Radio.AdjustmentOnly, "compact TX");
+                CheckMeters(model, hud);
+                var last = hud.Radio.Data!.Meters;
+                typeof(MainViewModel).GetMethod("SetTransmitState", flags)!.Invoke(model, [false]);
+                typeof(EncoderOsdService).GetMethod("RefreshGaming", flags)!.Invoke(service, null);
+                Check(model.SwrMeterValue == null && model.IsSwrProgramAlarm
+                    && hud.Radio.Data.PostTx && hud.Radio.Data.Meters == last, "post TX summary");
+                model.IsTransmitting = true;
+                Check(!hud.Radio.Data.PostTx && hud.Radio.Data.Meters.SwrRatio == null, "new TX without sample");
+                model.IsTransmitting = false;
+                Pump(model.TransmitOsdPostTxMilliseconds + 300);
+                Check(!hud.Bottom.IsVisible, "post TX expires");
+            }
+            model.Dispose();
+            Console.WriteLine("Gaming TX meters passed (full and compact).");
+            return;
+        }
         foreach (var function in RadioEncoderFunctions.All)
         {
             var key = function.Id;
@@ -300,6 +330,59 @@ internal static class GamingOsdChecks
         Console.WriteLine("Gaming OSD checks passed.");
     }
 
+    private static void CheckMeters(MainViewModel model, GamingHud hud)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        void Call(string method, params object[] args) =>
+            typeof(MainViewModel).GetMethod(method, flags)!.Invoke(model, args);
+        void Cat(string frame) => Call("ApplyAutoInformation", frame);
+        GamingTxMeters Current() => hud.Radio.Data!.Meters;
+
+        Cat("RM6003000");
+        Call("ClearSwrAlarm");
+        // No dispatcher pump between frames: the 50 ms timer cannot rescue a missed update.
+        foreach (var (raw, expected) in new[] { (3, 1.0), (94, 1.8), (175, 3.0) })
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                Cat($"RM6{raw:000}000");
+                var m = Current();
+                Check(m.Swr == $"{expected:0.0}:1" && m.SwrRatio == (model.SwrMeterValue - 1) / 2
+                    && m.Warning == (expected > 1.5) && m.Critical == (expected > 2)
+                    && !m.AlarmHeld, "stable SWR " + raw);
+            }
+        }
+        Cat("RM6003000");
+        Call("ClearSwrAlarm");
+        Check(!Current().AlarmHeld, "alarm expired");
+        Cat("RM6175000");
+        Check(Current() is { Critical: true, SwrRatio: 1 } && model.IsSwrProgramAlarm, "brief spike");
+        Cat("RM6003000");
+        Check(Current() is { AlarmHeld: true, Critical: false, SwrRatio: 0 }
+            && Current().SwrLabel == "SWR " + model.SwrReading, "live reading during alarm tail");
+
+        Pump(80);
+        using var rendered = hud.Bottom.CaptureRenderedFrame() ?? throw new Exception("No TX bitmap");
+        Check(rendered.PixelSize.Width > 0 && rendered.PixelSize.Height > 0, "TX frame rendered");
+        Cat("RM6094000");
+        var swr = Current().SwrRatio;
+        foreach (var raw in new[] { 180, 5, 120, 0 })
+        {
+            Cat($"RM5{raw:000}000");
+            Check(Current().Power == model.PowerOutputReading
+                && Current().PoRatio == model.PowerOutputMeterValue / model.PowerOutputMeterMaximum
+                && Current().SwrRatio == swr, "SSB PO " + raw);
+            Cat($"RM4{raw:000}000");
+            Check(Current().Alc == model.AlcReading && Current().AlcRatio == model.AlcMeterValue / 100
+                && Current().SwrRatio == swr, "SSB ALC " + raw);
+        }
+        Call("ClearTransmitMeterReadings");
+        Check(Current() is { Swr: "—", SwrRatio: null, PoRatio: null, AlcRatio: null, AlarmHeld: true },
+            "missing meters and held warning");
+        Cat("RM6175000");
+        Check(Current() is { Critical: true, AlarmHeld: false, SwrRatio: 1 }, "measurement restored");
+    }
+
     private static void CheckEditor(GamingHud hud, EncoderOsdService service, MainViewModel model)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -429,7 +512,7 @@ internal static class GamingOsdChecks
         Directory.CreateDirectory(dir);
         using var hud = new GamingHud();
         var rx = new GamingReadout("7.135 000", "LSB", "S9+10", .62, "AF MAIN", "42 %", .42, false, false, false,
-            "68 W", "1.3", "52 %", "SET 80 W   PEAK 74 W   00:17", .68, .1, .52, false, false);
+            new("68 W", "1.3", "52 %", .68, .15, .52, false, false, false), "SET 80 W   PEAK 74 W   00:17", false);
         var tx = rx with { Tx = true, Name = "TX POWER", Value = "80 W", Ratio = .8 };
         hud.Bands.Active = "40 m";
         hud.Dsp.Filters = tune.Filters;

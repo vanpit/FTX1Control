@@ -281,6 +281,16 @@ internal sealed partial class EncoderOsdService
             || name == nameof(MainViewModel.TransmitOsdEnabled) && !_model.TransmitOsdEnabled)
             _tuneRequested = false;
         if (_hud == null) return;
+        if (_model.IsTransmitting && name is nameof(MainViewModel.SwrMeterValue)
+            or nameof(MainViewModel.IsSwrProgramAlarm) or nameof(MainViewModel.AlcMeterValue)
+            or nameof(MainViewModel.PowerOutputMeterMaximum)
+            or nameof(MainViewModel.PowerOutputMeterValue))
+        {
+            // With a TX frame, PO is presented after the shared peak tracker observes it.
+            if (!_transmitFrameVisible || name != nameof(MainViewModel.PowerOutputMeterValue))
+                _hud.UpdateMeters(GamingTxMeters.Read(_model));
+            return;
+        }
         if (name == nameof(MainViewModel.EncoderDialText) && MainVisible && _hud.Bands.Selecting != _model.IsBandSelecting)
         {
             RefreshGaming();
@@ -303,7 +313,7 @@ internal sealed partial class EncoderOsdService
         else if (name is not (nameof(MainViewModel.SMeterRaw) or nameof(MainViewModel.SubSMeterRaw)
             or nameof(MainViewModel.SMeterReading) or nameof(MainViewModel.SubSMeterReading)
             or nameof(MainViewModel.ActiveSdrBand) or nameof(MainViewModel.EncoderBandTarget) or nameof(MainViewModel.IsTransmitting)
-            or nameof(MainViewModel.ShowSwrOsdAlert))) return;
+            or nameof(MainViewModel.RfPowerWatts) or nameof(MainViewModel.ShowSwrOsdAlert))) return;
         RefreshGaming();
     }
 
@@ -333,16 +343,16 @@ internal sealed partial class EncoderOsdService
             _transmitDeadlineTimestamp > 0 ? _transmitDeadlineTimestamp -
                 (long)(_model.TransmitOsdPostTxMilliseconds / 1000d * Stopwatch.Frequency) : Stopwatch.GetTimestamp());
         string timer = _transmitFrameVisible && _model.TransmitTimerEnabled ? $"{(int)elapsed.TotalMinutes:00}:{elapsed.Seconds:00}" : "";
+        // RX clears the model immediately. Only the existing post-TX summary keeps the last frame.
+        bool postTx = _transmitFrameVisible && !_model.IsTransmitting;
+        var meters = postTx && hud.Radio.Data is { Tx: true } last
+            ? last.Meters : GamingTxMeters.Read(_model);
         var data = new GamingReadout(EncoderOsdValueFormatter.Format(EncoderOsdValueKind.Frequency, frequency).Text,
             mode is char m ? EncoderOsdWindow.GetModeLabel(m) : "—",
             valid ? MainViewModel.FormatSMeterValue(raw) : "—", valid ? raw / 255d : 0,
-            name, value, ratio, tx, _tuneRequested, alert, _model.PowerOutputReading, _model.SwrReading, _model.AlcReading,
+            name, value, ratio, tx, _tuneRequested, alert, meters,
             tx ? $"SET {_model.RfPowerReading}   PEAK {(peak is double watts ? $"{watts:0} W" : "—")}   {timer}" : "",
-            (_model.PowerOutputMeterValue ?? 0) / Math.Max(1, _model.PowerOutputMeterMaximum),
-            ((_model.SwrMeterValue ?? 1) - 1) / 2, (_model.AlcMeterValue ?? 0) / 100,
-            _model.ShowSwrOsdAlert && (_model.IsSwrProgramAlarm || _model.SwrMeterValue > MainViewModel.SwrWarningThreshold),
-            _tuningOsdPinned, _model.ShowSwrOsdAlert && (_model.IsSwrProgramAlarm || _model.SwrMeterValue > MainViewModel.SwrCriticalThreshold),
-            _transmitFrameVisible && !_model.IsTransmitting);
+            _tuningOsdPinned, postTx);
         hud.Present(main != null, data);
         if (main == null) return;
         var band = _model.EncoderBandTarget ?? _model.ActiveSdrBand;

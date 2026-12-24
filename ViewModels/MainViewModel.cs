@@ -1779,6 +1779,7 @@ public partial class MainViewModel : ViewModelBase
     public int? SubFrequencyHz => _subFrequencyHz;
     public char? MainModeCode => _mainModeCode;
     public char? SubModeCode => _subModeCode;
+    internal bool IsSwrAlarmHeld => !_isSwrAlarmConditionActive && _activeSwrAlarmLevel != SwrAlarmLevel.None;
     internal bool IsSwrProgramAlarm => _activeSwrAlarmLevel == SwrAlarmLevel.Red;
     public string RfPowerOverLimitReading => _rfPowerWatts is int watts && watts > _hfPowerWarningLimit
         ? $"+{watts - _hfPowerWarningLimit} W"

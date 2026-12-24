@@ -200,9 +200,29 @@ internal sealed class GamingBands : Control
     }
 }
 
+internal readonly record struct GamingTxMeters(string Power, string Swr, string Alc,
+    double? PoRatio, double? SwrRatio, double? AlcRatio, bool Warning, bool Critical, bool AlarmHeld)
+{
+    internal static GamingTxMeters Read(MainViewModel model)
+    {
+        var po = model.PowerOutputMeterValue;
+        var swr = model.SwrMeterValue;
+        var alc = model.AlcMeterValue;
+        return new(po.HasValue ? model.PowerOutputReading : "—",
+            swr.HasValue ? model.SwrReading : "—", alc.HasValue ? model.AlcReading : "—",
+            po / Math.Max(1, model.PowerOutputMeterMaximum),
+            swr is double value ? Math.Clamp((value - 1) / 2, 0, 1) : null, alc / 100,
+            model.ShowSwrOsdAlert && swr > MainViewModel.SwrWarningThreshold,
+            model.ShowSwrOsdAlert && swr > MainViewModel.SwrCriticalThreshold,
+            model.ShowSwrOsdAlert && model.IsSwrAlarmHeld);
+    }
+
+    internal string SwrLabel => (Critical ? "HIGH SWR " : Warning ? "! SWR " : "SWR ") + Swr;
+}
+
 internal sealed record GamingReadout(string Frequency, string Mode, string Signal, double SignalRatio,
-    string Name, string Value, double? Ratio, bool Tx, bool Tune, bool Alert, string Power, string Swr,
-    string Alc, string Details, double PoRatio, double SwrRatio, double AlcRatio, bool High, bool Pinned, bool Critical = false, bool PostTx = false)
+    string Name, string Value, double? Ratio, bool Tx, bool Tune, bool Alert,
+    GamingTxMeters Meters, string Details, bool Pinned, bool PostTx = false)
 {
     internal IBrush Accent => Tune ? Amber : Tx && !PostTx ? Red : Lime;
     internal static (string Name, string Value, double? Ratio) Parameter(EncoderOsdContent? item, int max)
@@ -289,14 +309,18 @@ internal sealed class GamingRadio : Control
             Label(c, r.Mode, w * .82, h * y, w * .18, h * .16, accent, true);
             if (tx)
             {
-                string[] fields = ["PO " + r.Power, (r.Critical ? "HIGH SWR " : r.High ? "! SWR " : "SWR ") + r.Swr, "ALC " + r.Alc];
-                for (int i = 0; i < 3; i++)
+                var m = r.Meters;
+                void Field(int i, string text, double? ratio, IBrush color)
                 {
-                    var color = i == 1 && r.High ? r.Critical ? Red : Amber : accent;
-                    Label(c, fields[i], i * w / 3, h * .39, w * .31, h * .13, i == 1 && r.High ? color : Ice);
-                    Meter(c, i * w / 3, h * .51, w * .3, h * .065, i == 0 ? r.PoRatio : i == 1 ? r.SwrRatio : r.AlcRatio, color);
+                    Label(c, text, i * w / 3, h * .39, w * .31, h * .13, !ratio.HasValue ? Muted : i == 1 ? color : Ice);
+                    if (ratio is double level)
+                        Meter(c, i * w / 3, h * .51, w * .3, h * .065, level, color);
                 }
-                Label(c, r.Details, 0, h * .67, w, h * .13, Muted);
+                Field(0, "PO " + m.Power, m.PoRatio, accent);
+                Field(1, m.SwrLabel, m.SwrRatio, m.Critical ? Red : m.Warning ? Amber : Lime);
+                Field(2, "ALC " + m.Alc, m.AlcRatio, accent);
+                Label(c, r.Details, 0, h * .67, m.AlarmHeld ? w * .66 : w, h * .13, Muted);
+                if (m.AlarmHeld) Label(c, "HI-SWR (PREV)", w * .68, h * .67, w * .32, h * .13, Amber);
             }
             else
             {

@@ -1384,6 +1384,7 @@ internal sealed partial class EncoderOsdService : IDisposable
             {
                 case nameof(MainViewModel.PowerOutputMeterValue):
                     _transmitPeak.Observe(_model.PowerOutputMeterValue, now, _model.TransmitPeakHoldMilliseconds);
+                    if (_gaming) RefreshGaming();
                     _window?.UpdateTransmitPower(_model, _transmitPeak.GetValue(now, _model.TransmitPeakHoldMilliseconds));
                     break;
                 case nameof(MainViewModel.RfPowerWatts):

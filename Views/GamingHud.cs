@@ -107,6 +107,13 @@ internal sealed class GamingHud : IDisposable
         Bottom.EndInput();
     }
 
+    internal void UpdateMeters(GamingTxMeters meters)
+    {
+        if (Radio.Data is not { Tx: true, PostTx: false } current || current.Meters == meters) return;
+        Radio.Data = current with { Meters = meters };
+        Radio.InvalidateVisual();
+    }
+
     internal void Present(bool full, GamingReadout? data)
     {
         if (data is not null && Radio.Data != data)

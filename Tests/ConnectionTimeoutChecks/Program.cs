@@ -499,11 +499,11 @@ if (args.Contains("--gaming-osd-native-only"))
     return;
 }
 
-if (args.Contains("--gaming-osd-only"))
+if (args.Contains("--gaming-osd-only") || args.Contains("--gaming-tx-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseSkia()
         .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
-    GamingOsdChecks.Run(store => CreateModelWithStores(null, store));
+    GamingOsdChecks.Run(store => CreateModelWithStores(null, store), metersOnly: args.Contains("--gaming-tx-only"));
     return;
 }
 
