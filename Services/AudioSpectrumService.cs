@@ -76,6 +76,7 @@ internal sealed class AudioSpectrumService : IDisposable
     public event Action<float[], int>? SpectrumUpdated;
     public event Action<AudioCaptureState, string>? StateChanged;
     public event Action<int>? AvailableChannelsChanged;
+    internal event Action<List<float>, int, int, int, long, long>? ResearchPcm;
 
     internal void SetSpectrumGain(SpectrumGainMode mode, int manualGainDb, int autoMaxGainDb) =>
         Volatile.Write(ref _spectrumGainConfiguration,
@@ -338,6 +339,8 @@ internal sealed class AudioSpectrumService : IDisposable
         var channels = Math.Max(1, format.Channels);
         var selectedChannel = channels == 1 ? 0 : (Volatile.Read(ref _selectedChannel) == 1 ? 1 : 0);
         ExtractChannelSamplesInto(e.Buffer, e.BytesRecorded, format, selectedChannel, _channelSamples);
+        ResearchPcm?.Invoke(_channelSamples, format.SampleRate, selectedChannel, channels,
+            Interlocked.Read(ref _sessionId), Stopwatch.GetTimestamp());
         foreach (var sample in _channelSamples)
         {
             _ring.Add(sample);

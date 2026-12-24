@@ -9,6 +9,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Services;
 
+if (args.Length == 2 && args[0] == "--hce-pcm")
+{
+    HarmonicPcmReplay.Run(args[1]);
+    return 0;
+}
+
 if (args.Length == 6 && args[0] == "--hce-iq-live")
 {
     HarmonicIqReplay.Run(args[1], Enum.Parse<SsbMode>(args[2], ignoreCase: true),

@@ -982,8 +982,12 @@ requires Windows.
 3. From the repository directory, run:
 
    ```sh
-   dotnet run --project FTX1Control.csproj
+   dotnet build FTX1Control.csproj -c Release
+   ./bin/Release/FTX1Control.exe
    ```
+
+   Use the [single Release build on main](AGENTS.md). Enable experiments
+   with runtime flags, not separate application builds.
 
 4. Choose automatic connection and the preferred Enhanced or Standard CAT port
    under **Settings → Radio**. Enhanced and automatic connection are the

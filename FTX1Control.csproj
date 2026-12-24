@@ -17,10 +17,12 @@
     <_GitBranch>$([System.Text.RegularExpressions.Regex]::Match('$(_GitHead)', '^ref: refs/heads/(.+)$').Groups[1].Value)</_GitBranch>
     <_BranchDirectory>$(_GitBranch.Replace('/', '-'))</_BranchDirectory>
     <_CentralBin>C:\Users\piotr\Documents\VSCodeWorkspace\FTX1Control\bin</_CentralBin>
-    <_ExpectedOutputPath Condition="'$(_GitBranch)' == 'main'">$(_CentralBin)\$(Configuration)\</_ExpectedOutputPath>
-    <_ExpectedOutputPath Condition="'$(_GitBranch)' != 'main'">$(_CentralBin)\$(_BranchDirectory)\$(Configuration)\</_ExpectedOutputPath>
-    <OutputPath Condition="'$(IsRegressionTestBuild)' == 'true'">$(MSBuildProjectDirectory)\Tests\ConnectionTimeoutChecks\obj\Application\$(Configuration)\</OutputPath>
-    <OutputPath Condition="'$(IsRegressionTestBuild)' != 'true'">$(_ExpectedOutputPath)</OutputPath>
+    <_ExpectedOutputPath>$(_CentralBin)\$(Configuration)\</_ExpectedOutputPath>
+    <_ExpectedOutputPath Condition="'$(Configuration)' == 'Debug' and '$(_GitBranch)' != 'main'">$(_CentralBin)\$(_BranchDirectory)\Debug\</_ExpectedOutputPath>
+    <!-- Regression projects reference the assembly; they do not need a second application EXE. -->
+    <OutputType Condition="'$(IsRegressionTestBuild)' == 'true'">Library</OutputType>
+    <_ExpectedOutputPath Condition="'$(IsRegressionTestBuild)' == 'true'">$(MSBuildProjectDirectory)\Tests\ConnectionTimeoutChecks\obj\Application\$(Configuration)\</_ExpectedOutputPath>
+    <OutputPath>$(_ExpectedOutputPath)</OutputPath>
     <IntermediateOutputPath Condition="'$(IsRegressionTestBuild)' == 'true'">$(MSBuildProjectDirectory)\Tests\ConnectionTimeoutChecks\obj\Application\Intermediate\$(Configuration)\</IntermediateOutputPath>
     <IntermediateOutputPath Condition="'$(IsRegressionTestBuild)' != 'true'">obj\Branch\$(_BranchDirectory)\$(Configuration)\</IntermediateOutputPath>
     <DefineConstants Condition="'$(IsRegressionTestBuild)' == 'true'">$(DefineConstants);FTX1_REGRESSION_TEST</DefineConstants>
@@ -28,7 +30,7 @@
     <_NormalizedExpectedOutputPath>$([System.IO.Path]::GetFullPath('$(_ExpectedOutputPath)', '$(MSBuildProjectDirectory)'))</_NormalizedExpectedOutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
-    <PublishDir Condition="'$(PublishDir)' == ''">bin\$(Configuration)\$(TargetFramework)\$(RuntimeIdentifier)\publish\</PublishDir>
+    <PublishDir Condition="'$(Configuration)' == 'Release' and '$(IsRegressionTestBuild)' != 'true'">$(_ExpectedOutputPath)</PublishDir>
   </PropertyGroup>
 
   <UsingTask TaskName="ValidateBranchOutput" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
@@ -84,7 +86,13 @@
     </Task>
   </UsingTask>
 
-  <Target Name="ValidateApplicationOutput" BeforeTargets="PrepareForBuild;GetTargetPath" Condition="'$(IsRegressionTestBuild)' != 'true'">
+  <Target Name="ValidateReleaseDestination" BeforeTargets="PrepareForBuild;GetTargetPath;PrepareForPublish" Condition="'$(Configuration)' == 'Release'">
+    <Error Condition="'$(IsRegressionTestBuild)' == 'true' and '$(OutputType)' != 'Library'" Text="Regression builds must only generate a referenceable library." />
+    <Error Condition="'$(IsRegressionTestBuild)' != 'true' and '$(_GitBranch)' != 'main'" Text="Build the Release application on main only." />
+    <Error Condition="'$(IsRegressionTestBuild)' != 'true' and '$([MSBuild]::NormalizeDirectory($(MSBuildProjectDirectory), $(PublishDir)))' != '$(_NormalizedExpectedOutputPath)'" Text="Release PublishDir must be $(_ExpectedOutputPath)." />
+  </Target>
+
+  <Target Name="ValidateApplicationOutput" BeforeTargets="PrepareForBuild;GetTargetPath">
     <PropertyGroup>
       <_NormalizedOutDir>$([System.IO.Path]::GetFullPath('$(OutDir)', '$(MSBuildProjectDirectory)'))</_NormalizedOutDir>
     </PropertyGroup>
@@ -92,6 +100,9 @@
     <Error Condition="'$(Configuration)' != 'Debug' and '$(Configuration)' != 'Release'" Text="Application builds require the Debug or Release configuration." />
     <Error Condition="'$(_NormalizedOutputPath)' != '$(_NormalizedExpectedOutputPath)'" Text="Application OutputPath must be $(_ExpectedOutputPath)." />
     <Error Condition="'$(_NormalizedOutDir)' != '$(_NormalizedExpectedOutputPath)'" Text="Application OutDir must be $(_ExpectedOutputPath)." />
+  </Target>
+
+  <Target Name="ValidateBranchMarker" BeforeTargets="PrepareForBuild;GetTargetPath" DependsOnTargets="ValidateReleaseDestination;ValidateApplicationOutput" Condition="'$(IsRegressionTestBuild)' != 'true'">
     <Exec Command="git for-each-ref refs/heads" WorkingDirectory="$(MSBuildProjectDirectory)" ConsoleToMSBuild="true" StandardOutputImportance="Low">
       <Output TaskParameter="ConsoleOutput" ItemName="_LocalBranches" />
     </Exec>

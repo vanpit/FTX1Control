@@ -36,6 +36,13 @@ def unpack(field):
     return [tuple(map(float, s.split(':'))) for s in field.split(';') if s]
 
 
+def comb_hits(fits, truth, tolerance=11):
+    # The unshifted origin is not a resolved carrier. Never fold a selected RF estimate.
+    phase = [abs((rf-truth+p/2)%p-p/2) <= tolerance for p,rf,q in fits]
+    absolute = [abs(rf-truth) <= tolerance for p,rf,q in fits]
+    return phase, absolute
+
+
 def oracle(points, truth, f0):
     # One peak per tooth. RF fixed, pitch constrained by independent speech label.
     if len(points) < 5:
@@ -90,11 +97,13 @@ def report(root, logs, sets):
                     labels[t] = label(x, float(t), float(duration), path.name.startswith('stress'))
                 f0 = labels[t]
                 c['voiced'] += bool(f0)
-                hit = [abs((rf-truth+p/2)%p-p/2) <= 11 for p,rf,q in fits]
+                phase, absolute = comb_hits(fits, truth)
                 pitch = [abs(p-f0) <= .03*f0 for p,rf,q in fits]
-                first = bool(hit and hit[0])
-                for k, flag in [('top1',first),('top3',any(hit)),('f0',bool(pitch and pitch[0])),
-                                ('f03',any(pitch)), ('joint',bool(first and pitch[0]))]:
+                first = bool(phase and phase[0])
+                for k, flag in [('phase1',first),('phase3',any(phase)),
+                                ('origin1',bool(absolute and absolute[0])),('origin3',any(absolute)),
+                                ('phaseOnly1',first and not absolute[0]),('f0',bool(pitch and pitch[0])),
+                                ('f03',any(pitch)), ('phaseAndPitch',bool(first and pitch[0]))]:
                     c[k] += flag
                     c['v'+k] += flag and bool(f0)
                 if state == 'Locked' and abs(float(output)-truth)>20:
@@ -117,7 +126,7 @@ def report(root, logs, sets):
                     stages['unvoiced'] += 1
                 elif first:
                     stages['accepted' if state=='Locked' and abs(float(output)-truth)<=20 else 'later'] += 1
-                elif any(hit):
+                elif any(phase):
                     stages['alternative'] += 1
                 elif not recover:
                     stages['peaks'] += 1
@@ -131,13 +140,14 @@ def report(root, logs, sets):
                 assert all(ts == next(iter(timestamps.values())) for ts in timestamps.values())
             else:
                 print('No detections:', path.name)
-    print(sets, stages)
+    print(sets, 'phase-based stages, not absolute RF', stages)
     for v,c in counts.items():
         assert c['n'] > 0
         print(v,dict(c))
         if c['voiced']:
-            print('all/voiced % top1 top3 f0 top3F0 joint',*[round(100*c[p+k]/c[n],2)
-                for p,n in [('','n'),('v','voiced')] for k in ['top1','top3','f0','f03','joint']])
+            fields = ['phase1','phase3','origin1','origin3','phaseOnly1','f0','f03','phaseAndPitch']
+            print('all/voiced %', *fields, *[round(100*c[p+k]/c[n],2)
+                for p,n in [('','n'),('v','voiced')] for k in fields])
         print('us median/p95',np.percentile(costs[v],[50,95]), 'first',np.median(delays[v]) if delays[v] else '-',
               'locked/hold %',np.round(np.array([c['locked'],c['hold']])*100/c['total'],3),
               'MAE/P95/max',np.round([np.mean(errors[v]),np.percentile(errors[v],95),max(errors[v])],3) if errors[v] else '-')

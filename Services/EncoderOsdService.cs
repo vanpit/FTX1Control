@@ -188,6 +188,7 @@ internal sealed partial class EncoderOsdService : IDisposable
         _sdrConnect.StateChanged += OnSdrConnectStateChanged;
         _sdrConnect.AudioStateChanged += OnSdrConnectAudioStateChanged;
         _sdrConnect.IqSamplesReceived += OnSdrConnectIqSamples;
+        _pairedCapture = PairedCapture.TryStart(_model, _audio, _sdrConnect, UpdateAudioDevice);
         _rx2.StateChanged += OnSdrConnectRx2StateChanged;
         _sdrConnectStatusTimer.Tick += OnSdrConnectStatusTimer;
         _sdrSuspensionTimer.Tick += OnSdrSuspensionTimer;
@@ -1514,6 +1515,7 @@ internal sealed partial class EncoderOsdService : IDisposable
     {
         _audio.SetChannel(_model.AudioChannel);
         _audio.SetDevice(IsOsdSpectrumRequested || IsExternalSpectrumRequested
+            || _pairedCapture?.Active == true
             ? _model.AudioInputDeviceId
             : null);
     }
@@ -3392,6 +3394,7 @@ internal sealed partial class EncoderOsdService : IDisposable
         _window = null;
         _smallWindow = null;
         _tunerAlertWindow = null;
+        _pairedCapture?.Dispose();
         _audio.Dispose();
         _sdr.Dispose();
         _sdrConnect.Dispose();

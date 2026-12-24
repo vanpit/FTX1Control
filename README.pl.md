@@ -854,8 +854,12 @@ wymaga obecnie systemu Windows.
 3. W katalogu repozytorium uruchom:
 
    ```sh
-   dotnet run --project FTX1Control.csproj
+   dotnet build FTX1Control.csproj -c Release
+   ./bin/Release/FTX1Control.exe
    ```
+
+   Na `main` jest jeden [katalog produkcyjny i proces kompilacji](AGENTS.md).
+   Eksperymenty uruchamia się flagami tej samej aplikacji, bez osobnego buildu.
 
 4. W **Ustawienia → Radio** wybierz automatyczne łączenie i preferowany port CAT
    Enhanced albo Standard. Domyślne są automatyczne łączenie i Enhanced;

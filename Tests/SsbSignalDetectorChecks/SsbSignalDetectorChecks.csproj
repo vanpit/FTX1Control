@@ -5,6 +5,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\..\Services\HceAudio\ReceiverReference.cs" Link="ReceiverReference.cs" />
     <Compile Include="..\..\Services\FtxSpectrumProtocol.cs" Link="FtxSpectrumProtocol.cs" />
     <Compile Include="..\..\Services\SsbSignalDetector.cs" Link="SsbSignalDetector.cs" />
     <Compile Include="..\..\Services\SsbDetectionCombiner.cs" Link="SsbDetectionCombiner.cs" />
