@@ -55,22 +55,56 @@ internal static class GamingArt
 
 internal sealed class GamingPlotStyle(bool local)
 {
+    private static readonly uint[] WaterfallPalette = CreateWaterfallPalette();
     private SdrWaterfallLevels.RenderSnapshot? _original, _colored;
 
     internal SdrWaterfallLevels.RenderSnapshot Colorize(SdrWaterfallLevels.RenderSnapshot source)
     {
         if (ReferenceEquals(_original, source)) return _colored!;
+        var colors = WaterfallPalette;
+        if (source.Settings is null)
+        {
+            colors = new uint[WaterfallPalette.Length];
+            for (int i = 0; i < colors.Length; i++)
+                colors[i] = WaterfallPalette[source.Intensities[i]];
+        }
+
         _original = source;
+        return _colored = source with { Palette = colors };
+    }
+
+    private static uint[] CreateWaterfallPalette()
+    {
+        // Neon Overdrive stops use normalized intensity after the existing level mapping.
+        ReadOnlySpan<(double Level, int R, int G, int B)> stops =
+        [
+            (0.00, 0x02, 0x04, 0x10),
+            (0.10, 0x05, 0x08, 0x18),
+            (0.20, 0x08, 0x0D, 0x24),
+            (0.30, 0x10, 0x1B, 0x48),
+            (0.40, 0x28, 0x55, 0xFF),
+            (0.48, 0x00, 0xCC, 0xFF),
+            (0.55, 0xA0, 0x20, 0xFF),
+            (0.65, 0xFF, 0x00, 0xB8),
+            (0.80, 0xFF, 0x65, 0xDB),
+            (1.00, 0xFF, 0xFF, 0xFF),
+        ];
+
         var colors = new uint[256];
+        int segment = 0;
         for (int i = 0; i < colors.Length; i++)
         {
-            double t = (source.Settings == null ? source.Intensities[i] : i) / 255d;
-            uint r = (uint)(3 + 116 * Math.Pow(t, 5));
-            uint g = (uint)(9 + 246 * Math.Pow(t, 1.35));
-            uint b = (uint)(28 + 227 * Math.Min(1, t * 1.65));
+            double level = i / (double)(colors.Length - 1);
+            if (level > stops[segment + 1].Level) segment++;
+            var from = stops[segment];
+            var to = stops[segment + 1];
+            double t = (level - from.Level) / (to.Level - from.Level);
+            uint r = (uint)Math.Round(from.R + (to.R - from.R) * t);
+            uint g = (uint)Math.Round(from.G + (to.G - from.G) * t);
+            uint b = (uint)Math.Round(from.B + (to.B - from.B) * t);
             colors[i] = 0xff000000u | r << 16 | g << 8 | b;
         }
-        return _colored = source with { Palette = colors };
+        return colors;
     }
 
     internal Action<string?>? Hint { get; set; }
