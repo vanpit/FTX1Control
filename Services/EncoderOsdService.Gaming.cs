@@ -209,8 +209,6 @@ internal sealed partial class EncoderOsdService
 
     private void CloseGamingContent()
     {
-        _tuningOsdPinned = false;
-        _window?.SetPinned(false);
         lock (_pendingContentGate)
         {
             _pendingTuningContent = _pendingContent = _pendingFilterOverrideEnd = null;

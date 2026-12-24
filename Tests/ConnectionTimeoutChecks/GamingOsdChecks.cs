@@ -274,6 +274,7 @@ internal static class GamingOsdChecks
             model.TuningOsdDurationSeconds = 1;
             using var shortcuts = new EncoderOsdService(model);
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            var modelSequence = typeof(MainViewModel).GetField("_encoderOsdSequence", flags)!;
             object? Read(string field) => typeof(EncoderOsdService).GetField(field, flags)!.GetValue(shortcuts);
             void Key(int key, bool down) => EncoderKeyboardStateTracker.UpdateKeyState(key, down);
             void Toggle()
@@ -288,6 +289,7 @@ internal static class GamingOsdChecks
             Toggle();
             Check(!shown.VisibilityPin.Pinned && (long)Read("_idleDeadlineTimestamp")! > Stopwatch.GetTimestamp(), "shortcut unpin");
             Toggle();
+            modelSequence.SetValue(model, af.Sequence);
             typeof(EncoderOsdService).GetMethod("Show", flags)!.Invoke(shortcuts, [af]);
             Pump(1250);
             Check(shown.Top.IsVisible && shown.Bottom.IsVisible && shown.VisibilityPin.Pinned, "pinned adjustment past timeout");
@@ -298,12 +300,21 @@ internal static class GamingOsdChecks
             Check(shown.Top.IsVisible && shown.Bottom.IsVisible && shown.VisibilityPin.Pinned
                 && Read("_idleDeadlineTimestamp") is 0L, "pinned TX/RX");
             Key(27, true); Key(27, false); Pump(400);
-            Check(!shown.Top.IsVisible && !shown.Bottom.IsVisible && Read("_tuningOsdPinned") is false, "ESC clears pin");
-            typeof(MainViewModel).GetField("_encoderOsdSequence", flags)!.SetValue(model, af.Sequence + 1);
-            typeof(EncoderOsdService).GetMethod("Show", flags)!.Invoke(shortcuts, [af with { Sequence = af.Sequence + 1 }]);
+            Check(!shown.Top.IsVisible && !shown.Bottom.IsVisible && Read("_tuningOsdPinned") is true, "ESC hides without unpinning");
+            model.RequestTuningOsd();
+            Pump(1250);
+            Check(shown.Top.IsVisible && shown.Bottom.IsVisible && shown.VisibilityPin.Pinned
+                && shown.Radio.Data?.Pinned == true && Read("_idleDeadlineTimestamp") is 0L, "reopened HUD stays pinned past timeout");
+            Toggle();
+            Check(!shown.VisibilityPin.Pinned && (long)Read("_idleDeadlineTimestamp")! > Stopwatch.GetTimestamp(), "explicit unpin after reopening");
+            Key(27, true); Key(27, false); Pump(400);
+            var compactSequence = (long)Read("_lastSequence")! + 1;
+            modelSequence.SetValue(model, compactSequence);
+            typeof(EncoderOsdService).GetMethod("Show", flags)!.Invoke(shortcuts, [af with { Sequence = compactSequence }]);
             Check(!shown.Top.IsVisible && shown.Bottom.IsVisible, "compact before pin");
             Toggle();
             Check(shown.Top.IsVisible && shown.Bottom.IsVisible && shown.VisibilityPin.Pinned, "compact shortcut");
+            Toggle();
             Key(27, true); Key(27, false); Pump(350);
             var input = typeof(MainViewModel).GetMethod("OnEncoderInputAtTimestamp", flags)!;
             void Turn() => input.Invoke(model, [model.TuningEncoderDivider, 50, Stopwatch.GetTimestamp(), true, true, true, false, false]);

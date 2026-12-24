@@ -16,7 +16,7 @@ internal sealed class SpectrumControl : Control
     private static readonly IBrush BackgroundBrush = new SolidColorBrush(Color.Parse("#FF10253A"));
     private static readonly IBrush PassbandBrush = new SolidColorBrush(Color.FromArgb(38, 72, 220, 126));
     private static readonly IBrush NotchBrush = new SolidColorBrush(Color.FromArgb(120, 220, 70, 70));
-    private static readonly IBrush ContourCenterBrush = new SolidColorBrush(Color.Parse("#C3B0FF"));
+    internal static readonly IBrush ContourCenterBrush = new SolidColorBrush(Color.Parse("#C3B0FF"));
     private static readonly IBrush StatusBrush = new SolidColorBrush(Color.Parse("#A1B2C5"));
     private static readonly Pen GridPen = new(new SolidColorBrush(Color.FromArgb(32, 85, 106, 127)), 1);
     private static readonly Pen ContourPen = new(new SolidColorBrush(Color.Parse("#B09AEE")), 2);

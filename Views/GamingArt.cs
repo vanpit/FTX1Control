@@ -374,7 +374,13 @@ internal sealed class GamingDsp : Control
             };
             if (i == 3 && f?.ContourEnabled == true && f.ContourLevelDb is decimal db)
                 value += $" {db:+0;-0;0}dB";
-            Label(c, value, i * w, h * .76, w, h * .48, active ? Lime : i == 2 ? Pink : Ice, true);
+            var valueBrush = active ? Lime : i switch
+            {
+                2 when f?.NotchEnabled == true => Pink,
+                3 when f?.ContourEnabled == true => SpectrumControl.ContourCenterBrush,
+                _ => Ice
+            };
+            Label(c, value, i * w, h * .76, w, h * .48, valueBrush, true);
         }
     }
 }

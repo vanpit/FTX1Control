@@ -12,7 +12,8 @@ Przy 0% efekt i jego cień są wyłączone, a bufory zwolnione.
 - Pinezka po prawej stronie panoramy, kliknięcie częstotliwości lub **Ctrl+Alt+P** przypina
   i odpina oba panele. Skrót działa w tle i rozwija także ukryty lub kompaktowy HUD.
   Limonkowa pinezka oznacza, że regulacje i TX nie schowają paneli. Odpięcie uruchamia
-  normalny czas widoczności. **Esc** zamyka strojenie i usuwa przypięcie; aktywny TX
+  normalny czas widoczności. **Esc** chowa panele strojenia bez zmiany przypięcia.
+  Po ponownym wywołaniu przypięte panele nadal nie wygasają automatycznie. Aktywny TX
   zachowuje własne wskazania. Kółko zmienia jasność wodospadu.
 - Przytrzymaj **Ctrl+Alt+Shift** i obróć enkoder, aby przejść do następnego lub poprzedniego
   pasma w kolejności selektora. Obowiązuje dzielnik strojenia, bez przyspieszenia:
