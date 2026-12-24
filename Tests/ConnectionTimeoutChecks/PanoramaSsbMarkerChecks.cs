@@ -55,7 +55,11 @@ internal static class PanoramaSsbMarkerChecks
                 var updated = detections.Select(d => d with
                 {
                     LastDetectedUtc = d.LastDetectedUtc.AddMilliseconds(i + 1),
-                    EstimatedFrequencyHz = d.FrequencyHz + i
+                    EstimatedFrequencyHz = d.FrequencyHz + i,
+                    StandardCarrierBeforeRasterHz = d.FrequencyHz + i,
+                    HarmonicEstimate = new(d.FrequencyHz + i / 2d, HarmonicLockState.Locked, 85,
+                        HarmonicReason.None, HarmonicSpectrumSource.LocalIqFft, 16),
+                    CarrierSource = i % 2 == 0 ? SsbCarrierSource.Harmonic : SsbCarrierSource.Standard
                 }).ToArray();
                 control.Update(7_100_000, frame, new OsdWaterfallLine[0], levels, false, default);
                 control.SetSsbDetections(updated);
@@ -210,6 +214,142 @@ internal static class PanoramaSsbMarkerChecks
             Assert(control.HitTestSsb(point) is null, "Lost SDR data left a marker.");
         }
         finally { window.Close(); }
+
+        CheckHarmonicMarker();
+    }
+
+    internal static void CheckHarmonicMarker()
+    {
+        const long center = 7_100_000;
+        const ushort size = 2048;
+        const uint rate = 24_000;
+        const double carrier = center - 23;
+        var spacing = (double)rate / size;
+        var power = new double[size];
+        var captured = 0L;
+        var gate = new object();
+        using var worker = new SsbDetectionWorker { HarmonicSpectrumReader = Read };
+        var settings = new HarmonicAnalysisSettings();
+        worker.ConfigureDetector(new SsbDetectorOptions(CarrierOffsetHz: 120, FrequencyRasterHz: 1000),
+            diagnostics: false);
+        worker.Configure(true, SsbMode.Lsb, 100, false, 2000);
+        worker.ConfigureHarmonics(settings);
+        SsbDetection? locked = null;
+        FtxSpectrumFrame frame = default;
+        var identity = new SsbFrameIdentityTracker();
+        var random = new Random(842);
+        var timeout = Stopwatch.StartNew();
+        for (uint sequence = 1; timeout.Elapsed.TotalSeconds < 6; sequence++)
+        {
+            var bytes = new byte[size];
+            var pitch = 98 + (sequence / 3 % 21) * 4.7;
+            lock (gate)
+            {
+                for (var i = 0; i < size; i++)
+                {
+                    var offset = carrier - (center + (i - size / 2) * spacing);
+                    var harmonic = Math.Round(offset / pitch) * pitch;
+                    var peak = Math.Exp(-Math.Pow((offset - harmonic) / spacing, 2));
+                    var envelope = Math.Exp(-Math.Pow((offset - 1300 - 480 * Math.Sin(sequence * .14)) / 800, 2));
+                    power[i] = 0.00001 + (offset is >= 285 and <= 2850 ? peak * (0.25 + 0.72 * envelope) : 0);
+                    var band = offset is >= 420 and <= 2890 ? 28 + 2 * Math.Sin(offset / 260 + sequence * .7) : 0;
+                    bytes[i] = (byte)Math.Round((40 + band + 3 * random.NextDouble()) * 255 / 128);
+                }
+                captured = HarmonicCarrierEstimator.TimeTicks();
+            }
+            frame = new FtxSpectrumFrame(1, 1, sequence, 1, 0, center, rate, size, bytes, true)
+                { HasSdrConnectIqFft = true };
+            worker.SubmitIdentified(frame, identity.Observe(frame), DateTime.UtcNow, fromSdrConnect: true);
+            Thread.Sleep(35);
+            locked = worker.GetSnapshot().SingleOrDefault(d => d.CarrierSource == SsbCarrierSource.Harmonic);
+            if (locked is not null)
+                break;
+        }
+        Assert(locked is not null && locked.FrequencyHz == center
+            && Math.Abs(locked.SelectedCarrierBeforeRasterHz!.Value - carrier) < 3,
+            "The live worker did not produce the expected off-raster HCE estimate.");
+
+        var rf = new RfSpectrumControl();
+        var panorama = new HamBandPanoramaControl();
+        var window = new Window { Width = 900, Height = 150, Content = rf, WindowDecorations = WindowDecorations.None };
+        var panoramaWindow = new Window { Width = 900, Height = 172,
+            Content = CreateLayeredContent(panorama, out _), WindowDecorations = WindowDecorations.None };
+        try
+        {
+            window.Show();
+            window.UpdateLayout();
+            panoramaWindow.Show();
+            panoramaWindow.UpdateLayout();
+            var levels = new SdrWaterfallLevels();
+            rf.Update([frame], center, 2500, true, levels);
+            WaterfallRenderingChecks.Wait(() => rf.HasRenderedViewport(center, 2500));
+            rf.SetSsbDetections([locked!], 120);
+            var (hcePixels, rowBytes) = Capture(window, rf);
+            var x = 8 + (rf.Bounds.Width - 16) * RfSpectrumControl.SsbMarkerPosition(
+                locked!.FrequencyHz, center, 2500)
+                + (rf.Bounds.Width - 16) * (locked.SelectedCarrierBeforeRasterHz!.Value - locked.FrequencyHz) / 2500;
+            Assert(HasViolet(hcePixels, rowBytes, x, 20, 100), "HCE line did not render violet at its RF position.");
+            Assert(Math.Abs(SsbMarkerFrequency.Difference(locked, locked.SelectedCarrierBeforeRasterHz.Value) - 23) < 3,
+                "HCE label used the wrong frequency difference or sign.");
+
+            var panoramaFrame = new PanoramaSpectrumFrame(6_900_000, 20_000, new byte[20]);
+            panorama.Update(center, panoramaFrame, [], levels, false, default);
+            panorama.SetSsbDetections([locked], 120);
+            var bounds = new PixelRect(0, 0, 900, 172);
+            var point = panorama.GetMouseSnapshot(bounds, 1).Markers.Single().Label!.Value.Center;
+            panorama.UpdateTooltip(point);
+            var oldMarkers = panorama.GetMouseSnapshot(bounds, 1).Markers;
+            Assert((ToolTip.GetTip(panorama) as string)?.Contains("(HCE)") == true,
+                "Panorama tooltip did not show the actual carrier source.");
+
+            worker.ConfigureHarmonics(settings with { CorrectCarrier = false });
+            var standard = worker.GetSnapshot().Single();
+            Assert(standard.FrequencyHz == locked.FrequencyHz, "Fixture requires an unchanged raster frequency.");
+            rf.SetSsbDetections([standard], 120);
+            var (standardPixels, _) = Capture(window, rf);
+            Assert(!HasViolet(standardPixels, rowBytes, x, 20, 100),
+                "A same-raster fallback left the violet HCE line on screen.");
+            Assert(!panorama.SetSsbDetections([standard], 120)
+                && ReferenceEquals(oldMarkers, panorama.GetMouseSnapshot(bounds, 1).Markers)
+                && (ToolTip.GetTip(panorama) as string)?.Contains("(HCE)") == false,
+                "Same-raster fallback did not refresh the open tooltip independently of marker geometry.");
+
+            var zero = locked with { HarmonicEstimate = locked.HarmonicEstimate!.Value with { CarrierHz = center } };
+            rf.SetSsbDetections([zero], 120);
+            var (zeroPixels, _) = Capture(window, rf);
+            var centerX = rf.Bounds.Width / 2;
+            Assert(HasViolet(zeroPixels, rowBytes, centerX - 4, 8, 15)
+                && SsbMarkerFrequency.Difference(zero, zero.SelectedCarrierBeforeRasterHz!.Value) == 0,
+                "A zero-offset HCE lost its violet marker or non-overlapping label.");
+        }
+        finally
+        {
+            panoramaWindow.Close();
+            window.Close();
+        }
+
+        bool Read(FtxSpectrumFrame input, Span<double> values, Span<float> iq, out long timestamp)
+        {
+            lock (gate)
+            {
+                power.AsSpan().CopyTo(values);
+                timestamp = captured;
+                return true;
+            }
+        }
+    }
+
+    private static bool HasViolet(byte[] pixels, int rowBytes, double centerX, int top, int bottom)
+    {
+        for (var y = top; y < bottom; y++)
+        for (var x = (int)centerX - 2; x <= (int)centerX + 2; x++)
+        {
+            var offset = y * rowBytes + x * 4;
+            if (pixels[offset] > 170 && pixels[offset + 2] > 135
+                && pixels[offset] > pixels[offset + 2] + 25 && pixels[offset + 1] < 170)
+                return true;
+        }
+        return false;
     }
 
     private static void CheckStableMarkerUpdates(HamBandPanoramaControl control)

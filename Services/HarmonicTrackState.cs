@@ -123,7 +123,7 @@ internal sealed class HarmonicTrackState
         Deposit(observation, 1, settings);
         _lastSample = time;
 
-        EvaluateCarrier(observation, carrier, settings);
+        EvaluateCarrier(observation, carrier, settings, reason);
         EvaluateSpeech(time, elapsed, settings);
     }
 
@@ -194,7 +194,7 @@ internal sealed class HarmonicTrackState
         return GridCenter(index) + subBin * LatticeHz;
     }
 
-    private void EvaluateCarrier(in Observation current, double carrier, HarmonicAnalysisSettings settings)
+    private void EvaluateCarrier(in Observation current, double carrier, HarmonicAnalysisSettings settings, HarmonicReason currentReason)
     {
         _estimated = _uncertainty = _runnerUp = null;
         if (_state == HarmonicLockState.Fallback && current.Best.Quality >= 0.52)
@@ -217,7 +217,7 @@ internal sealed class HarmonicTrackState
         }
         if (winner == -1 || max < 0.01)
         {
-            HoldOrFallBack(current.Timestamp, carrier, settings, HarmonicReason.InsufficientHarmonics);
+            HoldOrFallBack(current.Timestamp, carrier, settings, currentReason);
             return;
         }
 
@@ -314,7 +314,7 @@ internal sealed class HarmonicTrackState
 
         if (current.Best.Quality > 0)
             _proposalFrames = 0;
-        var reason = current.Best.Quality == 0 ? HarmonicReason.InsufficientHarmonics
+        var reason = current.Best.Quality == 0 ? currentReason
             : !enough ? HarmonicReason.GatheringData : !diverse ? HarmonicReason.InsufficientPitchVariation
             : !unambiguous || !freshSupport ? HarmonicReason.AmbiguousCarrier : HarmonicReason.InsufficientConfidence;
         HoldOrFallBack(current.Timestamp, carrier, settings, reason);
@@ -516,14 +516,26 @@ internal sealed class HarmonicTrackState
         return _speechFilter;
     }
 
+    internal long ValidUntil(HarmonicAnalysisSettings settings) =>
+        _lastLock == 0 || _state is not (HarmonicLockState.Locked or HarmonicLockState.Hold)
+            ? 0 : _lastLock + settings.HoldSeconds * TimeSpan.TicksPerSecond;
+
     internal HarmonicAnalysisResult GetResult(long time, double carrier, HarmonicAnalysisSettings settings)
     {
         var geometryUnsupported = _reason is HarmonicReason.OutsideSpectrum or HarmonicReason.InsufficientResolution;
         var stale = _lastSample == 0 || Seconds(_lastSample, time) > Math.Max(0.5, 2d / settings.AnalysesPerSecond);
-        if (stale)
-            HoldOrFallBack(time, carrier, settings, HarmonicReason.NoFreshSpectrum, geometryUnsupported);
-        var usable = _state is HarmonicLockState.Locked or HarmonicLockState.Hold
-            && Math.Abs(carrier - _lockedHz) <= settings.SearchRadiusHz;
+        var validUntil = ValidUntil(settings);
+        if (!geometryUnsupported && (stale || (validUntil != 0 && time > validUntil)))
+            HoldOrFallBack(time, carrier, settings, stale ? HarmonicReason.NoFreshSpectrum : _reason);
+        if (ValidUntil(settings) != 0 && _lockConfidence < settings.MinimumCarrierConfidence - 5)
+        {
+            _state = HarmonicLockState.Fallback;
+            _reason = HarmonicReason.InsufficientConfidence;
+            _lastLock = 0;
+        }
+        if (ValidUntil(settings) != 0 && Math.Abs(carrier - _lockedHz) > settings.SearchRadiusHz)
+            HoldOrFallBack(time, carrier, settings, HarmonicReason.OutsideSearchRange);
+        var usable = _state is HarmonicLockState.Locked or HarmonicLockState.Hold;
         var correct = settings.CorrectCarrier && usable;
         var output = correct ? _lockedHz : carrier;
         var speech = stale || geometryUnsupported ? null : _speech;

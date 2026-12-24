@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -39,6 +40,8 @@ internal static class HarmonicAnalysisChecks
         CheckCarrierRelocation();
         CheckConfiguration();
         CheckPublicationWorker();
+        CheckCarrierPublication(SsbMode.Usb);
+        CheckCarrierPublication(SsbMode.Lsb);
     }
 
     private static void VoiceScenario(string label, SsbMode mode, double pitch, double noise,
@@ -144,6 +147,11 @@ internal static class HarmonicAnalysisChecks
         }
         Require(result.TrackId == 1 && result.State == HarmonicLockState.Locked && result.Filter == SpeechFilterState.Accepted,
             "The same emission did not recover after rejection.");
+        var movedCarrier = Base(original) + 2 * settings.SearchRadiusHz;
+        var moved = track.GetResult(Ticks(10.9), movedCarrier, settings);
+        Require(moved.State == HarmonicLockState.Fallback && moved.Reason == HarmonicReason.OutsideSearchRange
+            && moved.OutputCarrierHz == movedCarrier && track.ValidUntil(settings) == 0,
+            "An estimate outside the new search range was still eligible for cached correction.");
         var noData = track.GetResult(Ticks(20), Base(original), settings);
         Require(noData.SpeechConfidence is null && noData.Filter == SpeechFilterState.Unknown
             && noData.OutputCarrierHz == Base(original), "Stale speech result was used to reject.");
@@ -411,6 +419,95 @@ internal static class HarmonicAnalysisChecks
             Volatile.Read(ref current).AsSpan().CopyTo(power);
             time = Volatile.Read(ref inputTime);
             return true;
+        }
+    }
+
+    private static void CheckCarrierPublication(SsbMode mode)
+    {
+        var sign = mode == SsbMode.Usb ? 1 : -1;
+        var frames = Enumerable.Range(0, 20).Select(i =>
+            MakeSpectrum(Signal.Voice, mode, 100 + 4.8 * i, i * .12, 0.008, 1, Size, i)).ToArray();
+        var input = frames[0];
+        var inputTime = HarmonicCarrierEstimator.TimeTicks();
+        var supplyIq = true;
+        var settings = Defaults with { HoldSeconds = 1 };
+        var options = Options with { CarrierOffsetHz = 120, FrequencyRasterHz = 1000 };
+        using var worker = new SsbDetectionWorker { HarmonicSpectrumReader = Read };
+        worker.ConfigureDetector(options, diagnostics: false);
+        worker.Configure(true, mode, 100, false, 2000);
+        worker.ConfigureHarmonics(settings);
+        SsbDetectionAnalysisSnapshot? published = null;
+        worker.AnalysisCompleted += snapshot => Volatile.Write(ref published, snapshot);
+        var identity = new SsbFrameIdentityTracker();
+        var frameNumber = 0;
+
+        SsbDetection? PumpUntil(Func<SsbDetection, bool> predicate, double timeout)
+        {
+            var elapsed = Stopwatch.StartNew();
+            do
+            {
+                var frame = SsbTestFixtures.MakeFrame(++frameNumber, (ulong)Rf, Rate, Size, Size, 3,
+                    new global::Signal((long)Math.Round(Carrier + sign * 160), mode))
+                    with { HasSdrConnectIqFft = true };
+                Volatile.Write(ref input, frames[(frameNumber / 2) % frames.Length]);
+                Volatile.Write(ref inputTime, HarmonicCarrierEstimator.TimeTicks());
+                worker.SubmitIdentified(frame, identity.Observe(frame), DateTime.UtcNow, fromSdrConnect: true);
+                Thread.Sleep(35);
+                var detection = worker.GetSnapshot().SingleOrDefault();
+                if (detection is not null && predicate(detection))
+                    return detection;
+            } while (elapsed.Elapsed.TotalSeconds < timeout);
+            return null;
+        }
+
+        Require(PumpUntil(d => d.HarmonicEstimate?.State == HarmonicLockState.Acquiring, 2) is not null,
+            $"{mode}: missing ACQUIRING metadata with diagnostics off.");
+        var locked = PumpUntil(d => d.HarmonicEstimate?.State == HarmonicLockState.Locked, 5);
+        Require(locked is not null, $"{mode}: did not publish LOCKED with diagnostics off.");
+        var hce = locked!.SelectedCarrierBeforeRasterHz!.Value;
+        Require(locked.CarrierSource == SsbCarrierSource.Harmonic
+            && Math.Abs(hce - Carrier) < 5
+            && locked.StandardCarrierBeforeRasterHz == locked.EstimatedFrequencyHz - sign * options.CarrierOffsetHz
+            && locked.FrequencyHz == SsbSignalDetector.RoundAbsoluteFrequency(locked.StandardCarrierBeforeRasterHz!.Value, 1000),
+            $"{mode}: selected carrier, tracker offset or same-raster test setup is wrong: {locked}.");
+        Require(worker.GetProfile() is null, $"{mode}: diagnostics unexpectedly enabled.");
+        Require(PumpUntil(_ => Volatile.Read(ref published)?.Detections.Any(d =>
+            d.CarrierSource == SsbCarrierSource.Harmonic) == true, 2) is not null,
+            $"{mode}: analysis snapshot still published the standard carrier.");
+
+        var before = worker.GetSnapshot().Single();
+        worker.ConfigureHarmonics(settings with { CorrectCarrier = false });
+        var standard = worker.GetSnapshot().Single();
+        Require(standard.FrequencyHz == before.FrequencyHz && standard.CarrierSource == SsbCarrierSource.Standard
+            && standard.SelectedCarrierBeforeRasterHz == before.StandardCarrierBeforeRasterHz
+            && standard.EstimatedFrequencyHz == before.EstimatedFrequencyHz
+            && standard.HarmonicCarrierBeforeRasterHz == before.HarmonicCarrierBeforeRasterHz,
+            $"{mode}: correction toggle did not immediately restore standard carrier or mutated the tracker.");
+        worker.ConfigureHarmonics(settings);
+        Require(worker.GetSnapshot().Single().CarrierSource == SsbCarrierSource.Harmonic,
+            $"{mode}: enabling correction did not immediately reuse the valid lock.");
+        worker.ConfigureDetector(options with { FrequencyRasterHz = 50 }, diagnostics: false);
+        var rerasterized = worker.GetSnapshot().Single();
+        Require(rerasterized.SelectedCarrierBeforeRasterHz == before.SelectedCarrierBeforeRasterHz
+            && rerasterized.FrequencyHz == SsbSignalDetector.RoundAbsoluteFrequency(hce, 50),
+            $"{mode}: changing the raster did not preserve the HCE carrier.");
+
+        Volatile.Write(ref supplyIq, false);
+        Require(PumpUntil(d => d.HarmonicEstimate?.State == HarmonicLockState.Hold
+            && d.CarrierSource == SsbCarrierSource.Harmonic, 2) is not null, $"{mode}: missing HOLD on IQ loss.");
+        Require(PumpUntil(d => d.HarmonicEstimate?.State == HarmonicLockState.Fallback
+            && d.CarrierSource == SsbCarrierSource.Standard, 2) is not null, $"{mode}: expired HOLD still selected.");
+        worker.ConfigureHarmonics(settings with { Enabled = false });
+        var disabled = worker.GetSnapshot().Single();
+        Require(disabled.HarmonicEstimate is null && disabled.CarrierSource == SsbCarrierSource.Standard,
+            $"{mode}: disabling HCE left published evidence or correction.");
+        Console.WriteLine($"PASS {mode}: whole-worker same-raster publication, toggles, re-rasterization, HOLD and FALLBACK.");
+
+        bool Read(FtxSpectrumFrame frame, Span<double> power, Span<float> iq, out long timestamp)
+        {
+            Volatile.Read(ref input).AsSpan().CopyTo(power);
+            timestamp = Volatile.Read(ref inputTime);
+            return Volatile.Read(ref supplyIq);
         }
     }
 
@@ -685,6 +782,118 @@ internal static class HarmonicAnalysisChecks
             Console.WriteLine($"MAE {sorted.Average():F2}, median {Percentile(sorted, .5):F2}, P95 {Percentile(sorted, .95):F2}, "
                 + $"P99 {Percentile(sorted, .99):F2}, max {sorted[^1]:F2} Hz; >25 Hz: "
                 + $"{locks.Count(error => error > 25)} locked, {holds.Count(error => error > 25)} held");
+    }
+
+    // Actual human voice with digitally known SSB carrier, not an off-air recording.
+    // Feed PCM IQ through the SDRconnect FFT front-end, then the normal detector worker.
+    internal static void ReplayWorkerSpeech(string path, string source)
+    {
+        var (audioRate, samples) = ReadWave(path);
+        var analytic = AnalyticBandpass(samples, audioRate);
+        var rate = source switch
+        {
+            "raw" or "udp-short" => 500_000u,
+            "long" or "udp" => 192_000u,
+            "zoom" => 1_000_000u,
+            _ => throw new ArgumentException("Expected raw, long, zoom, udp or udp-short.", nameof(source))
+        };
+        var sdrConnect = source is not ("udp" or "udp-short");
+        const int pace = 25;
+        var chunkSamples = (int)rate / pace;
+        var packet = new byte[chunkSamples * 4];
+        foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+        {
+            var fft = new SdrConnectIqSpectrum(framesPerSecond: pace);
+            fft.SetReference(Enumerable.Repeat((byte)92, 512).ToArray());
+            var actualIqGate = new object();
+            var sign = mode == SsbMode.Usb ? 1 : -1;
+            var random = new Random(319);
+            var timestamp = 0L;
+            var start = HarmonicCarrierEstimator.TimeTicks();
+            using var worker = new SsbDetectionWorker { HarmonicSpectrumReader = Read };
+            worker.ConfigureDetector(new SsbDetectorOptions(), diagnostics: false);
+            worker.Configure(true, mode, 50, false, 2000);
+            worker.ConfigureHarmonics(Defaults);
+            var identity = new SsbFrameIdentityTracker();
+            var counts = new Dictionary<string, int>();
+            var total = samples.Length * (long)rate / audioRate / chunkSamples;
+            var detected = 0;
+            var corrected = 0;
+            var locked = 0;
+            var standardError = 0d;
+            var selectedError = 0d;
+            var correctedError = 0d;
+            var standardWhenCorrected = 0d;
+            for (var index = 0; index < total; index++)
+            {
+                for (var i = 0; i < chunkSamples; i++)
+                {
+                    var n = (long)index * chunkSamples + i;
+                    var audioPosition = n * (double)audioRate / rate;
+                    var pos = Math.Min((int)audioPosition, samples.Length - 2);
+                    var fraction = Math.Min(audioPosition - pos, 1);
+                    var a = analytic[pos * 2] * (1 - fraction) + analytic[pos * 2 + 2] * fraction;
+                    var b = sign * (analytic[pos * 2 + 1] * (1 - fraction) + analytic[pos * 2 + 3] * fraction);
+                    var (sin, cos) = Math.SinCos(2 * Math.PI * (Carrier - Rf) * n / rate);
+                    Write(i * 4, a * cos - b * sin);
+                    Write(i * 4 + 2, a * sin + b * cos);
+                }
+
+                var deadline = start + (index + 1) * TimeSpan.TicksPerSecond / pace;
+                var wait = deadline - HarmonicCarrierEstimator.TimeTicks();
+                if (wait > 0)
+                    Thread.Sleep(TimeSpan.FromTicks(wait));
+                byte[]? bins;
+                lock (actualIqGate)
+                {
+                    fft.AppendIq(packet, rate);
+                    if (fft.TryGenerate(rate, out bins, out var end))
+                        timestamp = start + end * TimeSpan.TicksPerSecond / rate;
+                }
+                if (bins is not null)
+                {
+                    var frame = new FtxSpectrumFrame(1, 1, (uint)index + 1, 1, 0,
+                        (ulong)Rf, rate, (ushort)bins.Length, bins, true) { HasSdrConnectIqFft = sdrConnect };
+                    worker.SubmitIdentified(frame, identity.Observe(frame), DateTime.UtcNow, fromSdrConnect: sdrConnect);
+                }
+
+                var detection = worker.GetSnapshot().MinBy(d => Math.Abs(d.StandardCarrierBeforeRasterHz!.Value - Carrier));
+                if (detection is null)
+                    continue;
+                detected++;
+                var baseline = Math.Abs(detection.StandardCarrierBeforeRasterHz!.Value - Carrier);
+                var selected = Math.Abs(detection.SelectedCarrierBeforeRasterHz!.Value - Carrier);
+                standardError += baseline;
+                selectedError += selected;
+                var key = detection.HarmonicEstimate is { } result ? $"{result.State}/{result.Reason}" : "No estimate";
+                counts[key] = counts.GetValueOrDefault(key) + 1;
+                if (detection.CarrierSource == SsbCarrierSource.Harmonic)
+                {
+                    corrected++;
+                    if (detection.HarmonicEstimate?.State == HarmonicLockState.Locked)
+                        locked++;
+                    standardWhenCorrected += baseline;
+                    correctedError += selected;
+                }
+            }
+
+            Console.WriteLine(FormattableString.Invariant(
+                $"{Path.GetFileName(path)} {source} {mode}: detection={detected}/{total}; HCE={corrected}/{total} ({corrected / (double)total:P1}) including {locked} locked; pre-raster MAE all={standardError / detected:F2} -> {selectedError / detected:F2} Hz; HCE-selected subset={standardWhenCorrected / corrected:F2} -> {correctedError / corrected:F2} Hz"));
+            Console.WriteLine(string.Join(", ", counts.Select(pair => $"{pair.Key}={pair.Value}")));
+
+            bool Read(FtxSpectrumFrame frame, Span<double> power, Span<float> iq, out long captured)
+            {
+                lock (actualIqGate)
+                {
+                    captured = timestamp;
+                    return fft.TryGetAnalysisInput(power.Length, iq.Length, out var window)
+                        && fft.TryCopyAnalysisInput(window, power, iq);
+                }
+            }
+
+            void Write(int offset, double sample) => BinaryPrimitives.WriteInt16LittleEndian(packet.AsSpan(offset, 2),
+                (short)Math.Clamp(Math.Round((sample + 0.025 * (random.NextDouble() - 0.5)) * 32768), -32768, 32767));
+        }
     }
 
     private static (uint Rate, double[] Samples) ReadWave(string path)

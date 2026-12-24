@@ -68,10 +68,14 @@ internal enum HarmonicReason
 {
     GatheringData, NoFreshSpectrum, InsufficientResolution, OutsideSpectrum,
     InsufficientHarmonics, InsufficientPitchVariation, AmbiguousCarrier,
-    InsufficientConfidence, HoldingLastCarrier, HoldExpired, None
+    InsufficientConfidence, HoldingLastCarrier, HoldExpired, None, SpectrumUnavailable, InsufficientSignalLevel, OutsideSearchRange
 }
 
 internal enum HarmonicSpectrumSource { None, NativeUdpFft, SdrConnectApiSpectrum, SdrConnectIqFft, LocalIqFft }
+
+// Small enough to publish independently of the diagnostic profile.
+internal readonly record struct SsbHarmonicEstimate(double? CarrierHz, HarmonicLockState State,
+    double Confidence, HarmonicReason Reason, HarmonicSpectrumSource SpectrumSource, double BinSpacingHz);
 
 internal readonly record struct HarmonicAnalysisResult(
     long TrackId, SsbMode Mode, double OriginalCarrierHz, double? EstimatedCarrierHz,

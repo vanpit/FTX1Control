@@ -22,6 +22,7 @@ internal sealed record SsbDetectionAnalysisSnapshot(
     SsbFrameIdentity? BaseFrame,
     IReadOnlyList<SsbFrameIdentity> TemporalFrames,
     IReadOnlyList<SsbDetection> Detections,
+    IReadOnlyList<SsbDetection> BaseDetections,
     SsbDiagnosticProfile? DiagnosticProfile,
     SsbTemporalDiagnosticsSnapshot TemporalStatistics);
 
@@ -50,6 +51,9 @@ internal sealed class SsbDetectionWorker : IDisposable
     private long _harmonicEpoch;
     private long _harmonicStreamEpoch;
     private long _nextInterimHarmonicSample;
+    private long _nextHarmonicExpiry = long.MaxValue;
+    private long _nextHarmonicTrace;
+    private static readonly bool TraceHarmonics = Environment.GetEnvironmentVariable("FTX1_HCE_TRACE") == "1";
     private bool _harmonicInputIsSdrConnect;
     private IReadOnlyList<SsbDetection> _combinedTracks = Array.Empty<SsbDetection>();
     private SsbDiagnosticProfile? _profile;
@@ -147,6 +151,7 @@ internal sealed class SsbDetectionWorker : IDisposable
         int Windows, DateTime Now);
 
     internal event Action<SsbDetectionAnalysisSnapshot>? AnalysisCompleted;
+    internal event Action? HarmonicPresentationChanged;
     internal HarmonicSpectrumReader? HarmonicSpectrumReader { private get; init; }
 
     internal void ConfigureHarmonics(HarmonicAnalysisSettings settings)
@@ -155,9 +160,19 @@ internal sealed class SsbDetectionWorker : IDisposable
         {
             if (_disposed || _harmonicSettings == settings)
                 return;
+            var previous = _harmonicSettings;
             _harmonicSettings = settings;
-            if (!settings.Enabled)
+            if (previous.EvidenceSettings != settings.EvidenceSettings)
                 ClearHarmonicInputLocked();
+            else if ((previous with { CorrectCarrier = settings.CorrectCarrier }) == settings)
+                ReprojectHarmonicsLocked();
+            else
+            {
+                // A new validity or speech policy needs a fresh projection by the estimator.
+                SetHarmonicOutputLocked(_legacySnapshot);
+                if (_profile?.HarmonicResults is not null)
+                    _profile = WithoutHarmonicDiagnostics(_profile);
+            }
         }
     }
 
@@ -167,9 +182,90 @@ internal sealed class SsbDetectionWorker : IDisposable
         _harmonicInput = null;
         _harmonic = null;
         _nextInterimHarmonicSample = 0;
-        _snapshot = _legacySnapshot;
+        SetHarmonicOutputLocked(_legacySnapshot);
         if (_profile?.HarmonicResults is not null)
             _profile = WithoutHarmonicDiagnostics(_profile);
+    }
+
+    // Re-select from cached evidence; settings changes never wait for the next FFT.
+    private void ReprojectHarmonicsLocked()
+    {
+        if (!_harmonicSettings.Enabled)
+            return;
+        var now = HarmonicCarrierEstimator.TimeTicks();
+        var output = _snapshot.Select(detection =>
+        {
+            var standard = detection.StandardCarrier(_options.CarrierOffsetHz);
+            var estimate = detection.HarmonicEstimate;
+            var validUntil = detection.HarmonicValidUntilTicks;
+            if (validUntil != 0 && now > validUntil)
+            {
+                estimate = new(null, HarmonicLockState.Fallback, 0, HarmonicReason.HoldExpired,
+                    estimate!.Value.SpectrumSource, estimate.Value.BinSpacingHz);
+                validUntil = 0;
+            }
+            var harmonic = estimate?.CarrierHz;
+            var useHarmonic = _harmonicSettings.CorrectCarrier && validUntil != 0
+                && harmonic.HasValue && Math.Abs(harmonic.Value - standard) <= _harmonicSettings.SearchRadiusHz;
+            return detection with
+            {
+                FrequencyHz = SsbSignalDetector.RoundAbsoluteFrequency(
+                    useHarmonic ? harmonic.GetValueOrDefault() : standard, _options.FrequencyRasterHz),
+                StandardCarrierBeforeRasterHz = standard,
+                CarrierSource = useHarmonic ? SsbCarrierSource.Harmonic : SsbCarrierSource.Standard,
+                HarmonicEstimate = estimate,
+                HarmonicValidUntilTicks = validUntil
+            };
+        });
+        if (_options.LimitToIaruRegion1SsbRanges)
+            output = output.Where(detection => !IaruRegion1BandPlan.IsOutsideSsbEmissionRanges(detection));
+        SetHarmonicOutputLocked(Array.AsReadOnly(output.ToArray()));
+        if (_profile?.HarmonicResults is not null)
+            _profile = WithoutHarmonicDiagnostics(_profile);
+    }
+
+    private void SetHarmonicOutputLocked(IReadOnlyList<SsbDetection> output)
+    {
+        _snapshot = output;
+        _nextHarmonicExpiry = long.MaxValue;
+        foreach (var detection in output)
+            if (detection.HarmonicValidUntilTicks != 0)
+                _nextHarmonicExpiry = Math.Min(_nextHarmonicExpiry, detection.HarmonicValidUntilTicks);
+    }
+
+    private IReadOnlyList<SsbDetection> CurrentOutputLocked()
+    {
+        if (_nextHarmonicExpiry != long.MaxValue && HarmonicCarrierEstimator.TimeTicks() > _nextHarmonicExpiry)
+            ReprojectHarmonicsLocked();
+        return _snapshot;
+    }
+
+    private static bool SameCarrierPresentation(IReadOnlyList<SsbDetection> previous, IReadOnlyList<SsbDetection> next)
+    {
+        if (previous.Count != next.Count)
+            return false;
+        for (var i = 0; i < next.Count; i++)
+            if (previous[i].CarrierSource != next[i].CarrierSource || previous[i].FrequencyHz != next[i].FrequencyHz
+                || previous[i].SelectedCarrierBeforeRasterHz != next[i].SelectedCarrierBeforeRasterHz)
+                return false;
+        return true;
+    }
+
+    private void TraceHarmonicOutputLocked()
+    {
+        if (!TraceHarmonics || !_harmonicSettings.Enabled || _legacySnapshot.Count == 0)
+            return;
+        var now = HarmonicCarrierEstimator.TimeTicks();
+        if (now < _nextHarmonicTrace)
+            return;
+        _nextHarmonicTrace = now + 10 * TimeSpan.TicksPerSecond;
+        var selected = _snapshot.Count(d => d.CarrierSource == SsbCarrierSource.Harmonic);
+        var reasons = _snapshot.Where(d => d.CarrierSource == SsbCarrierSource.Standard)
+            .GroupBy(d => d.HarmonicValidUntilTicks != 0 && !_harmonicSettings.CorrectCarrier
+                ? "CorrectionDisabled" : d.HarmonicEstimate?.Reason.ToString() ?? "NoEstimate")
+            .Select(group => $"{group.Key}={group.Count()}");
+        Trace.TraceInformation($"SSB HCE: selected {selected}/{_legacySnapshot.Count}; "
+            + $"speech rejected={_legacySnapshot.Count - _snapshot.Count}; standard: {string.Join(", ", reasons)}");
     }
 
     // Called with _gate held. The publisher owns the estimator; no caller on
@@ -270,16 +366,23 @@ internal sealed class SsbDetectionWorker : IDisposable
                 _settingsRevision++;
                 _profile = null;
                 var previousOutput = _harmonicSettings.Enabled ? _legacySnapshot : _snapshot;
-                var updatedSnapshot = previousOutput.Select(detection => detection with
+                var updatedSnapshot = previousOutput.Select(detection =>
                 {
-                    FrequencyHz = SsbSignalDetector.RoundAbsoluteFrequency(
-                        detection.EstimatedFrequencyHz + (detection.Mode == SsbMode.Usb
-                            ? -options.CarrierOffsetHz : options.CarrierOffsetHz), options.FrequencyRasterHz)
+                    var standard = detection.StandardCarrier(options.CarrierOffsetHz);
+                    return detection with
+                    {
+                        FrequencyHz = SsbSignalDetector.RoundAbsoluteFrequency(standard, options.FrequencyRasterHz),
+                        StandardCarrierBeforeRasterHz = standard
+                    };
                 });
                 if (options.LimitToIaruRegion1SsbRanges)
                     updatedSnapshot = updatedSnapshot.Where(detection =>
                         !IaruRegion1BandPlan.IsOutsideSsbEmissionRanges(detection));
-                _snapshot = _legacySnapshot = Array.AsReadOnly(updatedSnapshot.ToArray());
+                _legacySnapshot = Array.AsReadOnly(updatedSnapshot.ToArray());
+                if (_harmonicSettings.Enabled)
+                    ReprojectHarmonicsLocked();
+                else
+                    SetHarmonicOutputLocked(_legacySnapshot);
             }
             if (_diagnostics != diagnostics)
             {
@@ -453,7 +556,7 @@ internal sealed class SsbDetectionWorker : IDisposable
             return !_transmitting && _hasFreshAnalysis && _lastFrameTimestamp != 0
                 && ResultsDelayElapsed()
                 && Stopwatch.GetElapsedTime(_lastFrameTimestamp).TotalMilliseconds <= _timeoutMilliseconds
-                ? _snapshot : Array.Empty<SsbDetection>();
+                ? CurrentOutputLocked() : Array.Empty<SsbDetection>();
     }
 
     internal bool TryGetCurrentSnapshot(out IReadOnlyList<SsbDetection> snapshot)
@@ -463,7 +566,7 @@ internal sealed class SsbDetectionWorker : IDisposable
             var current = !_transmitting && _enabled && _hasFreshAnalysis && _lastFrameTimestamp != 0
                 && ResultsDelayElapsed()
                 && Stopwatch.GetElapsedTime(_lastFrameTimestamp).TotalMilliseconds <= _timeoutMilliseconds;
-            snapshot = current ? _snapshot : Array.Empty<SsbDetection>();
+            snapshot = current ? CurrentOutputLocked() : Array.Empty<SsbDetection>();
             return current;
         }
     }
@@ -711,17 +814,29 @@ internal sealed class SsbDetectionWorker : IDisposable
             if (interim is { } sample)
             {
                 var harmonic = sample.Engine;
-                ApplyHarmonics(interimTracks!, sample, options, diagnostics: false, publish: false,
-                    ref harmonic, out _);
+                var output = ApplyHarmonics(interimTracks!, sample, options, diagnostics,
+                    ref harmonic, out var harmonicResults);
+                var presentationChanged = false;
                 lock (_gate)
                 {
-                    if (sample.Epoch == _harmonicEpoch && sample.Settings == _harmonicSettings)
+                    if (IsCurrent(generation, temporalGeneration, revision) && sample.Epoch == _harmonicEpoch)
+                    {
                         _harmonic = harmonic;
+                        if (sample.Settings == _harmonicSettings)
+                        {
+                            presentationChanged = !SameCarrierPresentation(_snapshot, output);
+                            SetHarmonicOutputLocked(output);
+                            _profile = WithHarmonicDiagnostics(_profile, harmonicResults);
+                            TraceHarmonicOutputLocked();
+                        }
+                    }
                     if (_publications.Count == 0)
                         _publishing = false;
                     else
                         _ = Task.Run(ProcessPublications);
                 }
+                if (presentationChanged)
+                    HarmonicPresentationChanged?.Invoke();
             }
         }
         catch (Exception exception)
@@ -1063,17 +1178,15 @@ internal sealed class SsbDetectionWorker : IDisposable
                 var temporalChanged = baseResult.SettingsRevision != _lastPublishedDiagnosticSettingsRevision
                     || !TemporalDiagnosticsEqual(_lastPublishedTemporalDiagnostics, stats);
                 var confidence = _confidenceEstimator.Clone();
-                var adjusted = Array.AsReadOnly(confidence.Update(snapshot, stats, request.Now).ToArray());
-                var harmonic = sample.Engine;
-                var output = ApplyHarmonics(adjusted, sample, options, request.Diagnostics, publish: true,
-                    ref harmonic, out var harmonicResults);
-                if (profile is not null && harmonicResults is not null)
-                    profile = profile with
+                var adjusted = Array.AsReadOnly(confidence.Update(snapshot, stats, request.Now)
+                    .Select(detection => detection with
                     {
-                        HarmonicResults = harmonicResults,
-                        Snapshot = profile.Snapshot is { } diagnostic
-                            ? diagnostic with { HarmonicResults = harmonicResults } : null
-                    };
+                        StandardCarrierBeforeRasterHz = detection.StandardCarrier(options.CarrierOffsetHz)
+                    }).ToArray());
+                var harmonic = sample.Engine;
+                var output = ApplyHarmonics(adjusted, sample, options, request.Diagnostics,
+                    ref harmonic, out var harmonicResults);
+                profile = WithHarmonicDiagnostics(profile, harmonicResults);
                 var identities = stats.History.Where(frame => frame.Identity.HasValue)
                     .Select(frame => frame.Identity!.Value).ToArray();
                 lock (_gate)
@@ -1090,15 +1203,23 @@ internal sealed class SsbDetectionWorker : IDisposable
                     _legacySnapshot = adjusted;
                     // A UI update or untrusted input may have invalidated harmonic work
                     // while the publisher was outside the lock. Never publish that result.
+                    if (sample.Epoch == _harmonicEpoch)
+                        _harmonic = harmonic;
                     if (sample.Settings == _harmonicSettings && sample.Epoch == _harmonicEpoch)
                     {
-                        _harmonic = harmonic;
-                        _snapshot = output;
+                        SetHarmonicOutputLocked(output);
+                        TraceHarmonicOutputLocked();
                     }
                     else
                     {
-                        if (!_harmonicSettings.Enabled || sample.Epoch != _harmonicEpoch)
-                            _snapshot = adjusted;
+                        if (sample.Epoch == _harmonicEpoch
+                            && (sample.Settings with { CorrectCarrier = _harmonicSettings.CorrectCarrier }) == _harmonicSettings)
+                        {
+                            SetHarmonicOutputLocked(output);
+                            ReprojectHarmonicsLocked();
+                        }
+                        else
+                            SetHarmonicOutputLocked(adjusted);
                         if (profile?.HarmonicResults is not null)
                             profile = WithoutHarmonicDiagnostics(profile);
                     }
@@ -1116,7 +1237,7 @@ internal sealed class SsbDetectionWorker : IDisposable
                         request.Windows > 0 ? ++_temporalAnalysisSequence : null,
                         request.Windows, DateTime.UtcNow, Stopwatch.GetTimestamp(), baseResult.SettingsRevision,
                         request.Mode, request.Sensitivity, baseChanged, temporalChanged, request.Identity,
-                        identities, snapshot, profile, stats), baseResult.Generation,
+                        identities, _snapshot, snapshot, profile, stats), baseResult.Generation,
                         baseResult.TemporalGeneration));
                     if (!_notifying)
                     {
@@ -1140,7 +1261,7 @@ internal sealed class SsbDetectionWorker : IDisposable
     }
 
     private IReadOnlyList<SsbDetection> ApplyHarmonics(IReadOnlyList<SsbDetection> detections, in HarmonicSample sample,
-        SsbDetectorOptions options, bool diagnostics, bool publish, ref HarmonicCarrierEstimator? harmonic,
+        SsbDetectorOptions options, bool diagnostics, ref HarmonicCarrierEstimator? harmonic,
         out IReadOnlyList<HarmonicAnalysisResult>? reports)
     {
         reports = null;
@@ -1151,7 +1272,7 @@ internal sealed class SsbDetectionWorker : IDisposable
             harmonic ??= new HarmonicCarrierEstimator();
             return harmonic.Process(detections, sample.Input, sample.InputTime, sample.IsSdrConnect,
                 HarmonicSpectrumReader, HarmonicCarrierEstimator.TimeTicks(), sample.Epoch, options,
-                sample.Settings, diagnostics, out reports, publish);
+                sample.Settings, diagnostics, out reports);
         }
         catch (Exception exception)
         {
@@ -1165,6 +1286,15 @@ internal sealed class SsbDetectionWorker : IDisposable
             return detections;
         }
     }
+
+    private static SsbDiagnosticProfile? WithHarmonicDiagnostics(SsbDiagnosticProfile? profile,
+        IReadOnlyList<HarmonicAnalysisResult>? reports) => profile is not null && reports is not null
+        ? profile with
+        {
+            HarmonicResults = reports,
+            Snapshot = profile.Snapshot is { } diagnostic ? diagnostic with { HarmonicResults = reports } : null
+        }
+        : profile;
 
     private static SsbDiagnosticProfile WithoutHarmonicDiagnostics(SsbDiagnosticProfile profile) =>
         profile with

@@ -1134,6 +1134,19 @@ if (args.Contains("--panorama-ssb-benchmark-only"))
     return;
 }
 
+if (args.Contains("--hce-presentation-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseSkia()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+    PanoramaSsbMarkerChecks.CheckHarmonicMarker();
+    var markerModel = CreateIsolatedModel();
+    using var markerConnection = new CancellationTokenSource();
+    try { PanoramaSsbMarkerChecks.CheckExactTuning(markerModel, markerConnection); }
+    finally { markerModel.Dispose(); }
+    Console.WriteLine("HCE marker checks passed.");
+    return;
+}
+
 if (args.Contains("--panorama-ssb-markers-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseSkia()
@@ -15983,9 +15996,17 @@ if (args.Contains("--sdr-settings-only"))
                 new Dictionary<string, double>(), Array.CreateInstance(DiagnosticType("SsbDiagnosticMeasurement"), 0),
                 Array.CreateInstance(DiagnosticType("SsbAnalysisRegion"), 0))!;
             candidateType.GetProperty("CombinationMatch")!.SetValue(candidate, match);
-            var tooltip = (string)formatTooltip.Invoke(null, new[] { candidate, diagnosticOptions })!;
+            var tooltip = (string)formatTooltip.Invoke(null, new[] { candidate, diagnosticOptions, null })!;
             Assert(tooltip.Contains($"{raw:F1} Hz"),
                 $"{sideband}/{held}: diagnostic tooltip used the wrong carrier before raster.");
+            var hce = default(HarmonicAnalysisResult) with
+            {
+                OriginalCarrierHz = raw, OutputCarrierHz = raw + 5, QuantizedCarrierHz = output,
+                UsesHarmonicCarrier = true
+            };
+            var correctedTooltip = (string)formatTooltip.Invoke(null, new[] { candidate, diagnosticOptions, hce })!;
+            Assert(correctedTooltip.Contains($"{raw + 5:F1} Hz (HCE)"),
+                $"{sideband}/{held}: diagnostic tooltip did not show the selected HCE carrier.");
         }
 
         var sdr = GetSdrView();

@@ -9,6 +9,13 @@ using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Services;
 
+if (args.Length > 2 && args[0] == "--hce-worker-wav")
+{
+    foreach (var path in args.Skip(2))
+        HarmonicAnalysisChecks.ReplayWorkerSpeech(path, args[1]);
+    return 0;
+}
+
 if (args.Length > 1 && args[0] == "--hce-wav")
 {
     HarmonicAnalysisChecks.ReplaySpeech(args[1..]);

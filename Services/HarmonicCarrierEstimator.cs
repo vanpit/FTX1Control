@@ -31,6 +31,7 @@ internal sealed class HarmonicCarrierEstimator
     private bool _hasSequence;
     private int _publication;
     private int _rotation;
+    private HarmonicReason? _inputFailure;
 
     // Monotonic time expressed in TimeSpan ticks, never UTC clock time.
     internal static long TimeTicks() => Stopwatch.GetElapsedTime(0, Stopwatch.GetTimestamp()).Ticks;
@@ -67,7 +68,7 @@ internal sealed class HarmonicCarrierEstimator
         for (var i = 0; i < count; i++)
         {
             var detection = detections[i];
-            var carrier = BaseCarrier(detection, options);
+            var carrier = detection.StandardCarrier(options.CarrierOffsetHz);
             var track = MatchTrack(detection, carrier, settings);
             track.LastBase = carrier;
             track.LastDetectedUtc = detection.LastDetectedUtc;
@@ -83,7 +84,7 @@ internal sealed class HarmonicCarrierEstimator
             if (now - inputTime < TimeSpan.TicksPerSecond / 2
                 && (!_hasSequence || IsNewer(frame.SequenceNumber, _lastStreamSequence)))
             {
-                if (TryAnalyze(frame, inputTime, fromSdrConnect, reader, detections, options, settings))
+                if (TryAnalyze(frame, inputTime, now, fromSdrConnect, reader, detections, options, settings))
                 {
                     _lastStreamSequence = frame.SequenceNumber;
                     _hasSequence = true;
@@ -91,7 +92,10 @@ internal sealed class HarmonicCarrierEstimator
                     var interval = TimeSpan.TicksPerSecond / settings.AnalysesPerSecond;
                     var scheduled = _nextPoll + interval;
                     _nextPoll = scheduled < now + interval / 3 ? now + interval : scheduled;
+                    _inputFailure = null;
                 }
+                else
+                    _inputFailure = HarmonicReason.SpectrumUnavailable;
             }
         }
 
@@ -101,39 +105,35 @@ internal sealed class HarmonicCarrierEstimator
             return detections;
         }
 
-        List<SsbDetection>? adjusted = null;
+        var adjusted = new List<SsbDetection>(count);
         var diagnosticResults = diagnostics ? new HarmonicAnalysisResult[count] : null;
         for (var i = 0; i < count; i++)
         {
             var detection = detections[i];
-            var result = _assigned[i].GetResult(now, _assigned[i].LastBase, settings);
+            var track = _assigned[i];
+            var result = track.GetResult(now, track.LastBase, settings);
             _assigned[i] = null!;
-            var rejected = result.Filter == SpeechFilterState.Rejected;
-            // Publication adapter, not DSP: keep the exact pre-HCE raster result in
-            // every fallback, and use the existing final raster function on corrections.
-            var publishedFrequency = result.UsesHarmonicCarrier
+            if (result.Reason == HarmonicReason.NoFreshSpectrum && _inputFailure is { } failure)
+                result = result with { Reason = failure };
+            var frequency = result.UsesHarmonicCarrier
                 ? SsbSignalDetector.RoundAbsoluteFrequency(result.OutputCarrierHz, options.FrequencyRasterHz)
                 : detection.FrequencyHz;
             if (diagnosticResults is not null)
-                diagnosticResults[i] = result with { QuantizedCarrierHz = publishedFrequency };
-            if (!rejected && publishedFrequency == detection.FrequencyHz)
-            {
-                adjusted?.Add(detection);
-                continue;
-            }
-
-            if (adjusted is null)
-            {
-                adjusted = new List<SsbDetection>(count);
-                for (var j = 0; j < i; j++)
-                    adjusted.Add(detections[j]);
-            }
-            if (!rejected)
-                adjusted.Add(detection with { FrequencyHz = publishedFrequency });
+                diagnosticResults[i] = result with { QuantizedCarrierHz = frequency };
+            if (result.Filter != SpeechFilterState.Rejected)
+                adjusted.Add(detection with
+                {
+                    FrequencyHz = frequency,
+                    StandardCarrierBeforeRasterHz = result.OriginalCarrierHz,
+                    CarrierSource = result.UsesHarmonicCarrier ? SsbCarrierSource.Harmonic : SsbCarrierSource.Standard,
+                    HarmonicEstimate = new(result.EstimatedCarrierHz, result.State, result.CarrierConfidence,
+                        result.Reason, result.Source, result.BinSpacingHz),
+                    HarmonicValidUntilTicks = track.ValidUntil(settings)
+                });
         }
 
         reports = diagnosticResults is null ? null : Array.AsReadOnly(diagnosticResults);
-        return (IReadOnlyList<SsbDetection>?)adjusted?.AsReadOnly() ?? detections;
+        return adjusted.AsReadOnly();
     }
 
     private HarmonicTrackState MatchTrack(SsbDetection detection, double carrier, HarmonicAnalysisSettings settings)
@@ -159,7 +159,7 @@ internal sealed class HarmonicCarrierEstimator
         return track;
     }
 
-    private bool TryAnalyze(FtxSpectrumFrame frame, long timestamp, bool fromSdrConnect, HarmonicSpectrumReader? reader,
+    private bool TryAnalyze(FtxSpectrumFrame frame, long timestamp, long now, bool fromSdrConnect, HarmonicSpectrumReader? reader,
         IReadOnlyList<SsbDetection> detections, SsbDetectorOptions options, HarmonicAnalysisSettings settings)
     {
         var spacing = frame.BinSpacingHz;
@@ -174,9 +174,15 @@ internal sealed class HarmonicCarrierEstimator
         {
             if (reader is null)
                 return false;
-            if (spacing * 2.5 > settings.MinimumPitchHz && frame.SampleRateHz >= 12000)
+            // A long broadband window can resolve stable tones yet smear a moving F0.
+            // Use the short independent IQ window for speech, not a higher-resolution
+            // interpolation of that same FFT.
+            var zoomDecimation = HarmonicIqZoom.Decimation(frame.SampleRateHz);
+            var zoomSpacing = rate / zoomDecimation / HarmonicIqZoom.FftSize;
+            if (frame.SampleRateHz >= 12000 && zoomSpacing * 2.5 <= settings.MinimumPitchHz
+                && (spacing * 2.5 > settings.MinimumPitchHz || frame.FftSize / rate > 0.100))
             {
-                decimation = HarmonicIqZoom.Decimation(frame.SampleRateHz);
+                decimation = zoomDecimation;
                 var length = HarmonicIqZoom.RequiredFloats(decimation);
                 if (_iq.Length < length)
                     _iq = new float[length];
@@ -214,7 +220,9 @@ internal sealed class HarmonicCarrierEstimator
                     timestamp = (long)predicted;
             }
         }
-        if (timestamp <= _lastAnalyzedTime)
+        // Check the capture time, not just the arrival of the spectrum frame.
+        if (timestamp <= _lastAnalyzedTime || now - timestamp >= TimeSpan.TicksPerSecond / 2
+            || timestamp - now >= TimeSpan.TicksPerSecond / 2)
             return false;
         _lastAnalyzedTime = timestamp;
         var spectrum = new HarmonicSpectrum(firstHz, spacing, rate, transform, source, timestamp, frame.SampleRateHz);
@@ -238,13 +246,15 @@ internal sealed class HarmonicCarrierEstimator
             var unsupported = source == HarmonicSpectrumSource.SdrConnectApiSpectrum
                 || spacing * 2.5 > settings.MinimumPitchHz
                 || !double.IsFinite(spacing) || spacing <= 0;
+            var unsupportedReason = HarmonicReason.InsufficientResolution;
             if (decimation > 0 && !unsupported)
             {
                 var sign = detection.Mode == SsbMode.Usb ? 1 : -1;
-                var center = BaseCarrier(detection, options) + sign * (settings.SpeechLowHz + settings.SpeechHighHz) / 2;
+                var center = detection.StandardCarrier(options.CarrierOffsetHz) + sign * (settings.SpeechLowHz + settings.SpeechHighHz) / 2;
                 var offset = center - frame.CenterFrequencyHz;
                 var guard = (settings.SpeechHighHz - settings.SpeechLowHz) / 2d + settings.SearchRadiusHz + 150;
                 unsupported = Math.Abs(offset) + guard >= frame.SampleRateHz / 2d || guard > rate * 0.36;
+                unsupportedReason = HarmonicReason.OutsideSpectrum;
                 if (!unsupported)
                 {
                     _zoom ??= new HarmonicIqZoom();
@@ -253,7 +263,7 @@ internal sealed class HarmonicCarrierEstimator
                     localSpectrum = spectrum with { FirstHz = center - rate / 2 };
                 }
             }
-            Analyze(track, detection, localSpectrum, outputPower, frame.SpectrumData, options, settings, time, unsupported);
+            Analyze(track, detection, localSpectrum, outputPower, frame.SpectrumData, options, settings, time, unsupported, unsupportedReason);
         }
         for (var i = completed; i < detections.Count; i++)
             _assigned[(_rotation + i) % detections.Count].BudgetSkippedFrames++;
@@ -263,17 +273,21 @@ internal sealed class HarmonicCarrierEstimator
 
     internal void Analyze(HarmonicTrackState track, SsbDetection detection, in HarmonicSpectrum spectrum,
         ReadOnlySpan<double> power, ReadOnlySpan<byte> native, SsbDetectorOptions options,
-        HarmonicAnalysisSettings settings, long started, bool unsupported = false)
+        HarmonicAnalysisSettings settings, long started, bool unsupported = false,
+        HarmonicReason unsupportedReason = HarmonicReason.InsufficientResolution)
     {
         Span<SpectralPeak> peaks = stackalloc SpectralPeak[HarmonicPeakExtractor.MaximumPeaks];
         Span<HarmonicGrid> grids = stackalloc HarmonicGrid[3];
         var features = default(SpectralFeatures);
-        var reason = HarmonicReason.InsufficientResolution;
-        var carrier = BaseCarrier(detection, options);
+        var reason = unsupportedReason;
+        var carrier = detection.StandardCarrier(options.CarrierOffsetHz);
         var peakCount = unsupported ? 0 : _peaks.Extract(spectrum, power, native, carrier,
             detection.Mode == SsbMode.Usb ? 1 : -1, detection.BandStartFrequencyHz, detection.BandEndFrequencyHz,
             settings, peaks, out features, out reason);
-        var fits = features.LevelDb < 15 ? 0 : _fitter.Fit(peaks[..peakCount], spectrum.BinHz, settings, grids);
+        var weak = reason == HarmonicReason.InsufficientHarmonics && features.LevelDb < 15;
+        if (weak)
+            reason = HarmonicReason.InsufficientSignalLevel;
+        var fits = weak || peakCount == 0 ? 0 : _fitter.Fit(peaks[..peakCount], spectrum.BinHz, settings, grids);
         track.LastAttemptTicks = spectrum.Timestamp;
         track.Observe(spectrum, carrier, grids[..fits], features, peakCount,
             Stopwatch.GetElapsedTime(started).TotalMilliseconds, fits == 0 ? reason : HarmonicReason.GatheringData, settings);
@@ -286,12 +300,8 @@ internal sealed class HarmonicCarrierEstimator
         _nativeClockOrigin = 0;
         _hasSequence = false;
         _rotation = 0;
+        _inputFailure = null;
     }
-
-    private static double BaseCarrier(SsbDetection detection, SsbDetectorOptions options) =>
-        double.IsFinite(detection.EstimatedFrequencyHz) && detection.EstimatedFrequencyHz > 0
-            ? detection.EstimatedFrequencyHz + (detection.Mode == SsbMode.Usb ? -options.CarrierOffsetHz : options.CarrierOffsetHz)
-            : detection.FrequencyHz;
 
     private static bool IsNewer(uint current, uint previous) => unchecked((int)(current - previous)) > 0;
 }

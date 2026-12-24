@@ -396,9 +396,10 @@ When SSB detection is enabled, accepted detections in the panorama appear as
 orange, clickable frequency markers. Clicking a marker tunes the controlled VFO
 to the detection frequency without changing mode or rounding to the encoder step.
 In the tuning waterfall, an optional thin dashed shadow shows the
-corrected carrier before raster rounding, except for differences under 0.5 Hz.
-A small chevron identifies it on the tuning waterfall even when it overlaps the
-main marker. Its label shows the rounding correction in Hz (final minus raw).
+selected carrier before raster rounding: grey for standard detection, purple
+for HCE. The standard shadow is omitted for differences under 0.5 Hz; the HCE
+chevron and label remain visible even at 0 Hz without replacing the main marker.
+The label shows the rounding correction in Hz (final minus selected).
 The checkbox is in the SSB classification general settings. The panorama
 marker tooltip also shows the pre-raster and final frequencies and their difference.
 Right-click remains available for SDRconnect RX2.

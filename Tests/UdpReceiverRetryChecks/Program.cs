@@ -573,6 +573,12 @@ static void TestSdrConnectSpectrumDecoding()
         && !source.TryReadHarmonicSpectrum(fine with { SampleRateHz = 500_000 }, rawPower, default, out _)
         && !source.TryReadHarmonicSpectrum(fine with { CenterFrequencyHz = 7_200_000 }, rawPower, default, out _),
         "HCE accepted analysis data with stale or mismatched RF metadata.");
+    var iqTime = type.GetField("_lastIqTimestamp", flags)!;
+    var activeIqTimestamp = iqTime.GetValue(source);
+    iqTime.SetValue(source, Stopwatch.GetTimestamp() - Stopwatch.Frequency);
+    Assert(!source.TryReadHarmonicSpectrum(fine, rawPower, default, out _),
+        "The SDRconnect reader reused a fine FFT after IQ input stopped.");
+    iqTime.SetValue(source, activeIqTimestamp);
     type.GetField("_lastFineSpectrumTimestamp", flags)!.SetValue(source,
         Stopwatch.GetTimestamp() - Stopwatch.Frequency * 2);
     decode.Invoke(source, new object[] { coarse });

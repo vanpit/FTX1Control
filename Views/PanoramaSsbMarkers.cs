@@ -11,6 +11,14 @@ internal readonly record struct PanoramaSsbMarker(
 
 internal static class SsbMarkerFrequency
 {
+    internal static double? BeforeRaster(SsbDetection detection, double carrierOffsetHz) =>
+        detection.SelectedCarrierBeforeRasterHz
+        ?? BeforeRaster(detection.EstimatedFrequencyHz, detection.Mode, carrierOffsetHz);
+
+    internal static double Difference(SsbDetection detection, double rawHz) => detection.FrequencyHz - rawHz;
+
+    internal static bool UsesHarmonic(SsbDetection detection) => detection.CarrierSource == SsbCarrierSource.Harmonic;
+
     internal static double? BeforeRaster(double estimatedHz, SsbMode mode, double carrierOffsetHz)
     {
         if (!double.IsFinite(estimatedHz) || estimatedHz <= 0 || !double.IsFinite(carrierOffsetHz))
@@ -19,10 +27,11 @@ internal static class SsbMarkerFrequency
         return double.IsFinite(frequency) && frequency > 0 ? frequency : null;
     }
 
-    internal static double? ShadowPosition(double? rawHz, double finalHz, double startHz, double endHz, double width)
+    internal static double? ShadowPosition(double? rawHz, double finalHz, double startHz, double endHz, double width,
+        bool showCoincident = false)
     {
         if (rawHz is not double raw || !double.IsFinite(raw) || width <= 0 || endHz <= startHz
-            || raw < startHz || raw > endHz || Math.Abs(raw - finalHz) < 0.5)
+            || raw < startHz || raw > endHz || (!showCoincident && Math.Abs(raw - finalHz) < 0.5))
             return null;
         return (raw - startHz) / (endHz - startHz) * width;
     }

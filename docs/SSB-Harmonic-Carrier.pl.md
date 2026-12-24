@@ -6,12 +6,12 @@ HCE analizuje tylko emisje zaakceptowane przez istniejący detektor. Działa po 
 
 Nośna bazowa zawiera dotychczasowy offset empiryczny. Zablokowana estymacja HCE jest **bezwzględną częstotliwością RF**, zastępuje bazę i nie otrzymuje tego offsetu drugi raz. DSP zwraca częstotliwość bez zaokrąglenia. Warstwa publikacji stosuje dopiero istniejące zaokrąglanie do rastra; przy wyłączonej korekcji lub braku blokady zwraca oryginalną wartość po rastrze. Wyłączenie HCE zwalnia jego bufory robocze i omija analizę.
 
-Obliczenia odbywają się na istniejących wątkach detekcji/publikacji. Między publikacjami HCE może pobierać dodatkowe obserwacje bez wymuszania analizy bazowej lub aktualizacji UI. Dysponuje jednym najnowszym wejściem, nie własną kolejką. Łączone wyniki publikowane są w dotychczasowym rytmie.
+Obliczenia odbywają się na istniejących wątkach detekcji/publikacji. Między analizami bazowymi HCE zbiera dodatkowe obserwacje i publikuje wybór nośnej bez ponownego uruchamiania standardowych detektorów. Zmiana wybranej nośnej lub jej źródła odświeża UI również bez zmiany rastra. HCE dysponuje jednym najnowszym wejściem, nie własną kolejką.
 
 ## Dane i geometria widma
 
 - **SDRconnect, tryb IQ:** HCE czyta przesuniętą moc FFT Hann bez wyrównywania do wyglądu widma, ograniczania do bajtów i skalowania wodospadu. Bufor mocy jest kopiowany raz na próbkę analizy, a każdy track przegląda tylko potrzebny wycinek. Czas okna jest wyliczany z indeksu próbki IQ i rzeczywistej częstotliwości próbkowania.
-- **SDRconnect, zbyt szerokie biny:** gdy (2{,}5,Delta f) przekracza skonfigurowane minimum F0, HCE używa lokalnego IQ: transponuje centrum analizowanego pasma, decymuje przez 4-stopniowy CIC i wykonuje osobną FFT Hann 1024. Cel częstotliwości po decymacji to 16 kS/s (całkowity współczynnik decymacji); przy 1 MS/s jest to ok. 16,13 kS/s, 15,75 Hz/bin i 63,5 ms obserwacji. Filtr CIC tłumi obrazy pasm składanych i ma spadek amplitudy przy brzegu; HCE nie używa fragmentu sięgającego poza zapas użytecznego pasma. Rozmiar dotychczasowego FFT panoramy się nie zmienia.
+- **SDRconnect, zbyt szerokie biny lub długie okno:** gdy 2,5 × Δf przekracza skonfigurowane minimum F0 lub pełna FFT obejmuje ponad 100 ms, HCE używa krótszego lokalnego okna IQ, jeśli spełnia ono wymaganie rozdzielczości: transponuje centrum analizowanego pasma, decymuje przez 4-stopniowy CIC i wykonuje osobną FFT Hann 1024. Cel częstotliwości po decymacji to 16 kS/s (całkowity współczynnik decymacji); przy 1 MS/s jest to ok. 16,13 kS/s, 15,75 Hz/bin i 63,5 ms obserwacji. Filtr CIC tłumi obrazy pasm składanych i ma spadek amplitudy przy brzegu; HCE nie używa fragmentu sięgającego poza zapas użytecznego pasma. Rozmiar dotychczasowego FFT panoramy się nie zmienia.
 - **SDRconnect, widmo API bez IQ:** tylko detekcja bazowa. Widmo API nie zapewnia tu wiarygodnego niezależnego pomiaru harmonicznych.
 - **SDRuno/UDP (FTXS):** HCE używa oryginalnych binów przed zmianami jasności/wzmocnienia w aplikacji. Odstęp binów to `SampleRateHz / FftSize`; częstotliwość środka odczytywana jest z nagłówka. Obsługiwany jest symetryczny wycinek rzeczywistej FFT. Protokół nie opisuje funkcji okna nadajnika danych ani nie udostępnia IQ. Za mała rozdzielczość, obcięty pas analizy i niewiarygodna geometria oznaczają fallback, nie interpolację rastra.
 
@@ -69,7 +69,7 @@ W **Detekcja SSB → Klasyfikacja → Analiza harmoniczna (HCE)**:
 
 W **Detekcja SSB → Klasyfikacja → Dodatkowe filtry**: filtr mowy jest domyślnie **OFF**; próg **60%**, zakres 0–100%, co 5 pkt proc. Wyłączenie korekty zostawia analizę mowy i jej filtr. Wyłączenie HCE dezaktywuje obie funkcje. Zapis używa istniejącego pliku `sdr-spectrum.json`, a brak sekcji w starszym pliku oznacza domyślne HCE. Niepoprawne wartości HCE są normalizowane osobno. Reset HCE nie resetuje starych opcji detekcji ani radia.
 
-Diagnostykę można odczytać z istniejącej podpowiedzi kandydata i wyeksportować w zrzucie analizy. Obejmuje stan i przyczynę, źródło i oba tempa próbkowania, FFT, F0/alternatywy/rozrzut, nośne i korektę, RMS, energię, pokrycie, czas, liczbę obserwacji, pewność i decyzję filtra. Nie rysuje nowego wykresu.
+Detekcja zawiera nośną standardową i wybraną przed rastrem, źródło oraz estymatę, stan, pewność i przyczynę HCE, gdy analizowano sygnał. Nie wymaga to włączenia wykresu. Zmienna środowiskowa `FTX1_HCE_TRACE=1` ustawiona przed startem aplikacji włącza wpisy `SSB HCE:` w strumieniu .NET Trace (np. w debuggerze), najwyżej raz na 10 s. Wpis podaje liczbę wybranych wyników HCE względem detekcji bazowych, odrzuconych przez filtr mowy oraz przyczyny wyboru standardowej nośnej. Szczegółową diagnostykę można odczytać z istniejącej podpowiedzi kandydata i wyeksportować w zrzucie analizy. Obejmuje stan i przyczynę, źródło i oba tempa próbkowania, FFT, F0/alternatywy/rozrzut, nośne i korektę, RMS, energię, pokrycie, czas, liczbę obserwacji, pewność i decyzję filtra. Nie rysuje nowego wykresu.
 
 ## Weryfikacja
 
@@ -127,3 +127,41 @@ Porównanie całego workera na tym samym sztucznym wejściu (10 wykrytych emisji
 ### Regresja
 
 Release zbudował się bez błędów i ostrzeżeń. Przeszły ukierunkowane testy FFT, HCE i jego workera, kontrolki i zapis ustawień w headless UI, znaczniki panoramy, wygładzanie wodospadu SDRconnect i log FPGA. Skrypt pełnej regresji wykonał 120 zestawów z wynikiem PASS; 2 przypadki były już oznaczone XFAIL, 32 zestawy pominięto, a 6 zgłosiło błąd. Brakujące linki źródłowe w projekcie kontroli UDP uzupełniono i uruchomiono go osobno: nowe kontrole wejścia HCE przeszły, ale istniejąca asercja mapy intensywności nadal nie przeszła, także na niezmienionym `HEAD`. Na `HEAD` odtworzono również błąd testu czasowo-częstotliwościowej detekcji szumu szerokopasmowego oraz błędy wywołań refleksyjnych `ssb-detections`, `sdr-timing` i `ssb-stream`. Test TX waterfall nie przeszedł w pełnym przebiegu, lecz przeszedł w osobnej powtórce zarówno na aktualnym kodzie, jak i na `HEAD`. Nie zmieniano kryteriów tych testów.
+
+## Audyt integracji — 2026-12-24
+
+### Odtwarzanie mowy i pomiar błędu
+
+Replay Release odtwarza z zegarem 25 Hz nagraną ludzką mowę z [LibriSpeech dev-clean](https://www.openslr.org/12/), modulowaną cyfrowo jako USB i LSB (300–2800 Hz, znana nośna **14 200 036,35 Hz**). Dane PCM IQ przechodzą przez ten sam generator FFT co w SDRconnect, standardowy detektor i HCE, aż do opublikowanej migawki. Dla UDP worker otrzymuje biny bajtowe, nie IQ. To pomiar software-in-the-loop, nie odbiór antenowy ani test fizycznego SDR.
+
+Złączone wypowiedzi: `2086-149214-{0001,0004,0000}` i `1673-143396-{0014,0000,0015}`, z 200 ms ciszy po każdym pliku. Domyślne progi HCE, czułość detektora 50, wykres wyłączony. Każdy wariant: 3408 próbek publikacji w łącznym czasie ok. 136 s (dwie osoby × dwa tryby). Udział HCE liczony względem całego czasu odtwarzania, razem z chwilami bez detekcji; MAE liczony tylko tam, gdzie istniała detekcja. Wyniki przed rastrem:
+
+| Wejście | HCE przez LOCKED + HOLD | MAE w czasie detekcji: standard → wybrana | MAE, gdy wybrano HCE: standard → HCE |
+|---|---:|---:|---:|
+| SDRconnect 500 kS/s, surowe FFT 32768 | 554/3408 (16,3%) | 98,28 → 84,56 Hz | 82,47 → 1,19 Hz |
+| SDRconnect 1 MS/s, lokalne FFT z IQ | 1675/3408 (49,1%) | 101,14 → 55,96 Hz | 89,96 → 1,41 Hz |
+| SDRconnect 192 kS/s, długie okno zastąpione lokalnym FFT | 971/3408 (28,5%) | 101,45 → 74,84 Hz | 90,87 → 1,37 Hz |
+| Biny UDP 192 kS/s, FFT 32768 bez IQ | 0/3408 (0%) | 101,45 → 101,45 Hz | — |
+
+Dodatkowa próba UDP dla głosu 2086 przy 500 kS/s (okno 65,5 ms): HCE wybrano przez 15,2% czasu dla USB i 6,0% dla LSB. Gdy wybrano HCE, MAE spadł odpowiednio z 36,35 do 1,03 Hz i ze 121,35 do 0,99 Hz. Brak blokady przy 192 kS/s nie oznacza zatem, że ścieżka UDP jest niezdolna do LOCKED.
+
+Kontrola A/B dla głosu 2086 przy 192 kS/s: surowe FFT 32768 (171 ms, 5,86 Hz/bin) nie uzyskało żadnej blokady w żadnej wstędze; lokalne FFT z tego samego IQ (64 ms, 15,63 Hz/bin) dało 34,5% USB i 36,9% LSB wybranego HCE. Dłuższe okno częściej rozmywało harmoniczne ruchomego F0: surowe FFT częściej zgłaszało brak czytelnych harmonicznych (USB: 453 próbek wobec 117). W dodatkowym, 23,76-sekundowym nagraniu (LibriSpeech `1272-128104-{0000,0001,0002}`) żaden z przebiegów workera nie zablokował nośnej. Nie zmieniano progów liczby harmonicznych, SNR, względnego poziomu, rozrzutu F0 ani pewności.
+
+Rozdzielczość i poprawne RF są warunkami koniecznymi, ale nie wystarczają do LOCKED. Stale powtarzane lub nakładające się okna nie zwiększają liczby niezależnych obserwacji. Brak danych, odrzucenie słabych ramek, niewystarczająca zmienność F0 i konkurencyjne grzebienie wyjaśniają pozostawanie w ACQUIRING; poza użytecznym pasmem, przy niewystarczającej rozdzielczości lub po upływie HOLD detektor wraca do standardu. Dodatkowo odrzucane są okna starsze niż 500 ms na podstawie **czasu przechwycenia**, nie samego przyjścia ramki widma.
+
+Reprodukcja po połączeniu wypowiedzi do plików mono PCM16:
+
+```powershell
+dotnet run --project Tests/SsbSignalDetectorChecks -c Release -- --hce-worker-wav raw speaker2086.wav speaker1673.wav
+# Tak samo dla: zoom (1 MS/s), long (192 kS/s z IQ), udp (192 kS/s, bez IQ), udp-short (500 kS/s, bez IQ).
+dotnet run --project Tests/ConnectionTimeoutChecks -c Release -- --hce-presentation-only
+dotnet run --project Tests/ConnectionTimeoutChecks -c Release -- --panorama-ssb-benchmark-only
+```
+
+### Renderowanie
+
+W trzech naprzemiennych przebiegach Release/headless (200 odświeżeń każdy) nie przebudowano geometrii znaczników ani razu — zarówno na niezmienionym HEAD, jak i z naprzemiennym wyborem standard/HCE przy niezmienionych częstotliwościach po rastrze. P95 odstępu renderowania: 0,921–0,949 ms na HEAD i 0,951–1,003 ms po zmianie. Testy wodospadu przeszły w obu wersjach: zmiany nakładek nie ponawiają rasteryzacji tej samej historii, a koszt przekazania nowych wierszy w UI pozostawał na poziomie około 4–6 µs (3840×64 i 7680×64). Pomiar nie obejmuje fizycznego SDR ani natywnego renderowania monitora.
+
+### Regresja po audycie
+
+Kompilacja aplikacji Release: 0 błędów i 0 ostrzeżeń. Przeszły ukierunkowane testy HCE, przełączania źródła i rastra, publikacji, współbieżności workera, akwizycji, podpowiedzi i renderowania. Pełny przebieg: 121 zestawów PASS, 5 FAIL, 31 SKIP, 0 TIMEOUT; w zestawie SSB dodatkowo 2 oczekiwane XFAIL. Wszystkie pięć niezaliczonych zestawów odtworzono także na niezmienionym HEAD: akceptacja szumu przez detektor czasowo-częstotliwościowy, mapa intensywności FPGA i trzy wywołania refleksyjne ze złą liczbą parametrów (`ssb-detections`, `sdr-timing`, `ssb-stream`).

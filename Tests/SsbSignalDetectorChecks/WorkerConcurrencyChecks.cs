@@ -210,9 +210,13 @@ internal static class WorkerConcurrencyChecks
             Require(actual.All(detection => detection.ConfidenceDiagnostics is not null
                 && detection.DetectionConfidencePercent is >= 0 and <= 100),
                 $"worker returned invalid confidence at frame {i}");
+            Require(actual.All(detection => detection.StandardCarrierBeforeRasterHz == detection.EstimatedFrequencyHz
+                && detection.CarrierSource == SsbCarrierSource.Standard && detection.HarmonicEstimate is null),
+                $"disabled HCE did not publish the standard carrier at frame {i}");
             Require(actual.Select(detection => detection with
                 {
                     DetectionConfidencePercent = 0,
+                    StandardCarrierBeforeRasterHz = null,
                     ConfidenceDiagnostics = null
                 }).SequenceEqual(expected.Select(detection => detection with
                 {

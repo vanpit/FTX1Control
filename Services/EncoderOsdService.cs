@@ -169,6 +169,7 @@ internal sealed class EncoderOsdService : IDisposable
         _ssbAcquisition.StatsChanged += OnSsbAcquisitionStatsChanged;
         _ssbAcquisition.AnnotationWritten += OnSsbAcquisitionAnnotationWritten;
         _ssbDetector.AnalysisCompleted += OnSsbAnalysisCompleted;
+        _ssbDetector.HarmonicPresentationChanged += EnqueueRfPresentation;
         _model.SetSsbSeekResolver((frequencyHz, seekRight, mode) =>
             _ssbDetector.FindNext(frequencyHz, seekRight, mode));
         _model.EncoderFunctionUsed += OnEncoderFunctionUsed;
@@ -3310,6 +3311,7 @@ internal sealed class EncoderOsdService : IDisposable
         _ssbAcquisition.StatsChanged -= OnSsbAcquisitionStatsChanged;
         _ssbAcquisition.AnnotationWritten -= OnSsbAcquisitionAnnotationWritten;
         _ssbDetector.AnalysisCompleted -= OnSsbAnalysisCompleted;
+        _ssbDetector.HarmonicPresentationChanged -= EnqueueRfPresentation;
         _ = _ssbAcquisition.StopAsync("application shutdown");
         _ssbAcquisition.Dispose();
     }

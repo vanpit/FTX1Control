@@ -689,13 +689,16 @@ internal sealed class SsbDiagnosticControl : Control
         if (_layers.Tooltip && closest is not null)
         {
             var profile = _presentation.Profile;
+            var options = profile?.Snapshot?.Options;
+            var raw = SsbMarkerFrequency.BeforeRaster(
+                closest.TrackAfter?.EstimatedFrequencyHz ?? closest.EdgeHz, closest.Mode, options?.CarrierOffsetHz ?? 0);
             HarmonicAnalysisResult? nearest = null;
             if (profile?.HarmonicResults is { } results)
             {
                 var distance = 850d;
                 foreach (var result in results)
                 {
-                    var delta = Math.Abs(result.OriginalCarrierHz - closest.EdgeHz);
+                    var delta = Math.Abs(result.OriginalCarrierHz - (raw ?? closest.EdgeHz));
                     if (result.Mode != closest.Mode || delta >= distance)
                         continue;
                     distance = delta;
@@ -704,7 +707,7 @@ internal sealed class SsbDiagnosticControl : Control
             }
             if (!ReferenceEquals(previous, closest) || _tooltipText is null || _hoveredHarmonic != nearest)
             {
-                var text = FormatTooltip(closest, profile?.Snapshot?.Options);
+                var text = FormatTooltip(closest, options, nearest);
                 if (nearest is { } report)
                     text += "\n\n" + report.Format();
                 _hoveredHarmonic = nearest;
@@ -828,7 +831,8 @@ internal sealed class SsbDiagnosticControl : Control
         SetPointerPosition(null);
     }
 
-    private static string FormatTooltip(SsbCandidateDiagnostics candidate, SsbDetectorOptions? options)
+    private static string FormatTooltip(SsbCandidateDiagnostics candidate, SsbDetectorOptions? options,
+        HarmonicAnalysisResult? harmonic)
     {
         var english = LanguageService.IsEnglish;
         var text = new StringBuilder();
@@ -985,8 +989,16 @@ internal sealed class SsbDiagnosticControl : Control
             if (estimated is { } estimate && final is { } finalHz
                 && SsbMarkerFrequency.BeforeRaster(estimate, candidate.Mode, options.CarrierOffsetHz) is { } rawHz)
             {
+                var carrierSource = english ? "standard" : "standardowa";
+                if (harmonic is { UsesHarmonicCarrier: true, QuantizedCarrierHz: long quantized } report
+                    && report.Filter != SpeechFilterState.Rejected && Math.Abs(report.OriginalCarrierHz - rawHz) < 1)
+                {
+                    rawHz = report.OutputCarrierHz;
+                    finalHz = quantized;
+                    carrierSource = "HCE";
+                }
                 text.AppendLine($"[{(english ? "Raster approximation" : "Aproksymacja do rastra")}]");
-                text.AppendLine($"{(english ? "Before raster" : "Przed rastrem")}: {rawHz:F1} Hz");
+                text.AppendLine($"{(english ? "Before raster" : "Przed rastrem")}: {rawHz:F1} Hz ({carrierSource})");
                 text.AppendLine($"{(english ? "After raster" : "Po rastrze")}: {finalHz} Hz");
                 text.AppendLine($"Δ: {finalHz - rawHz:+0.0;-0.0;0.0} Hz");
             }

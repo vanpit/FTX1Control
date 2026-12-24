@@ -1003,7 +1003,7 @@ internal sealed class SsbAcquisitionService : IDisposable
             "ssb-settings-" + snapshot.SettingsRevision.ToString(CultureInfo.InvariantCulture),
             snapshot.BaseFrame?.FrameId,
             temporalFrameIds.Count == 0 ? null : temporalFrameIds[^1].FrameId,
-            snapshot.Detections,
+            snapshot.BaseDetections,
             snapshot.DiagnosticProfile?.Candidates,
             snapshot.TemporalStatistics)
         {

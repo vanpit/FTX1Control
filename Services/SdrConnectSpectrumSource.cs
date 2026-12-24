@@ -855,12 +855,14 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
             Volatile.Write(ref _iqToFftMilliseconds, _iqSpectrum.LastInputLagMilliseconds
                 + (inputTime == 0 ? 0 : Stopwatch.GetElapsedTime(inputTime, now).TotalMilliseconds));
             Interlocked.Exchange(ref _lastFineSpectrumTimestamp, now);
-            if (_iqWindowEnd == 0)
-            {
-                _iqWindowClockOrigin = Stopwatch.GetElapsedTime(0, now).Ticks
-                    - TimeSpan.FromMilliseconds(_iqSpectrum.LastInputLagMilliseconds).Ticks
-                    - (long)(windowEnd * (double)TimeSpan.TicksPerSecond / sampleRate);
-            }
+            var sampleClock = (long)(windowEnd * (double)TimeSpan.TicksPerSecond / sampleRate);
+            var arrivalClock = Stopwatch.GetElapsedTime(0, inputTime == 0 ? now : inputTime).Ticks
+                - TimeSpan.FromMilliseconds(_iqSpectrum.LastInputLagMilliseconds).Ticks;
+            // Keep sample-clock spacing through packet jitter, but re-anchor after a
+            // discontinuity or accumulated drift. The first clock excludes FFT cost.
+            if (_iqWindowEnd == 0 || Math.Abs(_iqWindowClockOrigin + sampleClock - arrivalClock)
+                > TimeSpan.TicksPerSecond / 4)
+                _iqWindowClockOrigin = arrivalClock - sampleClock;
             _iqWindowEnd = windowEnd;
             if (_fftRateWindowTimestamp == 0)
             {
@@ -890,7 +892,9 @@ internal sealed class SdrConnectSpectrumSource : IDisposable
         try
         {
             fft = _iqSpectrum;
-            if (!_usingFineSpectrum || _iqWindowEnd == 0 || frame.StreamId != _streamId
+            var lastIq = Interlocked.Read(ref _lastIqTimestamp);
+            if (!_usingFineSpectrum || _iqWindowEnd == 0 || lastIq == 0
+                || Stopwatch.GetElapsedTime(lastIq).TotalMilliseconds >= 500 || frame.StreamId != _streamId
                 || frame.SampleRateHz != _sampleRateHz || frame.FftSize != _iqSpectrum.FftSize
                 || frame.CenterFrequencyHz != (ulong)Interlocked.Read(ref _centerFrequencyHz)
                 || (_requestedCenterHz != 0 && (ulong)_requestedCenterHz != frame.CenterFrequencyHz)

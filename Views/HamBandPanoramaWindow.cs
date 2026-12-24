@@ -337,8 +337,8 @@ internal sealed class HamBandPanoramaControl : Control
     private FormattedText?[] _markerTexts = [];
     private (long, SsbMode)? _hoveredMarker;
     private int _hoveredOrdinal;
-    private double _tooltipEstimatedHz;
-    private double _tooltipCarrierOffsetHz;
+    private double? _tooltipBeforeRasterHz;
+    private SsbCarrierSource _tooltipCarrierSource;
     private bool _markersDirty = true;
     private double _markerWidth;
     private PanoramaRange? _markerRange;
@@ -707,20 +707,22 @@ internal sealed class HamBandPanoramaControl : Control
         var detection = FindDetection(key.Item1, key.Item2, _hoveredOrdinal);
         if (detection is null)
             ClearHover();
-        else if (!detection.EstimatedFrequencyHz.Equals(_tooltipEstimatedHz)
-            || !_ssbCarrierOffsetHz.Equals(_tooltipCarrierOffsetHz))
+        else if (SsbMarkerFrequency.BeforeRaster(detection, _ssbCarrierOffsetHz) != _tooltipBeforeRasterHz
+            || detection.CarrierSource != _tooltipCarrierSource)
             SetSsbTooltip(detection);
     }
 
     private void SetSsbTooltip(SsbDetection detection)
     {
-        _tooltipEstimatedHz = detection.EstimatedFrequencyHz;
-        _tooltipCarrierOffsetHz = _ssbCarrierOffsetHz;
-        var raw = SsbMarkerFrequency.BeforeRaster(detection.EstimatedFrequencyHz, detection.Mode, _ssbCarrierOffsetHz);
+        var raw = SsbMarkerFrequency.BeforeRaster(detection, _ssbCarrierOffsetHz);
+        _tooltipBeforeRasterHz = raw;
+        _tooltipCarrierSource = detection.CarrierSource;
+        var source = SsbMarkerFrequency.UsesHarmonic(detection) ? "HCE"
+            : LanguageService.IsEnglish ? "standard" : "standardowa";
         var detail = raw is { } rawHz
-            ? $"\n{(LanguageService.IsEnglish ? "Before raster" : "Przed rastrem")}: {rawHz:F1} Hz"
+            ? $"\n{(LanguageService.IsEnglish ? "Before raster" : "Przed rastrem")}: {rawHz:F1} Hz ({source})"
                 + $"\n{(LanguageService.IsEnglish ? "After raster" : "Po rastrze")}: {detection.FrequencyHz} Hz"
-                + $"\nΔ: {detection.FrequencyHz - rawHz:+0.0;-0.0;0.0} Hz"
+                + $"\nΔ: {SsbMarkerFrequency.Difference(detection, rawHz):+0.0;-0.0;0.0} Hz"
             : "";
         SetTooltipText($"{detection.FrequencyHz.ToString("N0", CultureInfo.InvariantCulture)} Hz • "
             + $"{detection.Mode.ToString().ToUpperInvariant()} • "

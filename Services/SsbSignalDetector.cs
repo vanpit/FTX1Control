@@ -200,6 +200,8 @@ internal sealed record SsbDirectionalEnergyDiagnostics(
     public double ThresholdDb { get; init; } = 10;
 }
 
+internal enum SsbCarrierSource { Standard, Harmonic }
+
 internal sealed record SsbDetection(
     long FrequencyHz, SsbMode Mode, double MatchScore, double SignalToNoiseDb,
     double BandwidthHz, DateTime FirstDetectedUtc, DateTime LastDetectedUtc)
@@ -209,6 +211,20 @@ internal sealed record SsbDetection(
     public double BandEndFrequencyHz { get; init; }
     public double EdgeFrequencyHz { get; init; }
     public double EstimatedFrequencyHz { get; init; }
+    // Publication metadata only. The detector and fusion still track EstimatedFrequencyHz.
+    public double? StandardCarrierBeforeRasterHz { get; init; }
+    public double? HarmonicCarrierBeforeRasterHz => HarmonicEstimate?.CarrierHz;
+    public SsbCarrierSource CarrierSource { get; init; }
+    public double? SelectedCarrierBeforeRasterHz => CarrierSource == SsbCarrierSource.Harmonic
+        ? HarmonicCarrierBeforeRasterHz : StandardCarrierBeforeRasterHz;
+    public SsbHarmonicEstimate? HarmonicEstimate { get; init; }
+    internal long HarmonicValidUntilTicks { get; init; }
+
+    internal double StandardCarrier(double offsetHz) =>
+        double.IsFinite(EstimatedFrequencyHz) && EstimatedFrequencyHz > 0
+            ? EstimatedFrequencyHz + (Mode == SsbMode.Usb ? -offsetHz : offsetHz)
+            : StandardCarrierBeforeRasterHz ?? FrequencyHz;
+
     public DateTime LastActivityUtc { get; init; }
     public SsbEdgeConfirmation? EdgeConfirmation { get; init; }
     public DateTime? EdgeUntrustedSinceUtc { get; init; }
