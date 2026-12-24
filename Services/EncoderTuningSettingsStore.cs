@@ -81,6 +81,7 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     int BandPanoramaWaterfallSpeed = 20,
     int TuningOverlayWaterfallSpeed = 40)
 {
+    public int GamingOsdMode { get; init; }
     public bool BandSelectionOsdVisible { get; init; } = true;
     public Dictionary<string, int>? BandLastFrequencies { get; init; }
     public int SsbDetectionStartupDelaySeconds { get; init; } = 4;
@@ -100,7 +101,8 @@ internal sealed class EncoderTuningSettingsStore
         "FTX1Control", "encoder-tuning.json"));
 
     public static bool IsValid(EncoderTuningSettings settings) =>
-        settings.NormalHz is >= 1 and <= MaximumStepHz
+        settings.GamingOsdMode is >= 0 and <= 2
+        && settings.NormalHz is >= 1 and <= MaximumStepHz
         && settings.AltHz is >= 1 and <= MaximumStepHz
         && settings.ControlHz is >= 1 and <= MaximumStepHz
         && settings.ShiftHz is >= 1 and <= MaximumStepHz

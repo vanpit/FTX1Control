@@ -9,6 +9,7 @@ namespace FTX1Control.Views;
 
 internal sealed class SpectrumControl : Control
 {
+    internal bool Gaming { get; init; }
     private const double SpectrumFillOpacity = 0.25;
     private static readonly Color SpectrumColor = Color.FromRgb(74, 174, 255);
     private static readonly IBrush SpectrumFillBrush = new SolidColorBrush(SpectrumColor, SpectrumFillOpacity);
@@ -109,7 +110,7 @@ internal sealed class SpectrumControl : Control
         var width = Math.Max(1, right - left);
         var height = Math.Max(1, bottom - top);
 
-        context.DrawRectangle(BackgroundBrush, null,
+        context.DrawRectangle(Gaming ? GamingArt.Surface : BackgroundBrush, null,
             new Rect(0, 0, bounds.Width, bounds.Height));
 
         double? passbandLeft = null;
@@ -154,7 +155,7 @@ internal sealed class SpectrumControl : Control
             {
                 using (context.PushClip(new Rect(left, top, right - left, bottom - top)))
                 using (context.PushOpacity(_spectrumOpacity))
-                    context.DrawGeometry(SpectrumFillBrush, null, _spectrumFill);
+                    context.DrawGeometry(Gaming ? GamingArt.AudioFill : SpectrumFillBrush, null, _spectrumFill);
             }
         }
 
@@ -190,7 +191,7 @@ internal sealed class SpectrumControl : Control
             var x = left + width * notchHz / _modeRangeHz;
             if (x >= left && x <= right)
             {
-                context.DrawRectangle(NotchBrush, null,
+                context.DrawRectangle(Gaming ? GamingArt.Pink : NotchBrush, null,
                     new Rect(x - 3, top, 6, height));
             }
         }
@@ -199,7 +200,7 @@ internal sealed class SpectrumControl : Control
         {
             context.DrawGeometry(null,
                 new Pen(new SolidColorBrush(Color.FromArgb((byte)(255 * _spectrumOpacity),
-                    SpectrumColor.R, SpectrumColor.G, SpectrumColor.B)), 1.5),
+                    Gaming ? (byte)0 : SpectrumColor.R, Gaming ? (byte)239 : SpectrumColor.G, Gaming ? (byte)175 : SpectrumColor.B)), 1.5),
                 spectrumLine);
         }
 

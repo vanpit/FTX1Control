@@ -126,6 +126,8 @@ public static class LanguageService
         ("EncoderIdleTimeout", "Czas bezczynności (ms)", "Idle time (ms)"),
         ("DisableEncoderTuningForDataU", "Wyłącz zmianę częstotliwości enkoderem dla DATA-U", "Disable encoder frequency changes for DATA-U"),
         ("EncoderOsdEnabled", "Pokazuj OSD enkodera", "Show encoder OSD"),
+        ("GamingOff", "Wyłączony", "Off"),
+        ("GamingAlways", "Zawsze", "Always"),
         ("HamBandPanoramaEnabled", "Pokazuj panoramę pasma HAM", "Show HAM band panorama"),
         ("BandSelectionOsdVisible", "Pokazuj wybór pasma", "Show band selector"),
         ("BandPanoramaWaterfallSpeed", "Szybkość wodospadu panoramy pasma", "Band panorama waterfall speed"),

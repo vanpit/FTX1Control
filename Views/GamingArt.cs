@@ -1,0 +1,303 @@
+using System;
+using System.Globalization;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Media;
+using FTX1Control.Services;
+using FTX1Control.ViewModels;
+using static FTX1Control.Views.GamingArt;
+
+namespace FTX1Control.Views;
+
+internal static class GamingArt
+{
+    internal static readonly IBrush Lime = Brush.Parse("#C2FF00"), Pink = Brush.Parse("#FF208D"),
+        Ice = Brush.Parse("#F2FFFF"), Muted = Brush.Parse("#9AB8B6"), Surface = Brush.Parse("#091416"),
+        Dark = Brush.Parse("#050B0C"), Red = Brush.Parse("#FF2038"), Amber = Brush.Parse("#FFB000"),
+        Cyan = Brush.Parse("#38FFE3"), AudioFill = Brush.Parse("#4000EFAF"), Rail = Brush.Parse("#203336");
+    private static readonly Typeface Face = new("Consolas", FontStyle.Normal, FontWeight.Bold);
+
+    internal static void Label(DrawingContext c, string text, double x, double y, double width, double size,
+        IBrush brush, bool center = false)
+    {
+        if (width <= 0 || text.Length == 0) return;
+        var t = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Face, size, brush);
+        if (t.Width > width) t.SetFontSize(size * width / t.Width);
+        c.DrawText(t, new Point(x + (center ? (width - t.Width) / 2 : 0), y - t.Height / 2));
+    }
+
+    internal static StreamGeometry Shape(params Point[] points)
+    {
+        var path = new StreamGeometry();
+        using var g = path.Open();
+        g.BeginFigure(points[0], true);
+        for (var i = 1; i < points.Length; i++) g.LineTo(points[i]);
+        g.EndFigure(true);
+        return path;
+    }
+
+    internal static void Tag(DrawingContext c, Rect r, IBrush color)
+    {
+        var d = r.Height * .23;
+        c.DrawGeometry(color, null, Shape(new(r.Left + d, r.Top), new(r.Right, r.Top),
+            new(r.Right - d, r.Bottom), new(r.Left, r.Bottom)));
+    }
+
+    internal static void Meter(DrawingContext c, double x, double y, double w, double h, double ratio, IBrush color)
+    {
+        int count = Math.Clamp((int)(w / 6), 12, 56);
+        double step = w / count;
+        for (var i = 0; i < count; i++)
+            c.DrawRectangle(i + .5 <= ratio * count ? color : Rail, null,
+                new Rect(x + i * step, y - h / 2, step * .78, h));
+    }
+}
+
+internal sealed class GamingPlotStyle(bool local)
+{
+    private SdrWaterfallLevels.RenderSnapshot? _original, _colored;
+
+    internal SdrWaterfallLevels.RenderSnapshot Colorize(SdrWaterfallLevels.RenderSnapshot source)
+    {
+        if (ReferenceEquals(_original, source)) return _colored!;
+        _original = source;
+        var colors = new uint[256];
+        for (int i = 0; i < colors.Length; i++)
+        {
+            double t = (source.Settings == null ? source.Intensities[i] : i) / 255d;
+            uint r = (uint)(3 + 116 * Math.Pow(t, 5));
+            uint g = (uint)(9 + 246 * Math.Pow(t, 1.35));
+            uint b = (uint)(28 + 227 * Math.Min(1, t * 1.65));
+            colors[i] = 0xff000000u | r << 16 | g << 8 | b;
+        }
+        return _colored = source with { Palette = colors };
+    }
+
+    internal Action<string?>? Hint { get; set; }
+    internal bool Local => local;
+    internal bool Absolute { get; set; }
+    internal PanoramaRange? Range { get; set; }
+    internal Pen Trace { get; } = new(Cyan, 1.2);
+    internal Pen Carrier { get; } = new(Amber, 1.6);
+    internal IBrush Marker => Pink;
+    internal Pen MarkerPen { get; } = new(Pink, 1);
+}
+
+internal sealed class GamingShell(bool top) : Control
+{
+    internal IBrush Accent = Lime;
+    private Size _size;
+    private StreamGeometry? _shell;
+    private static readonly IBrush Rain = Brush.Parse("#2038FFE3");
+    internal static double Inset(double w, double h) => Math.Min(w * .065, h * .54);
+    public override void Render(DrawingContext c)
+    {
+        var w = Bounds.Width;
+        var h = Bounds.Height;
+        var d = Inset(w, h);
+        if (_size != Bounds.Size || _shell is null)
+        {
+            _size = Bounds.Size;
+            _shell = Shape(new(0, 0), new(w, 0), new(w - d * .22, h * .37), new(w - d * .42, h * .37),
+                new(w - d * .9, h - 2), new(d * .9, h - 2), new(d * .42, h * .37), new(d * .22, h * .37));
+        }
+        using var flip = c.PushTransform(top ? Matrix.Identity : new Matrix(1, 0, 0, -1, 0, h));
+        c.DrawGeometry(Dark, new Pen(Rail, 2), _shell);
+        var scan = new Pen(Brush.Parse("#0C9AB8B6"));
+        var glow = new Pen(Brush.Parse(Accent == Red ? "#30FF2038" : Accent == Amber ? "#30FFB000" : "#30C2FF00"), 6);
+        for (int side = 0; side < 2; side++)
+        {
+            using var mirror = c.PushTransform(side == 0 ? Matrix.Identity : new Matrix(-1, 0, 0, 1, w, 0));
+            c.DrawLine(glow, new(d * .9, h - 3), new(w * .16, h - 3));
+            for (double y = 2; y < h * .34; y += 4)
+                c.DrawLine(scan, new(d * .22, y), new(d * .95, y));
+            c.DrawLine(new Pen(Accent, 2.5), new(d * .56, h * .56), new(d * .9, h - 2));
+            c.DrawLine(new Pen(Accent, 2.5), new(d * .9, h - 2), new(w * .16, h - 2));
+            for (int i = 0; i < 4; i++)
+                Tag(c, new Rect(d * (.28 + i * .15), h * .12, d * .14, h * .17), i == 0 ? Accent : Rail);
+            for (int i = 0; i < 5; i++)
+                for (int j = 0; j < 5 - i; j++)
+                    Label(c, ((i * 13 + j * 7) % 10).ToString(), d * (.85 - i * .08), h * (.42 + j * .075), d * .08, h * .07, Rain);
+        }
+    }
+}
+
+internal sealed class GamingBands : Control
+{
+    internal static readonly string[] Bands = ["80 m", "40 m", "20 m", "15 m", "10 m"];
+    internal string Active = "";
+    internal event Action<string>? Selected;
+    private int _hover = -1;
+    internal GamingBands()
+    {
+        PointerMoved += (_, e) => Hover(Index(e.GetPosition(this)));
+        PointerExited += (_, _) => Hover(-1);
+        PointerPressed += (_, e) =>
+        {
+            var i = Index(e.GetPosition(this));
+            if (i >= 0 && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) Selected?.Invoke(Bands[i]);
+        };
+    }
+    private int Index(Point p) => p.Y < Bounds.Height * .28 || p.Y > Bounds.Height * .79 ? -1 :
+        Math.Clamp((int)(p.X / Bounds.Width * Bands.Length), 0, Bands.Length - 1);
+    private void Hover(int i) { if (_hover != i) { _hover = i; InvalidateVisual(); } }
+    public override void Render(DrawingContext c)
+    {
+        var h = Bounds.Height;
+        var w = Bounds.Width / Bands.Length;
+        c.DrawRectangle(Dark, null, new Rect(Bounds.Size));
+        Label(c, "HAM  //  BAND", 0, h * .14, w * 5, h * .14, Muted);
+        for (int i = 0; i < Bands.Length; i++)
+        {
+            var active = Active == Bands[i];
+            if (active || i == _hover) Tag(c, new Rect(w * i, h * .31, w, h * .4), active ? Lime : Rail);
+            Label(c, Bands[i][..2], w * i + w * .1, h * .51, w * .8, h * .24, active ? Dark : Ice, true);
+        }
+        c.DrawLine(new Pen(Rail), new(0, h * .87), new(w * 5, h * .87));
+        c.DrawLine(new Pen(Lime, 2), new(0, h * .87), new(w, h * .87));
+    }
+}
+
+internal sealed record GamingReadout(string Frequency, string Mode, string Signal, double SignalRatio,
+    string Name, string Value, double? Ratio, bool Tx, bool Tune, bool Alert, string Power, string Swr,
+    string Alc, string Details, double PoRatio, double SwrRatio, double AlcRatio, bool High, bool Pinned, bool Critical = false, bool PostTx = false)
+{
+    internal IBrush Accent => Tune ? Amber : Tx && !PostTx ? Red : Lime;
+    internal static (string Name, string Value, double? Ratio) Parameter(EncoderOsdContent? item, int max)
+    {
+        if (item is null) return ("", "", null);
+        var key = item.EncoderOverrideFunction ?? item.EncoderAction;
+        var f = item.Filters;
+        var name = key switch
+        {
+            "main.volume" or "MainVolume" => "AF MAIN",
+            "sub.volume" or "SubVolume" => "AF SUB",
+            "main.rfGain" => "RF GAIN MAIN",
+            "sub.rfGain" => "RF GAIN SUB",
+            "main.squelch" => "SQL MAIN",
+            "sub.squelch" => "SQL SUB",
+            "tx.power" => "TX POWER",
+            "filter.width" => "WIDTH",
+            "filter.shift" => "SHIFT",
+            "filter.notch" => "NOTCH",
+            "filter.contour" => "CONTOUR",
+            "nb.level" => "NB",
+            "dnr.level" => "DNR",
+            "proc.level" => "PROC",
+            "dLevel" => "D-LEVEL",
+            _ => item.FunctionName.ToUpperInvariant()
+        };
+        var v = item.Value;
+        if (item.IsFilterOverride)
+        {
+            int? hz = key switch
+            {
+                "filter.width" => f?.WidthHz,
+                "filter.shift" => f?.ShiftHz,
+                "filter.notch" => f?.NotchHz,
+                _ => f?.ContourHz
+            };
+            if (key == "filter.notch" && f?.NotchEnabled == false || key == "filter.contour" && f?.ContourEnabled == false)
+                return (name, "OFF", null);
+            return (name, hz is null ? "—" : $"{hz} Hz", hz is null ? null : key switch
+            {
+                "filter.width" when item.ModeCode is char mode && MainViewModel.GetWidthHz(1, mode) is int min
+                    && min < 4000 => Math.Clamp((hz.Value - min) / (4000d - min), 0, 1),
+                "filter.shift" => Math.Clamp((hz.Value + 1200) / 2400d, 0, 1),
+                "filter.notch" or "filter.contour" => Math.Clamp(hz.Value / 3200d, 0, 1),
+                _ => null
+            });
+        }
+        double? ratio = null;
+        if (double.TryParse(v.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
+        {
+            var (min, high) = key switch
+            {
+                "nb.level" or "dnr.level" => (0, 10),
+                "dLevel" => (-30, 30),
+                "amc.level" => (1, 100),
+                "tx.power" => (5, max),
+                "clar.offset" => (-9990, 9990),
+                _ when v.Kind == EncoderOsdValueKind.Percentage || key == "proc.level" => (0, 100),
+                _ => (0, 0)
+            };
+            if (high > min) ratio = Math.Clamp((value - min) / (high - min), 0, 1);
+        }
+        return (name, (v.Text + " " + v.Unit).TrimEnd(), ratio);
+    }
+}
+
+internal sealed class GamingRadio : Control
+{
+    internal GamingReadout? Data;
+    internal bool AdjustmentOnly;
+    internal double Flash;
+    public override void Render(DrawingContext c)
+    {
+        if (Data is not { } r) return;
+        double w = Bounds.Width, h = Bounds.Height;
+        var accent = r.Accent;
+        if (!AdjustmentOnly)
+        {
+            var tx = r.Tx || r.Tune;
+            double y = tx ? .145 : .21;
+            Tag(c, new Rect(0, h * (y - .12), w * .15, h * .24), accent);
+            Label(c, r.Tune ? "TUNE" : r.Tx && !r.PostTx ? "TX" : "RX", w * .02, h * y, w * .11, h * .16, Dark, true);
+            Label(c, r.Frequency, w * .17, h * y, w * .64, Math.Min(w * .098, h * (tx ? .29 : .36)), Ice, true);
+            Label(c, r.Mode, w * .82, h * y, w * .18, h * .16, accent, true);
+            if (tx)
+            {
+                string[] fields = ["PO " + r.Power, (r.Critical ? "HIGH SWR " : r.High ? "! SWR " : "SWR ") + r.Swr, "ALC " + r.Alc];
+                for (int i = 0; i < 3; i++)
+                {
+                    var color = i == 1 && r.High ? r.Critical ? Red : Amber : accent;
+                    Label(c, fields[i], i * w / 3, h * .39, w * .31, h * .13, i == 1 && r.High ? color : Ice);
+                    Meter(c, i * w / 3, h * .51, w * .3, h * .065, i == 0 ? r.PoRatio : i == 1 ? r.SwrRatio : r.AlcRatio, color);
+                }
+                Label(c, r.Details, 0, h * .67, w, h * .13, Muted);
+            }
+            else
+            {
+                Label(c, r.Signal, 0, h * .56, w * .21, h * .17, Lime);
+                Meter(c, w * .23, h * .56, w * .77, h * .13, r.SignalRatio, Lime);
+            }
+        }
+        double row = h * (AdjustmentOnly ? .5 : .875);
+        double size = h * (AdjustmentOnly ? .42 : .155);
+        var title = r.Alert ? "TUNER OFF  " + r.Name : r.Name;
+        if (title == "") title = r.Pinned ? "◆  HUD PINNED" : "◇  PIN HUD";
+        var textWidth = r.Ratio.HasValue ? .61 : 1;
+        using var fade = c.PushOpacity(.82 + Flash * .18);
+        Label(c, (title + "  " + r.Value).Trim(), 0, row, w * textWidth, size, r.Alert ? Amber : r.Value == "" ? Muted : Ice);
+        if (r.Ratio is double level) Meter(c, w * .64, row, w * .36, size * .64, level, accent);
+    }
+}
+
+internal sealed class GamingDsp : Control
+{
+    internal ReceiverFilterOsdState? Filters;
+    internal string? Active;
+    public override void Render(DrawingContext c)
+    {
+        var f = Filters;
+        var w = Bounds.Width / 4;
+        var h = Bounds.Height;
+        string[] labels = ["WIDTH", "SHIFT", "NOTCH", "CONTOUR"];
+        int?[] values = [f?.WidthHz,f?.ShiftHz,f?.NotchEnabled == true ? f.NotchHz : null,
+            f?.ContourEnabled == true ? f.ContourHz : null];
+        for (int i = 0; i < 4; i++)
+        {
+            var active = Active == "filter." + labels[i].ToLowerInvariant();
+            Label(c, labels[i], i * w, h * .24, w, h * .43, active ? Lime : Muted, true);
+            string value = values[i] is int hz ? $"{hz} Hz" : i switch
+            {
+                2 when f?.NotchEnabled is bool on => on ? "ON" : "OFF",
+                3 when f?.ContourEnabled is bool on => on ? "ON" : "OFF",
+                _ => "—"
+            };
+            if (i == 3 && f?.ContourEnabled == true && f.ContourLevelDb is decimal db)
+                value += $" {db:+0;-0;0}dB";
+            Label(c, value, i * w, h * .76, w, h * .48, active ? Lime : i == 2 ? Pink : Ice, true);
+        }
+    }
+}

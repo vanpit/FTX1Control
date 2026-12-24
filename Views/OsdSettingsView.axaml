@@ -6,6 +6,14 @@
     <Border Classes="settings-section">
         <StackPanel Spacing="12">
             <TextBlock Text="{DynamicResource SettingsCategoryOsd}" Classes="section-title" />
+            <Grid ColumnDefinitions="*,180">
+                <TextBlock Text="Gaming OSD" VerticalAlignment="Center" />
+                <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="{Binding GamingOsdMode, Mode=TwoWay}">
+                    <ComboBoxItem Content="{DynamicResource GamingOff}" />
+                    <ComboBoxItem Content="Auto" />
+                    <ComboBoxItem Content="{DynamicResource GamingAlways}" />
+                </ComboBox>
+            </Grid>
             <CheckBox x:Name="EncoderOsdEnabledCheckBox" Content="{DynamicResource EncoderOsdEnabled}"
                       IsChecked="{Binding EncoderOsdEnabled, Mode=TwoWay}" />
             <CheckBox x:Name="TuningSpectrumEnabledCheckBox" Content="{DynamicResource TuningSpectrumEnabled}"

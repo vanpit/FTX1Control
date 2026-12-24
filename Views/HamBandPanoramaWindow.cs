@@ -355,6 +355,19 @@ internal sealed class HamBandPanoramaControl : Control
     internal event Action? Rx2StopRequested;
     internal event Action<long, SsbMode>? SsbTuneRequested;
     internal event Action? InteractionChanged;
+    internal GamingPlotStyle? PlotStyle { get; init; }
+    private PanoramaRange? VisibleRange(long frequency, double low, double high) =>
+        PlotStyle is null ? HamBandPanorama.GetRange(frequency, low, high) : PlotStyle.Range;
+
+    internal void ChangeRange(PanoramaRange? range)
+    {
+        if (PlotStyle is null || PlotStyle.Range == range) return;
+        PlotStyle.Range = range;
+        _markersDirty = true;
+        InvalidateVisual();
+        InvalidateMarkerLayer();
+    }
+
     internal bool HasSsbMarkers
     {
         get { EnsureMarkers(); return _markers.Length > 0; }
@@ -384,7 +397,7 @@ internal sealed class HamBandPanoramaControl : Control
             && _rx2Enabled == rx2Enabled && _rx2 == rx2)
             return;
         var oldRange = _frequency is long oldFrequency && _frame is { } oldFrame
-            ? HamBandPanorama.GetRange(oldFrequency, oldFrame.LowerEdgeHz, oldFrame.UpperEdgeHz) : null;
+            ? VisibleRange(oldFrequency, oldFrame.LowerEdgeHz, oldFrame.UpperEdgeHz) : null;
         var interactionChanged = _rx2Enabled != rx2Enabled || _rx2 != rx2;
         _updatedLevels = snapshot;
         _frequency = frequency;
@@ -400,7 +413,7 @@ internal sealed class HamBandPanoramaControl : Control
         OsdPerformanceDiagnostics.Count(OsdStream.Panorama, OsdEvent.Invalidate);
         InvalidateVisual();
         var newRange = _frequency is long newFrequency && _frame is { } newFrame
-            ? HamBandPanorama.GetRange(newFrequency, newFrame.LowerEdgeHz, newFrame.UpperEdgeHz) : null;
+            ? VisibleRange(newFrequency, newFrame.LowerEdgeHz, newFrame.UpperEdgeHz) : null;
         if (oldRange != newRange)
         {
             _markersDirty = true;
@@ -421,7 +434,7 @@ internal sealed class HamBandPanoramaControl : Control
     internal bool SetSsbDetections(IReadOnlyList<SsbDetection> detections, double carrierOffsetHz = 0)
     {
         var range = _frequency is long frequency && _frame is { } frame
-            ? HamBandPanorama.GetRange(frequency, frame.LowerEdgeHz, frame.UpperEdgeHz) : null;
+            ? VisibleRange(frequency, frame.LowerEdgeHz, frame.UpperEdgeHz) : null;
         if (!_visibleDetectionKeysInitialized || _visibleDetectionRange != range)
             RememberVisibleDetections(_detections, range);
         var unchanged = SameVisibleDetections(detections, range);
@@ -464,7 +477,11 @@ internal sealed class HamBandPanoramaControl : Control
                 continue;
             if (index >= _visibleDetectionKeys.Count
                 || _visibleDetectionKeys[index] != (detection.FrequencyHz, detection.Mode))
+            {
+                if (PlotStyle != null && !_visibleDetectionKeys.Contains((detection.FrequencyHz,detection.Mode)))
+                    return false;
                 return SameReorderedDetections(detections, visible);
+            }
             index++;
         }
         return index == _visibleDetectionKeys.Count;
@@ -506,7 +523,7 @@ internal sealed class HamBandPanoramaControl : Control
         var previous = _ssbActiveFrequency;
         _ssbActiveFrequency = frequency;
         var range = _frequency is long center && _frame is { } frame
-            ? HamBandPanorama.GetRange(center, frame.LowerEdgeHz, frame.UpperEdgeHz) : null;
+            ? VisibleRange(center, frame.LowerEdgeHz, frame.UpperEdgeHz) : null;
         var affectsVisibleMarker = false;
         if (range is { } visible)
             foreach (var detection in _detections)
@@ -538,7 +555,7 @@ internal sealed class HamBandPanoramaControl : Control
         }
         if (_rx2Enabled && e.GetCurrentPoint(this).Properties.IsRightButtonPressed
             && TryMapClickToFrequency(e.GetPosition(this), Bounds.Width, Bounds.Height,
-                _frame, _frequency, out var frequency))
+                _frame, _frequency, out var frequency, PlotStyle?.Range))
         {
             Rx2TuneRequested?.Invoke(frequency);
             e.Handled = true;
@@ -548,14 +565,14 @@ internal sealed class HamBandPanoramaControl : Control
     }
 
     internal static bool TryMapClickToFrequency(Point position, double width, double height,
-        PanoramaSpectrumFrame? frame, long? centerFrequencyHz, out long frequencyHz)
+        PanoramaSpectrumFrame? frame, long? centerFrequencyHz, out long frequencyHz, PanoramaRange? viewport = null)
     {
         frequencyHz = 0;
         if (frame is not { } currentFrame || centerFrequencyHz is not long center
             || width <= 0 || position.X < 0 || position.X > width
             || position.Y < SpectrumTop || position.Y > height - 15)
             return false;
-        var range = HamBandPanorama.GetRange(center, currentFrame.LowerEdgeHz, currentFrame.UpperEdgeHz);
+        var range = viewport ?? HamBandPanorama.GetRange(center, currentFrame.LowerEdgeHz, currentFrame.UpperEdgeHz);
         if (range is not { } visibleRange)
             return false;
         frequencyHz = (long)Math.Round(visibleRange.StartHz
@@ -592,7 +609,7 @@ internal sealed class HamBandPanoramaControl : Control
     private void EnsureMarkers()
     {
         var range = _frequency is long frequency && _frame is { } frame
-            ? HamBandPanorama.GetRange(frequency, frame.LowerEdgeHz, frame.UpperEdgeHz) : null;
+            ? VisibleRange(frequency, frame.LowerEdgeHz, frame.UpperEdgeHz) : null;
         if (!_markersDirty && _markerWidth == Bounds.Width && _markerRange == range)
             return;
         _markerWidth = Bounds.Width;
@@ -610,7 +627,7 @@ internal sealed class HamBandPanoramaControl : Control
             _markerTexts[i] = new FormattedText(PanoramaSsbMarkers.Label(marker.Detection.FrequencyHz),
                 CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
                 new Typeface(FontFamily.Default, weight: marker.Active ? FontWeight.Bold : FontWeight.Normal),
-                11, highlighted ? HighlightedMarkerBrush : MarkerBrush);
+                11, highlighted ? HighlightedMarkerBrush : PlotStyle?.Marker ?? MarkerBrush);
         }
         _markersDirty = false;
         InteractionChanged?.Invoke();
@@ -688,7 +705,7 @@ internal sealed class HamBandPanoramaControl : Control
             SetTooltipOpen(false);
             return;
         }
-        var range = HamBandPanorama.GetRange(center, currentFrame.LowerEdgeHz, currentFrame.UpperEdgeHz);
+        var range = VisibleRange(center, currentFrame.LowerEdgeHz, currentFrame.UpperEdgeHz);
         var markerX = range is { } visible
             ? (double)(_rx2.FrequencyHz - visible.StartHz) / (visible.EndHz - visible.StartHz) * Bounds.Width
             : double.NaN;
@@ -734,7 +751,8 @@ internal sealed class HamBandPanoramaControl : Control
         if (_tooltipOpen == open)
             return;
         _tooltipOpen = open;
-        ToolTip.SetIsOpen(this, open);
+        if (PlotStyle != null) PlotStyle.Hint?.Invoke(open ? _tooltipText : null);
+        else ToolTip.SetIsOpen(this, open);
     }
 
     private string? _tooltipText;
@@ -743,7 +761,8 @@ internal sealed class HamBandPanoramaControl : Control
         if (_tooltipText == text)
             return;
         _tooltipText = text;
-        ToolTip.SetTip(this, text);
+        if (PlotStyle == null) ToolTip.SetTip(this, text);
+        else if (_tooltipOpen) PlotStyle.Hint?.Invoke(text);
     }
 
     public override void Render(DrawingContext context)
@@ -761,7 +780,7 @@ internal sealed class HamBandPanoramaControl : Control
         var outOfHamBand = _frequency is long currentFrequency
             && !IaruRegion1BandPlan.IsAmateurFrequency(currentFrequency);
         var range = _frequency is long hz && _frame is { } frame
-            ? HamBandPanorama.GetRange(hz, frame.LowerEdgeHz, frame.UpperEdgeHz)
+            ? VisibleRange(hz, frame.LowerEdgeHz, frame.UpperEdgeHz)
             : null;
         var heading = outOfHamBand
             ? $"OUT OF HAM BAND   {frequencyText}"
@@ -796,7 +815,7 @@ internal sealed class HamBandPanoramaControl : Control
             if (_spectrumGeometry is not null)
             {
                 using var transform = context.PushTransform(Matrix.CreateTranslation(0, top));
-                context.DrawGeometry(null, SpectrumPen, _spectrumGeometry);
+                context.DrawGeometry(null, PlotStyle?.Trace ?? SpectrumPen, _spectrumGeometry);
             }
         }
         foreach (var boundary in IaruRegion1BandPlan.GetVisibleAmateurBandBoundaries(current.StartHz, current.EndHz))
@@ -817,13 +836,17 @@ internal sealed class HamBandPanoramaControl : Control
                     break;
                 }
             }
-            context.DrawLine(CursorPen, new Point(x, cursorTop), new Point(x, waterfallTop + waterfallHeight));
+            context.DrawLine(PlotStyle?.Carrier ?? CursorPen, new Point(x, cursorTop), new Point(x, waterfallTop + waterfallHeight));
         }
         DrawRx2Marker(context, current, width, top, waterfallTop + waterfallHeight);
         for (var i = 0; i <= 4; i++)
         {
             var text = ((current.StartHz + (current.EndHz - current.StartHz) * i / 4) / 1_000_000d)
                 .ToString(current.EndHz - current.StartHz < 10_000 ? "0.000000" : "0.000", CultureInfo.InvariantCulture);
+            if (PlotStyle?.Local == true)
+                text = PlotStyle.Absolute
+                    ? ((current.StartHz + (current.EndHz - current.StartHz) * i / 4) / 1e6).ToString("0.000000", CultureInfo.InvariantCulture)
+                    : ((current.StartHz + (current.EndHz - current.StartHz) * i / 4 - _frequency!.Value) / 1000).ToString("+0.##;-0.##;0", CultureInfo.InvariantCulture);
             var formatted = Format(text);
             var x = Math.Clamp(width * i / 4 - formatted.Width / 2, 0, Math.Max(0, width - formatted.Width));
             context.DrawText(formatted, new Point(x, height - 15));
@@ -838,13 +861,13 @@ internal sealed class HamBandPanoramaControl : Control
         {
             var marker = _markers[i];
             var highlighted = marker.Active || _hoveredMarker == (marker.Detection.FrequencyHz, marker.Detection.Mode);
-            var brush = highlighted ? HighlightedMarkerBrush : MarkerBrush;
-            context.DrawLine(highlighted ? HighlightedMarkerLine : MarkerLine,
+            var brush = highlighted ? HighlightedMarkerBrush : PlotStyle?.Marker ?? MarkerBrush;
+            context.DrawLine(highlighted ? HighlightedMarkerLine : PlotStyle?.MarkerPen ?? MarkerLine,
                 new Point(marker.X, marker.Label?.Y ?? top), new Point(marker.X, bottom));
             var triangleTop = marker.Label?.Bottom ?? top;
             if (marker.Label is { } label)
             {
-                context.DrawRectangle(MarkerBackground, highlighted ? HighlightedMarkerBorder : MarkerBorder,
+                context.DrawRectangle(MarkerBackground, highlighted ? HighlightedMarkerBorder : PlotStyle?.MarkerPen ?? MarkerBorder,
                     label, 3, 3);
                 var text = _markerTexts[i]!;
                 context.DrawText(text, new Point(label.X + (label.Width - text.Width) / 2, label.Y));
@@ -926,6 +949,7 @@ internal sealed class HamBandPanoramaControl : Control
         if (_levels is null || !IsEffectivelyVisible)
             return;
         var levels = _levels.CaptureRenderSnapshot();
+        if (PlotStyle != null) levels = PlotStyle.Colorize(levels);
         var rows = Math.Max(1, (int)Math.Ceiling(waterfallHeight));
         var previous = _lastRequest;
         if (previous is not null && (previous.Levels.Settings is null) != (levels.Settings is null))
@@ -941,7 +965,7 @@ internal sealed class HamBandPanoramaControl : Control
             || (previous.Levels.Settings is null) != (levels.Settings is null))
             _rasterVersion++;
         _lastRequest = new WaterfallRenderRequest(_history, range, pixels, rows, levels,
-            levels.Settings?.PanoramaLinesPerSecond ?? 20, _rasterVersion,
+            PlotStyle?.Local == true ? levels.Settings?.TuningLinesPerSecond ?? 40 : levels.Settings?.PanoramaLinesPerSecond ?? 20, _rasterVersion,
             _frame, width, spectrumHeight);
         _renderer ??= new WaterfallRenderer("Panorama waterfall raster", PresentFrame, OsdStream.Panorama);
         _renderer.Submit(_lastRequest);

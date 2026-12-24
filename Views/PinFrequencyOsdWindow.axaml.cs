@@ -23,6 +23,12 @@ internal sealed partial class PinFrequencyOsdWindow : Window
     private int _activationRequest;
     private bool _activationError;
 
+    internal string CallSignDraft
+    {
+        get => CallSignInput.Text ?? string.Empty;
+        set => CallSignInput.Text = value;
+    }
+
     internal PinFrequencyOsdWindow(MainViewModel model)
     {
         InitializeComponent();

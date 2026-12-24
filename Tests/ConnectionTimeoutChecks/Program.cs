@@ -492,6 +492,21 @@ if (args.Contains("--sdrconnect-waterfall-ui-only"))
     return;
 }
 
+if (args.Contains("--gaming-osd-native-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    GamingOsdChecks.Run(store => CreateModelWithStores(null, store), true);
+    return;
+}
+
+if (args.Contains("--gaming-osd-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UseSkia()
+        .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false }).SetupWithoutStarting();
+    GamingOsdChecks.Run(store => CreateModelWithStores(null, store));
+    return;
+}
+
 if (args.Contains("--waterfall-rendering-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UseSkia()
@@ -5262,6 +5277,8 @@ if (args.Contains("--ssb-acquisition-osd-only"))
     var cursorAvailable = OsdNativeChecks.GetCursorPos(out var originalCursor);
     var model = CreateIsolatedModel();
     model.SsbAcquisitionShowOsd = true;
+    // This fixture feeds loopback UDP without a CAT session.
+    model.SdrSuspendOnCatDisconnect = false;
     using var reservation = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
     model.SdrUdpPort = ((IPEndPoint)reservation.Client.LocalEndPoint!).Port;
     reservation.Close();
@@ -5340,6 +5357,13 @@ if (args.Contains("--ssb-acquisition-osd-only"))
         var acquisitionStatusField = acquisitionService.GetType().GetField("_status", PrivateInstance)!;
         var acquisitionStatus = acquisitionService.GetType().GetProperty("Status", PrivateInstance)!;
         acquisitionStatusField.SetValue(acquisitionService, Enum.Parse(statusType, "Recording"));
+        model.GamingOsdMode = 2;
+        Assert(!acquisitionWindow.IsVisible && !mainWindow.IsVisible
+            && acquisitionStatus.GetValue(acquisitionService)?.ToString() == "Recording",
+            "Switching to Gaming left a classic window visible or stopped recording.");
+        model.GamingOsdMode = 0;
+        PumpUntil(() => mainWindow.IsVisible && acquisitionWindow.IsVisible,
+            "Switching back did not restore classic acquisition.");
         var pixelScaleBeforeLoss = acquisitionWindow.RenderScaling;
         var pointBeforeLoss = new PixelPoint(
             acquisitionWindow.Position.X + (int)(acquisitionWindow.Width * pixelScaleBeforeLoss / 2),

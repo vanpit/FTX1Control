@@ -1,0 +1,73 @@
+# Gaming OSD
+
+W **Ustawienia → OSD → Gaming OSD** wybierz **Wyłączony** (domyślnie), **Auto** lub **Zawsze**.
+Opcja wybiera sposób prezentacji, a nie stałą widoczność. Dotychczasowe ustawienia wywołania,
+skróty, przypinanie i czas pokazywania nadal obowiązują. Gaming korzysta z monitora głównego,
+tak jak klasyczne OSD. Nie zmienia aktywnego źródła SDR, odbiornika ani konfiguracji audio.
+
+- Strojenie pokazuje oba panele. Kliknięcie sekcji z częstotliwością przypina lub odpina HUD.
+  Esc zamyka strojenie; aktywny TX zachowuje własną widoczność. Kółko zmienia jasność wodospadu.
+- Kliknięcie pasma stosuje dotychczasowe ustawienia pasma. Kliknięcie znacznika SSB stroi radio,
+  prawy przycisk na panoramie uruchamia RX2 dla SDRconnect. Przypięte częstotliwości mają
+  limonkowy znacznik: lewy przycisk wybiera, prawy usuwa. Skrót przypinania częstotliwości
+  wyświetla klawiaturę ekranową w dolnym panelu, bez przejmowania klawiatury gry.
+- Cyjanowa ramka to zakres dolnego wykresu RF, nie szerokość filtra. Przy krawędzi pasma
+  zakres przesuwa się do środka. Panorama nie dorabia próbek poza pokryciem źródła.
+  Podczas TX, gdy źródło wstrzymuje odbiór, wykresy RF zachowują ostatni obraz RX.
+- Regulacja i nadawanie bez strojenia używają tylko dolnego panelu. TUNE sygnalizuje wysłanie
+  przez aplikację żądania AC103 i związany z nim TX. Jeśli TX nie nastąpi, wskazanie
+  wygasa po 3 s. To nie jest potwierdzenie sukcesu ATU ani wykrywanie strojenia z panelu radia.
+- Lista detekcji i sterowanie rejestratorem pozostają w klasycznym OSD. Zmiana wyglądu
+  nie wysyła poleceń radiowych ani polecenia zatrzymania nagrania.
+
+## Pełny ekran
+
+Auto porównuje widoczny prostokąt pierwszoplanowego okna (DWM, awaryjnie GetWindowRect)
+z fizycznymi granicami ekranu głównego. Uwzględnia tolerancję DPI, pomija okna własne,
+ukryte, zminimalizowane, powłokę i pomocnicze nakładki. Zmiana pierwszego planu wywołuje
+kontrolę; co 350 ms sprawdzana jest również zmiana rozmiaru bez zmiany fokusu. Nowy stan
+musi utrzymać się przez 280 ms. Zmaksymalizowane okno z widocznym paskiem zadań nie pokrywa ekranu.
+
+HUD to dwa zwykłe okna Windows bez aktywacji. **Exclusive fullscreen** lub ograniczenia
+kompozycji w grze mogą uniemożliwić ich wyświetlenie. W takim przypadku użyj trybu
+pełnoekranowego bez ramek. Nie ma integracji z procesem gry, DirectX ani Vulkanem.
+
+## Weryfikacja
+
+Uruchom w katalogu projektu:
+
+```powershell
+dotnet run --project Tests/ConnectionTimeoutChecks -c Release -- --gaming-osd-only
+dotnet run --project Tests/ConnectionTimeoutChecks -c Release -- --gaming-osd-native-only
+```
+
+Pierwszy wariant renderuje kontrolki przez Skia na danych testowych do katalogu
+FTX1Control-Gaming w TEMP (można ustawić FTX_GAMING_PREVIEWS). Na wspólnych podglądach
+odstęp między panelami jest skrócony. Drugi korzysta z natywnych okien i izolowanego modelu.
+Testy nie włączają nadajnika. Do sprawdzenia na stanowisku pozostają zachowanie konkretnej gry,
+Alt+Tab i zmiany DPI na monitorach, praca z rzeczywistym enkoderem i Stream Deck, RX2,
+pokrycie pasma, ponowne połączenie z radiem/SDR oraz płynność przy obciążeniu GPU.
+
+## Pliki i punkty integracji
+
+Nowe pliki:
+
+- [EncoderOsdService.Gaming.cs](../Services/EncoderOsdService.Gaming.cs) — wybór prezentacji, migracja stanu, terminy i współdzielone źródła RF/audio.
+- [GamingFullscreen.cs](../Services/GamingFullscreen.cs) — wykrywanie pełnego ekranu Windows.
+- [GamingHud.cs](../Views/GamingHud.cs) — dwa okna, układ, animacje, regiony, interakcje i synchronizacja widoków.
+- [GamingArt.cs](../Views/GamingArt.cs) — geometria, paleta, mierniki i wartości DSP.
+- [GamingPinPad.cs](../Views/GamingPinPad.cs) — wprowadzanie znaku bez aktywacji okna.
+- [GamingOsdChecks.cs](../Tests/ConnectionTimeoutChecks/GamingOsdChecks.cs) — scenariusze natywne, symulacja i zrzuty.
+- [Gaming-OSD.pl.md](./Gaming-OSD.pl.md) — niniejsza instrukcja.
+
+Zmodyfikowane pliki:
+
+- [EncoderOsdService.cs](../Services/EncoderOsdService.cs) — trasowanie zdarzeń enkodera, skrótów, widoczności, TX, alertów, audio i wodospadów.
+- [EncoderTuningSettingsStore.cs](../Services/EncoderTuningSettingsStore.cs), [MainViewModel.cs](../ViewModels/MainViewModel.cs),
+  [LanguageService.cs](../Services/LanguageService.cs), [OsdSettingsView.axaml](../Views/OsdSettingsView.axaml) — ustawienie, zapis,
+  tłumaczenia, sygnał żądania ANT TUNE, udostępnienie zakresu WIDTH i czasu override.
+- [EncoderOsdWindow.axaml.cs](../Views/EncoderOsdWindow.axaml.cs) — udostępnienie istniejącego formatera modulacji.
+- [PinFrequencyOsdWindow.axaml.cs](../Views/PinFrequencyOsdWindow.axaml.cs) — przenoszenie wpisanego znaku przy zmianie trybu.
+- [HamBandPanoramaWindow.cs](../Views/HamBandPanoramaWindow.cs), [SpectrumControl.cs](../Views/SpectrumControl.cs) — opcjonalny zakres,
+  styl i prezentacja podpowiedzi dla współdzielonych kontrolek; ustawienia domyślne pozostają klasyczne.
+- [Program.cs](../Tests/ConnectionTimeoutChecks/Program.cs) — punkty uruchomienia testów oraz scenariusz przełączania w trakcie akwizycji.

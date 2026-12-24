@@ -37,7 +37,7 @@ internal readonly record struct SdrDataStatus(
     bool IsInitializing = false,
     SdrLifecycleState Lifecycle = SdrLifecycleState.Active);
 
-internal sealed class EncoderOsdService : IDisposable
+internal sealed partial class EncoderOsdService : IDisposable
 {
     private static readonly TimeSpan RfCoverageDebounce = TimeSpan.FromMilliseconds(200);
     private static readonly TimeSpan SdrDataAlertTimeout = TimeSpan.FromSeconds(3);
@@ -229,6 +229,7 @@ internal sealed class EncoderOsdService : IDisposable
         UpdateSsbDetectionConfiguration();
         UpdateSsbRecordingRadioState();
         ApplySsbAcquisitionSnapshot(_ssbAcquisition.GetStats());
+        ConfigureGaming();
         UpdateTunerOffOsd();
     }
 
@@ -286,15 +287,16 @@ internal sealed class EncoderOsdService : IDisposable
         Dispatcher.UIThread.Post(() =>
         {
             if (_disposed || !_model.EncoderOsdEnabled || _filterOverrideActive
-                || _window?.IsVisible != true || !isTuning || sequence != _lastContent?.Sequence
+                || !MainVisible || !isTuning || sequence != _lastContent?.Sequence
                 || _lastContent is not { IsTuning: true, EncoderOverrideFunction: null })
                 return;
 
-            _window.SetFunctionName(functionName);
+            if (!_gaming) _window!.SetFunctionName(functionName);
             if (_lastContent is not null)
                 _lastContent = _lastContent with { FunctionName = functionName };
             if (_lastTuningContent is not null)
                 _lastTuningContent = _lastTuningContent with { FunctionName = functionName };
+            if (_gaming) RefreshGaming();
         });
     }
 
@@ -320,7 +322,7 @@ internal sealed class EncoderOsdService : IDisposable
             pending.Add(filterOverrideEnd);
         foreach (var item in pending.OrderBy(item => item.Sequence))
         {
-            if (item == filterOverrideEnd
+            if (!_gaming && item == filterOverrideEnd
                 && !(_transmitFrameVisible && _model.IsTransmitting))
             {
                 var next = pending.Where(next => next.Sequence > item.Sequence)
@@ -340,6 +342,7 @@ internal sealed class EncoderOsdService : IDisposable
     {
         Dispatcher.UIThread.VerifyAccess();
         if (_disposed) return;
+        if (_gaming) { ShowGaming(content); return; }
         if (_transmitFrameVisible && _model.IsTransmitting)
         {
             if (content.Sequence < _lastSequence)
@@ -347,11 +350,15 @@ internal sealed class EncoderOsdService : IDisposable
             _lastSequence = Math.Max(_lastSequence, content.Sequence);
             if (content.FilterOverrideEnded)
             {
+                _classicTxOverride = null;
                 _window?.ClearTransmitOverride();
                 return;
             }
             if (content.EncoderOverrideFunction is not null)
+            {
+                _classicTxOverride = content;
                 _window?.SetTransmitOverride(content.FunctionName, content.Value.Text, content.Value.Unit);
+            }
             return;
         }
         if (_transmitFrameVisible)
@@ -400,6 +407,11 @@ internal sealed class EncoderOsdService : IDisposable
             ShowSmall(content);
             return;
         }
+        ShowClassicTuning(content);
+    }
+
+    private void ShowClassicTuning(EncoderOsdContent content)
+    {
         try
         {
             if (_window is null)
@@ -513,7 +525,7 @@ internal sealed class EncoderOsdService : IDisposable
         _idleTimer.Interval = duration;
         _idleTimer.Start();
         if (_lastContent?.IsTuning == true && !_filterOverrideActive && !_shortcutHoldActive
-            && _window?.IsCursorWithinInteractionRegion() == true)
+            && (_gaming ? _hud?.Inside : _window?.IsCursorWithinInteractionRegion()) == true)
             PauseTuningIdleTimer();
     }
 
@@ -572,31 +584,38 @@ internal sealed class EncoderOsdService : IDisposable
         Dispatcher.UIThread.Post(() =>
         {
             if (_disposed) return;
+            if (_gaming) { OpenGamingPin(); return; }
             if (_pinWindow is { IsVisible: true })
             {
                 _pinWindow.ActivateForInput();
                 return;
             }
-            try
-            {
-                HideNow();
-                var window = new PinFrequencyOsdWindow(_model);
-                _pinWindow = window;
-                EncoderKeyboardStateTracker.SetPinInputActive(true);
-                window.Closed += (_, _) =>
-                {
-                    if (ReferenceEquals(_pinWindow, window)) _pinWindow = null;
-                    EncoderKeyboardStateTracker.SetPinInputActive(false);
-                };
-                window.ShowPrepared();
-            }
-            catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
-            {
-                _pinWindow?.Close();
-                _pinWindow = null;
-                Trace.TraceError($"Unable to show pin OSD: {exception}");
-            }
+            ShowPinWindow("");
         });
+    }
+
+    private void ShowPinWindow(string draft)
+    {
+        try
+        {
+            HideNow();
+            var window = new PinFrequencyOsdWindow(_model);
+            if (draft.Length > 0) window.CallSignDraft = draft;
+            _pinWindow = window;
+            EncoderKeyboardStateTracker.SetPinInputActive(true);
+            window.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_pinWindow, window)) _pinWindow = null;
+                EncoderKeyboardStateTracker.SetPinInputActive(false);
+            };
+            window.ShowPrepared();
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
+        {
+            _pinWindow?.Close();
+            _pinWindow = null;
+            Trace.TraceError($"Unable to show pin OSD: {exception}");
+        }
     }
 
     private void OnTuningOsdShortcutHoldChanged(bool held)
@@ -614,7 +633,7 @@ internal sealed class EncoderOsdService : IDisposable
 
             var wasActive = _shortcutHoldActive;
             _shortcutHoldActive = false;
-            if (wasActive && _window?.IsVisible == true && _lastContent?.IsTuning == true
+            if (wasActive && MainVisible && _lastContent?.IsTuning == true
                 && !_filterOverrideActive && !_idleTimer.IsEnabled)
             {
                 ExtendVisibility(TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds));
@@ -649,12 +668,21 @@ internal sealed class EncoderOsdService : IDisposable
                 && _lastContent?.IsTuning == true && _tuningOsdPinned;
             _transmitSavedTuningContent = _restoreTuningOsdAfterTransmit ? _lastContent : null;
         }
-        _cursorPausedIdleTimer = false;
+        if (!_gaming) _cursorPausedIdleTimer = false;
         _transmitPostTimer.Stop();
         _transmitDeadlineTimestamp = 0;
+        _classicTxOverride = null;
         _transmitStartTimestamp = Stopwatch.GetTimestamp();
         _transmitPeak.Reset();
         _transmitPeak.Observe(_model.PowerOutputMeterValue, _transmitStartTimestamp, _model.TransmitPeakHoldMilliseconds);
+        if (_gaming)
+        {
+            _transmitFrameVisible = true;
+            _transmitTimer.Start();
+            _transmitPeakTimer.Start();
+            RefreshGaming();
+            return;
+        }
         HideSmallWindow();
         HideSsbAdditionalWindows();
         _idleTimer.Stop();
@@ -666,6 +694,11 @@ internal sealed class EncoderOsdService : IDisposable
         _filterOverrideActive = false;
         _savedContent = null;
         UpdateAudioDevice();
+        ShowClassicTransmit();
+    }
+
+    private void ShowClassicTransmit()
+    {
         try
         {
             if (_window is null)
@@ -705,22 +738,27 @@ internal sealed class EncoderOsdService : IDisposable
             return;
         _transmitTimer.Stop();
         _transmitPeakTimer.Stop();
+        _classicTxOverride = null;
         _window?.SetTransmitActive(false);
         _window?.ClearTransmitOverride();
         var now = Stopwatch.GetTimestamp();
         _window?.SetTransmitPeak(_transmitPeak.GetValue(now, _model.TransmitPeakHoldMilliseconds));
-        lock (_pendingContentGate)
+        if (!_gaming)
         {
-            if (_pendingContent is not null)
-                _lastSequence = Math.Max(_lastSequence, _pendingContent.Sequence);
-            if (_pendingTuningContent is not null)
-                _lastSequence = Math.Max(_lastSequence, _pendingTuningContent.Sequence);
-            if (_pendingFilterOverrideEnd is not null)
-                _lastSequence = Math.Max(_lastSequence, _pendingFilterOverrideEnd.Sequence);
-            _pendingContent = null;
-            _pendingTuningContent = null;
-            _pendingFilterOverrideEnd = null;
+            lock (_pendingContentGate)
+            {
+                if (_pendingContent is not null)
+                    _lastSequence = Math.Max(_lastSequence, _pendingContent.Sequence);
+                if (_pendingTuningContent is not null)
+                    _lastSequence = Math.Max(_lastSequence, _pendingTuningContent.Sequence);
+                if (_pendingFilterOverrideEnd is not null)
+                    _lastSequence = Math.Max(_lastSequence, _pendingFilterOverrideEnd.Sequence);
+                _pendingContent = null;
+                _pendingTuningContent = null;
+                _pendingFilterOverrideEnd = null;
+            }
         }
+        else RefreshGaming();
         _transmitPostTimer.Stop();
         _transmitDeadlineTimestamp = now + (long)(_model.TransmitOsdPostTxMilliseconds / 1000d * Stopwatch.Frequency);
         if (_model.TransmitOsdPostTxMilliseconds == 0)
@@ -750,6 +788,11 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void OnTransmitPeakTimerTick(object? sender, EventArgs e)
     {
+        if (!_disposed && _gaming && _transmitFrameVisible)
+        {
+            RefreshGaming();
+            return;
+        }
         if (!_disposed && _transmitFrameVisible && _model.IsTransmitting)
             _window?.SetTransmitPeak(_transmitPeak.GetValue(Stopwatch.GetTimestamp(), _model.TransmitPeakHoldMilliseconds));
     }
@@ -768,6 +811,7 @@ internal sealed class EncoderOsdService : IDisposable
         }
         _transmitDeadlineTimestamp = 0;
         _transmitFrameVisible = false;
+        if (_gaming) { RefreshGaming(); UpdateRfPresentation(); return; }
         HideSsbAdditionalWindows();
         if (_window?.IsVisible == true)
             _window.Hide();
@@ -789,6 +833,7 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void HideNow()
     {
+        if (!_disposed && _gaming) { CloseGamingContent(); return; }
         if (_disposed || (_window?.IsVisible != true && _smallWindow?.IsVisible != true))
             return;
         if (_transmitFrameVisible && _model.IsTransmitting)
@@ -822,11 +867,11 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void OnIdle(object? sender, EventArgs e)
     {
-        if (_transmitFrameVisible && _model.IsTransmitting)
+        if (!_gaming && _transmitFrameVisible && _model.IsTransmitting)
             return;
         if (_disposed || !_idleTimer.IsEnabled || _idleDeadlineTimestamp == 0)
             return;
-        if (_lastContent?.IsTuning == true && _window?.IsCursorWithinInteractionRegion() == true)
+        if (_lastContent?.IsTuning == true && (_gaming ? _hud?.Inside : _window?.IsCursorWithinInteractionRegion()) == true)
         {
             PauseTuningIdleTimer();
             return;
@@ -863,6 +908,7 @@ internal sealed class EncoderOsdService : IDisposable
         _idleDeadlineTimestamp = 0;
         PositionSmallWindow();
         UpdateAudioDevice();
+        if (_gaming) RefreshGaming();
     }
 
     private void OnSmallIdle(object? sender, EventArgs e)
@@ -878,6 +924,12 @@ internal sealed class EncoderOsdService : IDisposable
             _smallIdleTimer.Interval = TimeSpan.FromSeconds(remaining / (double)Stopwatch.Frequency);
             return;
         }
+        if (_gaming && _lastSmallContent?.EncoderOverrideFunction is { } id
+            && _model.GetOsdOverrideDeadline(id) is var deadline && deadline > Stopwatch.GetTimestamp())
+        {
+            ExtendSmallVisibility(Remaining(deadline));
+            return;
+        }
         HideSmallWindow();
     }
 
@@ -888,6 +940,7 @@ internal sealed class EncoderOsdService : IDisposable
         if (_smallWindow?.IsVisible == true)
             _smallWindow.Hide();
         _lastSmallContent = null;
+        if (_gaming) RefreshGaming();
     }
 
     private void PositionSmallWindow()
@@ -920,6 +973,7 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void UpdateTunerOffOsd()
     {
+        if (_gaming) { RefreshGaming(); return; }
         if (!_model.ShowTunerOffOsdAlert)
         {
             _tunerAlertWindow?.Hide();
@@ -949,6 +1003,8 @@ internal sealed class EncoderOsdService : IDisposable
         }
         if (_disposed)
             return;
+        if (e.PropertyName == nameof(MainViewModel.GamingOsdMode)) ConfigureGaming();
+        if (_gaming) GamingPropertyChanged(e.PropertyName);
         if (e.PropertyName is nameof(MainViewModel.IsConnected)
             or nameof(MainViewModel.IsCatDisconnecting)
             or nameof(MainViewModel.SdrSuspendOnCatDisconnect)
@@ -1079,7 +1135,7 @@ internal sealed class EncoderOsdService : IDisposable
             if (_model.IsTransmitting)
             {
                 HideSsbDetectionsWindow();
-                _cursorPausedIdleTimer = false;
+                if (!_gaming) _cursorPausedIdleTimer = false;
                 OnTransmitStarted();
             }
             else
@@ -1284,7 +1340,8 @@ internal sealed class EncoderOsdService : IDisposable
                 _restoreTuningOsdAfterTransmit = false;
                 _window?.SetTransmitActive(false);
                 _window?.HideTransmitFrame();
-                HideWindow();
+                if (_gaming) RefreshGaming();
+                else HideWindow();
             }
         }
 
@@ -1393,7 +1450,7 @@ internal sealed class EncoderOsdService : IDisposable
             HideSsbAdditionalWindows();
             _filterOverrideActive = false;
             _savedContent = null;
-            if (!_transmitFrameVisible)
+            if (_gaming || !_transmitFrameVisible)
                 HideWindow();
             HideSmallWindow();
             _lastContent = null;
@@ -2464,6 +2521,7 @@ internal sealed class EncoderOsdService : IDisposable
     {
         if (_disposed)
             return;
+        if (_gaming) { RenderGamingRf(); return; }
         UpdateHamBandPanorama();
         if (_window?.IsVisible != true || _lastTuningContent is null)
         {
@@ -2480,9 +2538,9 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void UpdateWaterfallConsumers()
     {
-        var visible = _model.SdrConnectEnabled && !SdrSuspended && _window?.IsVisible == true
+        var visible = _model.SdrConnectEnabled && !SdrSuspended && MainVisible
             && !_model.IsTransmitting && !_transmitFrameVisible;
-        var consumers = visible && _rfSpectrumVisible ? 1 : 0;
+        var consumers = visible && _gaming ? 3 : visible && _rfSpectrumVisible ? 1 : 0;
         if (visible && _panoramaWindow?.IsVisible == true)
             consumers |= 2;
         if (Volatile.Read(ref _waterfallVisibleConsumers) == consumers)
@@ -2504,7 +2562,7 @@ internal sealed class EncoderOsdService : IDisposable
     private void AdvanceWaterfalls()
     {
         if (_disposed || !_model.SdrConnectEnabled || _model.IsTransmitting || SdrSuspended
-            || _window?.IsVisible != true || !_sdr.HasCurrentValidData(out _))
+            || !MainVisible || !_sdr.HasCurrentValidData(out _))
         {
             StopWaterfallScheduler();
             return;
@@ -2513,6 +2571,7 @@ internal sealed class EncoderOsdService : IDisposable
         var now = Stopwatch.GetTimestamp();
         var tuningChanged = (consumers & 1) != 0 && _sdrConnectTuningWaterfall.Advance(now);
         var panoramaChanged = (consumers & 2) != 0 && _sdrConnectPanoramaWaterfall.Advance(now);
+        if (_gaming) { if (panoramaChanged || tuningChanged) RenderGamingRf(); return; }
         if (panoramaChanged)
             UpdateHamBandPanorama();
         if (tuningChanged)
@@ -2809,8 +2868,9 @@ internal sealed class EncoderOsdService : IDisposable
     {
         _tuningOsdPinned = !_tuningOsdPinned;
         _window?.SetPinned(_tuningOsdPinned);
-        if (_window?.IsVisible == true && _lastContent?.IsTuning == true
-            && !_filterOverrideActive && !_shortcutHoldActive && !_transmitFrameVisible)
+        if (_gaming) RefreshGaming();
+        if (MainVisible && _lastContent?.IsTuning == true
+            && !_filterOverrideActive && !_shortcutHoldActive && (_gaming || !_transmitFrameVisible))
             ExtendVisibility(TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds));
     }
 
@@ -3034,9 +3094,9 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void OnPanoramaSsbTuneRequested(long frequencyHz, SsbMode mode)
     {
-        if (_disposed || _panoramaWindow?.IsVisible != true
+        if (_disposed || (!_gaming && _panoramaWindow?.IsVisible != true)
             || !_model.EncoderOsdEnabled || _transmitFrameVisible
-            || _window?.IsVisible != true || _lastContent?.IsTuning != true
+            || !MainVisible || _lastContent?.IsTuning != true
             || _model.IsTransmitting || !_model.IsAnySdrEnabled || !_model.SdrSsbDetectionEnabled
             || !_ssbDetector.TryGetCurrentSnapshot(out var snapshot)
             || !_sdr.TryGetCurrentPresentation(out var currentFrame, out _)
@@ -3088,7 +3148,7 @@ internal sealed class EncoderOsdService : IDisposable
             return;
         if (inside)
         {
-            if (_window?.IsVisible == true && _lastContent?.IsTuning == true
+            if (MainVisible && _lastContent?.IsTuning == true
                 && !_filterOverrideActive && !_shortcutHoldActive && _idleTimer.IsEnabled)
                 PauseTuningIdleTimer();
             return;
@@ -3097,8 +3157,8 @@ internal sealed class EncoderOsdService : IDisposable
         if (!_cursorPausedIdleTimer)
             return;
         _cursorPausedIdleTimer = false;
-        if (_window?.IsVisible == true && _lastContent?.IsTuning == true
-            && !_filterOverrideActive && !_shortcutHoldActive && !_transmitFrameVisible)
+        if (MainVisible && _lastContent?.IsTuning == true
+            && !_filterOverrideActive && !_shortcutHoldActive && (_gaming || !_transmitFrameVisible))
             ExtendVisibility(TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds));
     }
 
@@ -3161,12 +3221,13 @@ internal sealed class EncoderOsdService : IDisposable
             _spectrumDispatchPending = false;
         }
         if (!_disposed && spectrum is { } latest && latest.Generation == _presentationGeneration
-            && _window?.IsAudioSpectrumVisible == true && _lastTuningContent is not null)
+            && (_gaming || _window?.IsAudioSpectrumVisible == true) && _lastTuningContent is not null)
         {
             var snapshot = _audio.GetSnapshot();
             if (snapshot.State == AudioCaptureState.Active && snapshot.SessionId == latest.SessionId)
             {
-                _window.SetSpectrum(latest.Samples, latest.SampleRate);
+                if (_gaming) _hud?.Audio.UpdateSpectrum(latest.Samples, latest.SampleRate);
+                else _window!.SetSpectrum(latest.Samples, latest.SampleRate);
                 OsdPerformanceDiagnostics.Published(OsdStream.Audio);
             }
         }
@@ -3199,7 +3260,7 @@ internal sealed class EncoderOsdService : IDisposable
 
     private void UpdateAudioPresentation()
     {
-        if (_disposed || _window is null || _lastTuningContent is null)
+        if (_disposed || (!_gaming && _window is null) || _lastTuningContent is null)
             return;
 
         var snapshot = _audio.GetSnapshot();
@@ -3219,10 +3280,15 @@ internal sealed class EncoderOsdService : IDisposable
                 _lastLoggedAudioStatus = presentation.Status;
                 _lastAudioStatusLogTimestamp = logTimestamp;
             }
-            _window.SetAudioStatus(presentation.Status);
+            if (!_gaming) _window!.SetAudioStatus(presentation.Status);
         }
 
-        _window.SetSpectrumOpacity(presentation.SpectrumOpacity);
+        if (_gaming)
+        {
+            _hud?.Audio.SetAudioStatus(presentation.Status);
+            _hud?.Audio.SetSpectrumOpacity(presentation.SpectrumOpacity);
+        }
+        else _window!.SetSpectrumOpacity(presentation.SpectrumOpacity);
     }
 
     public void Dispose()
@@ -3231,6 +3297,7 @@ internal sealed class EncoderOsdService : IDisposable
         if (_disposed)
             return;
         _disposed = true;
+        DisposeGaming();
         StopWaterfallScheduler();
         _waterfallScheduler?.Dispose();
         OsdPresentationFreeze.Changed -= OnSpectrumFreezeChanged;

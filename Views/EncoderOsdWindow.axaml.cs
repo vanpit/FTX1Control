@@ -808,7 +808,7 @@ internal sealed partial class EncoderOsdWindow : Window
             ? $"{hz / 1000d:0.###} kHz"
             : $"{hz} Hz";
 
-    private static string GetModeLabel(char modeCode) =>
+    internal static string GetModeLabel(char modeCode) =>
         char.ToUpperInvariant(modeCode) switch
         {
             '1' => "LSB",

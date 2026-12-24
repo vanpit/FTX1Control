@@ -224,6 +224,17 @@ public partial class MainViewModel : ViewModelBase
     private bool _hamBandPanoramaEnabled;
 
     [ObservableProperty]
+    private int _gamingOsdMode;
+
+    internal event Action? AntennaTuneRequested;
+
+    partial void OnGamingOsdModeChanged(int value)
+    {
+        _encoderTuningSettings = _encoderTuningSettings with { GamingOsdMode = value };
+        SaveTuningSpectrumSettings(_encoderTuningSettings);
+    }
+
+    [ObservableProperty]
     private bool _tuningSpectrumEnabled = true;
 
     [ObservableProperty]
@@ -2354,6 +2365,7 @@ public partial class MainViewModel : ViewModelBase
             _encoderControlStepHz = _encoderTuningSettings.ControlHz.ToString(CultureInfo.InvariantCulture);
             _disableEncoderTuningForDataU = _encoderTuningSettings.DisableEncoderTuningForDataU;
             _encoderOsdEnabled = _encoderTuningSettings.EncoderOsdEnabled;
+            _gamingOsdMode = _encoderTuningSettings.GamingOsdMode is 1 or 2 ? _encoderTuningSettings.GamingOsdMode : 0;
             _hamBandPanoramaEnabled = _encoderTuningSettings.HamBandPanoramaEnabled;
             _bandSelectionOsdVisible = _encoderTuningSettings.BandSelectionOsdVisible;
             if (_encoderTuningSettings.BandLastFrequencies is { } savedBandFrequencies)
@@ -9630,7 +9642,7 @@ public partial class MainViewModel : ViewModelBase
     private static bool IsFilterOverrideFunction(string? function) =>
         function is "filter.width" or "filter.shift" or "filter.notch" or "filter.contour";
 
-    private static int? GetWidthHz(int widthCode, char? modeCode)
+    internal static int? GetWidthHz(int widthCode, char? modeCode)
     {
         if (widthCode == 0)
         {
@@ -11934,6 +11946,12 @@ public partial class MainViewModel : ViewModelBase
         PublishRadioApiStateChanged();
     }
 
+    internal long GetOsdOverrideDeadline(string function)
+    {
+        lock (_encoderOverrideGate)
+            return _encoderOverrideFunction == function ? _encoderOverrideDeadlineTimestamp : 0;
+    }
+
     private void ResetEncoderOverrideTimer()
     {
         lock (_encoderOverrideGate)
@@ -12167,6 +12185,7 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             await RunCatAsync(_cat.StartAntennaTuning);
+            AntennaTuneRequested?.Invoke();
             StatusMessage = string.Empty;
             return new RadioApiCommandOutcome(true);
         }

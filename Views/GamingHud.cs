@@ -1,0 +1,436 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Media;
+using Avalonia.Threading;
+using FTX1Control.Services;
+using FTX1Control.ViewModels;
+using static FTX1Control.Views.GamingArt;
+
+namespace FTX1Control.Views;
+
+internal sealed class GamingHud : IDisposable
+{
+    internal readonly GamingPanel Top = new(true);
+    internal readonly GamingPanel Bottom = new(false);
+    internal readonly GamingBands Bands = new();
+    internal readonly GamingPinPad PinPad = new();
+    internal readonly GamingRadio Radio = new();
+    internal readonly GamingDsp Dsp = new();
+    internal readonly SpectrumControl Audio = new() { Gaming = true };
+    internal readonly GamingPlot Full = new(false), Zoom = new(true);
+    private readonly DispatcherTimer _animation = new() { Interval = TimeSpan.FromMilliseconds(16) };
+    private long _last, _flash;
+    private bool _full, _bottom, _compact;
+    private double _expansion;
+    internal event Action<bool>? Hover;
+    internal event Action? Pin;
+    internal event Action<int>? Brightness;
+    internal bool Inside => Top.IsPointerOver || Bottom.IsPointerOver;
+    internal bool Animating => _animation.IsEnabled;
+
+    internal GamingHud()
+    {
+        Top.Body.Children.Add(Bands);
+        Top.Body.Children.Add(Full);
+        Bottom.Body.Children.Add(Radio);
+        Bottom.Body.Children.Add(Zoom);
+        Bottom.Body.Children.Add(Audio);
+        Bottom.Body.Children.Add(Dsp);
+        Bottom.Body.Children.Add(PinPad);
+        Top.Layout = (w, h) =>
+        {
+            double b = Math.Min(w * .29, Math.Max(166, h * 2.7));
+            Place(Bands, 0, 0, b, h);
+            Place(Full, b + 16, 0, w - b - 16, h);
+        };
+        Bottom.Layout = (w, h) =>
+        {
+            Place(PinPad, 0, 0, _compact ? w : w * .283, h);
+            Place(Radio, 0, 0, _compact ? w : w * .283, h);
+            Place(Zoom, w * .295, 0, w * .41, h);
+            Place(Audio, w * .717, 0, w * .283, h * .74);
+            Place(Dsp, w * .717, h * .755, w * .283, h * .245);
+        };
+        foreach (var panel in new[] { Top, Bottom })
+        {
+            panel.PointerEntered += (_, _) => Hover?.Invoke(true);
+            panel.PointerExited += (_, _) => Hover?.Invoke(Inside);
+            panel.PointerWheelChanged += (_, e) => Brightness?.Invoke(Math.Sign(e.Delta.Y));
+        }
+        Radio.PointerPressed += (_, e) =>
+        {
+            if (_full && e.GetCurrentPoint(Radio).Properties.IsLeftButtonPressed) Pin?.Invoke();
+        };
+        Top.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Visual.IsVisibleProperty && !Top.IsVisible) Full.Plot.ReleaseBitmap();
+        };
+        Bottom.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Visual.IsVisibleProperty && !Bottom.IsVisible) Zoom.Plot.ReleaseBitmap();
+        };
+        _animation.Tick += (_, _) => Tick();
+    }
+
+    private static void Place(Control view, double x, double y, double w, double h)
+    {
+        Canvas.SetLeft(view, x);
+        Canvas.SetTop(view, y);
+        view.Width = Math.Max(1, w);
+        view.Height = Math.Max(1, h);
+    }
+
+    internal void Present(bool full, GamingReadout? data)
+    {
+        if (data is not null && Radio.Data != data)
+        {
+            if (Radio.Data?.Value != data.Value || Radio.Data?.Name != data.Name)
+                _flash = Stopwatch.GetTimestamp();
+            Radio.Data = data;
+            Radio.InvalidateVisual();
+            if (Bottom.Shell.Accent != data.Accent)
+            {
+                Bottom.Shell.Accent = data.Accent;
+                Bottom.Shell.InvalidateVisual();
+            }
+        }
+        bool bottom = data != null;
+        PinPad.IsVisible = PinPad.Draft != null && data is { Tx: false, Tune: false, Alert: false };
+        bool critical = data is { Tx: true } or { Tune: true } or { Alert: true };
+        if (bottom && (!Bottom.IsVisible || full || _compact))
+        {
+            if (!Bottom.IsVisible) _expansion = full ? 1 : 0;
+            Configure(!full, critical || PinPad.IsVisible);
+            Bottom.Open();
+        }
+        if (full) Top.Open();
+        _full = full;
+        _bottom = bottom;
+        if (critical && Bottom.Progress != 1) Bottom.Move(1);
+        if (!_animation.IsEnabled && (Top.Progress != (full ? 1 : 0) || Bottom.Progress != (bottom ? 1 : 0)
+            || bottom && (_flash != 0 || _expansion != (full ? 1 : 0))))
+        {
+            _last = Stopwatch.GetTimestamp();
+            _animation.Start();
+        }
+    }
+
+    private void Configure(bool compact, bool critical)
+    {
+        if (compact && !_compact) Zoom.Plot.ReleaseBitmap();
+        _compact = compact;
+        Radio.AdjustmentOnly = compact && !critical;
+        Zoom.IsVisible = Audio.IsVisible = Dsp.IsVisible = !compact;
+        Bottom.SetKind(compact ? critical ? 2 : 1 : 0);
+        Bottom.PassThrough(compact && !PinPad.IsVisible);
+    }
+
+    private void Tick()
+    {
+        long now = Stopwatch.GetTimestamp();
+        double dt = Stopwatch.GetElapsedTime(_last, now).TotalMilliseconds;
+        _last = now;
+        Top.Advance(_full, dt);
+        Bottom.Advance(_bottom, dt);
+        if (_bottom)
+        {
+            _expansion = Math.Clamp(_expansion + (_full ? dt / 220 : -dt / 165), 0, 1);
+            if (!_full && _expansion == 0 && !_compact)
+                Configure(true, PinPad.IsVisible || Radio.Data is { Tx: true } or { Tune: true } or { Alert: true });
+            if (!_compact)
+            {
+                double k = 1 - Math.Pow(1 - _expansion, 3);
+                Bottom.Reveal(k);
+                Zoom.Opacity = Audio.Opacity = Dsp.Opacity = k;
+            }
+        }
+        if (_flash != 0)
+        {
+            Radio.Flash = Math.Max(0, 1 - Stopwatch.GetElapsedTime(_flash, now).TotalMilliseconds / 220);
+            if (Radio.Flash == 0) _flash = 0;
+            Radio.InvalidateVisual();
+        }
+        if (Top.Progress == (_full ? 1 : 0) && Bottom.Progress == (_bottom ? 1 : 0)
+            && (!_bottom || _expansion == (_full ? 1 : 0)) && _flash == 0)
+            _animation.Stop();
+    }
+
+    public void Dispose()
+    {
+        _animation.Stop();
+        Top.Close();
+        Bottom.Close();
+        Full.Plot.ReleaseBitmap();
+        Zoom.Plot.ReleaseBitmap();
+    }
+}
+
+internal sealed class GamingPanel : Window
+{
+    private readonly bool _top;
+    private readonly TranslateTransform _slide = new();
+    private readonly Grid _root = new();
+    private readonly RectangleGeometry _clip = new();
+    internal readonly Canvas Body = new();
+    internal readonly GamingShell Shell;
+    internal Action<double, double>? Layout;
+    internal double Progress { get; private set; }
+    private int _kind;
+    private double _offset;
+    private readonly TranslateTransform _expand = new();
+    private readonly int[] _outline = new int[16];
+    private bool? _passThrough;
+    private (int Width, int Height, int Slide, int Crop) _region;
+    private bool _opening;
+    private double _start, _elapsed;
+
+    internal GamingPanel(bool top)
+    {
+        _top = top;
+        Shell = new(top);
+        Win32Properties.AddWindowStylesCallback(this,
+            (style, ex) => (style, (uint)SsbAcquisitionOsdWindow.GetInteractiveExtendedStyle(ex)));
+        Win32Properties.AddWndProcHookCallback(this,
+            (nint hwnd, uint msg, nint wp, nint lp, ref bool handled) =>
+            {
+                if (msg == 0x21) { handled = true; return 3; }
+                return 0;
+            });
+        WindowDecorations = WindowDecorations.None;
+        CanResize = ShowInTaskbar = ShowActivated = Focusable = false;
+        Topmost = true;
+        Background = Brushes.Transparent;
+        TransparencyLevelHint = [WindowTransparencyLevel.Transparent];
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        _root.Children.Add(Shell);
+        Body.RenderTransform = _expand;
+        _root.Children.Add(Body);
+        _root.RenderTransform = _slide;
+        _root.Clip = _clip;
+        Content = _root;
+        ScalingChanged += (_, _) => Dock();
+        Screens.Changed += ScreenChanged;
+        Closed += (_, _) => Screens.Changed -= ScreenChanged;
+    }
+
+    private void ScreenChanged(object? sender, EventArgs e) => Dock();
+    internal static Size Dimensions(bool top, int kind, PixelRect screen, double scale)
+    {
+        double w = screen.Width / scale, h = screen.Height / scale;
+        double height = Math.Max(top ? 110 : 132, h * (top ? .10 : .118));
+        double width = Math.Min(w * .96, Math.Max(top ? 960 : 1100, h * (top ? 2.22 : 1.63)));
+        if (kind != 0) width = Math.Min(w * .93, Math.Max(375, height * (kind == 1 ? 2.85 : 3.8)));
+        return new Size(Math.Round(width), Math.Round(kind == 1 ? height * .49 : height));
+    }
+
+    internal void SetKind(int kind)
+    {
+        if (_kind == kind) return;
+        _kind = kind;
+        if (IsVisible) Dock();
+    }
+
+    internal void Open()
+    {
+        if (IsVisible) return;
+        Dock();
+        Show();
+        Dock();
+    }
+
+    private void Dock()
+    {
+        if (Screens.Primary is not { } screen) return;
+        var bounds = screen.Bounds;
+        double scale = screen.Scaling;
+        var size = Dimensions(_top, _kind, bounds, scale);
+        Width = size.Width;
+        Height = size.Height;
+        Position = new PixelPoint(bounds.X + (bounds.Width - (int)Math.Round(Width * scale)) / 2,
+            _top ? bounds.Y : bounds.Bottom - (int)Math.Round(Height * scale));
+        double pad = GamingShell.Inset(Width, Height) + 6;
+        Body.Margin = new Thickness(pad, 6, pad, 6);
+        Layout?.Invoke(Width - 2 * pad, Height - 12);
+        Reveal(1);
+        Move(Progress);
+    }
+
+    internal void Reveal(double k)
+    {
+        double width = Math.Min(Width, Height * 3.8);
+        _offset = (Width - width) * (1 - k) * .5;
+        _clip.Rect = new Rect(_offset, 0, Width - 2 * _offset, Height);
+        UpdateRegion();
+        if (!_top) _expand.X = _offset;
+    }
+
+    internal void Advance(bool open, double dt)
+    {
+        if (!IsVisible) return;
+        if (_opening != open)
+        {
+            _opening = open;
+            _start = Progress;
+            _elapsed = 0;
+        }
+        _elapsed += dt;
+        double t = Math.Min(1, _elapsed / (open ? 220 : 165));
+        Move(open ? 1 - (1 - _start) * Math.Pow(1 - t, 3) : _start * (1 - t * t * t));
+        if (!open && Progress == 0) Hide();
+    }
+
+    internal void Move(double value)
+    {
+        Progress = value;
+        _slide.Y = (_top ? -1 : 1) * Height * (1 - value);
+        Body.Opacity = .55 + .45 * value;
+        if (value == 1 && !_opening) { _opening = true; _start = 1; }
+        UpdateRegion();
+    }
+
+    internal void PassThrough(bool enabled)
+    {
+        if (_passThrough == enabled || TryGetPlatformHandle() is not { HandleDescriptor: "HWND" } handle) return;
+        int style = GetWindowLongW(handle.Handle, -20);
+        SetWindowLongW(handle.Handle, -20, enabled ? style | 0x20 : style & ~0x20);
+        _passThrough = enabled;
+    }
+
+    // HTTRANSPARENT alone does not forward clicks across process boundaries.
+    // Match the native window region to the animated shell, including the cut corners.
+    private void UpdateRegion()
+    {
+        if (TryGetPlatformHandle() is not { HandleDescriptor: "HWND" } handle) return;
+        int Px(double dip) => (int)Math.Round(dip * RenderScaling);
+        int w = Px(Width), h = Px(Height), y = Px(_slide.Y), crop = Px(_offset);
+        if (_region == (w, h, y, crop)) return;
+        _region = (w, h, y, crop);
+        int d = Px(GamingShell.Inset(Width, Height));
+        void PointAt(int i, double x, double v)
+        {
+            _outline[2 * i] = Math.Clamp((int)Math.Round(x), crop, w - crop);
+            _outline[2 * i + 1] = y + (int)Math.Round(_top ? v : h - v);
+        }
+        PointAt(0, 0, 0); PointAt(1, w, 0);
+        PointAt(2, w - d * .22, h * .37); PointAt(3, w - d * .42, h * .37);
+        PointAt(4, w - d * .9, h); PointAt(5, d * .9, h);
+        PointAt(6, d * .42, h * .37); PointAt(7, d * .22, h * .37);
+        var region = CreatePolygonRgn(_outline, 8, 1);
+        if (region != 0 && SetWindowRgn(handle.Handle, region, true) == 0) DeleteObject(region);
+    }
+
+    [DllImport("gdi32")] private static extern nint CreatePolygonRgn(int[] points, int count, int mode);
+    [DllImport("gdi32")] private static extern bool DeleteObject(nint handle);
+    [DllImport("user32")] private static extern int SetWindowRgn(nint hwnd, nint region, bool redraw);
+    [DllImport("user32")] private static extern int GetWindowLongW(nint hwnd, int index);
+    [DllImport("user32")] private static extern int SetWindowLongW(nint hwnd, int index, int style);
+
+    protected override void OnOpened(EventArgs e)
+    {
+        base.OnOpened(e);
+        _region = default;
+        UpdateRegion();
+    }
+}
+
+internal sealed class GamingPlot : Grid
+{
+    internal readonly HamBandPanoramaControl Plot;
+    internal readonly GamingOverlay Overlay = new();
+    internal GamingPlot(bool local)
+    {
+        Background = Surface;
+        ClipToBounds = true;
+        Plot = new() { PlotStyle = new(local) };
+        Plot.PlotStyle.Hint = Overlay.SetHint;
+        var markers = new HamBandPanoramaMarkerControl(Plot);
+        Plot.AttachMarkerLayer(markers);
+        Children.Add(Plot);
+        Children.Add(Overlay);
+        Children.Add(markers);
+        PointerMoved += (_, e) => Plot.UpdateTooltip(e.GetPosition(Plot));
+        PointerExited += (_, _) => Plot.ClearHover();
+        PointerPressed += (_, e) =>
+        {
+            if (e.Handled) return;
+            var p = e.GetPosition(Plot);
+            if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            {
+                if (Overlay.Select(p) || Plot.TryHandleRx2Stop(p)) return;
+                Plot.TryHandleSsbTune(p);
+            }
+            else if (e.GetCurrentPoint(this).Properties.IsRightButtonPressed && !Overlay.Select(p, true) && !local)
+                Plot.TryHandleRx2Tune(p);
+        };
+    }
+}
+
+internal sealed class GamingOverlay : Control
+{
+    private static readonly IBrush Glass = Brush.Parse("#1938FFE3"), Filter = Brush.Parse("#40C2FF00");
+    private static readonly Pen Outline = new(Cyan, 1.3);
+    private PanoramaRange? _range, _zoom;
+    private (double Left, double Right)? _pass;
+    private IReadOnlyList<PinnedFrequencyViewModel>? _pins;
+    private string? _hint;
+    internal void SetHint(string? text)
+    {
+        _hint = text?.Replace("\n", "   ");
+        InvalidateVisual();
+    }
+
+    private long _center;
+    internal GamingOverlay() => IsHitTestVisible = false;
+
+    internal void Update(PanoramaRange? range, PanoramaRange? zoom, long center, EncoderOsdContent item,
+        IReadOnlyList<PinnedFrequencyViewModel> pins)
+    {
+        var pass = SpectrumFilterMapping.GetRfPassbandOffsets(item.Filters, item.ModeCode);
+        (double, double)? edges = pass is { } p ? (p.LeftHz, p.RightHz) : null;
+        if (_range == range && _zoom == zoom && _pass == edges && _center == center && _pins == pins) return;
+        (_range, _zoom, _center, _pass, _pins) = (range, zoom, center, edges, pins);
+        InvalidateVisual();
+    }
+
+    private double X(double hz) => _range is { } r ? (hz - r.StartHz) / (r.EndHz - r.StartHz) * Bounds.Width : -100;
+    internal bool Select(Point point, bool remove = false)
+    {
+        if (_pins is null || point.Y > 22) return false;
+        foreach (var pin in _pins)
+            if (Math.Abs(X(pin.FrequencyHz) - point.X) < 14)
+            {
+                var command = remove ? pin.RemoveCommand : pin.SelectCommand;
+                if (command.CanExecute(null)) command.Execute(null);
+                return true;
+            }
+        return false;
+    }
+
+    public override void Render(DrawingContext c)
+    {
+        if (_range == null) return;
+        double h = Bounds.Height - 41;
+        if (h <= 0) return;
+        if (_zoom is { } z) c.DrawRectangle(Glass, Outline, new Rect(X(z.StartHz), 23, X(z.EndHz) - X(z.StartHz), h));
+        if (_pass is { } p) c.DrawRectangle(Filter, null, new Rect(X(_center + p.Left), 23,
+            Math.Max(1, X(_center + p.Right) - X(_center + p.Left)), h));
+        if (_hint != null)
+        {
+            c.DrawRectangle(Surface, null, new Rect(0, 0, Bounds.Width, 22));
+            Label(c, _hint, 4, 11, Bounds.Width - 8, 13, Ice);
+            return;
+        }
+        if (_pins is null) return;
+        foreach (var pin in _pins)
+        {
+            double x = X(pin.FrequencyHz);
+            if (x < 0 || x > Bounds.Width) continue;
+            c.DrawLine(new Pen(Lime, 1), new(x, 18), new(x, 23 + h));
+            Label(c, "◆ " + (string.IsNullOrEmpty(pin.CallSign) ? pin.Label : pin.CallSign), x - 5, 10, 90, 12, Lime);
+        }
+    }
+}
