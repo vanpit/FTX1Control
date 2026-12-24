@@ -36,7 +36,7 @@ internal sealed class HarmonicPeakExtractor
 
     internal int Extract(in HarmonicSpectrum spectrum, ReadOnlySpan<double> power, ReadOnlySpan<byte> native,
         double carrier, int sign, double bandStart, double bandEnd, HarmonicAnalysisSettings settings,
-        Span<SpectralPeak> peaks, out SpectralFeatures features, out HarmonicReason reason)
+        Span<SpectralPeak> peaks, out SpectralFeatures features, out HarmonicReason reason, bool soft = false)
     {
         features = default;
         reason = HarmonicReason.OutsideSpectrum;
@@ -116,7 +116,7 @@ internal sealed class HarmonicPeakExtractor
                 else
                     broadHigh += amount;
 
-                if (center < threshold || center < maximumDb - 42
+                if (center < threshold - (soft ? 3 : 0) || center < maximumDb - (soft ? 50 : 42)
                     || !(center > _db[i - 1] && center >= _db[i + 1])
                     || (center == _db[i + 1] && !(center > _db[i + 2])))
                     continue;
@@ -124,22 +124,25 @@ internal sealed class HarmonicPeakExtractor
                 {
                     var prominence = center - Math.Max(Math.Min(_db[i - 1], _db[i - 2]),
                         Math.Min(_db[i + 1], _db[i + 2]));
-                    if (!(prominence >= 2.5) || !TryInterpolate(_db[i - 1], center, _db[i + 1], out var fraction))
+                    if (!(prominence >= (soft ? 1 : 2.5)) || !TryInterpolate(_db[i - 1], center, _db[i + 1], out var fraction))
                         continue;
                     var width = HalfPowerWidth(i, count);
-                    if (width > 3.8)
+                    if (width > (soft ? 5 : 3.8))
                         continue;
                     // Isolated Hann side lobes can be sharp and highly correlated. Reject peaks
                     // in the immediate skirt of a much stronger peak before voting on spacings.
                     var skirt = false;
                     for (var j = Math.Max(0, i - 6); j <= Math.Min(count - 1, i + 6); j++)
                         skirt |= _db[j] > center + 27;
-                    if (skirt)
+                    if (skirt && !soft)
                         continue;
                     var snr = center - Math.Max(floor, background - 3);
                     var reliability = Math.Clamp((snr - 3) / 19, 0.1, 1)
                         * Math.Clamp(prominence / 9, 0.35, 1)
                         * Math.Clamp(Math.Sqrt(amount) * 3, 0.25, 1);
+                    if (soft)
+                        reliability *= (skirt ? .12 : 1) * Math.Clamp((center - threshold + 4) / 5, .15, 1)
+                            * Math.Clamp(prominence / 4, .25, 1) * Math.Clamp(4.5 - width, .15, 1);
                     var offset = sign * (hz - carrier + fraction * binHz);
                     var integrated = Math.Min(1.7 * amount, amount
                         + Math.Pow(10, (_db[i - 1] - maximumDb) / 10)

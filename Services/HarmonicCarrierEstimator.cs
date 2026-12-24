@@ -9,8 +9,9 @@ namespace FTX1Control.Services;
 internal delegate bool HarmonicSpectrumReader(FtxSpectrumFrame frame, Span<double> power, Span<float> zoomIq,
     out long capturedTimestamp);
 
-internal sealed class HarmonicCarrierEstimator
+internal sealed partial class HarmonicCarrierEstimator(HarmonicEvidencePolicy? experiment = null, bool limitWork = true)
 {
+    private readonly HarmonicEvidencePolicy _policy = experiment ?? HarmonicEvidencePolicy.Default;
     private readonly HarmonicPeakExtractor _peaks = new();
     private readonly HarmonicGridFitter _fitter = new();
     private readonly List<HarmonicTrackState> _tracks = new();
@@ -31,6 +32,7 @@ internal sealed class HarmonicCarrierEstimator
     private bool _hasSequence;
     private int _publication;
     private int _rotation;
+    private bool _zoomTurn;
     private HarmonicReason? _inputFailure;
 
     // Monotonic time expressed in TimeSpan ticks, never UTC clock time.
@@ -154,7 +156,7 @@ internal sealed class HarmonicCarrierEstimator
         if (best is not null)
             return best;
         var track = new HarmonicTrackState(++_nextTrack, detection.Mode, detection.FirstDetectedUtc,
-            carrier, detection.BandwidthHz, settings);
+            carrier, detection.BandwidthHz, settings, _policy);
         _tracks.Add(track);
         return track;
     }
@@ -177,10 +179,18 @@ internal sealed class HarmonicCarrierEstimator
             // A long broadband window can resolve stable tones yet smear a moving F0.
             // Use the short independent IQ window for speech, not a higher-resolution
             // interpolation of that same FFT.
-            var zoomDecimation = HarmonicIqZoom.Decimation(frame.SampleRateHz);
+            var rawSeconds = frame.FftSize / rate;
+            var requiresZoom = spacing * 2.5 > settings.MinimumPitchHz || rawSeconds > 0.100;
+            // Prefer a short local window where both fit the minimum pitch. The
+            // shorter window preserves moving harmonics; raw FFT costs less when
+            // many signals are active. Don't add optional per-track zoom at high load.
+            var optionalZoom = _policy.ZoomSampleRateHz != 0 && (!_policy.AdaptiveZoom
+                || (!requiresZoom && rawSeconds >= 0.060 && frame.SampleRateHz >= 96_000 && detections.Count <= 8));
+            var zoomDecimation = HarmonicIqZoom.Decimation(frame.SampleRateHz,
+                optionalZoom ? _policy.ZoomSampleRateHz : 16_000);
             var zoomSpacing = rate / zoomDecimation / HarmonicIqZoom.FftSize;
             if (frame.SampleRateHz >= 12000 && zoomSpacing * 2.5 <= settings.MinimumPitchHz
-                && (spacing * 2.5 > settings.MinimumPitchHz || frame.FftSize / rate > 0.100))
+                && (requiresZoom || (optionalZoom && (!_policy.AlternateWithRaw || _zoomTurn))))
             {
                 decimation = zoomDecimation;
                 var length = HarmonicIqZoom.RequiredFloats(decimation);
@@ -225,6 +235,8 @@ internal sealed class HarmonicCarrierEstimator
             || timestamp - now >= TimeSpan.TicksPerSecond / 2)
             return false;
         _lastAnalyzedTime = timestamp;
+        if (_policy.AlternateWithRaw)
+            _zoomTurn = !_zoomTurn;
         var spectrum = new HarmonicSpectrum(firstHz, spacing, rate, transform, source, timestamp, frame.SampleRateHz);
         var started = Stopwatch.GetTimestamp();
         var completed = 0;
@@ -232,7 +244,7 @@ internal sealed class HarmonicCarrierEstimator
         // transform overruns the soft limit; a busy frequency range cannot starve the rest.
         while (completed < detections.Count)
         {
-            if (completed > 0 && Stopwatch.GetElapsedTime(started).TotalMilliseconds >= 6)
+            if (limitWork && completed > 0 && Stopwatch.GetElapsedTime(started).TotalMilliseconds >= 6)
                 break;
             var index = (_rotation + completed++) % detections.Count;
             var detection = detections[index];
@@ -271,6 +283,12 @@ internal sealed class HarmonicCarrierEstimator
         return true;
     }
 
+    // Optional replay instrumentation. Calls disappear from the application build.
+    partial void ReplaySoftPeaks(ref bool soft);
+    partial void ReplayFit(HarmonicTrackState track, SsbDetection detection, HarmonicSpectrum spectrum,
+        ReadOnlySpan<double> power, double carrier, HarmonicAnalysisSettings settings, bool eligible,
+        ReadOnlySpan<SpectralPeak> peaks, Span<HarmonicGrid> grids, ref int fits, long started);
+
     internal void Analyze(HarmonicTrackState track, SsbDetection detection, in HarmonicSpectrum spectrum,
         ReadOnlySpan<double> power, ReadOnlySpan<byte> native, SsbDetectorOptions options,
         HarmonicAnalysisSettings settings, long started, bool unsupported = false,
@@ -281,13 +299,19 @@ internal sealed class HarmonicCarrierEstimator
         var features = default(SpectralFeatures);
         var reason = unsupportedReason;
         var carrier = detection.StandardCarrier(options.CarrierOffsetHz);
+        var soft = false;
+        ReplaySoftPeaks(ref soft);
         var peakCount = unsupported ? 0 : _peaks.Extract(spectrum, power, native, carrier,
             detection.Mode == SsbMode.Usb ? 1 : -1, detection.BandStartFrequencyHz, detection.BandEndFrequencyHz,
-            settings, peaks, out features, out reason);
-        var weak = reason == HarmonicReason.InsufficientHarmonics && features.LevelDb < 15;
+            settings, peaks, out features, out reason, soft);
+        var weak = reason == HarmonicReason.InsufficientHarmonics && features.LevelDb < _policy.MinimumLevelDb;
         if (weak)
             reason = HarmonicReason.InsufficientSignalLevel;
-        var fits = weak || peakCount == 0 ? 0 : _fitter.Fit(peaks[..peakCount], spectrum.BinHz, settings, grids);
+        var fits = -1;
+        ReplayFit(track, detection, spectrum, power, carrier, settings,
+            !weak && reason == HarmonicReason.InsufficientHarmonics, peaks[..peakCount], grids, ref fits, started);
+        if (fits < 0)
+            fits = weak || peakCount == 0 ? 0 : _fitter.Fit(peaks[..peakCount], spectrum.BinHz, settings, grids);
         track.LastAttemptTicks = spectrum.Timestamp;
         track.Observe(spectrum, carrier, grids[..fits], features, peakCount,
             Stopwatch.GetElapsedTime(started).TotalMilliseconds, fits == 0 ? reason : HarmonicReason.GatheringData, settings);
@@ -300,6 +324,7 @@ internal sealed class HarmonicCarrierEstimator
         _nativeClockOrigin = 0;
         _hasSequence = false;
         _rotation = 0;
+        _zoomTurn = true;
         _inputFailure = null;
     }
 

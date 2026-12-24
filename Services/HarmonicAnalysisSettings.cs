@@ -62,6 +62,34 @@ internal sealed record HarmonicAnalysisSettings
     };
 }
 
+// Separate from user preferences so replay variants cannot change saved settings.
+internal sealed record HarmonicEvidencePolicy(
+    double MinimumLevelDb = 15,
+    double MinimumDominance = 0.34,
+    double MinimumConsensus = 0.72,
+    int ZoomSampleRateHz = 0,
+    bool AlternateWithRaw = false,
+    bool AdaptiveZoom = false,
+    bool RecencyWeightedConsensus = false,
+    bool QualityWeightedVotes = false,
+    bool TrimIsolatedWeakOutlier = false,
+    bool StationaryRf = false,
+    Action<long, long, double, HarmonicGrid, double?, double?>? TraceRf = null)
+{
+    internal static HarmonicEvidencePolicy Baseline { get; } = new();
+    internal static HarmonicEvidencePolicy ShortWindow { get; } = new(
+        ZoomSampleRateHz: 21_333, AdaptiveZoom: true);
+
+    internal static HarmonicEvidencePolicy Stationary { get; } = new(
+        StationaryRf: true, MinimumDominance: .20, MinimumConsensus: .55);
+
+    // Air tests found longer useful coverage but not consistently more fresh locks.
+    // Keep the validated baseline unless the operator opts in for a live comparison.
+    internal static HarmonicEvidencePolicy Default { get; } =
+        Environment.GetEnvironmentVariable("FTX1_HCE_RF_TRACK") == "1" ? Stationary :
+        Environment.GetEnvironmentVariable("FTX1_HCE_SHORT_WINDOW") == "1" ? ShortWindow : Baseline;
+}
+
 internal enum HarmonicLockState { Acquiring, Locked, Hold, Fallback }
 internal enum SpeechFilterState { Unknown, Accepted, Rejected }
 internal enum HarmonicReason

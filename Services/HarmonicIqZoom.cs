@@ -17,8 +17,8 @@ internal sealed class HarmonicIqZoom
             _window[i] = (float)(0.5 - 0.5 * Math.Cos(2 * Math.PI * i / (_window.Length - 1)));
     }
 
-    internal static int Decimation(uint sampleRate) =>
-        (int)Math.Clamp(Math.Round(sampleRate / 16000d), 1, MaximumDecimation);
+    internal static int Decimation(uint sampleRate, int targetSampleRate = 16000) =>
+        (int)Math.Clamp(Math.Round(sampleRate / (double)targetSampleRate), 1, MaximumDecimation);
 
     internal static int RequiredFloats(int decimation) => 2 * decimation * (FftSize + Warmup);
 

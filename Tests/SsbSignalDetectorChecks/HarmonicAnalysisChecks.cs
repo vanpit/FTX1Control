@@ -20,11 +20,14 @@ internal static class HarmonicAnalysisChecks
 
     internal static void Run()
     {
+        CheckExtractionControls();
         CheckTonesAndMetadata();
         CheckZoom();
         CheckZoomCarrier();
+        CheckAdaptiveZoom();
         foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
         {
+            CheckRfTrajectories(mode);
             VoiceScenario("clean", mode, 120, 0.0007, 0, Size, true);
             VoiceScenario("low voice / missing harmonics", mode, 86, 0.009, 1, Size, true);
             VoiceScenario("high voice / QSB", mode, 211, 0.013, 2, Size, true);
@@ -42,6 +45,35 @@ internal static class HarmonicAnalysisChecks
         CheckPublicationWorker();
         CheckCarrierPublication(SsbMode.Usb);
         CheckCarrierPublication(SsbMode.Lsb);
+    }
+
+    private static void CheckRfTrajectories(SsbMode mode)
+    {
+        var sign = mode == SsbMode.Usb ? 1 : -1;
+        foreach (var fixedComb in new[] { false, true })
+        {
+            var track = new HarmonicTrackState(1, mode, DateTime.UnixEpoch, Rf, 2600,
+                Defaults, HarmonicEvidencePolicy.Stationary);
+            var locked = false;
+            for (var i = 0; i < 60; i++)
+            {
+                var t = Ticks(1 + .10 * i);
+                var center = Rf + (i < 25 ? 0 : 75);
+                var pitch = fixedComb ? 59 * (2 + i % 3) + Math.Sin(i) : 105 + i * 19 % 113;
+                // Present a different representative of the same comb in each FFT.
+                var offset = sign * (Carrier - center) + (i % 3 - 1) * pitch;
+                var grid = new HarmonicGrid(offset, pitch, .85, 2, 2, 2, .8, .8, 400, 2600, 10);
+                var spectrum = new HarmonicSpectrum(Rf - Rate / 2, (double)Rate / Size,
+                    Rate, Size, HarmonicSpectrumSource.SdrConnectIqFft, t);
+                track.Observe(spectrum, center, [grid], default, 10, 0, HarmonicReason.None, Defaults);
+                var result = track.GetResult(t, center, Defaults);
+                if (!result.UsesHarmonicCarrier) continue;
+                Require(!fixedComb && Math.Abs(result.OutputCarrierHz - Carrier) < 2,
+                    "Stationary RF selected a moving alias or a commensurate comb.");
+                locked |= result.State == HarmonicLockState.Locked;
+            }
+            Require(locked != fixedComb, "Unexpected stationary RF acquisition.");
+        }
     }
 
     private static void VoiceScenario(string label, SsbMode mode, double pitch, double noise,
@@ -336,6 +368,38 @@ internal static class HarmonicAnalysisChecks
         Console.WriteLine("PASS HCE local IQ carrier recovery, RF transposition and duplicate suppression");
     }
 
+    private static void CheckAdaptiveZoom()
+    {
+        const uint rate = 500_000;
+        const ushort size = 32768;
+        var engine = new HarmonicCarrierEstimator(HarmonicEvidencePolicy.ShortWindow);
+        var detection = Detection(SsbMode.Usb);
+        var timestamp = Ticks(1);
+        var rawReads = 0;
+        var zoomReads = 0;
+        for (var i = 0; i < 4; i++)
+        {
+            timestamp = Ticks(1 + i * .12);
+            var frame = new FtxSpectrumFrame(1, 1, (uint)i + 1, 1, 0,
+                (ulong)Rf, rate, size, new byte[size], true) { HasSdrConnectIqFft = true };
+            // More than eight tracks disables optional per-track zoom.
+            var detections = i < 2 ? new[] { detection } : Enumerable.Repeat(detection, 9).ToArray();
+            engine.Process(detections, frame, timestamp, true, Read, timestamp, 0, Options, Defaults,
+                diagnostics: false, out _);
+        }
+        Require(rawReads == 2 && zoomReads == 2,
+            "The live policy did not prefer shorter independent windows or bound optional zoom at high load.");
+        Console.WriteLine("PASS HCE adaptive independent window selection and overload guard");
+
+        bool Read(FtxSpectrumFrame _, Span<double> power, Span<float> iq, out long captured)
+        {
+            captured = timestamp;
+            if (power.IsEmpty) zoomReads++;
+            else rawReads++;
+            return true;
+        }
+    }
+
     private static void CheckPublicationWorker()
     {
         var frames = new double[16][];
@@ -511,8 +575,77 @@ internal static class HarmonicAnalysisChecks
         }
     }
 
+    private static void CheckExtractionControls()
+    {
+        foreach (var variant in "ABCD")
+        foreach (var mode in new[] { SsbMode.Usb, SsbMode.Lsb })
+        foreach (var signal in new[] { Signal.Voice, Signal.Noise, Signal.Tone, Signal.StaticComb,
+                     Signal.OctaveComb, Signal.Impulse, Signal.Ft8Like, Signal.RttyLike, Signal.Overlap })
+        {
+            var detection = Detection(mode);
+            var engine = new HarmonicCarrierEstimator(HarmonicEvidencePolicy.Stationary)
+                { ExtractionMode = variant, TimingOnly = true };
+            var track = new HarmonicTrackState(1, mode, detection.FirstDetectedUtc, Base(detection),
+                detection.BandwidthHz, Defaults, HarmonicEvidencePolicy.Stationary);
+            var acquired = false;
+            for (var i = 0; i < 80; i++)
+            {
+                var t = Ticks(1+i*.1);
+                var pitch = signal == Signal.Voice ? 110 + i*7%83 :
+                    signal == Signal.OctaveComb && i%12 >= 6 ? 264 : 132;
+                var spectrum = MakeSpectrum(signal, mode, pitch, 1+i*.1, .008, 0, Size, i);
+                Analyze(engine, track, detection, spectrum, Size, t, Defaults);
+                var result = track.GetResult(t, Base(detection), Defaults);
+                if (!result.UsesHarmonicCarrier) continue;
+                acquired = true;
+                Require(signal == Signal.Voice && Math.Abs(result.OutputCarrierHz-Carrier) <= 20,
+                    $"{variant}/{mode}/{signal}: spurious carrier or alias.");
+            }
+            Require(acquired == (signal == Signal.Voice), $"{variant}/{mode}/{signal}: missing acquisition.");
+        }
+    }
+
+    private static void BenchmarkExtraction(char mode)
+    {
+        var detection = Detection(SsbMode.Usb);
+        var engine = new HarmonicCarrierEstimator(HarmonicEvidencePolicy.Stationary)
+            { ExtractionMode = mode, TimingOnly = true };
+        var tracks = Enumerable.Range(0, 40).Select(i => new HarmonicTrackState(i, detection.Mode,
+            detection.FirstDetectedUtc, Base(detection), detection.BandwidthHz,
+            Defaults, HarmonicEvidencePolicy.Stationary)).ToArray();
+        var spectra = Enumerable.Range(0, 32).Select(i => MakeSpectrum(Signal.Voice, detection.Mode,
+            100 + i * 3.9, i * .1, .008, 1, Size, i)).ToArray();
+        var times = new double[300];
+        using var process = Process.GetCurrentProcess();
+        for (var i = 0; i < 80; i++) Step(i);
+        var cpu = process.TotalProcessorTime;
+        var bytes = GC.GetAllocatedBytesForCurrentThread();
+        for (var i = 0; i < times.Length; i++)
+        {
+            var start = Stopwatch.GetTimestamp();
+            Step(i + 80);
+            times[i] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+        }
+        var allocated = GC.GetAllocatedBytesForCurrentThread() - bytes;
+        var cost = (process.TotalProcessorTime - cpu).TotalMilliseconds / times.Length;
+        Array.Sort(times);
+        Console.WriteLine(FormattableString.Invariant(
+            $"{mode}: CPU={cost:F3} ms/40 tracks, p95={Percentile(times,.95):F3} ms, over6={times.Count(t => t>6)}, bytes={allocated}"));
+        void Step(int i)
+        {
+            for (var j = 0; j < tracks.Length; j++)
+                Analyze(engine, tracks[j], detection, spectra[(i+j)%spectra.Length], Size, Ticks(1+i*.1), Defaults);
+        }
+    }
+
     internal static void Benchmark()
     {
+        if (Environment.GetEnvironmentVariable("HCE_EXTRACT") is { Length: > 0 } modes)
+        {
+            foreach (var mode in modes)
+                BenchmarkExtraction(mode);
+            return;
+        }
         const int frames = 70;
         var detections = new SsbDetection[40];
         var templates = new double[12][];
@@ -571,6 +704,8 @@ internal static class HarmonicAnalysisChecks
         foreach (var n in new[] { 1, 5, 10, 20, 40 })
             BenchmarkPublisher(n, templates, 1_000_000, zoom: true);
         BenchmarkPublisher(40, templates, 8_000_000, zoom: true);
+        foreach (var n in new[] { 1, 8, 9 })
+            BenchmarkPublisher(n, templates, 500_000, zoom: false, adaptive: true);
         CompareWorkerCost(false, report: false);
         CompareWorkerCost(true, report: false);
         CompareWorkerCost(false, report: true);
@@ -585,18 +720,19 @@ internal static class HarmonicAnalysisChecks
         BenchmarkPublisher(40, templates, 1_000_000, zoom: true, pace: 1600);
     }
 
-    private static void BenchmarkPublisher(int count, double[][] templates, uint rate, bool zoom, int pace = 200)
+    private static void BenchmarkPublisher(int count, double[][] templates, uint rate, bool zoom, int pace = 200,
+        bool adaptive = false)
     {
-        const int bins = 16384;
+        var bins = adaptive ? (ushort)32768 : (ushort)16384;
         var legacy = Detection(SsbMode.Usb);
         var detections = Enumerable.Range(0, count)
             .Select(i => legacy with { FirstDetectedUtc = legacy.FirstDetectedUtc.AddTicks(i) }).ToArray();
-        var hce = new HarmonicCarrierEstimator();
+        var hce = new HarmonicCarrierEstimator(adaptive ? HarmonicEvidencePolicy.ShortWindow : HarmonicEvidencePolicy.Baseline);
         var settings = Defaults with { CorrectCarrier = false };
         var timestamps = new double[pace];
         var input = new FtxSpectrumFrame(1, 1, 0, 3, 0, (ulong)Rf, rate, bins, new byte[bins], true)
             { HasSdrConnectIqFft = true };
-        var iq = zoom ? BenchmarkIq(rate) : [];
+        var iq = zoom || adaptive ? BenchmarkIq(rate, targetSampleRate: adaptive ? 21_333 : 16_000) : [];
         var nativePower = new double[bins];
         var time = 0L;
         var template = 0;
@@ -619,7 +755,7 @@ internal static class HarmonicAnalysisChecks
         Sample(pace + 51, true, out var diagnostic);
         var skipped = diagnostic!.Sum(result => result.BudgetSkippedFrames);
         Array.Sort(timestamps);
-        Console.WriteLine($"Publisher {count,2} tracks {rate} S/s {(zoom ? "zoom" : "raw")}: "
+        Console.WriteLine($"Publisher {count,2} tracks {rate} S/s {(adaptive ? "adaptive" : zoom ? "zoom" : "raw")}: "
             + $"mean {timestamps.Average():F3}, p50 {Percentile(timestamps, .5):F3}, "
             + $"p95 {Percentile(timestamps, .95):F3}, p99 {Percentile(timestamps, .99):F3}, max {timestamps[^1]:F3} ms/tick; "
             + $"{bytes} B/{pace} ticks; CPU {cpuPerSecond / 1000:P1} at 10 Hz; {successfulReads - 1} reads, "
@@ -635,7 +771,7 @@ internal static class HarmonicAnalysisChecks
 
         bool Read(FtxSpectrumFrame frame, Span<double> power, Span<float> zoomIq, out long captured)
         {
-            if (zoom)
+            if (!zoomIq.IsEmpty)
                 iq.AsSpan().CopyTo(zoomIq);
             else
             {
@@ -650,9 +786,9 @@ internal static class HarmonicAnalysisChecks
     }
 
     private static float[] BenchmarkIq(uint rate, double pitch = 139.21, SsbMode mode = SsbMode.Usb,
-        double carrierOffset = Carrier - Rf)
+        double carrierOffset = Carrier - Rf, int targetSampleRate = 16_000)
     {
-        var iq = new float[HarmonicIqZoom.RequiredFloats(HarmonicIqZoom.Decimation(rate))];
+        var iq = new float[HarmonicIqZoom.RequiredFloats(HarmonicIqZoom.Decimation(rate, targetSampleRate))];
         var random = new Random(256);
         var sign = mode == SsbMode.Usb ? 1 : -1;
         for (var i = 0; i < iq.Length; i++)
@@ -896,7 +1032,7 @@ internal static class HarmonicAnalysisChecks
         }
     }
 
-    private static (uint Rate, double[] Samples) ReadWave(string path)
+    internal static (uint Rate, double[] Samples) ReadWave(string path)
     {
         using var reader = new BinaryReader(File.OpenRead(path));
         if (new string(reader.ReadChars(4)) != "RIFF")
@@ -933,7 +1069,7 @@ internal static class HarmonicAnalysisChecks
         throw new InvalidDataException("No WAV payload.");
     }
 
-    private static double[] AnalyticBandpass(double[] samples, uint rate)
+    internal static double[] AnalyticBandpass(double[] samples, uint rate)
     {
         // A complex, windowed sinc bandpass keeps only positive audio frequencies.
         // Its conjugate yields LSB, with the carrier added independently during FFT preparation.

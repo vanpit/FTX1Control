@@ -9,6 +9,30 @@ using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Services;
 
+if (args.Length == 6 && args[0] == "--hce-iq-live")
+{
+    HarmonicIqReplay.Run(args[1], Enum.Parse<SsbMode>(args[2], ignoreCase: true),
+        ulong.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture),
+        uint.Parse(args[4], System.Globalization.CultureInfo.InvariantCulture), null,
+        int.Parse(args[5], System.Globalization.CultureInfo.InvariantCulture));
+    return 0;
+}
+if (args.Length is 5 or 6 && args[0] == "--hce-iq")
+{
+    HarmonicIqReplay.Run(args[1], Enum.Parse<SsbMode>(args[2], ignoreCase: true),
+        ulong.Parse(args[3], System.Globalization.CultureInfo.InvariantCulture),
+        uint.Parse(args[4], System.Globalization.CultureInfo.InvariantCulture),
+        args.Length == 6 ? double.Parse(args[5], System.Globalization.CultureInfo.InvariantCulture) : null);
+    return 0;
+}
+if (args.Length is 6 or 7 && args[0] == "--hce-modulate")
+{
+    HarmonicIqReplay.ModulateSpeech(args[1], args[2], Enum.Parse<SsbMode>(args[3], ignoreCase: true),
+        uint.Parse(args[4], System.Globalization.CultureInfo.InvariantCulture),
+        double.Parse(args[5], System.Globalization.CultureInfo.InvariantCulture), args.Length == 7 ? args[6] : null);
+    return 0;
+}
+
 if (args.Length > 2 && args[0] == "--hce-worker-wav")
 {
     foreach (var path in args.Skip(2))

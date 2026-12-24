@@ -10,6 +10,7 @@ internal sealed class HarmonicTrackState
     private readonly Observation[] _observations = new Observation[ObservationCapacity];
     private readonly double _anchor;
     private readonly int _sign;
+    private readonly HarmonicEvidencePolicy _policy;
     private int _first;
     private int _count;
     private long _lastSample;
@@ -50,8 +51,9 @@ internal sealed class HarmonicTrackState
         double? SecondPitch, double? ThirdPitch, int PeakCount, double Milliseconds);
 
     internal HarmonicTrackState(long id, SsbMode mode, DateTime firstDetectedUtc, double carrier,
-        double bandwidth, HarmonicAnalysisSettings settings)
+        double bandwidth, HarmonicAnalysisSettings settings, HarmonicEvidencePolicy? policy = null)
     {
+        _policy = policy ?? HarmonicEvidencePolicy.Default;
         Id = id;
         Mode = mode;
         FirstDetectedUtc = firstDetectedUtc;
@@ -103,14 +105,15 @@ internal sealed class HarmonicTrackState
         }
 
         var elapsed = _lastSample == 0 ? 0 : dt;
-        var decay = Math.Exp(-elapsed * 1.6 / settings.WindowSeconds);
+        var decayRate = _policy.StationaryRf ? 0 : 1.6 / settings.WindowSeconds;
+        var decay = Math.Exp(-elapsed * decayRate);
         for (var i = 0; i < _likelihood.Length; i++)
             _likelihood[i] *= decay;
         while (_count != 0 && (_count == _observations.Length
             || Seconds(_observations[_first].Timestamp, time) > settings.WindowSeconds + 0.002))
         {
             var expired = _observations[_first];
-            Deposit(expired, -Math.Exp(-Seconds(expired.Timestamp, time) * 1.6 / settings.WindowSeconds), settings);
+            Deposit(expired, -Math.Exp(-Seconds(expired.Timestamp, time) * decayRate), settings);
             _first = (_first + 1) % _observations.Length;
             _count--;
         }
@@ -124,6 +127,7 @@ internal sealed class HarmonicTrackState
         _lastSample = time;
 
         EvaluateCarrier(observation, carrier, settings, reason);
+        _policy.TraceRf?.Invoke(Id, time, carrier, observation.Best, _estimated, _runnerUp);
         EvaluateSpeech(time, elapsed, settings);
     }
 
@@ -147,17 +151,25 @@ internal sealed class HarmonicTrackState
         var total = observation.Best.Quality + observation.Second.Quality + observation.Third.Quality;
         if (total == 0)
             return;
+        // Preserve the total-vote normalization across aliases. Discount noisy and
+        // diffuse combs rather than using the standard carrier as a frequency prior.
+        var evidenceWeight = _policy.QualityWeightedVotes
+            ? observation.Best.Quality * Math.Sqrt(observation.Best.Energy) : 1;
         for (var i = 0; i < 3; i++)
         {
             var grid = observation.Grid(i);
             if (grid.Quality == 0)
                 continue;
             var (first, last) = AliasRange(observation, grid, settings);
-            var weight = decay * observation.Best.Quality * grid.Quality / (total * Math.Max(1, last - first + 1));
+            var weight = decay * evidenceWeight * observation.Best.Quality * grid.Quality / (total * Math.Max(1, last - first + 1));
+            // Each possible RF origin gets a vote. Do not penalize low F0 for having
+            // more aliases; their locations move apart as the pitch changes.
+            if (_policy.StationaryRf)
+                weight = decay * grid.Quality / total;
             for (var j = first; j <= last; j++)
             {
                 var alias = grid.OffsetHz + j * grid.PitchHz;
-                var sigma = AliasSigma(grid, alias);
+                var sigma = _policy.StationaryRf ? 5 : AliasSigma(grid, alias);
                 var center = (observation.BaseOffset + alias) / LatticeHz + _likelihood.Length / 2;
                 var width = Math.Min(18, 2.5 * sigma) / LatticeHz;
                 var start = Math.Max(0, (int)Math.Ceiling(center - width));
@@ -233,20 +245,38 @@ internal sealed class HarmonicTrackState
             _runnerUp = _anchor + _sign * AdjustedCenter(i);
         }
 
+        Span<double> origins = stackalloc double[_policy.StationaryRf ? _count : 0];
         Span<double> pitches = stackalloc double[ObservationCapacity];
         double quality = 0, variance = 0, uncertainty = 0;
         double voicedWeight = 0, supportWeight = 0;
         var firstSupport = 0L;
         var lastSupport = 0L;
         var speechContinuity = 0d;
+        var tight = 0;
+        var lastSupports = false;
+        var trimmed = false;
         for (var i = 0; i < _count; i++)
         {
             var frame = _observations[(_first + i) % _observations.Length];
             if (frame.Best.Quality == 0)
                 continue;
             var weight = frame.Best.Quality * frame.Best.Quality;
+            if (_policy.RecencyWeightedConsensus)
+                weight *= Math.Exp(-Seconds(frame.Timestamp, current.Timestamp) * 1.6 / settings.WindowSeconds);
+            var supports = TrySupport(frame, center, settings, out var fitting, out var residual, out var sigma);
+            if (_policy.TrimIsolatedWeakOutlier && !trimmed && !supports && lastSupports && i + 1 < _count
+                && frame.Best.Quality < 0.62)
+            {
+                var next = _observations[(_first + i + 1) % _observations.Length];
+                if (TrySupport(next, center, settings, out _, out _, out _))
+                {
+                    weight *= 0.25;
+                    trimmed = true;
+                }
+            }
             voicedWeight += weight;
-            if (!TrySupport(frame, center, settings, out var fitting, out var residual, out var sigma))
+            lastSupports = supports;
+            if (!supports)
                 continue;
             if (firstSupport == 0)
                 firstSupport = frame.Timestamp;
@@ -254,12 +284,21 @@ internal sealed class HarmonicTrackState
             quality += fitting.Quality;
             variance += residual * residual;
             uncertainty += sigma * sigma;
+            if (_policy.StationaryRf)
+            {
+                var origin = frame.BaseOffset + fitting.OffsetHz;
+                if (residual <= 6 && fitting == frame.Best && fitting.Quality >= .52)
+                    tight++;
+                origins[_support] = origin + Math.Round((center - origin) / fitting.PitchHz) * fitting.PitchHz;
+            }
             pitches[_support++] = fitting.PitchHz;
             supportWeight += weight;
             speechContinuity += Math.Abs(fitting.PitchHz - frame.Best.PitchHz) < 10 ? 1 : 0;
         }
 
         _duration = firstSupport == 0 ? 0 : Seconds(firstSupport, lastSupport);
+        // Evaluate before Spread sorts the pitches, breaking correspondence with RF.
+        var stationary = !_policy.StationaryRf || (tight >= 6 && IsStationary(origins[.._support], pitches[.._support]));
         _pitchSpread = Spread(pitches[.._support]);
         if (_support >= 4)
         {
@@ -278,7 +317,7 @@ internal sealed class HarmonicTrackState
             && _independentPitchSpread >= settings.MinimumPitchSpreadHz * 0.7;
         // Ambiguity is a hard veto at every user confidence threshold.
         var incumbent = _lastLock != 0 && Math.Abs(_estimated.Value - _lockedHz) < 20;
-        var unambiguous = dominance >= 0.34 && consensus >= (incumbent ? 0.64 : 0.72) && _phaseAlias <= 0.72
+        var unambiguous = stationary && dominance >= _policy.MinimumDominance && consensus >= (_policy.MinimumConsensus - (incumbent ? 0.08 : 0)) && _phaseAlias <= 0.72
             && speechContinuity >= _support * 0.60 && winner > from && winner < to;
         var precise = _uncertainty is <= 13;
         var evidence = 0.15 * fitQuality + 0.27 * dominance + 0.23 * consensus
@@ -312,12 +351,50 @@ internal sealed class HarmonicTrackState
             return;
         }
 
-        if (current.Best.Quality > 0)
+        if (current.Best.Quality > 0 && !_policy.StationaryRf)
             _proposalFrames = 0;
         var reason = current.Best.Quality == 0 ? currentReason
             : !enough ? HarmonicReason.GatheringData : !diverse ? HarmonicReason.InsufficientPitchVariation
             : !unambiguous || !freshSupport ? HarmonicReason.AmbiguousCarrier : HarmonicReason.InsufficientConfidence;
         HoldOrFallBack(current.Timestamp, carrier, settings, reason);
+    }
+
+    // Compare the stationary RF trajectory against all translated combs RF + k*F0.
+    // The nearest nonzero integer to the variance minimum is the most dangerous alias.
+    private static bool IsStationary(ReadOnlySpan<double> origins, ReadOnlySpan<double> pitches)
+    {
+        if (origins.Length < 4)
+            return false;
+        // A fixed comb can make the fitter jump between 2f, 3f and 4f.
+        // Such jumps do not constitute independent changes in voice pitch.
+        // Search the low common spacings (40-106 Hz), not the RF raster.
+        var minimum = 100d;
+        foreach (var pitch in pitches)
+            minimum = Math.Min(minimum, pitch);
+        for (var period = 40; period <= minimum + 6; period++)
+        {
+            var aligned = 0;
+            foreach (var pitch in pitches)
+                if (Math.Abs(pitch - period * Math.Round(pitch / period)) <= 6)
+                    aligned++;
+            if (aligned >= .8 * pitches.Length)
+                return false;
+        }
+        double x = 0, y = 0, xx = 0, yy = 0, xy = 0;
+        for (var i = 0; i < origins.Length; i++)
+        {
+            x += pitches[i];
+            y += origins[i];
+            xx += pitches[i] * pitches[i];
+            yy += origins[i] * origins[i];
+            xy += pitches[i] * origins[i];
+        }
+        var n = origins.Length;
+        var pitchVariance = (xx - x * x / n) / n;
+        var rfVariance = (yy - y * y / n) / n;
+        var covariance = (xy - x * y / n) / n;
+        // For |k| >= 1, var(RF+k*F0)-var(RF) = k^2 var(F0)+2k cov(RF,F0).
+        return rfVariance <= 49 && pitchVariance - 2 * Math.Abs(covariance) > rfVariance;
     }
 
     private bool ConfirmNewCarrier(double carrier, long timestamp)
@@ -399,7 +476,7 @@ internal sealed class HarmonicTrackState
             var alias = grid.OffsetHz + n * grid.PitchHz;
             var uncertainty = AliasSigma(grid, alias);
             var error = Math.Abs(frame.BaseOffset + alias - offset);
-            if (error > Math.Min(18, 2.25 * uncertainty))
+            if (error > (_policy.StationaryRf ? 11 : Math.Min(18, 2.25 * uncertainty)))
                 continue;
             fitting = grid;
             residual = error;

@@ -165,3 +165,91 @@ W trzech naprzemiennych przebiegach Release/headless (200 odświeżeń każdy) n
 ### Regresja po audycie
 
 Kompilacja aplikacji Release: 0 błędów i 0 ostrzeżeń. Przeszły ukierunkowane testy HCE, przełączania źródła i rastra, publikacji, współbieżności workera, akwizycji, podpowiedzi i renderowania. Pełny przebieg: 121 zestawów PASS, 5 FAIL, 31 SKIP, 0 TIMEOUT; w zestawie SSB dodatkowo 2 oczekiwane XFAIL. Wszystkie pięć niezaliczonych zestawów odtworzono także na niezmienionym HEAD: akceptacja szumu przez detektor czasowo-częstotliwościowy, mapa intensywności FPGA i trzy wywołania refleksyjne ze złą liczbą parametrów (`ssb-detections`, `sdr-timing`, `ssb-stream`).
+
+
+## Optymalizacja na IQ z anteny — 2026-12-24
+
+### Dane i metoda
+
+Przechwycono trzy strumienie z bufora IQ działającego FTX1Control, bez przestrajania odbiornika i bez blokowania procesu. RSPdxR2 z SDRconnect Headless, środek 7 100 000 Hz, 500 000 próbek zespolonych/s, przeplatane I/Q w little-endian PCM16 (`.cs16`). W każdej sesji zachowano jeden ciągły segment; nie wykryto brakujących próbek. Pliki nie są częścią repozytorium i pozostają w `bin/HCE-IQ-2026-12-24`.
+
+| Plik | Próbki I/Q | Rola |
+|---|---:|---|
+| `115430961-7100000-500000-1.cs16` | 90 136 552 | Wybór wariantu; 180,27 s |
+| `115944954-7100000-500000-1.cs16` | 60 126 952 | Niezależny późniejszy odbiór; 120,25 s |
+| `120417229-7100000-500000-1.cs16` | 50 098 744 | Trzecia próba, dwa estymatory zasilane podczas odbioru; przeanalizowano pierwsze 96,44 s |
+
+Na pierwszym materiale wystąpiło 4731 słabych, 4907 średnich i 3272 silniejszych próbek detekcji wg odczytów SNR poniżej 6 dB, 6–10 dB i od 10 dB (roboczy wskaźnik detektora, nie pomiar skalibrowany w RF). Obecne są także trwałe wąskie linie, np. przy 7 068 185 Hz i 7 037 653 Hz: około 34 i 33 dB nad medianą tła w dolnym kwintylu przekrojów FFT. Nie przypisano im ręcznie rodzaju emisji.
+
+Benchmark liczy standardowe detekcje raz (Edge & Shape, czułość 50, zegar sygnałowy i krok 40 ms) i podaje tę samą listę oraz ten sam materiał IQ wszystkim wariantom. FFT bazowe powstaje jednym wspólnym generatorem. Do powtarzalnego replayu wyłączono miękki budżet czasu ściennego, żeby obciążenie komputera nie zmieniało materiału dostarczanego poszczególnym wariantom; tryb na żywo zachowuje limit 6 ms. Są to próbki **detekcja × czas**, nie odsetek unikalnych QSO, a `LOCKED` oznacza świeżą estymatę, bez doliczania `HOLD`. Próba na żywo używała bezpośrednio próbek zapisywanych przez działający odbiornik, równolegle do istniejącego UI, bez podmiany biblioteki ani zmiany ustawień użytkownika.
+
+```powershell
+dotnet run --project Tests/SsbSignalDetectorChecks -c Release -- --hce-iq nagranie.cs16 lsb 7100000 500000
+dotnet run --project Tests/SsbSignalDetectorChecks -c Release -- --hce-modulate glos.wav proba.cs16 usb 500000 36.35
+dotnet run --project Tests/SsbSignalDetectorChecks -c Release -- --hce-iq proba.cs16 usb 14200000 500000 14200036.35
+```
+
+Dla prób kontrolowanych dodaj do modulacji `--gaps` (240 ms ciszy co 2,4 s), `--qsb` (płynny spadek amplitudy do 20%), `--burst` (80 ms zakłócenia co 3,1 s) lub `--stress` (wszystkie trzy). Nośna referencyjna jest ustawiona cyfrowo; nagrania z anteny nie mają referencji, więc poniżej nie przypisuje się im MAE ani liczby trafnych blokad.
+
+### Hipotezy i eksperymenty
+
+W pierwszym odbiorze bazowym mediana dominacji najlepszej hipotezy wyniosła **0,192** (p10/p90: 0,026/0,453; próg 0,34). Mediana zgodności to **0,452** (0,258/0,813; próg nowej blokady 0,72). Mediana odstępu od konkurencyjnego maksimum wyniosła **179 Hz** (74–356 Hz pomiędzy p10 a p90). W 1652/4391 świeżych dopasowaniach z F0 i konkurentem odstęp mieścił się do 12 Hz od niezerowej wielokrotności bieżącego F0. To wskazówka struktury aliasowej, **nie etykieta błędnej nośnej**. Na zapisie kontrolnym mediana dominacji/zgodności była jeszcze niższa: 0,132/0,379.
+
+Pierwszy zapis z anteny: wariant bazowy wybierał HCE w 247/12910 próbek (41 w `LOCKED`). Przy zmianie jednego parametru wybrano HCE odpowiednio: cztery/sześć harmonicznych 710/157; poziom 12/18 dB 247/247; akumulacja 2/5 s 291/0; lokalne okno ok. 48/80 ms 323/455; zmienność F0 18/32 Hz 247/247; dominacja 0,25 342; zgodność 0,62 247. Ważenie zgodności w czasie zwiększyło średnią zgodność z 0,510 do 0,532, redukcja wagi jednej słabej sprzecznej obserwacji między wspierającymi do 0,517, a połączenie do 0,538. Żadne z tych trzech rozwiązań nie zwiększyło liczby wybranych wyników na tym zapisie. Wzmocnienie głosu obserwacji proporcjonalnie do jakości i energii zmniejszyło ją z 247 do 237. Warianty łączone i rozkłady wypisuje benchmark.
+
+Ramki bez dopasowanego grzebienia nie dokładają masy konkurencyjnym hipotezom ani do mianownika zgodności. Przerwa nadal starzeje dowody w oknie i odbiera bieżące potwierdzenie; nietrafiony, ale zaakceptowany grzebień może natomiast głosować przeciw hipotezie. Próba z samymi przerwami nie wykazała, by to one samodzielnie tłumaczyły niski wynik (bazowy udział dla tych samych czterech klipów wzrósł z 13,3% bez modyfikacji do 37,1% z przerwami). Przy QSB udział bazowy wyniósł 19,6%, przy krótkich zakłóceniach 18,2%. Krótkie FFT dało w tych trzech próbach odpowiednio 53,2%, 46,2% i 39,8%, bez błędów ponad 25 Hz. Nie znakowano pojedynczych głosek bezdźwięcznych w materiale antenowym.
+
+### Wariant do porównania w aplikacji
+
+Krótsze lokalne okno jest **optymalizacją wejścia**, nie zmianą progów. Przy rozdzielczości spełniającej dolną granicę F0 można użyć okna około 48 ms (przy 500 kS/s: 47,10 ms) zamiast surowego 65,54 ms. Opcjonalny zoom działa przy maksymalnie ośmiu aktywnych detekcjach; gdy surowe FFT wymaga zoomu z dotychczasowych powodów, zachowujemy dotychczasową ścieżkę. Zachowano regułę niezależności okien, limit czasu, wszystkie warunki blokady i publikację bez sprzężenia zwrotnego.
+
+| Zbiór | Baza → krótsze okno: użycie HCE | Baza → krótsze okno: próbki LOCKED | MAE całej wybranej nośnej | MAE tylko użytych estymat HCE |
+|---|---:|---:|---:|---:|
+| 18 klipów referencyjnych, USB/LSB | 1505 → 3344 / 8032 (18,7% → 41,6%) | 230 → 472 | 69,87 → 51,74 Hz | 1,21 → 0,94 Hz |
+| 6 klipów z przerwami, QSB i zakłóceniami łącznie | 712 → 2033 / 3771 (18,9% → 53,9%) | 66 → 194 | 82,40 → 49,28 Hz | 1,65 → 0,70 Hz |
+| Antena, pierwszy zapis | 247 → 323 / 12910 (1,9% → 2,5%) | 41 → 21 | — | — |
+| Antena, niezależny drugi zapis | 0 → 121 / 7310 (0% → 1,7%) | 0 → 3 | — | — |
+| Trzeci odbiór, test równoległy w czasie rzeczywistym | 0 → 0 / 5701 | 0 → 0 | — | — |
+
+Na klipach referencyjnych i we wszystkich próbach zakłóceniowych wybrany HCE nie przekroczył 25 Hz błędu. Dotychczasowe negatywne testy stałych i oktawowych grzebieni, tonów, szumu, sygnałów cyfrowych i nakładających się grzebieni nadal działają jako zabezpieczenie. Na antenie wzrost pokrycia wynikał w dużej części z `HOLD`, a nie z powtarzalnego wzrostu świeżej blokady. Dlatego wariant jest **opcjonalny**: przed uruchomieniem nowego buildu ustaw `FTX1_HCE_SHORT_WINDOW=1`. Domyślnie pozostaje ścieżka dotychczasowa. Żaden wariant nie zmienia panoramy HAM ani renderera znaczników.
+
+Koszt p95 analizy jednej detekcji na dwóch zapisach antenowych wzrósł z 0,073/0,067 ms do 0,144/0,112 ms. Test procesora dla ośmiu detekcji przy 500 kS/s dał p95 ok. 1,07 ms na cykl (limit 6 ms), bez pominięć. Przy dziewięciu detekcjach opcjonalny zoom się wyłącza (p95 ok. 0,38 ms). W równoległym pomiarze antenowym zanotowano 3 pominięte analizy bazowe i 0 w wariancie krótkim.
+## Eksperyment RF: stała nośna a ruchome aliasy (24.12.2026)
+
+Wariant A to dotychczasowe FFT i głosowanie. B: ustaw tylko `FTX1_HCE_RF_TRACK=1` przed startem procesu. B ma pierwszeństwo przed osobnym eksperymentem krótkiego FFT. Domyślnie pozostaje A. Wariant łączony jest dostępny w replay jako `short-rf`.
+
+Już A śledzi wiele możliwych częstotliwości. Jednak po 3 s głos ma wagę exp(-1,6) ≈ 0,20 i jest dodatkowo dzielony przez liczbę aliasów. B utrzymuje równą pamięć czasową w tym samym oknie i normalizuje jakość między grzebieniami, nie między ich kopiami. Każda kopia głosuje na siatce co 2 Hz z szerokością parametru 5 Hz. Przesunięcie środka wyszukiwania nie przemieszcza historii RF. Dopuszczamy odchylenie 11 Hz, ale wymagamy co najmniej sześciu najlepszych dopasowań o jakości ≥0,52 w granicach 6 Hz. Dla par (RF,F0) sprawdzamy wariancję RF ≤49 Hz² oraz czy przesunięcia o k·F0 mają istotnie większą wariancję. Dodatkowe veto odrzuca ≥80% F0 zgodnych z wielokrotnościami wspólnego odstępu 40–106 Hz (tolerancja 6 Hz). To zabezpieczenie m.in. przed skokami 118/177/236 Hz przy stałym grzebieniu. Pozostaje test aliasu fazowego. Dominacja/zgodność 0,20/0,55; ponowne potwierdzenie w 0,13–0,8 s może przetrwać niespójną ramkę. HOLD nadal 5 s. Wstępny wariant bez sześciu ścisłych potwierdzeń błędnie wybrał przesunięcia ok. 129 i 228 Hz i został odrzucony.
+
+### Odtwarzanie
+
+Z katalogu głównego, PowerShell, Python 3.9+ z NumPy. Materiały lokalne nie trafiają do Git. Do generowania użyto 9 plików speaker*.wav (mono PCM16 16 kHz), każdorazowo w kolejności leksykograficznej. Tło 1 i 2 różni się, mówcy są ci sami. Test radio: kompresja tanh, filtr 300–2850 Hz, druga droga 0,85 ms o amplitudzie 0,78 i zmianie fazy 0,37 Hz, sąsiad 3100 Hz o amplitudzie 1,25, bezpośrednia składowa 10/16/22 dB ponad RMS tła w kanale przed dodaniem sąsiada i odbicia. Znane RF 14 305 036,35 Hz w układzie współrzędnych replay. To kontrolowana domieszka do rzeczywistego IQ, nie emisja o znanej nośnej odebrana z anteny.
+
+```powershell
+$t = 'Tests/SsbSignalDetectorChecks'
+$b = 'bin/HceRfAB'
+$a = 'bin/HCE-IQ-2026-12-24'
+dotnet build $t -c Release -o "$b/run"
+$dll = "$b/run/SsbSignalDetectorChecks.dll"
+New-Item -ItemType Directory -Force "$b/validation"
+python "$t/hce_radio.py" "$a/115430961-7100000-500000-1.cs16" "$b/speech" $b
+python "$t/hce_radio.py" "$a/115944954-7100000-500000-1.cs16" "$b/speech" "$b/validation"
+foreach ($family in 'reference','stress','radio') {
+    python "$t/hce_ab.py" $dll $b $family --logs "$b/logs"
+}
+python "$t/hce_ab.py" $dll "$b/validation" radio --logs "$b/logs2"
+python "$t/hce_ab.py" $dll $a air --logs "$b/logs"
+```
+
+Wiersze rf: wariant, ID, sekundy IQ, środek, reprezentant grzebienia RF, F0, jakość, lider i druga hipoteza przed HOLD. F0=0 oznacza brak grzebienia. Inne kopie to reprezentant + k·F0. Wiersze lock: wariant, ID, sekundy publikacji, wybrane RF, F0. Epizod zaczyna się przy nowej blokadzie po braku ważnego wyniku; HOLD→LOCKED nie jest nowym epizodem. Nowe ID to nowa akwizycja, niekoniecznie nowy korespondent. Mediana od pierwszej detekcji dotyczy tylko ścieżek z blokadą. Pokrycie = (LOCKED+HOLD)/publikacje detekcji, udział HOLD = HOLD/(LOCKED+HOLD). Błędy bezwzględne przed rastrem ważone czasem użycia, także w HOLD. Replay 25 Hz bez limitu czasu CPU.
+
+| Zbiór A→B | Epizody | Publikacje LOCKED | Mediana do pierwszej [s] | HOLD [%] | Pokrycie [%] | P95 błędu [Hz] |
+|---|---:|---:|---:|---:|---:|---:|
+| 18 referencji | 10→18 | 230→1378 | 10,02→3,20 | 84,7→75,8 | 18,74→71,02 | 2,47→3,60 |
+| 6 QSB/przerwy/impulsy | 3→5 | 66→467 | 22,12→2,80 | 90,7→84,0 | 18,88→77,46 | 2,60→2,54 |
+| 18 radio, tło 1 | 4→13 | 66→465 | 5,36→3,40 | 86,4→81,6 | 6,79→35,24 | 1,33→4,50 |
+| 18 radio, tło 2 | 2→15 | 30→351 | 5,56→3,52 | 87,2→86,2 | 3,50→37,90 | 0,67→2,28 |
+| 3 pełne zapisy antenowe | 2→6 | 41→20 | 42,90→2,92 | 83,4→96,0 | 0,94→1,89 | brak wzorca |
+
+Na tle 1 same niższe progi dały 10 epizodów i 23,65% pokrycia, nowa akumulacja z dawnymi progami 12 i 29,07%. Na 60 próbach znanych: 10 280 okien, 5493 z grzebieniem, 2745 z kopią najlepszego grzebienia w ±11 Hz wzorca (test modulo F0, nie dowód poprawnej ekstrakcji). W tej ostatniej grupie lider w ±20 Hz: 2121→2369. Brak grzebienia obejmuje również ciszę i odrzucenia przed dopasowaniem. Zmiana wyboru nie naprawia ekstrakcji.
+
+Pierwszy zapis, ID 12: 32,91/33,11/34,79 s, F0 110,30/111,64/162,91 Hz, kopie RF 7 076 513,37/516,64/518,96 Hz, lider A 7 076 407,26/406,92/519,89 Hz. B zablokował 7 076 521,04 Hz w 35,76 s. Drugi zapis, ID 23: w 27/30 okien przed blokadą B lider A już był w ±15 Hz od 7 168 735,87 Hz, lecz A nie uzyskał LOCKED. Są więc zarówno przegrane głosowania, jak i niepotwierdzone stabilne hipotezy. Nie znamy rzeczywistej nośnej tych stacji. Obie bazowe blokady antenowe były poza 7,0–7,2 MHz, B miał trzy w tym zakresie. Nie przypisujemy wszystkich detekcji mowie SSB.
