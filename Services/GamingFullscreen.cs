@@ -15,7 +15,14 @@ internal sealed class GamingFullscreen : IDisposable
     private readonly Func<bool> _detect;
     private readonly WinEvent _callback;
     private readonly nint _hook;
-    private bool _active, _disposed;
+    private bool _active, _disposed, _paused;
+
+    internal void Pause(bool paused)
+    {
+        _paused = paused;
+        if (paused) _settle.Stop();
+        else Check();
+    }
 
     internal GamingFullscreen(Action<bool> changed, bool active, Func<bool>? detect = null)
     {
@@ -28,7 +35,7 @@ internal sealed class GamingFullscreen : IDisposable
         _settle.Tick += (_, _) =>
         {
             _settle.Stop();
-            if (!_disposed && _detect() != _active)
+            if (!_disposed && !_paused && _detect() != _active)
                 _changed(_active = !_active);
         };
         _poll.Start();
@@ -37,7 +44,7 @@ internal sealed class GamingFullscreen : IDisposable
 
     internal void Check()
     {
-        if (_disposed) return;
+        if (_disposed || _paused) return;
         if (_active == _detect()) _settle.Stop();
         else if (!_settle.IsEnabled) _settle.Start();
     }

@@ -7,6 +7,8 @@ using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
+using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
@@ -39,6 +41,17 @@ internal static class GamingOsdChecks
             detector.Check();
             Pump(340);
             Check(auto, "fullscreen entry");
+            foreground = false;
+            detector.Check();
+            detector.Pause(true);
+            Pump(400);
+            Check(auto, "editor cancelled pending Auto exit");
+            detector.Pause(false);
+            Pump(350);
+            Check(!auto, "Auto resumed after editing");
+            foreground = true;
+            detector.Check();
+            Pump(350);
             foreground = false;
             detector.Check();
             Pump(50);
@@ -226,6 +239,8 @@ internal static class GamingOsdChecks
             }
             ClickPin();
             Check(Read("_idleDeadlineTimestamp") is 0L && hud.Radio.Data?.Pinned == true, "pin");
+            CheckEditor(hud, service, model);
+            Check(hud.Top.IsVisible && hud.VisibilityPin.Pinned && hud.Bottom.Progress == 1, "preserve pinned HUD");
             ClickPin();
             Check(!hud.VisibilityPin.Pinned && ((long)Read("_idleDeadlineTimestamp")! > Stopwatch.GetTimestamp()
                 || hud.Inside && Read("_cursorPausedIdleTimer") is true), "unpin and resume standard hover timeout");
@@ -239,7 +254,41 @@ internal static class GamingOsdChecks
             Check(hud.Dsp.Active == "filter.shift" && hud.Top.IsVisible, "integrated DSP");
             Call("Show", tune with { Sequence = 14, FilterOverrideEnded = true });
             Check(hud.Dsp.Active == null && hud.Top.IsVisible, "restore DSP");
-            if (!native) Call("HideNow");
+            if (!native)
+            {
+                model.TuningOsdDurationSeconds = 1;
+                var fullscreen = true;
+                auto = true;
+                using var detector = new GamingFullscreen(active => auto = active, true, () => fullscreen);
+                var field = typeof(EncoderOsdService).GetField("_fullscreen", flags)!;
+                field.SetValue(service, detector);
+                Call("Show", tune with { Sequence = 15 });
+                Call("OpenGamingPin", "SP");
+                hud.BeginEditing();
+                hud.Bottom.KeyTextInput("5");
+                fullscreen = false;
+                detector.Check();
+                Pump(1300);
+                Check(auto && !hud.Animating && hud.Top.IsVisible && hud.PinPad.Draft == "SP5"
+                    && !((DispatcherTimer)Read("_idleTimer")!).IsEnabled, "Auto and timeout suspended");
+                hud.Bottom.KeyPress(Key.Escape, RawInputModifiers.None, PhysicalKey.Escape, null);
+                Pump(400);
+                Check(!auto && hud.Top.IsVisible && hud.PinPad.Draft == null, "Auto and visibility restored");
+                field.SetValue(service, null);
+                Pump(1100);
+                Check(!hud.Top.IsVisible && !hud.Bottom.IsVisible, "unpinned HUD expired");
+                Call("Show", af with { Sequence = 16 });
+                Pump(300);
+                Call("OpenGamingPin", "");
+                hud.BeginEditing();
+                Pump(2200);
+                Check(!hud.Top.IsVisible && hud.Bottom.IsVisible && hud.PinPad.Editing, "compact editor");
+                hud.PinPad.Cancel();
+                Pump(300);
+                Check(hud.Bottom.IsVisible && !hud.Top.IsVisible && hud.Radio.Data?.Name == "AF MAIN",
+                    "restore previous compact adjustment");
+                Call("HideNow");
+            }
             model.GamingOsdMode = 0;
             Check(Read("_hud") == null && !hud.Animating && (!native || Read("_window") is Window { IsVisible: true }), "classic migration");
             model.GamingOsdMode = 2;
@@ -249,6 +298,128 @@ internal static class GamingOsdChecks
 
         if (!native) Capture(tune);
         Console.WriteLine("Gaming OSD checks passed.");
+    }
+
+    private static void CheckEditor(GamingHud hud, EncoderOsdService service, MainViewModel model)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        model.IsConnected = true;
+        model.TransmitVfo = 0;
+        typeof(MainViewModel).GetProperty("_mainFrequencyHz", flags)!.SetValue(model, 7135000);
+        typeof(MainViewModel).GetProperty("_mainModeCode", flags)!.SetValue(model, '1');
+        var pad = hud.PinPad;
+        var panel = hud.Bottom;
+        void Open(string text)
+        {
+            typeof(EncoderOsdService).GetMethod("OpenGamingPin", flags)!.Invoke(service, [text]);
+            Pump(80);
+            Check(pad.IsVisible && !pad.Editing && !panel.Focusable && !panel.ShowActivated, "passive pad");
+        }
+        if (_native)
+        {
+            var other = new Window { Width = 200, Height = 100, Title = "HUD switch test" };
+            try
+            {
+                var previous = OsdNativeChecks.GetForegroundWindow();
+                void WaitForFocus(nint hwnd)
+                {
+                    var timer = Stopwatch.StartNew();
+                    while (OsdNativeChecks.GetForegroundWindow() != hwnd && timer.ElapsedMilliseconds < 750) Pump(10);
+                }
+                var bottom = panel.TryGetPlatformHandle()!.Handle;
+                long Style() => OsdNativeChecks.GetWindowLongPtr(bottom, -20).ToInt64();
+                Open("SP");
+                Check(OsdNativeChecks.GetForegroundWindow() == previous && (Style() & 0x08000020) == 0x08000000, $"passive HWND {previous} -> {OsdNativeChecks.GetForegroundWindow()}, style {Style():X}");
+                hud.BeginEditing();
+                WaitForFocus(bottom);
+                Check(OsdNativeChecks.GetForegroundWindow() == bottom && OsdNativeChecks.GetFocus() == bottom && pad.Editor.IsFocused && (Style() & 0x08000020) == 0,
+                    $"native editor focus: expected {bottom}, foreground {OsdNativeChecks.GetForegroundWindow()}, style {Style():X}, focus {pad.Editor.IsFocused}");
+                pad.Cancel();
+                WaitForFocus(previous);
+                Check(OsdNativeChecks.GetForegroundWindow() == previous && !panel.Focusable && (Style() & 0x08000000) != 0,
+                    $"restore game foreground: expected {previous}, actual {OsdNativeChecks.GetForegroundWindow()}, HUD {bottom}, focusable {panel.Focusable}, style {Style():X}");
+                Open("AB");
+                hud.BeginEditing();
+                WaitForFocus(bottom);
+                Check(pad.Editing && pad.Editor.IsFocused, "reopen physical editor");
+                other.Show();
+                other.Activate();
+                WaitForFocus(other.TryGetPlatformHandle()!.Handle);
+                Pump(30);
+                Check(!pad.Editing && pad.Draft == "AB", "external switch preserves draft");
+                pad.Cancel();
+                Pump(80);
+                Check(OsdNativeChecks.GetForegroundWindow() == other.TryGetPlatformHandle()!.Handle, "no focus theft");
+            }
+            finally { other.Close(); }
+            return;
+        }
+
+        void Click(double x, double y)
+        {
+            var point = pad.TranslatePoint(new Point(x * pad.Bounds.Width, y * pad.Bounds.Height), panel)!.Value;
+            panel.MouseDown(point, MouseButton.Left);
+            panel.MouseUp(point, MouseButton.Left);
+            Pump(40);
+        }
+        void Press(Key key, RawInputModifiers mods = RawInputModifiers.None)
+        {
+            panel.KeyPress(key, mods, PhysicalKey.None, null);
+            panel.KeyRelease(key, mods, PhysicalKey.None, null);
+            Dispatcher.UIThread.RunJobs();
+        }
+        void Type(string value) { panel.KeyTextInput(value); Dispatcher.UIThread.RunJobs(); }
+        Open("");
+        Click(.05, .5);
+        Check(pad.Draft == "A" && !panel.Focusable, "pointer only");
+        Click(.7, .1);
+        Check(pad.Editing && pad.Editor.IsFocused && pad.Draft == "A", "field click");
+        Type("b!c/5");
+        Check(pad.Draft == "ABC/5", "normalize physical input: " + pad.Draft);
+        Pump(80);
+        using (var preview = panel.CaptureRenderedFrame()!)
+            preview.Save(Path.Combine(Path.GetTempPath(), "gaming-callsign.png"), PngBitmapEncoderOptions.Default);
+        Press(Key.Home); Press(Key.Right); Press(Key.Delete); Press(Key.End); Press(Key.Back);
+        Check(pad.Draft == "AC/", "navigation/delete");
+        Click(.15, .3);
+        Check(pad.Draft == "AC/2" && pad.Editor.IsFocused, "virtual after physical");
+        Press(Key.Left);
+        Click(.75, .9);
+        Type("z");
+        Check(pad.Draft == "ACZ2", "mixed caret editing: " + pad.Draft);
+        Press(Key.A, RawInputModifiers.Control);
+        Press(Key.C, RawInputModifiers.Control);
+        Press(Key.X, RawInputModifiers.Control);
+        Check(pad.Draft == "", "cut");
+        Press(Key.V, RawInputModifiers.Control);
+        Check(pad.Draft == "ACZ2", "paste");
+        Press(Key.A, RawInputModifiers.Control);
+        panel.Clipboard!.SetTextAsync("sp!1abc/p").GetAwaiter().GetResult();
+        Press(Key.V, RawInputModifiers.Control);
+        Check(pad.Draft == "SP1ABC/P", "normalize pasted text");
+        Press(Key.A, RawInputModifiers.Control);
+        Type("12345678901234567");
+        Check(pad.Draft == "1234567890123456", "length limit");
+        var raw = (System.Collections.Generic.List<(int, bool, int)>)typeof(EncoderKeyboardStateTracker)
+            .GetField("PendingRawKeys", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
+        raw.Add((27, true, 1));
+        raw.Add((27, false, 2));
+        Press(Key.Escape);
+        Pump(300);
+        Check(pad.Draft == null && !panel.Focusable && hud.Top.IsVisible && hud.VisibilityPin.Pinned
+            && model.MainPinnedFrequencies.Count == 0, "escape consumed once");
+        Open("SP1");
+        Click(.7, .1);
+        Press(Key.Enter);
+        Check(pad.Draft == null && model.MainPinnedFrequencies.Any(pin => pin.CallSign == "SP1"), "keyboard commit");
+        Open("ABC");
+        Click(.7, .1);
+        Click(.85, .9);
+        Check(pad.Draft == null && model.MainPinnedFrequencies.All(pin => pin.CallSign != "ABC"), "mouse cancel");
+        Open("SP2");
+        Click(.95, .9);
+        Check(pad.Draft == null && model.MainPinnedFrequencies.Any(pin => pin.CallSign == "SP2"), "mouse commit");
+        panel.MouseMove(new Point(-20, -20));
     }
 
     private static void Capture(EncoderOsdContent tune)

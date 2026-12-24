@@ -19,6 +19,11 @@ tak jak klasyczne OSD. Nie zmienia aktywnego źródła SDR, odbiornika ani konfi
   prawy przycisk na panoramie uruchamia RX2 dla SDRconnect. Przypięte częstotliwości mają
   limonkowy znacznik: lewy przycisk wybiera, prawy usuwa. Skrót przypinania częstotliwości
   wyświetla klawiaturę ekranową w dolnym panelu, bez przejmowania klawiatury gry.
+  Kliknij pole znaku obok częstotliwości, aby pisać także z fizycznej klawiatury.
+  Obie klawiatury edytują ten sam tekst (do 16 znaków A–Z, 0–9 i /).
+  **Enter** lub ✓ zapisuje, **Esc** lub × anuluje samą edycję. Fokus wraca do gry,
+  chyba że przełączono się do innej aplikacji. Podczas edycji Auto i zegary ukrywania
+  są wstrzymane, a przypięcie HUD-u pozostaje bez zmian.
 - Cyjanowa ramka to zakres dolnego wykresu RF, nie szerokość filtra. Przy krawędzi pasma
   zakres przesuwa się do środka. Panorama nie dorabia próbek poza pokryciem źródła.
   Podczas TX, gdy źródło wstrzymuje odbiór, wykresy RF zachowują ostatni obraz RX.
@@ -64,7 +69,7 @@ Nowe pliki:
 - [GamingFullscreen.cs](../Services/GamingFullscreen.cs) — wykrywanie pełnego ekranu Windows.
 - [GamingHud.cs](../Views/GamingHud.cs) — dwa okna, układ, animacje, regiony, interakcje i synchronizacja widoków.
 - [GamingArt.cs](../Views/GamingArt.cs) — geometria, paleta, mierniki i wartości DSP.
-- [GamingPinPad.cs](../Views/GamingPinPad.cs) — wprowadzanie znaku bez aktywacji okna.
+- [GamingPinPad.cs](../Views/GamingPinPad.cs) — klawiatura ekranowa i opcjonalna edycja znaku po kliknięciu pola.
 - [GamingOsdChecks.cs](../Tests/ConnectionTimeoutChecks/GamingOsdChecks.cs) — scenariusze natywne, symulacja i zrzuty.
 - [Gaming-OSD.pl.md](./Gaming-OSD.pl.md) — niniejsza instrukcja.
 

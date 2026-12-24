@@ -78,6 +78,7 @@ internal static class EncoderKeyboardStateTracker
     private static bool _hudPinGestureCancelled;
     private static bool _capturingShortcut;
     private static bool _pinInputActive;
+    private static bool _gamingEditorActive;
     private static bool _altGrSyntheticControl;
     private static readonly List<(int Key, bool Down, int Time)> PendingRawKeys = new();
     private static DispatcherTimer? _rawKeyTimer;
@@ -173,6 +174,14 @@ internal static class EncoderKeyboardStateTracker
         if (wasHeld) TuningOsdShortcutHoldChanged?.Invoke(false);
     }
 
+    internal static void SetGamingEditorActive(bool active)
+    {
+        // Process already queued raw keys in their original context, especially Escape.
+        if (PendingRawKeys.Count > 0) FlushRawKeys();
+        SetPinInputActive(active);
+        lock (Gate) _gamingEditorActive = active;
+    }
+
     internal static void SetPinInputActive(bool active)
     {
         bool wasHeld;
@@ -242,6 +251,8 @@ internal static class EncoderKeyboardStateTracker
             wasHeld = _shortcutGestureActive && !_shortcutGestureCancelled;
             var wasDown = KeyDownStates[virtualKey];
             SetKeyDown(virtualKey, isDown);
+            // Avalonia owns editing shortcuts. Keep tracking key-up transitions for the encoder.
+            if (_gamingEditorActive) return;
             escapePressed = virtualKey == VirtualKeyEscape && isDown && !wasDown;
             if (_capturingShortcut)
             {

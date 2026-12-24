@@ -484,6 +484,7 @@ internal sealed partial class EncoderOsdService : IDisposable
     private void ExtendSmallVisibility(TimeSpan duration)
     {
         _smallIdleTimer.Stop();
+        if (GamingPinOpen) return;
         _smallIdleDeadlineTimestamp = Stopwatch.GetTimestamp() + (long)(duration.TotalSeconds * Stopwatch.Frequency);
         _smallIdleTimer.Interval = duration;
         _smallIdleTimer.Start();
@@ -516,7 +517,7 @@ internal sealed partial class EncoderOsdService : IDisposable
     private void ExtendVisibility(TimeSpan duration)
     {
         _idleTimer.Stop();
-        if (_tuningOsdPinned || _gaming && _model.IsBandSelecting)
+        if (_tuningOsdPinned || GamingPinOpen || _gaming && _model.IsBandSelecting)
         {
             _idleDeadlineTimestamp = 0;
             _cursorPausedIdleTimer = false;
@@ -536,8 +537,8 @@ internal sealed partial class EncoderOsdService : IDisposable
         var sequence = Volatile.Read(ref _lastSequence);
         Dispatcher.UIThread.Post(() =>
         {
-            if (sequence == _lastSequence)
-                HideNow();
+            if (GamingPinOpen) _hud!.PinPad.Cancel();
+            else if (sequence == _lastSequence) HideNow();
         });
     }
 

@@ -20,7 +20,10 @@ internal sealed partial class EncoderOsdService
         _fullscreen?.Dispose();
         _fullscreen = null;
         if (_model.GamingOsdMode == 1 && OperatingSystem.IsWindows())
+        {
             _fullscreen = new GamingFullscreen(SwitchGaming, _gaming);
+            if (GamingPinOpen) _fullscreen.Pause(true);
+        }
         else SwitchGaming(_model.GamingOsdMode == 2);
     }
 
@@ -169,7 +172,7 @@ internal sealed partial class EncoderOsdService
         hud.Full.Plot.SsbTuneRequested += OnPanoramaSsbTuneRequested;
         hud.Zoom.Plot.SsbTuneRequested += OnPanoramaSsbTuneRequested;
         hud.Top.Opened += (_, _) => EnqueueRfPresentation();
-        hud.PinPad.Finished += RefreshGaming;
+        hud.PinPad.Finished += FinishGamingPin;
         return hud;
     }
 
@@ -179,9 +182,27 @@ internal sealed partial class EncoderOsdService
         _hud?.Zoom.Overlay.InvalidateVisual();
     }
 
+    private bool GamingPinOpen => _gaming && _hud?.PinPad.Draft != null;
+
+    private void FinishGamingPin()
+    {
+        _fullscreen?.Pause(false);
+        if (!_gaming || _disposed) return;
+        if (MainVisible && !_shortcutHoldActive)
+            ExtendVisibility(TimeSpan.FromSeconds(_model.TuningOsdDurationSeconds));
+        if (_lastSmallContent is { IsFilterOverride: false })
+            ExtendSmallVisibility(TimeSpan.FromSeconds(2));
+        RefreshGaming();
+    }
+
     private void OpenGamingPin(string draft = "")
     {
-        if (_model.CapturePinOsdSnapshot() is not { } pin) return;
+        if (GamingPinOpen || _model.CapturePinOsdSnapshot() is not { } pin) return;
+        _fullscreen?.Pause(true);
+        _idleTimer.Stop();
+        _smallIdleTimer.Stop();
+        _idleDeadlineTimestamp = _smallIdleDeadlineTimestamp = 0;
+        _cursorPausedIdleTimer = false;
         EnsureHud().PinPad.Begin(pin, draft, call => _model.TryPinOsdFrequency(pin, call));
         RefreshGaming();
     }

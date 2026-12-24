@@ -44,6 +44,13 @@ internal sealed class GamingHud : IDisposable
         Bottom.Body.Children.Add(Audio);
         Bottom.Body.Children.Add(Dsp);
         Bottom.Body.Children.Add(PinPad);
+        PinPad.EditRequested += BeginEditing;
+        Bottom.Deactivated += (_, _) =>
+        {
+            if (PinPad.Editing) PinPad.SetEditing(false);
+            Bottom.EndInput(restore: false);
+        };
+        PinPad.Finished += EndEditing;
         Top.Layout = (w, h) =>
         {
             double b = Math.Min(w * .29, Math.Max(166, h * 2.7));
@@ -89,6 +96,17 @@ internal sealed class GamingHud : IDisposable
         view.Height = Math.Max(1, h);
     }
 
+    internal void BeginEditing()
+    {
+        if (PinPad.IsVisible && PinPad.Draft != null && Bottom.BeginInput()) PinPad.SetEditing(true);
+    }
+
+    private void EndEditing()
+    {
+        if (PinPad.Editing) PinPad.SetEditing(false);
+        Bottom.EndInput();
+    }
+
     internal void Present(bool full, GamingReadout? data)
     {
         if (data is not null && Radio.Data != data)
@@ -109,6 +127,7 @@ internal sealed class GamingHud : IDisposable
             }
         }
         bool bottom = data != null;
+        if (PinPad.Editing && data is not { Tx: false, Tune: false, Alert: false }) EndEditing();
         PinPad.IsVisible = PinPad.Draft != null && data is { Tx: false, Tune: false, Alert: false };
         bool critical = data is { Tx: true } or { Tune: true } or { Alert: true };
         if (bottom && (!Bottom.IsVisible || full || _compact))
@@ -172,6 +191,7 @@ internal sealed class GamingHud : IDisposable
     public void Dispose()
     {
         _animation.Stop();
+        EndEditing();
         Top.Close();
         Bottom.Close();
         Full.Plot.ReleaseBitmap();
@@ -194,6 +214,9 @@ internal sealed class GamingPanel : Window
     private readonly TranslateTransform _expand = new();
     private readonly int[] _outline = new int[16];
     private bool? _passThrough;
+    private const int NoActivate = 0x08000000;
+    private nint _previousForeground;
+    private bool _inputActive;
     private (int Width, int Height, int Slide, int Crop) _region;
     private bool _opening;
     private double _start, _elapsed;
@@ -207,7 +230,7 @@ internal sealed class GamingPanel : Window
         Win32Properties.AddWndProcHookCallback(this,
             (nint hwnd, uint msg, nint wp, nint lp, ref bool handled) =>
             {
-                if (msg == 0x21) { handled = true; return 3; }
+                if (msg == 0x21 && !_inputActive) { handled = true; return 3; }
                 return 0;
             });
         WindowDecorations = WindowDecorations.None;
@@ -301,6 +324,67 @@ internal sealed class GamingPanel : Window
         if (value == 1 && !_opening) { _opening = true; _start = 1; }
         UpdateRegion();
     }
+
+    internal bool BeginInput()
+    {
+        if (_top || !IsVisible || _inputActive) return false;
+        var hwnd = TryGetPlatformHandle() is { HandleDescriptor: "HWND" } handle ? handle.Handle : 0;
+        _previousForeground = hwnd != 0 ? GetForegroundWindow() : 0;
+        _inputActive = true;
+        Focusable = true;
+        PassThrough(false);
+        if (hwnd != 0) SetWindowLongW(hwnd, -20, GetWindowLongW(hwnd, -20) & ~NoActivate);
+        Activate();
+        if (hwnd != 0 && GetForegroundWindow() != hwnd)
+        {
+            if (GetForegroundWindow() == _previousForeground && !SetForegroundWindow(hwnd))
+                TryActivateInput(hwnd, _previousForeground);
+            if (GetForegroundWindow() != hwnd) { EndInput(); return false; }
+        }
+        EncoderKeyboardStateTracker.SetGamingEditorActive(true);
+        return true;
+    }
+
+    // Same foreground fallback as the classic callsign editor, scoped to this click.
+    private static void TryActivateInput(nint hwnd, nint previous)
+    {
+        if (previous == 0 || previous != GetForegroundWindow() || IsHungAppWindow(previous) || IsHungAppWindow(hwnd)) return;
+        var source = GetWindowThreadProcessId(previous, out _);
+        var target = GetWindowThreadProcessId(hwnd, out _);
+        if (source == 0 || target == 0 || source == target || !AttachThreadInput(target, source, true)) return;
+        try
+        {
+            if (GetForegroundWindow() == previous && IsWindow(hwnd)) SetForegroundWindow(hwnd);
+        }
+        finally { AttachThreadInput(target, source, false); }
+    }
+
+    [DllImport("user32")] private static extern bool IsHungAppWindow(nint hwnd);
+    [DllImport("user32")] private static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
+    [DllImport("user32")] private static extern bool AttachThreadInput(uint target, uint source, bool attach);
+
+    internal void EndInput(bool restore = true)
+    {
+        if (!_inputActive) return;
+        _inputActive = false;
+        EncoderKeyboardStateTracker.SetGamingEditorActive(false);
+        var previous = _previousForeground;
+        _previousForeground = 0;
+        if (TryGetPlatformHandle() is { HandleDescriptor: "HWND" } handle)
+        {
+            var hwnd = handle.Handle;
+            // Hand foreground back before changing activation styles. Never override Alt+Tab.
+            if (restore && previous != 0 && previous != hwnd && IsWindow(previous)
+                && GetForegroundWindow() == hwnd && !SetForegroundWindow(previous))
+                TryActivateInput(previous, hwnd);
+            SetWindowLongW(hwnd, -20, GetWindowLongW(hwnd, -20) | NoActivate);
+        }
+        Focusable = false;
+    }
+
+    [DllImport("user32")] private static extern nint GetForegroundWindow();
+    [DllImport("user32")] private static extern bool SetForegroundWindow(nint hwnd);
+    [DllImport("user32")] private static extern bool IsWindow(nint hwnd);
 
     internal void PassThrough(bool enabled)
     {
