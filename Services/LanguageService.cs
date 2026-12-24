@@ -128,6 +128,7 @@ public static class LanguageService
         ("EncoderOsdEnabled", "Pokazuj OSD enkodera", "Show encoder OSD"),
         ("GamingOff", "Wyłączony", "Off"),
         ("GamingAlways", "Zawsze", "Always"),
+        ("GamingGlowIntensity", "Intensywność poświaty", "Glow intensity"),
         ("HamBandPanoramaEnabled", "Pokazuj panoramę pasma HAM", "Show HAM band panorama"),
         ("BandSelectionOsdVisible", "Pokazuj wybór pasma", "Show band selector"),
         ("BandPanoramaWaterfallSpeed", "Szybkość wodospadu panoramy pasma", "Band panorama waterfall speed"),

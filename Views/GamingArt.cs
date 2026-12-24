@@ -85,7 +85,18 @@ internal sealed class GamingPlotStyle(bool local)
 
 internal sealed class GamingShell(bool top) : Control
 {
-    internal IBrush Accent = Lime;
+    internal event Action? AccentChanged;
+    internal IBrush Accent
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            InvalidateVisual();
+            AccentChanged?.Invoke();
+        }
+    } = Lime;
     private Size _size;
     private StreamGeometry? _shell;
     private static readonly IBrush Rain = Brush.Parse("#2038FFE3");

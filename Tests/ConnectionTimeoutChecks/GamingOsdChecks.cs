@@ -23,6 +23,109 @@ internal static class GamingOsdChecks
         if (!value) throw new InvalidOperationException(label);
     }
 
+    [System.Runtime.InteropServices.DllImport("user32")]
+    private static extern bool IsWindowVisible(nint window);
+
+    internal static void CheckGlow()
+    {
+        _native = true;
+        var mask = new byte[135 * 246];
+        GamingGlow.BuildMask(mask, 216, 30, 26, 49, 105, 80);
+        Check(mask[80 * 135 + 65] < 10 && mask[79 * 135 + 65] == 255, "step");
+        Check(mask[215 * 135] == 255 && mask[^1] >= 250, "falloff");
+        var palette = new int[256];
+        foreach (var brush in new[] { GamingArt.Lime, GamingArt.Red, GamingArt.Amber })
+        {
+            var color = ((Avalonia.Media.ISolidColorBrush)brush).Color;
+            GamingGlow.Tint(palette, color);
+            Check(palette[255] == 0, "transparent interior");
+            foreach (int background in new[] { 0, 255 })
+            {
+                double Composite(int i, int shift) => background + .35 *
+                    (((palette[i] >> shift) & 255) - background * (palette[i] >>> 24) / 255d);
+                int dominant = color.G == 255 ? 8 : 16;
+                Check(Composite(0, dominant) > Composite(0, 0) && Composite(255, dominant) == background,
+                    "accent on light/dark");
+                if (background == 0)
+                    Check(Composite(0, dominant) is > 48 and < 54 && Composite(128, dominant) is > 12 and < 17,
+                        "default opacity");
+            }
+        }
+
+        using var hud = new GamingHud();
+        var rx = new GamingReadout("7.135", "LSB", "S9", .6, "AF", "40%", .4, false, false, false,
+            new("60 W", "1.1", "40%", .6, .1, .4, false, false, false), "", false);
+        var tx = rx with { Tx = true };
+        var tune = rx with { Tune = true };
+        hud.Present(true, rx);
+        Pump(500);
+        var top = hud.Top;
+        var bottom = hud.Bottom;
+        void Verify(GamingPanel panel, bool upper)
+        {
+            nint edge = panel.Glow!.EdgeHandle;
+            Check(IsWindowVisible(edge), "visible layered edge");
+            var size = PixelSize.FromSize(panel.ClientSize, panel.RenderScaling);
+            var point = new OsdNativeChecks.Point(panel.Position.X + size.Width / 2,
+                panel.Position.Y + (upper ? size.Height + 3 : -3));
+            var hit = OsdNativeChecks.WindowFromPoint(point);
+            OsdNativeChecks.GetWindowThreadProcessId(hit, out uint pid);
+            Check(hit != 0 && hit != edge && pid != 0 && pid != Environment.ProcessId, "cross-process halo hit test");
+        }
+        Verify(top, true);
+        Verify(bottom, false);
+        int builds = bottom.Glow!.Generations;
+        foreach (var data in new[] { tx, tune, rx })
+        {
+            hud.Present(true, data);
+            Pump(70);
+            Check(bottom.Shell.Accent == data.Accent && top.Shell.Accent == GamingArt.Lime
+                && bottom.Glow.Generations == builds, "independent accents / cached mask");
+        }
+        Console.WriteLine($"Screen: {top.Screens.Primary!.Bounds}; buffers: {top.Glow!.BufferBytes + bottom.Glow.BufferBytes} B");
+        void Measure(int intensity)
+        {
+            hud.GlowIntensity = intensity;
+            var alternate = rx with { Frequency = "7.136" };
+            for (int i = 0; i < 200; i++) hud.Present(true, i % 2 == 0 ? alternate : rx);
+            int start = bottom.Glow?.Generations ?? 0;
+            var watch = Stopwatch.StartNew();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 10000; i++) hud.Present(true, i % 2 == 0 ? alternate : rx);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Console.WriteLine($"{intensity}%: 10k submissions {watch.Elapsed.TotalMilliseconds:F2} ms, {bytes} B");
+            using var target = new RenderTargetBitmap(PixelSize.FromSize(bottom.ClientSize, bottom.RenderScaling),
+                new Vector(96, 96) * bottom.RenderScaling);
+            target.Render(bottom.Shell);
+            watch.Restart();
+            before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 50; i++) target.Render(bottom.Shell);
+            bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Console.WriteLine($"offscreen bottom shell: {watch.Elapsed.TotalMilliseconds / 50:F3} ms, {bytes / 50} B");
+            watch.Restart();
+            before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 1; i <= 100; i++) { top.Move(i / 100d); bottom.Move(i / 100d); }
+            bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Console.WriteLine($"pair slide submission: {watch.Elapsed.TotalMilliseconds / 100:F3} ms, {bytes / 100} B");
+            Check((bottom.Glow?.Generations ?? 0) == start, "no regeneration on data or slide");
+        }
+        Measure(0);
+        Measure(35);
+        Measure(0);
+        Measure(35);
+        foreach (var data in new[] { rx, tx, tune })
+        {
+            hud.Present(false, data);
+            Pump(350);
+            Check(!IsWindowVisible(top.Glow!.EdgeHandle) && bottom.Shell.Accent == data.Accent, "compact");
+            Verify(bottom, false);
+        }
+        hud.Present(false, null);
+        Pump(300);
+        Check(!IsWindowVisible(bottom.Glow!.EdgeHandle), "hidden");
+        Console.WriteLine("Gaming glow checks passed.");
+    }
+
     private static bool _native;
     private static void Pump(int ms)
     {
@@ -97,13 +200,15 @@ internal static class GamingOsdChecks
         }
         finally { File.Delete(profile); }
         var model = create(store);
-        Check(model.GamingOsdMode == 0, "default");
+        Check(model.GamingOsdMode == 0 && model.GamingGlowIntensity == 35, "default");
+        model.GamingGlowIntensity = 53;
         model.GamingOsdMode = 2;
         model.EncoderOsdEnabled = true;
         model.TransmitOsdEnabled = true;
         model.Dispose();
         model = create(store);
-        Check(model.GamingOsdMode == 2, "reload");
+        Check(model.GamingOsdMode == 2 && model.GamingGlowIntensity == 53, "reload");
+        model.GamingGlowIntensity = 35;
         var tune = new EncoderOsdContent("VFO", new("7.135 000", "MHz", EncoderOsdValueKind.Frequency), 1,
             FrequencyHz: 7135000, ModeCode: '1', IsTuning: true, Filters: new(2400, 150, true, 1200, true, 1800));
         var af = new EncoderOsdContent("Volume", new("42", "%", EncoderOsdValueKind.Percentage), 2, EncoderAction: "MainVolume");
@@ -232,6 +337,10 @@ internal static class GamingOsdChecks
             Pump(300);
             Check(hud.Top.IsVisible && hud.Bottom.IsVisible && !hud.Animating,
                 $"full {hud.Top.IsVisible} {hud.Top.Progress} {hud.Bottom.Progress} {hud.Animating}");
+            model.GamingGlowIntensity = 0;
+            Check(hud.Top.Glow == null && hud.Bottom.Glow == null, "live glow off");
+            model.GamingGlowIntensity = 35;
+            if (native) Check(hud.Top.Glow != null && hud.Bottom.Glow != null, "live glow on");
             Call("Show", af with { Sequence = 4, EncoderAction = "SubVolume" });
             Check(hud.Radio.Data?.Name == "AF SUB" && Read("_smallWindow") == null, "AF SUB");
             model.IsTransmitting = true;

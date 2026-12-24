@@ -33,6 +33,11 @@ internal sealed class GamingHud : IDisposable
     internal bool Inside => Top.IsPointerOver || Bottom.IsPointerOver;
     internal bool Animating => _animation.IsEnabled;
 
+    internal int GlowIntensity
+    {
+        set => Top.GlowIntensity = Bottom.GlowIntensity = value;
+    }
+
     internal GamingHud()
     {
         Top.Body.Children.Add(Bands);
@@ -127,11 +132,7 @@ internal sealed class GamingHud : IDisposable
             }
             Radio.Data = data;
             Radio.InvalidateVisual();
-            if (Bottom.Shell.Accent != data.Accent)
-            {
-                Bottom.Shell.Accent = data.Accent;
-                Bottom.Shell.InvalidateVisual();
-            }
+            Bottom.Shell.Accent = data.Accent;
         }
         bool bottom = data != null;
         if (PinPad.Editing && data is not { Tx: false, Tune: false, Alert: false }) EndEditing();
@@ -161,7 +162,7 @@ internal sealed class GamingHud : IDisposable
         _compact = compact;
         Radio.AdjustmentOnly = compact && !critical;
         Zoom.IsVisible = Audio.IsVisible = Dsp.IsVisible = !compact;
-        Bottom.SetKind(compact ? critical ? 2 : 1 : 0);
+        Bottom.SetKind(compact ? critical ? 2 : 1 : 0, _expansion);
         Bottom.PassThrough(compact && !PinPad.IsVisible);
     }
 
@@ -220,6 +221,39 @@ internal sealed class GamingPanel : Window
     private double _offset;
     private readonly TranslateTransform _expand = new();
     private readonly int[] _outline = new int[16];
+    internal GamingGlow? Glow { get; private set; }
+    private int _intensity = 35;
+    private bool _clipSlide;
+    private int _glowRadius;
+    internal int GlowIntensity
+    {
+        set
+        {
+            _intensity = Math.Clamp(value, 0, 100);
+            if (_intensity == 0) ReleaseGlow();
+            else UpdateGlow();
+        }
+    }
+
+    private void ReleaseGlow()
+    {
+        Glow?.Dispose();
+        Glow = null;
+    }
+
+    private void UpdateGlow()
+    {
+        if (_intensity == 0 || !IsVisible || Progress <= 0 || _region.Height <= Math.Abs(_region.Slide))
+        {
+            Glow?.Hide();
+            return;
+        }
+        if (TryGetPlatformHandle() is not { HandleDescriptor: "HWND" } handle) return;
+        Glow ??= new GamingGlow(_top);
+        Glow.Update(handle.Handle, Position, _region.Width, _region.Height, _region.Slide,
+            _region.Crop, _glowRadius, _clipSlide, _outline, ((ISolidColorBrush)Shell.Accent).Color, _intensity);
+    }
+
     private bool? _passThrough;
     private const int NoActivate = 0x08000000;
     private nint _previousForeground;
@@ -232,6 +266,7 @@ internal sealed class GamingPanel : Window
     {
         _top = top;
         Shell = new(top);
+        Shell.AccentChanged += UpdateGlow;
         Win32Properties.AddWindowStylesCallback(this,
             (style, ex) => (style, (uint)SsbAcquisitionOsdWindow.GetInteractiveExtendedStyle(ex)));
         Win32Properties.AddWndProcHookCallback(this,
@@ -254,7 +289,11 @@ internal sealed class GamingPanel : Window
         Content = _root;
         ScalingChanged += (_, _) => Dock();
         Screens.Changed += ScreenChanged;
-        Closed += (_, _) => Screens.Changed -= ScreenChanged;
+        Closed += (_, _) =>
+        {
+            Screens.Changed -= ScreenChanged;
+            ReleaseGlow();
+        };
     }
 
     private void ScreenChanged(object? sender, EventArgs e) => Dock();
@@ -267,11 +306,11 @@ internal sealed class GamingPanel : Window
         return new Size(Math.Round(width), Math.Round(kind == 1 ? height * .49 : height));
     }
 
-    internal void SetKind(int kind)
+    internal void SetKind(int kind, double expansion)
     {
         if (_kind == kind) return;
         _kind = kind;
-        if (IsVisible) Dock();
+        if (IsVisible) Dock(kind == 0 ? 1 - Math.Pow(1 - expansion, 3) : 1);
     }
 
     internal void Open()
@@ -282,10 +321,16 @@ internal sealed class GamingPanel : Window
         Dock();
     }
 
-    private void Dock()
+    private void Dock(double reveal = 1)
     {
         if (Screens.Primary is not { } screen) return;
         var bounds = screen.Bounds;
+        _glowRadius = Math.Clamp((int)Math.Round(bounds.Height * .014), 14, 36);
+        _clipSlide = false;
+        foreach (var other in Screens.All)
+            if (other.Bounds.Right > bounds.X && other.Bounds.X < bounds.Right
+                && (_top ? other.Bounds.Y < bounds.Y : other.Bounds.Bottom > bounds.Bottom))
+                _clipSlide = true;
         double scale = screen.Scaling;
         var size = Dimensions(_top, _kind, bounds, scale);
         Width = size.Width;
@@ -295,7 +340,9 @@ internal sealed class GamingPanel : Window
         double pad = GamingShell.Inset(Width, Height) + 6;
         Body.Margin = new Thickness(pad, 6, pad, 6);
         Layout?.Invoke(Width - 2 * pad, Height - 12);
-        Reveal(1);
+        _region = default;
+        _slide.Y = (_top ? -1 : 1) * Height * (1 - Progress);
+        Reveal(reveal);
         Move(Progress);
     }
 
@@ -422,6 +469,7 @@ internal sealed class GamingPanel : Window
         PointAt(6, d * .42, h * .37); PointAt(7, d * .22, h * .37);
         var region = CreatePolygonRgn(_outline, 8, 1);
         if (region != 0 && SetWindowRgn(handle.Handle, region, true) == 0) DeleteObject(region);
+        UpdateGlow();
     }
 
     [DllImport("gdi32")] private static extern nint CreatePolygonRgn(int[] points, int count, int mode);

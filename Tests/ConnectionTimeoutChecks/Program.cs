@@ -492,6 +492,13 @@ if (args.Contains("--sdrconnect-waterfall-ui-only"))
     return;
 }
 
+if (args.Contains("--gaming-glow-only"))
+{
+    AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();
+    GamingOsdChecks.CheckGlow();
+    return;
+}
+
 if (args.Contains("--gaming-osd-native-only"))
 {
     AppBuilder.Configure<FTX1Control.App>().UsePlatformDetect().SetupWithoutStarting();

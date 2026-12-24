@@ -14,6 +14,13 @@
                     <ComboBoxItem Content="{DynamicResource GamingAlways}" />
                 </ComboBox>
             </Grid>
+            <Grid ColumnDefinitions="*,134,40" ColumnSpacing="6">
+                <TextBlock Text="{DynamicResource GamingGlowIntensity}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                <Slider Grid.Column="1" Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
+                        SmallChange="1" LargeChange="5" Value="{Binding GamingGlowIntensity, Mode=TwoWay}" />
+                <TextBlock Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right"
+                           Text="{Binding GamingGlowIntensity, StringFormat='{}{0}%'}" />
+            </Grid>
             <CheckBox x:Name="EncoderOsdEnabledCheckBox" Content="{DynamicResource EncoderOsdEnabled}"
                       IsChecked="{Binding EncoderOsdEnabled, Mode=TwoWay}" />
             <CheckBox x:Name="TuningSpectrumEnabledCheckBox" Content="{DynamicResource TuningSpectrumEnabled}"

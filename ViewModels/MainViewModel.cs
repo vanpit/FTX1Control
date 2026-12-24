@@ -227,6 +227,15 @@ public partial class MainViewModel : ViewModelBase
     [ObservableProperty]
     private int _gamingOsdMode;
 
+    [ObservableProperty]
+    private int _gamingGlowIntensity = 35;
+
+    partial void OnGamingGlowIntensityChanged(int value)
+    {
+        _encoderTuningSettings = _encoderTuningSettings with { GamingGlowIntensity = value };
+        SaveTuningSpectrumSettings(_encoderTuningSettings);
+    }
+
     internal event Action? AntennaTuneRequested;
 
     partial void OnGamingOsdModeChanged(int value)
@@ -2369,6 +2378,7 @@ public partial class MainViewModel : ViewModelBase
             _encoderControlStepHz = _encoderTuningSettings.ControlHz.ToString(CultureInfo.InvariantCulture);
             _disableEncoderTuningForDataU = _encoderTuningSettings.DisableEncoderTuningForDataU;
             _encoderOsdEnabled = _encoderTuningSettings.EncoderOsdEnabled;
+            _gamingGlowIntensity = _encoderTuningSettings.GamingGlowIntensity;
             _gamingOsdMode = _encoderTuningSettings.GamingOsdMode is 1 or 2 ? _encoderTuningSettings.GamingOsdMode : 0;
             _hamBandPanoramaEnabled = _encoderTuningSettings.HamBandPanoramaEnabled;
             _bandSelectionOsdVisible = _encoderTuningSettings.BandSelectionOsdVisible;

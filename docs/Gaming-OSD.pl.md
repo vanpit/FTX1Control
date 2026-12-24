@@ -5,6 +5,10 @@ Opcja wybiera sposób prezentacji, a nie stałą widoczność. Dotychczasowe ust
 skróty, przypinanie i czas pokazywania nadal obowiązują. Gaming korzysta z monitora głównego,
 tak jak klasyczne OSD. Nie zmienia aktywnego źródła SDR, odbiornika ani konfiguracji audio.
 
+Suwak **Intensywność poświaty** (0–100%, domyślnie 35%) działa od razu i zapamiętuje
+ustawienie. Poświata każdego panelu ma kolor jego obramowania, także w trybie kompaktowym.
+Przy 0% efekt i jego cień są wyłączone, a bufory zwolnione.
+
 - Pinezka po prawej stronie panoramy, kliknięcie częstotliwości lub **Ctrl+Alt+P** przypina
   i odpina oba panele. Skrót działa w tle i rozwija także ukryty lub kompaktowy HUD.
   Limonkowa pinezka oznacza, że regulacje i TX nie schowają paneli. Odpięcie uruchamia

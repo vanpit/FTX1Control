@@ -160,7 +160,7 @@ internal sealed partial class EncoderOsdService
     private GamingHud EnsureHud()
     {
         if (_hud != null) return _hud;
-        var hud = _hud = new GamingHud();
+        var hud = _hud = new GamingHud { GlowIntensity = _model.GamingGlowIntensity };
         _model.MainPinnedFrequencies.CollectionChanged += PinsChanged;
         _model.SubPinnedFrequencies.CollectionChanged += PinsChanged;
         hud.Hover += OnTuningOsdInteractionRegionChanged;
@@ -281,6 +281,11 @@ internal sealed partial class EncoderOsdService
             || name == nameof(MainViewModel.TransmitOsdEnabled) && !_model.TransmitOsdEnabled)
             _tuneRequested = false;
         if (_hud == null) return;
+        if (name == nameof(MainViewModel.GamingGlowIntensity))
+        {
+            _hud.GlowIntensity = _model.GamingGlowIntensity;
+            return;
+        }
         if (_model.IsTransmitting && name is nameof(MainViewModel.SwrMeterValue)
             or nameof(MainViewModel.IsSwrProgramAlarm) or nameof(MainViewModel.AlcMeterValue)
             or nameof(MainViewModel.PowerOutputMeterMaximum)
