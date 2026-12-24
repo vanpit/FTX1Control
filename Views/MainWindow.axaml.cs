@@ -82,7 +82,13 @@ public partial class MainWindow : Window
         SubFrequencyEntry.Cancelled += () => CloseFrequencyEditor(SubFrequencyEntry, SubVfoFrame, SubCallSignDisplays);
         MainFrequencyEntry.Submitted += frequency => SubmitFrequency(MainFrequencyEntry, MainVfoFrame, MainCallSignDisplays, 0, frequency);
         SubFrequencyEntry.Submitted += frequency => SubmitFrequency(SubFrequencyEntry, SubVfoFrame, SubCallSignDisplays, 1, frequency);
-        _savedWindowPosition = LoadWindowPosition(_windowPositionPath);
+        _savedWindowPosition = LoadWindowPosition(_windowPositionPath, out var malformed);
+        if ((malformed || _savedWindowPosition is PixelPoint initial && !IsReachable(initial))
+            && Screens.Primary is { } primary)
+        {
+            _savedWindowPosition = primary.WorkingArea.Position;
+            SaveWindowPosition(_savedWindowPosition.Value);
+        }
         CatLogScrollViewer.ScrollChanged += OnCatLogScrollChanged;
         Opened += (_, _) =>
         {
@@ -92,10 +98,10 @@ public partial class MainWindow : Window
             _clockTimer.Start();
             if (_savedWindowPosition is PixelPoint savedPosition)
             {
-                Position = savedPosition;
+                ApplyStoredPosition(savedPosition);
             }
 
-            _lastKnownWindowPosition = Position;
+            CaptureWindowPosition();
         };
         Activated += (_, _) => EncoderKeyboardStateTracker.Resynchronize();
         _clockTimer.Tick += (_, _) => UpdateClock();
@@ -105,11 +111,7 @@ public partial class MainWindow : Window
             CallSignToast.IsVisible = false;
             _callSignToastTimer.Stop();
         };
-        PositionChanged += (_, _) =>
-        {
-            if (_hasOpened && IsVisible && WindowState == WindowState.Normal)
-                _lastKnownWindowPosition = Position;
-        };
+        PositionChanged += (_, _) => CaptureWindowPosition();
         Loaded += (_, _) =>
         {
             if (DataContext is MainViewModel viewModel)
@@ -133,7 +135,6 @@ public partial class MainWindow : Window
                 UpdateVolumeFill(SubVolumeTrack, SubVolumeFill, viewModel.SubVolumeLevel);
             }
         };
-        Closing += (_, _) => { if (!IsolatedProbe) SaveWindowPosition(); };
         Closing += OnClosing;
         Closed += (_, _) =>
         {
@@ -175,7 +176,7 @@ public partial class MainWindow : Window
         if (!IsVisible) Show();
         WindowState = WindowState.Normal;
         if (position is PixelPoint savedPosition)
-            Position = savedPosition;
+            ApplyStoredPosition(savedPosition);
         Activate();
     }
 
@@ -203,6 +204,9 @@ public partial class MainWindow : Window
             Hide();
             return;
         }
+
+        if (!IsolatedProbe && _hasOpened && GetKnownWindowPosition() is PixelPoint last)
+            SaveWindowPosition(last);
 
         if (e.CloseReason == WindowCloseReason.OSShutdown)
         {
@@ -1106,23 +1110,59 @@ public partial class MainWindow : Window
     {
         if (!_hasOpened)
             return _savedWindowPosition;
-        if (IsVisible && WindowState == WindowState.Normal && Position != default)
-        {
-            _lastKnownWindowPosition = Position;
-            return Position;
-        }
-
+        CaptureWindowPosition();
         return _lastKnownWindowPosition;
+    }
+
+    private bool IsReachable(PixelPoint point)
+    {
+        if (point == new PixelPoint(-32000, -32000))
+            return false;
+        foreach (var screen in Screens.All)
+        {
+            var area = screen.WorkingArea;
+            var width = (Bounds.Width > 0 ? Bounds.Width : Width) * screen.Scaling;
+            if (point.X < area.Right && point.X + width > area.X &&
+                point.Y < area.Bottom && point.Y + (WindowDecorationMargin.Top > 0 ? WindowDecorationMargin.Top : 24) * screen.Scaling > area.Y)
+                return true;
+        }
+        return false;
+    }
+
+    private void ApplyStoredPosition(PixelPoint point)
+    {
+        if (IsReachable(point))
+            Position = point;
+        else
+            MoveToPrimary();
+    }
+
+    internal void ResetWindowPosition()
+    {
+        ShowInTaskbar = true;
+        if (!IsVisible) Show();
+        WindowState = WindowState.Normal;
+        MoveToPrimary();
+        Activate();
+    }
+
+    private void MoveToPrimary()
+    {
+        if (Screens.Primary is not { } screen) return;
+        Position = screen.WorkingArea.Position;
+        _savedWindowPosition = _lastKnownWindowPosition = Position;
+        SaveWindowPosition(Position);
     }
 
     private void CaptureWindowPosition()
     {
-        if (_hasOpened && IsVisible && WindowState == WindowState.Normal && Position != default)
+        if (_hasOpened && IsVisible && WindowState == WindowState.Normal && IsReachable(Position))
             _lastKnownWindowPosition = Position;
     }
 
-    private static PixelPoint? LoadWindowPosition(string path)
+    private static PixelPoint? LoadWindowPosition(string path, out bool malformed)
     {
+        malformed = false;
         if (!File.Exists(path))
         {
             return null;
@@ -1135,6 +1175,7 @@ public partial class MainWindow : Window
                 || !int.TryParse(coordinates[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out var x)
                 || !int.TryParse(coordinates[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out var y))
             {
+                malformed = true;
                 Trace.TraceError("The saved window position is invalid.");
                 return null;
             }
@@ -1153,20 +1194,15 @@ public partial class MainWindow : Window
         return null;
     }
 
-    private void SaveWindowPosition()
+    private void SaveWindowPosition(PixelPoint position)
     {
-        if (!_hasOpened)
-            return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(_windowPositionPath)!);
-            var position = GetKnownWindowPosition();
-            if (position is null)
-                return;
 
             File.WriteAllText(
                 _windowPositionPath,
-                $"{position.Value.X.ToString(CultureInfo.InvariantCulture)},{position.Value.Y.ToString(CultureInfo.InvariantCulture)}");
+                $"{position.X.ToString(CultureInfo.InvariantCulture)},{position.Y.ToString(CultureInfo.InvariantCulture)}");
         }
         catch (IOException exception)
         {

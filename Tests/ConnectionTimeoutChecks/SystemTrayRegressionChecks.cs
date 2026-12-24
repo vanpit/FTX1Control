@@ -179,11 +179,11 @@ internal static class SystemTrayRegressionChecks
     private static void CheckPanel()
     {
         int invoked = -1;
-        var power = new TestCommand(() => invoked = 3);
-        for (var index = 0; index <= 5; index++)
+        var power = new TestCommand(() => invoked = 4);
+        for (var index = 0; index <= 6; index++)
         {
             var panel = new TrayControlPanel("avares://FTX1Control/Assets/ftx1-radio.ico", "test",
-                () => invoked = 0, () => invoked = 1, () => invoked = 2, power, () => invoked = 4);
+                () => invoked = 0, () => invoked = 1, () => invoked = 2, () => invoked = 3, power, () => invoked = 5);
             panel.UpdateLanguage();
             panel.SetRadio("—", string.Empty, string.Empty, "Oczekiwanie na radio", TrayIndicatorColor.Orange);
             panel.SetStatus(0, "Enkoder", "Rozłączono", TrayIndicatorColor.Red);
@@ -202,12 +202,12 @@ internal static class SystemTrayRegressionChecks
                     "The waiting panel did not render.");
             }
             panel.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.End });
-            Assert(actions[4].IsFocused, "End did not focus the last command.");
+            Assert(actions[5].IsFocused, "End did not focus the last command.");
             panel.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Up });
-            Assert(actions[2].IsFocused, "Arrow navigation did not skip the disabled command.");
-            Assert(!actions[3].IsEnabled, "An unavailable power-off action was not disabled.");
+            Assert(actions[3].IsFocused, "Arrow navigation did not skip the disabled command.");
+            Assert(!actions[4].IsEnabled, "An unavailable power-off action was not disabled.");
             power.SetEnabled(true);
-            Assert(actions[3].IsEnabled, "The open panel did not update power-off availability.");
+            Assert(actions[4].IsEnabled, "The open panel did not update power-off availability.");
             var rows = panel.FindControl<StackPanel>("Statuses")!;
             var sdrRow = (Grid)rows.Children[3];
             var statusText = (TextBlock)sdrRow.Children[2];

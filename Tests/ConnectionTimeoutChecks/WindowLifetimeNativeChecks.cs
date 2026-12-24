@@ -24,7 +24,10 @@ internal static class WindowLifetimeNativeChecks
             model.MinimizeToSystemTray = true;
             var positionPath = Path.Combine(directory, "window-position.txt");
             Directory.CreateDirectory(directory);
-            File.WriteAllText(positionPath, "350,220");
+            bool resetCheck = Array.Exists(desktop.Args!, arg => arg == "--reset-position");
+            var initialPosition = Array.Exists(desktop.Args!, arg => arg == "--removed-monitor")
+                ? "1000000,200" : "-32000,-32000";
+            File.WriteAllText(positionPath, resetCheck ? initialPosition : "350,220");
             var positionBefore = File.ReadAllBytes(positionPath);
             var window = new MainWindow(positionPath) { DataContext = model };
             var normalStart = Array.Exists(desktop.Args!, arg => arg == "--normal-start");
@@ -50,6 +53,12 @@ internal static class WindowLifetimeNativeChecks
                     Assert(positionAfter is not null && positionBefore.AsSpan().SequenceEqual(positionAfter),
                         "Closing the never-shown window changed its saved position.");
                 }
+                else if (resetCheck)
+                {
+                    var origin = window.Screens.Primary!.WorkingArea.Position;
+                    Assert(File.ReadAllText(positionPath) == $"{origin.X + 60},{origin.Y + 70}",
+                        "Minimized exit lost the last normal position.");
+                }
                 else if (!normalStart)
                 {
                     Assert(File.ReadAllText(positionPath) == "410,265",
@@ -69,6 +78,24 @@ internal static class WindowLifetimeNativeChecks
                 {
                     if (cycle == 0)
                     {
+                        if (resetCheck)
+                        {
+                            var origin = window.Screens.Primary!.WorkingArea.Position;
+                            Assert(window.Position == origin && File.ReadAllText(positionPath) == $"{origin.X},{origin.Y}",
+                                "Unreachable startup position was not repaired.");
+                            window.Position = origin + new PixelPoint(35, 40);
+                            window.WindowState = WindowState.Minimized;
+                            Dispatcher.UIThread.Post(() =>
+                            {
+                                window.ResetWindowPosition();
+                                Assert(window.WindowState == WindowState.Normal && window.IsVisible && window.Position == origin,
+                                    "Reset did not restore the minimized window.");
+                                window.Position = origin + new PixelPoint(60, 70);
+                                window.WindowState = WindowState.Minimized;
+                                Dispatcher.UIThread.Post(window.RequestExitFromSystemTray);
+                            });
+                            return;
+                        }
                         if (normalStart)
                         {
                             Assert(window.IsVisible && IsWindowVisible(handle) && shows > 0 && opens == 1,

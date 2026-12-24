@@ -32,15 +32,15 @@ internal sealed partial class TrayControlPanel : Window
     ];
 
     private readonly (TextBlock Label, TextBlock Value, Border Dot)[] _rows = new (TextBlock, TextBlock, Border)[6];
-    private readonly Button[] _buttons = new Button[5];
-    private readonly TextBlock[] _actionLabels = new TextBlock[5];
+    private readonly Button[] _buttons = new Button[6];
+    private readonly TextBlock[] _actionLabels = new TextBlock[6];
     private readonly Bitmap _logo;
     private readonly ICommand _powerOff;
     private bool? _isEnglish;
     private PixelRect _anchor;
     private Screen? _screen;
 
-    public TrayControlPanel(string logoUri, string version, Action showMain, Action showOsd,
+    public TrayControlPanel(string logoUri, string version, Action showMain, Action reset, Action showOsd,
         Action showSettings, ICommand powerOff, Action exit)
     {
         InitializeComponent();
@@ -73,11 +73,12 @@ internal sealed partial class TrayControlPanel : Window
         }
 
         AddAction(0, "M3 4 H21 V16 H3 Z M8 21 H16 M12 16 V21", showMain, "primary");
-        AddAction(1, "M3 8 V4 H7 M17 4 H21 V8 M21 16 V20 H17 M7 20 H3 V16 M7 12 H17", showOsd);
-        AddAction(2, "M4 6 H20 M4 12 H20 M4 18 H20 M8 3 V9 M15 9 V15 M10 15 V21", showSettings);
-        AddAction(3, "M12 2 V11 M7 5 A8 8 0 1 0 17 5", () => _powerOff.Execute(null));
+        AddAction(1, "M3 10 V3 H10 M3 3 L12 12 M6 16 V20 H21 V7 H16", reset);
+        AddAction(2, "M3 8 V4 H7 M17 4 H21 V8 M21 16 V20 H17 M7 20 H3 V16 M7 12 H17", showOsd);
+        AddAction(3, "M4 6 H20 M4 12 H20 M4 18 H20 M8 3 V9 M15 9 V15 M10 15 V21", showSettings);
+        AddAction(4, "M12 2 V11 M7 5 A8 8 0 1 0 17 5", () => _powerOff.Execute(null));
         Actions.Children.Add(new Border { Background = Brush.Parse("#32404A"), Height = 1, Margin = new Thickness(0, 3) });
-        AddAction(4, "M12 4 H4 V20 H12 M10 12 H21 M17 8 L21 12 L17 16", exit, "exit");
+        AddAction(5, "M12 4 H4 V20 H12 M10 12 H21 M17 8 L21 12 L17 16", exit, "exit");
         _powerOff.CanExecuteChanged += OnPowerAvailabilityChanged;
         OnPowerAvailabilityChanged(null, EventArgs.Empty);
 
@@ -128,7 +129,7 @@ internal sealed partial class TrayControlPanel : Window
         if (accent is not null) button.Classes.Add(accent);
         button.Click += (_, _) =>
         {
-            if (index == 3 && !_powerOff.CanExecute(null)) return;
+            if (index == 4 && !_powerOff.CanExecute(null)) return;
             Close();
             action();
         };
@@ -143,10 +144,10 @@ internal sealed partial class TrayControlPanel : Window
         if (_isEnglish == english) return;
         _isEnglish = english;
         SetText(ServicesHeading, english ? "DEVICES AND SERVICES" : "URZĄDZENIA I USŁUGI");
-        string[] labels = ["Pokaż główne okno", "Pokaż OSD", "Ustawienia", "Wyłącz FTX-1", "Zamknij aplikację"];
+        string[] labels = ["Pokaż główne okno", "Resetuj pozycję okna", "Pokaż OSD", "Ustawienia", "Wyłącz FTX-1", "Zamknij aplikację"];
         for (var index = 0; index < labels.Length; index++)
         {
-            var label = index == 4 && !english
+            var label = index == 5 && !english
                 ? "Zakończ aplikację" : LanguageService.TranslateStatus(labels[index]);
             SetText(_actionLabels[index], label);
             if (AutomationProperties.GetName(_buttons[index]) != label)
@@ -259,7 +260,7 @@ internal sealed partial class TrayControlPanel : Window
     }
 
     private void OnPowerAvailabilityChanged(object? sender, EventArgs e) =>
-        _buttons[3].IsEnabled = _powerOff.CanExecute(null);
+        _buttons[4].IsEnabled = _powerOff.CanExecute(null);
 
     protected override void OnClosed(EventArgs e)
     {

@@ -752,6 +752,7 @@ public static class LanguageService
         ("Dane SDR", "SDR Data"),
         ("Serwer OmniRig", "OmniRig Server"),
         ("Arbitraż klientów", "Client Arbitration"),
+        ("Resetuj pozycję okna", "Reset window position"),
         ("Pokaż główne okno", "Show main window"),
         ("Pokaż OSD", "Show OSD"),
         ("Ustawienia", "Settings"),

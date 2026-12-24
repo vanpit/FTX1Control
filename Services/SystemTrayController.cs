@@ -98,7 +98,7 @@ internal sealed class SystemTrayController : IDisposable
             .GetCustomAttributes<AssemblyMetadataAttribute>()
             .First(attribute => attribute.Key == "BuildNumber").Value;
         var panel = new TrayControlPanel(RadioIconUri, version ?? string.Empty,
-            _window.RestoreFromSystemTray, _model.RequestTuningOsd, _window.ShowSettingsFromSystemTray,
+            _window.RestoreFromSystemTray, _window.ResetWindowPosition, _model.RequestTuningOsd, _window.ShowSettingsFromSystemTray,
             _model.PowerOffRadioAndWaitCommand, _window.RequestExitFromSystemTray);
         _panel = panel;
         panel.Closed += OnPanelClosed;
