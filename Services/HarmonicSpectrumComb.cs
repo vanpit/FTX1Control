@@ -3,7 +3,7 @@ using System;
 
 namespace FTX1Control.Services;
 
-// Replay only. Both variants consume a dense, sideband-oriented power slice;
+// Shared by HCE Audio (projection) and offline replay. Both variants consume a dense, sideband-oriented power slice;
 // neither requires a single accepted SpectralPeak.
 internal static class SpectrumComb
 {

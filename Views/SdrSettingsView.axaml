@@ -547,6 +547,12 @@
                             <Expander.Header><TextBlock Text="{DynamicResource SsbHceSection}" FontWeight="SemiBold" /></Expander.Header>
                             <StackPanel Spacing="6">
                                 <CheckBox x:Name="SsbHceEnabledCheckBox" Content="{DynamicResource SsbHceEnabled}" IsChecked="{Binding SsbHceEnabled, Mode=TwoWay}" />
+                                <CheckBox x:Name="SsbHceAudioCheckBox" Content="{DynamicResource SsbHceAudioEnabled}" IsChecked="{Binding SsbHceAudioEnabled, Mode=TwoWay}" />
+                                <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12" IsEnabled="{Binding SsbHceAudioEnabled}">
+                                    <TextBlock Text="{DynamicResource SsbHceAgreementHz}" TextWrapping="Wrap" />
+                                    <NumericUpDown Classes="ssb-input" Grid.Column="1" Minimum="5" Maximum="50" Increment="5" FormatString="0"
+                                                   Value="{Binding SsbHceAgreementHz, Mode=TwoWay}" />
+                                </Grid>
                                 <StackPanel Spacing="6" IsEnabled="{Binding SsbHceEnabled}">
                                     <CheckBox x:Name="SsbHceCorrectionCheckBox" Content="{DynamicResource SsbHceCorrectCarrier}" IsChecked="{Binding SsbHceCorrectCarrier, Mode=TwoWay}" />
                                     <Grid Classes="ssb-parameter-row" ColumnDefinitions="*,180" ColumnSpacing="12">

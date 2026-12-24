@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -81,6 +82,8 @@ internal sealed record SdrSpectrumSettings(
     public bool SsbLimitToIaruRegion1SsbRanges { get; init; }
     public SsbTemporalOptions SsbTemporal { get; init; } = new();
     public HarmonicAnalysisSettings SsbHarmonic { get; init; } = new();
+    public bool SsbHceAudioEnabled { get; init; }
+    public int SsbHceAgreementHz { get; init; } = 20;
 }
 
 internal sealed class SdrSpectrumSettingsStore
@@ -88,6 +91,7 @@ internal sealed class SdrSpectrumSettingsStore
     private readonly string _path;
 
     public SdrSpectrumSettingsStore(string path) => _path = path;
+    internal string HceStatsPath => Path.Combine(Path.GetDirectoryName(_path) ?? "", "hce-audio-stats.json");
 
     public static SdrSpectrumSettingsStore CreateDefault() => new(System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

@@ -341,6 +341,8 @@ public static class LanguageService
         ("SsbBasicShapeSection", "Klasyfikacja podstawowa — krawędź i kształt", "Basic classification — edge and shape"),
         ("SsbSelectionSection", "Selekcja i separacja kandydatów", "Candidate selection and separation"),
         ("SsbHceEnabled", "Włącz analizę harmoniczną", "Enable harmonic analysis"),
+        ("SsbHceAudioEnabled", "Eksperymentalna analiza HCE Audio", "Experimental HCE Audio analysis"),
+        ("SsbHceAgreementHz", "Tolerancja zgodności HCE RF i Audio (Hz)", "HCE RF and Audio agreement tolerance (Hz)"),
         ("SsbHceCorrectCarrier", "Korekcja częstotliwości nośnej", "Correct carrier frequency"),
         ("SsbHceSearchRadiusHz", "Zakres poszukiwania nośnej (±Hz)", "Carrier search radius (±Hz)"),
         ("SsbHceMinimumPitchHz", "Minimalne F0 (Hz)", "Minimum F0 (Hz)"),

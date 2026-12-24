@@ -17,6 +17,8 @@ CASES = [(0,7148000,16,36),(0,7168500,89,97),(0,7189000,90,101),(0,7090000,134,1
 def build():
     SRC.mkdir(exist_ok=True, parents=True)
     project = (T/'SsbSignalDetectorChecks.csproj').read_text()
+    # Older scratch directories may still contain the former test-only copy.
+    project = project.replace('<ItemGroup>', '<ItemGroup><Compile Remove="SpectrumComb.cs" />', 1)
     services = T.parents[1]/'Services'
     for p in [*T.glob('*.cs'), *services.glob('Harmonic*.cs')]:
         (SRC/p.name).write_bytes(p.read_bytes())

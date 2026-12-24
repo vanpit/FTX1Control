@@ -15,7 +15,7 @@ namespace FTX1Control.ViewModels
 {
     public partial class MainViewModel
     {
-        internal object? CaptureHceReceiver(int vfo)
+        private int? ConfirmedHceRx(int vfo)
         {
             var s = _radioTuningState.Snapshot;
             var hz = vfo == 0 ? s.ConfirmedMainFrequencyHz : s.ConfirmedSubFrequencyHz;
@@ -31,7 +31,34 @@ namespace FTX1Control.ViewModels
                 return null;
             for (int kind=0;kind<2;kind++)
                 if (_clarRequested[vfo,kind] != null || _clarPending[vfo,kind] != null) return null;
-            return new { vfo, active=s.ConfirmedReceiveVfo, hz, mode, clar, offset,
+            return rx;
+        }
+
+        internal Services.AudioReceiver? LiveHceReceiver(int vfo)
+        {
+            if (ConfirmedHceRx(vfo) is not int rx) return null;
+            var s = _radioTuningState.Snapshot;
+            var mode = vfo == 0 ? s.ConfirmedMainModeCode : s.ConfirmedSubModeCode;
+            var filters = GetReceiverFilterOsdState(vfo, mode);
+            if (Services.SpectrumFilterMapping.GetRfPassbandOffsets(filters, mode) is not { } band)
+                return null;
+            bool usb = mode == '2';
+            var low = Math.Max(band.LeftHz, usb ? 300 : -2900);
+            var high = Math.Min(band.RightHz, usb ? 2900 : -300);
+            if (high - low < 1000) return null;
+            return new(rx, usb ? Services.SsbMode.Usb : Services.SsbMode.Lsb, rx + low, rx + high,
+                s.TransmitRevision, s.RoutingRevision, (vfo == 0 ? MainFrequencyHz : SubFrequencyHz) ?? 0,
+                HashCode.Combine(filters, _agcModes[vfo], _clarStates[vfo,0], _clarStates[vfo,1],
+                    TransmitVfo == vfo ? NoiseBlankerLevel : null, TransmitVfo == vfo ? DigitalNoiseReductionLevel : null));
+        }
+
+        internal object? CaptureHceReceiver(int vfo)
+        {
+            if (ConfirmedHceRx(vfo) is not int rx) return null;
+            var s = _radioTuningState.Snapshot;
+            var hz = vfo == 0 ? s.ConfirmedMainFrequencyHz : s.ConfirmedSubFrequencyHz;
+            var mode = vfo == 0 ? s.ConfirmedMainModeCode : s.ConfirmedSubModeCode;
+            return new { vfo, active=s.ConfirmedReceiveVfo, hz, mode, clar=_clarStates[vfo,0], offset=_clarStates[vfo,1],
                 rx, s.TransmitRevision, s.RoutingRevision,
                 filters=GetReceiverFilterOsdState(vfo,mode), agc=_agcModes[vfo],
                 nb=TransmitVfo==vfo ? NoiseBlankerLevel : null,

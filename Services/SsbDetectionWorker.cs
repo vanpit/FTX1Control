@@ -1260,6 +1260,9 @@ internal sealed class SsbDetectionWorker : IDisposable
         }
     }
 
+    internal volatile bool MeasureHceCpu = false;
+    internal long HarmonicCpuTicks;
+
     private IReadOnlyList<SsbDetection> ApplyHarmonics(IReadOnlyList<SsbDetection> detections, in HarmonicSample sample,
         SsbDetectorOptions options, bool diagnostics, ref HarmonicCarrierEstimator? harmonic,
         out IReadOnlyList<HarmonicAnalysisResult>? reports)
@@ -1267,6 +1270,8 @@ internal sealed class SsbDetectionWorker : IDisposable
         reports = null;
         if (!sample.Settings.Enabled || (harmonic is null && detections.Count == 0))
             return detections;
+        var measure = MeasureHceCpu;
+        long startCpu = measure ? HceCpu.Read() : 0;
         try
         {
             harmonic ??= new HarmonicCarrierEstimator();
@@ -1284,6 +1289,10 @@ internal sealed class SsbDetectionWorker : IDisposable
                 if (sample.Epoch == _harmonicEpoch)
                     ClearHarmonicInputLocked();
             return detections;
+        }
+        finally
+        {
+            if (measure) Interlocked.Add(ref HarmonicCpuTicks, HceCpu.Read() - startCpu);
         }
     }
 

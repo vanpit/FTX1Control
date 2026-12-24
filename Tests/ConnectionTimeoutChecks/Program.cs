@@ -8202,7 +8202,7 @@ if (args.Contains("--sdr-passband-only"))
                 markerList.Add(Activator.CreateInstance(ssbType,
                     new object[] { frequency, Enum.Parse(modeType, "Usb"), 0.8d, 12d, 2200d, DateTime.UtcNow, DateTime.UtcNow })!);
             controlType.GetMethod("SetSsbDetections", PrivateInstance)!
-                .Invoke(control, new object[] { markerList, 0d, true });
+                .Invoke(control, new object[] { markerList, 0d, true, default(AudioMarkers) });
             var withMarkers = Capture();
             var markerX = (int)((8 + (logicalWidth - 16) * 0.3) * scale);
             var changedRows = 0;
@@ -15638,6 +15638,21 @@ if (args.Contains("--ssb-narrowband-settings-only"))
         var harmonicExpander = view.FindControl<Expander>("SsbHceExpander")!;
         var filterExpander = view.FindControl<Expander>("SsbHceFiltersExpander")!;
         var harmonic = view.FindControl<CheckBox>("SsbHceEnabledCheckBox")!;
+        var audioCheck = view.FindControl<CheckBox>("SsbHceAudioCheckBox")!;
+        Assert(audioCheck.IsChecked == false && model.SsbHceAgreementHz == 20, "Unexpected HCE Audio defaults.");
+        model.SsbHceAgreementHz = 55;
+        Assert(model.SsbHceAgreementHz == 50, "Tolerance upper limit");
+        model.SsbHceAgreementHz = 1;
+        Assert(model.SsbHceAgreementHz == 5, "Tolerance lower limit");
+        model.SsbHceAgreementHz = 33;
+        audioCheck.IsChecked = true;
+        Dispatcher.UIThread.RunJobs();
+        var savedAudio = (SdrSpectrumSettings)storeType.GetMethod("Load")!.Invoke(store, null)!;
+        Assert(savedAudio.SsbHceAudioEnabled && savedAudio.SsbHceAgreementHz == 35
+            && encoderType.GetField("_liveAudio", PrivateInstance)!.GetValue(encoder) != null, "Live audio activation or persistence");
+        audioCheck.IsChecked = false;
+        Dispatcher.UIThread.RunJobs();
+        Assert(encoderType.GetField("_liveAudio", PrivateInstance)!.GetValue(encoder) == null, "Live audio did not stop");
         var correction = view.FindControl<CheckBox>("SsbHceCorrectionCheckBox")!;
         var speechFilter = view.FindControl<CheckBox>("SsbHceFilterSpeechCheckBox")!;
         var speechThreshold = view.FindControl<Slider>("SsbHceSpeechThresholdSlider")!;
@@ -15663,7 +15678,8 @@ if (args.Contains("--ssb-narrowband-settings-only"))
         model.SdrSsbDetectionSensitivity = 65;
         view.FindControl<Button>("SsbHceDefaultsButton")!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Dispatcher.UIThread.RunJobs();
-        Assert(model.SsbHceCorrectCarrier && !model.SsbHceFilterSpeech && model.SsbHceMinimumSpeechConfidence == 60
+        Assert(!model.SsbHceAudioEnabled && model.SsbHceAgreementHz == 20
+            && model.SsbHceCorrectCarrier && !model.SsbHceFilterSpeech && model.SsbHceMinimumSpeechConfidence == 60
             && model.SdrSsbDetectionSensitivity == 65, "Resetting HCE changed unrelated settings or missed its defaults.");
         var generalExpander = view.FindControl<Expander>("SsbGeneralSettingsExpander")!;
         var startupDelayInput = view.FindControl<NumericUpDown>("SdrSsbDetectionStartupDelayInput")!;

@@ -44,13 +44,29 @@ internal sealed class RfSpectrumControl : Control
     private static readonly Pen SsbShadowPen = new(new SolidColorBrush(Color.Parse("#BFC0C0C0")), 1.2,
         dashStyle: DashStyle.Dash);
     private static readonly Pen SsbShadowMarkerPen = new(SsbShadowBrush, 1);
-    private static readonly IBrush SsbHarmonicBrush = new SolidColorBrush(Color.Parse("#C084FC"));
-    private static readonly Pen SsbHarmonicPen = new(SsbHarmonicBrush, 1.2, dashStyle: DashStyle.Dash);
-    private static readonly Pen SsbHarmonicMarkerPen = new(SsbHarmonicBrush, 1);
+    private sealed class MarkerStyle
+    {
+        internal readonly IBrush Brush;
+        internal readonly Pen Line, Tip;
+        internal MarkerStyle(string hex)
+        {
+            Brush = new SolidColorBrush(Color.Parse(hex));
+            Line = new(Brush, 1.2, dashStyle: DashStyle.Dash);
+            Tip = new(Brush, 1);
+        }
+    }
+    private static readonly MarkerStyle RfInk = new("#C084FC");
+    private static readonly MarkerStyle AudioInk = new("#38BDF8");
+    private static readonly MarkerStyle AgreedInk = new("#4ADE80");
+    private static MarkerStyle? Style(CarrierInk ink) => ink switch
+    {
+        CarrierInk.Rf => RfInk, CarrierInk.Audio => AudioInk, CarrierInk.Agreement => AgreedInk, _ => null
+    };
+    private CarrierMarker[] _markers = [];
+    private (double Delta, CarrierInk Ink, FormattedText? Text)[] _markerLabels = [];
     private static readonly IBrush SsbShadowLabelBackground = new SolidColorBrush(Color.Parse("#D9162938"));
     private static readonly Pen SsbShadowLabelBorder = new(new SolidColorBrush(Color.Parse("#BFC0C0C0")), 1);
     private IReadOnlyList<SsbDetection> _ssbDetections = [];
-    private double _ssbCarrierOffsetHz;
     private bool _ssbShadowsEnabled = true;
     private SdrWaterfallLevels? _levels;
     private WriteableBitmap? _bitmap;
@@ -92,24 +108,30 @@ internal sealed class RfSpectrumControl : Control
     }
 
     internal void SetSsbDetections(IReadOnlyList<SsbDetection> detections, double carrierOffsetHz = 0,
-        bool shadowsEnabled = true)
+        bool shadowsEnabled = true, AudioMarkers audio = default)
     {
-        if (ReferenceEquals(_ssbDetections, detections) && _ssbCarrierOffsetHz == carrierOffsetHz
-            && _ssbShadowsEnabled == shadowsEnabled)
-            return;
         var sameMarkers = _ssbShadowsEnabled == shadowsEnabled && _ssbDetections.Count == detections.Count;
-        for (var i = 0; sameMarkers && i < detections.Count; i++)
+        if (_markers.Length < detections.Count)
         {
-            var previous = _ssbDetections[i];
+            Array.Resize(ref _markers, Math.Max(8, detections.Count * 2));
+            Array.Resize(ref _markerLabels, _markers.Length);
+        }
+        long now = HarmonicCarrierEstimator.TimeTicks();
+        for (var i = 0; i < detections.Count; i++)
+        {
             var current = detections[i];
-            sameMarkers = previous.FrequencyHz == current.FrequencyHz && previous.Mode == current.Mode
-                && previous.ContextualCandidate == current.ContextualCandidate
-                && (!shadowsEnabled || (previous.CarrierSource == current.CarrierSource
-                    && SsbMarkerFrequency.BeforeRaster(previous, _ssbCarrierOffsetHz)
-                        == SsbMarkerFrequency.BeforeRaster(current, carrierOffsetHz)));
+            var standard = current.StandardCarrierBeforeRasterHz ??
+                SsbMarkerFrequency.BeforeRaster(current.EstimatedFrequencyHz, current.Mode, carrierOffsetHz);
+            var marker = shadowsEnabled ? audio.Select(current, standard, now, out _) : default;
+            if (sameMarkers)
+            {
+                var previous = _ssbDetections[i];
+                sameMarkers = previous.FrequencyHz == current.FrequencyHz && previous.Mode == current.Mode
+                    && previous.ContextualCandidate == current.ContextualCandidate && _markers[i] == marker;
+            }
+            _markers[i] = marker;
         }
         _ssbDetections = detections;
-        _ssbCarrierOffsetHz = carrierOffsetHz;
         _ssbShadowsEnabled = shadowsEnabled;
         if (sameMarkers)
             return;
@@ -288,17 +310,19 @@ internal sealed class RfSpectrumControl : Control
             using var clip = context.PushClip(new Rect(left, top, width, height));
             if (_ssbShadowsEnabled)
             {
-                foreach (var detection in _ssbDetections)
+                for (int i = 0; i < _ssbDetections.Count; i++)
                 {
+                    var detection = _ssbDetections[i];
+                    var marker = _markers[i];
                     var ratio = SsbMarkerPosition(detection.FrequencyHz, _renderedCenterHz, _renderedWidthHz);
                     if (ratio is < 0 or > 1)
                         continue;
-                    var raw = SsbMarkerFrequency.BeforeRaster(detection, _ssbCarrierOffsetHz);
-                    var harmonic = SsbMarkerFrequency.UsesHarmonic(detection);
+                    var raw = marker.Hz;
+                    var style = Style(marker.Ink);
                     var shadow = SsbMarkerFrequency.ShadowPosition(raw, detection.FrequencyHz,
-                        _renderedCenterHz - _renderedWidthHz / 2, _renderedCenterHz + _renderedWidthHz / 2, width, harmonic);
-                    if (shadow is { } shadowX)
-                        context.DrawLine(harmonic ? SsbHarmonicPen : SsbShadowPen, new Point(left + shadowX, top), new Point(left + shadowX, bottom));
+                        _renderedCenterHz - _renderedWidthHz / 2, _renderedCenterHz + _renderedWidthHz / 2, width, showCoincident: true);
+                    if (marker.HasLine(detection.FrequencyHz) && shadow is { } shadowX)
+                        context.DrawLine(style?.Line ?? SsbShadowPen, new Point(left + shadowX, top), new Point(left + shadowX, bottom));
                 }
             }
             foreach (var detection in _ssbDetections)
@@ -323,26 +347,37 @@ internal sealed class RfSpectrumControl : Control
             }
             if (_ssbShadowsEnabled)
             {
-                foreach (var detection in _ssbDetections)
+                for (int i = 0; i < _ssbDetections.Count; i++)
                 {
+                    var detection = _ssbDetections[i];
+                    var marker = _markers[i];
                     var ratio = SsbMarkerPosition(detection.FrequencyHz, _renderedCenterHz, _renderedWidthHz);
                     if (ratio is < 0 or > 1)
                         continue;
-                    var raw = SsbMarkerFrequency.BeforeRaster(detection, _ssbCarrierOffsetHz);
-                    var harmonic = SsbMarkerFrequency.UsesHarmonic(detection);
+                    var raw = marker.Hz;
+                    var style = Style(marker.Ink);
                     var shadow = SsbMarkerFrequency.ShadowPosition(raw, detection.FrequencyHz,
-                        _renderedCenterHz - _renderedWidthHz / 2, _renderedCenterHz + _renderedWidthHz / 2, width, harmonic);
-                    if (shadow is not { } shadowX || raw is not { } rawHz)
+                        _renderedCenterHz - _renderedWidthHz / 2, _renderedCenterHz + _renderedWidthHz / 2, width, showCoincident: true);
+                    if (raw is null)
                         continue;
-                    var x = left + shadowX;
-                    var markerPen = harmonic ? SsbHarmonicMarkerPen : SsbShadowMarkerPen;
-                    context.DrawLine(markerPen, new Point(x - 4, top + 8), new Point(x, top + 12));
-                    context.DrawLine(markerPen, new Point(x + 4, top + 8), new Point(x, top + 12));
-                    var difference = Math.Round(SsbMarkerFrequency.Difference(detection, rawHz), MidpointRounding.AwayFromZero);
-                    var text = new FormattedText(
-                        difference.ToString("+0;-0;0", System.Globalization.CultureInfo.InvariantCulture) + " Hz",
-                        System.Globalization.CultureInfo.InvariantCulture,
-                        FlowDirection.LeftToRight, Typeface.Default, 9, harmonic ? SsbHarmonicBrush : SsbShadowBrush);
+                    // Keep the label on a visible raster marker even if the raw carrier is just outside the viewport.
+                    var x = left + (shadow ?? width * ratio);
+                    var markerPen = style?.Tip ?? SsbShadowMarkerPen;
+                    if (shadow.HasValue && marker.HasLine(detection.FrequencyHz))
+                    {
+                        context.DrawLine(markerPen, new Point(x - 4, top + 8), new Point(x, top + 12));
+                        context.DrawLine(markerPen, new Point(x + 4, top + 8), new Point(x, top + 12));
+                    }
+                    var difference = marker.Difference(detection.FrequencyHz);
+                    ref var cached = ref _markerLabels[i];
+                    if (cached.Text == null || cached.Delta != difference || cached.Ink != marker.Ink)
+                    {
+                        var culture = System.Globalization.CultureInfo.InvariantCulture;
+                        cached = (difference, marker.Ink, new FormattedText(
+                            difference.ToString("+0;-0;0", culture) + " Hz", culture,
+                            FlowDirection.LeftToRight, Typeface.Default, 9, style?.Brush ?? SsbShadowBrush));
+                    }
+                    var text = cached.Text;
                     var labelWidth = text.Width + 6;
                     var carrierX = left + width * ratio;
                     var preferredX = detection.Mode == SsbMode.Usb
@@ -350,7 +385,7 @@ internal sealed class RfSpectrumControl : Control
                         : Math.Max(x, carrierX) + 5;
                     var labelX = Math.Clamp(preferredX, left, Math.Max(left, right - labelWidth));
                     var label = new Rect(labelX, top + 15, labelWidth, text.Height + 2);
-                    context.DrawRectangle(SsbShadowLabelBackground, harmonic ? markerPen : SsbShadowLabelBorder, label, 2, 2);
+                    context.DrawRectangle(SsbShadowLabelBackground, style?.Tip ?? SsbShadowLabelBorder, label, 2, 2);
                     context.DrawText(text, new Point(label.X + 3, label.Y + 1));
                 }
             }

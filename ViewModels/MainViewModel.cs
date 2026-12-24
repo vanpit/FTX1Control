@@ -2478,6 +2478,8 @@ public partial class MainViewModel : ViewModelBase
             _sdrSsbLevelExponent = _sdrSpectrumSettings.SsbLevelExponent;
             _sdrSsbMinimumMatchScore = _sdrSpectrumSettings.SsbMinimumMatchScore;
             _ssbHarmonic = _sdrSpectrumSettings.SsbHarmonic;
+            _ssbHceAudioEnabled = _sdrSpectrumSettings.SsbHceAudioEnabled;
+            _ssbHceAgreementHz = NormalizeAgreement(_sdrSpectrumSettings.SsbHceAgreementHz);
             _sdrSsbTemporalModeIndex = (int)_sdrSpectrumSettings.SsbTemporal.Mode;
             _sdrSsbTemporalCombinationIndex = (int)_sdrSpectrumSettings.SsbTemporal.Combination;
             _sdrSsbTemporalMatchToleranceHz = _sdrSpectrumSettings.SsbTemporal.MatchToleranceHz;
@@ -3792,6 +3794,8 @@ public partial class MainViewModel : ViewModelBase
             SsbMinimumMatchScore = SdrSsbMinimumMatchScore,
             SsbTemporal = GetSsbTemporalOptions(),
             SsbHarmonic = SsbHarmonicSettings,
+            SsbHceAudioEnabled = SsbHceAudioEnabled,
+            SsbHceAgreementHz = SsbHceAgreementHz,
             SsbDetectionSensitivity = SdrSsbDetectionSensitivity,
             SsbDetectionShadowsEnabled = SdrSsbDetectionShadowsEnabled,
             SsbAggregation = (SsbAggregationMethod)SdrSsbAggregationIndex,

@@ -9,6 +9,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Services;
 
+if (args.Length >= 1 && args[0] == "--hce-audio")
+{
+    LiveAudioChecks.Run(args.Length > 1 ? args[1] : null);
+    return 0;
+}
+
 if (args.Length == 2 && args[0] == "--hce-pcm")
 {
     HarmonicPcmReplay.Run(args[1]);
@@ -55,7 +61,10 @@ if (args.Length > 1 && args[0] == "--hce-wav")
 if (args.Length == 1 && args[0] is "--hce-only" or "--hce-benchmark" or "--hce-soak")
 {
     if (args[0] == "--hce-only")
+    {
+        LiveAudioChecks.Run(null);
         HarmonicAnalysisChecks.Run();
+    }
     else if (args[0] == "--hce-soak")
         HarmonicAnalysisChecks.Soak();
     else

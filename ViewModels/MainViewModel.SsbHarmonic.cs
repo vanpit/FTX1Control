@@ -122,7 +122,33 @@ public partial class MainViewModel
         set => UpdateSsbHarmonic(_ssbHarmonic with { MinimumSpeechConfidence = (int)Math.Round(value) });
     }
 
-    internal void ResetSsbHarmonicSettings() => UpdateSsbHarmonic(new HarmonicAnalysisSettings());
+    private bool _ssbHceAudioEnabled;
+    internal string HceStatsPath => _sdrSpectrumSettingsStore.HceStatsPath;
+    private int _ssbHceAgreementHz = 20;
+    private static int NormalizeAgreement(int hz) => (Math.Clamp(hz, 5, 50) + 2) / 5 * 5;
+
+    public bool SsbHceAudioEnabled
+    {
+        get => _ssbHceAudioEnabled;
+        set { if (SetProperty(ref _ssbHceAudioEnabled, value)) SaveSdrSpectrumSettings(); }
+    }
+
+    public int SsbHceAgreementHz
+    {
+        get => _ssbHceAgreementHz;
+        set
+        {
+            if (SetProperty(ref _ssbHceAgreementHz, NormalizeAgreement(value))) SaveSdrSpectrumSettings();
+            if (_ssbHceAgreementHz != value) OnPropertyChanged();
+        }
+    }
+
+    internal void ResetSsbHarmonicSettings()
+    {
+        SsbHceAudioEnabled = false;
+        SsbHceAgreementHz = 20;
+        UpdateSsbHarmonic(new HarmonicAnalysisSettings());
+    }
 
     private void UpdateSsbHarmonic(HarmonicAnalysisSettings updated, [CallerMemberName] string? property = null)
     {

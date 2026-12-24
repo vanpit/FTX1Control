@@ -24,6 +24,25 @@ CheckWhiteNoise();
 CheckSdrConnect();
 CheckSdrConnectAnalysisBuffer();
 CheckAudio();
+using (var capture = new AudioSpectrumService())
+{
+    var method = typeof(AudioSpectrumService).GetMethod("ProcessPcmBuffer", BindingFlags.NonPublic | BindingFlags.Instance)!;
+    int calls = 0;
+    capture.ReceiverPcm += (left, right, rate, _) =>
+    {
+        Require(rate == 48000 && left[0] == .25f && (calls == 2 ? right == null : right![0] == -.5f),
+            "MAIN/SUB routing depends on display channel or mono created a phantom SUB.");
+        calls++;
+    };
+    byte[] data = [0, 32, 0, 192];
+    foreach (var channel in new[] { 0, 1, 0 })
+    {
+        capture.SetChannel(channel);
+        method.Invoke(capture, [new NAudio.Wave.WaveInEventArgs(data, data.Length),
+            new NAudio.Wave.WaveFormat(48000, 16, calls == 2 ? 1 : 2)]);
+    }
+    Require(calls == 3, "Missing raw PCM before display FFT.");
+}
 Console.WriteLine("All FFT checks passed.");
 
 static void Require(bool condition, string message)

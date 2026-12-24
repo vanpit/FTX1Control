@@ -305,7 +305,8 @@ internal static class PanoramaSsbMarkerChecks
             worker.ConfigureHarmonics(settings with { CorrectCarrier = false });
             var standard = worker.GetSnapshot().Single();
             Assert(standard.FrequencyHz == locked.FrequencyHz, "Fixture requires an unchanged raster frequency.");
-            rf.SetSsbDetections([standard], 120);
+            // Turning tuning correction off need not invalidate an independent diagnostic RF lock.
+            rf.SetSsbDetections([standard with { HarmonicEstimate = null, HarmonicValidUntilTicks = 0 }], 120);
             var (standardPixels, _) = Capture(window, rf);
             Assert(!HasViolet(standardPixels, rowBytes, x, 20, 100),
                 "A same-raster fallback left the violet HCE line on screen.");
@@ -314,13 +315,53 @@ internal static class PanoramaSsbMarkerChecks
                 && (ToolTip.GetTip(panorama) as string)?.Contains("(HCE)") == false,
                 "Same-raster fallback did not refresh the open tooltip independently of marker geometry.");
 
-            var zero = locked with { HarmonicEstimate = locked.HarmonicEstimate!.Value with { CarrierHz = center } };
-            rf.SetSsbDetections([zero], 120);
-            var (zeroPixels, _) = Capture(window, rf);
-            var centerX = rf.Bounds.Width / 2;
-            Assert(HasViolet(zeroPixels, rowBytes, centerX - 4, 8, 15)
-                && SsbMarkerFrequency.Difference(zero, zero.SelectedCarrierBeforeRasterHz!.Value) == 0,
-                "A zero-offset HCE lost its violet marker or non-overlapping label.");
+            var now = HarmonicCarrierEstimator.TimeTicks();
+            var plain = standard with { HarmonicEstimate = null, HarmonicValidUntilTicks = 0,
+                StandardCarrierBeforeRasterHz = null, EstimatedFrequencyHz = 0 };
+            rf.SetSsbDetections([plain], shadowsEnabled: false);
+            var (baseline, _) = Capture(window, rf);
+            rf.SetSsbDetections([plain]);
+            Assert(baseline.SequenceEqual(Capture(window, rf).Pixels), "Missing carrier invented a label.");
+            foreach (int diff in new[] { 0, 72 })
+            foreach (var ink in Enum.GetValues<CarrierInk>())
+            {
+                var hz = center - diff;
+                var row = plain with { StandardCarrierBeforeRasterHz = hz };
+                if (ink is CarrierInk.Rf or CarrierInk.Agreement)
+                    row = row with { HarmonicEstimate = locked.HarmonicEstimate!.Value with { CarrierHz = hz },
+                        HarmonicValidUntilTicks = now + 5 * TimeSpan.TicksPerSecond };
+                var audio = ink is CarrierInk.Audio or CarrierInk.Agreement
+                    ? new AudioMarkers(new(row, hz, now), default, 20, 5) : default;
+                rf.SetSsbDetections([row], audio: audio);
+                var pixels = Capture(window, rf).Pixels;
+                bool ColorAt(int i)
+                {
+                    int b = pixels[i], g = pixels[i+1], r = pixels[i+2];
+                    return ink switch
+                    {
+                        CarrierInk.Rf => b > 150 && r > g + 25 && b > r + 25,
+                        CarrierInk.Audio => b > 150 && g > r + 55 && b > g + 25,
+                        CarrierInk.Agreement => g > 145 && g > b + 40 && b > r + 22,
+                        _ => r > 135 && Math.Abs(g-r) < 20 && Math.Abs(b-r) < 20
+                    };
+                }
+                bool label = false, tip = false, line = false;
+                for (int y = 7; y < 100; y++)
+                for (int col = 410; col < 520; col++)
+                {
+                    int idx = y * rowBytes + col * 4;
+                    if (pixels.AsSpan(idx, 4).SequenceEqual(baseline.AsSpan(idx, 4))) continue;
+                    if (diff == 0 && (y < 14 || y > 36))
+                        throw new Exception($"Extra zero-offset line or tip: {ink} at {col},{y}");
+                    if (!ColorAt(idx)) continue;
+                    if (y is >= 15 and < 34 && col > 453) label = true;
+                    if (y < 14) tip = true;
+                    if (y > 40) line = true;
+                }
+                Assert(label && (diff == 0 || (tip && line)), $"Marker {ink}/{diff}: label={label}, tip={tip}, line={line}");
+            }
+            rf.SetSsbDetections([locked], shadowsEnabled: false);
+            Assert(baseline.SequenceEqual(Capture(window, rf).Pixels), "Global shadow option left a visible marker.");
         }
         finally
         {

@@ -224,6 +224,7 @@ internal sealed partial class EncoderOsdService : IDisposable
         _transmitPeakTimer.Tick += OnTransmitPeakTimerTick;
         _transmitPostTimer.Tick += OnTransmitPostTimerTick;
         UpdateSpectrumGain();
+        ConfigureLiveAudio();
         UpdateAudioDevice();
         _sdrAvailabilityStartedTimestamp = Stopwatch.GetTimestamp();
         UpdateSdrConfiguration();
@@ -1023,6 +1024,17 @@ internal sealed partial class EncoderOsdService : IDisposable
         if (_disposed)
             return;
         if (e.PropertyName == nameof(MainViewModel.GamingOsdMode)) ConfigureGaming();
+        if (e.PropertyName == nameof(MainViewModel.SsbHceAudioEnabled))
+        {
+            ConfigureLiveAudio();
+            UpdateAudioDevice();
+            EnqueueRfPresentation();
+        }
+        if (e.PropertyName is nameof(MainViewModel.SsbHceAgreementHz) or nameof(MainViewModel.MainFrequencyHz)
+            or nameof(MainViewModel.SubFrequencyHz) or nameof(MainViewModel.MainModeCode)
+            or nameof(MainViewModel.SubModeCode) or nameof(MainViewModel.IsTransmitting)
+            or nameof(MainViewModel.IsConnected))
+            _liveAudio?.Refresh();
         if (_gaming) GamingPropertyChanged(e.PropertyName);
         if (e.PropertyName is nameof(MainViewModel.IsConnected)
             or nameof(MainViewModel.IsCatDisconnecting)
@@ -1501,6 +1513,11 @@ internal sealed partial class EncoderOsdService : IDisposable
                     }
                 }
             }
+            if (e.PropertyName == nameof(MainViewModel.AudioInputDeviceId) && _liveAudio != null)
+            {
+                ConfigureLiveAudio();
+                EnqueueRfPresentation();
+            }
             UpdateAudioDevice();
         }
     }
@@ -1515,7 +1532,7 @@ internal sealed partial class EncoderOsdService : IDisposable
     {
         _audio.SetChannel(_model.AudioChannel);
         _audio.SetDevice(IsOsdSpectrumRequested || IsExternalSpectrumRequested
-            || _pairedCapture?.Active == true
+            || _pairedCapture?.Active == true || _liveAudio != null
             ? _model.AudioInputDeviceId
             : null);
     }
@@ -2633,8 +2650,9 @@ internal sealed partial class EncoderOsdService : IDisposable
             var packetMin = frame.LowerEdgeHz;
             var packetMax = frame.UpperEdgeHz;
             var coverage = packetMin <= viewportMin && packetMax >= viewportMax;
-            _window.SetRfSsbDetections(coverage && !_model.IsTransmitting
-                ? GetSsbDetections() : [], _model.SdrSsbCarrierOffsetHz, _model.SdrSsbDetectionShadowsEnabled);
+            var detections = coverage && !_model.IsTransmitting ? GetSsbDetections() : [];
+            _window.SetRfSsbDetections(detections, _model.SdrSsbCarrierOffsetHz, _model.SdrSsbDetectionShadowsEnabled,
+                _liveAudio?.Markers(detections) ?? default);
             UpdateSsbDetectionsPresentation();
             UpdateSsbAcquisitionWindowContent();
             _window.UpdateSsbDiagnostics(_model.SdrSsbDiagnosticsEnabled && coverage && !_model.IsTransmitting
@@ -3395,6 +3413,7 @@ internal sealed partial class EncoderOsdService : IDisposable
         _smallWindow = null;
         _tunerAlertWindow = null;
         _pairedCapture?.Dispose();
+        _liveAudio?.Dispose();
         _audio.Dispose();
         _sdr.Dispose();
         _sdrConnect.Dispose();

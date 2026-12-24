@@ -2,6 +2,18 @@
 
 [Wnioski i audyt RF dla 10 emisji](HCE-RF-Audio-audit.pl.md)
 
+## Tryb na żywo w aplikacji
+
+W sekcji **Analiza harmoniczna (HCE)** zaznacz **Eksperymentalna analiza HCE Audio**. Domyślnie wyłączona, niezależna od przełącznika HCE RF. Tolerancja porównania: 20 Hz (5–50 co 5). Obie wartości są w `sdr-spectrum.json`. Nie trzeba restartować aplikacji, ustawiać zmiennych ani włączać zapisu nagrań. Źródłem jest skonfigurowane wejście audio radia: lewy MAIN, prawy SUB, mono tylko MAIN. Wybór kanału widma ekranowego nie przełącza analizy. Brak potwierdzenia RX SSB, CLAR lub pasma filtra wstrzymuje analizę danego odbiornika.
+
+Analiza używa C + Stationary na niezależnych buforach, 64 ms, 16 kHz, nominalnie 10 analiz/s. Po zmianie odbioru odrzuca stare okna i czeka 150 ms przed gromadzeniem nowych. Przyjęto zmierzone opóźnienie 75 ms, nie uniwersalną korekcję częstotliwości. Nie stosuje się przesunięcia −1,65 Hz z pojedynczego pomiaru. Dopasowanie wymaga jednej zgodnej detekcji w paśmie; do zielonego koloru ostatnie potwierdzenia RF i audio muszą być oddalone w czasie o najwyżej 0,5 s. HOLD nie stanowi nowego potwierdzenia.
+
+Na dolnym wodospadzie RF przy włączonych cieniach: szary = standard, fioletowy = RF, niebieski = audio, zielony = zgodność (pozycja RF). RF ma pierwszeństwo przy niezgodności. Różnica to częstotliwość po rastrze minus prezentowana estymata. Dla 0 Hz pozostaje tylko etykieta. Audio nie steruje radiem, trackerem ani decyzją RF.
+
+Liczniki sesji: `%LOCALAPPDATA%\FTX1Control\hce-audio-stats.json` co 10 s w trybie eksperymentalnym, również bez okna diagnostyki. Pokrycie liczone z próbek stanu ok. 10 razy/s (RF na detekcję, audio na kanał); epizody nie liczą powrotów HOLD → LOCKED. Porównania odrębnych par czasów potwierdzenia osobno dla MAIN/SUB, ostatnia różnica = audio minus RF. CPU w ms to skumulowany czas wątków analizy, bez renderowania i kosztu samego WASAPI. Poniżej historyczny eksperyment offline i zasady opcjonalnego zapisu par IQ/PCM.
+
+## Wyniki eksperymentu offline
+
 **Audio warto zachować jako tor badawczy, nie jako potwierdzenie poprawności nośnej.** Na znanej RF projekcja widma na PCM z IQ była dokładna w zaakceptowanych oknach, ale świeży wynik zajmował tylko 2,56% okien. Wspólna pomyłka o cały ząb wystąpiła nawet przy zgodności dwóch estymat. Dla fizycznego FTX‑1 mamy pomiar opóźnienia i kontrolę bez potwierdzonej mowy, nie wynik skuteczności na mowie.
 
 ## Źródła i odniesienie
