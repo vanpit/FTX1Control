@@ -9,6 +9,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using FTX1Control.Services;
 
+if (args.Length == 1 && args[0] == "--hce-v2")
+{
+    HarmonicAnalysisChecks.RunV2();
+    return 0;
+}
+
 if (args.Length >= 1 && args[0] == "--hce-audio")
 {
     LiveAudioChecks.Run(args.Length > 1 ? args[1] : null);

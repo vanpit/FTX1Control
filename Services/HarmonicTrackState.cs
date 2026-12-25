@@ -60,9 +60,12 @@ internal sealed class HarmonicTrackState
         Bandwidth = bandwidth;
         _anchor = carrier;
         _sign = mode == SsbMode.Usb ? 1 : -1;
+        if (_policy.V2 is { } v2)
+            V2 = new(carrier, _sign, settings, v2);
         _likelihood = new double[2 * settings.SearchRadiusHz + 1];  // ±2·radius at 2 Hz/bin
     }
 
+    internal HarmonicRfEvidence? V2 { get; }
     internal long Id { get; }
     internal SsbMode Mode { get; }
     internal DateTime FirstDetectedUtc { get; }
@@ -75,7 +78,7 @@ internal sealed class HarmonicTrackState
 
     internal bool Matches(SsbDetection detection, double carrier, int radius) =>
         Mode == detection.Mode && (FirstDetectedUtc == detection.FirstDetectedUtc
-            || (LastDetectedUtc >= detection.FirstDetectedUtc && Math.Abs(LastBase - carrier) <= 150))
+            || (V2 is null && LastDetectedUtc >= detection.FirstDetectedUtc && Math.Abs(LastBase - carrier) <= 150))
         && Math.Abs(_anchor - carrier) <= Math.Max(150, radius * 0.6)
         && Math.Abs(LastBase - carrier) <= Math.Max(150, radius * 0.55)
         && Math.Abs(Bandwidth - detection.BandwidthHz) <= 500;
@@ -361,7 +364,7 @@ internal sealed class HarmonicTrackState
 
     // Compare the stationary RF trajectory against all translated combs RF + k*F0.
     // The nearest nonzero integer to the variance minimum is the most dangerous alias.
-    private static bool IsStationary(ReadOnlySpan<double> origins, ReadOnlySpan<double> pitches)
+    internal static bool IsStationary(ReadOnlySpan<double> origins, ReadOnlySpan<double> pitches)
     {
         if (origins.Length < 4)
             return false;
@@ -411,7 +414,7 @@ internal sealed class HarmonicTrackState
         return _proposalFrames >= 2 && Seconds(_proposalSince, timestamp) >= 0.13;
     }
 
-    private static double Spread(Span<double> samples)
+    internal static double Spread(Span<double> samples)
     {
         if (samples.Length < 4)
             return 0;
@@ -420,7 +423,7 @@ internal sealed class HarmonicTrackState
             - samples[(int)Math.Round((samples.Length - 1) * 0.2)];
     }
 
-    private static double FoldedSpread(Span<double> pitches)
+    internal static double FoldedSpread(Span<double> pitches)
     {
         var median = pitches[pitches.Length / 2]; // Spread already sorted these.
         var lower = median * Math.Sqrt(0.5);
@@ -439,7 +442,7 @@ internal sealed class HarmonicTrackState
     // the tracker's search limits or an incomplete voice band mask that alias.
     // Octave jumps, and note sequences sharing a common period, can otherwise
     // look like enough pitch diversity for a wrong but stationary carrier.
-    private static double PhaseAliasStrength(ReadOnlySpan<double> pitches, int radius)
+    internal static double PhaseAliasStrength(ReadOnlySpan<double> pitches, int radius)
     {
         Span<double> votes = stackalloc double[1005];
         var limit = Math.Max(500, 2 * radius) / LatticeHz;
@@ -594,6 +597,9 @@ internal sealed class HarmonicTrackState
     }
 
     internal long ValidUntil(HarmonicAnalysisSettings settings) =>
+        V2?.ValidUntil(settings) ?? LegacyValidUntil(settings);
+
+    private long LegacyValidUntil(HarmonicAnalysisSettings settings) =>
         _lastLock == 0 || _state is not (HarmonicLockState.Locked or HarmonicLockState.Hold)
             ? 0 : _lastLock + settings.HoldSeconds * TimeSpan.TicksPerSecond;
 
@@ -601,16 +607,16 @@ internal sealed class HarmonicTrackState
     {
         var geometryUnsupported = _reason is HarmonicReason.OutsideSpectrum or HarmonicReason.InsufficientResolution;
         var stale = _lastSample == 0 || Seconds(_lastSample, time) > Math.Max(0.5, 2d / settings.AnalysesPerSecond);
-        var validUntil = ValidUntil(settings);
+        var validUntil = LegacyValidUntil(settings);
         if (!geometryUnsupported && (stale || (validUntil != 0 && time > validUntil)))
             HoldOrFallBack(time, carrier, settings, stale ? HarmonicReason.NoFreshSpectrum : _reason);
-        if (ValidUntil(settings) != 0 && _lockConfidence < settings.MinimumCarrierConfidence - 5)
+        if (LegacyValidUntil(settings) != 0 && _lockConfidence < settings.MinimumCarrierConfidence - 5)
         {
             _state = HarmonicLockState.Fallback;
             _reason = HarmonicReason.InsufficientConfidence;
             _lastLock = 0;
         }
-        if (ValidUntil(settings) != 0 && Math.Abs(carrier - _lockedHz) > settings.SearchRadiusHz)
+        if (LegacyValidUntil(settings) != 0 && Math.Abs(carrier - _lockedHz) > settings.SearchRadiusHz)
             HoldOrFallBack(time, carrier, settings, HarmonicReason.OutsideSearchRange);
         var usable = _state is HarmonicLockState.Locked or HarmonicLockState.Hold;
         var correct = settings.CorrectCarrier && usable;
@@ -619,7 +625,7 @@ internal sealed class HarmonicTrackState
         // Hysteresis time is measured only using observed data, not repeated publications.
         var filter = Filter(_lastSample, settings, speech);
         var fit = _lastAnalysis.Best;
-        return new(Id, Mode, carrier, usable ? _lockedHz : stale ? null : _estimated, output, null, correct,
+        var result = new HarmonicAnalysisResult(Id, Mode, carrier, usable ? _lockedHz : stale ? null : _estimated, output, null, correct,
             _confidence, speech, settings.FilterSpeech, usable ? _lockedUncertainty : _uncertainty, _state, filter, _reason,
             _lastAnalysis.Spectrum.BinHz, _lastAnalysis.Spectrum.SampleRateHz,
             _lastAnalysis.Spectrum.InputSampleRateHz, _lastAnalysis.Spectrum.Source,
@@ -628,6 +634,7 @@ internal sealed class HarmonicTrackState
             fit.Count > 0 ? fit.Energy : null, fit.Count > 0 ? fit.PitchHz : null,
             _pitchSpread, _support, _duration, _runnerUp, _lastAnalysis.SecondPitch, _lastAnalysis.ThirdPitch,
             _lastAnalysis.Milliseconds, BudgetSkippedFrames, _dominance, _consensus,
-            _independentPitchSpread, _phaseAlias);
+            _independentPitchSpread, _phaseAlias) { AnalysisTicks = _lastSample };
+        return V2 is null ? result : V2.Publish(result, time, settings, stale);
     }
 }

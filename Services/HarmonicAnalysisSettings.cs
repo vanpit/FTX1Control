@@ -62,6 +62,12 @@ internal sealed record HarmonicAnalysisSettings
     };
 }
 
+// Offline ablations never enter persisted receiver settings.
+internal sealed record HarmonicV2Policy(int MemorySeconds = 12, bool Projection = true,
+    bool FixedBand = true, bool FullBand = false, bool Partial = true, bool Weighted = true,
+    bool Prior = false, bool DivideAliases = false, bool CheckAliases = true, bool Maintenance = true,
+    int PaddingHz = 0, bool ToneGuard = true);
+
 // Separate from user preferences so replay variants cannot change saved settings.
 internal sealed record HarmonicEvidencePolicy(
     double MinimumLevelDb = 15,
@@ -74,29 +80,33 @@ internal sealed record HarmonicEvidencePolicy(
     bool QualityWeightedVotes = false,
     bool TrimIsolatedWeakOutlier = false,
     bool StationaryRf = false,
-    Action<long, long, double, HarmonicGrid, double?, double?>? TraceRf = null)
+    Action<long, long, double, HarmonicGrid, double?, double?>? TraceRf = null,
+    HarmonicV2Policy? V2 = null)
 {
     internal static HarmonicEvidencePolicy Baseline { get; } = new();
+    internal static HarmonicEvidencePolicy Version2 { get; } = new(V2: new());
     internal static HarmonicEvidencePolicy ShortWindow { get; } = new(
         ZoomSampleRateHz: 21_333, AdaptiveZoom: true);
 
     internal static HarmonicEvidencePolicy Stationary { get; } = new(
         StationaryRf: true, MinimumDominance: .20, MinimumConsensus: .55);
 
-    // Air tests found longer useful coverage but not consistently more fresh locks.
-    // Keep the validated baseline unless the operator opts in for a live comparison.
+    // Explicit V1 overrides all other switches. Keep V2 for existing launch scripts.
     internal static HarmonicEvidencePolicy Default { get; } =
+        Environment.GetEnvironmentVariable("FTX1_HCE_V1") == "1" ? Baseline :
+        Environment.GetEnvironmentVariable("FTX1_HCE_V2") == "1" ? Version2 :
         Environment.GetEnvironmentVariable("FTX1_HCE_RF_TRACK") == "1" ? Stationary :
-        Environment.GetEnvironmentVariable("FTX1_HCE_SHORT_WINDOW") == "1" ? ShortWindow : Baseline;
+        Environment.GetEnvironmentVariable("FTX1_HCE_SHORT_WINDOW") == "1" ? ShortWindow : Version2;
 }
 
-internal enum HarmonicLockState { Acquiring, Locked, Hold, Fallback }
+internal enum HarmonicLockState { Acquiring, Locked, Hold, Fallback, Candidate }
 internal enum SpeechFilterState { Unknown, Accepted, Rejected }
 internal enum HarmonicReason
 {
     GatheringData, NoFreshSpectrum, InsufficientResolution, OutsideSpectrum,
     InsufficientHarmonics, InsufficientPitchVariation, AmbiguousCarrier,
-    InsufficientConfidence, HoldingLastCarrier, HoldExpired, None, SpectrumUnavailable, InsufficientSignalLevel, OutsideSearchRange
+    InsufficientConfidence, HoldingLastCarrier, HoldExpired, None, SpectrumUnavailable, InsufficientSignalLevel, OutsideSearchRange,
+    WeakSupport, MovingAlias, RivalTooClose, NoCurrentSupport, Confirming, ConflictingCarrier, CentralTone
 }
 
 internal enum HarmonicSpectrumSource { None, NativeUdpFft, SdrConnectApiSpectrum, SdrConnectIqFft, LocalIqFft }
@@ -116,6 +126,13 @@ internal readonly record struct HarmonicAnalysisResult(
     double? SecondCarrierHz, double? SecondPitchHz, double? ThirdPitchHz, double AnalysisMilliseconds,
     long BudgetSkippedFrames, double Dominance, double Consensus, double FoldedPitchSpreadHz, double PhaseAlias)
 {
+    internal double? CandidateHz { get; init; }
+    internal double Evidence { get; init; }
+    internal int AcceptedFrames { get; init; }
+    internal int RejectedFrames { get; init; }
+    internal double? ConfirmationAge { get; init; }
+    internal long AnalysisTicks { get; init; }
+
     internal string Format() => FormattableString.Invariant(
         $"HCE #{TrackId} {Mode} · {State.ToString().ToUpperInvariant()} · {Reason}\n") +
         FormattableString.Invariant(
@@ -130,7 +147,9 @@ internal readonly record struct HarmonicAnalysisResult(
         $"Fit RMS {Measure(FitRmsHz, "F1")} / weighted {Measure(WeightedFitRmsHz, "F1")} Hz; coverage {Measure(Coverage, "P0")}; harmonic energy {Measure(HarmonicEnergy, "P0")}; {ValidFrames} independent fits / {ObservedSeconds:F2} s\n") +
         FormattableString.Invariant(
         $"{Source}: FFT {SampleRateHz:F0} S/s (input {InputSampleRateHz:F0} S/s), {BinSpacingHz:F2} Hz/bin; ")
-        + FormattableString.Invariant($"analysis {AnalysisMilliseconds:F3} ms; {BudgetSkippedFrames} skipped by budget");
+        + FormattableString.Invariant($"analysis {AnalysisMilliseconds:F3} ms; {BudgetSkippedFrames} skipped by budget")
+        + (AcceptedFrames + RejectedFrames == 0 ? "" : FormattableString.Invariant(
+            $"\nV2: candidate {Measure(CandidateHz, "F2")} Hz; evidence {Evidence:F2}; fits {AcceptedFrames}/{AcceptedFrames + RejectedFrames}; last confirmation {Measure(ConfirmationAge, "F2")} s ago"));
 
     private static string Measure(double? value, string format) =>
         value?.ToString(format, CultureInfo.InvariantCulture) ?? "—";

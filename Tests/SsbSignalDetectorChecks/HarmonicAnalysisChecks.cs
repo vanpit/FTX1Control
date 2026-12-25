@@ -7,7 +7,7 @@ using System.Linq;
 using System.Threading;
 using FTX1Control.Services;
 
-internal static class HarmonicAnalysisChecks
+internal static partial class HarmonicAnalysisChecks
 {
     private const double Rf = 14_200_000;
     private const double Carrier = Rf + 36.35;
@@ -16,10 +16,19 @@ internal static class HarmonicAnalysisChecks
     private static readonly SsbDetectorOptions Options = new(CarrierOffsetHz: 50, FrequencyRasterHz: 100);
     private static readonly HarmonicAnalysisSettings Defaults = new();
 
-    private enum Signal { Voice, StaticComb, OctaveComb, Tone, Ft8Like, Ft4Like, RttyLike, Noise, Impulse, Overlap, Adjacent }
+    private enum Signal { Voice, StaticComb, OctaveComb, Tone, Ft8Like, Ft4Like, RttyLike, Noise, Impulse, Overlap, Adjacent,
+        Cw, MultiTone, Radar, Chords, TwoVoices, Clipped }
 
     internal static void Run()
     {
+        var policy = HarmonicEvidencePolicy.Default;
+        if (Environment.GetEnvironmentVariable("FTX1_HCE_V1") == "1")
+            Require(policy == HarmonicEvidencePolicy.Baseline, "V1 must override the other HCE flags.");
+        else if (Environment.GetEnvironmentVariable("FTX1_HCE_V2") == "1" ||
+                 (Environment.GetEnvironmentVariable("FTX1_HCE_RF_TRACK") != "1" &&
+                  Environment.GetEnvironmentVariable("FTX1_HCE_SHORT_WINDOW") != "1"))
+            Require(policy == HarmonicEvidencePolicy.Version2, "Expected HCE V2 at startup.");
+        Console.WriteLine($"PASS HCE startup: {(policy.V2 != null ? "V2" : policy == HarmonicEvidencePolicy.Baseline ? "V1" : "legacy experiment")}");
         CheckExtractionControls();
         CheckTonesAndMetadata();
         CheckZoom();
@@ -134,6 +143,10 @@ internal static class HarmonicAnalysisChecks
             Require(result.Filter == SpeechFilterState.Rejected, signal + ": no sustained negative speech classification");
     }
 
+    private static bool IsAcquiring(HarmonicLockState? state) =>
+        state == HarmonicLockState.Acquiring ||
+        (HarmonicEvidencePolicy.Default.V2 != null && state == HarmonicLockState.Candidate);
+
     private static void CheckOutputAndRecovery()
     {
         var settings = Defaults with { FilterSpeech = true, HoldSeconds = 1 };
@@ -151,7 +164,7 @@ internal static class HarmonicAnalysisChecks
                 Size, time, settings);
             result = track.GetResult(time, Base(original), settings);
             if (i < 9)
-                Require(result.State == HarmonicLockState.Acquiring && result.OutputCarrierHz == Base(original),
+                Require(IsAcquiring(result.State) && !result.UsesHarmonicCarrier && result.OutputCarrierHz == Base(original),
                     "Acquiring did not preserve the detector's original result.");
             if (i == 35)
             {
@@ -468,7 +481,8 @@ internal static class HarmonicAnalysisChecks
         source++;
         Pump(.7, true);
         var replacement = worker.GetProfile()?.HarmonicResults?.Single();
-        Require(replacement is null || replacement is { State: HarmonicLockState.Acquiring, SpeechConfidence: null },
+        Require(replacement is null || (IsAcquiring(replacement.Value.State)
+            && !replacement.Value.UsesHarmonicCarrier && replacement.Value.SpeechConfidence is null),
             "HCE carried prior evidence into a replacement stream.");
         worker.ConfigureHarmonics(settings with { Enabled = false });
         var before = Volatile.Read(ref readerCalls);
@@ -524,8 +538,9 @@ internal static class HarmonicAnalysisChecks
             return null;
         }
 
-        Require(PumpUntil(d => d.HarmonicEstimate?.State == HarmonicLockState.Acquiring, 2) is not null,
-            $"{mode}: missing ACQUIRING metadata with diagnostics off.");
+        Require(PumpUntil(d => IsAcquiring(d.HarmonicEstimate?.State)
+            && d.CarrierSource == SsbCarrierSource.Standard, 2) is not null,
+            $"{mode}: missing pre-lock metadata with diagnostics off.");
         var locked = PumpUntil(d => d.HarmonicEstimate?.State == HarmonicLockState.Locked, 5);
         Require(locked is not null, $"{mode}: did not publish LOCKED with diagnostics off.");
         var hce = locked!.SelectedCarrierBeforeRasterHz!.Value;
@@ -727,7 +742,7 @@ internal static class HarmonicAnalysisChecks
         var legacy = Detection(SsbMode.Usb);
         var detections = Enumerable.Range(0, count)
             .Select(i => legacy with { FirstDetectedUtc = legacy.FirstDetectedUtc.AddTicks(i) }).ToArray();
-        var hce = new HarmonicCarrierEstimator(adaptive ? HarmonicEvidencePolicy.ShortWindow : HarmonicEvidencePolicy.Baseline);
+        var hce = new HarmonicCarrierEstimator(adaptive ? HarmonicEvidencePolicy.ShortWindow : HarmonicEvidencePolicy.Default);
         var settings = Defaults with { CorrectCarrier = false };
         var timestamps = new double[pace];
         var input = new FtxSpectrumFrame(1, 1, 0, 3, 0, (ulong)Rf, rate, bins, new byte[bins], true)
@@ -1126,7 +1141,7 @@ internal static class HarmonicAnalysisChecks
     }
 
     private static double[] MakeSpectrum(Signal signal, SsbMode mode, double pitch, double seconds,
-        double noise, int fading, int size, int seed, double slope = 0, double rfShift = 0)
+        double noise, int fading, int size, int seed, double slope = 0, double rfShift = 0, bool hann = true)
     {
         var fft = new float[2 * size];
         var random = new Random(77173 + seed);
@@ -1139,7 +1154,8 @@ internal static class HarmonicAnalysisChecks
             fft[i * 2] = (float)(magnitude * cos);
             fft[i * 2 + 1] = (float)(magnitude * sin);
         }
-        if (signal is Signal.Voice or Signal.StaticComb or Signal.OctaveComb or Signal.Overlap or Signal.Adjacent)
+        if (signal is Signal.Voice or Signal.StaticComb or Signal.OctaveComb or Signal.Overlap or Signal.Adjacent
+            or Signal.TwoVoices or Signal.Clipped)
         {
             var comb = signal is Signal.StaticComb or Signal.OctaveComb;
             AddVoice(Carrier - Rf + rfShift, pitch, slope, 1, comb);
@@ -1147,7 +1163,20 @@ internal static class HarmonicAnalysisChecks
                 AddVoice(Carrier - Rf + sign * 3110, 166 + 28 * Math.Sin(seconds), -8, 1.3, false);
             else if (signal == Signal.Overlap)
                 AddVoice(Carrier - Rf + sign * 140, 180, 0, 0.95, true);
+            else if (signal == Signal.TwoVoices)
+                AddVoice(Carrier - Rf + sign * 175, 198 + 29 * Math.Cos(seconds * 3), -12, 1, false);
         }
+        if (signal == Signal.Cw && seed % 7 < 4) AddTone(sign * 803, .3, 0);
+        if (signal == Signal.MultiTone)
+            foreach (var hz in new[] { 402, 612, 711, 1000, 1172, 1419, 1853, 1932, 2122, 2579 })
+                AddTone(sign * hz, .1, 0);
+        if (signal == Signal.Radar && seed % 5 < 3) AddTone(sign * 1550, .35, sign * 30000);
+        if (signal == Signal.Chords)
+            foreach (var ratio in new[] { 1, 1.25, 1.5 })
+                for (var n = 1; n <= 6; n++)
+                    AddTone(sign * 220 * ratio * n * (1 + seed / 5 % 4 * .08), .18 / n, 0);
+        if (signal == Signal.Clipped)
+            for (var k = 0; k < fft.Length; k++) fft[k] = Math.Clamp(fft[k], -.16f, .16f);
         if (signal == Signal.Tone || fading == 3)
             AddTone(Carrier - Rf + sign * 1122.1, 0.1, 0);
         if (signal is Signal.Ft8Like or Signal.Ft4Like or Signal.RttyLike)
@@ -1170,7 +1199,7 @@ internal static class HarmonicAnalysisChecks
                 fft[2 * i] += 1;
         for (var i = 0; i < size; i++)
         {
-            var window = (float)(0.5 - 0.5 * Math.Cos(2 * Math.PI * i / (size - 1)));
+            var window = hann ? (float)(0.5 - 0.5 * Math.Cos(2 * Math.PI * i / (size - 1))) : 1f;
             fft[2 * i] *= window;
             fft[2 * i + 1] *= window;
         }

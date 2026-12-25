@@ -63,6 +63,28 @@ internal static class HarmonicIqReplay
         }.Where(v => followSeconds == 0 || v.Name is "baseline" or "short-window")
             .Select(v => new Measurement(v, truth, limitWork: followSeconds != 0)).ToArray();
 
+        if (Environment.GetEnvironmentVariable("HCE_V2_AB") is { } variants)
+        {
+            var v = new HarmonicV2Policy();
+            var policies = new Dictionary<string, HarmonicEvidencePolicy>
+            {
+                ["P"] = HarmonicEvidencePolicy.Baseline, ["V2"] = HarmonicEvidencePolicy.Version2,
+                ["stationary"] = HarmonicEvidencePolicy.Stationary,
+                ["moving"] = new(V2: v with { FixedBand = false }), ["full"] = new(V2: v with { FullBand = true }),
+                ["peaks"] = new(V2: v with { Projection = false }), ["strict"] = new(V2: v with { Partial = false }),
+                ["pad150"] = new(V2: v with { PaddingHz = 150 }), ["pad300"] = new(V2: v with { PaddingHz = 300 }),
+                ["unguarded"] = new(V2: v with { ToneGuard = false }),
+                ["equal"] = new(V2: v with { Weighted = false }), ["prior"] = new(V2: v with { Prior = true }),
+                ["divide"] = new(V2: v with { DivideAliases = true }), ["noalias"] = new(V2: v with { CheckAliases = false }),
+                ["nohold"] = new(V2: v with { Maintenance = false }),
+                ["3s"] = new(V2: v with { MemorySeconds = 3 }), ["6s"] = new(V2: v with { MemorySeconds = 6 }),
+                ["18s"] = new(V2: v with { MemorySeconds = 18 }), ["low"] = new(V2: v)
+            };
+            experiments = variants.Split(',').Select(name => new Measurement(new Variant(name,
+                name == "low" ? Baseline with { SpeechLowHz = 150 } : Baseline, policies[name]), truth,
+                Environment.GetEnvironmentVariable("HCE_V2_BUDGET") == "1")).ToArray();
+        }
+
         var fft = new SdrConnectIqSpectrum(framesPerSecond: Pace);
         fft.SetReference(Enumerable.Repeat((byte)92, 512).ToArray());
         var detector = new SsbSignalDetector();
@@ -174,6 +196,7 @@ internal static class HarmonicIqReplay
         private int _episodes;
         private int _analyses, _grids, _available, _winnerNear;
         private readonly bool _trace = Environment.GetEnvironmentVariable("HCE_TRACE") == "1";
+        private readonly bool _rows = Environment.GetEnvironmentVariable("HCE_V2_AB") != null;
 
         private void Trace(long id, long ticks, double carrier, HarmonicGrid grid, double? winner, double? rival)
         {
@@ -223,8 +246,8 @@ internal static class HarmonicIqReplay
             SsbDetectorOptions options, HarmonicSpectrumReader reader)
         {
             _mode = detections.Count == 0 ? default : detections[0].Mode;
-            _engine ??= new((variant.Policy ?? HarmonicEvidencePolicy.Baseline) with { TraceRf = Trace }, limitWork);
-            if (variant.Name.Length == 1) _engine.ExtractionMode = variant.Name[0];
+            _engine ??= new(_rows ? variant.Policy : (variant.Policy ?? HarmonicEvidencePolicy.Baseline) with { TraceRf = Trace }, limitWork);
+            if (!_rows && variant.Name.Length == 1) _engine.ExtractionMode = variant.Name[0];
             _engine.Process(detections, frame, now, true, reader, now, 0, options,
                 variant.Settings ?? Baseline, diagnostics: true, out var reports);
             if (reports is null)
@@ -232,6 +255,13 @@ internal static class HarmonicIqReplay
             for (var i = 0; i < reports.Count; i++)
             {
                 var report = reports[i];
+                if (_rows)
+                {
+                    var r = report;
+                    Console.WriteLine(FormattableString.Invariant(
+                        $"row,{variant.Name},{now/1e7-10:F3},{r.TrackId},{r.OriginalCarrierHz:F5},{r.OutputCarrierHz:F5},{r.State},{r.Reason},{r.CandidateHz ?? r.EstimatedCarrierHz:F3},{r.SecondCarrierHz:F3},{r.PitchHz:F3},{r.Harmonics},{r.ValidFrames},{r.Evidence:F4},{r.Dominance:F4},{r.Consensus:F4},{r.PitchSpreadHz:F2},{r.CarrierUncertaintyHz:F2},{r.ConfirmationAge:F3},{r.AnalysisTicks/1e7-10:F5},{r.AnalysisMilliseconds:F5},{r.BudgetSkippedFrames},{r.AcceptedFrames},{r.RejectedFrames},{r.FoldedPitchSpreadHz:F2},{r.PhaseAlias:F3}"));
+                    continue;
+                }
                 _engine.WriteExtraction(report);
                 _total++;
                 _firstSeen.TryAdd(report.TrackId, now);
@@ -302,6 +332,7 @@ internal static class HarmonicIqReplay
 
         internal void Print()
         {
+            if (_rows) return;
             _latency.Sort();
             _errors.Sort();
             if (Environment.GetEnvironmentVariable("HCE_RF_AB") == "1")

@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 
 
 namespace FTX1Control.Services;
@@ -8,14 +9,17 @@ namespace FTX1Control.Services;
 internal static class SpectrumComb
 {
     internal static int Fit(ReadOnlySpan<double> power, HarmonicSpectrum spectrum, double carrier,
-        int sign, SsbDetection detection, HarmonicAnalysisSettings settings, Span<HarmonicGrid> result, bool acf)
+        int sign, SsbDetection detection, HarmonicAnalysisSettings settings, Span<HarmonicGrid> result, bool acf,
+        bool configuredBand = false)
     {
         if (power.IsEmpty) return 0;
         var bin = spectrum.BinHz;
         var start = Math.Min(detection.BandStartFrequencyHz, detection.BandEndFrequencyHz) - 90;
         var end = Math.Max(detection.BandStartFrequencyHz, detection.BandEndFrequencyHz) + 90;
-        var low = Math.Max(-200, sign * ((sign > 0 ? start : end) - carrier));
-        var high = Math.Min(3400, sign * ((sign > 0 ? end : start) - carrier));
+        var low = Math.Max(configuredBand ? settings.SpeechLowHz - settings.SearchRadiusHz : -200,
+            sign * ((sign > 0 ? start : end) - carrier));
+        var high = Math.Min(configuredBand ? settings.SpeechHighHz + settings.SearchRadiusHz : 3400,
+            sign * ((sign > 0 ? end : start) - carrier));
         var first = (int)Math.Round((carrier + sign * low - spectrum.FirstHz) / bin);
         var length = (int)((high - low) / bin);
         if (length is < 40 or > 512 || (uint)first >= power.Length ||
@@ -44,7 +48,8 @@ internal static class SpectrumComb
             var to = Math.Min(length, i + radius + 1);
             double local = 0;
             for (var j = from; j < to; j++) local += db[j];
-            var excess = db[i] - Math.Max(floor + 4, local / (to - from) + 1);
+            var excess = db[i] - Math.Max(floor + (configuredBand ? settings.MinimumPeakSnrDb - 2 : 4),
+                local / (to - from) + 1);
             var w = Math.Clamp(excess / 16, 0, 1);
             weights[i] = w * w;
             total += weights[i];
@@ -70,7 +75,10 @@ internal static class SpectrumComb
         {
             // Magnitude of the first Fourier coefficient of the folded spectrum:
             // a cosine comb with unknown phase. Every bin contributes once.
-            for (var p = (int)Math.Ceiling(min); p <= max; p += 2)
+            var p = (int)Math.Ceiling(min);
+            if (configuredBand && Vector.IsHardwareAccelerated)
+                p = RankParallel(weights, bin, p, max, scores);
+            for (; p <= max; p += 2)
                 scores[p] = MagnitudeSquared(weights, bin, p);
         }
         var count = 0;
@@ -86,7 +94,7 @@ internal static class SpectrumComb
             var strength = Project(weights, bin, pitch, out var phase);
             if (strength < .18 * total) continue;
             var offset = low + phase;
-            var grid = Refine(weights, power, first, sign, low, bin, offset, pitch, sum, settings);
+            var grid = Refine(weights, power, first, sign, low, bin, offset, pitch, sum, settings, configuredBand);
             if (grid.Quality == 0) continue;
             var pos = 0;
             while (pos < count && result[pos].Quality >= grid.Quality) pos++;
@@ -112,6 +120,28 @@ internal static class SpectrumComb
         return i+1 >= x.Length ? 0 : x[i]+(index-i)*(x[i+1]-x[i]);
     }
 
+    // Independent Goertzel recurrences, one pitch per lane. Preserve the
+    // scalar expression order and process the remainder in the caller.
+    private static int RankParallel(ReadOnlySpan<double> x, double bin, int p, int max, Span<double> scores)
+    {
+        var lanes = Vector<double>.Count;
+        Span<double> coefficients = stackalloc double[lanes];
+        for (; p + 2 * (lanes - 1) <= max; p += 2 * lanes)
+        {
+            for (var i = 0; i < lanes; i++)
+                coefficients[i] = 2 * Math.Cos(2 * Math.PI * bin / (p + 2 * i));
+            var c = new Vector<double>(coefficients);
+            var previous = Vector<double>.Zero;
+            var older = Vector<double>.Zero;
+            foreach (var value in x)
+                (previous, older) = (new Vector<double>(value) + c * previous - older, previous);
+            var power = previous * previous + older * older - c * previous * older;
+            for (var i = 0; i < lanes; i++)
+                scores[p + 2 * i] = power[i];
+        }
+        return p;
+    }
+
     // Goertzel recurrence for ranking; compute actual phase only for the finalists.
     private static double MagnitudeSquared(ReadOnlySpan<double> x, double bin, double pitch)
     {
@@ -134,13 +164,13 @@ internal static class SpectrumComb
 
     private static HarmonicGrid Refine(ReadOnlySpan<double> weights, ReadOnlySpan<double> power,
         int first, int sign, double low, double bin, double offset, double pitch, double sum,
-        HarmonicAnalysisSettings settings)
+        HarmonicAnalysisSettings settings, bool configuredBand)
     {
         for (var iter = 0; iter < 3; iter++)
         {
             double w = 0, wx = 0, wy = 0, xx = 0, xy = 0, yy = 0, energy = 0;
             int n = 0, lo = 0, hi = 0, odd = 0;
-            var radius = Math.Min(pitch*.26, bin*1.55);
+            var radius = Math.Min(pitch*.26, bin*1.55 * (configuredBand ? Math.Min(1.5, settings.FitToleranceHz / 15d) : 1));
             var lastOrder = (int)Math.Floor((low+(weights.Length-1)*bin-offset)/pitch);
             for (var k = (int)Math.Ceiling((low-offset)/pitch); k <= lastOrder; k++)
             {

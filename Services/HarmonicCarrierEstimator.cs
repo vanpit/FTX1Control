@@ -262,7 +262,8 @@ internal sealed partial class HarmonicCarrierEstimator(HarmonicEvidencePolicy? e
             if (decimation > 0 && !unsupported)
             {
                 var sign = detection.Mode == SsbMode.Usb ? 1 : -1;
-                var center = detection.StandardCarrier(options.CarrierOffsetHz) + sign * (settings.SpeechLowHz + settings.SpeechHighHz) / 2;
+                var center = (track.V2?.Anchor ?? detection.StandardCarrier(options.CarrierOffsetHz))
+                    + sign * (settings.SpeechLowHz + settings.SpeechHighHz) / 2;
                 var offset = center - frame.CenterFrequencyHz;
                 var guard = (settings.SpeechHighHz - settings.SpeechLowHz) / 2d + settings.SearchRadiusHz + 150;
                 unsupported = Math.Abs(offset) + guard >= frame.SampleRateHz / 2d || guard > rate * 0.36;
@@ -315,6 +316,9 @@ internal sealed partial class HarmonicCarrierEstimator(HarmonicEvidencePolicy? e
         track.LastAttemptTicks = spectrum.Timestamp;
         track.Observe(spectrum, carrier, grids[..fits], features, peakCount,
             Stopwatch.GetElapsedTime(started).TotalMilliseconds, fits == 0 ? reason : HarmonicReason.GatheringData, settings);
+        // Keep the original features, support and speech filter independent of V2 decisions.
+        track.V2?.Analyze(spectrum, power, native, detection, carrier, _peaks, _fitter, started,
+            unsupported ? unsupportedReason : null, settings);
     }
 
     private void ResetEvidence()

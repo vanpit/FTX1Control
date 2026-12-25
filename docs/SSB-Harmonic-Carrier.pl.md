@@ -1,5 +1,7 @@
 # HCE — harmoniczna estymacja nośnej SSB
 
+> Domyślnym estymatorem RF jest [HCE V2](HCE-V2.pl.md). Wersję opisaną poniżej jako bazową (V1, P) wybiera `FTX1_HCE_V1=1` przed startem aplikacji.
+
 ## Miejsce w aplikacji
 
 HCE analizuje tylko emisje zaakceptowane przez istniejący detektor. Działa po fuzji Edge & Shape / Temporal-Frequency, doborze estymacji, stabilizacji i obliczeniu dotychczasowej pewności detekcji. Nie zmienia detektorów ani filtrów wejściowych. Skorygowane odczyty i decyzje filtra mowy są używane wyłącznie w publikacji wyników, nie wracają do trackera. Zapis badawczy nadal rejestruje klasyfikację bazową; zrzut diagnostyki zawiera również wyniki HCE.
@@ -211,12 +213,12 @@ Krótsze lokalne okno jest **optymalizacją wejścia**, nie zmianą progów. Prz
 | Antena, niezależny drugi zapis | 0 → 121 / 7310 (0% → 1,7%) | 0 → 3 | — | — |
 | Trzeci odbiór, test równoległy w czasie rzeczywistym | 0 → 0 / 5701 | 0 → 0 | — | — |
 
-Na klipach referencyjnych i we wszystkich próbach zakłóceniowych wybrany HCE nie przekroczył 25 Hz błędu. Dotychczasowe negatywne testy stałych i oktawowych grzebieni, tonów, szumu, sygnałów cyfrowych i nakładających się grzebieni nadal działają jako zabezpieczenie. Na antenie wzrost pokrycia wynikał w dużej części z `HOLD`, a nie z powtarzalnego wzrostu świeżej blokady. Dlatego wariant jest **opcjonalny**: przed uruchomieniem nowego buildu ustaw `FTX1_HCE_SHORT_WINDOW=1`. Domyślnie pozostaje ścieżka dotychczasowa. Żaden wariant nie zmienia panoramy HAM ani renderera znaczników.
+Na klipach referencyjnych i we wszystkich próbach zakłóceniowych wybrany HCE nie przekroczył 25 Hz błędu. Dotychczasowe negatywne testy stałych i oktawowych grzebieni, tonów, szumu, sygnałów cyfrowych i nakładających się grzebieni nadal działają jako zabezpieczenie. Na antenie wzrost pokrycia wynikał w dużej części z `HOLD`, a nie z powtarzalnego wzrostu świeżej blokady. Dlatego wariant jest **opcjonalny**: przed uruchomieniem nowego buildu ustaw `FTX1_HCE_SHORT_WINDOW=1`. Żaden wariant nie zmienia panoramy HAM ani renderera znaczników.
 
 Koszt p95 analizy jednej detekcji na dwóch zapisach antenowych wzrósł z 0,073/0,067 ms do 0,144/0,112 ms. Test procesora dla ośmiu detekcji przy 500 kS/s dał p95 ok. 1,07 ms na cykl (limit 6 ms), bez pominięć. Przy dziewięciu detekcjach opcjonalny zoom się wyłącza (p95 ok. 0,38 ms). W równoległym pomiarze antenowym zanotowano 3 pominięte analizy bazowe i 0 w wariancie krótkim.
 ## Eksperyment RF: stała nośna a ruchome aliasy (24.12.2026)
 
-Wariant A to dotychczasowe FFT i głosowanie. B: ustaw tylko `FTX1_HCE_RF_TRACK=1` przed startem procesu. B ma pierwszeństwo przed osobnym eksperymentem krótkiego FFT. Domyślnie pozostaje A. Wariant łączony jest dostępny w replay jako `short-rf`.
+Wariant A to dotychczasowe FFT i głosowanie. B: ustaw tylko `FTX1_HCE_RF_TRACK=1` przed startem procesu. B ma pierwszeństwo przed osobnym eksperymentem krótkiego FFT. Wariant A można wymusić przez `FTX1_HCE_V1=1`. Wariant łączony jest dostępny w replay jako `short-rf`.
 
 Już A śledzi wiele możliwych częstotliwości. Jednak po 3 s głos ma wagę exp(-1,6) ≈ 0,20 i jest dodatkowo dzielony przez liczbę aliasów. B utrzymuje równą pamięć czasową w tym samym oknie i normalizuje jakość między grzebieniami, nie między ich kopiami. Każda kopia głosuje na siatce co 2 Hz z szerokością parametru 5 Hz. Przesunięcie środka wyszukiwania nie przemieszcza historii RF. Dopuszczamy odchylenie 11 Hz, ale wymagamy co najmniej sześciu najlepszych dopasowań o jakości ≥0,52 w granicach 6 Hz. Dla par (RF,F0) sprawdzamy wariancję RF ≤49 Hz² oraz czy przesunięcia o k·F0 mają istotnie większą wariancję. Dodatkowe veto odrzuca ≥80% F0 zgodnych z wielokrotnościami wspólnego odstępu 40–106 Hz (tolerancja 6 Hz). To zabezpieczenie m.in. przed skokami 118/177/236 Hz przy stałym grzebieniu. Pozostaje test aliasu fazowego. Dominacja/zgodność 0,20/0,55; ponowne potwierdzenie w 0,13–0,8 s może przetrwać niespójną ramkę. HOLD nadal 5 s. Wstępny wariant bez sześciu ścisłych potwierdzeń błędnie wybrał przesunięcia ok. 129 i 228 Hz i został odrzucony.
 

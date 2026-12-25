@@ -5,6 +5,17 @@ using System.Linq;
 
 namespace FTX1Control.Services;
 
+internal sealed partial class HarmonicRfEvidence
+{
+    private static readonly bool TraceMap = Environment.GetEnvironmentVariable("HCE_V2_MAP") == "1";
+    partial void ExportMap()
+    {
+        if (!TraceMap) return;
+        var bins = Convert.ToBase64String(System.Runtime.InteropServices.MemoryMarshal.AsBytes(_map.AsSpan()));
+        Console.WriteLine(FormattableString.Invariant($"map,{Anchor:R},{_sign},{_time/1e7-10:F5},{bins}"));
+    }
+}
+
 // Linked into SsbSignalDetectorChecks only. No reference carrier or speech labels here.
 internal sealed partial class HarmonicCarrierEstimator
 {

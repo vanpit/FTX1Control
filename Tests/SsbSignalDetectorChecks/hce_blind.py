@@ -7,10 +7,11 @@ import numpy as np
 speakers = '6930 1320 5639 260 7729 2094 3575 7127 2961 8463 8230 7176'.split()
 
 
-def prepare():
-    dest = ROOT/'blind'
-    dest.mkdir(exist_ok=True)
-    clips = {s:[] for s in speakers}
+def prepare(v2=False):
+    dest = ROOT/('v2test' if v2 else 'blind')
+    dest.mkdir(exist_ok=not v2)
+    selected = '61 121 908 237 1089 1221 1188 1284 2830 1995 4077 3570'.split() if v2 else speakers
+    clips = {s:[] for s in selected}
     with tarfile.open(ROOT/'test-clean.tar.gz') as archive, (dest/'sources.txt').open('w') as log:
         for entry in archive:
             if not entry.name.endswith('.flac'):
@@ -27,9 +28,9 @@ def prepare():
         assert len(x)==16*16000
         sf.write(dest/(s+'.wav'),x,16000)
     backgrounds = sorted(B.glob('HCE-IQ*/*.cs16'))
-    for i,s in enumerate(speakers):
+    for i,s in enumerate(selected):
         a = speech(dest/(s+'.wav'),True)
-        b = speech(dest/(speakers[(i+5)%len(speakers)]+'.wav'), False)
+        b = speech(dest/(selected[(i+5)%len(selected)]+'.wav'), False)
         data = np.memmap(backgrounds[i%3],'<i2','r').reshape(-1,2)
         start = (i//3)*9000000
         data = data[start:start+8000000]
@@ -37,6 +38,9 @@ def prepare():
             db = [6,10,16][(i+i//3)%3]
             base = [125000,146000,166000,188000][i//3]
             offset = base + [-193.6,58.4,131.7,-77.3,219.2,-138.8][i%6]
+            if v2:
+                db = [12,16,22][i%3]
+                offset = base + [241.8,-237.9,103.3,-156.1,45.7,-84.2][i%6]
             bins = base//100 + sign*np.arange(3,30)
             z = data.astype('f').view('F').reshape(-1,5000)
             rms = np.sqrt(np.mean(np.sum(abs(np.fft.fft(z)[:,bins])**2,axis=1)))/5000
@@ -56,4 +60,5 @@ def prepare():
 
 
 if __name__ == '__main__':
-    prepare()
+    import sys
+    prepare('--v2' in sys.argv)

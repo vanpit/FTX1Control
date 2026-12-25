@@ -43,10 +43,12 @@ internal static class HarmonicPcmReplay
             var weights = new float[size];
             for (int i=0;i<size;i++)
                 weights[i]=(float)(.5-.5*Math.Cos(2*Math.PI*i/(size-1)));
-            foreach (var variant in new[] { "P", "A", "C" })
+            foreach (var variant in Environment.GetEnvironmentVariable("HCE_V2_AB") == "P,V2"
+                ? new[] { "P", "V2" } : new[] { "P", "A", "C" })
             {
                 if (bench != null && bench != variant) continue;
-                var policy = variant == "P" ? HarmonicEvidencePolicy.Baseline : HarmonicEvidencePolicy.Stationary;
+                var policy = variant == "V2" ? HarmonicEvidencePolicy.Version2 :
+                    variant == "P" ? HarmonicEvidencePolicy.Baseline : HarmonicEvidencePolicy.Stationary;
                 var engine = new HarmonicCarrierEstimator(policy) { TimingOnly = true,
                     ExtractionMode = variant == "C" ? 'C' : (char)0 };
                 var track = new HarmonicTrackState(1,mode,d.FirstDetectedUtc,rx,d.BandwidthHz,settings,policy);
