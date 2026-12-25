@@ -21,7 +21,7 @@ internal sealed class GamingHud : IDisposable
     internal readonly GamingPinPad PinPad = new();
     internal readonly GamingRadio Radio = new();
     internal readonly GamingDsp Dsp = new();
-    internal readonly SpectrumControl Audio = new() { Gaming = true };
+    internal readonly SpectrumControl Audio = new() { Palette = GamingTheme.Classic };
     internal readonly GamingPlot Full = new(false), Zoom = new(true);
     private readonly DispatcherTimer _animation = new() { Interval = TimeSpan.FromMilliseconds(16) };
     private long _last, _flash;
@@ -36,6 +36,48 @@ internal sealed class GamingHud : IDisposable
     internal int GlowIntensity
     {
         set => Top.GlowIntensity = Bottom.GlowIntensity = value;
+    }
+
+    private GamingGlassOpacity? _glass;
+    private bool _adjusting;
+
+    internal void SetTheme(GamingTheme theme, int idle, int active)
+    {
+        if (!ReferenceEquals(Audio.Palette, theme))
+        {
+            Top.Shell.Palette = Bottom.Shell.Palette = theme;
+            VisibilityPin.Palette = Bands.Palette = theme;
+            Audio.Palette = theme;
+            Top.Glass.IsVisible = Bottom.Glass.IsVisible = theme.Glass != null;
+            Radio.Shadow = Dsp.Shadow = theme.Glass != null;
+            Radio.InvalidateVisual();
+            Dsp.InvalidateVisual();
+            Full.SetPalette(theme);
+            Zoom.SetPalette(theme);
+            PinPad.SetBackplate(theme.Backplate);
+            Top.Shell.InvalidateVisual();
+            Bottom.Shell.InvalidateVisual();
+            VisibilityPin.InvalidateVisual();
+            Bands.InvalidateVisual();
+            Audio.InvalidateVisual();
+            _glass?.Stop();
+            _glass = theme.Glass == null ? null : new(Top, Bottom);
+            UpdateGlass(_bottom ? Radio.Data : null);
+        }
+        _glass?.Configure(idle, active);
+    }
+
+    internal void Activity() => _glass?.Activity();
+
+    private void UpdateGlass(GamingReadout? data)
+    {
+        bool showRadio = _glass == null || !PinPad.IsVisible;
+        if (Radio.IsVisible != showRadio) Radio.IsVisible = showRadio;
+        if (_glass == null) return;
+        bool tx = data is { Tx: true, PostTx: false };
+        bool alarm = data is { Alert: true } or { Tx: true, Meters.Critical: true } or { Tx: true, Meters.AlarmHeld: true };
+        bool hold = _adjusting || PinPad.IsVisible || tx || alarm || data is { Tune: true };
+        _glass.Hold(hold, alarm ? 95 : tx ? 85 : 0);
     }
 
     internal GamingHud()
@@ -74,9 +116,15 @@ internal sealed class GamingHud : IDisposable
         };
         foreach (var panel in new[] { Top, Bottom })
         {
+            panel.AddHandler(Control.PointerPressedEvent, (_, _) => Activity(), Avalonia.Interactivity.RoutingStrategies.Tunnel);
+            panel.AddHandler(Control.KeyDownEvent, (_, _) => Activity(), Avalonia.Interactivity.RoutingStrategies.Tunnel);
             panel.PointerEntered += (_, _) => Hover?.Invoke(true);
             panel.PointerExited += (_, _) => Hover?.Invoke(Inside);
-            panel.PointerWheelChanged += (_, e) => Brightness?.Invoke(Math.Sign(e.Delta.Y));
+            panel.PointerWheelChanged += (_, e) =>
+            {
+                Activity();
+                Brightness?.Invoke(Math.Sign(e.Delta.Y));
+            };
         }
         Radio.PointerPressed += (_, e) =>
         {
@@ -116,10 +164,12 @@ internal sealed class GamingHud : IDisposable
     {
         if (Radio.Data is not { Tx: true, PostTx: false } current || current.Meters == meters) return;
         Radio.Data = current with { Meters = meters };
+        if (current.Meters.Critical != meters.Critical || current.Meters.AlarmHeld != meters.AlarmHeld)
+            UpdateGlass(Radio.Data);
         Radio.InvalidateVisual();
     }
 
-    internal void Present(bool full, GamingReadout? data)
+    internal void Present(bool full, GamingReadout? data, bool adjusting = false)
     {
         if (data is not null && Radio.Data != data)
         {
@@ -137,6 +187,8 @@ internal sealed class GamingHud : IDisposable
         bool bottom = data != null;
         if (PinPad.Editing && data is not { Tx: false, Tune: false, Alert: false }) EndEditing();
         PinPad.IsVisible = PinPad.Draft != null && data is { Tx: false, Tune: false, Alert: false };
+        _adjusting = adjusting || !full && data != null;
+        if (bottom) UpdateGlass(data);
         bool critical = data is { Tx: true } or { Tune: true } or { Alert: true };
         if (bottom && (!Bottom.IsVisible || full || _compact))
         {
@@ -193,12 +245,16 @@ internal sealed class GamingHud : IDisposable
         }
         if (Top.Progress == (_full ? 1 : 0) && Bottom.Progress == (_bottom ? 1 : 0)
             && (!_bottom || _expansion == (_full ? 1 : 0)) && _flash == 0)
+        {
             _animation.Stop();
+            if (!_bottom && !_full) _glass?.Stop();
+        }
     }
 
     public void Dispose()
     {
         _animation.Stop();
+        _glass?.Stop();
         EndEditing();
         Top.Close();
         Bottom.Close();
@@ -215,6 +271,7 @@ internal sealed class GamingPanel : Window
     private readonly RectangleGeometry _clip = new();
     internal readonly Canvas Body = new();
     internal readonly GamingShell Shell;
+    internal readonly GamingGlass Glass;
     internal Action<double, double>? Layout;
     internal double Progress { get; private set; }
     private int _kind;
@@ -281,6 +338,8 @@ internal sealed class GamingPanel : Window
         Background = Brushes.Transparent;
         TransparencyLevelHint = [WindowTransparencyLevel.Transparent];
         WindowStartupLocation = WindowStartupLocation.Manual;
+        Glass = new(Shell) { IsVisible = false, IsHitTestVisible = false };
+        _root.Children.Add(Glass);
         _root.Children.Add(Shell);
         Body.RenderTransform = _expand;
         _root.Children.Add(Body);
@@ -490,6 +549,14 @@ internal sealed class GamingPlot : Grid
 {
     internal readonly HamBandPanoramaControl Plot;
     internal readonly GamingOverlay Overlay = new();
+    internal void SetPalette(GamingTheme palette)
+    {
+        Background = Overlay.Backplate = palette.Plot;
+        Plot.PlotStyle!.TransparentHint = palette.Glass != null;
+        Overlay.InvalidateVisual();
+        Plot.InvalidateVisual();
+    }
+
     internal GamingPlot(bool local)
     {
         Background = Surface;
@@ -525,6 +592,7 @@ internal sealed class GamingOverlay : Control
     private PanoramaRange? _range, _zoom;
     private (double Left, double Right)? _pass;
     private IReadOnlyList<PinnedFrequencyViewModel>? _pins;
+    internal IBrush Backplate = Surface;
     private string? _hint;
     internal void SetHint(string? text)
     {
@@ -569,7 +637,7 @@ internal sealed class GamingOverlay : Control
             Math.Max(1, X(_center + p.Right) - X(_center + p.Left)), h));
         if (_hint != null)
         {
-            c.DrawRectangle(Surface, null, new Rect(0, 0, Bounds.Width, 22));
+            c.DrawRectangle(Backplate, null, new Rect(0, 0, Bounds.Width, 22));
             Label(c, _hint, 4, 11, Bounds.Width - 8, 13, Ice);
             return;
         }

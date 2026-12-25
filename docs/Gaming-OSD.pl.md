@@ -5,6 +5,14 @@ Opcja wybiera sposób prezentacji, a nie stałą widoczność. Dotychczasowe ust
 skróty, przypinanie i czas pokazywania nadal obowiązują. Gaming korzysta z monitora głównego,
 tak jak klasyczne OSD. Nie zmienia aktywnego źródła SDR, odbiornika ani konfiguracji audio.
 
+W trybach **Auto** i **Zawsze** możesz zmienić **Schemat kolorystyczny**.
+**Classic Neon** zachowuje dotychczasowy wygląd i jest domyślny także po aktualizacji.
+W **Neon Glass** suwaki regulują tylko krycie tła (10–100%, co 5 punktów procentowych).
+Domyślnie szkło ma 30% krycia w spoczynku i 80% podczas obsługi radia. Po dwóch sekundach
+bezczynności tło płynnie wraca do spoczynku, również po przypięciu HUD-u. Ustaw jednakowe
+wartości, aby wyłączyć tę zmianę. Podczas TX obowiązuje minimum 85%, a przy alarmie
+co najmniej 95%. Zmiany działają od razu i nie wpływają na jasność wodospadów ani poświatę.
+
 Suwak **Intensywność poświaty** (0–100%, domyślnie 35%) działa od razu i zapamiętuje
 ustawienie. Poświata każdego panelu ma kolor jego obramowania, także w trybie kompaktowym.
 Przy 0% efekt i jego cień są wyłączone, a bufory zwolnione.

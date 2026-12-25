@@ -9,6 +9,8 @@ using Avalonia.Controls;
 using Avalonia.Headless;
 using Avalonia.Input;
 using Avalonia.Input.Platform;
+using Avalonia.LogicalTree;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Threading;
@@ -113,6 +115,14 @@ internal static class GamingOsdChecks
         Measure(35);
         Measure(0);
         Measure(35);
+        builds = bottom.Glow!.Generations;
+        hud.SetTheme(GamingTheme.NeonGlass, 30, 80);
+        hud.Activity();
+        Pump(230);
+        Check(bottom.Glass.Opacity == .8 && bottom.Glow.Generations == builds, "glass reuses halo");
+        Verify(top, true);
+        Verify(bottom, false);
+        Measure(35);
         foreach (var data in new[] { rx, tx, tune })
         {
             hud.Present(false, data);
@@ -201,6 +211,19 @@ internal static class GamingOsdChecks
         finally { File.Delete(profile); }
         var model = create(store);
         Check(model.GamingOsdMode == 0 && model.GamingGlowIntensity == 35, "default");
+        Check(model.GamingColorScheme == 0 && model.GamingIdleOpacity == 30 && model.GamingActiveOpacity == 80, "theme defaults");
+        var settings = new OsdSettingsView { DataContext = model };
+        var scheme = settings.GetLogicalDescendants().OfType<ComboBox>()
+            .Single(c => c.Items.OfType<ComboBoxItem>().Any(item => item.Content as string == "Neon Glass"));
+        var opacity = settings.GetLogicalDescendants().OfType<Slider>()
+            .Where(s => s.Minimum == 10 && s.Maximum == 100 && s.TickFrequency == 5).ToArray();
+        Check(scheme.SelectedIndex == 0 && opacity.Length == 2, "scheme and opacity controls");
+        model.GamingOsdMode = 1;
+        scheme.SelectedIndex = 1;
+        Check(model.GamingGlassEnabled && model.GamingEnabled && opacity[0].Value == 30 && opacity[1].Value == 80, "Auto settings");
+        opacity[0].Value = 10;
+        opacity[1].Value = 100;
+        settings.DataContext = null;
         model.GamingGlowIntensity = 53;
         model.GamingOsdMode = 2;
         model.EncoderOsdEnabled = true;
@@ -208,12 +231,17 @@ internal static class GamingOsdChecks
         model.Dispose();
         model = create(store);
         Check(model.GamingOsdMode == 2 && model.GamingGlowIntensity == 53, "reload");
+        Check(model.GamingGlassEnabled && model.GamingIdleOpacity == 10 && model.GamingActiveOpacity == 100, "reload glass");
+        model.GamingColorScheme = 0;
+        model.GamingIdleOpacity = 30;
+        model.GamingActiveOpacity = 80;
         model.GamingGlowIntensity = 35;
         var tune = new EncoderOsdContent("VFO", new("7.135 000", "MHz", EncoderOsdValueKind.Frequency), 1,
             FrequencyHz: 7135000, ModeCode: '1', IsTuning: true, Filters: new(2400, 150, true, 1200, true, 1800));
         var af = new EncoderOsdContent("Volume", new("42", "%", EncoderOsdValueKind.Percentage), 2, EncoderAction: "MainVolume");
         if (metersOnly)
         {
+            model.GamingColorScheme = 1;
             using (var service = new EncoderOsdService(model))
             {
                 const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -389,6 +417,36 @@ internal static class GamingOsdChecks
             }
             ClickPin();
             Check(Read("_idleDeadlineTimestamp") is 0L && hud.Radio.Data?.Pinned == true, "pin");
+            if (!native)
+            {
+                model.GamingColorScheme = 1;
+                Check(hud.Top.Glass.IsVisible && hud.Top.Glass.Opacity == .3 && hud.Bottom.Glass.Opacity == .3, "pinned idle");
+                model.GamingIdleOpacity = 40;
+                Check(hud.Bottom.Glass.Opacity == .4, "live idle");
+                Call("Show", tune with { Sequence = 12, RefreshOnly = true });
+                hud.Top.MouseMove(new Point(130, 45));
+                Pump(180);
+                Check(hud.Top.Glass.Opacity == .4, "hover and CAT refresh remain idle");
+                Call("Show", tune with { Sequence = 13 });
+                Pump(75);
+                double rising = hud.Top.Glass.Opacity;
+                Check(rising > .4 && rising < .8 && rising == hud.Bottom.Glass.Opacity, "synced rise");
+                for (int i = 0; i < 10; i++) { hud.Activity(); Pump(15); }
+                Check(hud.Top.Glass.Opacity == .8, "successive pulses do not restart fade");
+                model.GamingActiveOpacity = 90;
+                Check(hud.Top.Glass.Opacity == .9, "live active");
+                Pump(2230);
+                double falling = hud.Top.Glass.Opacity;
+                Check(falling > .4 && falling < .9, "return");
+                hud.Activity();
+                Check(hud.Bottom.Glass.Opacity == falling, "reverse from current value");
+                Pump(210);
+                Check(hud.Top.Glass.Opacity == .9, "reversal completed");
+                Pump(2500);
+                Check(hud.VisibilityPin.Pinned && hud.Top.Glass.Opacity == .4, "pinned return");
+                model.GamingIdleOpacity = 30;
+                model.GamingActiveOpacity = 80;
+            }
             CheckEditor(hud, service, model);
             Check(hud.Top.IsVisible && hud.VisibilityPin.Pinned && hud.Bottom.Progress == 1, "preserve pinned HUD");
             ClickPin();
@@ -396,13 +454,13 @@ internal static class GamingOsdChecks
                 || hud.Inside && Read("_cursorPausedIdleTimer") is true), "unpin and resume standard hover timeout");
             Call("Show", tune with
             {
-                Sequence = 13,
+                Sequence = 14,
                 IsFilterOverride = true,
                 ActiveFilterParameter = "filter.shift",
                 EncoderOverrideFunction = "filter.shift"
             });
             Check(hud.Dsp.Active == "filter.shift" && hud.Top.IsVisible, "integrated DSP");
-            Call("Show", tune with { Sequence = 14, FilterOverrideEnded = true });
+            Call("Show", tune with { Sequence = 15, FilterOverrideEnded = true });
             Check(hud.Dsp.Active == null && hud.Top.IsVisible, "restore DSP");
             if (!native)
             {
@@ -412,7 +470,7 @@ internal static class GamingOsdChecks
                 using var detector = new GamingFullscreen(active => auto = active, true, () => fullscreen);
                 var field = typeof(EncoderOsdService).GetField("_fullscreen", flags)!;
                 field.SetValue(service, detector);
-                Call("Show", tune with { Sequence = 15 });
+                Call("Show", tune with { Sequence = 16 });
                 Call("OpenGamingPin", "SP");
                 hud.BeginEditing();
                 hud.Bottom.KeyTextInput("5");
@@ -427,7 +485,7 @@ internal static class GamingOsdChecks
                 field.SetValue(service, null);
                 Pump(1100);
                 Check(!hud.Top.IsVisible && !hud.Bottom.IsVisible, "unpinned HUD expired");
-                Call("Show", af with { Sequence = 16 });
+                Call("Show", af with { Sequence = 17 });
                 Pump(300);
                 Call("OpenGamingPin", "");
                 hud.BeginEditing();
@@ -691,6 +749,44 @@ internal static class GamingOsdChecks
         Pair("full-rx");
         Save(hud.Top, "panorama");
         Save(hud.Bottom, "rx");
+        hud.SetTheme(GamingTheme.NeonGlass, 30, 80);
+        void GlassPair(string state)
+        {
+            Pump(200);
+            Pair("glass-" + state);
+            // The headless framebuffer is marked opaque even though it contains alpha.
+            // Decode the paired PNG before compositing the two reference backgrounds.
+            using var frame = new Bitmap(Path.Combine(dir, $"glass-{state}.png"));
+            var pixel = System.Runtime.InteropServices.Marshal.AllocHGlobal(4);
+            try
+            {
+                frame.CopyPixels(new PixelRect(115, 7, 1, 1), pixel, 4, 4);
+                int alpha = System.Runtime.InteropServices.Marshal.ReadByte(pixel, 3);
+                Check(Math.Abs(alpha - (state == "idle" ? 76 : 204)) <= 1, $"glass alpha: {alpha}");
+            }
+            finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(pixel); }
+            foreach (var (suffix, start, end) in new[] { ("light", "#FFE6CB", "#98C7DA"), ("dark", "#0A2532", "#432036") })
+            {
+                using var preview = new RenderTargetBitmap(frame.PixelSize);
+                var backdrop = new LinearGradientBrush
+                {
+                    EndPoint = new RelativePoint(1, 0, RelativeUnit.Relative),
+                    GradientStops = [new(Color.Parse(start), 0), new(Color.Parse(end), 1)]
+                };
+                using (var dc = preview.CreateDrawingContext())
+                {
+                    dc.DrawRectangle(backdrop, null, new Rect(preview.Size));
+                    dc.DrawImage(frame, new Rect(preview.Size));
+                }
+                preview.Save(Path.Combine(dir, $"glass-{state}-{suffix}.png"), PngBitmapEncoderOptions.Default);
+            }
+        }
+        GlassPair("idle");
+        hud.Activity();
+        GlassPair("active");
+        hud.SetTheme(GamingTheme.Classic, 30, 80);
+        Pump(120);
+        Pair("classic-restored");
         hud.Bands.Selecting = true;
         hud.Bands.InvalidateVisual();
         hud.Present(true, rx with { Pinned = true });
@@ -708,6 +804,32 @@ internal static class GamingOsdChecks
         hud.Present(false, tx);
         Pump(300);
         Save(hud.Bottom, "compact-tx");
+        hud.SetTheme(GamingTheme.NeonGlass, 30, 80);
+        Check(hud.Bottom.Glass.Opacity == .85, "compact TX floor");
+        hud.UpdateMeters(tx.Meters with { Critical = true });
+        Pump(220);
+        Check(hud.Bottom.Glass.Opacity == .95, "live SWR floor");
+        hud.SetTheme(GamingTheme.NeonGlass, 30, 100);
+        Check(hud.Bottom.Glass.Opacity == 1, "alarm never reduces active opacity");
+        hud.SetTheme(GamingTheme.NeonGlass, 30, 80);
+        hud.Present(false, rx with { Tune = true });
+        Pump(230);
+        Check(hud.Bottom.Glass.Opacity == .8 && hud.Bottom.Shell.Accent == GamingArt.Amber, "compact tune");
+        Save(hud.Bottom, "glass-tune");
+        hud.Present(false, rx);
+        Pump(280);
+        Check(hud.Bottom.Glass.Opacity == .8, "compact adjustment");
+        Save(hud.Bottom, "glass-volume");
+        hud.Present(false, null);
+        Pump(320);
+        hud.Activity();
+        hud.Present(true, rx);
+        Check(hud.Top.Glass.Opacity == .8 && hud.Bottom.Glass.Opacity == .8, "active on first frame");
+        hud.SetTheme(GamingTheme.NeonGlass, 55, 55);
+        hud.Activity();
+        Check(hud.Top.Glass.Opacity == .55, "equal settings");
+        hud.Present(false, null);
+        Pump(320);
         var renderer = typeof(HamBandPanoramaControl).GetField("_renderer", BindingFlags.NonPublic | BindingFlags.Instance)!;
         Check(renderer.GetValue(hud.Full.Plot) == null && renderer.GetValue(hud.Zoom.Plot) == null,
             "compact HUD retained an RF renderer");

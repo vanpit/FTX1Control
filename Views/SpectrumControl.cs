@@ -9,7 +9,7 @@ namespace FTX1Control.Views;
 
 internal sealed class SpectrumControl : Control
 {
-    internal bool Gaming { get; init; }
+    internal GamingTheme? Palette { get; set; }
     private const double SpectrumFillOpacity = 0.25;
     private static readonly Color SpectrumColor = Color.FromRgb(74, 174, 255);
     private static readonly IBrush SpectrumFillBrush = new SolidColorBrush(SpectrumColor, SpectrumFillOpacity);
@@ -110,7 +110,7 @@ internal sealed class SpectrumControl : Control
         var width = Math.Max(1, right - left);
         var height = Math.Max(1, bottom - top);
 
-        context.DrawRectangle(Gaming ? GamingArt.Surface : BackgroundBrush, null,
+        context.DrawRectangle(Palette?.Plot ?? BackgroundBrush, null,
             new Rect(0, 0, bounds.Width, bounds.Height));
 
         double? passbandLeft = null;
@@ -121,7 +121,7 @@ internal sealed class SpectrumControl : Control
             passbandRight = left + width * passband.RightHz / _modeRangeHz;
             if (passbandRight > passbandLeft)
             {
-                context.DrawRectangle(PassbandBrush, null,
+                context.DrawRectangle(Palette?.Passband ?? PassbandBrush, null,
                     new Rect(passbandLeft.Value, top, passbandRight.Value - passbandLeft.Value, height));
             }
         }
@@ -155,19 +155,19 @@ internal sealed class SpectrumControl : Control
             {
                 using (context.PushClip(new Rect(left, top, right - left, bottom - top)))
                 using (context.PushOpacity(_spectrumOpacity))
-                    context.DrawGeometry(Gaming ? GamingArt.AudioFill : SpectrumFillBrush, null, _spectrumFill);
+                    context.DrawGeometry(Palette?.AudioFill ?? SpectrumFillBrush, null, _spectrumFill);
             }
         }
 
         for (var i = 0; i <= 8; i++)
         {
             var x = left + width * i / 8;
-            context.DrawLine(GridPen, new Point(x, top), new Point(x, bottom));
+            context.DrawLine(Palette?.Grid ?? GridPen, new Point(x, top), new Point(x, bottom));
         }
         for (var i = 0; i <= 3; i++)
         {
             var y = top + height * i / 3;
-            context.DrawLine(GridPen, new Point(left, y), new Point(right, y));
+            context.DrawLine(Palette?.Grid ?? GridPen, new Point(left, y), new Point(right, y));
         }
 
         if (contourGeometry is not null)
@@ -182,8 +182,8 @@ internal sealed class SpectrumControl : Control
 
         if (passbandLeft is double leftEdge && passbandRight is double rightEdge)
         {
-            context.DrawLine(PassbandPen, new Point(leftEdge, top), new Point(leftEdge, bottom));
-            context.DrawLine(PassbandPen, new Point(rightEdge, top), new Point(rightEdge, bottom));
+            context.DrawLine(Palette?.Filter ?? PassbandPen, new Point(leftEdge, top), new Point(leftEdge, bottom));
+            context.DrawLine(Palette?.Filter ?? PassbandPen, new Point(rightEdge, top), new Point(rightEdge, bottom));
         }
 
         if (_filters?.NotchEnabled == true && _filters.NotchHz is int notchHz)
@@ -191,16 +191,16 @@ internal sealed class SpectrumControl : Control
             var x = left + width * notchHz / _modeRangeHz;
             if (x >= left && x <= right)
             {
-                context.DrawRectangle(Gaming ? GamingArt.Pink : NotchBrush, null,
+                context.DrawRectangle(Palette != null ? GamingArt.Pink : NotchBrush, null,
                     new Rect(x - 3, top, 6, height));
             }
         }
 
         if (spectrumLine is not null)
         {
+            var color = Palette?.AudioLine ?? SpectrumColor;
             context.DrawGeometry(null,
-                new Pen(new SolidColorBrush(Color.FromArgb((byte)(255 * _spectrumOpacity),
-                    Gaming ? (byte)0 : SpectrumColor.R, Gaming ? (byte)239 : SpectrumColor.G, Gaming ? (byte)175 : SpectrumColor.B)), 1.5),
+                new Pen(new SolidColorBrush(Color.FromArgb((byte)(255 * _spectrumOpacity), color.R, color.G, color.B)), 1.5),
                 spectrumLine);
         }
 

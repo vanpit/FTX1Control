@@ -2907,6 +2907,7 @@ internal sealed partial class EncoderOsdService : IDisposable
 
     private void OnTuningOsdPinRequested()
     {
+        _hud?.Activity();
         _tuningOsdPinned = !_tuningOsdPinned;
         _window?.SetPinned(_tuningOsdPinned);
         if (_gaming) RefreshGaming();

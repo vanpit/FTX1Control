@@ -751,6 +751,7 @@ internal sealed class HamBandPanoramaControl : Control
         if (_tooltipOpen == open)
             return;
         _tooltipOpen = open;
+        if (PlotStyle?.TransparentHint == true) InvalidateVisual();
         if (PlotStyle != null) PlotStyle.Hint?.Invoke(open ? _tooltipText : null);
         else ToolTip.SetIsOpen(this, open);
     }
@@ -785,7 +786,8 @@ internal sealed class HamBandPanoramaControl : Control
         var heading = outOfHamBand
             ? $"OUT OF HAM BAND   {frequencyText}"
             : range is { } r ? $"{r.Band}   {frequencyText}" : frequencyText;
-        DrawText(context, heading, 0, 0, outOfHamBand ? OutOfHamBandTextBrush : TextBrush);
+        if (!_tooltipOpen || PlotStyle?.TransparentHint != true)
+            DrawText(context, heading, 0, 0, outOfHamBand ? OutOfHamBandTextBrush : TextBrush);
         if (_rx2Enabled && _rx2.Active)
             DrawRx2CloseButton(context, width);
         if (_frame is not { } currentFrame || _levels is null)

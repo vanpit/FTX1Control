@@ -15,15 +15,22 @@ internal static class GamingArt
         Ice = Brush.Parse("#F2FFFF"), Muted = Brush.Parse("#9AB8B6"), Surface = Brush.Parse("#091416"),
         Dark = Brush.Parse("#050B0C"), Red = Brush.Parse("#FF2038"), Amber = Brush.Parse("#FFB000"),
         Cyan = Brush.Parse("#38FFE3"), AudioFill = Brush.Parse("#4000EFAF"), Rail = Brush.Parse("#203336");
+    private static readonly IBrush TextShadow = Brush.Parse("#C0070D20");
     private static readonly Typeface Face = new("Consolas", FontStyle.Normal, FontWeight.Bold);
 
     internal static void Label(DrawingContext c, string text, double x, double y, double width, double size,
-        IBrush brush, bool center = false)
+        IBrush brush, bool center = false, bool shadow = false)
     {
         if (width <= 0 || text.Length == 0) return;
-        var t = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Face, size, brush);
+        var t = new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, Face, size, shadow ? TextShadow : brush);
         if (t.Width > width) t.SetFontSize(size * width / t.Width);
-        c.DrawText(t, new Point(x + (center ? (width - t.Width) / 2 : 0), y - t.Height / 2));
+        var origin = new Point(x + (center ? (width - t.Width) / 2 : 0), y - t.Height / 2);
+        if (shadow)
+        {
+            c.DrawText(t, origin + new Vector(1, 1));
+            t.SetForegroundBrush(brush);
+        }
+        c.DrawText(t, origin);
     }
 
     internal static StreamGeometry Shape(params Point[] points)
@@ -107,6 +114,7 @@ internal sealed class GamingPlotStyle(bool local)
         return colors;
     }
 
+    internal bool TransparentHint { get; set; }
     internal Action<string?>? Hint { get; set; }
     internal bool Local => local;
     internal bool Absolute { get; set; }
@@ -131,23 +139,36 @@ internal sealed class GamingShell(bool top) : Control
             AccentChanged?.Invoke();
         }
     } = Lime;
+    internal GamingTheme Palette = GamingTheme.Classic;
     private Size _size;
     private StreamGeometry? _shell;
     private static readonly IBrush Rain = Brush.Parse("#2038FFE3");
     internal static double Inset(double w, double h) => Math.Min(w * .065, h * .54);
-    public override void Render(DrawingContext c)
+    private StreamGeometry Outline(Size size)
     {
-        var w = Bounds.Width;
-        var h = Bounds.Height;
-        var d = Inset(w, h);
-        if (_size != Bounds.Size || _shell is null)
+        if (_size != size || _shell is null)
         {
-            _size = Bounds.Size;
+            _size = size;
+            double w = size.Width, h = size.Height, d = Inset(w, h);
             _shell = Shape(new(0, 0), new(w, 0), new(w - d * .22, h * .37), new(w - d * .42, h * .37),
                 new(w - d * .9, h - 2), new(d * .9, h - 2), new(d * .42, h * .37), new(d * .22, h * .37));
         }
-        using var flip = c.PushTransform(top ? Matrix.Identity : new Matrix(1, 0, 0, -1, 0, h));
-        c.DrawGeometry(Dark, new Pen(Rail, 2), _shell);
+        return _shell;
+    }
+
+    private Matrix Orientation(double height) => top ? Matrix.Identity : new Matrix(1, 0, 0, -1, 0, height);
+
+    internal void PaintGlass(DrawingContext c, Size size)
+    {
+        using var flip = c.PushTransform(Orientation(size.Height));
+        c.DrawGeometry(Palette.Glass, null, Outline(size));
+    }
+
+    public override void Render(DrawingContext c)
+    {
+        double w = Bounds.Width, h = Bounds.Height, d = Inset(w, h);
+        using var flip = c.PushTransform(Orientation(h));
+        c.DrawGeometry(Palette.Backplate, new Pen(Rail, 2), Outline(Bounds.Size));
         var scan = new Pen(Brush.Parse("#0C9AB8B6"));
         var glow = new Pen(Brush.Parse(Accent == Red ? "#30FF2038" : Accent == Amber ? "#30FFB000" : "#30C2FF00"), 6);
         for (int side = 0; side < 2; side++)
@@ -169,6 +190,7 @@ internal sealed class GamingShell(bool top) : Control
 
 internal sealed class GamingVisibilityPin : Control
 {
+    internal GamingTheme Palette = GamingTheme.Classic;
     private static readonly Geometry Icon = Geometry.Parse(
         "M 10,2 L 22,14 L 19,15 L 17,13 L 12,18 L 11,22 L 6,17 L 1,23 L 5,16 L 1,12 L 6,11 L 11,6 L 9,4 Z");
     private static readonly IBrush Idle = Brush.Parse("#64BDBB");
@@ -193,8 +215,8 @@ internal sealed class GamingVisibilityPin : Control
         var w = Bounds.Width;
         var h = Bounds.Height;
         var ink = Pinned ? Lime : IsPointerOver ? Cyan : Idle;
-        c.DrawRectangle(Dark, null, new Rect(Bounds.Size));
-        Tag(c, new Rect(0, h * .12, w, h * .76), IsPointerOver ? Rail : Surface);
+        c.DrawRectangle(Palette.Backplate, null, new Rect(Bounds.Size));
+        Tag(c, new Rect(0, h * .12, w, h * .76), IsPointerOver ? Rail : Palette.Plot);
         var size = Math.Min(w * .54, h * .46);
         using (c.PushTransform(Matrix.CreateScale(size / 24, size / 24)
             * Matrix.CreateTranslation((w - size) / 2, h * .43 - size / 2)))
@@ -209,6 +231,7 @@ internal sealed class GamingVisibilityPin : Control
 
 internal sealed class GamingBands : Control
 {
+    internal GamingTheme Palette = GamingTheme.Classic;
     private static System.Collections.Generic.IReadOnlyList<SdrConnectBand> Bands => SdrConnectBandPlan.Bands;
     internal bool Selecting;
     internal string Active = "";
@@ -231,14 +254,14 @@ internal sealed class GamingBands : Control
     {
         var h = Bounds.Height;
         var w = Bounds.Width / Bands.Count;
-        c.DrawRectangle(Dark, null, new Rect(Bounds.Size));
+        c.DrawRectangle(Palette.Backplate, null, new Rect(Bounds.Size));
         if (Selecting) Tag(c, new Rect(0, 0, Bounds.Width, h * .26), Rail);
         Label(c, Selecting ? "BAND SELECT" : "HAM  //  BAND", 0, h * .14, Bounds.Width, h * .14, Selecting ? Lime : Muted);
         for (int i = 0; i < Bands.Count; i++)
         {
             var active = Active == Bands[i].Name;
             if (active || i == _hover) Tag(c, new Rect(w * i, h * .31, w, h * .4), active ? Lime : Rail);
-            Label(c, Bands[i].Name.Split(' ')[0], w * i + w * .1, h * .51, w * .8, h * .24, active ? Dark : Ice, true);
+            Label(c, Bands[i].Name.Split(' ')[0], w * i + w * .1, h * .51, w * .8, h * .24, active ? Dark : Ice, true, !active && Palette.Glass != null);
         }
         c.DrawLine(new Pen(Rail), new(0, h * .87), new(Bounds.Width, h * .87));
         c.DrawLine(new Pen(Lime, 2), new(0, h * .87), new(w, h * .87));
@@ -336,6 +359,7 @@ internal sealed record GamingReadout(string Frequency, string Mode, string Signa
 
 internal sealed class GamingRadio : Control
 {
+    internal bool Shadow;
     internal GamingReadout? Data;
     internal bool AdjustmentOnly;
     internal double Flash;
@@ -350,8 +374,8 @@ internal sealed class GamingRadio : Control
             double y = tx ? .145 : .21;
             Tag(c, new Rect(0, h * (y - .12), w * .15, h * .24), accent);
             Label(c, r.Tune ? "TUNE" : r.Tx && !r.PostTx ? "TX" : "RX", w * .02, h * y, w * .11, h * .16, Dark, true);
-            Label(c, r.Frequency, w * .17, h * y, w * .64, Math.Min(w * .098, h * (tx ? .29 : .36)), Ice, true);
-            Label(c, r.Mode, w * .82, h * y, w * .18, h * .16, accent, true);
+            Label(c, r.Frequency, w * .17, h * y, w * .64, Math.Min(w * .098, h * (tx ? .29 : .36)), Ice, true, Shadow);
+            Label(c, r.Mode, w * .82, h * y, w * .18, h * .16, accent, true, Shadow);
             if (tx)
             {
                 var m = r.Meters;
@@ -369,7 +393,7 @@ internal sealed class GamingRadio : Control
             }
             else
             {
-                Label(c, r.Signal, 0, h * .56, w * .21, h * .17, Lime);
+                Label(c, r.Signal, 0, h * .56, w * .21, h * .17, Lime, shadow: Shadow);
                 Meter(c, w * .23, h * .56, w * .77, h * .13, r.SignalRatio, Lime);
             }
         }
@@ -379,13 +403,14 @@ internal sealed class GamingRadio : Control
         if (title == "") title = r.Pinned ? "◆  HUD PINNED" : "◇  PIN HUD";
         var textWidth = r.Ratio.HasValue ? .61 : 1;
         using var fade = c.PushOpacity(.82 + Flash * .18);
-        Label(c, (title + "  " + r.Value).Trim(), 0, row, w * textWidth, size, r.Alert ? Amber : r.Value == "" ? Muted : Ice);
+        Label(c, (title + "  " + r.Value).Trim(), 0, row, w * textWidth, size, r.Alert ? Amber : r.Value == "" ? Muted : Ice, shadow: Shadow);
         if (r.Ratio is double level) Meter(c, w * .64, row, w * .36, size * .64, level, accent);
     }
 }
 
 internal sealed class GamingDsp : Control
 {
+    internal bool Shadow;
     internal ReceiverFilterOsdState? Filters;
     internal string? Active;
     public override void Render(DrawingContext c)
@@ -399,7 +424,7 @@ internal sealed class GamingDsp : Control
         for (int i = 0; i < 4; i++)
         {
             var active = Active == "filter." + labels[i].ToLowerInvariant();
-            Label(c, labels[i], i * w, h * .24, w, h * .43, active ? Lime : Muted, true);
+            Label(c, labels[i], i * w, h * .24, w, h * .43, active ? Lime : Muted, true, Shadow);
             string value = values[i] is int hz ? $"{hz} Hz" : i switch
             {
                 2 when f?.NotchEnabled is bool on => on ? "ON" : "OFF",
@@ -414,7 +439,7 @@ internal sealed class GamingDsp : Control
                 3 when f?.ContourEnabled == true => SpectrumControl.ContourCenterBrush,
                 _ => Ice
             };
-            Label(c, value, i * w, h * .76, w, h * .48, valueBrush, true);
+            Label(c, value, i * w, h * .76, w, h * .48, valueBrush, true, Shadow);
         }
     }
 }

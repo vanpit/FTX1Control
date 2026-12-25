@@ -11,7 +11,7 @@ internal sealed partial class EncoderOsdService
     private GamingFullscreen? _fullscreen;
     private GamingHud? _hud;
     private EncoderOsdContent? _classicTxOverride;
-    private bool _gaming, _tuneRequested;
+    private bool _gaming, _tuneRequested, _overrideHeld;
     private DispatcherTimer? _tuneExpiry;
     private bool MainVisible => _gaming ? _lastTuningContent != null : _window?.IsVisible == true;
 
@@ -134,7 +134,8 @@ internal sealed partial class EncoderOsdService
         if (_hud == null) return;
         _model.MainPinnedFrequencies.CollectionChanged -= PinsChanged;
         _model.SubPinnedFrequencies.CollectionChanged -= PinsChanged;
-        _hud?.Dispose();
+        _model.EncoderPulse -= _hud.Activity;
+        _hud.Dispose();
         _hud = null;
     }
 
@@ -157,10 +158,20 @@ internal sealed partial class EncoderOsdService
         RefreshGaming();
     }
 
+    private void ApplyGamingTheme(GamingHud hud)
+    {
+        hud.SetTheme(_model.GamingGlassEnabled ? GamingTheme.NeonGlass : GamingTheme.Classic,
+            _model.GamingIdleOpacity, _model.GamingActiveOpacity);
+        _model.EncoderPulse -= hud.Activity;
+        _overrideHeld = _model.GamingGlassEnabled && _model.HasEncoderOverride;
+        if (_model.GamingGlassEnabled) _model.EncoderPulse += hud.Activity;
+    }
+
     private GamingHud EnsureHud()
     {
         if (_hud != null) return _hud;
         var hud = _hud = new GamingHud { GlowIntensity = _model.GamingGlowIntensity };
+        ApplyGamingTheme(hud);
         _model.MainPinnedFrequencies.CollectionChanged += PinsChanged;
         _model.SubPinnedFrequencies.CollectionChanged += PinsChanged;
         hud.Hover += OnTuningOsdInteractionRegionChanged;
@@ -203,7 +214,9 @@ internal sealed partial class EncoderOsdService
         _smallIdleTimer.Stop();
         _idleDeadlineTimestamp = _smallIdleDeadlineTimestamp = 0;
         _cursorPausedIdleTimer = false;
-        EnsureHud().PinPad.Begin(pin, draft, call => _model.TryPinOsdFrequency(pin, call));
+        var hud = EnsureHud();
+        hud.Activity();
+        hud.PinPad.Begin(pin, draft, call => _model.TryPinOsdFrequency(pin, call));
         RefreshGaming();
     }
 
@@ -238,6 +251,11 @@ internal sealed partial class EncoderOsdService
         }
         else if (content.Sequence <= _lastSequence) return;
         _lastSequence = content.Sequence;
+        // Filter and microphone telemetry may republish the same override with a
+        // new sequence. Physical pulses are signalled separately, even below the divider.
+        if (!refresh && (content.EncoderOverrideFunction == null ||
+            content.EncoderOverrideFunction != _lastSmallContent?.EncoderOverrideFunction))
+            EnsureHud().Activity();
         if (tuning)
         {
             if (_lastTuningContent == null) _presentationGeneration++;
@@ -279,6 +297,12 @@ internal sealed partial class EncoderOsdService
             || name == nameof(MainViewModel.TransmitOsdEnabled) && !_model.TransmitOsdEnabled)
             _tuneRequested = false;
         if (_hud == null) return;
+        if (name is nameof(MainViewModel.GamingColorScheme) or nameof(MainViewModel.GamingIdleOpacity)
+            or nameof(MainViewModel.GamingActiveOpacity))
+        {
+            ApplyGamingTheme(_hud);
+            return;
+        }
         if (name == nameof(MainViewModel.GamingGlowIntensity))
         {
             _hud.GlowIntensity = _model.GamingGlowIntensity;
@@ -293,6 +317,12 @@ internal sealed partial class EncoderOsdService
             if (!_transmitFrameVisible || name != nameof(MainViewModel.PowerOutputMeterValue))
                 _hud.UpdateMeters(GamingTxMeters.Read(_model));
             return;
+        }
+        if (name == nameof(MainViewModel.EncoderDialText) && _model.GamingGlassEnabled
+            && _overrideHeld != _model.HasEncoderOverride)
+        {
+            _overrideHeld = _model.HasEncoderOverride;
+            RefreshGaming();
         }
         if (name == nameof(MainViewModel.EncoderDialText) && MainVisible && _hud.Bands.Selecting != _model.IsBandSelecting)
         {
@@ -356,7 +386,7 @@ internal sealed partial class EncoderOsdService
             name, value, ratio, tx, _tuneRequested, alert, meters,
             tx ? $"SET {_model.RfPowerReading}   PEAK {(peak is double watts ? $"{watts:0} W" : "—")}   {timer}" : "",
             _tuningOsdPinned, postTx);
-        hud.Present(main != null, data);
+        hud.Present(main != null, data, small != null || _model.IsBandSelecting || _overrideHeld);
         if (main == null) return;
         var band = _model.EncoderBandTarget ?? _model.ActiveSdrBand;
         if (hud.Bands.Active != band || hud.Bands.Selecting != _model.IsBandSelecting)

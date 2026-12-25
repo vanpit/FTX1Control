@@ -22,6 +22,14 @@ internal sealed class GamingPinPad : Decorator
         VerticalContentAlignment = VerticalAlignment.Center, SelectionBrush = Cyan,
         SelectionForegroundBrush = Dark, FocusAdorner = null
     };
+    internal void SetBackplate(IBrush brush)
+    {
+        Editor.Background = brush;
+        Editor.Resources["TextControlBackgroundFocused"] = brush;
+        Editor.Resources["TextControlBackgroundPointerOver"] = brush;
+        InvalidateVisual();
+    }
+
     internal string? Draft => _snapshot == null ? null : Editor.Text ?? "";
     internal event Action? EditRequested;
     internal bool Editing => Editor.IsVisible;
@@ -146,7 +154,7 @@ internal sealed class GamingPinPad : Decorator
     public override void Render(DrawingContext c)
     {
         double w = Bounds.Width / 10, h = Bounds.Height / 5;
-        c.DrawRectangle(Dark, null, new Rect(Bounds.Size));
+        c.DrawRectangle(Editor.Background, null, new Rect(Bounds.Size));
         if (Editing) Label(c, $"PIN {_snapshot?.FrequencyHz}", 0, h * .5, FieldLeft(Bounds.Size) - 3, h * .72, Lime);
         else Label(c, $"PIN {_snapshot?.FrequencyHz}  {Draft}_", 0, h * .5, w * 10, h * .72, Lime);
         for (int i = 0; i < Keys.Length; i++)

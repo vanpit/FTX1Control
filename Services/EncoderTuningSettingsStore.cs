@@ -82,6 +82,9 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     int TuningOverlayWaterfallSpeed = 40)
 {
     public int GamingGlowIntensity { get; init; } = 35;
+    public int GamingColorScheme { get; init; } = 0;
+    public int GamingIdleOpacity { get; init; } = 30;
+    public int GamingActiveOpacity { get; init; } = 80;
     public int GamingOsdMode { get; init; }
     public bool BandSelectionOsdVisible { get; init; } = true;
     public Dictionary<string, int>? BandLastFrequencies { get; init; }
@@ -107,6 +110,9 @@ internal sealed class EncoderTuningSettingsStore
 
     public static bool IsValid(EncoderTuningSettings settings) =>
         settings.GamingOsdMode is >= 0 and <= 2
+        && settings.GamingColorScheme is 0 or 1
+        && settings.GamingIdleOpacity is >= 10 and <= 100 && settings.GamingIdleOpacity % 5 == 0
+        && settings.GamingActiveOpacity is >= 10 and <= 100 && settings.GamingActiveOpacity % 5 == 0
         && settings.GamingGlowIntensity is >= 0 and <= 100
         && settings.NormalHz is >= 1 and <= MaximumStepHz
         && settings.AltHz is >= 1 and <= MaximumStepHz

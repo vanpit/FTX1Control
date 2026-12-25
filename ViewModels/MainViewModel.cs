@@ -107,6 +107,8 @@ public partial class MainViewModel : ViewModelBase
     }
 
     internal event Action<EncoderOsdContent>? EncoderFunctionUsed;
+    internal event Action? EncoderPulse;
+    internal bool HasEncoderOverride => GetActiveEncoderOverrideFunction() != null;
     internal event Action<string, bool, long>? EncoderFunctionChanged;
     internal event Action<string>? SsbCaptureRequested;
     internal event Action<string>? SsbSnapshotExportRequested;
@@ -225,7 +227,37 @@ public partial class MainViewModel : ViewModelBase
     private bool _hamBandPanoramaEnabled;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(GamingEnabled))]
     private int _gamingOsdMode;
+
+    public bool GamingEnabled => GamingOsdMode is 1 or 2;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(GamingGlassEnabled))]
+    private int _gamingColorScheme;
+
+    public bool GamingGlassEnabled => GamingColorScheme == 1;
+
+    [ObservableProperty]
+    private int _gamingIdleOpacity = 30;
+
+    [ObservableProperty]
+    private int _gamingActiveOpacity = 80;
+
+    partial void OnGamingColorSchemeChanged(int value) => SaveGamingTheme();
+    partial void OnGamingIdleOpacityChanged(int value) => SaveGamingTheme();
+    partial void OnGamingActiveOpacityChanged(int value) => SaveGamingTheme();
+
+    private void SaveGamingTheme()
+    {
+        _encoderTuningSettings = _encoderTuningSettings with
+        {
+            GamingColorScheme = GamingColorScheme,
+            GamingIdleOpacity = GamingIdleOpacity,
+            GamingActiveOpacity = GamingActiveOpacity
+        };
+        SaveTuningSpectrumSettings(_encoderTuningSettings);
+    }
 
     [ObservableProperty]
     private int _gamingGlowIntensity = 35;
@@ -2378,6 +2410,9 @@ public partial class MainViewModel : ViewModelBase
             _encoderControlStepHz = _encoderTuningSettings.ControlHz.ToString(CultureInfo.InvariantCulture);
             _disableEncoderTuningForDataU = _encoderTuningSettings.DisableEncoderTuningForDataU;
             _encoderOsdEnabled = _encoderTuningSettings.EncoderOsdEnabled;
+            _gamingColorScheme = _encoderTuningSettings.GamingColorScheme;
+            _gamingIdleOpacity = _encoderTuningSettings.GamingIdleOpacity;
+            _gamingActiveOpacity = _encoderTuningSettings.GamingActiveOpacity;
             _gamingGlowIntensity = _encoderTuningSettings.GamingGlowIntensity;
             _gamingOsdMode = _encoderTuningSettings.GamingOsdMode is 1 or 2 ? _encoderTuningSettings.GamingOsdMode : 0;
             _hamBandPanoramaEnabled = _encoderTuningSettings.HamBandPanoramaEnabled;
@@ -9516,6 +9551,7 @@ public partial class MainViewModel : ViewModelBase
         var overrideFunction = action == EncoderAction.Normal ? GetActiveEncoderOverrideFunction() : null;
         var effectiveSteps = ApplyEncoderDividerAtTimestamp(rawDelta,
             action == EncoderAction.BandSelect ? 1 : multiplier, action, overrideFunction, timestamp);
+        if (action != EncoderAction.Disabled) EncoderPulse?.Invoke();
         if (effectiveSteps == 0)
         {
             if (overrideFunction is not null) ResetEncoderOverrideTimer();

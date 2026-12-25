@@ -14,6 +14,29 @@
                     <ComboBoxItem Content="{DynamicResource GamingAlways}" />
                 </ComboBox>
             </Grid>
+            <StackPanel Spacing="12" IsVisible="{Binding GamingEnabled}">
+                <Grid ColumnDefinitions="*,180">
+                    <TextBlock Text="{DynamicResource GamingColorScheme}" VerticalAlignment="Center" />
+                    <ComboBox Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="{Binding GamingColorScheme, Mode=TwoWay}">
+                        <ComboBoxItem Content="Classic Neon" />
+                        <ComboBoxItem Content="Neon Glass" />
+                    </ComboBox>
+                </Grid>
+                <Grid ColumnDefinitions="*,134,40" ColumnSpacing="6" IsVisible="{Binding GamingGlassEnabled}">
+                    <TextBlock Text="{DynamicResource GamingIdleOpacity}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <Slider Grid.Column="1" Minimum="10" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True"
+                            SmallChange="5" LargeChange="5" Value="{Binding GamingIdleOpacity, Mode=TwoWay}" />
+                    <TextBlock Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right"
+                               Text="{Binding GamingIdleOpacity, StringFormat='{}{0}%'}" />
+                </Grid>
+                <Grid ColumnDefinitions="*,134,40" ColumnSpacing="6" IsVisible="{Binding GamingGlassEnabled}">
+                    <TextBlock Text="{DynamicResource GamingActiveOpacity}" VerticalAlignment="Center" TextWrapping="Wrap" />
+                    <Slider Grid.Column="1" Minimum="10" Maximum="100" TickFrequency="5" IsSnapToTickEnabled="True"
+                            SmallChange="5" LargeChange="5" Value="{Binding GamingActiveOpacity, Mode=TwoWay}" />
+                    <TextBlock Grid.Column="2" VerticalAlignment="Center" HorizontalAlignment="Right"
+                               Text="{Binding GamingActiveOpacity, StringFormat='{}{0}%'}" />
+                </Grid>
+            </StackPanel>
             <Grid ColumnDefinitions="*,134,40" ColumnSpacing="6">
                 <TextBlock Text="{DynamicResource GamingGlowIntensity}" VerticalAlignment="Center" TextWrapping="Wrap" />
                 <Slider Grid.Column="1" Minimum="0" Maximum="100" TickFrequency="1" IsSnapToTickEnabled="True"
