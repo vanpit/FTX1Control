@@ -345,7 +345,7 @@ internal static class GamingOsdChecks
             Toggle();
             Key(27, true); Key(27, false); Pump(350);
             var input = typeof(MainViewModel).GetMethod("OnEncoderInputAtTimestamp", flags)!;
-            void Turn() => input.Invoke(model, [model.TuningEncoderDivider, 50, Stopwatch.GetTimestamp(), true, true, true, false, false]);
+            void Turn() => input.Invoke(model, [model.EncoderResolutionDivider, 50, Stopwatch.GetTimestamp(), true, true, true, false, false]);
             Turn(); Pump(350); Turn(); Pump(30);
             Check(shown.Top.IsVisible && shown.Bottom.IsVisible && !shown.Animating && shown.Bands.Selecting
                 && Read("_idleDeadlineTimestamp") is 0L, "band HUD hold");

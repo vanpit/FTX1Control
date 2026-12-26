@@ -1502,20 +1502,22 @@ if (args.Contains("--band-selection-mode-only"))
         var input = type.GetMethod("OnEncoderInputAtTimestamp", PrivateInstance)!;
         void Turn(int delta, bool bands = true) => input.Invoke(model,
             new object[] { delta, bands ? 100 : 1, Stopwatch.GetTimestamp(), bands, bands, bands, false, false });
+        const int tuningDivider = 16;
+        model.TuningEncoderDivider = tuningDivider;
         foreach (var divider in new[] { 1, 2, 4, 8 })
         {
             Select("80 m", 0, 3_700_000, '1');
             model.ObserveBandFrequency();
-            model.TuningEncoderDivider = divider;
+            model.EncoderResolutionDivider = divider;
             writes.Clear();
             if (divider > 1)
             {
-                Turn(divider - 1, bands: false);
+                Turn(tuningDivider - 1, bands: false);
                 Turn(1);
                 Assert(model.EncoderBandTarget == null, "Tuning remainder leaked into band selection.");
-                Turn(divider - 1, bands: false);
-                Assert((long)type.GetField("_encoderMotionRemainder", PrivateInstance)!.GetValue(model)! == divider - 1,
-                    "Band remainder leaked into tuning.");
+                Turn(tuningDivider - 1, bands: false);
+                Assert((long)type.GetField("_encoderMotionRemainder", PrivateInstance)!.GetValue(model)! == tuningDivider - 1,
+                    "Tuning used the basic divider or carried over the band selection remainder.");
                 for (var i = 1; i < divider; i++)
                 {
                     Turn(1);

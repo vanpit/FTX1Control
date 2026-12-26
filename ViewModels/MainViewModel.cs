@@ -9617,7 +9617,7 @@ public partial class MainViewModel : ViewModelBase
             _encoderMotionOverrideFunction = overrideFunction;
         }
 
-        var divider = IsTuningFunction(action, overrideFunction)
+        var divider = action != EncoderAction.BandSelect && IsTuningFunction(action, overrideFunction)
             ? TuningEncoderDivider
             : EncoderResolutionDivider;
         var accumulatedPulses = _encoderMotionRemainder + (long)rawDelta * multiplier;
