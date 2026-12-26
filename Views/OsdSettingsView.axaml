@@ -46,6 +46,8 @@
             </Grid>
             <CheckBox x:Name="EncoderOsdEnabledCheckBox" Content="{DynamicResource EncoderOsdEnabled}"
                       IsChecked="{Binding EncoderOsdEnabled, Mode=TwoWay}" />
+            <CheckBox x:Name="EscapeHidesOsdCheckBox" Content="{DynamicResource EscapeHidesOsd}"
+                      IsChecked="{Binding EscapeHidesOsd, Mode=TwoWay}" />
             <CheckBox x:Name="TuningSpectrumEnabledCheckBox" Content="{DynamicResource TuningSpectrumEnabled}"
                       IsChecked="{Binding TuningSpectrumEnabled, Mode=TwoWay}" />
             <CheckBox x:Name="HamBandPanoramaEnabledCheckBox" Content="{DynamicResource HamBandPanoramaEnabled}"

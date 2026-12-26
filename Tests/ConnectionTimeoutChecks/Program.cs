@@ -5571,7 +5571,14 @@ if (args.Contains("--ssb-acquisition-osd-only"))
 
         ShowTuning(5);
         Dispatcher.UIThread.RunJobs();
-        serviceType.GetMethod("OnEscapePressed", PrivateInstance)!.Invoke(service, null);
+        var onEscapePressed = serviceType.GetMethod("OnEscapePressed", PrivateInstance)!;
+        model.EscapeHidesOsd = false;
+        onEscapePressed.Invoke(service, null);
+        Dispatcher.UIThread.RunJobs();
+        Assert(mainWindow.IsVisible && ((Window)acqWindowField.GetValue(service)!).IsVisible,
+            "Escape hid OSD frames with the setting disabled.");
+        model.EscapeHidesOsd = true;
+        onEscapePressed.Invoke(service, null);
         Dispatcher.UIThread.RunJobs();
         Assert(!mainWindow.IsVisible && !((Window)acqWindowField.GetValue(service)!).IsVisible,
             "Escape did not hide both tuning and acquisition OSD frames.");

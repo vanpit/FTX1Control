@@ -126,6 +126,7 @@ public static class LanguageService
         ("EncoderIdleTimeout", "Czas bezczynności (ms)", "Idle time (ms)"),
         ("DisableEncoderTuningForDataU", "Wyłącz zmianę częstotliwości enkoderem dla DATA-U", "Disable encoder frequency changes for DATA-U"),
         ("EncoderOsdEnabled", "Pokazuj OSD enkodera", "Show encoder OSD"),
+        ("EscapeHidesOsd", "Klawisz ESC ukrywa OSD", "Esc key hides OSD"),
         ("GamingOff", "Wyłączony", "Off"),
         ("GamingAlways", "Zawsze", "Always"),
         ("GamingColorScheme", "Schemat kolorystyczny", "Color scheme"),

@@ -280,6 +280,9 @@ public partial class MainViewModel : ViewModelBase
     private bool _tuningSpectrumEnabled = true;
 
     [ObservableProperty]
+    private bool _escapeHidesOsd = true;
+
+    [ObservableProperty]
     private string? _audioInputDeviceId;
 
     [ObservableProperty]
@@ -2422,6 +2425,7 @@ public partial class MainViewModel : ViewModelBase
                     if (SdrConnectBandPlan.Find(item.Value) is { } band && band.Name == item.Key)
                         _bandLastFrequencies[item.Key] = item.Value;
             _tuningSpectrumEnabled = _encoderTuningSettings.TuningSpectrumEnabled;
+            _escapeHidesOsd = _encoderTuningSettings.EscapeHidesOsd;
             _ssbDetectionListEnabled = _encoderTuningSettings.SsbDetectionListEnabled;
             _ssbDetectionOsdSortOrderIndex = (int)_encoderTuningSettings.SsbDetectionOsdSortOrder;
             _ssbDetectionOsdLimitEnabled = _encoderTuningSettings.SsbDetectionOsdLimitEnabled;
@@ -2949,9 +2953,14 @@ public partial class MainViewModel : ViewModelBase
         RefreshFilterOverrideOsd();
     }
 
-    partial void OnEncoderOsdEnabledChanged(bool value)
+    partial void OnEncoderOsdEnabledChanged(bool value) =>
+        SaveEncoderOsdSettings(_encoderTuningSettings with { EncoderOsdEnabled = value });
+
+    partial void OnEscapeHidesOsdChanged(bool value) =>
+        SaveEncoderOsdSettings(_encoderTuningSettings with { EscapeHidesOsd = value });
+
+    private void SaveEncoderOsdSettings(EncoderTuningSettings settings)
     {
-        var settings = _encoderTuningSettings with { EncoderOsdEnabled = value };
         _encoderTuningSettings = settings;
         try
         {

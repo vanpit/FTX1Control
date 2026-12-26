@@ -208,6 +208,7 @@ internal static class GamingOsdChecks
         {
             File.WriteAllText(profile, """{"SsbSeekModifiers":7,"PinOsdShortcut":20486}""");
             var old = new EncoderTuningSettingsStore(profile).Load();
+            Check(old.EscapeHidesOsd, "Escape hides OSD by default in existing profiles");
             Check((int)old.SsbSeekModifiers == 7 && (int)old.PinOsdShortcut == 20486
                 && old.BandSelectModifiers == EncoderModifiers.None && old.HudPinShortcut == EncoderModifiers.None,
                 "legacy bindings take precedence");
@@ -217,6 +218,10 @@ internal static class GamingOsdChecks
         Check(model.GamingOsdMode == 0 && model.GamingGlowIntensity == 35, "default");
         Check(model.GamingColorScheme == 0 && model.GamingIdleOpacity == 30 && model.GamingActiveOpacity == 80, "theme defaults");
         var settings = new OsdSettingsView { DataContext = model };
+        var escapeHidesOsd = settings.FindControl<CheckBox>("EscapeHidesOsdCheckBox")!;
+        Check(escapeHidesOsd.IsChecked == true, "Escape checkbox defaults to checked");
+        escapeHidesOsd.IsChecked = false;
+        Check(!model.EscapeHidesOsd, "Escape checkbox updates the setting");
         var scheme = settings.GetLogicalDescendants().OfType<ComboBox>()
             .Single(c => c.Items.OfType<ComboBoxItem>().Any(item => item.Content as string == "Neon Glass"));
         var opacity = settings.GetLogicalDescendants().OfType<Slider>()
@@ -234,6 +239,8 @@ internal static class GamingOsdChecks
         model.TransmitOsdEnabled = true;
         model.Dispose();
         model = create(store);
+        Check(!model.EscapeHidesOsd, "Escape checkbox setting persists");
+        model.EscapeHidesOsd = true;
         Check(model.GamingOsdMode == 2 && model.GamingGlowIntensity == 53, "reload");
         Check(model.GamingGlassEnabled && model.GamingIdleOpacity == 10 && model.GamingActiveOpacity == 100, "reload glass");
         model.GamingColorScheme = 0;

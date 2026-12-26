@@ -540,7 +540,7 @@ internal sealed partial class EncoderOsdService : IDisposable
         Dispatcher.UIThread.Post(() =>
         {
             if (GamingPinOpen) _hud!.PinPad.Cancel();
-            else if (sequence == _lastSequence) HideNow();
+            else if (_model.EscapeHidesOsd && sequence == _lastSequence) HideNow();
         });
     }
 

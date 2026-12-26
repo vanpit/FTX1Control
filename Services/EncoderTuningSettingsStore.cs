@@ -86,6 +86,7 @@ internal sealed record EncoderTuningSettings(int NormalHz = 500,
     public int GamingIdleOpacity { get; init; } = 30;
     public int GamingActiveOpacity { get; init; } = 80;
     public int GamingOsdMode { get; init; }
+    public bool EscapeHidesOsd { get; init; } = true;
     public bool BandSelectionOsdVisible { get; init; } = true;
     public Dictionary<string, int>? BandLastFrequencies { get; init; }
     public int SsbDetectionStartupDelaySeconds { get; init; } = 4;
