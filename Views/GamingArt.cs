@@ -375,7 +375,7 @@ internal sealed class GamingRadio : Control
             double y = tx ? .145 : .21;
             Tag(c, new Rect(0, h * (y - .12), w * .15, h * .24), accent);
             Label(c, r.Tune ? "TUNE" : r.Tx && !r.PostTx ? "TX" : "RX", w * .02, h * y, w * .11, h * .16, Dark, true);
-            Label(c, r.Frequency, w * .17, h * y, w * .64, Math.Min(w * .098, h * (tx ? .29 : .36)), Ice, true, Shadow);
+            Label(c, r.Frequency, w * .17, h * (y + .023), w * .64, Math.Min(w * .098, h * (tx ? .29 : .36)), Ice, true, Shadow);
             Label(c, r.Mode, w * .82, h * y, w * .18, h * .16, accent, true, Shadow);
             if (tx)
             {
