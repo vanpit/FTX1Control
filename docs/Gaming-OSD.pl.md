@@ -17,20 +17,20 @@ Suwak **Intensywność poświaty** (0–100%, domyślnie 35%) działa od razu i 
 ustawienie. Poświata każdego panelu ma kolor jego obramowania, także w trybie kompaktowym.
 Przy 0% efekt i jego cień są wyłączone, a bufory zwolnione.
 
-- Pinezka po prawej stronie panoramy, kliknięcie częstotliwości lub **Ctrl+Alt+P** przypina
+- Oba panele przepuszczają ruch myszy, kliknięcia i przewijanie do gry. Tylko podczas
+  wpisywania znaku wywoławczego dolny panel przyjmuje mysz.
+- **Ctrl+Alt+P** przypina
   i odpina oba panele. Skrót działa w tle i rozwija także ukryty lub kompaktowy HUD.
   Limonkowa pinezka oznacza, że regulacje i TX nie schowają paneli. Odpięcie uruchamia
   normalny czas widoczności. **Esc** chowa panele strojenia bez zmiany przypięcia.
   Po ponownym wywołaniu przypięte panele nadal nie wygasają automatycznie. Aktywny TX
-  zachowuje własne wskazania. Kółko zmienia jasność wodospadu.
+  zachowuje własne wskazania.
 - Przytrzymaj **Ctrl+Alt+Shift** i obróć enkoder, aby przejść do następnego lub poprzedniego
   pasma w kolejności selektora. Obowiązuje dzielnik strojenia, bez przyspieszenia:
   przy dzielniku 4 cztery impulsy zmieniają pasmo o jedną pozycję. Po zwolnieniu
   klawiszy wraca zwykłe strojenie. W ustawieniach klawiatury można zmienić „Zmiana pasma”
   i „Przypnij/odepnij OSD”. Jeśli kombinacja była zajęta, nowa funkcja pozostaje bez przypisania.
-- Kliknięcie pasma stosuje dotychczasowe ustawienia pasma. Kliknięcie znacznika SSB stroi radio,
-  prawy przycisk na panoramie uruchamia RX2 dla SDRconnect. Przypięte częstotliwości mają
-  limonkowy znacznik: lewy przycisk wybiera, prawy usuwa. Skrót przypinania częstotliwości
+- Skrót przypinania częstotliwości
   wyświetla klawiaturę ekranową w dolnym panelu, bez przejmowania klawiatury gry.
   Kliknij pole znaku obok częstotliwości, aby pisać także z fizycznej klawiatury.
   Obie klawiatury edytują ten sam tekst (do 16 znaków A–Z, 0–9 i /).

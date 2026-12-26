@@ -73,6 +73,10 @@ internal static class GamingOsdChecks
             var hit = OsdNativeChecks.WindowFromPoint(point);
             OsdNativeChecks.GetWindowThreadProcessId(hit, out uint pid);
             Check(hit != 0 && hit != edge && pid != 0 && pid != Environment.ProcessId, "cross-process halo hit test");
+            point = new OsdNativeChecks.Point(panel.Position.X + size.Width / 2, panel.Position.Y + size.Height / 2);
+            hit = OsdNativeChecks.WindowFromPoint(point);
+            OsdNativeChecks.GetWindowThreadProcessId(hit, out pid);
+            Check(hit != 0 && pid != 0 && pid != Environment.ProcessId, "cross-process panel hit test");
         }
         Verify(top, true);
         Verify(bottom, false);
@@ -597,7 +601,7 @@ internal static class GamingOsdChecks
                     $"native editor focus: expected {bottom}, foreground {OsdNativeChecks.GetForegroundWindow()}, style {Style():X}, focus {pad.Editor.IsFocused}");
                 pad.Cancel();
                 WaitForFocus(previous);
-                Check(OsdNativeChecks.GetForegroundWindow() == previous && !panel.Focusable && (Style() & 0x08000000) != 0,
+                Check(OsdNativeChecks.GetForegroundWindow() == previous && !panel.Focusable && (Style() & 0x08000020) == 0x08000020,
                     $"restore game foreground: expected {previous}, actual {OsdNativeChecks.GetForegroundWindow()}, HUD {bottom}, focusable {panel.Focusable}, style {Style():X}");
                 Open("AB");
                 hud.BeginEditing();

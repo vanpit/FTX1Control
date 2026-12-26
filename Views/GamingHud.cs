@@ -187,6 +187,7 @@ internal sealed class GamingHud : IDisposable
         bool bottom = data != null;
         if (PinPad.Editing && data is not { Tx: false, Tune: false, Alert: false }) EndEditing();
         PinPad.IsVisible = PinPad.Draft != null && data is { Tx: false, Tune: false, Alert: false };
+        Bottom.PassThrough(!PinPad.IsVisible);
         _adjusting = adjusting || !full && data != null;
         if (bottom) UpdateGlass(data);
         bool critical = data is { Tx: true } or { Tune: true } or { Alert: true };
@@ -215,7 +216,6 @@ internal sealed class GamingHud : IDisposable
         Radio.AdjustmentOnly = compact && !critical;
         Zoom.IsVisible = Audio.IsVisible = Dsp.IsVisible = !compact;
         Bottom.SetKind(compact ? critical ? 2 : 1 : 0, _expansion);
-        Bottom.PassThrough(compact && !PinPad.IsVisible);
     }
 
     private void Tick()
@@ -311,7 +311,7 @@ internal sealed class GamingPanel : Window
             _region.Crop, _glowRadius, _clipSlide, _outline, ((ISolidColorBrush)Shell.Accent).Color, _intensity);
     }
 
-    private bool? _passThrough;
+    private bool _passThrough = true;
     private const int NoActivate = 0x08000000;
     private nint _previousForeground;
     private bool _inputActive;
@@ -324,8 +324,12 @@ internal sealed class GamingPanel : Window
         _top = top;
         Shell = new(top);
         Shell.AccentChanged += UpdateGlow;
-        Win32Properties.AddWindowStylesCallback(this,
-            (style, ex) => (style, (uint)SsbAcquisitionOsdWindow.GetInteractiveExtendedStyle(ex)));
+        Win32Properties.AddWindowStylesCallback(this, (style, ex) =>
+        {
+            long extended = SsbAcquisitionOsdWindow.GetInteractiveExtendedStyle(ex);
+            if (_passThrough) extended |= EncoderOsdWindow.WsExTransparentStyle;
+            return (style, (uint)extended);
+        });
         Win32Properties.AddWndProcHookCallback(this,
             (nint hwnd, uint msg, nint wp, nint lp, ref bool handled) =>
             {
@@ -445,7 +449,6 @@ internal sealed class GamingPanel : Window
         _previousForeground = hwnd != 0 ? GetForegroundWindow() : 0;
         _inputActive = true;
         Focusable = true;
-        PassThrough(false);
         if (hwnd != 0) SetWindowLongW(hwnd, -20, GetWindowLongW(hwnd, -20) & ~NoActivate);
         Activate();
         if (hwnd != 0 && GetForegroundWindow() != hwnd)
@@ -503,7 +506,8 @@ internal sealed class GamingPanel : Window
     {
         if (_passThrough == enabled || TryGetPlatformHandle() is not { HandleDescriptor: "HWND" } handle) return;
         int style = GetWindowLongW(handle.Handle, -20);
-        SetWindowLongW(handle.Handle, -20, enabled ? style | 0x20 : style & ~0x20);
+        const int transparent = (int)EncoderOsdWindow.WsExTransparentStyle;
+        SetWindowLongW(handle.Handle, -20, enabled ? style | transparent : style & ~transparent);
         _passThrough = enabled;
     }
 
