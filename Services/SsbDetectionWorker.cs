@@ -137,7 +137,7 @@ internal sealed class SsbDetectionWorker : IDisposable
         IReadOnlyList<SsbDetection> Detections, IReadOnlyList<SsbNarrowbandMask> Masks,
         IReadOnlyList<SsbNarrowbandMask> AnalysisMasks,
         Func<double, double, bool>? StationaryFilter, SsbDiagnosticProfile? Profile,
-        long MaskRevision, DateTime ReceivedUtc);
+        long MaskRevision, DateTime ReceivedUtc, IReadOnlyList<SsbDetection> RecoveryEdges);
 
     private sealed record TemporalResult(
         long Generation, long TemporalGeneration, long SettingsRevision, long MaskRevision,
@@ -793,7 +793,8 @@ internal sealed class SsbDetectionWorker : IDisposable
                         _pendingAnalysisMasks = MaskBoundsEqual(analysisMasks, currentMasks) ? null : currentMasks;
                     }
                     _baseResult = new BaseResult(generation, temporalGeneration, revision, detections,
-                        masks, analysisMasks, filter, profile, _maskRevision, receivedUtc);
+                        masks, analysisMasks, filter, profile, _maskRevision, receivedUtc,
+                        _detector.GetRecoveryEdges());
                     _appliedSettingsRevision = revision;
                     if (analyzed || changed || detectionsChanged || frame is null)
                         Publish(analyzed, identity, 0, receivedUtc);
@@ -1160,7 +1161,8 @@ internal sealed class SsbDetectionWorker : IDisposable
                     : tracks.Where(detection => !baseResult.StationaryFilter(
                         detection.BandStartFrequencyHz, detection.BandEndFrequencyHz)).ToArray();
                 var combined = SsbDetectionCombiner.Combine(baseResult.Detections,
-                    temporalMatching, previousTracks, options, request.Now);
+                    temporalMatching, previousTracks, options, request.Now,
+                    baseResult.RecoveryEdges, temporal?.Statistics.Candidates, baseResult.StationaryFilter);
                 IReadOnlyList<SsbDetection> snapshot = and
                     ? combined.Detections
                     : temporalDetections.Count == 0 ? baseResult.Detections

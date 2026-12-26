@@ -560,6 +560,7 @@ internal sealed class SsbTemporalAnalyzer
     }
 
     internal IReadOnlyList<SsbDetection> GetDetections() => _detections;
+    internal IReadOnlyList<SsbCandidateDiagnostics> GetCandidates() => _candidates;
 
     internal IReadOnlyList<SsbDetection> GetMatchingDetections()
     {
@@ -696,7 +697,8 @@ internal sealed class SsbTemporalAnalyzer
                 && options.Temporal.Combination == SsbDetectionCombination.And)
             {
                 var combined = SsbDetectionCombiner.Combine(detections, temporal.GetDetections(),
-                    combinedTracks, options, item.ReceivedUtc);
+                    combinedTracks, options, item.ReceivedUtc, detector.GetRecoveryEdges(),
+                    temporal.GetCandidates(), stationaryFilter);
                 detections = combined.Detections;
                 combinedTracks = detections;
             }

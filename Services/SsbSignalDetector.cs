@@ -308,6 +308,7 @@ internal sealed class SsbSignalDetector
     {
         public SsbCandidateDiagnostics? Diagnostics { get; init; }
         public bool Contextual { get; init; }
+        public bool Recoverable { get; init; }
         public double ShapeConfidence { get; init; }
         public double LeakagePenalty { get; init; }
         public double AsymmetryScore { get; init; }
@@ -350,6 +351,12 @@ internal sealed class SsbSignalDetector
     private DateTime? _lastSample;
     private DateTime? _lastAnalysis;
     private SsbDiagnosticProfile? _profile;
+    private IReadOnlyList<SsbDetection> _recoveryEdges = Array.Empty<SsbDetection>();
+
+    internal IReadOnlyList<SsbDetection> GetRecoveryEdges()
+    {
+        lock (_gate) return _recoveryEdges;
+    }
     private int _frequencyRasterHz = 100;
     private double _carrierOffsetHz;
     private bool _directionalTrackingEnabled = true;
@@ -512,6 +519,7 @@ internal sealed class SsbSignalDetector
                 return false;
             var previousAnalysis = _lastAnalysis;
             _lastAnalysis = now;
+            _recoveryEdges = Array.Empty<SsbDetection>();
 
             int count = frame.SpectrumData.Length;
             var aggregated = new double[count];
@@ -1100,14 +1108,15 @@ internal sealed class SsbSignalDetector
                     var effectiveLevelScore = scoreComponents.EffectiveLevelScore;
                     var shapeConfidence = scoreComponents.ShapeConfidence;
                     var shape = scoreComponents.MatchScore;
-                    var eligible = edgeContrast >= minProminence && gradient >= minProminence * 0.65
+                    var passesShape = edgeContrast >= minProminence && gradient >= minProminence * 0.65
                         && signalSnr >= minSnr && MeetsAsymmetry(asymmetry, asymmetryScore,
                             options.RequiredAsymmetryDb, requiredAsymmetryScore, sensitivity)
-                        && trend >= -0.5 - sensitivity * 0.005
                         && occupied >= Settings.EdgeMinOccupiedFraction
                         && width * occupied >= Settings.MinBandwidthHz
-                        && leakagePenalty >= 0.5 - sensitivity * 0.001
                         && shape >= scoreThreshold;
+                    var passesTrend = trend >= -0.5 - sensitivity * 0.005;
+                    var passesLeakage = leakagePenalty >= 0.5 - sensitivity * 0.001;
+                    var eligible = passesShape && passesTrend && passesLeakage;
                     var widthFit = shape + Math.Min(0.08, width / 100_000d);
                     if ((eligible && !bestEligible) || (eligible == bestEligible && widthFit > bestWidthScore))
                     {
@@ -1118,6 +1127,8 @@ internal sealed class SsbSignalDetector
                             edgeContrast, gradient, ToDisplayLevel(SpectrumAt(smoothed, firstCenter, spacing, edge)),
                             asymmetry, occupied, trend, eligible)
                         {
+                            Recoverable = passesShape && shape >= 0.25 && passesTrend != passesLeakage
+                                && trend >= -1.5 && leakagePenalty >= 0.25,
                             ShapeConfidence = shapeConfidence,
                             LeakagePenalty = leakagePenalty,
                             AsymmetryScore = asymmetryScore
@@ -1261,6 +1272,27 @@ internal sealed class SsbSignalDetector
                     && (i == candidates.Count - 1 || candidates[i].Shape >= candidates[i + 1].Shape))
                     maxima.Add(i);
             maxima.Sort((a, b) => candidates[b].Shape.CompareTo(candidates[a].Shape));
+            // Keep only local maxima and do not require the diagnostic overlay.
+            var recovery = !compactDiagnostics && options.Temporal.Mode == SsbTemporalMode.AdditionalDetections
+                && options.Temporal.Combination == SsbDetectionCombination.And ? new List<SsbDetection>() : null;
+            void KeepRecoveryEdge(EdgeCandidate edge)
+            {
+                if (recovery is null || edge.Shape < 0.25 || edge.Contextual)
+                    return;
+                recovery.Add(new SsbDetection(OutputFrequency(edge.EdgeFrequency, mode), mode,
+                    edge.Shape, edge.Snr, edge.Bandwidth, now, now)
+                {
+                    EstimatedFrequencyHz = edge.EdgeFrequency,
+                    EdgeFrequencyHz = edge.EdgeFrequency,
+                    BandStartFrequencyHz = edge.BandStart,
+                    BandEndFrequencyHz = edge.BandEnd,
+                    LastActivityUtc = now
+                });
+            }
+            if (recovery is not null)
+                foreach (var index in maxima)
+                    if (candidates[index].Recoverable)
+                        KeepRecoveryEdge(candidates[index]);
             var temporalNonMaxima = compactDiagnostics ? candidates.Count - maxima.Count : 0;
             var maximumIndices = compactDiagnostics ? new HashSet<int>(maxima) : null;
             var temporalNonMaximumFrequencies = compactDiagnostics
@@ -1608,6 +1640,7 @@ internal sealed class SsbSignalDetector
                     {
                         trackingDiagnostics.Add(new SsbTrackDiagnostic(
                             previous.EstimatedFrequencyHz, SsbTrackingReason.SameTransmission));
+                        KeepRecoveryEdge(candidate);
                         Observe(SsbCandidateStatus.StabilizationBlocked, "EdgeRecoveryDelay", previous, previous);
                         continue;
                     }
@@ -1759,6 +1792,8 @@ internal sealed class SsbSignalDetector
                 _needsReclassification = deferred;
             }
             SuppressTracks(options);
+            if (recovery is not null)
+                _recoveryEdges = recovery.ToArray();
             if (diagnostics && _profile is not null)
             {
                 var observations = candidates.Where(candidate => candidate.Diagnostics is not null)
@@ -3268,6 +3303,7 @@ internal sealed class SsbSignalDetector
         _lastTime = null;
         _lastSample = null;
         _lastAnalysis = null;
+        _recoveryEdges = Array.Empty<SsbDetection>();
         _lastClassificationOptions = null;
         _lastSensitivity = null;
         _needsReclassification = false;
