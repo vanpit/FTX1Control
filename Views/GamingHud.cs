@@ -567,6 +567,8 @@ internal sealed class GamingPlot : Grid
         ClipToBounds = true;
         Plot = new() { PlotStyle = new(local) };
         Plot.PlotStyle.Hint = Overlay.SetHint;
+        Overlay.Plot = Plot;
+        Plot.PlotStyle.RangePresented = Overlay.InvalidateVisual;
         var markers = new HamBandPanoramaMarkerControl(Plot);
         Plot.AttachMarkerLayer(markers);
         Children.Add(Plot);
@@ -617,7 +619,11 @@ internal sealed class GamingOverlay : Control
         InvalidateVisual();
     }
 
-    private double X(double hz) => _range is { } r ? (hz - r.StartHz) / (r.EndHz - r.StartHz) * Bounds.Width : -100;
+    internal HamBandPanoramaControl? Plot;
+    private double X(double hz) => X(hz, Plot?.DisplayRange ?? _range);
+
+    private double X(double hz, PanoramaRange? range) => range is { } r
+        ? (hz - r.StartHz) / (r.EndHz - r.StartHz) * Bounds.Width : -100;
     internal bool Select(Point point, bool remove = false)
     {
         if (_pins is null || point.Y > 22) return false;
@@ -637,8 +643,13 @@ internal sealed class GamingOverlay : Control
         double h = Bounds.Height - 41;
         if (h <= 0) return;
         if (_zoom is { } z) c.DrawRectangle(Glass, Outline, new Rect(X(z.StartHz), 23, X(z.EndHz) - X(z.StartHz), h));
-        if (_pass is { } p) c.DrawRectangle(Filter, null, new Rect(X(_center + p.Left), 23,
-            Math.Max(1, X(_center + p.Right) - X(_center + p.Left)), h));
+        if (_pass is { } p)
+        {
+            // Anchor the filter to the tuning controls, independent of raster completion.
+            var left = X(_center + p.Left, _range);
+            var right = X(_center + p.Right, _range);
+            c.DrawRectangle(Filter, null, new Rect(left, 23, Math.Max(1, right - left), h));
+        }
         if (_hint != null)
         {
             c.DrawRectangle(Backplate, null, new Rect(0, 0, Bounds.Width, 22));

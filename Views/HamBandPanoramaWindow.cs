@@ -356,8 +356,18 @@ internal sealed class HamBandPanoramaControl : Control
     internal event Action<long, SsbMode>? SsbTuneRequested;
     internal event Action? InteractionChanged;
     internal GamingPlotStyle? PlotStyle { get; init; }
+    internal PanoramaRange? DisplayRange =>
+        PlotStyle?.Local == true && _frame is not null && _bitmapRange is { } rendered
+            && PlotStyle.Range is { } target && CanFollow(rendered, target)
+            ? rendered : PlotStyle?.Range;
+
+    private bool CanFollow(PanoramaRange previous, PanoramaRange next) =>
+        PlotStyle?.Local == true && previous.Band == next.Band
+        && previous.EndHz - previous.StartHz == next.EndHz - next.StartHz
+        && previous.StartHz < next.EndHz && next.StartHz < previous.EndHz;
+
     private PanoramaRange? VisibleRange(long frequency, double low, double high) =>
-        PlotStyle is null ? HamBandPanorama.GetRange(frequency, low, high) : PlotStyle.Range;
+        PlotStyle is null ? HamBandPanorama.GetRange(frequency, low, high) : DisplayRange;
 
     internal void ChangeRange(PanoramaRange? range)
     {
@@ -555,7 +565,7 @@ internal sealed class HamBandPanoramaControl : Control
         }
         if (_rx2Enabled && e.GetCurrentPoint(this).Properties.IsRightButtonPressed
             && TryMapClickToFrequency(e.GetPosition(this), Bounds.Width, Bounds.Height,
-                _frame, _frequency, out var frequency, PlotStyle?.Range))
+                _frame, _frequency, out var frequency, DisplayRange))
         {
             Rx2TuneRequested?.Invoke(frequency);
             e.Handled = true;
@@ -808,7 +818,10 @@ internal sealed class HamBandPanoramaControl : Control
         var waterfallTop = top + spectrumHeight;
         var waterfallHeight = height - waterfallTop - 18;
         var pixels = Math.Max(1, (int)Math.Ceiling(width * (TopLevel.GetTopLevel(this)?.RenderScaling ?? 1)));
-        QueueRaster(current, pixels, width, spectrumHeight, waterfallHeight);
+        // The carrier and filter follow tuning immediately while the raster catches up.
+        var tuningRange = PlotStyle?.Range ?? current;
+        QueueRaster(tuningRange, pixels, width, spectrumHeight, waterfallHeight);
+        current = DisplayRange ?? current;
         if (_bitmap is not null && (_bitmapRange == current
             || OsdPresentationFreeze.IsFrozen(OsdFreezeMode.Panorama)))
         {
@@ -825,7 +838,7 @@ internal sealed class HamBandPanoramaControl : Control
             var x = (boundary - current.StartHz) / (current.EndHz - current.StartHz) * width;
             context.DrawLine(HamBandBoundaryPen, new Point(x, top), new Point(x, waterfallTop + waterfallHeight));
         }
-        if (HamBandPanorama.CursorPosition(current, _frequency!.Value) is double cursor)
+        if (HamBandPanorama.CursorPosition(tuningRange, _frequency!.Value) is double cursor)
         {
             var x = cursor * width;
             var cursorTop = top;
@@ -961,7 +974,9 @@ internal sealed class HamBandPanoramaControl : Control
             && previous.Spectrum == _frame && previous.SpectrumWidth == width
             && previous.SpectrumHeight == spectrumHeight && SameHistory(previous.History, _history))
             return;
-        if (previous is null || previous.Range != range || previous.Width != pixels
+        // A moving zoom can present completed intermediate frames during continuous tuning.
+        if (previous is null || (previous.Range != range && !CanFollow(previous.Range, range))
+            || previous.Width != pixels
             || previous.Height != rows || previous.SpectrumWidth != width
             || previous.SpectrumHeight != spectrumHeight
             || (previous.Levels.Settings is null) != (levels.Settings is null))
@@ -995,6 +1010,12 @@ internal sealed class HamBandPanoramaControl : Control
         }
         var old = _bitmap;
         _bitmap = frame.Bitmap;
+        if (PlotStyle?.Local == true && _bitmapRange != frame.Request.Range)
+        {
+            _markersDirty = true;
+            InvalidateMarkerLayer();
+            PlotStyle.RangePresented?.Invoke();
+        }
         _bitmapRange = frame.Request.Range;
         _spectrumGeometry = null;
         var geometryStarted = SdrTimingDiagnostics.Enabled ? Stopwatch.GetTimestamp() : 0;

@@ -116,6 +116,7 @@ internal sealed class GamingPlotStyle(bool local)
 
     internal bool TransparentHint { get; set; }
     internal Action<string?>? Hint { get; set; }
+    internal Action? RangePresented { get; set; }
     internal bool Local => local;
     internal bool Absolute { get; set; }
     internal PanoramaRange? Range { get; set; }
