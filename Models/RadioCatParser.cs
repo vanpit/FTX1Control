@@ -5,6 +5,8 @@ namespace FTX1Control.Models;
 
 internal static class RadioCatParser
 {
+    internal enum VfoSource { Vfo, Memory, MemoryTune }
+
     internal static string? GetModeDisplay(char modeCode) =>
         char.ToUpperInvariant(modeCode) switch
         {
@@ -44,29 +46,30 @@ internal static class RadioCatParser
     }
 
     internal static bool TryParseVfoInformation(
-        string message, out int vfo, out int frequencyHz, out char modeCode, out bool? isMemory)
+        string message, out int vfo, out int frequencyHz, out char modeCode, out VfoSource? source)
     {
         vfo = -1;
         frequencyHz = 0;
         modeCode = '\0';
-        isMemory = null;
+        source = null;
         if (message.Length != 29
             || (!message.StartsWith("IF", StringComparison.OrdinalIgnoreCase)
                 && !message.StartsWith("OI", StringComparison.OrdinalIgnoreCase))
             || message[16] is not ('+' or '-')
             || !int.TryParse(message.AsSpan(7, 9), NumberStyles.None, CultureInfo.InvariantCulture, out frequencyHz)
             || GetModeDisplay(message[23]) is null
-            || (message[24] is not ('0' or '1')
+            || (message[24] is not ('0' or '1' or '2')
                 && !(message.StartsWith("IF", StringComparison.OrdinalIgnoreCase)
                     && char.ToUpperInvariant(message[24]) == 'P')))
             return false;
 
         vfo = message.StartsWith("IF", StringComparison.OrdinalIgnoreCase) ? 0 : 1;
         modeCode = char.ToUpperInvariant(message[23]);
-        isMemory = message[24] switch
+        source = message[24] switch
         {
-            '0' => false,
-            '1' => true,
+            '0' => VfoSource.Vfo,
+            '1' => VfoSource.Memory,
+            '2' => VfoSource.MemoryTune,
             _ => null
         };
         return true;

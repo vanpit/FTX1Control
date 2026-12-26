@@ -1256,6 +1256,8 @@ public partial class MainViewModel : ViewModelBase
     private bool _startupSubWarningPending;
     private bool _mainIsMemoryMode;
     private bool _subIsMemoryMode;
+    private bool _mainIsMemoryTune;
+    private bool _subIsMemoryTune;
     private bool _isApplyingRadioAudioGain;
     private double _mainVolumeBeforeMute;
     private double _subVolumeBeforeMute;
@@ -2048,10 +2050,10 @@ public partial class MainViewModel : ViewModelBase
         && (!_rfPowerContext.Value.IsAm || _rfPowerLimits.ContainsKey(_rfPowerContext.Value.Band is 8 or 9 ? 11 : 10));
     public bool CanPinMainFrequency => IsConnected && _mainFrequencyHz.HasValue && _mainModeCode.HasValue;
     public bool CanPinSubFrequency => IsConnected && _subFrequencyHz.HasValue && _subModeCode.HasValue;
-    public string MainVfoModeLabel => _mainIsMemoryMode ? "MEM" : "VFO";
-    public string SubVfoModeLabel => _subIsMemoryMode ? "MEM" : "VFO";
-    public bool IsMainFrequencyEditable => !_mainIsMemoryMode && !(IsTransmitting && TransmitVfo != 1);
-    public bool IsSubFrequencyEditable => !_subIsMemoryMode && !(IsTransmitting && TransmitVfo != 0);
+    public string MainVfoModeLabel => _mainIsMemoryTune ? "MT" : _mainIsMemoryMode ? "MEM" : "VFO";
+    public string SubVfoModeLabel => _subIsMemoryTune ? "MT" : _subIsMemoryMode ? "MEM" : "VFO";
+    public bool IsMainFrequencyEditable => (!_mainIsMemoryMode || _mainIsMemoryTune) && !(IsTransmitting && TransmitVfo != 1);
+    public bool IsSubFrequencyEditable => (!_subIsMemoryMode || _subIsMemoryTune) && !(IsTransmitting && TransmitVfo != 0);
     public string MainVfoStateText => TransmitVfo switch { 0 => "TRX", 1 => "RX", _ => string.Empty };
     public string SubVfoStateText => TransmitVfo switch { 0 => "RX", 1 => "TRX", _ => string.Empty };
     public bool IsMainVolumeMaxIconVisible => MainVolumeLevel > 0;
@@ -7282,11 +7284,15 @@ public partial class MainViewModel : ViewModelBase
             return $"{frame} — {Localize("głośność", "volume")} {(audioGainVfo == 0 ? "MAIN" : "SUB")}: {FormatAudioGainDisplay(audioGain)} (CAT: {audioGain}/255)";
         }
 
-        if (TryParseVfoInformation(message, out var informationVfo, out var informationFrequency, out var informationMode, out var isMemory))
+        if (TryParseVfoInformation(message, out var informationVfo, out var informationFrequency, out var informationMode, out var source))
         {
-            var memoryDisplay = isMemory is bool memoryMode
-                ? memoryMode ? "MEM" : "VFO"
-                : "CAT P";
+            var memoryDisplay = source switch
+            {
+                VfoSource.Vfo => "VFO",
+                VfoSource.Memory => "MEM",
+                VfoSource.MemoryTune => "MT",
+                _ => "CAT P"
+            };
             return $"{frame} — {Localize("stan VFO", "VFO state")} {(informationVfo == 0 ? "MAIN" : "SUB")}: {FormatFrequency(informationFrequency)}, {GetModeDisplay(informationMode)}, {memoryDisplay}";
         }
 
@@ -7937,7 +7943,7 @@ public partial class MainViewModel : ViewModelBase
             if (message.StartsWith("IF", StringComparison.OrdinalIgnoreCase)
                 || message.StartsWith("OI", StringComparison.OrdinalIgnoreCase))
             {
-                if (!TryParseVfoInformation(message, out var vfo, out var frequency, out var modeCode, out var isMemory)
+                if (!TryParseVfoInformation(message, out var vfo, out var frequency, out var modeCode, out var source)
                     || frequency <= 0)
                 {
                     throw new InvalidDataException($"Nieoczekiwana ramka CAT informacji VFO: {message};");
@@ -7956,9 +7962,9 @@ public partial class MainViewModel : ViewModelBase
                 {
                     UpdateMode(vfo, modeCode, modeDisplay);
                 }
-                if (isMemory is bool isMemoryMode)
+                if (source is VfoSource vfoSource)
                 {
-                    UpdateVfoMemoryMode(vfo, isMemoryMode);
+                    UpdateVfoMemoryMode(vfo, vfoSource != VfoSource.Vfo, vfoSource == VfoSource.MemoryTune);
                 }
                 if (vfoSwapDetected)
                 {
@@ -8650,31 +8656,33 @@ public partial class MainViewModel : ViewModelBase
         RefreshFilterOverrideOsd();
     }
 
-    private void UpdateVfoMemoryMode(int vfo, bool isMemory)
+    private void UpdateVfoMemoryMode(int vfo, bool isMemory, bool isMemoryTune = false)
     {
-        if (isMemory && TransmitVfo == vfo)
+        if (isMemory && !isMemoryTune && TransmitVfo == vfo)
         {
             InvalidateEncoderMotion();
         }
         if (vfo == 0)
         {
-            if (_mainIsMemoryMode == isMemory)
+            if (_mainIsMemoryMode == isMemory && _mainIsMemoryTune == isMemoryTune)
             {
                 return;
             }
 
             _mainIsMemoryMode = isMemory;
+            _mainIsMemoryTune = isMemoryTune;
             OnPropertyChanged(nameof(MainVfoModeLabel));
             OnPropertyChanged(nameof(IsMainFrequencyEditable));
         }
         else
         {
-            if (_subIsMemoryMode == isMemory)
+            if (_subIsMemoryMode == isMemory && _subIsMemoryTune == isMemoryTune)
             {
                 return;
             }
 
             _subIsMemoryMode = isMemory;
+            _subIsMemoryTune = isMemoryTune;
             OnPropertyChanged(nameof(SubVfoModeLabel));
             OnPropertyChanged(nameof(IsSubFrequencyEditable));
         }
@@ -8809,8 +8817,9 @@ public partial class MainViewModel : ViewModelBase
     private void ApplyVfoSwap(bool refreshFrequencies = true)
     {
         var mainIsMemoryMode = _mainIsMemoryMode;
-        UpdateVfoMemoryMode(0, _subIsMemoryMode);
-        UpdateVfoMemoryMode(1, mainIsMemoryMode);
+        var mainIsMemoryTune = _mainIsMemoryTune;
+        UpdateVfoMemoryMode(0, _subIsMemoryMode, _subIsMemoryTune);
+        UpdateVfoMemoryMode(1, mainIsMemoryMode, mainIsMemoryTune);
         SwapPinnedFrequencyCollections();
         if (!ApplyRadioReportedAudioGainSwap())
         {

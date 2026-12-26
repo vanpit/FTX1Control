@@ -5503,6 +5503,19 @@ CatChecks:
             "VFO/Memory readback did not preserve the independent MAIN and SUB modes.");
         Assert(port.Writes.TakeLast(2).SequenceEqual(new[] { "VM0;", "VM1;" }),
             "VFO/Memory mode readback did not query both CAT sides.");
+        foreach (var (frame, side, mode) in new[]
+        {
+            ("IF00000144900000+000000H20002", 0, 'H'),
+            ("IF00000144900000+000000B20002", 0, 'B'),
+            ("OI00000144900000+000000B20002", 1, 'B')
+        })
+        {
+            Assert(RadioCatParser.TryParseVfoInformation(frame, out var vfo, out var frequency, out var code, out var source)
+                && vfo == side && frequency == 144900000 && code == mode
+                && source == RadioCatParser.VfoSource.MemoryTune,
+                $"Memory Tune was not parsed correctly for {frame}.");
+        }
+
         Assert(CatSerialConnection.TryParseVfoMemoryMode("VM111", out var memoryVfo, out var isMemory)
             && memoryVfo == 1 && isMemory,
             "A SUB Memory-mode Auto Information frame was not parsed.");
