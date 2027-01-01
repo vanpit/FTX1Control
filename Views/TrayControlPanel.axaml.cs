@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Windows.Input;
 using Avalonia;
 using Avalonia.Automation;
@@ -10,6 +11,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using FTX1Control.Services;
+using FTX1Control.ViewModels;
 
 namespace FTX1Control.Views;
 
@@ -36,12 +38,19 @@ internal sealed partial class TrayControlPanel : Window
     private readonly TextBlock[] _actionLabels = new TextBlock[6];
     private readonly Bitmap _logo;
     private readonly ICommand _powerOff;
+    private readonly MainViewModel _model;
+    private readonly Button _presetsButton;
+    private readonly TextBlock _presetsLabel = new() { FontSize = 12 };
+    private readonly Avalonia.Controls.Shapes.Path _presetsArrow;
+    private readonly StackPanel _presetRows = new() { Spacing = 2 };
+    private readonly Border _presetsFrame;
+    private readonly TextBlock _presetFeedback = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(8, 4) };
     private bool? _isEnglish;
     private PixelRect _anchor;
     private Screen? _screen;
 
     public TrayControlPanel(string logoUri, string version, Action showMain, Action reset, Action showOsd,
-        Action showSettings, ICommand powerOff, Action exit)
+        Action showSettings, ICommand powerOff, Action exit, MainViewModel model)
     {
         InitializeComponent();
         Win32Properties.AddWindowStylesCallback(this,
@@ -49,6 +58,7 @@ internal sealed partial class TrayControlPanel : Window
         SizeToContent = SizeToContent.Height;
         ShowActivated = true; // Opened only by an explicit context-menu gesture; enables immediate Esc and keyboard navigation.
         _powerOff = powerOff;
+        _model = model;
         _logo = LoadLogo(logoUri);
         Logo.Source = _logo;
         Version.Text = $"v{version}";
@@ -75,7 +85,34 @@ internal sealed partial class TrayControlPanel : Window
         AddAction(0, "M3 4 H21 V16 H3 Z M8 21 H16 M12 16 V21", showMain, "primary");
         AddAction(1, "M3 10 V3 H10 M3 3 L12 12 M6 16 V20 H21 V7 H16", reset);
         AddAction(2, "M3 8 V4 H7 M17 4 H21 V8 M21 16 V20 H17 M7 20 H3 V16 M7 12 H17", showOsd);
-        AddAction(3, "M4 6 H20 M4 12 H20 M4 18 H20 M8 3 V9 M15 9 V15 M10 15 V21", showSettings);
+        var accent = Brush.Parse("#9DE1E2");
+        var presetHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("17,*,Auto"), ColumnSpacing = 9 };
+        Place(presetHeader, Glyph("M4 6 H20 M4 12 H20 M4 18 H20 M9 3 V9 M15 9 V15 M11 15 V21", accent), 0);
+        Place(presetHeader, _presetsLabel, 1);
+        _presetsArrow = new Avalonia.Controls.Shapes.Path
+        {
+            Data = Geometry.Parse("M0 0 L7 7 L14 0"),
+            Width = 16,
+            Height = 8,
+            Stretch = Stretch.Fill,
+            Stroke = accent,
+            StrokeThickness = 1.65,
+            StrokeLineCap = PenLineCap.Round,
+            StrokeJoin = PenLineJoin.Round,
+            RenderTransformOrigin = RelativePoint.Center
+        };
+        Place(presetHeader, _presetsArrow, 2);
+        _presetsButton = new Button { Content = presetHeader, FocusAdorner = null, Classes = { "trayAction" } };
+        _presetsFrame = new Border
+        {
+            IsVisible = false, CornerRadius = new CornerRadius(8), Padding = new Thickness(5),
+            Margin = new Thickness(8, 0, 4, 3), BorderThickness = new Thickness(1),
+            BorderBrush = Brush.Parse("#34545D"), Background = Brush.Parse("#111D24"), Child = _presetRows
+        };
+        _presetsButton.Click += (_, _) => TogglePresets();
+        Actions.Children.Add(_presetsButton);
+        Actions.Children.Add(_presetsFrame);
+        AddAction(3, "M12 4 A8 8 0 1 1 11.99 4 M12 9 A3 3 0 1 1 11.99 9", showSettings);
         AddAction(4, "M12 2 V11 M7 5 A8 8 0 1 0 17 5", () => _powerOff.Execute(null));
         Actions.Children.Add(new Border { Background = Brush.Parse("#32404A"), Height = 1, Margin = new Thickness(0, 3) });
         AddAction(5, "M12 4 H4 V20 H12 M10 12 H21 M17 8 L21 12 L17 16", exit, "exit");
@@ -84,7 +121,81 @@ internal sealed partial class TrayControlPanel : Window
 
         Deactivated += (_, _) => Close();
         Resized += (_, e) => Reposition(e.ClientSize);
+        _model.PropertyChanged += OnPresetStateChanged;
     }
+
+    private void TogglePresets()
+    {
+        _presetsFrame.IsVisible = !_presetsFrame.IsVisible;
+        _presetsArrow.RenderTransform = _presetsFrame.IsVisible ? new RotateTransform(180) : null;
+        if (!_presetsFrame.IsVisible) return;
+
+        _presetRows.Children.Clear();
+        _presetFeedback.Text = null;
+        try
+        {
+            foreach (var preset in _model.GetPresetList())
+            {
+                var item = new Button
+                {
+                    Tag = preset.Id, FocusAdorner = null, Classes = { "trayAction" },
+                    Content = new TextBlock { Text = preset.Name, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis }
+                };
+                item.Click += async (_, _) => await ApplyPresetAsync(preset.Id);
+                _presetRows.Children.Add(item);
+            }
+            if (_presetRows.Children.Count == 0)
+                _presetFeedback.Text = PresetText("Brak zapisanych presetów.", "No saved presets.");
+        }
+        catch (Exception exception) when (MainViewModel.IsPresetStorageError(exception))
+        {
+            _presetFeedback.Text = PresetText("Nie udało się odczytać presetów.", "Could not read presets.");
+        }
+        _presetRows.Children.Add(_presetFeedback);
+        UpdatePresetRows();
+    }
+
+    private async System.Threading.Tasks.Task ApplyPresetAsync(Guid id)
+    {
+        if (_model.IsPresetApplying) return;
+        var start = _model.StartApplyPreset(id);
+        if (!start.Accepted || start.Completion is null)
+        {
+            _presetFeedback.Text = start.ErrorCode switch
+            {
+                "radio_disconnected" => PresetText("Radio nie jest połączone.", "The radio is not connected."),
+                "radio_busy" => PresetText("Radio nie jest gotowe. Poczekaj na odbiór.", "The radio is not ready. Wait for receive."),
+                _ => start.ErrorMessage
+            };
+            UpdatePresetRows();
+            return;
+        }
+
+        _presetFeedback.Text = PresetText("Stosowanie presetu…", "Applying preset…");
+        UpdatePresetRows();
+        var result = await start.Completion;
+        _presetFeedback.Text = result.Success ? null : result.ErrorMessage;
+        UpdatePresetRows();
+    }
+
+    private void OnPresetStateChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(MainViewModel.ActivePresetId) or nameof(MainViewModel.IsConnected)
+            or nameof(MainViewModel.IsPresetApplying))
+            UpdatePresetRows();
+    }
+
+    private void UpdatePresetRows()
+    {
+        foreach (var button in _presetRows.Children.OfType<Button>())
+        {
+            button.IsEnabled = _model.IsConnected && !_model.IsPresetApplying;
+            button.Classes.Set("presetActive", button.Tag is Guid id && _model.ActivePresetId == id);
+        }
+        _presetFeedback.IsVisible = !string.IsNullOrEmpty(_presetFeedback.Text);
+    }
+
+    private static string PresetText(string polish, string english) => LanguageService.IsEnglish ? english : polish;
 
     private static Bitmap LoadLogo(string uri)
     {
@@ -144,6 +255,8 @@ internal sealed partial class TrayControlPanel : Window
         if (_isEnglish == english) return;
         _isEnglish = english;
         SetText(ServicesHeading, english ? "DEVICES AND SERVICES" : "URZĄDZENIA I USŁUGI");
+        SetText(_presetsLabel, PresetText("Presety", "Presets"));
+        AutomationProperties.SetName(_presetsButton, _presetsLabel.Text);
         string[] labels = ["Pokaż główne okno", "Resetuj pozycję okna", "Pokaż OSD", "Ustawienia", "Wyłącz FTX-1", "Zamknij aplikację"];
         for (var index = 0; index < labels.Length; index++)
         {
@@ -246,12 +359,17 @@ internal sealed partial class TrayControlPanel : Window
         }
         if (e.Key is Key.Up or Key.Down or Key.Home or Key.End)
         {
-            var current = Array.FindIndex(_buttons, button => button.IsFocused);
+            var buttons = Actions.Children.SelectMany(control => control switch
+            {
+                Button button => new[] { button },
+                Border frame when frame == _presetsFrame && frame.IsVisible => _presetRows.Children.OfType<Button>(),
+                _ => Enumerable.Empty<Button>()
+            }).Where(button => button.IsEnabled).ToArray();
+            var current = Array.FindIndex(buttons, button => button.IsFocused);
             var step = e.Key is Key.Up or Key.End ? -1 : 1;
             var index = e.Key == Key.Home ? -1 : e.Key == Key.End || current < 0 && step < 0 ? 0 : current;
-            do index = (index + step + _buttons.Length) % _buttons.Length;
-            while (!_buttons[index].IsEnabled);
-            _buttons[index].Focus(NavigationMethod.Directional);
+            index = (index + step + buttons.Length) % buttons.Length;
+            buttons[index].Focus(NavigationMethod.Directional);
             e.Handled = true;
             return;
         }
@@ -265,6 +383,7 @@ internal sealed partial class TrayControlPanel : Window
     protected override void OnClosed(EventArgs e)
     {
         _powerOff.CanExecuteChanged -= OnPowerAvailabilityChanged;
+        _model.PropertyChanged -= OnPresetStateChanged;
         Logo.Source = null;
         _logo.Dispose();
         base.OnClosed(e);

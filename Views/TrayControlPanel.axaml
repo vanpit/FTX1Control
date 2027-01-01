@@ -54,6 +54,10 @@
             <Setter Property="BorderBrush" Value="#345866" />
             <Setter Property="Foreground" Value="#B4E7F1" />
         </Style>
+        <Style Selector="Button.presetActive">
+            <Setter Property="Background" Value="#1C3B40" />
+            <Setter Property="BorderBrush" Value="#56B3B4" />
+        </Style>
         <Style Selector="Button.primary:pointerover /template/ ContentPresenter#Surface">
             <Setter Property="Background" Value="#294753" />
         </Style>

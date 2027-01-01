@@ -13,6 +13,8 @@ internal sealed class LocalApiSettingsStore
 
     public LocalApiSettingsStore(string path) => _path = path;
 
+    internal string PresetsPath => Path.Combine(Path.GetDirectoryName(_path)!, "presets.json");
+
     public static LocalApiSettingsStore CreateDefault() => new(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "FTX1Control",

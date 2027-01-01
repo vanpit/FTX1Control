@@ -2371,6 +2371,7 @@ public partial class MainViewModel : ViewModelBase
         _encoderTuningSettingsStore = encoderTuningSettingsStore;
         _swrAlarmSettingsStore = swrAlarmSettingsStore ?? SwrAlarmSettingsStore.CreateDefault();
         _localApiSettingsStore = localApiSettingsStore;
+        Presets = new RadioPresetStore(localApiSettingsStore.PresetsPath);
         _omniRigSettingsStore = omniRigSettingsStore ?? OmniRigSettingsStore.CreateDefault();
         _arbitrationSettingsStore = arbitrationSettingsStore ?? ArbitrationSettingsStore.CreateDefault();
         clientProfilesStore ??= OmniRigClientProfilesStore.CreateDefault();
@@ -6701,6 +6702,7 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             var requested = Math.Clamp(level + step, 0, 10);
+            _confirmedNoiseBlankerLevel = null;
             NoiseBlankerLevel = requested;
             await RunCatAsync(() => _cat.SetNoiseBlankerLevel(requested));
             NoiseBlankerLevel = requested;
@@ -6738,6 +6740,7 @@ public partial class MainViewModel : ViewModelBase
         try
         {
             var requested = Math.Clamp(level + step, 0, 10);
+            _confirmedDigitalNoiseReductionLevel = null;
             DigitalNoiseReductionLevel = requested;
             await RunCatAsync(() => _cat.SetDigitalNoiseReductionLevel(requested));
             DigitalNoiseReductionLevel = requested;
@@ -7709,6 +7712,7 @@ public partial class MainViewModel : ViewModelBase
                     throw new InvalidDataException($"Nieoczekiwana ramka CAT poziomu NB: {message};");
                 }
 
+                _confirmedNoiseBlankerLevel = level;
                 NoiseBlankerLevel = level;
                 return;
             }
@@ -7720,6 +7724,7 @@ public partial class MainViewModel : ViewModelBase
                     throw new InvalidDataException($"Nieoczekiwana ramka CAT poziomu DNR: {message};");
                 }
 
+                _confirmedDigitalNoiseReductionLevel = level;
                 DigitalNoiseReductionLevel = level;
                 return;
             }
@@ -9245,6 +9250,8 @@ public partial class MainViewModel : ViewModelBase
         }
         bool CanContinue() => !_isDisposed && IsConnected && ReferenceEquals(_catOperationsCancellation, connection)
             && IsSafe()
+            && (change.Origin != RadioCommandOrigin.Preset || (connection is not null && CanApplyPreset(connection)
+                && (change.Vfo == 0 ? IsMainFrequencyEditable : IsSubFrequencyEditable)))
             && !(IsTransmitting && (TransmitVfo is null || TransmitVfo == change.Vfo))
             && (change.PinnedFrequency is null
                 || (change.EncoderGeneration == _encoderAdjustmentGeneration && CanTuneEncoderVfo(change.Vfo)
@@ -11787,7 +11794,8 @@ public partial class MainViewModel : ViewModelBase
         }
     }
 
-    private async Task<RadioApiCommandOutcome> SetRfPowerAsync(int watts, CancellationTokenSource cancellation)
+    private async Task<RadioApiCommandOutcome> SetRfPowerAsync(int watts, CancellationTokenSource cancellation,
+        Func<bool>? canExecute = null)
     {
         try
         {
@@ -11803,7 +11811,11 @@ public partial class MainViewModel : ViewModelBase
                     ErrorMessage: "The requested power exceeds the currently available radio limit.");
             }
 
-            await RunCatAsync(() => _cat.SetRfPower(watts), cancellation.Token);
+            await RunCatAsync(() =>
+            {
+                _cat.SetRfPower(watts);
+                return true;
+            }, cancellation.Token, canExecute);
             var completion = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
             _rfPowerReadCompletion = completion;
             await RunCatAsync(_cat.RequestRfPower, cancellation.Token);
@@ -11915,7 +11927,9 @@ public partial class MainViewModel : ViewModelBase
             AmcLevel: IsConnected ? AmcLevel : null,
             MicrophoneEqualizerEnabled: IsConnected ? MicrophoneEqualizerEnabled : null,
             ClarMode: GetActiveClarMode(),
-            ClarOffsetHz: GetActiveClarOffset());
+            ClarOffsetHz: GetActiveClarOffset(),
+            ActivePresetId: IsConnected ? ActivePresetId : null,
+            PresetApplying: IsPresetApplying);
     }
 
     private (int? WidthHz, int? ShiftHz, int? NotchPositionHz, bool? NotchEnabled,
@@ -11932,7 +11946,7 @@ public partial class MainViewModel : ViewModelBase
     private void PublishRadioApiStateChanged() =>
         _radioApiController?.NotifyStateChanged(GetRadioApiState());
 
-    private RadioApiCommandStart StartSetRfPowerFromApi(int watts)
+    private RadioApiCommandStart StartSetRfPowerFromApi(int watts, Func<bool>? canExecute = null)
     {
         if (_isDisposed || !IsConnected)
         {
@@ -11959,7 +11973,7 @@ public partial class MainViewModel : ViewModelBase
 
         var cancellation = new CancellationTokenSource();
         _rfPowerChangeCancellation = cancellation;
-        return new RadioApiCommandStart(true, Completion: SetRfPowerAsync(watts, cancellation));
+        return new RadioApiCommandStart(true, Completion: SetRfPowerAsync(watts, cancellation, canExecute));
     }
 
     private bool IsEncoderOverrideFunctionAvailable(string function) => function switch
@@ -12210,6 +12224,22 @@ public partial class MainViewModel : ViewModelBase
         public async Task<RadioApiState> GetStateAsync() =>
             await Dispatcher.UIThread.InvokeAsync(owner.GetRadioApiState);
 
+        public async Task<IReadOnlyList<RadioPresetInfo>> GetPresetsAsync() =>
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                try
+                {
+                    return owner.GetPresetList();
+                }
+                catch (Exception exception) when (IsPresetStorageError(exception))
+                {
+                    throw new IOException(exception.Message, exception);
+                }
+            });
+
+        public async Task<RadioApiCommandStart> StartApplyPresetAsync(Guid id) =>
+            await Dispatcher.UIThread.InvokeAsync(() => owner.StartApplyPreset(id));
+
         public async Task<RadioApiCommandStart> StartSetTxPowerAsync(int watts) =>
             await Dispatcher.UIThread.InvokeAsync(() => owner.StartSetRfPowerFromApi(watts));
 
@@ -12448,6 +12478,12 @@ public partial class MainViewModel : ViewModelBase
 
     private void OnIsConnectedChanged(bool value)
     {
+        if (!value)
+        {
+            _confirmedNoiseBlankerLevel = null;
+            _confirmedDigitalNoiseReductionLevel = null;
+            SetActivePreset(null);
+        }
         _callsignSerial.SetRadioConnected(value);
         if (!value)
             _callsignSerial.SetSuspended(true);
@@ -12536,6 +12572,7 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnNoiseBlankerLevelChanged(int? value)
     {
+        if (value is null) _confirmedNoiseBlankerLevel = null;
         RefreshNoiseControlLevels();
         CancelEncoderOverrideIfUnavailable();
         PublishRadioApiStateChanged();
@@ -12546,6 +12583,7 @@ public partial class MainViewModel : ViewModelBase
 
     partial void OnDigitalNoiseReductionLevelChanged(int? value)
     {
+        if (value is null) _confirmedDigitalNoiseReductionLevel = null;
         RefreshNoiseControlLevels();
         CancelEncoderOverrideIfUnavailable();
         PublishRadioApiStateChanged();

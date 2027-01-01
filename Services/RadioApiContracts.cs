@@ -49,12 +49,16 @@ internal sealed record RadioApiState(
     int? AmcLevel = null,
     bool? MicrophoneEqualizerEnabled = null,
     string? ClarMode = null,
-    int? ClarOffsetHz = null);
+    int? ClarOffsetHz = null,
+    Guid? ActivePresetId = null,
+    bool PresetApplying = false);
 
 internal sealed record RadioVfoApiState(
     int? FrequencyHz,
     char? ModeCode,
     bool? IsMemoryMode);
+
+internal sealed record RadioPresetInfo(Guid Id, string Name);
 
 internal sealed record RadioEncoderFunction(
     string Id,
@@ -117,7 +121,8 @@ internal sealed record RadioApiCommandOutcome(
     bool? Split = null,
     bool? MainSubSwapped = null,
     string? TransmitSide = null,
-    bool? EncoderOverrideActive = null);
+    bool? EncoderOverrideActive = null,
+    Guid? PresetId = null);
 
 internal sealed record RadioApiCommandStart(
     bool Accepted,
@@ -130,6 +135,12 @@ internal interface IRadioApiController
     event Action<RadioApiState>? StateChanged;
 
     Task<RadioApiState> GetStateAsync();
+
+    Task<IReadOnlyList<RadioPresetInfo>> GetPresetsAsync() =>
+        Task.FromResult<IReadOnlyList<RadioPresetInfo>>([]);
+
+    Task<RadioApiCommandStart> StartApplyPresetAsync(Guid id) =>
+        Task.FromResult(new RadioApiCommandStart(false, "unsupported_command", "Presets are not supported."));
 
     Task<RadioApiCommandStart> StartSetTxPowerAsync(int watts);
 

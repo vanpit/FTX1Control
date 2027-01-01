@@ -43,6 +43,7 @@ public partial class SettingsWindow : Window
         Control content = category switch
         {
             "Radio" => new RadioSettingsView(),
+            "Presets" => new PresetSettingsView(),
             "Alerts" => new AlertSettingsView(),
             "Encoder" => new EncoderSettingsView(),
             "Keyboard" => new KeyboardSettingsView(),
@@ -63,6 +64,7 @@ public partial class SettingsWindow : Window
         CategoryTitle.Text = category switch
         {
             "Radio" => GetResource("SettingsCategoryRadio"),
+            "Presets" => GetResource("SettingsCategoryPresets"),
             "Alerts" => GetResource("SettingsCategoryAlerts"),
             "Encoder" => GetResource("SettingsCategoryEncoder"),
             "Keyboard" => GetResource("SettingsCategoryKeyboard"),
@@ -80,6 +82,7 @@ public partial class SettingsWindow : Window
         CategoryDescription.Text = category switch
         {
             "Radio" => GetResource("SettingsCategoryRadioDescription"),
+            "Presets" => GetResource("SettingsCategoryPresetsDescription"),
             "Alerts" => GetResource("SettingsCategoryAlertsDescription"),
             "Encoder" => GetResource("SettingsCategoryEncoderDescription"),
             "Keyboard" => GetResource("SettingsCategoryKeyboardDescription"),

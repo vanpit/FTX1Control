@@ -44,6 +44,7 @@ internal static class Program
         await VerifySplitAndSwapCommands(first, controller);
         await VerifyAntennaTuneCommand(first, controller);
         await VerifyFilterToggleCommands(first, controller);
+        await VerifyPresets(first, controller);
         await VerifyEncoderOverrideCommands(first, controller);
         await VerifyRadioPowerLimit(first, controller);
 
@@ -145,6 +146,34 @@ internal static class Program
         Assert(controller.State.FilterShiftHz == 0 && controller.State.FilterWidthHz == 3000
             && controller.State.NotchEnabled == false && controller.State.ContourEnabled == false,
             "Repeated filter resets did not retain the requested state.");
+    }
+
+    private static async Task VerifyPresets(ClientWebSocket client, FakeRadioController controller)
+    {
+        await SendAsync(client, """{"type":"get.presets","protocolVersion":"1.0","requestId":"presets"}""");
+        using var list = await ReceiveAsync(client);
+        var preset = list.RootElement.GetProperty("data").GetProperty("presets")[0];
+        var id = preset.GetProperty("id").GetGuid();
+        Assert(id == controller.PresetId && GetString(preset, "name") == "SSB evening",
+            "Preset list did not preserve its name and ID.");
+
+        await SendAsync(client, """{"type":"command","protocolVersion":"1.0","requestId":"apply","command":"preset.apply","value":"SSB evening"}""");
+        using var malformed = await ReceiveAsync(client);
+        Assert(GetString(malformed.RootElement.GetProperty("error"), "code") == "invalid_value",
+            "Preset names should not be accepted as IDs.");
+
+        await SendAsync(client, $$"""{"type":"command","protocolVersion":"1.0","requestId":"apply","command":"preset.apply","value":"{{Guid.NewGuid()}}"}""");
+        using var missing = await ReceiveAsync(client);
+        Assert(GetString(missing.RootElement.GetProperty("error"), "code") == "preset_not_found",
+            "A missing preset should be rejected.");
+
+        await SendAsync(client, $$"""{"type":"command","protocolVersion":"1.0","requestId":"apply","command":"preset.apply","value":"{{id}}"}""");
+        using var accepted = await ReceiveAsync(client);
+        Assert(GetString(accepted.RootElement.GetProperty("data"), "status") == "accepted", "Preset was not accepted.");
+        using var confirmed = await ReceiveAsync(client);
+        Assert(GetString(confirmed.RootElement, "type") == "command.result"
+            && confirmed.RootElement.GetProperty("data").GetProperty("presetId").GetGuid() == id,
+            "The confirmed command result must identify the applied preset.");
     }
 
     private static async Task VerifyOccupiedPort()
@@ -1166,6 +1195,15 @@ internal static class Program
 
     private sealed class FakeRadioController(RadioApiState initialState) : IRadioApiController
     {
+        internal Guid PresetId { get; } = Guid.NewGuid();
+
+        public Task<IReadOnlyList<RadioPresetInfo>> GetPresetsAsync() =>
+            Task.FromResult<IReadOnlyList<RadioPresetInfo>>([new(PresetId, "SSB evening")]);
+
+        public Task<RadioApiCommandStart> StartApplyPresetAsync(Guid id) => Task.FromResult(id == PresetId
+            ? new RadioApiCommandStart(true, Completion: Task.FromResult(new RadioApiCommandOutcome(true, PresetId: id)))
+            : new RadioApiCommandStart(false, "preset_not_found", "This preset no longer exists."));
+
         public event Action<RadioApiState>? StateChanged;
 
         public RadioApiState State { get; private set; } = initialState;

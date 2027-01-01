@@ -1,0 +1,30 @@
+﻿<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="using:FTX1Control.ViewModels"
+             x:DataType="vm:MainViewModel"
+             x:Class="FTX1Control.Views.PresetSettingsView">
+    <StackPanel Spacing="14">
+        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10" IsEnabled="{Binding !IsPresetApplying}">
+            <ComboBox x:Name="PresetList" HorizontalAlignment="Stretch" SelectionChanged="OnPresetSelected"
+                      PlaceholderText="{DynamicResource PresetChooseSaved}" />
+            <Button Grid.Column="1" Content="{DynamicResource PresetNew}" Click="OnNew" />
+        </Grid>
+        <Border Classes="settings-section" IsEnabled="{Binding !IsPresetApplying}">
+            <StackPanel x:Name="Editor" Spacing="12">
+                <TextBox x:Name="PresetName" MaxLength="80" PlaceholderText="{DynamicResource PresetName}" />
+                <StackPanel x:Name="ParameterRows" Spacing="8" />
+                <Grid ColumnDefinitions="*,Auto" ColumnSpacing="10">
+                    <ComboBox x:Name="AvailableParameters" HorizontalAlignment="Stretch"
+                              PlaceholderText="{DynamicResource PresetChooseParameter}" />
+                    <Button Grid.Column="1" Content="{DynamicResource PresetAddParameter}" Click="OnAddParameter" />
+                </Grid>
+                <WrapPanel Orientation="Horizontal" ItemSpacing="8" LineSpacing="8">
+                    <Button Content="{DynamicResource PresetSave}" Click="OnSave" />
+                    <Button x:Name="ApplyButton" Content="{DynamicResource PresetApply}" Click="OnApply" />
+                    <Button x:Name="DeleteButton" Content="{DynamicResource PresetDelete}" Click="OnDelete" />
+                </WrapPanel>
+            </StackPanel>
+        </Border>
+        <TextBlock x:Name="Feedback" TextWrapping="Wrap" />
+    </StackPanel>
+</UserControl>

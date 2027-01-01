@@ -745,21 +745,30 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
-    public void RequestDLevel()
+    public void RequestDLevel() => ReadDLevel();
+
+    internal decimal ReadDLevel()
     {
         lock (_sync)
         {
-            DispatchAutoInformation(Query("SS04;"));
+            var response = Query("SS04;");
+            if (!TryParseDLevel(response, out var level))
+                throw new InvalidDataException($"Unexpected CAT D-LEVEL response: {response};");
+            DispatchAutoInformation(response);
+            return level;
         }
     }
 
-    public void RequestProcessorLevel()
+    public void RequestProcessorLevel() => ReadProcessorLevel();
+
+    internal int ReadProcessorLevel()
     {
         lock (_sync)
         {
             var response = Query("PL;", dispatchResponse: message => TryParseProcessorLevel(message, out _));
-            if (!TryParseProcessorLevel(response, out _))
+            if (!TryParseProcessorLevel(response, out var level))
                 throw new InvalidDataException($"Nieoczekiwana odpowiedź CAT poziomu PROC: {response};");
+            return level;
         }
     }
 
@@ -777,28 +786,37 @@ public sealed class CatSerialConnection : IDisposable
         }
     }
 
-    public void RequestProcessorEnabled()
+    public void RequestProcessorEnabled() => ReadProcessorEnabled();
+
+    private bool ReadProcessorEnabled()
     {
         lock (_sync)
         {
             var response = Query("PR0;", dispatchResponse: message => TryParseProcessorEnabled(message, out _));
-            if (!TryParseProcessorEnabled(response, out _))
+            if (!TryParseProcessorEnabled(response, out var enabled))
                 throw new InvalidDataException($"Nieoczekiwana odpowiedź CAT stanu PROC: {response};");
+            return enabled;
         }
     }
 
-    public void RequestAmcLevel()
+    public void RequestAmcLevel() => ReadAmcLevel();
+
+    internal int ReadAmcLevel()
     {
         var response = Query("AO;", dispatchResponse: message => TryParseAmcLevel(message, out _));
-        if (!TryParseAmcLevel(response, out _))
+        if (!TryParseAmcLevel(response, out var level))
             throw new InvalidDataException($"Nieoczekiwana odpowiedź CAT AMC LEVEL: {response};");
+        return level;
     }
 
-    public void RequestMicrophoneEqualizerEnabled()
+    public void RequestMicrophoneEqualizerEnabled() => ReadMicrophoneEqualizerEnabled();
+
+    internal bool ReadMicrophoneEqualizerEnabled()
     {
         var response = Query("PR1;", dispatchResponse: message => TryParseMicrophoneEqualizerEnabled(message, out _));
-        if (!TryParseMicrophoneEqualizerEnabled(response, out _))
+        if (!TryParseMicrophoneEqualizerEnabled(response, out var enabled))
             throw new InvalidDataException($"Nieoczekiwana odpowiedź CAT MIC EQ: {response};");
+        return enabled;
     }
 
     public static bool TryParseAmcLevel(string response, out int level)
@@ -883,12 +901,9 @@ public sealed class CatSerialConnection : IDisposable
             var serialPort = GetOpenPort();
             var command = level == 0 ? "PR00;" : $"PL{level:D3};";
             WriteFrame(serialPort, command);
-            if (level == 0)
-            {
-                var response = Query("PL;", dispatchResponse: message => TryParseProcessorLevel(message, out _));
-                if (!TryParseProcessorLevel(response, out var actualLevel) || actualLevel != 0)
-                    throw new InvalidDataException($"Nie udało się wyłączyć PROC, odpowiedź CAT poziomu: {response};");
-            }
+            // Some firmware rejects PL reads while the processor is disabled.
+            if (level == 0 && ReadProcessorEnabled())
+                throw new InvalidDataException("Radio nadal zgłasza włączony PROC po poleceniu wyłączenia.");
         }
     }
 
@@ -1021,6 +1036,18 @@ public sealed class CatSerialConnection : IDisposable
 
     public void SetDigitalNoiseReductionLevel(int level) => SetNoiseControlLevel("RL", level);
 
+    internal int ReadNoiseControlLevel(string command)
+    {
+        lock (_sync)
+        {
+            var response = Query($"{command}0;");
+            if (!TryParseNoiseControlLevel(response, command, out var level))
+                throw new InvalidDataException($"Unexpected CAT {command} response: {response};");
+            DispatchAutoInformation(response);
+            return level;
+        }
+    }
+
     public static bool TryParseNoiseControlLevel(string response, string command, out int level)
     {
         level = 0;
@@ -1055,15 +1082,18 @@ public sealed class CatSerialConnection : IDisposable
         return mode;
     }
 
-    public void RequestClarifier(int vfo, int kind)
+    public void RequestClarifier(int vfo, int kind) => ReadClarifier(vfo, kind);
+
+    internal int ReadClarifier(int vfo, int kind)
     {
         ValidateReceiver(vfo);
         if (kind is not (0 or 1)) throw new ArgumentOutOfRangeException(nameof(kind));
         var response = Query($"CF{vfo}0{kind};",
             dispatchResponse: message => TryParseClarifier(message, out _, out _, out _));
-        if (!TryParseClarifier(response, out var actualVfo, out var actualKind, out _)
+        if (!TryParseClarifier(response, out var actualVfo, out var actualKind, out var value)
             || actualVfo != vfo || actualKind != kind)
             throw new InvalidDataException($"Unexpected CAT CLAR response: {response};");
+        return value;
     }
 
     public void SetClarifier(int vfo, int kind, int value)
@@ -1155,7 +1185,10 @@ public sealed class CatSerialConnection : IDisposable
     public ReceiverFilterCatState ReadReceiverFilterState(int vfo) =>
         ReadReceiverFilterState(vfo, classifyRejected: false);
 
-    internal int ReadReceiverFilterValue(int vfo, string function)
+    internal int ReadReceiverFilterValue(int vfo, string function) =>
+        ReadReceiverFilterValue(vfo, function, publish: false);
+
+    internal int ReadReceiverFilterValue(int vfo, string function, bool publish)
     {
         if (vfo is not (0 or 1))
             throw new ArgumentOutOfRangeException(nameof(vfo));
@@ -1165,18 +1198,24 @@ public sealed class CatSerialConnection : IDisposable
             "filter.width" => $"SH{vfo};",
             "filter.shift" => $"IS{vfo};",
             "filter.notch" => $"BP{vfo}0;",
+            "filter.notchHz" => $"BP{vfo}1;",
             "filter.contour" => $"CO{vfo}0;",
+            "filter.contourHz" => $"CO{vfo}1;",
             _ => throw new ArgumentException("Unknown receiver filter.", nameof(function))
         };
         var response = Query(command);
-        switch (function)
+        var value = function switch
         {
-            case "filter.width" when TryParseWidth(response, vfo, out var width): return width;
-            case "filter.shift" when TryParseIfShift(response, vfo, out var shift): return shift;
-            case "filter.notch" when TryParseManualNotch(response, vfo, out var notch, out _): return notch ? 1 : 0;
-            case "filter.contour" when TryParseContour(response, vfo, out var contour, out _): return contour ? 1 : 0;
-            default: throw new InvalidDataException($"Unexpected CAT {function} response: {response};");
-        }
+            "filter.width" when TryParseWidth(response, vfo, out var width) => width,
+            "filter.shift" when TryParseIfShift(response, vfo, out var shift) => shift,
+            "filter.notch" when TryParseManualNotch(response, vfo, out var notch, out _) => notch ? 1 : 0,
+            "filter.notchHz" when TryParseManualNotchFrequency(response, vfo, out var notchHz) && notchHz is int hz => hz,
+            "filter.contour" when TryParseContour(response, vfo, out var contour, out _) => contour ? 1 : 0,
+            "filter.contourHz" when TryParseContourFrequency(response, vfo, out var contourHz) && contourHz is int hz => hz,
+            _ => throw new InvalidDataException($"Unexpected CAT {function} response: {response};")
+        };
+        if (publish) DispatchAutoInformation(response);
+        return value;
     }
 
     internal ReceiverFilterCatState ReadReceiverFilterState(int vfo, bool classifyRejected)
@@ -1809,6 +1848,13 @@ public sealed class CatSerialConnection : IDisposable
         }
 
         return isMemory;
+    }
+
+    internal int ReadAudioGain(int vfo)
+    {
+        ValidateReceiver(vfo);
+        lock (_sync)
+            return ReadAudioGain($"AG{vfo}");
     }
 
     private int ReadAudioGain(string command)

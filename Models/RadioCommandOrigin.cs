@@ -4,5 +4,6 @@ internal enum RadioCommandOrigin
 {
     Gui,
     Encoder,
-    SsbDetector
+    SsbDetector,
+    Preset
 }

@@ -1,6 +1,9 @@
 using System;
 using System.Buffers.Binary;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
+using System.Threading;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Headless;
@@ -9,6 +12,7 @@ using Avalonia.Interactivity;
 using Avalonia.Threading;
 using FTX1Control.Views;
 using FTX1Control.Services;
+using FTX1Control.ViewModels;
 
 internal static class SystemTrayRegressionChecks
 {
@@ -178,12 +182,28 @@ internal static class SystemTrayRegressionChecks
 
     private static void CheckPanel()
     {
+        var directory = Directory.CreateTempSubdirectory("ftx-tray-presets-").FullName;
+        var transport = new IsolatedCatTransport(true);
+        var model = MainViewModel.CreateIsolatedComProbe(directory, transport);
+        try
+        {
+            CheckPanelActions(model, transport);
+        }
+        finally
+        {
+            model.Dispose();
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    private static void CheckPanelActions(MainViewModel model, IsolatedCatTransport transport)
+    {
         int invoked = -1;
         var power = new TestCommand(() => invoked = 4);
         for (var index = 0; index <= 6; index++)
         {
             var panel = new TrayControlPanel("avares://FTX1Control/Assets/ftx1-radio.ico", "test",
-                () => invoked = 0, () => invoked = 1, () => invoked = 2, () => invoked = 3, power, () => invoked = 5);
+                () => invoked = 0, () => invoked = 1, () => invoked = 2, () => invoked = 3, power, () => invoked = 5, model);
             panel.UpdateLanguage();
             panel.SetRadio("—", string.Empty, string.Empty, "Oczekiwanie na radio", TrayIndicatorColor.Orange);
             panel.SetStatus(0, "Enkoder", "Rozłączono", TrayIndicatorColor.Red);
@@ -194,12 +214,15 @@ internal static class SystemTrayRegressionChecks
             panel.SetStatus(5, "Arbitraż klientów", "Włączony", TrayIndicatorColor.Green);
             panel.ShowAt(new PixelRect(1100, 680, 24, 24));
             Dispatcher.UIThread.RunJobs();
-            var actions = panel.FindControl<StackPanel>("Actions")!.Children.OfType<Button>().ToArray();
+            var actionPanel = panel.FindControl<StackPanel>("Actions")!;
+            var allButtons = actionPanel.Children.OfType<Button>().ToArray();
+            var actions = allButtons.Where((_, position) => position != 3).ToArray();
             if (index == 0)
             {
                 using var frame = panel.CaptureRenderedFrame();
                 Assert(frame is not null && frame.PixelSize.Width > 0 && frame.PixelSize.Height > 0,
                     "The waiting panel did not render.");
+                VerifyPresetDropdown(model, transport, allButtons[3], actionPanel);
             }
             panel.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.End });
             Assert(actions[5].IsFocused, "End did not focus the last command.");
@@ -233,6 +256,69 @@ internal static class SystemTrayRegressionChecks
                 "A command or Esc did not close the panel as expected.");
             Assert(power.SubscriptionCount == 0, "A closed panel retained a command subscription.");
             power.SetEnabled(false);
+        }
+    }
+
+    private static void VerifyPresetDropdown(MainViewModel model, IsolatedCatTransport transport, Button toggle, StackPanel actionPanel)
+    {
+        var id = Guid.NewGuid();
+        var ssbId = Guid.NewGuid();
+        var reads = 0;
+        transport.ResponseOverride = frame => frame == "RL0;"
+            ? Interlocked.Increment(ref reads) <= 2 ? "RL000;" : "RL003;"
+            : null;
+        model.Presets.Save(new(id, "DIGI", new() { ["dnr.level"] = 0 }));
+        model.Presets.Save(new(ssbId, "SSB", new() { ["dnr.level"] = 3 }));
+        model.ConnectIsolatedCatProbe();
+        model.AttachIsolatedAutoInformationProbe();
+        transport.Inject("RI00000000;FT0;ST0;MD02;");
+        Dispatcher.UIThread.RunJobs();
+
+        toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var frame = actionPanel.Children.OfType<Border>().Single(border => border.Child is StackPanel);
+        Assert(frame.IsVisible, "The Presets row did not expand the framed list.");
+        var items = ((StackPanel)frame.Child!).Children.OfType<Button>().ToArray();
+        var item = items[0];
+        Assert(item.IsEnabled && item.Content is TextBlock { Text: "DIGI" }, "The saved preset was not selectable.");
+        item.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert(model.IsPresetApplying && items.All(button => !button.IsEnabled)
+            && !model.StartApplyPreset(ssbId).Accepted, "A second preset could start while DIGI was still applying.");
+        WaitFor(() => item.IsEnabled && item.Classes.Contains("presetActive"));
+        Assert(model.ActivePresetId == id, "The tray did not highlight the successfully applied preset.");
+
+        var writes = DnrWrites();
+        Assert(writes.Count(frame => frame == "RL000;") == 1 && writes.Count(frame => frame == "RL0;") == 1,
+            "Initial preset apply did not write and confirm DNR.");
+        var repeated = model.StartApplyPreset(id);
+        Assert(repeated.Accepted && repeated.Completion is not null, "Reapplying the preset was not accepted.");
+        WaitFor(() => repeated.Completion!.IsCompleted);
+        Assert(repeated.Completion!.Result.Success && DnrWrites().SequenceEqual(writes),
+            "Reapplying confirmed DNR sent a redundant CAT write or read.");
+        var ssb = model.StartApplyPreset(ssbId);
+        Assert(ssb.Accepted && items.All(button => !button.IsEnabled),
+            "A preset started outside the tray did not lock the tray options.");
+        WaitFor(() => ssb.Completion!.IsCompleted);
+        Assert(ssb.Completion!.Result.Success && model.ActivePresetId == ssbId && items[1].Classes.Contains("presetActive")
+            && DnrWrites().Skip(writes.Length).SequenceEqual(new[] { "RL003;", "RL0;", "RL003;", "RL0;" }),
+            $"DNR retry failed: {ssb.Completion.Result}; active={model.ActivePresetId}; highlighted={items[1].Classes.Contains("presetActive")}; writes={string.Join(", ", DnrWrites().Skip(writes.Length))}");
+
+        toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert(!frame.IsVisible, "The Presets row did not collapse.");
+        model.DisconnectIsolatedCatProbe();
+        Assert(model.ActivePresetId is null, "Disconnect left an active preset.");
+
+        string[] DnrWrites() => transport.GetWrites().Where(frame => frame.StartsWith("RL", StringComparison.Ordinal)).ToArray();
+
+        static void WaitFor(Func<bool> finished)
+        {
+            var watch = Stopwatch.StartNew();
+            while (!finished())
+            {
+                Dispatcher.UIThread.RunJobs();
+                if (watch.Elapsed > TimeSpan.FromSeconds(5))
+                    throw new TimeoutException("The test preset did not complete.");
+                Thread.Sleep(5);
+            }
         }
     }
 

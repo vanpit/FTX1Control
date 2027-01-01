@@ -227,8 +227,9 @@ answers as they arrive, including to already connected clients. Subsequent
 `PLnnn;` and `PR0n;` Auto Information frames update the same fields, without
 periodic polling. The `PR1` equalizer selector is unrelated. A successful
 encoder write for levels 1–100 updates the model; it is not a CAT readback
-confirmation. Turning PROC off sends `PR00;` and reads `PL;`; zero is only
-accepted if the radio reports `PL000`. This command follows the observed
+confirmation. Turning PROC off sends `PR00;` and queries `PR0;`; zero is
+accepted only when the radio reports `PR00`. The radio can reject `PL;` while
+PROC is off. The write command follows the observed
 switch value; the cited manual describes a different set-command encoding.
 The `PR00`/`PR01` mapping follows observed radio reports when the processor
 level crossed between OFF and 1; it differs from the cited manual, which
@@ -824,7 +825,7 @@ z 0 na 1 go włącza, tak jak pokrętło radia. Funkcja jest dostępna przy
 połączonym radiu, znanym poziomie 0–100 i trybie nadawczego VFO LSB/USB,
 niezależnie od ostatniej odpowiedzi `PR`. W pozostałych przypadkach `available`
 wynosi `false`, a aktywne przypisanie jest anulowane. Poziomy 1–100 są
-ustawiane komendą `PL`; wyłączenie używa `PR00;` oraz odczytu `PL;`, ponieważ
+ustawiane komendą `PL`; wyłączenie używa `PR00;` i potwierdzenia stanu przez `PR0;`, ponieważ
 radio odrzuciło `PL000;`, a `PR01;` włączyło procesor. `PR00;` wynika z
 zaobserwowanego stanu wyłączenia, nie z kodowania opisanego w instrukcji.
 Szybkie obroty są łączone w krótkie serie przed

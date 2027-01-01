@@ -165,6 +165,8 @@ internal static class RadioApiProtocol
         if (previous.PinnedFrequencySelected != current.PinnedFrequencySelected) changed.Add("pinnedFrequencySelected", current.PinnedFrequencySelected);
         if (previous.PinnedFrequencyCount != current.PinnedFrequencyCount) changed.Add("pinnedFrequencyCount", current.PinnedFrequencyCount);
         if (previous.PinnedFrequencyRevision != current.PinnedFrequencyRevision) changed.Add("pinnedFrequencyRevision", current.PinnedFrequencyRevision);
+        if (previous.ActivePresetId != current.ActivePresetId) changed.Add("activePresetId", current.ActivePresetId);
+        if (previous.PresetApplying != current.PresetApplying) changed.Add("presetApplying", current.PresetApplying);
 
         return changed.Count == 0
             ? null
@@ -204,7 +206,7 @@ internal static class RadioApiProtocol
                 return Error(GetRequestId(root), "invalid_message", "type must be a string.");
             }
 
-            if (type is not ("ping" or "get.state" or "get.split" or "get.encoderFunctions" or "get.encoderOverride" or "command"))
+            if (type is not ("ping" or "get.state" or "get.split" or "get.encoderFunctions" or "get.encoderOverride" or "get.presets" or "command"))
             {
                 return Error(GetRequestId(root), "unsupported_message", $"Message type '{type}' is not supported.");
             }
@@ -279,6 +281,25 @@ internal static class RadioApiProtocol
                         data = state.Encoder
                     }, requestId);
                 }
+                case "get.presets":
+                {
+                    try
+                    {
+                        var presets = await controller.GetPresetsAsync();
+                        return new RadioApiRequestResult(new
+                        {
+                            type = "response",
+                            protocolVersion = Version,
+                            requestId,
+                            success = true,
+                            data = new { presets }
+                        }, requestId);
+                    }
+                    catch (System.IO.IOException exception)
+                    {
+                        return Error(requestId, "preset_storage_error", exception.Message);
+                    }
+                }
                 case "command":
                     return await HandleCommandAsync(root, requestId, controller);
                 default:
@@ -309,6 +330,10 @@ internal static class RadioApiProtocol
             if (outcome.TransmitSide is string transmitSide)
             {
                 data["transmitSide"] = transmitSide;
+            }
+            if (outcome.PresetId is Guid presetId)
+            {
+                data["presetId"] = presetId;
             }
 
             return new
@@ -362,6 +387,15 @@ internal static class RadioApiProtocol
         if (!TryGetString(root, "command", out var command))
         {
             return Error(requestId, "invalid_request", "command must be a string.");
+        }
+
+        if (command == "preset.apply")
+        {
+            if (!TryGetString(root, "value", out var valueId) || !Guid.TryParseExact(valueId, "D", out var presetId)
+                || presetId == Guid.Empty)
+                return Error(requestId, "invalid_value", "value must be a preset ID from get.presets.");
+
+            return await StartCommandAsync(requestId, command, () => controller.StartApplyPresetAsync(presetId));
         }
 
         if (command == "encoder.override.set")

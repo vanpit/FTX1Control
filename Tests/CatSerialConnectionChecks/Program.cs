@@ -5410,16 +5410,17 @@ CatChecks:
     {
         port.AfterWrite = frame =>
         {
-            if (frame == "PL;") _ = port.Inject("PL000;");
+            if (frame == "PR0;") _ = port.Inject("PR00;");
+            if (frame == "PL;") _ = port.Inject("?;");
         };
         await Task.Run(() => connection.SetProcessorLevel(0));
-        Assert(port.Writes.TakeLast(2).SequenceEqual(new[] { "PR00;", "PL;" }),
-            "PROC OFF did not use the observed switch value followed by a level readback.");
-        await WaitFor(() => { lock (received) return received.Contains("PL000"); });
+        Assert(port.Writes.TakeLast(2).SequenceEqual(new[] { "PR00;", "PR0;" }) && !port.Writes.Contains("PL;"),
+            "PROC OFF must be confirmed through the switch even when the radio rejects PL reads.");
+        await WaitFor(() => { lock (received) return received.Contains("PR00"); });
 
         port.AfterWrite = frame =>
         {
-            if (frame == "PL;") _ = port.Inject("PL050;");
+            if (frame == "PR0;") _ = port.Inject("PR01;");
         };
         try
         {
@@ -5427,7 +5428,7 @@ CatChecks:
             throw new InvalidOperationException("Unapplied PROC OFF was accepted.");
         }
         catch (System.IO.InvalidDataException) { }
-        await WaitFor(() => { lock (received) return received.Contains("PL050"); });
+        await WaitFor(() => { lock (received) return received.Contains("PR01"); });
 
         port.AfterWrite = frame =>
         {
