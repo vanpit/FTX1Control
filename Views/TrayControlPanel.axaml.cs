@@ -3,6 +3,8 @@ using System.IO;
 using System.Linq;
 using System.Windows.Input;
 using Avalonia;
+using Avalonia.Animation;
+using Avalonia.Animation.Easings;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -17,6 +19,8 @@ namespace FTX1Control.Views;
 
 internal sealed partial class TrayControlPanel : Window
 {
+    private static readonly TimeSpan PresetAnimationDuration = TimeSpan.FromMilliseconds(180);
+
     private static readonly string[] DeviceGlyphs =
     [
         "M12 3 A9 9 0 1 1 11.99 3 M12 7 V11 M12 12 L16 16",
@@ -41,11 +45,12 @@ internal sealed partial class TrayControlPanel : Window
     private readonly MainViewModel _model;
     private readonly Button _presetsButton;
     private readonly TextBlock _presetsLabel = new() { FontSize = 12 };
-    private readonly Avalonia.Controls.Shapes.Path _presetsArrow;
     private readonly StackPanel _presetRows = new() { Spacing = 2 };
-    private readonly Border _presetsFrame;
+    private readonly StackPanel _presetSection;
+    private readonly PresetReveal _presetReveal;
     private readonly TextBlock _presetFeedback = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(8, 4) };
     private bool? _isEnglish;
+    private bool _presetsExpanded;
     private PixelRect _anchor;
     private Screen? _screen;
 
@@ -89,7 +94,8 @@ internal sealed partial class TrayControlPanel : Window
         var presetHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("17,*,Auto"), ColumnSpacing = 9 };
         Place(presetHeader, Glyph("M4 6 H20 M4 12 H20 M4 18 H20 M9 3 V9 M15 9 V15 M11 15 V21", accent), 0);
         Place(presetHeader, _presetsLabel, 1);
-        _presetsArrow = new Avalonia.Controls.Shapes.Path
+        var presetsRotation = new RotateTransform();
+        var presetsArrow = new Avalonia.Controls.Shapes.Path
         {
             Data = Geometry.Parse("M0 0 L7 7 L14 0"),
             Width = 16,
@@ -99,19 +105,26 @@ internal sealed partial class TrayControlPanel : Window
             StrokeThickness = 1.65,
             StrokeLineCap = PenLineCap.Round,
             StrokeJoin = PenLineJoin.Round,
-            RenderTransformOrigin = RelativePoint.Center
+            RenderTransformOrigin = RelativePoint.Center,
+            RenderTransform = presetsRotation
         };
-        Place(presetHeader, _presetsArrow, 2);
+        Place(presetHeader, presetsArrow, 2);
         _presetsButton = new Button { Content = presetHeader, FocusAdorner = null, Classes = { "trayAction" } };
-        _presetsFrame = new Border
+        var presetsFrame = new Border
         {
-            IsVisible = false, CornerRadius = new CornerRadius(8), Padding = new Thickness(5),
+            CornerRadius = new CornerRadius(8), Padding = new Thickness(5),
             Margin = new Thickness(8, 0, 4, 3), BorderThickness = new Thickness(1),
             BorderBrush = Brush.Parse("#34545D"), Background = Brush.Parse("#111D24"), Child = _presetRows
         };
+        _presetReveal = new PresetReveal { Child = presetsFrame, ClipToBounds = true, IsHitTestVisible = false };
+        _presetReveal.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == PresetReveal.ProgressProperty)
+                presetsRotation.Angle = 180 * _presetReveal.Progress;
+        };
         _presetsButton.Click += (_, _) => TogglePresets();
-        Actions.Children.Add(_presetsButton);
-        Actions.Children.Add(_presetsFrame);
+        _presetSection = new StackPanel { Children = { _presetsButton, _presetReveal } };
+        Actions.Children.Add(_presetSection);
         AddAction(3, "M12 4 A8 8 0 1 1 11.99 4 M12 9 A3 3 0 1 1 11.99 9", showSettings);
         AddAction(4, "M12 2 V11 M7 5 A8 8 0 1 0 17 5", () => _powerOff.Execute(null));
         Actions.Children.Add(new Border { Background = Brush.Parse("#32404A"), Height = 1, Margin = new Thickness(0, 3) });
@@ -126,10 +139,18 @@ internal sealed partial class TrayControlPanel : Window
 
     private void TogglePresets()
     {
-        _presetsFrame.IsVisible = !_presetsFrame.IsVisible;
-        _presetsArrow.RenderTransform = _presetsFrame.IsVisible ? new RotateTransform(180) : null;
-        if (!_presetsFrame.IsVisible) return;
+        _presetsExpanded = !_presetsExpanded;
+        _presetReveal.IsHitTestVisible = _presetsExpanded;
+        if (_presetsExpanded && _presetReveal.Progress == 0)
+            LoadPresetRows();
+        if (!_presetsExpanded && _presetRows.Children.OfType<Button>().Any(button => button.IsFocused))
+            _presetsButton.Focus();
+        UpdatePresetRows();
+        _presetReveal.Progress = _presetsExpanded ? 1 : 0;
+    }
 
+    private void LoadPresetRows()
+    {
         _presetRows.Children.Clear();
         _presetFeedback.Text = null;
         try
@@ -152,12 +173,11 @@ internal sealed partial class TrayControlPanel : Window
             _presetFeedback.Text = PresetText("Nie udało się odczytać presetów.", "Could not read presets.");
         }
         _presetRows.Children.Add(_presetFeedback);
-        UpdatePresetRows();
     }
 
     private async System.Threading.Tasks.Task ApplyPresetAsync(Guid id)
     {
-        if (_model.IsPresetApplying) return;
+        if (!_presetsExpanded || _model.IsPresetApplying) return;
         var start = _model.StartApplyPreset(id);
         if (!start.Accepted || start.Completion is null)
         {
@@ -190,6 +210,7 @@ internal sealed partial class TrayControlPanel : Window
         foreach (var button in _presetRows.Children.OfType<Button>())
         {
             button.IsEnabled = _model.IsConnected && !_model.IsPresetApplying;
+            button.IsTabStop = _presetsExpanded;
             button.Classes.Set("presetActive", button.Tag is Guid id && _model.ActivePresetId == id);
         }
         _presetFeedback.IsVisible = !string.IsNullOrEmpty(_presetFeedback.Text);
@@ -362,7 +383,9 @@ internal sealed partial class TrayControlPanel : Window
             var buttons = Actions.Children.SelectMany(control => control switch
             {
                 Button button => new[] { button },
-                Border frame when frame == _presetsFrame && frame.IsVisible => _presetRows.Children.OfType<Button>(),
+                StackPanel section when section == _presetSection => _presetsExpanded
+                    ? _presetRows.Children.OfType<Button>().Prepend(_presetsButton)
+                    : new[] { _presetsButton },
                 _ => Enumerable.Empty<Button>()
             }).Where(button => button.IsEnabled).ToArray();
             var current = Array.FindIndex(buttons, button => button.IsFocused);
@@ -387,5 +410,43 @@ internal sealed partial class TrayControlPanel : Window
         Logo.Source = null;
         _logo.Dispose();
         base.OnClosed(e);
+    }
+
+    private sealed class PresetReveal : Decorator
+    {
+        public static readonly StyledProperty<double> ProgressProperty =
+            AvaloniaProperty.Register<PresetReveal, double>(nameof(Progress));
+
+        static PresetReveal() => AffectsMeasure<PresetReveal>(ProgressProperty);
+
+        public PresetReveal()
+        {
+            Transitions =
+            [
+                new DoubleTransition
+                {
+                    Property = ProgressProperty, Duration = PresetAnimationDuration, Easing = new CubicEaseInOut()
+                }
+            ];
+        }
+
+        public double Progress
+        {
+            get => GetValue(ProgressProperty);
+            set => SetValue(ProgressProperty, value);
+        }
+
+        protected override Size MeasureOverride(Size availableSize)
+        {
+            var fullSize = base.MeasureOverride(availableSize.WithHeight(double.PositiveInfinity));
+            return fullSize.WithHeight(fullSize.Height * Progress);
+        }
+
+        // Only the viewport shrinks. Rows keep their natural height and are clipped, not scaled.
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            base.ArrangeOverride(finalSize.WithHeight(Child?.DesiredSize.Height ?? 0));
+            return finalSize;
+        }
     }
 }

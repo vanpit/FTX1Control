@@ -215,14 +215,13 @@ internal static class SystemTrayRegressionChecks
             panel.ShowAt(new PixelRect(1100, 680, 24, 24));
             Dispatcher.UIThread.RunJobs();
             var actionPanel = panel.FindControl<StackPanel>("Actions")!;
-            var allButtons = actionPanel.Children.OfType<Button>().ToArray();
-            var actions = allButtons.Where((_, position) => position != 3).ToArray();
+            var actions = actionPanel.Children.OfType<Button>().ToArray();
             if (index == 0)
             {
                 using var frame = panel.CaptureRenderedFrame();
                 Assert(frame is not null && frame.PixelSize.Width > 0 && frame.PixelSize.Height > 0,
                     "The waiting panel did not render.");
-                VerifyPresetDropdown(model, transport, allButtons[3], actionPanel);
+                VerifyPresetDropdown(model, transport, actionPanel.Children.OfType<StackPanel>().Single());
             }
             panel.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.End });
             Assert(actions[5].IsFocused, "End did not focus the last command.");
@@ -259,8 +258,11 @@ internal static class SystemTrayRegressionChecks
         }
     }
 
-    private static void VerifyPresetDropdown(MainViewModel model, IsolatedCatTransport transport, Button toggle, StackPanel actionPanel)
+    private static void VerifyPresetDropdown(MainViewModel model, IsolatedCatTransport transport, StackPanel presetSection)
     {
+        var toggle = presetSection.Children.OfType<Button>().Single();
+        var reveal = presetSection.Children.OfType<Decorator>().Single();
+        var frame = (Border)reveal.Child!;
         var id = Guid.NewGuid();
         var ssbId = Guid.NewGuid();
         var reads = 0;
@@ -274,9 +276,12 @@ internal static class SystemTrayRegressionChecks
         transport.Inject("RI00000000;FT0;ST0;MD02;");
         Dispatcher.UIThread.RunJobs();
 
+        Assert(reveal.Bounds.Height == 0, "The collapsed preset list took up space.");
         toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        var frame = actionPanel.Children.OfType<Border>().Single(border => border.Child is StackPanel);
-        Assert(frame.IsVisible, "The Presets row did not expand the framed list.");
+        WaitFor(() => reveal.Bounds.Height > 0);
+        var fullHeight = frame.DesiredSize.Height;
+        Assert(reveal.Bounds.Height < fullHeight, "The preset list opened without animating.");
+        WaitFor(() => reveal.Bounds.Height >= fullHeight);
         var items = ((StackPanel)frame.Child!).Children.OfType<Button>().ToArray();
         var item = items[0];
         Assert(item.IsEnabled && item.Content is TextBlock { Text: "DIGI" }, "The saved preset was not selectable.");
@@ -303,7 +308,14 @@ internal static class SystemTrayRegressionChecks
             $"DNR retry failed: {ssb.Completion.Result}; active={model.ActivePresetId}; highlighted={items[1].Classes.Contains("presetActive")}; writes={string.Join(", ", DnrWrites().Skip(writes.Length))}");
 
         toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Assert(!frame.IsVisible, "The Presets row did not collapse.");
+        Assert(!reveal.IsHitTestVisible && items.All(button => !button.IsTabStop),
+            "Preset options were still interactive during collapse.");
+        WaitFor(() => reveal.Bounds.Height < fullHeight);
+        Assert(reveal.Bounds.Height > 0, "The preset list closed without animating.");
+        toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        WaitFor(() => reveal.Bounds.Height >= fullHeight);
+        toggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        WaitFor(() => reveal.Bounds.Height == 0);
         model.DisconnectIsolatedCatProbe();
         Assert(model.ActivePresetId is null, "Disconnect left an active preset.");
 
@@ -314,6 +326,7 @@ internal static class SystemTrayRegressionChecks
             var watch = Stopwatch.StartNew();
             while (!finished())
             {
+                AvaloniaHeadlessPlatform.ForceRenderTimerTick();
                 Dispatcher.UIThread.RunJobs();
                 if (watch.Elapsed > TimeSpan.FromSeconds(5))
                     throw new TimeoutException("The test preset did not complete.");
